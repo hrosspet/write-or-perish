@@ -17,6 +17,23 @@ Each route counts on its own ("scope"):
   request came from, as ProxyFix reads it from the last X-Forwarded-For
   entry (the one the proxy appends); an IPv6 client by its /64.
 
+- caps on sign-in emails (sign-in only, claim_sign_in_caps): every
+  sign-in email within its address's limit is counted for its client,
+  at most SIGN_IN_EMAILS_PER_CLIENT_PER_DAY, and, within that, for all
+  clients together, at most SIGN_IN_EMAILS_PER_DAY (app config; defaults
+  EMAILS_PER_CLIENT_PER_DAY and EMAILS_PER_DAY). Every address is counted
+  the same way, with or without an account, so the counters say nothing
+  about which addresses have one. Over a cap only an address without an
+  account goes without its email (an account's sign-in email is always
+  sent), and the answer is the one a sent email gets. A request over a
+  cap keeps the counts it took, whether its email is sent or not: giving
+  them back only when nothing was sent would make the counters differ.
+  Reaching the cap for all clients needs at least SIGN_IN_EMAILS_PER_DAY /
+  SIGN_IN_EMAILS_PER_CLIENT_PER_DAY clients; the first refusal in a window
+  sends one Sentry event (once per 24 hours, across processes:
+  provider_alerts.claim) that says how many clients the counted emails
+  came from.
+
 Over the account or client limit the answer is a 429 with WAIT_MESSAGE,
 which says nothing about any address: the web and iPhone show it as they
 show any error the route answers.
@@ -60,6 +77,29 @@ CLIENT_PER_DAY = 200
 # An IPv6 client is counted by its /64, the block a home or mobile
 # connection is usually given, as an IPv4 client is by its one address.
 IPV6_PREFIX = 64
+# Sign-in emails from all clients together, per 24 hours, unless the
+# config says otherwise (SIGN_IN_EMAILS_PER_DAY): 200. Over it an address
+# without an account gets none. Loore gets tens of new accounts a day at
+# most (the trial alerts start at 10 and 20 a day, config
+# OUTSIDE_TRIALS_*), a new person asks for one to three emails (one that
+# does not arrive, another device): 20 people asking three times is 60;
+# existing accounts sign in by email rarely (the remember cookie lasts 30
+# days). 200 leaves room for a day when a post brings several times that,
+# and keeps the mail these requests can cause to a small share of what a
+# mail relay allows a day.
+EMAILS_PER_DAY = 200
+# Sign-in emails one client counts per 24 hours, unless the config says
+# otherwise (SIGN_IN_EMAILS_PER_CLIENT_PER_DAY): 10. Over it an address
+# without an account gets none from that client. A household where two or
+# three people sign up the same day asks for at most nine; 10 means
+# reaching the cap for all clients takes at least 20 different clients. A
+# workshop signing up on one network needs it raised for the day (see
+# docs/RUNBOOKS.md), as the client limits above do.
+EMAILS_PER_CLIENT_PER_DAY = 10
+CAP_WINDOW = 24 * 3600
+# The Sentry event of a reached cap: at most one per this window.
+CAP_ALERT_SECONDS = 24 * 3600
+CAP_ALERT_PREFIX = "loore:send-limit-alert:"
 
 WAIT_MESSAGE = ("If you asked a moment ago, the email is on its way. Please "
                 "check your inbox, or try again in a few minutes.")
@@ -110,6 +150,14 @@ def client_limits():
                           or CLIENT_PER_15_MIN)),
             (24 * 3600, int(config.get("SEND_LIMIT_CLIENT_PER_DAY")
                             or CLIENT_PER_DAY)))
+
+
+def sign_in_caps():
+    """(per client, all clients): the caps on sign-in emails a day."""
+    config = current_app.config
+    return (int(config.get("SIGN_IN_EMAILS_PER_CLIENT_PER_DAY")
+                or EMAILS_PER_CLIENT_PER_DAY),
+            int(config.get("SIGN_IN_EMAILS_PER_DAY") or EMAILS_PER_DAY))
 
 
 # ── Counters ─────────────────────────────────────────────────────────────
@@ -222,6 +270,101 @@ def claim_address(scope, address):
 
 def claim_account(scope, user_id):
     return claim(scope, "account", user_id, ACCOUNT_LIMITS)
+
+
+def claim_sign_in_caps(scope, remote_addr):
+    """Count one sign-in email for its client and, when the client is
+    within its cap, for all clients together. Called the same way for
+    every address, with an account or without. Returns (claims, within):
+    the counts taken (kept with the email's, given back only when a send
+    fails), and whether both caps had room."""
+    per_client, everyone = sign_in_caps()
+    bucket = client_bucket(remote_addr)
+    mine = claim(scope, "client-emails", bucket,
+                 ((CAP_WINDOW, per_client),))
+    if mine is None:
+        return [], False
+    shared = claim(scope, "all-emails", "all", ((CAP_WINDOW, everyone),))
+    if shared is None:
+        _alert_cap(scope, per_client, everyone)
+        return [mine], False
+    _note_client(scope, bucket)
+    return [mine, shared], True
+
+
+# Add a member to a set whose window starts with its first member; the
+# set's size.
+_NOTE_SCRIPT = """
+redis.call('sadd', KEYS[1], ARGV[1])
+if redis.call('ttl', KEYS[1]) < 0 then
+  redis.call('expire', KEYS[1], tonumber(ARGV[2]))
+end
+return redis.call('scard', KEYS[1])
+"""
+_LOCAL_SETS_KEY = "send_limit_client_sets"
+
+
+def _clients_name(scope):
+    return f"{KEY_PREFIX}{scope}:all-emails-clients:{CAP_WINDOW}"
+
+
+def _note_client(scope, bucket, add=True):
+    """Note *bucket* among the clients whose emails the cap for all
+    clients counted (keyed hashes, never an address); the number of
+    clients noted in the window. *add* False: only the number."""
+    name, window = _clients_name(scope), CAP_WINDOW
+    member = address_key(bucket)
+    try:
+        client = _redis()
+        if client is not None:
+            if add:
+                return int(client.eval(_NOTE_SCRIPT, 1, name, member, window))
+            return int(client.scard(name))
+    except Exception as e:  # noqa: BLE001 - a count must not stop sign-in
+        log.warning("Send limits: Redis unavailable (%s); noting clients in "
+                    "this process", type(e).__name__)
+    now = time.monotonic()
+    with _local_lock:
+        sets = current_app.extensions.setdefault(_LOCAL_SETS_KEY, {})
+        until, members = sets.get(name, (0, set()))
+        if until <= now:
+            until, members = now + window, set()
+        if add:
+            members.add(member)
+        sets[name] = (until, members)
+        return len(members)
+
+
+def _alert_cap(scope, per_client, everyone):
+    """One Sentry event per CAP_ALERT_SECONDS when the cap for all clients
+    is reached, with the number of clients its emails came from. Never
+    raises: the request answers as if the email went out."""
+    try:
+        from backend.utils.provider_alerts import claim as claim_alert
+        if not claim_alert((scope, "all-emails"), CAP_ALERT_SECONDS,
+                           current_app.config, prefix=CAP_ALERT_PREFIX):
+            return
+        clients = _note_client(scope, None, add=False)
+        log.warning("Send limits: the cap of %d %s emails a day is reached "
+                    "(%d clients)", everyone, scope, clients)
+        import sentry_sdk
+        with sentry_sdk.new_scope() as sentry_scope:
+            sentry_scope.fingerprint = ["send-limit", scope, "all-emails"]
+            sentry_scope.set_tag("send_limit", f"{scope}:all-emails")
+            sentry_scope.set_extra("clients", clients)
+            sentry_sdk.capture_message(
+                f"The {scope} emails reached their cap of {everyone} a day "
+                f"(SIGN_IN_EMAILS_PER_DAY). They came from {clients} "
+                f"different clients (network addresses), each counted up to "
+                f"{per_client} a day (SIGN_IN_EMAILS_PER_CLIENT_PER_DAY). "
+                f"{-(-everyone // per_client)} is the fewest that can reach "
+                "it, each at its own cap; a number far above that means many "
+                "clients with one or two emails each. Addresses without an "
+                "account get no sign-in email until the 24-hour window ends; "
+                "accounts still get theirs.",
+                level="error")
+    except Exception:  # noqa: BLE001 - an alert never fails the request
+        log.exception("Send limits: the alert of a reached cap failed")
 
 
 def client_may_ask(scope, remote_addr):

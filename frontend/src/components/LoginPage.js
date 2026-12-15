@@ -1,11 +1,24 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useUser } from "../contexts/UserContext";
+import { returnUrlFrom } from "../utils/destination";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import LegalLinks from "../legal/LegalLinks";
 import { pendingInvite } from "../utils/invite";
+import {
+  letterCodeOf, letterPath, rememberCohortCode, xSignInUrl,
+} from "../utils/cohort";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
+
+export const LOGIN_TEXT = {
+  heading: "Sign in to Loore",
+  subtitle: "With X, or with a link sent to your email.",
+  // On the way back to a letter (/invitation/<code>): its private part
+  // opens only for the X account it was written for, and an email sign-in
+  // would make a second, empty account.
+  letterOnlyX: "Your letter is tied to your X account. Sign in with X to open it.",
+};
 
 const ERROR_MESSAGES = {
   invalid_or_expired: "This sign-in link is invalid or has expired. Please request a new one.",
@@ -14,6 +27,11 @@ const ERROR_MESSAGES = {
   confirm_needs_account: "No Loore account signs in that way yet. Sign in to the account you asked from, not with the address you are confirming.",
   // An X callback this browser did not start (backend/oauth.py): refused.
   x_try_again: "Sign in with X did not finish in this browser. Please try again.",
+  // Back from X without a sign-in (#704): Cancel on X's page, or an error.
+  x_cancelled: "Sign in with X was cancelled.",
+  x_failed: "Sign in with X did not finish. Please try again.",
+  // Sign in with X was started many times from this network (backend/oauth.py).
+  x_wait: "Sign in with X was started many times from this network. Please wait a few minutes, then try again.",
 };
 
 const loginStyles = `
@@ -215,16 +233,31 @@ const loginStyles = `
   }
 `;
 
+const xNoteStyle = {
+  color: "var(--text-muted)",
+  fontSize: "0.78rem",
+  fontFamily: "var(--sans)",
+  fontWeight: 300,
+  lineHeight: 1.5,
+  margin: "0 0 4px",
+};
+
 function LoginPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user, loading } = useUser();
 
-  const returnUrl = searchParams.get("returnUrl") || "/dashboard";
+  // Where the sign-in started (#704): a page inside Loore, or the default.
+  // It goes to X (and back) and into the emailed link.
+  const returnUrl = returnUrlFrom(searchParams);
   const errorCode = searchParams.get("error");
   // On the way to confirming a new sign-in email (#260): that address cannot
   // sign in yet, and typing it here is the natural mistake.
   const confirmingEmail = returnUrl.startsWith("/confirm-email");
+  // On the way back to a letter (a cancelled X sign-in from it, say): X
+  // only, as the letter's own button does it, so the letter accepts the
+  // invitation when the person is back.
+  const letterCode = letterCodeOf(returnUrl);
 
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [emailInput, setEmailInput] = useState("");
@@ -241,6 +274,11 @@ function LoginPage() {
   }, [user, loading, returnUrl, navigate]);
 
   const handleTwitterLogin = () => {
+    if (letterCode) {
+      rememberCohortCode(letterCode);
+      window.location.href = xSignInUrl(letterPath(letterCode), letterCode);
+      return;
+    }
     const nextParam = encodeURIComponent(returnUrl);
     // An invite code kept from /invite/<code> (#439) waits in the server
     // session through the round trip to X.
@@ -309,12 +347,16 @@ function LoginPage() {
         <div className="loore-login-wordmark">Loore</div>
 
         <div className="loore-login-card">
-          <h1>Welcome back</h1>
-          <p className="login-subtitle">
-            {confirmingEmail
-              ? "Sign in to the account you are changing: with X, or with its current email. The address you are confirming can't sign in yet."
-              : "Sign in to continue your lore"}
-          </p>
+          <h1>{LOGIN_TEXT.heading}</h1>
+          {/* On the way back to a letter there is no email way: the line
+              under the X button says why, and this one would offer it. */}
+          {!letterCode && (
+            <p className="login-subtitle">
+              {confirmingEmail
+                ? "Sign in to the account you are changing: with X, or with its current email. The address you are confirming can't sign in yet."
+                : LOGIN_TEXT.subtitle}
+            </p>
+          )}
 
           {errorCode && ERROR_MESSAGES[errorCode] && (
             <p style={{
@@ -341,22 +383,18 @@ function LoginPage() {
 
           {/* #311: an X sign-in with an X account no Loore account knows
               makes a new one. On the way to /confirm-email it makes none
-              (the subtitle covers that case). */}
-          {!confirmingEmail && (
-            <p style={{
-              color: "var(--text-muted)",
-              fontSize: "0.78rem",
-              fontFamily: "var(--sans)",
-              fontWeight: 300,
-              lineHeight: 1.5,
-              margin: "0 0 4px",
-            }}>
+              (the subtitle covers that case). On the way back to a letter,
+              why X is the only way instead. */}
+          {letterCode ? (
+            <p style={xNoteStyle}>{LOGIN_TEXT.letterOnlyX}</p>
+          ) : !confirmingEmail && (
+            <p style={xNoteStyle}>
               Sign in with X makes a new account unless your X is already connected to one.
               To add X to an email account, sign in with email, then use Connect X under Account.
             </p>
           )}
 
-          {!showEmailForm && !emailSent && (
+          {!letterCode && !showEmailForm && !emailSent && (
             <>
               <div className="loore-login-divider">
                 <div className="loore-login-divider-line" />
@@ -375,7 +413,7 @@ function LoginPage() {
             </>
           )}
 
-          {showEmailForm && !emailSent && (
+          {!letterCode && showEmailForm && !emailSent && (
             <form onSubmit={handleEmailSubmit} style={{ textAlign: "left", marginTop: "8px" }}>
               <label
                 htmlFor="email"

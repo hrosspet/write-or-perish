@@ -1,12 +1,15 @@
 name: iOS
 
 # Builds the native iPhone app and runs its unit tests on a simulator for pull
-# requests that touch ios/**. Independent of ci.yml and the deploy workflows.
+# requests that touch ios/** or extension/** (the clipper's reader, which the
+# share extension bundles). Independent of ci.yml and the deploy workflows.
 on:
   pull_request:
     paths:
       - "ios/**"
       - "frontend/src/legal/**"
+      # The share extension's Safari reader is built from the clipper's (A.171).
+      - "extension/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -23,7 +26,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Select the newest Xcode 26
         run: |
@@ -95,7 +98,7 @@ jobs:
 
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ios-test-results
           path: |

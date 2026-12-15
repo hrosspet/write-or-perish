@@ -1,5 +1,5 @@
-// "Start from your tweets" in Account settings (#662): the card
-// (PrefillConsentCard) says the answer can be changed in Settings. The
+// "Fill your account from your tweets" on the Account page (#662, A.202):
+// the card (PrefillConsentCard) says the answer can be changed there. The
 // row shows where the question applies, shows the current answer (none
 // selected until there is one), saves a change both ways, says when a
 // change did not save, and says what each answer does. Controls (they
@@ -31,6 +31,7 @@ const baseUser = {
   username: 'ana', email: null, twitter_login: true, twitter_handle: 'ana_x',
   pending_email: null, pending_email_expired: false, plan: 'alpha',
   prefill_consent: null, prefilled_handle: null,
+  prefill_offer: { state: 'ask', kind: 'tweets', profile: false, intentions: false },
 };
 
 const renderPage = (user) => {
@@ -38,7 +39,7 @@ const renderPage = (user) => {
   return render(<MemoryRouter><AccountPage /></MemoryRouter>);
 };
 
-const row = () => screen.queryByRole('combobox', { name: 'Start from your tweets' });
+const row = () => screen.queryByRole('combobox', { name: 'Fill your account from your tweets' });
 
 beforeEach(() => {
   mockPut.mockReset();
@@ -74,7 +75,7 @@ test.each(['yes', 'no'])('the answer %s shows, and cannot be unanswered', (answe
 
 test('the text says what each answer does and what stays', () => {
   renderPage({ prefill_consent: 'yes', prefilled_handle: 'ana_tw' });
-  const help = screen.getByText(/With Yes, Loore brings in your public tweets as @ana_tw/);
+  const help = screen.getByText(/With Yes, Loore fills your account with your public tweets as @ana_tw from the Community Archive, as private entries that only you can read, and drafts your profile from them\./);
   expect(help).toHaveTextContent(/With No, it brings in no more of them/);
   expect(help).toHaveTextContent(
     /What it already made stays: those tweets, which you can delete, and your profile and intentions, which Loore keeps using in replies and Glean until you edit them\./);
@@ -103,7 +104,7 @@ describe('the card', () => {
     mockPut.mockResolvedValue({ data: { user: { ...user, prefill_consent: 'no' } } });
     mockUserCtx = { user, setUser: jest.fn() };
     render(<PrefillConsentCard />);
-    expect(screen.getByText('You can change your mind later in Settings.')).toBeInTheDocument();
+    expect(screen.getByText('You can change your answer later on your Account page.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
     await screen.findByText(/^Noted\./);
   };
@@ -114,8 +115,23 @@ describe('the card', () => {
     expect(screen.getByText(/Your profile and intentions stay, and Loore keeps using them until you edit them\./)).toBeInTheDocument();
   });
 
-  test('a no before any pre-fill keeps its line', async () => {
+  test('a no before any pre-fill says where to change it', async () => {
     await answerNo(baseUser);
-    expect(screen.getByText(/You'll start from a blank page/)).toBeInTheDocument();
+    expect(screen.getByText('Noted. You can fill your account from your tweets later, on your Account page.')).toBeInTheDocument();
+  });
+});
+
+describe('a Yes that brought nothing in', () => {
+  test.each([
+    ['own_writing', 'Your account already holds your own writing, so Loore did not fill it from the Community Archive. To bring in your tweets, upload your X archive on the Import page.'],
+    ['nothing_found', 'Loore did not find your tweets in the Community Archive. To bring them in, upload your X archive on the Import page.'],
+  ])('%s is said under the row', (code, text) => {
+    renderPage({ prefill_consent: 'yes', prefill_refused: code });
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  test('nothing is said after a no', () => {
+    renderPage({ prefill_consent: 'no', prefill_refused: 'own_writing' });
+    expect(screen.queryByText(/did not fill it/)).toBeNull();
   });
 });

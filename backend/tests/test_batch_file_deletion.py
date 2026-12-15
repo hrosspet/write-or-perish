@@ -236,6 +236,63 @@ class TestOneItemBatches:
         assert [c.args[0] for c in client.files.delete.call_args_list] == [
             "file-in", "file-out"]
 
+    def test_a_cancel_whose_results_are_still_costed_deletes_the_input(
+            self, monkeypatch):
+        """``delete_files="input"``: the collector still reads the batch
+        to log the cost of what ran; only the input file goes."""
+        client = _fake_openai(monkeypatch, _batch(
+            status="cancelling", input_file_id="file-in",
+            output_file_id="file-out", error_file_id="file-err"))
+
+        openai_batch_cancel_one("k", "b-1", delete_files="input")
+
+        assert [c.args[0] for c in client.files.delete.call_args_list] == [
+            "file-in"]
+
+    def test_an_ended_batch_refusing_that_cancel_keeps_its_results(
+            self, monkeypatch):
+        client = _fake_openai(monkeypatch, _batch(
+            status="completed", input_file_id="file-in",
+            output_file_id="file-out", error_file_id="file-err"))
+        client.batches.cancel.side_effect = RuntimeError("already ended")
+
+        with pytest.raises(RuntimeError):
+            openai_batch_cancel_one("k", "b-1", delete_files="input")
+
+        assert [c.args[0] for c in client.files.delete.call_args_list] == [
+            "file-in"]
+
+    def test_a_cancel_from_a_profile_pass_says_so_in_its_log(
+            self, monkeypatch, caplog):
+        from flask import Flask
+        from backend.utils import user_purge
+
+        def refuse(key, batch_id, delete_files=False):
+            raise RuntimeError("already ended")
+        monkeypatch.setattr(llm_batch, "openai_batch_cancel_one", refuse)
+        app = Flask(__name__)
+        app.config["OPENAI_API_KEY"] = "k"
+        with app.app_context(), caplog.at_level(logging.WARNING):
+            assert user_purge._cancel_provider_batch(
+                "openai:gpt-x", "b-1", keep_results=True,
+                where="profile build") == "RuntimeError"
+        assert "profile build: provider cancel of batch b-1" in caplog.text
+        assert "user purge" not in caplog.text
+
+    def test_a_batch_loore_cancelled_is_a_warning_not_an_error(
+            self, monkeypatch, caplog):
+        _fake_openai(monkeypatch, _batch(
+            status="cancelled", completed=0, input_file_id="file-in"))
+        with caplog.at_level(logging.WARNING):
+            batch_check_and_collect({KEY: "b-1"}, KEYS, cancelled={"b-1"})
+        ours = [r for r in caplog.records if "b-1 ended" in r.getMessage()]
+        assert ours and all(r.levelno == logging.WARNING for r in ours)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            batch_check_and_collect({KEY: "b-1"}, KEYS)
+        assert any(r.levelno == logging.ERROR and "b-1 ended" in
+                   r.getMessage() for r in caplog.records)
+
 
 # ── Review of #671: uploads a refused create leaves, given-up batches, ──
 # ── and the task's soft time limit ────────────────────────────────────

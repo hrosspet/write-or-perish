@@ -13,8 +13,10 @@ made once with the reply's TTS model and voice and kept on disk:
 ``<AUDIO_STORAGE_PATH>/shared/announcements/<variant>-<key>.mp3`` with a
 ``.json`` holding its duration. *key* hashes the TTS model, the voice and
 the text, so a change of any of them makes a new clip on the next request
-(the old file stays, unused). The text is no one's content, so the file is
-not encrypted. Making a clip is billed to the user whose request made it.
+(the old file stays, unused): switching TTS_ENGINE to the realtime engine
+makes each clip once more (#848). The text is no one's content, so the
+file is not encrypted. Making a clip is billed to the user whose request
+made it.
 
 When a clip can't be made (no TTS key, a provider error) the answer has no
 clip: the reply plays alone, and the dialog and the record block work as
@@ -81,27 +83,32 @@ class Clip:
 
 
 def _tts_settings():
-    """The reply's TTS model and voice (tasks/tts.py)."""
-    from backend.tasks.tts import TTS_MODEL, TTS_VOICE
-    return TTS_MODEL, TTS_VOICE
+    """The reply's TTS model and voice: the configured engine's
+    (tasks/tts.speech_settings, #848). With the Speech API engine these
+    are what they always were, so its clips keep their keys; the realtime
+    engine's model and voice make new keys, so each clip is made once
+    more with the new voice."""
+    from backend.tasks.tts import speech_settings
+    _engine, model, voice = speech_settings()
+    return model, voice
 
 
-def _synthesize(text, path):
-    """One TTS call to *path*, as the reply's chunks are made; returns the
-    audio's seconds. Raises when there is no TTS key or the call fails."""
-    from openai import OpenAI
-    from backend.tasks.tts import synthesize_to_file
+def _synthesize(text, path, user_id):
+    """The clip made into *path* by the configured speech engine, as the
+    reply's chunks are made; returns the audio's seconds. The engine
+    records the cost, billed to *user_id*. Raises when there is no TTS
+    key or the speech fails."""
+    from backend.tasks.tts import open_speech_engine
     from backend.utils.api_keys import get_openai_chat_key
     api_key = get_openai_chat_key(current_app.config)
     if not api_key:
         raise RuntimeError("no TTS key")
-    segment = synthesize_to_file(OpenAI(api_key=api_key), text, path)
+    engine = open_speech_engine(api_key, user_id)
+    try:
+        segment = engine.synthesize(text, path)
+    finally:
+        engine.close()
     return len(segment) / 1000.0
-
-
-def _log_cost(user_id, seconds):
-    from backend.tasks.tts import log_tts_cost
-    log_tts_cost(user_id, seconds)
 
 
 def _clip_dir():
@@ -116,9 +123,12 @@ def clip_key(variant, kind=ANNOUNCEMENT):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def ensure_clip(variant, user_id, kind=ANNOUNCEMENT):
+def ensure_clip(variant, user_id, kind=ANNOUNCEMENT, make=True):
     """The cached clip of *variant*, made now if there is none yet; None
-    when it can't be made (logged)."""
+    when it can't be made (logged). *make* False: only a clip already on
+    disk, never a speech request (an account whose Default AI usage is
+    None sends nothing to a provider; serving a stored file is not a
+    request)."""
     texts = _texts(kind)
     if variant not in texts:
         return None
@@ -138,25 +148,27 @@ def ensure_clip(variant, user_id, kind=ANNOUNCEMENT):
         except (ValueError, KeyError, TypeError, OSError):
             logger.warning("Spoken clip %s: unreadable duration; making it "
                            "again", path.name)
+    if not make:
+        return None
     folder.mkdir(parents=True, exist_ok=True)
     # Written aside and moved in place: two first requests at once each
     # make a whole file, and a reader never sees half of one.
     tmp = folder / f".{name}-{uuid.uuid4().hex}.mp3"
     try:
-        duration = _synthesize(texts[variant], tmp)
+        duration = _synthesize(texts[variant], tmp, user_id)
     except Exception as e:  # noqa: BLE001 - the reply plays alone
         tmp.unlink(missing_ok=True)
         logger.warning("Spoken clip %s (%s) could not be made: %s",
                        variant, kind, type(e).__name__)
         return None
-    _log_cost(user_id, duration)
     meta.write_text(json.dumps({"duration": duration}))
     os.replace(tmp, path)
     return Clip(variant, key, path, duration, kind)
 
 
-def ensure_refusal_clip(code, user_id):
+def ensure_refusal_clip(code, user_id, make=True):
     """The cached clip of the refusal *code* (utils/voice_refusals), made
-    now if there is none yet; None for an unknown code or when it can't be
-    made (the clients then say the sentence with the device's speech)."""
-    return ensure_clip(code, user_id, kind=REFUSAL)
+    now if there is none yet (unless *make* is False); None for an unknown
+    code or when it can't be had (the clients then say the sentence with
+    the device's speech)."""
+    return ensure_clip(code, user_id, kind=REFUSAL, make=make)

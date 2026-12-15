@@ -25,7 +25,15 @@ final class AppRouteTests: XCTestCase {
 
     func testWebPaths() {
         XCTAssertEqual(AppRoute.parse("/account#model", environment: env), .account(anchor: "model"))
-        XCTAssertEqual(AppRoute.parse("/import#x-bookmarks", environment: env), .importData(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/import", environment: env), .importData)
+        // The X Bookmarks card moved to References: old notification links and the
+        // X connect callback of a flow started before the move land there.
+        XCTAssertEqual(AppRoute.parse("/import#x-bookmarks", environment: env), .references(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/import?x_connect=ok", environment: env), .references(anchor: "x-bookmarks"))
+        XCTAssertEqual(AppRoute.parse("/references", environment: env), .references(anchor: nil))
+        XCTAssertEqual(AppRoute.parse("/references#clipper", environment: env), .references(anchor: "clipper"))
+        XCTAssertEqual(AppRoute.parse("/references?x_connect=failed", environment: env),
+                       .references(anchor: "x-bookmarks"))
         XCTAssertEqual(AppRoute.parse("/dashboard", environment: env), .profile)
         XCTAssertEqual(AppRoute.parse("/feed", environment: env), .log)
         XCTAssertEqual(AppRoute.parse("/ai-preferences", environment: env), .artifacts(kind: "ai_preferences"))
@@ -104,6 +112,31 @@ final class AppRouteTests: XCTestCase {
 
         router.open(.admin, environment: env, commonsAvailable: false)
         XCTAssertEqual(router.presentedWeb?.kind, .authenticated)
+    }
+
+    /// The Beta walk of 2026-12-12: the web's sign-in card links the Terms and
+    /// the Privacy Policy and the app's had no such link. The sign-in screen's
+    /// "Terms" and "Privacy" (#440) open the public pages in the sheet the About
+    /// links use; a "/terms" or "/privacy" link elsewhere opens the same page
+    /// instead of Home.
+    @MainActor
+    func testTheSignInScreensTermsLinksOpenThePublicPagesInTheAboutSheet() {
+        XCTAssertEqual(AppRoute.parse("/terms", environment: env), .webPage(path: "/terms"))
+        XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
+        let router = Router()
+        router.open(.webPage(path: "/terms"), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/terms")
+        XCTAssertEqual(router.presentedWeb?.kind, .safari, "the sheet Why Loore, Vision and How To open in")
+    }
+
+    /// The first-visit stories (2026-12-14, the web's PR 910): a newcomer from a
+    /// letter is not "back", and email signs in with a link.
+    @MainActor
+    func testTheSignInCardSpeaksToNewcomersAndNamesBothWays() {
+        XCTAssertEqual(SignInView.heading, "Sign in to Loore")
+        XCTAssertEqual(SignInView.subline, "With X, or with a link sent to your email.")
+        XCTAssertEqual(SignInView.xProvidersNote, "Signing in to X with Apple or Google does not work inside the app yet.")
+        XCTAssertTrue(SignInView.xNewAccountNote.hasPrefix("Sign in with X makes a new account"))
     }
 
     /// Review M16: `SFSafariViewController` throws for anything but http(s).

@@ -6,28 +6,21 @@ profile from its public tweets before the person ever writes in Loore,
 by the account lookups (the whitelist, the coverage check), and by Glean,
 which reads the archive's daily bulk export.
 
-Two ways in for accounts and tweets (#688):
+Accounts and tweets come from the Community Archive API v1
+(``API_V1_URL``), with a personal key in ``COMMUNITY_ARCHIVE_API_KEY``
+(#688). Without the key every call raises CommunityArchiveRetired, whose
+message tells the admin to set it; nothing is requested from the old
+Supabase REST API, which the archive retired on 19 November 2026 (#721).
 
-- the Community Archive API v1 (``API_V1_URL``), with a personal key in
-  ``COMMUNITY_ARCHIVE_API_KEY``. Used for every call below whenever the
-  key is set;
-- the public Supabase REST API with the published anon key, which the
-  archive retires on 19 November 2026 (REST_RETIRED_AT). Used while no
-  key is set, as before; from that date its first use in a process logs
-  an ERROR saying the key is needed.
-
-Every function returns the same shape on either path, so callers do not
-know which one answered. A failed request raises what the REST path
-raised (urllib's HTTPError / URLError); CommunityArchiveError stays the
-user-facing problem (several accounts with one username, no snapshot).
+A failed request raises urllib's HTTPError / URLError;
+CommunityArchiveError stays the user-facing problem (several accounts
+with one username, no snapshot).
 
 Stdlib only — the CLI in backend/scripts/fetch_community_archive.py reuses
 it without Loore's dependencies (outside the app the key comes from the
 environment).
 
-REST paging is keyset (``tweet_id > last``), not offset: the REST view
-500s on deep offsets, which is what made large accounts impractical
-before. v1 pages with an opaque cursor.
+v1 pages with an opaque cursor.
 """
 import contextlib
 import email.utils
@@ -48,7 +41,8 @@ from datetime import datetime, timedelta, timezone
 log = logging.getLogger(__name__)
 
 SUPABASE_URL = "https://fabxmporizzqflnftavs.supabase.co"
-# Public anon key, from
+# Public anon key, sent with the nightly export's storage downloads (not the
+# retired REST API), from
 # https://github.com/TheExGenesis/community-archive/blob/main/docs/api-doc.md
 ANON_KEY = (
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
@@ -56,7 +50,6 @@ ANON_KEY = (
     "ImV4cCI6MjAzNzgyMDkxMn0."
     "UIEJiUNkLsW28tBHmG-RQDW-I5JNlJLt62CSk9D_qG8"
 )
-PAGE_SIZE = 1000
 TIMEOUT = 60
 
 # Nightly parquet export (whole corpus: tweets.parquet ~900 MB, profiles
@@ -80,7 +73,7 @@ class CommunityArchiveError(Exception):
     """User-facing problem (unknown handle, API failure)."""
 
 
-# What the admin reads when a lookup or a pre-fill needs the key (#688).
+# What the admin reads when a lookup or a pre-fill needs the key (#688, #721).
 REST_RETIRED_MESSAGE = (
     "The Community Archive retired its old API on 19 November 2026; set "
     "COMMUNITY_ARCHIVE_API_KEY on the server to use its API v1 (see "
@@ -88,9 +81,9 @@ REST_RETIRED_MESSAGE = (
 
 
 class CommunityArchiveRetired(CommunityArchiveError):
-    """No API key, and the REST API is past its retirement date and did not
-    answer usefully: the admin is told to set the key, never that the
-    handle is not in the archive (that cannot be known)."""
+    """No API key (the old REST API is gone): the admin is told to set the
+    key, never that the handle is not in the archive (that cannot be
+    known)."""
 
     def __init__(self):
         super().__init__(REST_RETIRED_MESSAGE)
@@ -106,8 +99,6 @@ class V1BudgetSpent(CommunityArchiveError):
 
 API_V1_URL = "https://analytics.community-archive.org/v1"
 API_KEY_SETTING = "COMMUNITY_ARCHIVE_API_KEY"
-# The archive's docs: the Supabase REST API "is retired on 19 November 2026".
-REST_RETIRED_AT = datetime(2026, 11, 19, tzinfo=timezone.utc)
 V1_TIMEOUT = 30  # seconds per request (the migration guide's client uses 30)
 V1_TWEET_PAGE_LIMIT = 200  # the documented maximum for tweet listings
 # A 429 or 503 is retried after its Retry-After, up to this many tries of
@@ -133,7 +124,6 @@ _sleep = time.sleep  # tests replace it
 # (RateLimit-Remaining: 0), so the next request waits for RateLimit-Reset
 # instead of collecting a 429.
 _v1_not_before = 0.0
-_rest_retired_logged = False
 
 
 def api_key():
@@ -150,32 +140,18 @@ def api_key():
 
 
 def v1_enabled():
-    """Whether calls go to API v1 (a key is set) rather than REST."""
+    """Whether a key is set, so calls can go to API v1."""
     return api_key() is not None
 
 
-def rest_retired(now=None):
-    """No key, and the REST API is past its retirement date."""
-    now = now or datetime.now(timezone.utc)
-    return now >= REST_RETIRED_AT and not v1_enabled()
-
-
-def _warn_if_rest_retired(now=None):
-    """The REST path is about to be used: from REST_RETIRED_AT on, say once
-    per process, at ERROR (so Sentry reports it), that it is gone and the
-    pre-fill needs the key. Before that date, silent."""
-    global _rest_retired_logged
-    if _rest_retired_logged:
-        return
-    now = now or datetime.now(timezone.utc)
-    if now < REST_RETIRED_AT:
-        return
-    _rest_retired_logged = True
-    log.error(
-        "Community Archive: the archive retired its Supabase REST API on "
-        "%s and %s is not set, so the pre-fill and the archive account "
-        "lookups fail. Set the key (see docs/LOCAL-DEV.md).",
-        REST_RETIRED_AT.date().isoformat(), API_KEY_SETTING)
+def require_key():
+    """The key, or CommunityArchiveRetired (its message tells the admin to
+    set it). Every archive call starts here, so without a key nothing is
+    requested from anywhere."""
+    key = api_key()
+    if not key:
+        raise CommunityArchiveRetired()
+    return key
 
 
 def _seconds_header(headers, name, default):
@@ -239,9 +215,7 @@ def _v1_get(path, params=None, timeout=None, on_request=None):
     failure past the retries raises urllib's HTTPError or URLError (or the
     socket's error), as the REST calls did. The key travels only in the
     Authorization header and is never logged."""
-    key = api_key()
-    if not key:
-        raise CommunityArchiveError(f"{API_KEY_SETTING} is not set")
+    key = require_key()
     query = urllib.parse.urlencode(
         {k: v for k, v in (params or {}).items() if v is not None})
     url = f"{API_V1_URL}{path}" + (f"?{query}" if query else "")
@@ -327,15 +301,17 @@ def _v1_pages(path, params, timeout=None, on_request=None):
 
 
 def v1_account_tweets_page(account_id, cursor=None, order="asc",
-                           limit=V1_TWEET_PAGE_LIMIT, timeout=None):
+                           limit=V1_TWEET_PAGE_LIMIT, timeout=None,
+                           on_request=None):
     """One page of an account's v1 timeline: (rows, next_cursor). The
     ``limit`` is the same on every page of one read (whether a cursor takes
     another limit is not documented). An account v1 does not know is an
-    empty last page, like an unknown id on REST."""
+    empty last page, like an unknown id on REST. ``on_request`` as in
+    _v1_get (called before every HTTP request, retries included)."""
     try:
         page = _v1_get(f"/accounts/{_v1_account_path(account_id)}/tweets",
                        {"order": order, "limit": limit, "cursor": cursor},
-                       timeout=timeout)
+                       timeout=timeout, on_request=on_request)
     except urllib.error.HTTPError as e:
         if e.code == 404 and cursor is None:
             return [], None
@@ -370,57 +346,25 @@ def _v1_account_path(account_id):
     return account_id
 
 
-def _get(table, params, timeout=None):
-    _warn_if_rest_retired()
-    query = urllib.parse.urlencode(params)
-    req = urllib.request.Request(
-        f"{SUPABASE_URL}/rest/v1/{table}?{query}",
-        headers={"apikey": ANON_KEY, "Authorization": f"Bearer {ANON_KEY}"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout or TIMEOUT) as resp:
-        return json.load(resp)
-
-
 def fetch_account(handle, timeout=None):
     """{account_id, username, account_display_name, num_tweets} for the one
     archive account whose username equals ``handle`` (case-insensitively),
-    or None. Raises CommunityArchiveError when several accounts match.
+    or None. Raises CommunityArchiveError when several accounts match, and
+    CommunityArchiveRetired without a key.
 
-    The REST filter is ``ilike``, whose ``_`` and ``%`` are wildcards, so
-    ``jane_doe`` also fetches ``jane1doe``; rows are therefore matched
-    exactly here, never taken as returned. Loore keys X logins on the id
-    this returns, so a look-alike's id would let that other X user into
-    the account. Same exact rule as fetch_account_parquet. API v1's
-    ``usernames`` lookup is exact and case-insensitive; its rows go
-    through the same check, several matches included."""
+    API v1's ``usernames`` lookup is exact and case-insensitive; its rows
+    are still matched exactly here, never taken as returned. Loore keys X
+    logins on the id this returns, so a look-alike's id would let that
+    other X user into the account. Same exact rule as
+    fetch_account_parquet."""
+    require_key()
     handle = (handle or "").strip().lstrip("@")
-    # X handles are [A-Za-z0-9_]; anything else cannot be in the archive,
-    # and "*" / "%" would be wildcards in the filter below.
+    # X handles are [A-Za-z0-9_]; anything else cannot be in the archive.
     if not _HANDLE_RE.fullmatch(handle):
         return None
-    retired = False
-    if v1_enabled():
-        rows = [_v1_account_row(a) for a in (_v1_get(
-            "/accounts", {"usernames": handle},
-            timeout=timeout).get("data") or [])]
-    else:
-        # Past the retirement date a REST failure, or no match, says the
-        # key is needed (CommunityArchiveRetired), never "not in the
-        # archive": a retired API that answers [] proves nothing.
-        retired = rest_retired()
-        try:
-            rows = _get("all_account", {
-                # "_" is ilike's single-character wildcard: escaped, or
-                # "_____" matches every five-letter username and can
-                # overrun the server's row cap, dropping the exact match
-                # or hiding a duplicate.
-                "username": "ilike." + handle.replace("_", "\\_"),
-                "select": "account_id,username,account_display_name,num_tweets,created_via",
-            }, **({"timeout": timeout} if timeout else {}))
-        except Exception as e:
-            if retired:
-                raise CommunityArchiveRetired() from e
-            raise
+    rows = [_v1_account_row(a) for a in (_v1_get(
+        "/accounts", {"usernames": handle},
+        timeout=timeout).get("data") or [])]
     exact = {}
     for row in rows:
         if (row.get("username") or "").lower() == handle.lower():
@@ -429,44 +373,19 @@ def fetch_account(handle, timeout=None):
         raise CommunityArchiveError(
             f"@{handle}: {len(exact)} Community Archive accounts have exactly "
             "that username; refusing to guess which one")
-    if not exact and retired:
-        raise CommunityArchiveRetired()
     return next(iter(exact.values()), None)
 
 
-def iter_tweets(account_id, page_size=PAGE_SIZE, on_page=None, timeout=None):
-    """Yield enriched_tweets rows for an account in tweet_id order, one page
-    at a time (memory = one page). ``on_page(fetched_so_far)`` is called
-    after each page for progress reporting. Keyed on the account id, not
-    the username: a username filter is ``ilike`` (``_`` is a wildcard) and
-    could pull a look-alike account's tweets into the wrong archive.
-
-    With an API key the rows come from v1's account timeline (oldest
-    first, ``page_size`` capped at V1_TWEET_PAGE_LIMIT), the same fields
-    under the same names; an account v1 does not know yields nothing,
-    like an unknown id on REST."""
-    if v1_enabled():
-        yield from _iter_tweets_v1(account_id, page_size, on_page, timeout)
-        return
-    last_id, fetched = None, 0
-    while True:
-        params = {
-            "account_id": f"eq.{account_id}",
-            "order": "tweet_id.asc",
-            "limit": page_size,
-        }
-        if last_id is not None:
-            params["tweet_id"] = f"gt.{last_id}"
-        rows = _get("enriched_tweets", params, **({"timeout": timeout} if timeout else {}))
-        for row in rows:
-            yield row
-        fetched += len(rows)
-        if rows:
-            last_id = rows[-1]["tweet_id"]
-        if on_page:
-            on_page(fetched)
-        if len(rows) < page_size:
-            return
+def iter_tweets(account_id, page_size=200, on_page=None, timeout=None):
+    """Yield enriched_tweets-shaped rows for an account, oldest first, one
+    page at a time (memory = one page). ``on_page(fetched_so_far)`` is
+    called after each page for progress reporting. Keyed on the account
+    id, not the username, so a look-alike account's tweets cannot land in
+    the wrong archive. ``page_size`` is capped at V1_TWEET_PAGE_LIMIT; an
+    account v1 does not know yields nothing. Raises
+    CommunityArchiveRetired without a key."""
+    require_key()
+    yield from _iter_tweets_v1(account_id, page_size, on_page, timeout)
 
 
 def _iter_tweets_v1(account_id, page_size, on_page, timeout):
@@ -722,6 +641,50 @@ def fetch_account_parquet(handle, snapshot_dir):
         ["account_id", "username", "account_display_name", "num_tweets"], row))
 
 
+def snapshot_holds_account(account_id, snapshot_dir):
+    """Whether the cached export holds tweets of the account with this X
+    id (A.202: what Loore knows before it asks a person whether to fill
+    their account from their tweets). The account's row in
+    profiles.parquet first (~130 KB), and only when it is there one of its
+    rows in tweets.parquet (a filtered scan of the account_id column that
+    stops at the first match). Returns True or False; reads no text and
+    counts nothing. None when no export is cached."""
+    if not snapshot_export_id(snapshot_dir):
+        return None
+    account_id = str(account_id)
+    with _snapshot_lock(snapshot_dir, shared=True):
+        con, tweets, profiles = _duckdb(snapshot_dir)
+        member = con.execute(
+            "select 1 from read_parquet(?) "
+            "where cast(account_id as varchar) = ? limit 1",
+            [profiles, account_id]).fetchone()
+        if not member:
+            return False
+        row = con.execute(
+            "select 1 from read_parquet(?) "
+            "where cast(account_id as varchar) = ? limit 1",
+            [tweets, account_id]).fetchone()
+    return bool(row)
+
+
+def v1_holds_account(account_id, timeout):
+    """Whether API v1 has tweets of the account with this X id: one
+    timeline page of one tweet (v1_account_tweets_page), within *timeout*
+    seconds for the whole call, retries included. Only whether the page
+    has a row is kept. Raises CommunityArchiveRetired without a key, and
+    urllib's errors when the archive cannot be asked."""
+    rows, _cursor = v1_account_tweets_page(account_id, limit=1,
+                                           timeout=timeout)
+    return bool(rows)
+
+
+def snapshot_read_lock(snapshot_dir):
+    """Hold the cached export still while it is read (the readers' shared
+    lock, _snapshot_lock): a swap to a newer export waits until the read is
+    done. The pre-fill's scan of one account holds it (#712)."""
+    return _snapshot_lock(snapshot_dir, shared=True)
+
+
 def iter_tweets_parquet(account_id, snapshot_dir, batch=1000, on_page=None):
     """Yield enriched_tweets-shaped rows for an account from the snapshot,
     in tweet_id order, ``batch`` rows in memory at a time.
@@ -757,28 +720,10 @@ def iter_tweets_parquet(account_id, snapshot_dir, batch=1000, on_page=None):
 
 # ── coverage check (before paying for an import) ──────────────────────────
 
-CHECK_SCAN_LIMIT = 20000  # rows the REST summary will walk before giving up on detail
-# Rows the v1 summary walks (V1_CHECK_SCAN_LIMIT / 200 = 10 requests): v1
+# Rows the summary walks (V1_CHECK_SCAN_LIMIT / 200 = 10 requests): v1
 # has no count, so without a cap the admin's check would page through a
 # whole large account, at 60 requests a minute, inside a web request.
 V1_CHECK_SCAN_LIMIT = 2000
-
-
-def count_archived(account_id):
-    """Exact number of tweets the archive holds for an account — from the
-    Content-Range header, independent of paging. None when unknown: API
-    v1 has no count (#688), so with a key this is always None, which every
-    caller already reads as "unknown"."""
-    if v1_enabled():
-        return None
-    _warn_if_rest_retired()
-    req = urllib.request.Request(
-        f"{SUPABASE_URL}/rest/v1/tweets?account_id=eq.{account_id}&select=tweet_id",
-        headers={"apikey": ANON_KEY, "Authorization": f"Bearer {ANON_KEY}",
-                 "Prefer": "count=exact", "Range": "0-0"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        total = (resp.headers.get("Content-Range") or "/").split("/")[-1]
-    return int(total) if total.isdigit() else None
 
 
 def _summarize_rows(rows):
@@ -801,11 +746,11 @@ def _summarize_rows(rows):
             "est_tokens": chars // 4}
 
 
-def coverage_summary(handle, snapshot_dir=None, scan_limit=CHECK_SCAN_LIMIT):
+def coverage_summary(handle, snapshot_dir=None):
     """What the archive actually holds for a handle, so a pre-fill can be
     judged before it runs. Reads a cached parquet snapshot when one is
-    given and the account is in it; otherwise walks the REST view (up to
-    ``scan_limit`` rows — beyond that only the exact count is reported).
+    given and the account is in it; otherwise walks the account's tweets
+    through API v1 (up to V1_CHECK_SCAN_LIMIT rows — beyond that no detail).
 
     Returns None for unknown handles; else {account_id, username,
     account_num_tweets, ingestion, archived, retweets, replies, originals,
@@ -821,7 +766,6 @@ def coverage_summary(handle, snapshot_dir=None, scan_limit=CHECK_SCAN_LIMIT):
         "account_num_tweets": account.get("num_tweets") or 0,
         "ingestion": account.get("created_via"),
     }
-    archived = count_archived(account["account_id"])
     if snapshot_dir and snapshot_export_id(snapshot_dir):
         con, tweets, _ = _duckdb(snapshot_dir)
         row = con.execute(
@@ -837,37 +781,21 @@ def coverage_summary(handle, snapshot_dir=None, scan_limit=CHECK_SCAN_LIMIT):
             out.update({"archived": n, "retweets": rt, "replies": rp,
                         "originals": n - rt - rp, "est_tokens": chars // 4,
                         "detail_source": "parquet"})
-            # The live archive may hold more than the nightly snapshot.
-            if archived is not None and archived > n:
-                out["archived_live"] = archived
             return out
-    if archived is not None and archived > scan_limit:
-        out.update({"archived": archived, "retweets": None, "replies": None,
-                    "originals": None, "est_tokens": None,
-                    "detail_source": "count_only"})
-        return out
-    if v1_enabled():
-        # No count to decide by: walk at most V1_CHECK_SCAN_LIMIT rows; an
-        # account with more reports no detail, like count_only above but
-        # without the count v1 does not give.
-        limit = min(scan_limit, V1_CHECK_SCAN_LIMIT)
-        rows = []
-        for row in iter_tweets(account["account_id"],
-                               page_size=V1_TWEET_PAGE_LIMIT):
-            rows.append(row)
-            if len(rows) > limit:
-                out.update({"archived": None, "retweets": None,
-                            "replies": None, "originals": None,
-                            "est_tokens": None,
-                            "detail_source": "too_many_to_scan"})
-                return out
-        out.update(_summarize_rows(rows))
-        out["detail_source"] = "api-v1"
-        return out
-    out.update(_summarize_rows(iter_tweets(account["account_id"])))
-    out["detail_source"] = "rest"
-    if archived is not None and archived != out["archived"]:
-        out["archived_live"] = archived
+    # No count to decide by: walk at most V1_CHECK_SCAN_LIMIT rows; an
+    # account with more reports no detail.
+    rows = []
+    for row in iter_tweets(account["account_id"],
+                           page_size=V1_TWEET_PAGE_LIMIT):
+        rows.append(row)
+        if len(rows) > V1_CHECK_SCAN_LIMIT:
+            out.update({"archived": None, "retweets": None,
+                        "replies": None, "originals": None,
+                        "est_tokens": None,
+                        "detail_source": "too_many_to_scan"})
+            return out
+    out.update(_summarize_rows(rows))
+    out["detail_source"] = "api-v1"
     return out
 
 
@@ -885,8 +813,30 @@ def snapshot_newest_tweet_at(snapshot_dir):
     return row[0] if row else None
 
 
+def count_recent_tweets(snapshot_dir, days=1):
+    """How many tweets the last ``days`` days of the cached snapshot hold,
+    counted as a render windows them (back from the newest tweet, retweets
+    dropped), before anything of the reader's is left out. None when no
+    snapshot is cached."""
+    if not snapshot_export_id(snapshot_dir):
+        return None
+    with _snapshot_lock(snapshot_dir, shared=True):
+        newest = snapshot_newest_tweet_at(snapshot_dir)
+        if not newest:
+            return None
+        con, tweets, _ = _duckdb(snapshot_dir)
+        row = con.execute(
+            "select count(*) from read_parquet(?) t "
+            "where (t.created_at at time zone 'UTC') "
+            "> (?::TIMESTAMP - to_days(?)) "
+            "and t.full_text not like 'RT @%'",
+            [tweets, newest, int(days)]).fetchone()
+    return int(row[0]) if row else None
+
+
 def render_recent_tweets(snapshot_dir, days=1, exclude_usernames=(),
-                         include_usernames=None, exclude_tweet_ids=()):
+                         include_usernames=None, exclude_tweet_ids=(),
+                         skip_tweet_ids=()):
     """The last ``days`` days of the whole Community Archive corpus as
     prompt text: one ``# Tweets by <user>`` section per account, one
     ``[#n] text`` line per tweet in time order, retweets dropped like
@@ -910,15 +860,21 @@ def render_recent_tweets(snapshot_dir, days=1, exclude_usernames=(),
     reader has already read (any tweet they marked read, #352), which
     must never reach the model as candidates again; how many fell in the
     window is reported as ``excluded`` in stats and named in the header.
+    ``skip_tweet_ids`` drops those tweets too: what earlier gleanings in
+    the same thread already read of this window (#717), so a Glean again
+    reads the older tweets that remain. Counted apart (``skipped``) and
+    named in the header; a tweet in both sets counts as read.
 
-    Returns (text, stats, refs) — stats: {export_id, window_start,
+    Returns (text, stats, refs) — stats: {export_id, days, window_start,
     window_end (UTC 'YYYY-MM-DD HH:MM'), window_start_at, window_end_at
-    (datetimes), tweets, accounts, excluded, scope}; refs: {n: {username,
-    tweet_id, text, posted_at}} — everything a pick needs to become a
-    saved reference. The render is deterministic for a snapshot and an
-    exclusion set (ordered by username, time, id); neither is stable over
-    a batch's lifetime, which is why the submit pins the numbering (see
-    FeedRender) instead of re-rendering on collect.
+    (datetimes), tweets, accounts, excluded, skipped, scope}; refs: {n:
+    {username, tweet_id, text, posted_at}} — everything a pick needs to
+    become a saved reference. The render is deterministic for a snapshot
+    and an exclusion set (ordered by username, time, id); neither is
+    stable over a batch's lifetime, which is why the submit pins the
+    numbering (see FeedRender) instead of re-rendering on collect. A
+    Glean sends only the newest of these tweets that fit its prompt
+    (newest_that_fit).
     Raises CommunityArchiveError when no snapshot is cached (this PoC
     never downloads one in the request path — a day's render must not
     wait on a 900 MB download)."""
@@ -934,13 +890,15 @@ def render_recent_tweets(snapshot_dir, days=1, exclude_usernames=(),
         included = sorted({(u or "").strip().lstrip("@").lower()
                            for u in include_usernames if u}) or ["\0"]
     seen = {str(i) for i in exclude_tweet_ids if i}
+    skip = {str(i) for i in skip_tweet_ids if i} - seen
     with _snapshot_lock(snapshot_dir, shared=True):
         return _render_recent_tweets(
-            snapshot_dir, export_id, newest, days, excluded, included, seen)
+            snapshot_dir, export_id, newest, days, excluded, included, seen,
+            skip)
 
 
 def _render_recent_tweets(snapshot_dir, export_id, newest, days, excluded,
-                          included, seen):
+                          included, seen, skip=frozenset()):
     con, tweets, profiles = _duckdb(snapshot_dir)
     # Window bound computed in Python: duckdb can't correlate a subquery
     # through the outer join, and a naive-UTC comparison keeps the
@@ -970,11 +928,59 @@ def _render_recent_tweets(snapshot_dir, export_id, newest, days, excluded,
         + "order by lower(coalesce(p.username, t.account_id)), t.created_at, "
         "t.tweet_id",
         params)
+    skipped_tweets = 0
+    entries = []
+    while True:
+        rows = cur.fetchmany(2000)
+        if not rows:
+            break
+        for username, tweet_id, text, posted, display_name in rows:
+            if str(tweet_id) in seen:
+                excluded_tweets += 1
+                continue
+            if str(tweet_id) in skip:
+                skipped_tweets += 1
+                continue
+            entries.append({
+                "username": username, "tweet_id": str(tweet_id),
+                "text": (text or "").strip(),
+                "posted_at": datetime.strptime(posted, "%Y-%m-%d %H:%M:%S")
+                if posted else None,
+                "display_name": _clean_display_name(display_name),
+            })
+    end = datetime.strptime(newest, "%Y-%m-%d %H:%M:%S")
+    start = end - timedelta(days=int(days))
+    meta = {"export_id": export_id, "days": int(days),
+            "window_start": start.strftime("%Y-%m-%d %H:%M"),
+            "window_end": end.strftime("%Y-%m-%d %H:%M"),
+            "window_start_at": start, "window_end_at": end,
+            "excluded": excluded_tweets, "skipped": skipped_tweets,
+            "scope": "follows" if included is not None else "all"}
+    return _format_render(entries, meta)
+
+
+# What the header of a part of a render adds (#717): the list is the
+# newest of the window's tweets that fit a Glean's prompt.
+_PART_NOTE = ("This list holds the newest {tweets} of them, by {accounts} "
+              "accounts, posted from {start} to {end} UTC; the older ones "
+              "are left for a later read.")
+
+
+def _format_render(entries, meta, whole=None):
+    """The render's text, stats and refs for *entries* (dicts with
+    username, tweet_id, text, posted_at, display_name), in render order:
+    by username, then time. *meta*: the window (export_id, days,
+    window_start / window_end as 'YYYY-MM-DD HH:MM' and their datetimes
+    window_start_at / window_end_at), the tweets left out (excluded: read
+    by the reader; skipped: read by earlier gleanings in the thread) and
+    the scope. *whole* (newest_that_fit): {"tweets", "accounts"} of the
+    whole render this list is a part of; the header then names both, and
+    stats carry the part's posting times. Without it the text is byte for
+    byte what the render made before #717."""
     sections = []
     body = []
     current = None
     count = 0
-    total = 0
     refs = {}
 
     def flush():
@@ -987,55 +993,157 @@ def _render_recent_tweets(snapshot_dir, export_id, newest, days, excluded,
         sections.append("---")
         sections.append("")
 
-    while True:
-        rows = cur.fetchmany(2000)
-        if not rows:
-            break
-        for username, tweet_id, text, posted, display_name in rows:
-            if str(tweet_id) in seen:
-                excluded_tweets += 1
-                continue
-            if username != current:
-                flush()
-                current, count, body = username, 0, []
-            count += 1
-            total += 1
-            text = (text or "").strip()
-            refs[total] = {
-                "username": username, "tweet_id": str(tweet_id),
-                "text": text,
-                "posted_at": datetime.strptime(posted, "%Y-%m-%d %H:%M:%S")
-                if posted else None,
-                "display_name": _clean_display_name(display_name),
-            }
-            body.append(f"[#{total}] {text}")
-            body.append("")
+    for entry in entries:
+        username = entry.get("username")
+        if username != current:
+            flush()
+            current, count, body = username, 0, []
+        count += 1
+        n = len(refs) + 1
+        refs[n] = dict(entry)
+        body.append(f"[#{n}] {entry.get('text') or ''}")
+        body.append("")
     flush()
+    total = len(refs)
     accounts = sum(1 for line in sections if line.startswith("# Tweets by "))
-    end = datetime.strptime(newest, "%Y-%m-%d %H:%M:%S")
-    start = end - timedelta(days=int(days))
-    newest = end.strftime("%Y-%m-%d %H:%M")
-    window_start = start.strftime("%Y-%m-%d %H:%M")
-    scope_note = (" Only accounts the reader follows." if included is not None
+    days = int(meta.get("days") or 1)
+    excluded = int(meta.get("excluded") or 0)
+    skipped = int(meta.get("skipped") or 0)
+    scope = meta.get("scope") or "all"
+    scope_note = (" Only accounts the reader follows." if scope == "follows"
                   else "")
-    seen_note = (f" {excluded_tweets} tweets the reader had already read "
+    seen_note = (f" {excluded} tweets the reader had already read "
                  "are left out."
-                 if excluded_tweets else "")
+                 if excluded else "")
+    skip_note = (f" {skipped} tweets of this window were in the earlier "
+                 "reads of this conversation and are left out."
+                 if skipped else "")
+    shown_total, shown_accounts = total, accounts
+    part_note = ""
+    posted = [e["posted_at"] for e in entries if e.get("posted_at")]
+    if whole:
+        shown_total = whole.get("tweets", total)
+        shown_accounts = whole.get("accounts", accounts)
+        part_note = " " + _PART_NOTE.format(
+            tweets=total, accounts=accounts,
+            start=min(posted).strftime("%Y-%m-%d %H:%M") if posted else "?",
+            end=max(posted).strftime("%Y-%m-%d %H:%M") if posted else "?")
     header = (
-        f"# Community Archive — tweets from {window_start} to {newest} UTC "
-        f"(last {int(days)} day(s) of export {export_id}): {total} tweets "
-        f"by {accounts} accounts, retweets omitted.{scope_note}{seen_note} "
+        f"# Community Archive — tweets from {meta.get('window_start')} to "
+        f"{meta.get('window_end')} UTC (last {days} day(s) of export "
+        f"{meta.get('export_id')}): {shown_total} tweets by {shown_accounts} "
+        f"accounts, retweets omitted.{scope_note}{seen_note}{skip_note}"
+        f"{part_note} "
         "Each tweet is numbered, and a pick names its tweet by that "
         "number. The numbers belong to this list alone and the reader "
         "never sees them: in the verdict and the quote-tweets, name a "
         "tweet by its author, never by its number.")
     text = "\n".join([header, ""] + sections).rstrip() + "\n"
-    stats = {"export_id": export_id, "window_start": window_start,
-             "window_end": newest, "window_start_at": start,
-             "window_end_at": end, "tweets": total, "accounts": accounts,
-             "excluded": excluded_tweets,
-             "scope": "follows" if included is not None else "all"}
+    stats = {"export_id": meta.get("export_id"), "days": days,
+             "window_start": meta.get("window_start"),
+             "window_end": meta.get("window_end"),
+             "window_start_at": meta.get("window_start_at"),
+             "window_end_at": meta.get("window_end_at"),
+             "tweets": total, "accounts": accounts,
+             "excluded": excluded, "skipped": skipped, "scope": scope}
+    if whole:
+        stats["window_tweets"] = shown_total
+    if whole or skipped:
+        # A part of the window: the newest that fit, or what the earlier
+        # reads in the thread left. When its tweets were posted.
+        stats["page_start_at"] = min(posted) if posted else None
+        stats["page_end_at"] = max(posted) if posted else None
     return text, stats, refs
+
+
+def _newest_first_key(ref):
+    """Sort key putting the newest tweet first (with reverse=True): its
+    time, then its id as a number (ids grow with time), then as text."""
+    tweet_id = str(ref.get("tweet_id") or "")
+    return (ref.get("posted_at") or datetime.min,
+            int(tweet_id) if tweet_id.isdigit() else -1, tweet_id)
+
+
+def newest_that_fit(text, stats, refs, room, count):
+    """The newest tweets of a render (render_recent_tweets' *text*,
+    *stats*, *refs*) whose list fits *room* tokens as *count* (a function
+    text -> tokens) counts them (#717): a Glean takes as many of the
+    window's tweets as its prompt has room for, newest first, instead of
+    the whole day. Returns:
+
+    - the render itself, unchanged, when all of it fits;
+    - else a render of its own of the newest tweets that fit (numbered
+      afresh, grouped as the render groups them), its header naming how
+      many of the window's tweets it holds and when they were posted;
+      its stats add window_tweets (the whole render's count) and
+      page_start_at / page_end_at (the oldest and newest tweet in it);
+    - None when not even the newest tweet fits.
+
+    The newest tweets are taken in order and the list stops at the first
+    one that does not fit, so the next Glean reads on from there. Each
+    tweet's cost is estimated (its text, its number, a section header
+    for a new account; the estimate errs high), then the list is counted
+    as rendered: when it has room left, more tweets are taken at the
+    estimate scaled by what the count found, and the list is counted
+    again and cut until it fits."""
+    if room is None or room <= 0:
+        return None
+    if not refs:
+        return (text, stats, refs) if count(text) <= room else None
+    width = len(str(len(refs)))
+    line_cost = count("[#" + "9" * width + "] ") + 1
+    order = sorted(refs, key=lambda n: _newest_first_key(refs[n]),
+                   reverse=True)
+    meta = dict(stats or {})
+    whole = {"tweets": len(refs),
+             "accounts": int(meta.get("accounts") or 0)}
+    header_cost = count(_format_render([], meta, whole={
+        "tweets": 10 ** width, "accounts": 10 ** width})[0]) + 4 * width
+    accounts = set()
+    chosen = []
+
+    def take(used, scale=1.0):
+        """Take tweets in order after those chosen while the estimate,
+        from *used* on, stays within room. Returns the estimate."""
+        for n in order[len(chosen):]:
+            ref = refs[n]
+            cost = count(ref.get("text") or "") + line_cost
+            username = ref.get("username")
+            if username not in accounts:
+                cost += count(f"# Tweets by {username} (Community Archive) "
+                              f"— {'9' * width} tweets") + 3
+            if used + cost * scale > room:
+                break
+            used += cost * scale
+            chosen.append(n)
+            accounts.add(username)
+        return used
+
+    estimated = take(header_cost)
+    if len(chosen) == len(order) and count(text) <= room:
+        return text, stats, refs
+
+    def render():
+        entries = [refs[n] for n in sorted(chosen)]
+        rendered = _format_render(entries, meta, whole=whole)
+        return rendered, count(rendered[0])
+
+    if not chosen:
+        return None
+    rendered, tokens = render()
+    if len(chosen) < len(order) and tokens < room and estimated > 0:
+        taken = len(chosen)
+        take(tokens, scale=min(1.0, tokens / estimated))
+        if len(chosen) > taken:
+            rendered, tokens = render()
+    while tokens > room:
+        per_tweet = tokens / len(chosen)
+        cut = max(1, int((tokens - room) / per_tweet) + 1)
+        del chosen[-cut:]
+        if not chosen:
+            return None
+        rendered, tokens = render()
+    return rendered
 
 
 def fetch_tweets_by_id(snapshot_dir, tweet_ids):
@@ -1376,73 +1484,117 @@ def ensure_v1_day(snapshot_dir, now=None, timeout=None, on_request=None):
     return window_id, True
 
 
-# ── a pre-fill's read of one account, resumable (#688) ────────────────────
+# ── a pre-fill's read of one account, resumable (#688, #712) ──────────────
 
 # What a pre-fill keeps of each tweet: what to_export_entry reads.
 _V1_PREFILL_COLUMNS = (
     "tweet_id", "created_at", "full_text", "favorite_count", "retweet_count",
     "reply_to_tweet_id", "reply_to_user_id", "reply_to_username")
 
+# A pre-fill reads an account's timeline newest first (#712), the
+# interface's default order: it has read the latest export already, so the
+# read can stop where the export's tweets begin.
+PREFILL_V1_ORDER = "desc"
+# Why a pre-fill's timeline read ended (stage_newer_tweets_v1).
+STOP_KNOWN_PAGE = "known_page"  # a page of tweets the account already has
+STOP_END = "end"                # the timeline's last page
 
-def stage_account_tweets_v1(account_id, stash_dir, run_seconds=None,
-                            on_page=None, clock=time.monotonic):
-    """Page an account's v1 timeline, oldest first, into
-    ``stash_dir/tweets.jsonl``, with the cursor saved in
-    ``stash_dir/progress.json`` after every page. A stash left by an
-    earlier run for the same account (one that failed, or stopped at its
-    time budget) is resumed from its cursor, so no page is read twice; a
-    stash of another account is discarded. After ``run_seconds`` of paging
-    (at least one page) it stops with the progress saved. Returns (done,
-    fetched): done is True once the timeline's last page is staged. A
-    stored cursor the API no longer takes (400) starts the read over,
-    once. ``on_page(fetched)`` after each page."""
+
+def _stage_result(state):
+    return {"done": bool(state.get("done")),
+            "fetched": int(state.get("fetched") or 0),
+            "pages": int(state.get("pages") or 0),
+            "requests": int(state.get("requests") or 0),
+            "stopped": state.get("stopped")}
+
+
+def stage_newer_tweets_v1(account_id, stash_dir, is_known=None,
+                          run_seconds=None, on_page=None,
+                          clock=time.monotonic):
+    """Page an account's v1 timeline newest first into
+    ``stash_dir/tweets.jsonl`` until the first page on which
+    ``is_known(tweet_id)`` holds for every tweet (#712: the pre-fill read
+    the latest export first and assumes everything older is in it), or
+    until the timeline's last page. An empty page proves nothing and never
+    stops the read. Without ``is_known`` the whole timeline is read.
+
+    The cursor and the count of HTTP requests sent (retries included) are
+    saved in ``stash_dir/progress.json`` after every page, and when a
+    request fails. A stash left by an earlier run for the same account and
+    order (one that failed, or stopped at its time budget) is resumed from
+    its cursor, so no page is read twice; any other stash is discarded:
+    another account's, or one left by the oldest-first read before #712,
+    whose cursor belongs to that order. After ``run_seconds`` of paging (at
+    least one page) it stops with the progress saved. A stored cursor the
+    API no longer takes (400) starts the read over, once.
+    ``on_page(fetched)`` is called after each page, its progress saved; it
+    may raise to stop the read.
+
+    Returns {done, fetched, pages, requests, stopped}: done once the read
+    ended; fetched = rows staged; requests over every run of this stash;
+    stopped = STOP_KNOWN_PAGE or STOP_END once done, else None."""
     d = pathlib.Path(stash_dir)
     state = _load_progress(d)
-    if not state or state.get("account_id") != str(account_id):
+    if (not state or state.get("account_id") != str(account_id)
+            or state.get("order") != PREFILL_V1_ORDER):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True)
-        state = {"account_id": str(account_id), "cursor": None,
-                 "fetched": 0, "done": False}
+        state = {"account_id": str(account_id), "order": PREFILL_V1_ORDER,
+                 "cursor": None, "fetched": 0, "pages": 0, "requests": 0,
+                 "done": False, "stopped": None}
         _save_progress(d, state)
     if state.get("done"):
-        return True, int(state.get("fetched") or 0)
+        return _stage_result(state)
     resumed = state.get("cursor")
     started = clock()
+
+    def count_request():
+        state["requests"] = int(state.get("requests") or 0) + 1
+
     with open(d / "tweets.jsonl", "a") as out:
         while True:
             try:
                 rows, next_cursor = v1_account_tweets_page(
-                    account_id, cursor=state.get("cursor"))
-            except urllib.error.HTTPError as e:
-                if e.code == 400 and resumed and state.get("cursor") == resumed:
+                    account_id, cursor=state.get("cursor"),
+                    order=PREFILL_V1_ORDER, on_request=count_request)
+            except BaseException as e:
+                if (isinstance(e, urllib.error.HTTPError) and e.code == 400
+                        and resumed and state.get("cursor") == resumed):
                     log.info("Community Archive API: the stored cursor for "
                              "account %s was refused; reading it again",
                              account_id)
                     out.seek(0)
                     out.truncate()
-                    state.update(cursor=None, fetched=0)
+                    state.update(cursor=None, fetched=0, pages=0)
                     resumed = None
                     _save_progress(d, state)
                     continue
+                _save_progress(d, state)  # the requests it sent count
                 raise
             for row in rows:
                 out.write(json.dumps(
                     {k: row.get(k) for k in _V1_PREFILL_COLUMNS}) + "\n")
             out.flush()
             state["fetched"] = int(state.get("fetched") or 0) + len(rows)
+            state["pages"] = int(state.get("pages") or 0) + 1
             state["cursor"] = next_cursor
-            state["done"] = not next_cursor
+            if (rows and is_known is not None
+                    and all(is_known(str(row.get("tweet_id")))
+                            for row in rows)):
+                state.update(done=True, stopped=STOP_KNOWN_PAGE)
+            elif not next_cursor:
+                state.update(done=True, stopped=STOP_END)
             _save_progress(d, state)
             if on_page:
                 on_page(state["fetched"])
             if state["done"]:
-                return True, state["fetched"]
+                return _stage_result(state)
             if run_seconds is not None and clock() - started >= run_seconds:
-                return False, state["fetched"]
+                return _stage_result(state)
 
 
 def iter_staged_tweets(stash_dir):
-    """The rows stage_account_tweets_v1 staged, in the order read."""
+    """The rows stage_newer_tweets_v1 staged, in the order read."""
     with open(pathlib.Path(stash_dir) / "tweets.jsonl") as f:
         for line in f:
             line = line.strip()

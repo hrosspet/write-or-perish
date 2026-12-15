@@ -266,3 +266,98 @@ test('quoted again after a verdict: the control is empty and the earlier verdict
   expect(screen.getByText(/You rated this good on/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Good quote' })).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('a news glean pick names its outlet and its verdicts the article', () => {
+  render(
+    <ExternalQuoteBubble
+      nodeId={9}
+      showRecommendationFeedback
+      quote={quote({
+        source: 'news_pick', title: 'Battery chemistry', author_name: 'Nature',
+        author_handle: null, url: 'https://news.example/x',
+        recommendation_kind: 'news', intro_verdict: 'good',
+      })}
+    />,
+  );
+  expect(screen.getByText('Battery chemistry')).toBeInTheDocument();
+  expect(screen.getByText('Nature')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open original ↗' })).toBeInTheDocument();
+  // The pick's own pair under the card, naming the article, not a tweet.
+  expect(screen.getByText('The article')).toBeInTheDocument();
+  expect(screen.getByRole('group', { name: 'The article' })).toBeInTheDocument();
+  expect(screen.queryByText('The tweet')).toBeNull();
+});
+
+
+// ── What Loore read (NEWS_GLEAN_V1) ─────────────────────────────────────
+
+test('a news pick says what Loore read: the text and its length', () => {
+  render(
+    <ExternalQuoteBubble
+      nodeId={9}
+      showRecommendationFeedback
+      quote={quote({
+        source: 'news_pick', title: 'Battery chemistry', author_name: 'Nature',
+        author_handle: null, url: 'https://news.example/x',
+        recommendation_kind: 'news',
+        loore_read: { mode: 'text', chars: 4812, reason: null, via: null,
+          discussion_url: null, site: null },
+      })}
+    />,
+  );
+  expect(screen.getByTestId('loore-read'))
+    .toHaveTextContent('What Loore read · 4,812 characters');
+  expect(screen.getByRole('button', { name: 'Open original ↗' })).toBeInTheDocument();
+});
+
+test('a news pick read from its description only says why', () => {
+  render(
+    <ExternalQuoteBubble
+      nodeId={9}
+      showRecommendationFeedback
+      quote={quote({
+        source: 'news_pick', title: 'Battery chemistry', author_name: 'Nature',
+        author_handle: null, url: 'https://news.example/x',
+        recommendation_kind: 'news',
+        loore_read: { mode: 'description', chars: 120,
+          reason: 'this site does not allow programs to read its pages',
+          via: null, discussion_url: null, site: null },
+      })}
+    />,
+  );
+  expect(screen.getByTestId('loore-read')).toHaveTextContent(
+    "What Loore read · the outlet's description only: this site does not allow programs to read its pages.");
+});
+
+test('a World risks pick shows Sentinel’s summary, its discussion and the attribution', () => {
+  render(
+    <ExternalQuoteBubble
+      nodeId={9}
+      showRecommendationFeedback
+      quote={quote({
+        source: 'world_risk_pick', title: 'Strait closed to shipping',
+        author_name: 'reuters.com', author_handle: null,
+        url: 'https://news.example/strait', recommendation_kind: 'risk',
+        intro_verdict: 'good',
+        content: 'Shipping through the strait stopped on Tuesday.',
+        loore_read: { mode: 'summary', chars: 47, reason: null,
+          via: 'Sentinel', discussion_url: 'https://forum.example/t/9',
+          site: 'https://monitor.example' },
+      })}
+    />,
+  );
+  expect(screen.getByText('Strait closed to shipping')).toBeInTheDocument();
+  expect(screen.getByText('reuters.com')).toBeInTheDocument();
+  expect(screen.getByTestId('loore-read')).toHaveTextContent('Summary by Sentinel · via Sentinel');
+  expect(screen.getByRole('link', { name: 'via Sentinel' }))
+    .toHaveAttribute('href', 'https://monitor.example');
+  fireEvent.click(screen.getByRole('button', { name: 'Discussion ↗' }));
+  expect(window.open).toHaveBeenCalledWith('https://forum.example/t/9', '_blank', 'noopener,noreferrer');
+  // Its verdicts name it an item.
+  expect(screen.getByText('The item')).toBeInTheDocument();
+});
+
+test('no line for a reference that is not a glean’s pick of an article', () => {
+  render(<ExternalQuoteBubble quote={quote()} />);
+  expect(screen.queryByTestId('loore-read')).toBeNull();
+});

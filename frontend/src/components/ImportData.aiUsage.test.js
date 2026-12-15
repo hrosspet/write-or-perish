@@ -176,7 +176,7 @@ test('a pick holds for its dialog; the next dialog opens at the account setting 
   expect(confirmBody('/import/confirm').ai_usage).toBe('train');
 });
 
-test('a PDF still asks whose writing it is, with nothing preselected', async () => {
+test('a PDF is imported as the person\'s own writing, with the AI-usage choice', async () => {
   mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
   const pdf = { ...mdAnalyzed.files[0], name: 'P.pdf', source_format: 'pdf', pages: 1, chapters: 1,
     reference: { title: 'P', author: null, date: null, truncated: false, char_cap: 100000 } };
@@ -187,8 +187,8 @@ test('a PDF still asks whose writing it is, with nothing preselected', async () 
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
     target: { files: [new File(['%PDF-1.4'], 'P.pdf', { type: 'application/pdf' })] },
   });
-  await screen.findByText('Whose writing is this?');
-  expect(screen.getByLabelText(/^Mine: import it as my own entries/).checked).toBe(false);
-  expect(screen.getByLabelText(/^Someone else's: save it as a Reference/).checked).toBe(false);
-  expect(screen.getByRole('button', { name: 'Confirm Import' }).disabled).toBe(true);
+  await screen.findByTestId('pdf-own-writing');
+  expect(screen.queryByText('Whose writing is this?')).toBeNull();
+  expect(aiSelect().value).toBe('chat');
+  expect(screen.getByRole('button', { name: 'Confirm Import' }).disabled).toBe(false);
 });

@@ -229,7 +229,8 @@ def test_compose_passes_the_setting_to_every_process_that_queues_tasks():
 
 def test_staging_deploy_starts_the_background_worker():
     workflow = (REPO / ".github" / "workflows" / "deploy-staging.yml").read_text()
-    assert "up -d --build --force-recreate backend celery celery-background" \
+    assert "build --pull backend celery celery-background" in workflow
+    assert "up -d --no-build --force-recreate backend celery celery-background" \
         in workflow
 
 

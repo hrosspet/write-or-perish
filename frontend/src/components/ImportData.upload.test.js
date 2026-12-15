@@ -47,3 +47,41 @@ test('a file that cannot be read shows the cloud-file message and makes no reque
   await waitFor(() => expect(screen.getByText(FILE_READ_MESSAGE)).toBeTruthy());
   expect(mockPost).not.toHaveBeenCalled();
 });
+
+test('the picker offers one Markdown or text file too', () => {
+  render(<ImportData inline />);
+  const input = screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/);
+  expect(input.getAttribute('accept').split(',')).toEqual(
+    expect.arrayContaining(['.zip', '.md', '.txt', '.docx', '.pdf']));
+});
+
+test('one Markdown file goes up with its own time', async () => {
+  mockPost.mockReturnValue(new Promise(() => {}));
+  const md = new File(['# Walk notes'], 'walk-notes.md', {
+    type: 'text/markdown', lastModified: 1765450800000,
+  });
+  pick(md);
+  await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+  const form = mockPost.mock.calls[0][1];
+  expect(form.get('zip_file').name).toBe('walk-notes.md');
+  expect(form.get('last_modified')).toBe('1765450800000');
+});
+
+// The Beta walk of 2026-12-12: "Found 1 document(214 bytes)".
+test('the confirm dialog says how many documents and bytes, with a space between', async () => {
+  mockPost.mockResolvedValue({ data: {
+    files: [{ name: 'walk-notes.md', filename_without_ext: 'walk-notes', content: 'x',
+      size: 214, modified_at: '2026-12-11T10:00:00', token_count: 50 }],
+    total_files: 1, total_tokens: 50, total_size: 214, errors: [],
+  } });
+  pick(new File(['# Walk notes'], 'walk-notes.md', { type: 'text/markdown' }));
+  const found = await screen.findByText(/^Found/, { selector: 'p' });
+  expect(found.textContent.replace(/\s+/g, ' ').trim()).toBe('Found 1 document (214 bytes)');
+});
+
+test('a Word document goes up without a time of the browser', async () => {
+  mockPost.mockReturnValue(new Promise(() => {}));
+  pick(new File(['x'], 'Notes.docx', { type: 'application/vnd.x', lastModified: 5 }));
+  await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+  expect(mockPost.mock.calls[0][1].get('last_modified')).toBeNull();
+});

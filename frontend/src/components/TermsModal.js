@@ -89,6 +89,10 @@ function TermsModal({ onAccepted, onOutdated = () => window.location.reload() })
   return (
     <div style={modalStyle}>
       <div style={contentStyle} role="dialog" aria-modal="true" aria-label="Terms of Service">
+        <p style={{ fontSize: "0.85rem", margin: "0 0 0.5rem", textAlign: "right" }}>
+          <a href="/terms" target="_blank" rel="noopener noreferrer"
+            style={{ color: "var(--accent)" }}>Open as a page</a>
+        </p>
         <LegalDocument doc={terms} variant="modal" />
 
         <p className="loore-legal" style={{ color: "var(--text-secondary)", lineHeight: 1.6 }}>

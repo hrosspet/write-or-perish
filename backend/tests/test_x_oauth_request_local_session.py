@@ -18,6 +18,7 @@ import requests
 
 from backend.tests.test_x_login_linking import (  # noqa: F401
     app, _add)
+from backend.tests.session_ids import account_id  # noqa: E402
 
 
 def _session(client):
@@ -39,13 +40,18 @@ def _x_response(payload):
 def test_overlapping_x_logins_do_not_share_a_token(app, b_has_token):
     v_user = _add(username="v", twitter_id="1001", approved=True)
     b_user = _add(username="b", twitter_id="2002", approved=True)
+    from backend.oauth import X_AUTHORIZED_SESSION_KEY
     v = app.test_client()
     b = app.test_client()
+    # Each just back from X: the token X's callback stored, and its note
+    # that the next /auth/login is X's return.
     with v.session_transaction() as s:
         s["twitter_oauth_token"] = {"oauth_token": "ACCESS-V", "oauth_token_secret": "sv"}
+        s[X_AUTHORIZED_SESSION_KEY] = True
     if b_has_token:
         with b.session_transaction() as s:
             s["twitter_oauth_token"] = {"oauth_token": "ACCESS-B", "oauth_token_secret": "sb"}
+            s[X_AUTHORIZED_SESSION_KEY] = True
     state = {"nested": False, "calls": []}
 
     def fake_send(self, prep, **kw):
@@ -62,8 +68,8 @@ def test_overlapping_x_logins_do_not_share_a_token(app, b_has_token):
     with patch("requests.sessions.Session.send", fake_send):
         v.get("/auth/login")
 
-    assert _session(v).get("_user_id") == str(v_user.id)
-    b_uid = _session(b).get("_user_id")
+    assert account_id(_session(v).get("_user_id")) == str(v_user.id)
+    b_uid = account_id(_session(b).get("_user_id"))
     if b_has_token:
         assert b_uid == str(b_user.id)
         assert state["calls"] == ["ACCESS-V", "ACCESS-B"]

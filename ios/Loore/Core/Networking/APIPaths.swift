@@ -11,6 +11,8 @@ enum APIPath {
     static let magicLinkSend = "/auth/magic-link/send"
     static let magicLinkVerify = "/auth/magic-link/verify"
     static let logout = "/auth/logout"
+    /// Every sign-in of the account ends, this phone's too (A.153): a JSON POST.
+    static let signOutEverywhere = "/auth/sign-out-everywhere"
     static let xLogin = "/auth/login"
     static let xConnect = "/auth/x/connect"
     /// A sign-in held because the invite it came with names someone else (#439).
@@ -20,12 +22,26 @@ enum APIPath {
     // MARK: Account
     static let dashboard = "/api/dashboard/"
     static let user = "/api/dashboard/user"
+    static let startingPoint = "/api/dashboard/starting-point"
+    /// Home showed "Your Loore is new and empty." (A.202): not again.
+    static let emptyNotice = "/api/dashboard/empty-notice"
     static let timezone = "/api/dashboard/timezone"
     static let email = "/api/dashboard/email"
     static let emailConfirm = "/api/dashboard/email/confirm"
     static let emailPending = "/api/dashboard/email/pending"
     static let disconnectX = "/api/dashboard/x"
     static let termsAccept = "/api/terms/accept"
+    /// First letters (#849): the dialog's Start of the free period.
+    static let freePeriodStart = "/api/free-period/start"
+    /// An uninvited person's first question as audio: one file made once for
+    /// everyone (404 while it is not there).
+    static let freePeriodQuestionAudio = "/api/free-period/question.mp3"
+    /// Answering that question (`{mode}`): the thread made with the question
+    /// as Loore's first message, no model call. Skipping it for good.
+    static let freePeriodReflection = "/api/free-period/reflection"
+    static let freePeriodQuestionDismiss = "/api/free-period/question/dismiss"
+    /// The period and the first reflection (its letter's path, its limit).
+    static let freePeriod = "/api/free-period"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)
@@ -33,6 +49,11 @@ enum APIPath {
     static let accountDeleteConfirm = "/api/account/delete/confirm"
     static let accountRestore = "/api/account/restore"
     static let accountRestoreDecline = "/api/account/restore/decline"
+    /// `user.data_deletion` on its own (the web's Account page reads it again on open);
+    /// DELETE with `{"confirm": "<username>"}` is "Delete all my content" (#268).
+    static let accountData = "/api/account/data"
+    /// "Restore my content": the waiting deletion is cancelled.
+    static let accountDataRestore = "/api/account/data/restore"
 
     // MARK: Updates channel
     static let updates = "/api/updates"
@@ -85,6 +106,8 @@ enum APIPath {
     // MARK: Saved references quoted in replies (`{quote_ext:N}`)
     static func externalItemRead(_ id: Int) -> String { "/api/external/items/\(id)/read" }
     static func externalItemFeedback(_ id: Int) -> String { "/api/external/items/\(id)/feedback" }
+    /// The bookmark on a glean's pick: POST saves it to the references, DELETE takes it back out.
+    static func externalItemSave(_ id: Int) -> String { "/api/external/items/\(id)/save" }
 
     // MARK: Proposal accepts
     static let todoApplyDraft = "/api/todo/apply-draft"
@@ -95,6 +118,11 @@ enum APIPath {
     // MARK: Read (admin feature)
     static let readStart = "/api/read/start"
     static func readFromNode(_ id: Int) -> String { "/api/read/from-node/\(id)" }
+    /// Glean's sources (NEWS_GLEAN_V1): a glean of News or World risks, and what
+    /// is waiting in each enabled source.
+    static func readNewsFromNode(_ id: Int) -> String { "/api/read/news/from-node/\(id)" }
+    static func readWorldRisksFromNode(_ id: Int) -> String { "/api/read/world-risks/from-node/\(id)" }
+    static let readSources = "/api/read/sources"
     static func readRerun(_ id: Int) -> String { "/api/read/\(id)/rerun" }
 
     // MARK: Log and search
@@ -163,6 +191,8 @@ enum APIPath {
     // MARK: References and external sources (M4)
     static let externalItems = "/api/external/items"
     static func externalItem(_ id: Int) -> String { "/api/external/items/\(id)" }
+    /// Save a link: the server opens the page and keeps it as a reference.
+    static let saveLink = "/api/external/save-link"
     static func feedPicksRead(_ id: Int) -> String { "/api/nodes/\(id)/feed-picks/read" }
     /// A gleaning pick's verdicts, on the intro and the tweet (#502).
     static func feedPickVerdict(_ nodeId: Int, item itemId: Int) -> String {
@@ -175,6 +205,8 @@ enum APIPath {
     static let bookmarksImport = "/api/external/bookmarks/import"
     static let apiTokens = "/api/external/tokens"
     static func apiToken(_ id: Int) -> String { "/api/external/tokens/\(id)" }
+    /// The share sheet's token (A.171): POST while signed in, DELETE {token} at Logout.
+    static let shareToken = "/api/external/share-token"
 
     // MARK: Import (M4)
     static let importMarkdownAnalyze = "/api/import/analyze"

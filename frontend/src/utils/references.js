@@ -10,6 +10,10 @@ export const SOURCE_LABEL = {
   twitter_like: 'Tweet',
   community_archive: 'Archive tweet',
   read_pick: 'Archive tweet',
+  // A glean's picks the user has not saved (NEWS_GLEAN_V1): an article of
+  // the news, an item of Sentinel's digest.
+  news_pick: 'Article',
+  world_risk_pick: 'Item',
 };
 
 export function sourceLabel(item) {
@@ -49,6 +53,11 @@ export function sourceLine(item) {
     const host = hostOf(item.url);
     return host ? `Page from ${host}` : 'Saved page';
   }
+  if (item.source === 'news_pick') {
+    const host = hostOf(item.url);
+    return host ? `Article from ${host}` : 'Article';
+  }
+  if (item.source === 'world_risk_pick') return "Item of Sentinel's digest";
   // A PDF the user uploaded as someone else's writing (backend
   // SOURCE_DOCUMENT): no URL, so nothing to name but the upload.
   if (item.source === 'document') return 'Document you uploaded';

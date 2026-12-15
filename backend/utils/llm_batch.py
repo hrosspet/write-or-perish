@@ -506,12 +506,17 @@ def _convert_messages_for_anthropic(messages):
     return system_param, anthropic_messages
 
 
-def batch_submit(requests_by_provider, api_keys, phase=None):
+def batch_submit(requests_by_provider, api_keys, phase=None, tag=None):
     """Submit batch requests grouped by provider.
 
     requests_by_provider: dict mapping provider -> list of
         {"custom_id": str, "model_id": str, "api_model": str,
          "messages": list, "max_tokens": int}
+        and optionally "user_id", "endpoint", "reasoning_effort", and
+        "one_shot": True for a request no later request starts with the
+        same prefix: on an OpenAI model that takes the option it asks for
+        no prompt cache, so it pays no cache write (#803,
+        utils/one_shot_cache.py). Anthropic requests ignore it.
 
     Returns a SubmittedBatches: the dict of batch IDs keyed by provider
     (+ model for OpenAI), whose ``account_refused`` names the provider
@@ -521,6 +526,13 @@ def batch_submit(requests_by_provider, api_keys, phase=None):
     (utils/soft_limit; the SDK does not send the request again), with the
     batches created before it as its ``submitted`` (a SubmittedBatches),
     so a caller can record those before it stops.
+
+    ``tag``, for a call with one request: a name to find the batch by
+    again when the answer to its create is lost (``listed_since``): an
+    OpenAI batch carries it in its metadata (BATCH_TAG_KEY) and its
+    uploaded input file is named ``tagged_upload_name(tag)``. An
+    Anthropic batch has no metadata: the caller puts the tag in the
+    request's custom_id. Without a tag, nothing changes.
     """
     import anthropic as anthropic_sdk
     import openai as openai_sdk
@@ -577,6 +589,7 @@ def batch_submit(requests_by_provider, api_keys, phase=None):
     # --- OpenAI: one batch per model (all requests must share a model) ---
     openai_reqs = requests_by_provider.get("openai", [])
     if openai_reqs:
+        from backend.utils.one_shot_cache import one_shot_cache_options
         from backend.utils.safety_identifier import openai_safety_identifier
         client = OpenAI(api_key=api_keys["openai"],
                         **soft_limit.client_kwargs(openai_sdk))
@@ -639,6 +652,13 @@ def batch_submit(requests_by_provider, api_keys, phase=None):
                             # is for (Peter, 2026-11-04).
                             body["safety_identifier"] = (
                                 openai_safety_identifier(req.get("user_id")))
+                            # #803: a one-shot request asks for no prompt
+                            # cache, on a model that takes the option.
+                            if req.get("one_shot"):
+                                options = one_shot_cache_options(
+                                    req.get("model_id"), oai_model)
+                                if options:
+                                    body["prompt_cache_options"] = options
                             line = {
                                 "custom_id": req["custom_id"],
                                 "method": "POST",
@@ -649,8 +669,10 @@ def batch_submit(requests_by_provider, api_keys, phase=None):
                                       + "\n")
 
                     with open(tmp_path, "rb") as f:
-                        uploaded = client.files.create(file=f,
-                                                       purpose="batch")
+                        uploaded = client.files.create(
+                            file=((tagged_upload_name(tag), f) if tag
+                                  else f),
+                            purpose="batch")
                     unused_upload = uploaded.id
                     os.unlink(tmp_path)
                     tmp_path = None
@@ -659,6 +681,8 @@ def batch_submit(requests_by_provider, api_keys, phase=None):
                         input_file_id=uploaded.id,
                         endpoint=endpoint,
                         completion_window="24h",
+                        **({"metadata": {BATCH_TAG_KEY: tag}} if tag
+                           else {}),
                     )
                     unused_upload = None
                 key = openai_batch_key(oai_model, endpoint)
@@ -836,6 +860,82 @@ def list_batches(wanted, api_keys, oldest=None):
     return found
 
 
+# ── Finding a batch whose create was not answered (2026-11-25) ──────────
+# A caller that records a job before its create (the external digest's
+# "submitting" job) and loses the answer (the task's soft time limit, a
+# worker killed while it waited) finds an OpenAI batch again by the tag it
+# sent with it (``batch_submit(tag=...)``): the batch by its metadata, an
+# upload that no batch followed by its file name. An Anthropic batch has
+# no metadata to find it by.
+BATCH_TAG_KEY = "loore_tag"
+
+
+def tagged_upload_name(tag):
+    """The name of the input file uploaded for a tagged OpenAI batch."""
+    return f"{tag}.jsonl"
+
+
+def _created_before(item, oldest):
+    created = _created_utc(item)
+    return created is not None and created < oldest - LIST_STOP_SLACK
+
+
+def listed_since(family, api_keys, oldest):
+    """The batches of *family* ("anthropic" or "openai") the provider
+    lists, created since *oldest* (naive UTC) less LIST_STOP_SLACK: paged
+    until the pages run out, LIST_MAX_PAGES, or, while the batches come
+    newest first, a page past that time. Raises when the listing
+    fails."""
+    found, calls, previous, newest_first = [], 0, None, True
+    for data in _list_pages(family, api_keys):
+        calls += 1
+        for batch in data:
+            created = _created_utc(batch)
+            if created is not None:
+                if previous is not None and created > previous:
+                    newest_first = False
+                previous = created
+            if not _created_before(batch, oldest):
+                found.append(batch)
+        if calls >= LIST_MAX_PAGES or (
+                newest_first and previous is not None
+                and previous < oldest - LIST_STOP_SLACK):
+            break
+    return found
+
+
+def openai_uploads_since(api_keys, oldest):
+    """The input files (purpose "batch") uploaded to OpenAI since *oldest*
+    (naive UTC) less LIST_STOP_SLACK, newest first, at most LIST_MAX_PAGES
+    pages. Raises when the listing fails."""
+    from openai import OpenAI
+    client = OpenAI(api_key=api_keys["openai"])
+    found, after = [], None
+    for _ in range(LIST_MAX_PAGES):
+        page = client.files.list(purpose="batch", order="desc",
+                                 **({"after": after} if after else {}))
+        data = list(getattr(page, "data", None) or [])
+        found.extend(f for f in data if not _created_before(f, oldest))
+        if (not data or not getattr(page, "has_more", False)
+                or _created_before(data[-1], oldest)):
+            break
+        after = data[-1].id
+    return found
+
+
+def delete_openai_uploads(api_key, file_ids):
+    """Delete uploaded input files no batch was created from. Never raises
+    but the soft limit; returns how many are gone."""
+    try:
+        from openai import OpenAI
+        return delete_openai_files(OpenAI(api_key=api_key), file_ids)
+    except Exception as e:  # noqa: BLE001 - left for the next pass
+        soft_limit.reraise(e)
+        log.warning("Deleting OpenAI uploads failed (%s); left",
+                    type(e).__name__)
+        return 0
+
+
 def retrieve_batch(key, batch_id, api_keys):
     """One batch's status object: the per-batch call, for a batch the
     listing did not show."""
@@ -855,11 +955,14 @@ def batch_ended(key, batch):
     return getattr(batch, "status", None) in OPENAI_BATCH_TERMINAL
 
 
-def batch_check_and_collect(batch_ids, api_keys, known=None):
+def batch_check_and_collect(batch_ids, api_keys, known=None, cancelled=()):
     """Check batch statuses and collect completed results.
 
     ``known``: {batch_id: batch object} already read (``list_batches``,
     ``retrieve_batch``); such a batch is not retrieved again.
+    ``cancelled``: the ids of batches Loore asked to cancel. That such a
+    batch ended with requests that never ran is expected: it is logged as
+    a warning, not an error.
 
     Returns (results_by_custom_id, still_pending, batch_durations) where:
         results_by_custom_id: dict mapping custom_id -> result dict with
@@ -958,9 +1061,11 @@ def batch_check_and_collect(batch_ids, api_keys, known=None):
             # nothing collected, or requests that never ran.
             if not collected or not_collected.keys() & {"expired",
                                                         "canceled"}:
-                log.error(f"Anthropic batch {batch_id} ended: {collected} "
-                          f"result(s) collected, not collected: "
-                          f"{not_collected}")
+                (log.warning if batch_id in cancelled else log.error)(
+                    f"Anthropic batch {batch_id} ended: {collected} "
+                    f"result(s) collected, not collected: {not_collected}"
+                    + (" (cancelled by Loore)" if batch_id in cancelled
+                       else ""))
             # Read in full: the batch goes once the caller has saved
             # (#693).
             results.anthropic_batches.append(batch_id)
@@ -1075,10 +1180,13 @@ def batch_check_and_collect(batch_ids, api_keys, known=None):
             if batch.status != "completed" or not collected:
                 errors = getattr(getattr(batch, "errors", None), "data",
                                  None)
-                log.error(f"OpenAI batch {batch_id} ended with "
-                          f"status={batch.status}: {collected} result(s) "
-                          f"collected, counts={batch.request_counts}"
-                          + (f", errors={errors}" if errors else ""))
+                (log.warning if batch_id in cancelled else log.error)(
+                    f"OpenAI batch {batch_id} ended with "
+                    f"status={batch.status}: {collected} result(s) "
+                    f"collected, counts={batch.request_counts}"
+                    + (f", errors={errors}" if errors else "")
+                    + (" (cancelled by Loore)" if batch_id in cancelled
+                       else ""))
             # Read in full: its files go once the caller has saved (#667).
             results.batch_files.extend(openai_batch_file_ids(batch))
 
@@ -1292,22 +1400,45 @@ def openai_batch_cancel_one(api_key, batch_id, delete_files=False):
     the input file, and the output and error files the batch already has.
     One a cancelling batch writes later stays until the next manual
     clean-up. A cancel whose result is still collected (a withdrawal at
-    the spend cap) keeps them; the collect deletes them."""
+    the spend cap) keeps them; the collect deletes them.
+    ``delete_files="input"``: the results are still collected (and
+    costed) after the cancel, so only the input file goes now, also when
+    the batch has already ended and refuses the cancel; the collect
+    deletes the output and error files once it has read them."""
     from openai import OpenAI
     client = OpenAI(api_key=api_key)
     try:
         batch = client.batches.cancel(batch_id)
     except Exception:
-        if delete_files:
+        if delete_files == "input":
+            _delete_openai_input_file(client, batch_id)
+        elif delete_files:
             # Refused for a batch that has already ended: its files can
             # all go.
             delete_openai_batch_files_by_id(api_key, batch_id)
         raise
     log.info("OpenAI batch %s cancel requested: status=%s", batch_id,
              batch.status)
-    if delete_files:
+    if delete_files == "input":
+        delete_openai_files(client, [batch.input_file_id]
+                            if getattr(batch, "input_file_id", None) else [])
+    elif delete_files:
         delete_openai_files(client, openai_batch_file_ids(batch))
     return batch.status
+
+
+def _delete_openai_input_file(client, batch_id):
+    """Delete the input file of a batch read again by its id (one that
+    refused a cancel). Never raises but the soft limit."""
+    try:
+        batch = client.batches.retrieve(batch_id)
+        input_id = getattr(batch, "input_file_id", None)
+        if isinstance(input_id, str) and input_id:
+            delete_openai_files(client, [input_id])
+    except Exception as e:  # noqa: BLE001 - the cancel's error is raised
+        soft_limit.reraise(e)
+        log.warning("Deleting the input file of OpenAI batch %s failed "
+                    "(%s); left", batch_id, type(e).__name__)
 
 
 def openai_batch_collect_one(api_key, batch_id, custom_id):

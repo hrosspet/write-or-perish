@@ -1,40 +1,58 @@
 import React, { useState } from "react";
 import { useUser } from "../contexts/UserContext";
 import api from "../api";
-import { tweetSeedNoted } from "../utils/tweetSeed";
+import {
+  PREFILL_HEADING, PREFILL_LATER, PREFILL_NOT_NOW, PREFILL_YES, prefillAsks,
+  prefillQuestionBody, tweetSeedNoted,
+} from "../utils/tweetSeed";
+import StartingPointProgress from "./StartingPointProgress";
 
 /**
- * "Start from your tweets?" — the opt-in for seeding a fresh account from
- * its own public tweets (Community Archive) and drafting its first
- * artifacts (profile, intentions, …) from them. The consent is scoped to
- * ARTIFACTS from the public data, with profile/intentions as examples —
- * not to one specific artifact — so new derived artifacts don't need a
- * fresh ask (wording decision 2026-09-01).
+ * "Your public tweets are in the Community Archive" (A.202; Peter, 14
+ * December 2026: "say directly that they have their public tweets on CA and
+ * whether Loore should be prefilled with them"). Asked only when Loore
+ * knows what it has for the person's X account (the server's
+ * `prefill_offer`: a bundle the lab drafted, with a profile and perhaps
+ * intentions, or the tweets alone in the Community Archive); never when it
+ * found nothing.
  *
- * Design rules (decided 2026-08-27):
- *  - Shown only to X-login users who haven't answered. An admin pre-fill
- *    that already ran (prefilled_handle set) does NOT hide it: the answer
- *    is the user's to give either way, and the admin Users table shows
- *    it regardless of whether the pre-fill preceded the signup.
+ * Design rules (decided 2026-08-27, kept):
  *  - Two equal-weight buttons, nothing preselected. "Not now" is a real
  *    answer and is stored — it is NOT the same as dismissing.
- *  - Never a blocker: the card is one element on a page the user can
- *    simply leave. No answer = "we don't know", asked again once on
- *    /welcome, then it rests in Settings ("Start from your tweets" on
- *    the Account page, #662), where it can be changed both ways.
+ *  - On the waiting-list, subscribe and welcome pages it never blocks: the
+ *    card is one element on a page the person can leave; the answer rests
+ *    on the Account page, where it can be changed both ways. In the
+ *    no-invitation flow (FirstReflectionPage, `onAnswered`) it is the step
+ *    before the first question.
+ *
+ * After a Yes the card follows what comes in ("Preparing your starting
+ * point…", StartingPointProgress); with `onDone` the caller decides what
+ * follows the wait.
  */
-export default function PrefillConsentCard({ style, delayHint }) {
+export default function PrefillConsentCard({ style, delayHint, onAnswered, onDone }) {
   const { user, setUser } = useUser();
   const [busy, setBusy] = useState(null); // "yes" | "no" | null
   const [error, setError] = useState("");
   const [answered, setAnswered] = useState(null);
 
-  // Gate on the server state — except right after answering, when the
-  // user object already carries the answer but the card still owes the
-  // person a confirmation line.
-  if (!answered && (!user || !user.twitter_login || user.prefill_consent)) {
-    return null;
+  // After a Yes the server brings the material in; while it looks or
+  // loads, the card follows it (also after a reload).
+  const sp = user && user.starting_point;
+  if (sp && (sp.status === "checking" || sp.status === "preparing")) {
+    return (
+      <StartingPointProgress
+        initial={sp.status}
+        kind={sp.kind}
+        asked
+        onDone={onDone}
+        style={style}
+      />
+    );
   }
+
+  // Gate on the server state — except right after "Not now", when the
+  // card still owes the person a confirmation line.
+  if (!answered && !prefillAsks(user)) return null;
 
   const answer = async (value) => {
     setBusy(value);
@@ -43,6 +61,7 @@ export default function PrefillConsentCard({ style, delayHint }) {
       const res = await api.put("/dashboard/user", { prefill_consent: value });
       setUser(res.data.user);
       setAnswered(value);
+      if (onAnswered) onAnswered(value);
     } catch (err) {
       console.error(err);
       setError("Couldn't save your answer. Please try again.");
@@ -66,44 +85,46 @@ export default function PrefillConsentCard({ style, delayHint }) {
     ...extra,
   });
 
+  const noted = answered ? tweetSeedNoted(user, answered) : null;
+  if (answered && !noted) return null;
+  // In the no-invitation flow the card is the page's step, with no label.
+  const eyebrow = onAnswered ? null : (delayHint || "While you wait");
+
   return (
     <div style={{
       background: "var(--bg-card)", border: "1px solid var(--border)",
       borderRadius: 12, padding: "2rem 2.2rem", maxWidth: 460,
       textAlign: "left", ...style,
     }}>
-      <div style={{
-        fontFamily: "var(--sans)", fontSize: "0.7rem", letterSpacing: "0.15em",
-        textTransform: "uppercase", color: "var(--accent)", opacity: 0.7,
-        marginBottom: "1rem",
-      }}>{delayHint || "While you wait"}</div>
+      {eyebrow && (
+        <div style={{
+          fontFamily: "var(--sans)", fontSize: "0.7rem", letterSpacing: "0.15em",
+          textTransform: "uppercase", color: "var(--accent)", opacity: 0.7,
+          marginBottom: "1rem",
+        }}>{eyebrow}</div>
+      )}
 
-      {answered ? (
+      {noted ? (
         <p style={{
           fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.92rem",
           lineHeight: 1.7, color: "var(--text-secondary)",
         }}>
-          {tweetSeedNoted(user, answered)}
+          {noted}
         </p>
       ) : (
         <>
-          <p style={{
+          <h2 style={{
             fontFamily: "var(--serif)", fontWeight: 300,
             fontSize: "1.35rem", lineHeight: 1.35,
-            color: "var(--text-primary)", marginBottom: "0.8rem",
+            color: "var(--text-primary)", margin: "0 0 0.8rem",
           }}>
-            Start from what you've already written?
-          </p>
+            {PREFILL_HEADING}
+          </h2>
           <p style={{
             fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.92rem",
             lineHeight: 1.7, color: "var(--text-secondary)", marginBottom: "1.4rem",
           }}>
-            With your okay, we'll bring in your <strong style={{ fontWeight: 400, color: "var(--text-primary)" }}>public tweets</strong> as
-            @{user.username}, keep them private in your Loore, and write first
-            drafts of your artifacts from them — like your profile and your
-            intentions — so you don't begin from a blank page. Only your own
-            public posts; nothing is published, and every draft is yours to
-            edit or delete.
+            {prefillQuestionBody(user.prefill_offer)}
           </p>
           <div style={{ display: "flex", gap: "0.7rem" }}>
             <button
@@ -112,7 +133,7 @@ export default function PrefillConsentCard({ style, delayHint }) {
               onClick={() => answer("yes")}
               style={btn({ border: "1px solid var(--accent)", color: "var(--accent)" })}
             >
-              {busy === "yes" ? "Saving…" : "Yes, seed from my tweets"}
+              {busy === "yes" ? "Saving…" : PREFILL_YES}
             </button>
             <button
               type="button"
@@ -120,7 +141,7 @@ export default function PrefillConsentCard({ style, delayHint }) {
               onClick={() => answer("no")}
               style={btn({ border: "1px solid var(--border)", color: "var(--text-secondary)" })}
             >
-              {busy === "no" ? "Saving…" : "Not now"}
+              {busy === "no" ? "Saving…" : PREFILL_NOT_NOW}
             </button>
           </div>
           {error && (
@@ -130,7 +151,7 @@ export default function PrefillConsentCard({ style, delayHint }) {
             fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.78rem",
             color: "var(--text-muted)", marginTop: "1rem", marginBottom: 0,
           }}>
-            You can change your mind later in Settings.
+            {PREFILL_LATER}
           </p>
         </>
       )}

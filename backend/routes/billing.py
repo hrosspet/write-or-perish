@@ -1,5 +1,9 @@
 """The signed-in user's subscription (#438): what it is, Checkout, the
-customer portal. Every route answers 404 while PAYMENTS_ENABLED is off.
+customer portal. Every route answers 404 while PAYMENTS_ENABLED is off,
+also while the Beta's rules apply before the payment provider is live
+(FREE_PERIODS_ENABLED): each one asks whether a payment can be taken now
+(utils/subscriptions.payments_enabled), and the clients then show no way
+to pay.
 
 Only the web's Settings page calls these. The iPhone app shows the state
 from the user object and offers no way to buy (Peter, 2026-11-12).
@@ -54,8 +58,10 @@ def _too_many(kind):
     try:
         billing_limits.check_and_count(current_user, kind)
     except billing_limits.TooManyBillingRequests:
-        message = (billing_limits.TOO_MANY_CHECKOUTS_MESSAGE
-                   if kind == "checkout" else "Please try again later.")
+        message = {
+            "checkout": billing_limits.TOO_MANY_CHECKOUTS_MESSAGE,
+            "portal": billing_limits.TOO_MANY_PORTALS_MESSAGE,
+        }.get(kind, "Please try again later.")
         return jsonify({"error": "too_many_requests",
                         "message": message}), 429
     return None
@@ -74,6 +80,15 @@ def _unavailable(exc):
     logger.error("Billing unavailable: %s", type(exc).__name__)
     return jsonify({"error": "billing_unavailable",
                     "message": UNAVAILABLE_MESSAGE}), 503
+
+
+def _billing_record_problem():
+    """Stripe no longer has the account's customer (#718). Its ERROR was
+    logged where Stripe said so (stripe_billing.call_with_customer); the
+    person is told to write to us, and nothing changes on the account."""
+    db.session.rollback()
+    return jsonify({"error": "billing_record",
+                    "message": stripe_billing.billing_record_message()}), 409
 
 
 def _state():
@@ -161,6 +176,8 @@ def start_checkout():
             "error": "already_subscribed",
             "message": "Your checkout is complete; your subscription is "
                        "starting. Reload this page in a moment."}), 409
+    except stripe_billing.CustomerMissing:
+        return _billing_record_problem()
     except Exception as e:  # noqa: BLE001 - not configured, Stripe down
         db.session.rollback()
         return _unavailable(e)
@@ -176,9 +193,14 @@ def open_portal():
     if not current_user.stripe_customer_id:
         return jsonify({"error": "no_subscription",
                         "message": "There is no subscription to manage."}), 409
+    too_many = _too_many("portal")
+    if too_many is not None:
+        return too_many
     try:
         session = stripe_billing.create_portal(
             stripe_billing.get_gateway(), current_user)
+    except stripe_billing.CustomerMissing:
+        return _billing_record_problem()
     except Exception as e:  # noqa: BLE001
         return _unavailable(e)
     return jsonify({"url": session.get("url")})

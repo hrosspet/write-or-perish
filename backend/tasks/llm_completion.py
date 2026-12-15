@@ -2,10 +2,12 @@
 Celery task for asynchronous LLM completion.
 """
 import json
+import math
 import sys
 import uuid
 import re
 import time
+from collections import namedtuple
 from celery import Task
 try:
     from celery.exceptions import Retry, Reject, MaxRetriesExceededError
@@ -37,12 +39,14 @@ from backend.utils.tokens import (
 from backend.utils.quotes import (
     resolve_quotes, has_quotes,
     resolve_ext_quotes, has_ext_quotes, find_ext_quote_ids,
-    quotes_inside, release_quotes, reference_id_from_name, reference_name,
+    quotes_inside, reference_markers_kept, hold_ext_quotes, release_quotes,
+    reference_id_from_name, reference_name,
     REFERENCE_LINE, REFERENCE_LINE_NAMED, ReferenceLines,
 )
 from backend.utils.node_split import NODE_CHAR_CAP
 from backend.utils.session_helpers import (
-    AGENTIC_PROMPT_KEYS, chain_has_agentic_prompt, strip_agentic_prompts,
+    AGENTIC_PROMPT_KEYS, chain_has_agentic_prompt, chain_has_toolless_prompt,
+    strip_agentic_prompts,
 )
 from backend.utils.timefmt import local_stamp, strip_edge_timestamps
 from backend.utils.llm_stream import ReplyStream
@@ -65,14 +69,15 @@ from backend.utils.llm_batch import (
     BatchItemPolicyBlocked,
 )
 from backend.utils.ca_feed import (
-    CA_CHAT_TURN_NOTE, CA_READ_AGAIN_TURN, CA_READ_AGAIN_TURN_KEPT,
-    CA_TWEETS_CHAT_STUB,
+    CA_CHAT_TURN_NOTE, CA_READ_AGAIN_TURN, CA_READ_OLDER_TURN,
+    CA_TWEETS_CHAT_STUB, GLEAN_DAY_DONE_CODE, GLEAN_DAY_DONE_MESSAGE,
+    GLEAN_TOO_LONG_FOR_MODEL_CODE, glean_too_long_for_model,
     FEED_AI_USAGE, READ_FURTHER_MARKER,
     FeedReplyError, count_dropped_picks, read_reply_ids, record_feed_render,
     ca_turn as _ca_turn,
     ArchiveNotReady, refs_from_render, render_read_reply_for_model,
-    request_snapshot_refresh, seen_tweet_ids, list_to_keep, read_numbers,
-    read_since_note, glean_source_dir,
+    request_snapshot_refresh, seen_tweet_ids, gleaned_tweet_ids,
+    glean_prompt_budget, glean_source_dir,
 )
 from backend.utils.tool_meta import (
     get_tool_meta_entry, update_tool_meta,
@@ -84,9 +89,11 @@ from backend.utils.text_edits import apply_text_edits
 from backend.utils.artifact_versions import (
     artifact_diff, parse_version, stored_version, version_number,
 )
+from backend.utils.artifact_copies import ArtifactCopies, edit_stamp
 from backend.utils.privacy import (
     AI_ALLOWED, X_API_INPUT, account_allows_ai, chat_at_most,
 )
+from backend.utils.profile_providers import kept_from_embeddings
 from backend.utils.proposals import is_own_live_proposal
 from backend.utils.placeholders import (
     CA_TWEETS_PATTERN,
@@ -134,8 +141,10 @@ from backend.utils.share_guidance import (  # noqa: E402
     SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
 )
 from backend.utils.external_guidance import (
-    EXTERNAL_GUIDANCE_PLACEHOLDER, archive_search_enabled,
+    EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
+    REFERENCES_DIGEST_OFF_ERROR, archive_search_enabled,
     render_external_guidance, external_references_enabled_for_user,
+    external_references_switch_on,
 )
 
 
@@ -148,6 +157,23 @@ def _external_references_for_user(user_id):
     references (Account "External references" toggle under the env
     killswitch, #329). Own-archive search has no per-user gate."""
     return external_references_enabled_for_user(flask_app.config, user_id)
+
+
+def _digest_open_to_ai(user_id):
+    """Whether the AI may list, read and write the Saved References Digest
+    of *user_id*: their "External references" switch is on. The
+    SEMANTIC_SEARCH_AGENTIC killswitch plays no part (it takes the search
+    tools away, not the artifacts). The render variant carries it (`e`,
+    and `k` while the killswitch is off)."""
+    return external_references_switch_on(user_id)
+
+
+def _digest_kept_from_ai(row, user_id):
+    """Whether *row* is a version of the Saved References Digest while
+    "External references" is off for *user_id*: the AI then neither reads
+    nor writes it, and no answer shows its text."""
+    return (row is not None and row.kind == REFERENCES_DIGEST_KIND
+            and not _digest_open_to_ai(user_id))
 
 
 def _external_guidance_for_user(user_id):
@@ -176,16 +202,23 @@ def _render_variant(user_id):
     saw the artifact is never stored under a key from after the delete.
     The `x` part marks an account that has had an X API pre-fill (#689):
     its documents and index read as Chat, so a pre-fill after a render
-    takes a fresh key. Absent for everyone else."""
+    takes a fresh key. Absent for everyone else.
+    The `k` part is the "External references" switch while the killswitch
+    is off, when `e` reads 0 whatever the switch says: the artifacts index
+    lists the Saved References Digest by the switch alone
+    (_digest_open_to_ai). Absent while the killswitch is on, so those
+    keys stay as they were."""
     from backend.utils.artifact_deletion import deletion_stamp
     from backend.utils.privacy import x_api_account
     deleted = deletion_stamp(user_id)
-    return (f"a{int(archive_search_enabled(flask_app.config))}"
+    archive = archive_search_enabled(flask_app.config)
+    return (f"a{int(archive)}"
             f"u{_account_ai_usage(user_id)}"
             f"s{int(_share_enabled_for_user(user_id))}"
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
-            + ("x" if x_api_account(user_id) else ""))
+            + ("x" if x_api_account(user_id) else "")
+            + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
 
 
 def _system_render_variant(system_node, user_id, tools=None):
@@ -417,7 +450,7 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
     if (source_mode != "voice"
             or not flask_app.config.get("STREAMING_VOICE_TTS")
             or llm_node.audio_tts_url
-            or not speech_allowed(llm_node)):
+            or not speech_allowed(llm_node, User.query.get(user_id))):
         return None
     from backend.utils.api_keys import get_openai_chat_key
     api_key = get_openai_chat_key(flask_app.config)
@@ -427,7 +460,7 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
         OpenAITTSAudio, VoiceTTSStream, audio_root_path)
     turn = VoiceTTSStream(
         flask_app, user_id, audio_root_path(),
-        audio=OpenAITTSAudio(api_key), threaded=TTS_STREAM_THREADED)
+        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED)
     llm_node.tts_task_status = 'processing'
     llm_node.tts_task_id = LIVE_TTS_TASK_ID
     db.session.commit()
@@ -604,7 +637,10 @@ VOICE_TOOLS = [
         "description": (
             "Create the previously proposed GitHub issue(s). Call this "
             "ONLY when the user explicitly confirms they want to create "
-            "the issue (e.g. 'yes create it', 'go ahead', 'file that'). "
+            "the issue (e.g. 'yes create it', 'go ahead', 'file that'), "
+            "after you have told them that the issue will be public on "
+            "GitHub and will show their Loore username; if you have not "
+            "told them yet, tell them and ask first, and do not call. "
             "When the reply proposed several issues, this creates only "
             "the last one unless you say which: pass issue_numbers for "
             "some (e.g. 'all except the marketing one': list the "
@@ -964,6 +1000,23 @@ SEARCH_TOOL_ACCOUNT_NONE_ERROR = (
     "Search is off for this user: their Default AI usage is set to None, "
     "so nothing is sent to the search model. Nothing was searched.")
 
+# read_full on a saved reference for a user whose account's Default AI
+# usage is None. A saved reference has no AI usage of its own, so the
+# account's setting decides for it (privacy.account_allows_ai), as for
+# search and for reading it aloud. A reference the window names, because
+# one of the user's entries open to AI quotes it, opens as before.
+READ_REFERENCE_ACCOUNT_NONE_ERROR = (
+    "Saved references are off for this user: their Default AI usage is "
+    "set to None, so no saved reference is opened. Nothing was read.")
+
+# semantic_search for a user who keeps their writing with a provider
+# other than the embedding model's (profile_providers.kept_from_embeddings):
+# the search words would go to that model, so nothing is searched.
+SEARCH_TOOL_ONE_PROVIDER_ERROR = (
+    "Search of the archive is off for this user: search data would be "
+    "computed by another provider than the one they chose to keep their "
+    "background work with. Nothing was searched.")
+
 
 def _todo_index_line(user_id, pinned_node=None):
     """Index line for the user's todo list, or None if it's AI-blocked.
@@ -1039,6 +1092,13 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
         kind: a for kind, a in artifacts.items()
         if a.ai_usage in AI_ALLOWED
     }
+    # The Saved References Digest is listed only while "External
+    # references" is on (_digest_open_to_ai). The render variant carries
+    # the switch (`e`, and `k` under the killswitch), so a switch takes a
+    # fresh render-cache key and no cached index outlives it. The digest
+    # itself is kept.
+    if not _digest_open_to_ai(user_id):
+        artifacts.pop(REFERENCES_DIGEST_KIND, None)
 
     memory = artifacts.get("memory")
     scratchpad = artifacts.get("scratchpad")
@@ -1143,7 +1203,10 @@ def _load_node_chain(parent_node, user_id):
     The chain holds only what *user_id* (the user the reply is for) can
     see: the walk stops below the first ancestor they cannot see (or
     could not see before it was deleted), so nothing above it reaches
-    the model. An ancestor hidden with its owner's deleted account
+    the model. One kind of node is passed through instead: a prompt
+    entry the user may not read whose owner also wrote the node under it
+    (Text mode continued inside a public thread). It is left out, never
+    read, and the walk goes on above it. An ancestor hidden with its owner's deleted account
     (#269) is passed through like a deleted one: the message builder
     sends a notice in its place, as it does after the purge. The node
     the reply is built on must itself be visible.
@@ -1166,26 +1229,42 @@ def _load_node_chain(parent_node, user_id):
     if current is not None and not can_user_see_node_or_tombstone(
             current, user_id):
         current = None
-    while current and can_user_see_node_or_placeholder(current, user_id):
+    from backend.utils.public_threads import passes_through
+    while current:
+        if not can_user_see_node_or_placeholder(current, user_id):
+            # A prompt entry the user may not read, with a node of its
+            # owner's under it in the chain: left out, and the walk goes
+            # on above it (utils/public_threads).
+            if visible and passes_through(current, visible[0]):
+                current = current.parent
+                continue
+            break
         visible.insert(0, current)
         current = current.parent
     if not visible:
         raise ValueError(
             f"Node {getattr(parent_node, 'id', None)} is not visible to "
             f"user {user_id}")
-    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED]
+    # The account's None also holds for its entries when someone else asks
+    # in the same thread: such an entry is left out like one marked 'none'.
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    owners_off = owners_without_ai({node_owner_id(n) for n in visible})
+    node_chain = [n for n in visible if n.ai_usage in AI_ALLOWED
+                  and node_owner_id(n) not in owners_off]
     if len(node_chain) < len(visible):
         logger.warning(
-            "Context for node %s: left out %s node(s) whose ai_usage keeps "
-            "AI out: %s", getattr(parent_node, 'id', None),
+            "Context for node %s: left out %s node(s) whose ai_usage or "
+            "owner's account keeps AI out: %s", getattr(parent_node, 'id', None),
             len(visible) - len(node_chain),
-            [n.id for n in visible if n.ai_usage not in AI_ALLOWED])
+            [n.id for n in visible if n not in node_chain])
     if not node_chain:
         from backend.utils.llm_nodes import AIUsageRefused
         raise AIUsageRefused()
-    # Not the deleted nodes: their text is never read.
-    prefetch_deks(n.content for n in node_chain
-                  if not shown_as_deleted(n, user_id))
+    # Not the deleted nodes: their text is never read. The replies' tool
+    # records are read with the texts (the history's replays and notes).
+    from backend.utils.tool_record import sealed_parts
+    live = [n for n in node_chain if not shown_as_deleted(n, user_id)]
+    prefetch_deks([n.content for n in live] + sealed_parts(live))
     return node_chain
 
 
@@ -1207,14 +1286,30 @@ def _quotable_for_thread(node):
     return ok
 
 
-def _turn_still_readable(node_ids):
+def _turn_still_readable(node_ids, placeholder_ids=()):
     """True while every alive node in *node_ids* lets AI read it (chat /
-    train), read from the database rather than the session's copies: the
-    owner can change a setting while a turn runs."""
-    rows = (db.session.query(Node.ai_usage)
+    train) and its owner's account allows AI, read from the database
+    rather than the session's copies: an owner can change either setting
+    while a turn runs (the account's None also holds for its entries when
+    someone else asks in the same thread). An owner who started deleting
+    the account since the thread was read (#269) is refused too: their
+    entry was read with its text. *placeholder_ids*: the nodes the thread
+    already held as "deleted" notices when it was read (no text sent)."""
+    from backend.models import User
+    from backend.utils.privacy import node_owner_id, owners_without_ai
+    rows = (db.session.query(Node.id, Node.ai_usage, Node.human_owner_id,
+                             Node.user_id, Node.node_type)
             .filter(Node.id.in_(list(node_ids)), Node.deleted_at.is_(None))
             .all())
-    return all(ai_usage in AI_ALLOWED for (ai_usage,) in rows)
+    if not all(row.ai_usage in AI_ALLOWED for row in rows):
+        return False
+    owners = {node_owner_id(row) for row in rows}
+    if owners_without_ai(owners):
+        return False
+    with_text = {node_owner_id(row) for row in rows
+                 if row.id not in placeholder_ids} - {None}
+    return not with_text or db.session.query(User.id).filter(
+        User.id.in_(with_text), User.deleted_at.isnot(None)).first() is None
 
 
 def _get_previous_source_mode(node_chain, user_id=None):
@@ -1294,6 +1389,44 @@ OTHERS_THREAD_NOTE = (
     "archive search, no reading or writing of artifacts, and no todo, "
     "issue, feedback or share proposal (nothing you write here shows a "
     "button or saves anything). Answer from the conversation above.]")
+
+# Closes every reply in a thread under a prompt without tools
+# (session_helpers.TOOLLESS_PROMPT_KEYS: the first letters' private
+# reflection, whose prompt says how to answer in voice): which mode the
+# person is in. An agentic thread says the same through its mode notes.
+TOOLLESS_MODE_NOTES = {
+    "voice": ("[Mode: Voice. The person is speaking and hears your reply "
+              "aloud.]"),
+    "textmode": "[Mode: Text. The person is typing and reads your reply.]",
+}
+
+
+def _first_reflection_caps(owner_id, parent_node_id):
+    """utils/free_period.reflection_caps for the reply's owner: the length
+    cap in a first reflection before the start, else None. A failure to
+    read it is logged and the reply goes on with the cap's settings
+    (a thread without tools is a first reflection)."""
+    try:
+        from backend.utils.free_period import reflection_caps
+        return reflection_caps(owner_id, parent_node_id)
+    except Exception:  # noqa: BLE001 - the reply matters more
+        logger.exception("First reflection caps failed for user %s",
+                         owner_id)
+        db.session.rollback()
+        from backend.utils.free_period import caps_config
+        return caps_config()
+
+
+def _first_reflection_note(owner_id, parent_node_id):
+    """utils/free_period.reflection_note, never in the way of a reply: a
+    failure is logged and the reply goes on without the note."""
+    try:
+        from backend.utils.free_period import reflection_note
+        return reflection_note(owner_id, parent_node_id)
+    except Exception:  # noqa: BLE001 - the reply matters more than the note
+        logger.exception("First reflection note failed for user %s",
+                         owner_id)
+        return None
 
 
 def _find_pending_todo_draft(node_chain, user_id):
@@ -1434,8 +1567,9 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
     """Build the context-injection string for a successful retrieval tool
     result (read_artifact / semantic_search / read_full), re-resolving the
     content fresh from the source row — content is never stored in
-    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored.
-    Returns None if nothing is (still) available.
+    tool_calls_meta. Re-checks ai_usage so a mid-session opt-out is honored,
+    and for a saved reference, which has none of its own, the account's
+    Default AI usage. Returns None if nothing is (still) available.
 
     Everything resolves as *user_id*, the user the reply is for: an
     artifact, a todo list or a saved reference only when it is theirs, an
@@ -1470,6 +1604,10 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         artifact = stored_version(tr.get("artifact_id"), user_id)
         if artifact is None or artifact.ai_usage not in AI_ALLOWED:
             return None
+        # A digest read in an earlier turn is not given again while
+        # "External references" is off (as read_artifact answers now).
+        if _digest_kept_from_ai(artifact, user_id):
+            return None
         if licence is not None:
             _note_artifact_content(licence, artifact)
         # The version, so a write after the read names it (#604).
@@ -1484,6 +1622,12 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         if ref_id is None:
             return None
         if kind == "external":
+            # The account's setting decides for a saved reference, also
+            # when the read is delivered on a later turn after a switch
+            # to None. One the window named opens as the read did.
+            if (not tr.get("named_by_window")
+                    and not account_allows_ai(User.query.get(user_id))):
+                return None
             q_text, resolved = resolve_ext_quotes(
                 "{quote_ext:%d}" % ref_id, user_id, for_llm=True)
             if licence is not None:
@@ -1547,8 +1691,13 @@ def _retrieval_injection_text(tr, user_id, with_labels=False, licence=None):
         # surfacing history and the user's own read mark as visible
         # metadata — the model weighs repetition itself; there is no
         # hardcoded cooldown. The read mark is set only by the user
-        # (see ExternalItem.read_at), never by surfacing.
-        for m in (tr.get("ext_matches") or []):
+        # (see ExternalItem.read_at), never by surfacing. The account's
+        # setting decides for them, as when the search ran: a search
+        # delivered on a later turn after a switch to None gives none.
+        ext_matches = tr.get("ext_matches") or []
+        if ext_matches and not account_allows_ai(User.query.get(user_id)):
+            ext_matches = []
+        for m in ext_matches:
             item = ExternalItem.query.get(m.get("item_id"))
             if item is None or item.user_id != user_id:
                 continue
@@ -1735,6 +1884,7 @@ def _artifact_write_report(tr, user_id, licence=None, numbers=None,
         # (_artifact_current_text): the reason names that version.
         current = stored_version(tr.get("current_artifact_id"), user_id)
         if (current is None or current.ai_usage not in AI_ALLOWED
+                or _digest_kept_from_ai(current, user_id)
                 or current.id in known):
             return text
         _note(current)
@@ -1757,6 +1907,10 @@ def _artifact_write_report(tr, user_id, licence=None, numbers=None,
     if new.ai_usage not in AI_ALLOWED:
         return (f"'{kind}' {verb} v{number}. That version is kept away "
                 "from AI, so its text is not shown.")
+    if _digest_kept_from_ai(new, user_id):
+        # Its previous version is the same kind: no diff either.
+        return (f"'{kind}' {verb} v{number}. External references are "
+                "switched off, so its text is not shown.")
     new_text = new.get_content() or ""
     if prev_id is None:
         _note(new)
@@ -1810,7 +1964,8 @@ def _artifact_current_text(tr, user_id, licence=None):
                                     "rejected")):
         return None, None
     row = stored_version(tr.get("current_artifact_id"), user_id)
-    if row is None or row.ai_usage not in AI_ALLOWED:
+    if (row is None or row.ai_usage not in AI_ALLOWED
+            or _digest_kept_from_ai(row, user_id)):
         return None, None
     if licence is not None:
         _note_artifact_content(licence, row)
@@ -1908,6 +2063,101 @@ def _export_budget_for_limit(export_content, prompt_tokens, prompt_chars,
     budget = int(approximate_token_count(export_content)
                  * room / export_tokens)
     return budget if budget > 0 else None
+
+
+# What _fit_read_list found. *text*, *stats*, *refs*: the list to send
+# (the render itself when all of it fits) and its numbering; *counted*:
+# the whole prompt's tokens when they were counted on this machine (an
+# o200k model), else None; *rest*: the Size of the prompt without the
+# list, set when not even one tweet fits (text is None then).
+ReadFit = namedtuple("ReadFit", "text stats refs counted rest")
+
+
+def _text_block_holding(messages, text):
+    """The first content block of *messages* whose text holds *text*."""
+    if not text:
+        return None
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if (isinstance(block, dict) and isinstance(block.get("text"), str)
+                    and text in block["text"]):
+                return block
+    return None
+
+
+def _fit_read_list(messages, tweets_text, stats, refs, model_id, config,
+                   estimate, fit=None, prior="tweets"):
+    """Fit a read's list of tweets to its prompt (#717), in *messages* as
+    assembled: the newest of the render's tweets (*tweets_text*, *stats*,
+    *refs*) that fit glean_prompt_budget with the rest of the prompt (the
+    thread, the instructions, the profile, the intentions, the closing
+    turn). The list is replaced in its message's block when only part of
+    it fits; a list that fits whole is left byte for byte as it is.
+
+    How it counts, with no billed call: on an o200k model (GPT Luna and
+    the other OpenAI models) every part is counted with tiktoken's
+    o200k_base on this machine (tokens.local_token_counter), the framing
+    as LLMProvider.count_tokens counts it; on any other model the rest is
+    *estimate*d as the thread limit estimates a prompt (a function
+    messages -> thread_size.Size) and the tweets at the tweets prior, the
+    upper end of what was measured, so the list errs short. On Haiku 5.5
+    that estimate is what keeps a Glean under its 100k price step (the
+    budget there, #733): the claude_new prior counts a character of the
+    list at 0.775 tokens, 1.5 to 2.2 times what Claude's tokenizer is
+    expected to make of it (test_glean_price_step has the numbers).
+
+    *fit* and *prior* serve the news glean's list (NEWS_GLEAN_V1): the
+    function that keeps the newest entries that fit
+    (news_glean.newest_news_that_fit; default the tweets',
+    community_archive.newest_that_fit) and the TOKENS_PER_UNIT_PRIOR row
+    its text is counted at off o200k ("threads": articles are prose)."""
+    from backend.llm_providers import message_text
+    from backend.utils import community_archive as ca
+    from backend.utils.thread_size import CHARS_PER_UNIT
+    from backend.utils.tokens import (
+        TOKENS_PER_UNIT_PRIOR, local_token_counter, tokenizer_family,
+    )
+    unchanged = ReadFit(tweets_text, stats, refs, None, None)
+    # Matched without its final newline: the prompt's block may have lost
+    # it (system_block_text strips the end of a system block).
+    listed = (tweets_text or "").rstrip()
+    block = _text_block_holding(messages, listed)
+    budget = glean_prompt_budget(model_id, config)
+    if block is None or not budget:
+        return unchanged
+    counter = local_token_counter(model_id)
+
+    def count_messages():
+        return sum(counter(message_text(m)) + 4 for m in messages)
+
+    assembled = block["text"]
+    block["text"] = assembled.replace(listed, "", 1)
+    try:
+        rest = estimate(messages)
+        if counter is not None:
+            rest = rest._replace(tokens=count_messages(), certain=True)
+    finally:
+        block["text"] = assembled
+    if counter is not None:
+        count = counter
+    else:
+        per_char = (TOKENS_PER_UNIT_PRIOR[prior][tokenizer_family(model_id)]
+                    / CHARS_PER_UNIT)
+
+        def count(text):
+            return int(math.ceil(len(text or "") * per_char))
+    fitted = (fit or ca.newest_that_fit)(tweets_text, stats, refs,
+                                         budget - rest.tokens, count)
+    if fitted is None:
+        return ReadFit(None, None, None, None, rest)
+    text, stats, refs = fitted
+    if text is not tweets_text:
+        block["text"] = assembled.replace(listed, text.rstrip(), 1)
+    return ReadFit(text, stats, refs,
+                   count_messages() if counter is not None else None, None)
 
 
 def _counted_prompt_tokens(model_id, messages, tools, api_keys, size):
@@ -2036,7 +2286,8 @@ def _intro_verdicts(reply_ids, user_id):
     rows = (FeedPick.query
             .filter(FeedPick.node_id.in_(list(reply_ids)),
                     FeedPick.user_id == user_id,
-                    FeedPick.kind == "read",
+                    # A news glean's picks ('news') have intros too.
+                    FeedPick.kind.in_(("read", "news")),
                     FeedPick.intro_verdict.in_(("good", "bad")))
             .order_by(FeedPick.intro_verdict_at.asc(), FeedPick.id.asc())
             .all())
@@ -2376,13 +2627,13 @@ def _auto_create_drafts(llm_text, llm_node, node_chain, user_id):
 
 
 # Tool-input keys that carry free-text user content. These are stripped
-# before the input is persisted to the plaintext ``tool_calls_meta`` column:
-# the content is already stored encrypted in its own row (UserArtifact /
-# UserFeedback / Draft), and a plaintext copy on the node would defeat
-# encryption-at-rest. The cross-turn scan, the frontend and exports key on
-# other fields; the replay of an update_artifact call in later turns
-# (#604) shows its input without the redacted keys, and the answer to it
-# shows what the write changed, from the stored version ids.
+# before the input is persisted to the ``tool_calls_meta`` column: the
+# content is already stored encrypted in its own row (UserArtifact /
+# UserFeedback / Draft), and the node keeps no second copy of it. The
+# cross-turn scan, the frontend and exports key on other fields; the
+# replay of an update_artifact call in later turns (#604) shows its input
+# without the redacted keys, and the answer to it shows what the write
+# changed, from the stored version ids.
 _REDACTED_INPUT_KEYS = {"content", "updated_content", "edits"}
 _REDACTED = "[redacted]"
 
@@ -2425,6 +2676,41 @@ def _base_version_error(inp, kind, latest_number):
     return None
 
 
+def _read_copy_error(copies, previous, kind, number):
+    """Why an update_artifact call based on *previous* (the latest version,
+    v*number*, which its base_version names) may not save, judged by the
+    text the model was given (utils/artifact_copies), or None. A tick or a
+    "+" on the artifacts page edits that version in place and keeps its
+    number: a write based on the text from before would put that text
+    back. Edits are refused too, as for a changed number (Peter,
+    2026-11-06)."""
+    if copies is None or previous is None:
+        return None
+    if not copies.knows(previous):
+        return (f"You have not been given the text of '{kind}' "
+                f"v{number}. Nothing was saved.")
+    if copies.changed(previous):
+        return (f"'{kind}' v{number} was edited by the user since you "
+                "read it (an edit on the artifacts page, such as a ticked "
+                "box, keeps the version number). Nothing was saved.")
+    return None
+
+
+def _locked_latest(user_id, kind, row):
+    """*row* (the latest version of *kind*) read again and locked until the
+    turn's next commit, so a tick on the artifacts page (which locks the
+    row too) can't land between this check and the write; asked again
+    under the lock, for a version added in between."""
+    for _ in range(2):
+        row = UserArtifact.query.filter_by(id=row.id) \
+            .populate_existing().with_for_update().one()
+        newest = UserArtifact.latest_for(user_id, kind)
+        if newest is None or newest.id == row.id:
+            return newest
+        row = newest
+    return row
+
+
 def _resolve_artifact_write(inp, previous):
     """Resolve the new full text for an update_artifact call.
 
@@ -2458,7 +2744,7 @@ def _resolve_artifact_write(inp, previous):
 
 def _redact_tool_input(inp):
     """Return a copy of a tool-call input with free-text content removed,
-    safe to persist to the plaintext tool_calls_meta column."""
+    safe to persist to the tool_calls_meta column."""
     if not isinstance(inp, dict):
         return inp
     return {
@@ -2487,10 +2773,13 @@ def _written_from(licence, llm_node, node_chain, previous=None):
 
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         quote_labels=None, client=None, hold=None,
-                        licence=None):
+                        licence=None, copies=None, window_references=None):
     """Execute tool calls and return metadata list. *quote_labels* is the
     turn's label map ({label: ("node"|"external", id)}) so read_full can
     resolve a search-result label; None outside the retrieval loop.
+    *window_references* are the ids of the saved references this call's
+    recent raw window names (the map is seeded from them; reads during
+    the turn add to the map only); None: the window names none.
     *client* is the app the turn was asked from ('ios' / 'web' / None,
     utils/client_platform): an issue apply_github_issue files gets it as
     its platform label.
@@ -2503,13 +2792,19 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
 
     *licence* (the turn's PayloadLicence): whether a write is marked as
     written from X API posts (_written_from, #689). None on approval: the
-    reply's own mark is used."""
+    reply's own mark is used.
+
+    *copies* (utils/artifact_copies.ArtifactCopies): the artifact texts
+    the model was given. An update_artifact call is then also refused when
+    the version it is based on was edited in place since (_read_copy_error),
+    and a saved write adds its version. None (callers outside a turn):
+    the version number alone decides, as before."""
     tool_results = []
 
     for tc in tool_calls:
         name = tc["name"]
         inp = tc.get("input", {})
-        # Persisted to plaintext tool_calls_meta — redact free-text content
+        # Persisted to tool_calls_meta — redact free-text content
         # (handlers below read the live ``inp``, which keeps the real values).
         result = {"name": name, "input": _redact_tool_input(inp)}
 
@@ -2597,8 +2892,17 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         f"Invalid artifact kind: {kind!r}. Use a short "
                         "lowercase slug (letters, digits, dashes)."
                     )
+                elif (kind == REFERENCES_DIGEST_KIND
+                        and not _digest_open_to_ai(user_id)):
+                    # As read_artifact: with "External references" off the
+                    # digest is neither read nor written, and the refusal
+                    # names no version (no current text follows it).
+                    result["status"] = "error"
+                    result["error"] = REFERENCES_DIGEST_OFF_ERROR
                 else:
                     previous = UserArtifact.latest_for(user_id, kind)
+                    if previous is not None and copies is not None:
+                        previous = _locked_latest(user_id, kind, previous)
                     latest_number = 0
                     current_id = None
                     new_text = None
@@ -2611,6 +2915,9 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                             latest_number = version_number(previous)
                         write_err = _base_version_error(
                             inp, kind, latest_number)
+                        if write_err is None:
+                            write_err = _read_copy_error(
+                                copies, previous, kind, latest_number)
                         if write_err is None:
                             new_text, write_err = _resolve_artifact_write(
                                 inp, previous)
@@ -2628,12 +2935,19 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     elif hold:
                         # Checked like a write: it names the version it is
                         # based on, which stays the latest until the user
-                        # decides (tool_approvals.decide writes it then).
+                        # decides (tool_approvals.decide writes it then),
+                        # and keeps that version's edit stamp: a tick in
+                        # place meanwhile makes approving it save nothing.
                         result.update(hold.hold(
                             name, inp, llm_node, user_id,
                             previous_artifact_id=(previous.id if previous
                                                   else None),
-                            kind=kind))
+                            kind=kind,
+                            stamped=(previous is not None
+                                     and copies is not None),
+                            base_edited_at=(edit_stamp(previous)
+                                            if previous is not None
+                                            else None)))
                         result["previous_artifact_id"] = (
                             previous.id if previous else None)
                         result["previous_version"] = latest_number or None
@@ -2685,7 +2999,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                             user_id=user_id,
                             kind=kind,
                             title=title[:128],
-                            description=description,
+                            # Cut like the page's own saves
+                            # (routes/artifacts.update_artifact).
+                            description=(description[:255]
+                                         if description else None),
                             generated_by=(llm_node.llm_model
                                           or "agentic_session"),
                             tokens_used=0,
@@ -2695,6 +3012,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         artifact.set_content(new_text)
                         db.session.add(artifact)
                         db.session.flush()
+                        if copies is not None:
+                            # The answer shows the model what it wrote:
+                            # a later write in the turn may rest on it.
+                            copies.given(artifact)
                         result["status"] = "success"
                         result["artifact_id"] = artifact.id
                         result["kind"] = kind
@@ -2733,14 +3054,17 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         # injection time; only the row id sits in tool meta.
                         result["status"] = "success"
                         result["todo_id"] = todo.id
+                elif (kind == REFERENCES_DIGEST_KIND
+                        and not _digest_open_to_ai(user_id)):
+                    # The saved-references topic map, like semantic_search's
+                    # reference matches, only while "External references"
+                    # is on; the index leaves it out then as well. The
+                    # digest is kept for when the switch is on again.
+                    result["kind"] = kind
+                    result["status"] = "error"
+                    result["error"] = REFERENCES_DIGEST_OFF_ERROR
                 else:
-                    # Any other readable kind, including 'external_digest'
-                    # — the saved-references topic map is NOT gated by the
-                    # "External references" toggle, unlike semantic_search's
-                    # reference matches and read_full on an external label.
-                    # It is the user's own data, so nothing leaks; the
-                    # guidance only points users with the toggle on at the
-                    # digest. Known asymmetry (#330 review), left as is.
+                    # Any other readable kind.
                     artifact = UserArtifact.latest_for(user_id, kind)
                     if (artifact is None
                             or artifact.ai_usage not in AI_ALLOWED):
@@ -2761,7 +3085,7 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # model's query, ranks NodeEmbedding rows (excluding nodes
                 # already in this thread), and stores only matched node ids +
                 # scores — snippet content is re-resolved at injection time
-                # (never in plaintext tool_calls_meta), like read_artifact.
+                # (never in tool_calls_meta), like read_artifact.
                 query = (inp.get("query") or "").strip()
                 if not query:
                     result["status"] = "error"
@@ -2773,6 +3097,12 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     # (gated_voice_tools: the cache prefix).
                     result["status"] = "error"
                     result["error"] = SEARCH_TOOL_ACCOUNT_NONE_ERROR
+                elif kept_from_embeddings(User.query.get(user_id)):
+                    # The same for an account that keeps to a provider
+                    # other than the embedding model's. The tool stays
+                    # in the list here too.
+                    result["status"] = "error"
+                    result["error"] = SEARCH_TOOL_ONE_PROVIDER_ERROR
                 else:
                     from backend.utils.api_keys import get_openai_chat_key
                     from backend.utils.embeddings import (
@@ -2833,28 +3163,43 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                 # A saved reference by the name the recent raw window
                 # gives it ("reference 12", quotes.reference_title_lines),
                 # only one of the user's own. With the "External
-                # references" toggle on, any of them; with it off, only
-                # the ones this call's window names (in the turn's map,
-                # seeded from the window): the user's setting keeps the
-                # rest out, and any other id reads as a missing one. A
+                # references" toggle on, any of them while the account's
+                # Default AI usage allows AI; with it off, only the ones
+                # this call's window names (in the turn's map, seeded
+                # from the window): the user's setting keeps the rest
+                # out, and any other id reads as a missing one. A
                 # reference opened by name joins the map, so the reply
                 # can quote it as {quote:reference N}.
                 named_id = reference_id_from_name(ref)
+                # Whether this call's window names it (an entry of the
+                # user's open to AI quotes it). Only the window's own set
+                # counts: a read earlier this turn puts a name in the map
+                # but not there.
+                in_window = (named_id is not None
+                             and named_id in (window_references or ()))
+                # Any other name, in an account whose Default AI usage is
+                # None, is answered before the reference is looked up:
+                # the same answer whatever the id.
+                closed_name = (named_id is not None and not in_window
+                               and not account_allows_ai(
+                                   User.query.get(user_id)))
                 if named_id is not None:
-                    key = reference_name(named_id).upper()
-                    item = db.session.get(ExternalItem, named_id)
-                    if (item is not None and item.user_id == user_id
-                            and ((quote_labels and key in quote_labels)
-                                 or _external_references_for_user(
-                                     user_id))):
-                        target = ("external", item.id)
-                        if quote_labels is not None:
-                            quote_labels[key] = target
+                    if not closed_name:
+                        key = reference_name(named_id).upper()
+                        item = db.session.get(ExternalItem, named_id)
+                        if (item is not None and item.user_id == user_id
+                                and ((quote_labels and key in quote_labels)
+                                     or _external_references_for_user(
+                                         user_id))):
+                            target = ("external", item.id)
                 elif quote_labels and ref.upper() in quote_labels:
                     target = quote_labels[ref.upper()]
                 elif ref.isdigit():
                     target = ("node", int(ref))
-                if target is None:
+                if closed_name:
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
+                elif target is None:
                     result["status"] = "error"
                     result["error"] = (
                         f"Unknown reference {ref!r} — pass a label from "
@@ -2869,10 +3214,25 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["error"] = (
                         "Saved external references are not enabled for "
                         "this user.")
+                elif (target[0] == "external" and named_id is None
+                        and not account_allows_ai(User.query.get(user_id))):
+                    # A saved reference has no AI usage of its own: the
+                    # account's Default AI usage decides, as it does for
+                    # semantic_search, for a label from a search as for
+                    # a name (closed_name above).
+                    result["status"] = "error"
+                    result["error"] = READ_REFERENCE_ACCOUNT_NONE_ERROR
                 else:
+                    if named_id is not None and quote_labels is not None:
+                        quote_labels[key] = target
                     result["status"] = "success"
                     result["kind"], result["ref_id"] = target
                     result["ref"] = ref
+                    if in_window:
+                        # Opened by a name the window gives: a later
+                        # delivery does not ask the account again
+                        # (_retrieval_injection_text).
+                        result["named_by_window"] = True
                     # Who asked, for the record. Injection re-resolves the
                     # content with permission checks as the user of the
                     # reply that delivers it (_retrieval_injection_text).
@@ -3575,20 +3935,35 @@ def _close_batch_entry(node, batch_id):
     node.tool_calls_meta = json.dumps(meta)
 
 
+def _other_batch(entry, resp):
+    """Whether the live "_batch" entry belongs to another batch than the
+    result *resp* came from (as _close_batch_entry checks)."""
+    batch_id = resp.get("batch_id")
+    return bool(batch_id) and entry.get("batch_id") != batch_id
+
+
 def _claim_failed_feed_cost(node, resp):
-    """Whether this run logs the cost of a feed reply the collect could
-    not use (FeedReplyError). A live call is billed per call, so its run
-    always does. A batch result is billed once but can be collected more
-    than once: the entry stays submitted on the failed node, so a
+    """Whether this run logs the cost of a feed reply whose collect
+    failed: one the collect could not use (FeedReplyError), one dropped
+    because the owner's writing is on hold, or one whose picks could not
+    be saved (a database error). A live call is billed per call, so its
+    run always does. A batch result is billed once but can be collected
+    more than once: the entry stays submitted on the failed node, so a
     duplicate poll or a re-dispatched run fetches the same result and
-    fails the same way. The first collect stamps the live entry
+    fails the same way, and after a failed save the error handler polls
+    the batch again on purpose. The first collect stamps the live entry
     (failed_cost_logged_at), which lands in the same commit as its cost
-    row and the failure; a later collect of that batch finds the stamp
-    and logs nothing."""
+    row; a later collect of that batch finds the stamp and logs nothing,
+    and neither does the finalize of a later collect that succeeds
+    (_feed_cost_already_logged)."""
     if not resp.get("batch"):
         return True
     meta, entry = _batch_meta(node)
-    if entry is None:
+    if entry is None or _other_batch(entry, resp):
+        # No live entry, or the live entry is a newer batch's (the node
+        # was rerun while this result was being collected): this result
+        # is logged, and the newer batch's entry is left unstamped so
+        # its own cost is still logged.
         return True
     if entry.get("failed_cost_logged_at"):
         logger.info("Node %s: cost of batch %s already logged; not "
@@ -3600,21 +3975,32 @@ def _claim_failed_feed_cost(node, resp):
     return True
 
 
-def _collect_feed_reply(llm_node, resp, ca_refs, read_since=()):
+def _feed_cost_already_logged(node, resp):
+    """Whether the finalize skips the cost row of the batch result *resp*
+    because an earlier collect of the same batch already wrote it: that
+    collect failed to save the picks, logged the billed call
+    (_claim_failed_feed_cost) and was polled again, and this collect
+    succeeded. A live call is never logged before its finalize."""
+    if not resp.get("batch"):
+        return False
+    _, entry = _batch_meta(node)
+    if (entry is None or _other_batch(entry, resp)
+            or not entry.get("failed_cost_logged_at")):
+        return False
+    logger.info("Node %s: cost of batch %s logged by an earlier collect; "
+                "not logging it again", node.id, entry.get("batch_id"))
+    return True
+
+
+def _collect_feed_reply(llm_node, resp, ca_refs):
     """Turn the feed's JSON answer into the reply: each pick becomes a
     saved reference + FeedPick row (rank, relevance, recommend and the
     quote-tweet text, for judging the model's claims against the user's
     verdicts later), and the node text is the whole rendered feed: the
     verdict, then each quote-tweet over its {quote_ext:ID} marker. The
-    same path serves the batch collect and the admin's live rerun.
-
-    *read_since* are the numbers of a kept list (#511) whose tweet the
-    reader has read since it was made: the closing note told the model
-    they are not candidates, and a pick of one is dropped here and
-    counted with the other dropped picks, so a tweet the reader has read
-    is never picked again, as before the list was kept."""
+    same path serves the batch collect and the admin's live rerun."""
     from backend.utils.ca_feed import (
-        parse_feed_reply, pick_numbers, render_feed_reply, save_feed_picks)
+        parse_feed_reply, render_feed_reply, save_feed_picks)
     # A refusal is the provider's verdict on this request (#454): the text
     # is an apology, not JSON. Say so, naming the model, before parsing.
     # Terminal like a parse failure (the stored batch result is immutable);
@@ -3648,16 +4034,6 @@ def _collect_feed_reply(llm_node, resp, ca_refs, read_since=()):
         # (refs_from_render), so a Read of only such picks is not
         # reported as one where the model picked nothing. (A batch from
         # before renders were pinned has no row: nothing to count on.)
-        if read_since:
-            read_since = set(read_since)
-            picked_read = sorted(set(pick_numbers(resp["content"]))
-                                 & read_since)
-            if picked_read:
-                logger.warning(
-                    "Node %s: dropping picks of tweets the reader has "
-                    "read: %s", llm_node.id, picked_read)
-            ca_refs = {n: ref for n, ref in ca_refs.items()
-                       if n not in read_since}
         from backend.models import FeedRender
         render = FeedRender.query.filter_by(node_id=llm_node.id).first()
         if render is not None:
@@ -3834,6 +4210,32 @@ def _own_system_values(text, system_node, user_id, usage):
     return values
 
 
+# The user's documents a message is filled with: in an account set to None
+# their {quote_ext:ID} markers stay as written (_hold_document_markers).
+_DOCUMENT_PLACEHOLDERS = (
+    USER_PROFILE_PLACEHOLDER, USER_TODO_PLACEHOLDER, USER_RECENT_PLACEHOLDER,
+    USER_AI_PREFERENCES_PLACEHOLDER,
+) + _ARTIFACT_PLACEHOLDERS
+
+
+def _hold_document_markers(values, user_id):
+    """*values* with the {quote_ext:ID} markers in the user's documents
+    (profile, todo list, recent summary, AI preferences, memory,
+    scratchpad, intentions, artifacts index) held, in an account whose
+    Default AI usage is None: a saved reference has no AI usage of its
+    own, and a document is not an entry the person quoted it in, so no
+    later quote pass names or gives it; the caller's release puts the
+    markers back as written. Every other account: *values* unchanged.
+    render_system_message and the generation loop both call this, so the
+    pre-warm and the reply send the same bytes."""
+    if reference_markers_kept(user_id) is None:
+        return values
+    return {key: (hold_ext_quotes(value)
+                  if key in _DOCUMENT_PLACEHOLDERS and isinstance(value, str)
+                  else value)
+            for key, value in values.items()}
+
+
 def _guidance_values(user_id):
     """The flag-conditional guidance placeholders, each resolved when
     it occurs. render_system_message and the generation loop both fill
@@ -3870,7 +4272,8 @@ def render_system_message(system_node, user_id, usage=None):
         system_node.updated_at or system_node.created_at, user_tz)
     text = f"{time_prefix} author {author}: {system_node.get_content()}"
     if node_is_users(system_node, user_id):
-        values = _own_system_values(text, system_node, user_id, usage)
+        values = _hold_document_markers(
+            _own_system_values(text, system_node, user_id, usage), user_id)
     else:
         text = blank_personal_placeholders(text)
         values = {}
@@ -3968,12 +4371,20 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             if not can_user_access_node(system_node, user_id):
                 return {"status": "skipped", "reason": "no_system_node"}
             # The warm sends the prompt (and a fresh thread's transcript,
-            # which shares its ai_usage) to the model.
-            if system_node.ai_usage not in AI_ALLOWED:
+            # which shares its ai_usage) to the model: not for an entry or
+            # an account set to None (asked again now, after the dispatch).
+            from backend.utils.privacy import (
+                node_owner_id, owners_without_ai,
+            )
+            if (system_node.ai_usage not in AI_ALLOWED
+                    or not account_allows_ai(User.query.get(user_id))
+                    or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
+            from backend.utils.news_glean import NEWS_ITEMS_PATTERN
             if (USER_EXPORT_PATTERN.search(sys_content)
                     or CA_TWEETS_PATTERN.search(sys_content)
+                    or NEWS_ITEMS_PATTERN.search(sys_content)
                     or has_quotes(sys_content)
                     or has_ext_quotes(sys_content)):
                 return {"status": "skipped", "reason": "volatile_prompt"}
@@ -3987,7 +4398,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             )
             render_variant = _system_render_variant(system_node, user_id)
             cached = get_cached_render(
-                flask_app.config, system_node, render_variant)
+                flask_app.config, system_node, render_variant,
+                user_id=user_id)
             if cached is not None:
                 sys_text, unlicensed = cached.text, cached.unlicensed
             else:
@@ -4002,7 +4414,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                              render_variant, unlicensed=unlicensed,
                              rows=usage.rows(sys_content),
                              references=usage.named_references,
-                             inputs=usage.inputs(sys_content))
+                             inputs=usage.inputs(sys_content),
+                             user_id=user_id)
 
             key_type = determine_api_key_type([system_node], logger=logger)
             # The render carries the user's own rows, each licensed by
@@ -4045,7 +4458,11 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 max_tokens=1,
                 # SAME gated tool list generation uses, or the cached tool
                 # prefix won't match and generation can't read the warm (#187).
-                tools=gated_voice_tools(flask_app.config),
+                # A prompt without tools (session_helpers.
+                # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
+                # replies are sent.
+                tools=(gated_voice_tools(flask_app.config)
+                       if chain_has_agentic_prompt([system_node]) else None),
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
             db.session.add(APICostLog(
@@ -4164,7 +4581,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # and billed it (a batch still queued is withdrawn by the poll
             # instead, see _ca_batch_poll), and the finalize logs the cost
             # either way. The cap gates new requests: the submit below.
-            from backend.utils.spend import user_is_capped
+            # A new run first sets the block from the spend recorded so
+            # far: replies of the same account queued together then stop
+            # once the earlier ones reach the limit, instead of all
+            # running before the deferred check queued behind them.
+            from backend.utils.spend import refresh_user_cap, user_is_capped
+            if batch_resp is None:
+                refresh_user_cap(user_id, flask_app.config)
             if batch_resp is None and user_is_capped(user_id):
                 logger.warning(
                     "User %s is spend-capped; skipping LLM completion", user_id)
@@ -4186,7 +4609,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     ai_replies_allowed, subscription_required_message)
                 owner = db.session.get(
                     _User, llm_node.human_owner_id or user_id)
-                if not ai_replies_allowed(owner):
+                # With the thread: the first reflection of an account whose
+                # free period has not started, within its limit (#849).
+                if not ai_replies_allowed(owner, parent_id=parent_node_id,
+                                          reply_id=llm_node_id):
                     logger.warning("Node %s: reply refused, no paid set "
                                    "(#438)", llm_node_id)
                     llm_node.llm_task_status = 'failed'
@@ -4248,6 +4674,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             db.session.commit()
 
             node_chain = _load_node_chain(parent_node, user_id)
+            # The nodes read as "deleted" notices, without their text
+            # (#269): a continuation's re-check (_turn_still_readable)
+            # does not count their owners' deletion again.
+            from backend.utils.privacy import shown_as_deleted
+            chain_placeholder_ids = {n.id for n in node_chain
+                                     if shown_as_deleted(n, user_id)}
+            # The artifact texts the model is given this turn, from the
+            # prompt built below on (utils/artifact_copies): a write based
+            # on a version edited in place since is refused.
+            artifact_copies = ArtifactCopies.at_turn_start(user_id)
 
             # Step 2: Build messages array
             self.update_state(state='PROGRESS', meta={'progress': 30, 'status': 'Preparing messages'})
@@ -4291,8 +4727,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # may answer (a second read prompt attached under an earlier
             # read reply is a new read; the older prompt's placeholder
             # reads as a stub, its day was fed to the reply below it).
-            # Rendered here, outside the retry loop — it never shrinks
-            # (a day is ~250k tokens against a 1M window).
+            # Rendered here, outside the retry loop; the newest of its
+            # tweets that fit the prompt are kept once it is assembled
+            # (#717: a day is now over a million tokens, more than the
+            # thread limit lets a prompt hold).
             ca_node = None
             ca_placeholder_match = None
             ca_node_text = None
@@ -4317,6 +4755,62 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             if ca_turn is not None:
                 logger.info("Node %s: {ca_tweets} turn is %r",
                             llm_node_id, ca_turn)
+            # {news_items?days=N} (NEWS_GLEAN_V1, experimental): the news
+            # glean, the twin of the read above for the last day of news
+            # articles (utils/news_glean.py). The same turn rule over the
+            # thread's news replies; a news read never also reads the
+            # tweets. A news reply anywhere in the chain is given back to
+            # the model by its articles on any later turn.
+            from backend.utils import news_glean
+            news_reply_ids = news_glean.news_reply_ids(node_chain)
+            news_node, news_placeholder_match = None, None
+            # The chain's text is searched (decrypted again) only while the
+            # switch is on, or the thread holds a news prompt (by its
+            # stamped key, no decrypt) or a news reply: with none of them
+            # no reply reads news, and nothing else changes. With the
+            # switch off a news prompt is still found, and its read refused.
+            if (news_reply_ids or news_glean.news_glean_on(flask_app.config)
+                    or any(n.prompt_key in news_glean.NEWS_PROMPT_KEYS
+                           for n in node_chain)):
+                news_node, news_placeholder_match = news_glean.find_news_node(
+                    node_chain, _alive,
+                    source=news_glean.requested_source(llm_node))
+            news_turn = (_ca_turn(node_chain, news_node, parent_node,
+                                  news_reply_ids,
+                                  requested=news_glean.news_requested(
+                                      llm_node))
+                         if news_node is not None else None)
+            needs_news = (news_turn in ("read", "read_again")
+                          and not needs_ca and batch_entry is None)
+            # "news" or "world_risks" (utils/world_risks.py): the World
+            # risks glean runs on the same machinery, with its own list.
+            news_source = news_glean.source_of(news_placeholder_match)
+            from backend.utils import world_risks
+            is_world_risks = news_source == "world_risks"
+            if news_turn is not None:
+                logger.info("Node %s: {%s} turn is %r", llm_node_id,
+                            news_source, news_turn)
+            if needs_news:
+                from backend.utils.hidden_rows import account_on_hold
+                if account_on_hold(llm_node.human_owner_id or user_id):
+                    llm_node.llm_task_status = 'failed'
+                    llm_node.llm_task_error = READ_ON_HOLD_TEXT
+                    llm_node.llm_task_progress = 100
+                    db.session.commit()
+                    return {
+                        'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id,
+                        'status': 'refused',
+                        'reason': 'writing_on_hold',
+                    }
+                # Like a read: never under the agentic prompt.
+                node_chain, dropped = strip_agentic_prompts(
+                    node_chain, keep=news_node)
+                if dropped:
+                    logger.info(
+                        "News glean for node %s: dropped agentic prompt "
+                        "node(s) %s from the context", llm_node_id,
+                        [n.id for n in dropped])
             if needs_ca and batch_entry is None:
                 from backend.utils.hidden_rows import account_on_hold
                 if account_on_hold(llm_node.human_owner_id or user_id):
@@ -4360,9 +4854,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         [n.id for n in dropped])
             ca_tweets_content = None
             ca_refs = None
-            # The numbers of a kept list (#511) whose tweet the reader has
-            # read since: named in the closing note, never a pick.
-            ca_read_numbers = []
+            ca_stats = None
+            # #717: the render is fitted to the prompt once it is
+            # assembled (before the first call, below): the newest of its
+            # tweets that fit. ca_fit_render is set while that is owed;
+            # ca_gleaned holds what earlier reads in the thread read of
+            # this window (left out, so this read takes the next older
+            # tweets), and ca_counted the fitted prompt's count.
+            ca_fit_render = False
+            ca_gleaned = frozenset()
+            ca_counted = None
             if needs_ca:
                 from backend.tasks.imports import snapshot_dir_for
                 from backend.utils import community_archive as ca
@@ -4408,7 +4909,6 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     ca_tweets_content = CA_TWEETS_STUB
                 else:
                     ca_seen = set()
-                    ca_keep = frozenset()
                     if batch_resp is None:
                         # A read about to be sent reads the export in the
                         # cache and never waits for a newer one to
@@ -4422,19 +4922,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         ca_source_dir = glean_source_dir(
                             ca_snapshot_dir, ca_days)
                         ca_seen = seen_tweet_ids(user_id)
-                        if ca_live or not _read_batch_requested(llm_node):
-                            # A live read again on the export of the read
-                            # before it keeps that read's list as it was,
-                            # so the request's prefix is read from the
-                            # prompt cache (#511); what the reader has
-                            # read since goes in the closing note. Not
-                            # for the admin's batch experiments: a batch
-                            # comes back long after any cache entry has
-                            # gone, and its collect knows no note.
-                            ca_keep = list_to_keep(
-                                node_chain, ca_node, ca_reply_ids, user_id,
-                                ca.snapshot_export_id(ca_source_dir),
-                                ca_days, ca_scope)
+                        # #717: and what the earlier reads in this thread
+                        # read of this window, live or batch alike: this
+                        # read takes the next older tweets.
+                        ca_gleaned = gleaned_tweet_ids(
+                            node_chain, ca_reply_ids, user_id,
+                            ca.snapshot_export_id(ca_source_dir),
+                            ca_days, ca_scope)
                     else:
                         # A batch submitted before renders were pinned;
                         # re-render the day as it was rendered then (no
@@ -4447,7 +4941,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                                ca_owner.prefilled_handle]
                             if ca_owner else (),
                             include_usernames=ca_follows,
-                            exclude_tweet_ids=ca_seen - ca_keep)
+                            exclude_tweet_ids=ca_seen,
+                            skip_tweet_ids=ca_gleaned)
                     except ca.CommunityArchiveError as e:
                         # No export cached yet (a fresh machine or data
                         # volume): queue the first fetch, and give the
@@ -4464,12 +4959,6 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Rendered %s for node %s: %s (~%d tokens)",
                         ca_placeholder_match, ca_node.id, ca_stats,
                         approximate_token_count(ca_tweets_content))
-                    if ca_keep:
-                        ca_read_numbers = read_numbers(ca_refs, ca_seen)
-                        logger.info(
-                            "Node %s: kept the earlier read's list (%d "
-                            "tweets); %d of them read since",
-                            llm_node_id, len(ca_keep), len(ca_read_numbers))
                     if batch_resp is None:
                         # One run renders into a reply: a run another one
                         # has replaced since it started (the admin's
@@ -4481,10 +4970,116 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 llm_node_id, this_task_id)
                             return {"status": "superseded",
                                     "llm_node_id": llm_node_id}
-                        # Pin the numbering this reply's picks will cite;
-                        # lands in the next commit, before any submit.
-                        record_feed_render(llm_node, ca_stats, ca_refs,
-                                           days=ca_days, scope=ca_scope)
+                        if ca_gleaned and not (ca_stats or {}).get("tweets"):
+                            # #717: the thread's earlier reads have read
+                            # all of this window. Said plainly, no model
+                            # call, nothing billed; a new window (the
+                            # next export) starts again at its newest.
+                            logger.info(
+                                "Node %s: the thread has read all %d "
+                                "tweets of export %s; refused before any "
+                                "call", llm_node_id, len(ca_gleaned),
+                                (ca_stats or {}).get("export_id"))
+                            llm_node.llm_task_status = 'failed'
+                            llm_node.llm_task_error = GLEAN_DAY_DONE_MESSAGE
+                            llm_node.llm_task_progress = 100
+                            llm_node.streaming_content = None
+                            update_tool_meta(llm_node, REFUSED_MARKER,
+                                             {"code": GLEAN_DAY_DONE_CODE},
+                                             append_if_missing=True)
+                            db.session.commit()
+                            if speech_turn is not None:
+                                speech_turn.abort()
+                            return {
+                                'parent_node_id': parent_node_id,
+                                'llm_node_id': llm_node_id,
+                                'status': 'refused',
+                                'reason': GLEAN_DAY_DONE_CODE,
+                            }
+                        # The newest of these tweets that fit the prompt
+                        # are kept once it is assembled, and that list's
+                        # numbering is pinned then (record_feed_render),
+                        # in the commit before the first call or submit.
+                        ca_fit_render = isinstance(ca_refs, dict)
+
+            # The news glean's list (NEWS_GLEAN_V1): the last *days* of
+            # articles, newest first, less what the user has been shown as
+            # picks and what the thread's earlier news gleans listed. Fitted
+            # to the prompt once it is assembled and pinned then
+            # (NewsRender), like the tweets' list.
+            news_content = None
+            news_refs = None
+            news_stats = None
+            news_days = news_glean.NEWS_ITEMS_DEFAULT_DAYS
+            news_fit_render = False
+            # NEWS_GLEAN_STEPS: 2 = a broad shortlist over the day's list,
+            # then the strict read over the shortlist's texts; done once
+            # per run (news_step_one_done), before the reply's own call.
+            news_steps = news_glean.news_glean_steps(flask_app.config)
+            news_step_one_done = False
+            if needs_news:
+                news_user = User.query.get(user_id)
+                if not news_glean.news_turn_allowed(news_user, news_node):
+                    raise UserMessageError(news_glean.NEWS_DENIED_MESSAGE)
+                if is_world_risks and not world_risks.available(news_user):
+                    raise UserMessageError(world_risks.DENIED_MESSAGE)
+                gleaned = news_glean.gleaned_news_ids(
+                    node_chain, news_reply_ids, user_id)
+                if is_world_risks:
+                    news_content, news_stats, news_refs = (
+                        world_risks.render_recent_items(
+                            exclude_external_ids=news_glean.seen_news_ids(
+                                user_id, kind=world_risks.PICK_KIND),
+                            skip_external_ids=gleaned))
+                else:
+                    news_days = news_glean.parse_news_days(
+                        news_placeholder_match)
+                    news_content, news_stats, news_refs = (
+                        news_glean.render_recent_news(
+                            days=news_days,
+                            exclude_external_ids=news_glean.seen_news_ids(
+                                user_id),
+                            skip_external_ids=gleaned))
+                logger.info("Rendered %s for node %s: %s (~%d tokens)",
+                            news_placeholder_match, news_node.id,
+                            {k: v for k, v in news_stats.items()
+                             if k in ("articles", "feeds", "excluded",
+                                      "skipped")},
+                            approximate_token_count(news_content))
+                if _superseded(llm_node, this_task_id):
+                    return {"status": "superseded",
+                            "llm_node_id": llm_node_id}
+                if not news_refs:
+                    # Nothing to read: refused before any call, nothing
+                    # billed. Either the thread's earlier news gleans
+                    # listed everything, or nothing has been collected.
+                    done = bool(news_stats.get("skipped"))
+                    if is_world_risks:
+                        code = (world_risks.DONE_CODE if done
+                                else world_risks.NONE_CODE)
+                        message = (world_risks.DONE_MESSAGE if done
+                                   else world_risks.NONE_MESSAGE)
+                    else:
+                        code = (news_glean.NEWS_DONE_CODE if done
+                                else news_glean.NEWS_NONE_CODE)
+                        message = (news_glean.NEWS_DONE_MESSAGE if done
+                                   else news_glean.NEWS_NONE_MESSAGE)
+                    llm_node.llm_task_status = 'failed'
+                    llm_node.llm_task_error = message
+                    llm_node.llm_task_progress = 100
+                    llm_node.streaming_content = None
+                    update_tool_meta(llm_node, REFUSED_MARKER, {"code": code},
+                                     append_if_missing=True)
+                    db.session.commit()
+                    if speech_turn is not None:
+                        speech_turn.abort()
+                    return {
+                        'parent_node_id': parent_node_id,
+                        'llm_node_id': llm_node_id,
+                        'status': 'refused',
+                        'reason': code,
+                    }
+                news_fit_render = True
 
             # Every context artifact is pinned to a per-session snapshot.
             # The node carrying a placeholder also carries a
@@ -4535,6 +5130,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 system_render_cacheable = (
                     not USER_EXPORT_PATTERN.search(_sys_text)
                     and not CA_TWEETS_PATTERN.search(_sys_text)
+                    and not news_glean.NEWS_ITEMS_PATTERN.search(_sys_text)
                     and not has_quotes(_sys_text)
                     and not has_ext_quotes(_sys_text)
                 )
@@ -4542,7 +5138,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     system_node, user_id, tools=chain_tools)
                 if system_render_cacheable:
                     _cached = get_cached_render(
-                        flask_app.config, system_node, render_variant)
+                        flask_app.config, system_node, render_variant,
+                        user_id=user_id)
                     if _cached is not None:
                         cached_system_render = _cached.text
                         cached_system_unlicensed = _cached.unlicensed
@@ -4659,6 +5256,23 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             # Detect if this is an agentic session (enables tools)
             is_agentic = chain_tools
+            # A Voice / Text session under a prompt without tools (the
+            # first letters' reflection): no tool, no proposal, cached
+            # like an agentic one, and told the mode (TOOLLESS_MODE_NOTES).
+            toolless_session = (not is_agentic
+                                and chain_has_toolless_prompt(node_chain))
+            # A first reflection before the free period starts, invited or
+            # not: the reply's output ceiling (the model's room to think
+            # plus the visible reply) and its visible length, ended at a
+            # sentence (utils/free_period.reflection_caps); None otherwise.
+            reflection_caps = (
+                _first_reflection_caps(llm_node.human_owner_id or user_id,
+                                       parent_node_id)
+                if toolless_session else None)
+            reflection_output_cap = (reflection_caps.output
+                                     if reflection_caps else None)
+            reflection_reply_cap = (reflection_caps.reply
+                                    if reflection_caps else None)
             # A reply others can read, in someone else's thread: no tool,
             # no earlier tool result delivered again, no proposal (#483).
             in_others_thread = _reply_in_others_thread(
@@ -4683,7 +5297,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 from backend.utils.tool_approvals import ApprovalHold
                 write_hold = ApprovalHold(
                     history_by_others(node_chain, user_id,
-                                      read_reply_ids=ca_reply_ids),
+                                      read_reply_ids=(ca_reply_ids
+                                                      | news_reply_ids)),
                     turn_node_id=llm_node.id)
                 if write_hold:
                     logger.info(
@@ -4801,6 +5416,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # thread's setting: its call is on the chat key above,
                 # the stored value is the user's.
                 llm_node.ai_usage = FEED_AI_USAGE
+            if ((news_turn is not None or news_reply_ids)
+                    and key_type != 'chat'):
+                # The news glean's twin of the rule above: a news read
+                # lists third-party articles, a later turn re-sends the
+                # picked ones (their summaries), and none of it may reach
+                # the training key.
+                logger.info(
+                    "Node %s: news thread (turn %r); forcing chat keys "
+                    "over the chain's %r", llm_node_id, news_turn, key_type)
+                key_type = 'chat'
+            if needs_news and llm_node.ai_usage == 'train':
+                llm_node.ai_usage = FEED_AI_USAGE
             # That verdict is the chain's. What the chain's text resolves
             # to — quoted nodes, saved references, what a tool pulls in
             # mid-turn — joins the payload below and reports here; the
@@ -4908,7 +5535,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     **diag_fields,
                 ))
 
-            def _refuse_thread_too_long(size):
+            def _refuse_thread_too_long(size, message=None, code=None):
                 """The assembled prompt is over THREAD_PROMPT_TOKEN_LIMIT
                 (#648): the reply fails with the limit's message (for
                 its reason) before any generation call, and the
@@ -4918,25 +5545,29 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 certain (a count, or the thread's own ratio), else the
                 row is never a base and the next request measures again.
                 The marker gives the clients the code (llm-status
-                ``error_code``)."""
+                ``error_code``). *message* and *code* replace the limit's
+                for a Glean refused by its model's price step (#733)."""
                 from backend.utils.thread_size import (
                     THREAD_TOO_LONG_CODE, prompt_limit, record_refusal,
                     refusal_message,
                 )
+                code = code or THREAD_TOO_LONG_CODE
                 logger.warning(
                     "Node %s: prompt ~%d tokens >= limit %d (%s, %s); "
-                    "reply refused before any generation call",
+                    "reply refused before any generation call (%s)",
                     llm_node_id, size.tokens, prompt_limit(flask_app.config),
-                    size.reason, "certain" if size.certain else "estimate")
+                    size.reason, "certain" if size.certain else "estimate",
+                    code)
                 record_refusal(user_id, model_id, parent_node_id,
                                size.tokens,
                                size.chars if size.certain else None)
                 llm_node.llm_task_status = 'failed'
-                llm_node.llm_task_error = refusal_message(size.reason)
+                llm_node.llm_task_error = (message
+                                           or refusal_message(size.reason))
                 llm_node.llm_task_progress = 100
                 llm_node.streaming_content = None
                 update_tool_meta(llm_node, REFUSED_MARKER,
-                                 {"code": THREAD_TOO_LONG_CODE},
+                                 {"code": code},
                                  append_if_missing=True)
                 db.session.commit()
                 if speech_turn is not None:
@@ -4945,7 +5576,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     'parent_node_id': parent_node_id,
                     'llm_node_id': llm_node_id,
                     'status': 'refused',
-                    'reason': THREAD_TOO_LONG_CODE,
+                    'reason': code,
                 }
 
             def _read_on_hold():
@@ -4994,14 +5625,179 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 off at the output limit) was still billed, so its cost row
                 is written before the error fails the node: the row the
                 finalize writes for a collected reply (_log_api_cost). The
-                task's error handler commits it with the failure."""
+                task's error handler commits it with the failure. Anything
+                else that stops the collect is billed all the same, and
+                its row is committed here; once per batch result in both
+                cases (_claim_failed_feed_cost)."""
                 try:
-                    return _collect_feed_reply(llm_node, resp, ca_refs,
-                                               read_since=ca_read_numbers)
+                    return _collect_feed_reply(llm_node, resp, ca_refs)
                 except FeedReplyError:
                     if (not resp.get("cut_off")
                             and _claim_failed_feed_cost(llm_node, resp)):
                         _log_api_cost(resp, llm_node)
+                    raise
+                except Exception:
+                    # Saving the picks failed (a database error, say). The
+                    # session may be unusable until rolled back, and the
+                    # error handler rolls back what a batch run leaves
+                    # pending before it polls again, so the row is
+                    # committed here on its own. Only this collect's own
+                    # writes are pending (the picks, the render's dropped
+                    # count): the render and the batch entry were
+                    # committed before the call or by the poll. Rolled
+                    # back first, so the claim's stamp on the entry lands
+                    # in the same commit as the row: the next poll's
+                    # collect, failed or finalized, then logs nothing.
+                    db.session.rollback()
+                    try:
+                        if (not resp.get("cut_off")
+                                and _claim_failed_feed_cost(llm_node, resp)):
+                            _log_api_cost(resp, llm_node)
+                        db.session.commit()
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception(
+                            "Node %s: the cost row of a Glean whose "
+                            "collect failed was not written", llm_node_id)
+                    raise
+
+            def _news_scores_by_id(scores, reasons=None):
+                """{NewsItem id: (score, reason)} of the first step's list
+                (the model's own short reason; no article text)."""
+                if not scores:
+                    return None
+                reasons = reasons or {}
+                return {news_refs[n]["item_id"]: (score, reasons.get(n))
+                        for n, score in scores.items() if n in news_refs}
+
+            def _news_score_step():
+                """Step 1 by scoring: the day's list in batches of
+                NEWS_SCORE_BATCH, each call the same prefix and its batch
+                (utils/news_glean.score_articles). The spend limit is
+                checked first, against the estimate of every call of the
+                glean. Returns (kept list numbers, responses, scores,
+                failed batch count, unscored list numbers)."""
+                import math as _math
+                from backend.utils.spend import user_is_capped as _capped
+                instructions = news_glean.score_instructions(
+                    user_id, key=(world_risks.SCORE_KEY if is_world_risks
+                                  else news_glean.NEWS_SCORE_KEY))
+                prefix, swapped = news_glean.score_prefix(
+                    messages, news_node.get_content(), instructions,
+                    news_content)
+                # The prefix is the cache's: the same bytes each call,
+                # its end marked for the provider.
+                news_glean.mark_prefix_for_cache(prefix, provider)
+                batch = news_glean.news_score_batch(flask_app.config)
+                batches = _math.ceil(len(news_refs) / batch)
+                # The model's lowest effort, for a model that thinks or
+                # reasons first; its cap gets room for that.
+                score_effort = (flask_app.config["SUPPORTED_MODELS"]
+                                .get(model_id) or {}).get("lowest_effort")
+                thinking = (news_glean.news_score_thinking_tokens(
+                    flask_app.config) if score_effort else 0)
+                per_article = news_glean.news_score_tokens_per_article(
+                    flask_app.config)
+                estimate = news_glean.estimate_scoring_usd(
+                    model_id, approximate_token_count(_messages_text(prefix)),
+                    approximate_token_count(news_content), batches,
+                    len(news_refs), per_article=per_article,
+                    thinking=thinking)
+                budget = glean_prompt_budget(model_id, flask_app.config)
+                from backend.utils.cost import calculate_llm_cost_microdollars
+                estimate += calculate_llm_cost_microdollars(
+                    model_id, budget or 0, 2000) / 1e6
+                if _capped(user_id) or not news_glean.scoring_fits_spend_limit(
+                        User.query.get(user_id), flask_app.config, estimate):
+                    raise UserMessageError(
+                        "This glean would go over your monthly AI spend "
+                        "limit.")
+                logger.info("Node %s: news scoring, %d batches of %d, "
+                            "estimated $%.4f with step 2", llm_node_id,
+                            batches, batch, estimate)
+
+                def call(msgs, seconds_left, max_tokens):
+                    """One scoring call, in a worker thread, at the model's
+                    lowest effort. It is never retried past the step's
+                    deadline and stops at its first stream event after it;
+                    a stall ends at its read timeout (at most
+                    NEWS_SCORE_READ_SECONDS). Its cost row is written here,
+                    in the worker's own app context and session, as soon as
+                    the response arrives, also when that is after the
+                    glean has moved on."""
+                    deadline = time.monotonic() + seconds_left
+                    with flask_app.app_context():
+                        resp = LLMProvider.get_completion(
+                            model_id, msgs, api_keys, tools=None,
+                            prompt_cache_key=f"loore-t{thread_root_id}",
+                            output_schema=news_glean.NEWS_SCORE_SCHEMA,
+                            user_id=user_id, max_tokens=max_tokens,
+                            request_timeout=max(1.0, min(
+                                seconds_left,
+                                news_glean.NEWS_SCORE_READ_SECONDS)),
+                            explicit_cache=True, deadline=deadline,
+                            effort=score_effort)
+                        try:
+                            db.session.add(APICostLog(
+                                user_id=user_id, model_id=model_id,
+                                request_type="conversation",
+                                request_ref=f"node:{llm_node_id}",
+                                **llm_cost_log_fields(model_id, resp)))
+                            db.session.commit()
+                        except Exception:
+                            db.session.rollback()
+                            logger.exception(
+                                "Node %s: a news scoring call's cost row "
+                                "was not written", llm_node_id)
+                        finally:
+                            db.session.remove()
+                        return resp
+
+                scores, responses, failed, unscored, reasons = (
+                    news_glean.score_articles(
+                        prefix, news_refs, call, batch,
+                        deadline=news_glean.NEWS_SCORE_DEADLINE_SECONDS,
+                        instructions=None if swapped else instructions,
+                        per_article=per_article, thinking=thinking))
+                if failed and failed >= batches:
+                    raise UserMessageError(
+                        ("Sentinel's items" if is_world_risks
+                         else "The news")
+                        + " could not be scored this time. Please try "
+                        "again.")
+                kept = news_glean.shortlist_from_scores(scores, news_refs)
+                return kept, responses, scores, failed, unscored, reasons
+
+            def _collect_news(resp):
+                """The news glean's collect (news_glean.collect_news_reply):
+                its picks saved, the reply's text rendered. A reply the
+                collect cannot use was still billed: its cost row is
+                written before the error fails the node, as above."""
+                try:
+                    return news_glean.collect_news_reply(
+                        llm_node, resp, news_refs,
+                        kind=(world_risks.PICK_KIND if is_world_risks
+                              else news_glean.KIND_NEWS))
+                except FeedReplyError:
+                    if not resp.get("cut_off"):
+                        _log_api_cost(resp, llm_node)
+                    raise
+                except Exception:
+                    # Anything else that stops the collect (saving the
+                    # picks failed in the database, 2026-12-03): the call
+                    # was billed all the same. The session may be unusable
+                    # until rolled back, and the task's error handler
+                    # would lose a row left pending, so the row is
+                    # committed here on its own before the error goes on.
+                    db.session.rollback()
+                    try:
+                        _log_api_cost(resp, llm_node)
+                        db.session.commit()
+                    except Exception:
+                        db.session.rollback()
+                        logger.exception(
+                            "Node %s: the cost row of a news glean whose "
+                            "collect failed was not written", llm_node_id)
                     raise
 
             # Turn-scoped relative-quote labels: a short label ("A") maps to
@@ -5013,9 +5809,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The saved references this call's recent raw window names
             # ("reference N", fresh or from the cached render): read_full
             # opens them by that name, and {quote:reference N} quotes
-            # them (_canonicalize_quote_labels).
-            for _ref_id in (set(context_usage.named_references)
-                            | set(cached_system_references)):
+            # them (_canonicalize_quote_labels). Kept as a set of their
+            # own as well: reads during the turn add names to the map,
+            # never to this set.
+            window_references = frozenset(
+                set(context_usage.named_references)
+                | set(cached_system_references))
+            for _ref_id in window_references:
                 quote_labels[reference_name(_ref_id).upper()] = (
                     "external", _ref_id)
             streaming_replies = flask_app.config.get(
@@ -5116,6 +5916,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 export_fill = FirstThen(user_export_content,
                                         "(see archive above)")
                 ca_fill = FirstThen(ca_tweets_content or "", CA_TWEETS_STUB)
+                news_fill = FirstThen(news_content or "",
+                                      news_glean.NEWS_STUB)
                 guidance_values = _guidance_values(user_id)
 
                 # Temporal grounding (#130): every message is prefixed with an
@@ -5140,6 +5942,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # order — collected here where the content is already
                 # decrypted (no second KMS pass), noted after the loop.
                 quoted_ext_ids = []
+                # The references the person quoted in their own messages
+                # of this thread.
+                persons_ext_ids = set()
                 # How the note names a read reply's picks (author and
                 # text, no number; ca_feed.pick_label), by item id.
                 pick_labels = {}
@@ -5224,6 +6029,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 # prompt, naming each pick the same way.
                                 message_text, picked, labels = (
                                     render_read_reply_for_model(
+                                        message_text, user_id))
+                                pick_labels.update(labels)
+                                rendered_read_ids.append(node.id)
+                                licence.note_external(picked)
+                            elif node.id in news_reply_ids:
+                                # A news glean's reply: its picks come back
+                                # as the articles, by outlet and title, no
+                                # number (news_glean).
+                                message_text, picked, labels = (
+                                    news_glean.render_news_reply_for_model(
                                         message_text, user_id))
                                 pick_labels.update(labels)
                                 rendered_read_ids.append(node.id)
@@ -5322,6 +6137,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 patterns.append((
                                     CA_TWEETS_PATTERN,
                                     lambda _found: CA_TWEETS_CHAT_STUB))
+                        # {news_items}: the same, for the news glean.
+                        if news_node is not None:
+                            if needs_news and node is news_node:
+                                patterns.append((
+                                    news_glean.NEWS_ITEMS_PATTERN,
+                                    lambda found: (
+                                        news_fill(found)
+                                        if found == news_placeholder_match
+                                        else news_glean.NEWS_STUB)))
+                            else:
+                                patterns.append((
+                                    news_glean.NEWS_ITEMS_PATTERN,
+                                    lambda _found: news_glean.NEWS_CHAT_STUB))
                         if owned:
                             # Profile, recent summary and raw window: the
                             # first message carrying one gets the content,
@@ -5351,6 +6179,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 USER_ARTIFACTS_INDEX_PLACEHOLDER: (
                                     user_artifacts_index or "(none)"),
                             })
+                            # As render_system_message (the same bytes).
+                            values = _hold_document_markers(values, user_id)
+                            # References the person quoted in their own
+                            # entries of this thread (_reference_marks_note).
+                            persons_ext_ids.update(
+                                find_ext_quote_ids(node_content))
                         # {share_guidance} / {external_content_guidance}:
                         # flag-conditional, as in render_system_message.
                         values.update(guidance_values)
@@ -5383,7 +6217,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 only=(_quotable_for_thread(node)
                                       if others_text else None),
                                 inside=quotes_inside(
-                                    user_id, _quotable_for_thread))
+                                    user_id, _quotable_for_thread),
+                                # A quoted AI reply's saved-reference
+                                # markers, in an account set to None.
+                                keep_ext=reference_markers_kept(user_id))
                             if resolved_ids:
                                 logger.info(f"Resolved quotes for node IDs: {resolved_ids}")
                                 licence.note_nodes(resolved_ids)
@@ -5446,7 +6283,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                     context_usage.named_references
                                     if USER_RECENT_RAW_PLACEHOLDER
                                     in _verdict_text else ()),
-                                inputs=context_usage.inputs(_verdict_text))
+                                inputs=context_usage.inputs(_verdict_text),
+                                user_id=user_id)
                     if role == "assistant":
                         last_assistant_index = len(messages)
                     messages.append({
@@ -5500,41 +6338,66 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # loop). Nothing to inject here.
 
                 # The user's read marks / verdicts on references quoted
-                # earlier in the thread (see _reference_marks_note), the
-                # tweets of a kept list read since it was made (#511:
-                # here, after the cached prefix, instead of out of the
-                # list), and the read thread's turn note: on a read-again
-                # the request itself, on a chat turn the reminder that the
-                # read prompt above still asks for a verdict and picks
-                # while this turn answers the user's message. A read turn
-                # is never agentic (its agentic prompts were stripped
-                # above), so these close the prompt in their own user
-                # turn; a chat turn may be (a Text-mode conversation under
-                # the read reply, #323), and then they ride with the
-                # agentic notes.
+                # earlier in the thread (see _reference_marks_note), and
+                # the read thread's turn note: on a read-again the request
+                # itself, on a chat turn the reminder that the read prompt
+                # above still asks for a verdict and picks while this turn
+                # answers the user's message. A read turn is never agentic
+                # (its agentic prompts were stripped above), so these
+                # close the prompt in their own user turn; a chat turn may
+                # be (a Text-mode conversation under the read reply,
+                # #323), and then they ride with the agentic notes.
+                marked_ids = quoted_ext_ids
+                if reference_markers_kept(user_id) is not None:
+                    # An account set to None: the note names a reference
+                    # (its author, the person's marks) only where the
+                    # person quoted it themselves, in a message of this
+                    # thread or an entry the window names.
+                    marked_ids = [
+                        i for i in quoted_ext_ids
+                        if i in persons_ext_ids or i in window_references]
                 reference_marks = _reference_marks_note(
-                    quoted_ext_ids, user_id, labels=pick_labels,
+                    marked_ids, user_id, labels=pick_labels,
                     intro_verdicts=_intro_verdicts(rendered_read_ids,
                                                    user_id))
-                ca_read_since = read_since_note(ca_read_numbers)
                 ca_note = None
                 if ca_turn == "read_again":
-                    # After the note naming tweets of a kept list read
-                    # since, the request says they are in it (#511).
-                    ca_note = (CA_READ_AGAIN_TURN_KEPT if ca_read_since
+                    # Reading on in a window the thread has read from
+                    # (#717): the list holds the next older tweets, and no
+                    # earlier pick is in it.
+                    ca_note = (CA_READ_OLDER_TURN if ca_gleaned
                                else CA_READ_AGAIN_TURN)
                 elif ca_turn == "chat":
                     ca_note = CA_CHAT_TURN_NOTE
+                # The news glean's turn note, the same way.
+                news_note = None
+                if needs_news and news_turn == "read_again":
+                    news_note = (world_risks.READ_AGAIN_TURN if is_world_risks
+                                 else news_glean.NEWS_READ_AGAIN_TURN)
+                elif news_turn == "chat" and not needs_ca:
+                    news_note = (world_risks.CHAT_TURN_NOTE if is_world_risks
+                                 else news_glean.NEWS_CHAT_TURN_NOTE)
                 plain_notes = []
                 notes = agentic_notes if is_agentic else plain_notes
                 if reference_marks:
                     notes.append(reference_marks)
-                if ca_read_since:
-                    notes.append(ca_read_since)
                 if ca_note:
                     notes.append(ca_note)
+                if news_note:
+                    notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
+                if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
+                    notes.append(TOOLLESS_MODE_NOTES[source_mode])
+                if toolless_session:
+                    # The first reflection before the free period starts
+                    # (#849): how many of the person's turns are left, and
+                    # on the last one, to close it. In the turn's notes,
+                    # after every cached part of the prompt.
+                    limit_note = _first_reflection_note(
+                        llm_node.human_owner_id or user_id, parent_node_id)
+                    if limit_note:
+                        notes.append(limit_note)
 
                 if is_agentic and agentic_notes:
                     # Synthetic system-side note injected after the latest real
@@ -5582,7 +6445,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # after the last breakpoint — the new user message and the
                 # volatile notes — prefills fresh each turn. Byte-identity
                 # of the prefix across turns is guaranteed by #191/#192.
-                if provider == "anthropic" and is_agentic:
+                if provider == "anthropic" and (is_agentic
+                                                or toolless_session):
                     for idx in (system_msg_index, last_assistant_index,
                                 latest_user_msg_index):
                         if idx is None:
@@ -5591,6 +6455,74 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         if isinstance(blocks, list) and blocks:
                             blocks[-1]["cache_control"] = {
                                 "type": "ephemeral"}
+
+                # #717: a read keeps the newest of its window's tweets that
+                # fit the prompt (_fit_read_list), so a day larger than the
+                # prompt may hold is read in parts instead of refused. On
+                # every assembly (a later one, after an archive was cut,
+                # finds the list fitting as it is); the list's numbering
+                # is pinned for the collect in the commit below, before
+                # any call.
+                if ca_fit_render:
+                    fit = _fit_read_list(
+                        messages, ca_tweets_content, ca_stats, ca_refs,
+                        model_id, flask_app.config,
+                        estimate=lambda msgs: assembled_prompt_size(
+                            list(reversed(node_chain)), user_id, model_id,
+                            msgs, msg_start, nodes_end, tools=agentic_tools,
+                            reads=ca_reply_ids, whole=True))
+                    if fit.text is None:
+                        # The rest of the prompt leaves no room for even
+                        # one tweet: the thread itself is too long, or,
+                        # where the model's price step sets the budget
+                        # and the thread limit would leave room, too long
+                        # for a Glean on this model (#733), which the
+                        # sentence says so as not to send the person away
+                        # from a thread that works with another model.
+                        too_long_here = glean_too_long_for_model(
+                            model_id, flask_app.config, fit.rest.tokens)
+                        if too_long_here:
+                            return _refuse_thread_too_long(
+                                fit.rest, message=too_long_here,
+                                code=GLEAN_TOO_LONG_FOR_MODEL_CODE)
+                        return _refuse_thread_too_long(fit.rest)
+                    if fit.text is not ca_tweets_content:
+                        logger.info(
+                            "Node %s: read the newest %d of %d tweets to "
+                            "fit the prompt (%s tokens counted)",
+                            llm_node_id, len(fit.refs), len(ca_refs),
+                            fit.counted if fit.counted is not None
+                            else "not")
+                    ca_tweets_content, ca_stats, ca_refs = (
+                        fit.text, fit.stats, fit.refs)
+                    ca_counted = fit.counted
+                    record_feed_render(llm_node, ca_stats, ca_refs,
+                                       days=ca_days, scope=ca_scope)
+                # The news glean's list, fitted the same way (newest
+                # articles first) and pinned for the collect (NewsRender).
+                if news_fit_render:
+                    fit = _fit_read_list(
+                        messages, news_content, news_stats, news_refs,
+                        model_id, flask_app.config,
+                        estimate=lambda msgs: assembled_prompt_size(
+                            list(reversed(node_chain)), user_id, model_id,
+                            msgs, msg_start, nodes_end, tools=agentic_tools,
+                            reads=ca_reply_ids | news_reply_ids, whole=True),
+                        fit=news_glean.newest_news_that_fit,
+                        prior="threads")
+                    if fit.text is None:
+                        return _refuse_thread_too_long(fit.rest)
+                    if fit.text is not news_content:
+                        logger.info(
+                            "Node %s: listed the newest %d of %d news "
+                            "articles to fit the prompt", llm_node_id,
+                            len(fit.refs), len(news_refs))
+                    news_content, news_stats, news_refs = (
+                        fit.text, fit.stats, fit.refs)
+                    ca_counted = fit.counted
+                    news_glean.record_news_render(
+                        llm_node, news_stats, news_refs, days=news_days,
+                        source=news_source)
 
                 # Step 3: Call LLM API
                 self.update_state(state='PROGRESS', meta={'progress': 40, 'status': 'Generating response'})
@@ -5629,12 +6561,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 size = assembled_prompt_size(
                     list(reversed(node_chain)), user_id, model_id, messages,
                     msg_start, nodes_end, tools=agentic_tools,
-                    reads=ca_reply_ids, whole=needs_ca,
+                    reads=ca_reply_ids | news_reply_ids,
+                    whole=needs_ca or needs_news,
                     dense_chars=(len(ca_tweets_content)
                                  if needs_ca and ca_tweets_content
                                  and ca_tweets_content != CA_TWEETS_STUB
                                  else 0))
                 prompt_size["chars"] = size.chars
+                if ca_counted is not None:
+                    # A read whose list was fitted by a count on this
+                    # machine (#717): that count is the size.
+                    size = size._replace(tokens=ca_counted, certain=True)
                 if (batch_resp is None and thread_limit
                         and size.tokens >= thread_limit
                         and not size.certain):
@@ -5680,6 +6617,129 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f"{{ca_tweets}} is not supported on {model_id} "
                         f"({provider}); pick an Anthropic or OpenAI "
                         "model.")
+                if needs_news and provider not in CA_BATCH_PROVIDERS:
+                    raise UserMessageError(
+                        f"This glean is not supported on {model_id} "
+                        f"({provider}); pick an Anthropic or OpenAI model.")
+                if (needs_news and (news_steps == 2 or is_world_risks)
+                        and not news_step_one_done):
+                    # Step 1 of a two-step news glean, on the reply's own
+                    # model, over the list as fitted above (titles and
+                    # descriptions): every article scored in batches
+                    # (NEWS_GLEAN_STEP1 = "score"), or one call that
+                    # shortlists ("shortlist"). Each call is a cost row of
+                    # the reply.
+                    news_step_one_done = True
+                    # World risks always scores its first step.
+                    news_step1 = ("score" if is_world_risks else
+                                  news_glean.news_glean_step1(flask_app.config))
+                    news_scores, news_unscored, news_failed = None, [], 0
+                    news_reasons = {}
+                    if news_step1 == "score":
+                        (news_kept, step_ones, news_scores, news_failed,
+                         news_unscored, news_reasons) = _news_score_step()
+                    else:
+                        step_one = LLMProvider.get_completion(
+                            model_id,
+                            news_glean.shortlist_messages(
+                                messages, news_node.get_content(),
+                                news_glean.shortlist_instructions(user_id)),
+                            api_keys, tools=None,
+                            prompt_cache_key=f"loore-t{thread_root_id}",
+                            output_schema=news_glean.NEWS_SHORTLIST_SCHEMA,
+                            user_id=user_id)
+                        try:
+                            news_kept = news_glean.parse_shortlist(
+                                step_one, news_refs)
+                        except FeedReplyError:
+                            if not step_one.get("cut_off"):
+                                _log_api_cost(step_one, llm_node)
+                            raise
+                        step_ones = [step_one]
+                    logger.info(
+                        "Node %s: news step 1 (%s) kept %d of %d (%d batches "
+                        "failed)", llm_node_id, news_step1, len(news_kept),
+                        len(news_refs), news_failed)
+                    news_stats = dict(news_stats, failed_batches=news_failed)
+                    # By NewsItem id, while news_refs is still step 1's list.
+                    news_scores_by_id = _news_scores_by_id(
+                        news_scores, news_reasons)
+                    if not news_kept:
+                        # Nothing kept: the reply is the verdict alone, no
+                        # second call. The finalize logs the last call's
+                        # cost, this the others'.
+                        verdict = (world_risks.NOTHING_TODAY
+                                   if is_world_risks else None)
+                        if news_step1 == "score":
+                            # Each scoring call wrote its own cost row: the
+                            # verdict alone costs nothing more.
+                            last = news_glean.nothing_today(
+                                step_ones[-1], cost_logged=True,
+                                verdict=verdict)
+                        else:
+                            last = news_glean.nothing_today(step_ones[-1])
+                        if _read_on_hold():
+                            return _drop_held_read(last)
+                        news_glean.record_news_render(
+                            llm_node, dict(news_stats, shortlist_count=0),
+                            news_refs, days=news_days, steps=2,
+                            step1=news_step1, scores=news_scores_by_id,
+                            listed_external_ids=news_glean.shown_by_first_step(
+                                news_refs, (), news_unscored),
+                            source=news_source)
+                        response = _collect_news(last)
+                        batch_mode = False  # read after the loop
+                        break
+                    if news_step1 != "score":
+                        for resp_one in step_ones:
+                            _log_api_cost(resp_one, llm_node)
+                    db.session.commit()
+                    # Step 2: the kept articles with each one's text when it
+                    # could be read, in place of the day's list, fitted by
+                    # cutting the texts evenly before leaving any article
+                    # out (the lowest-scored first). What step 1 judged
+                    # and did not keep is recorded as shown, with what step
+                    # 2 sends; an article cut for the budget, or of a
+                    # failed batch, stays listable for the next glean.
+                    listed_ids = news_glean.shown_by_first_step(
+                        news_refs, news_kept, news_unscored)
+                    two_text, two_stats, two_refs = (
+                        news_glean.second_step_list(
+                            news_refs, news_kept, news_stats,
+                            scores=news_scores,
+                            read_pages=not is_world_risks))
+                    if not news_glean.replace_list(
+                            messages, news_content, two_text,
+                            note=(world_risks.STEP_TWO_NOTE
+                                  if is_world_risks else None)):
+                        raise UserMessageError(
+                            "The news list could not be prepared for the "
+                            "second step.")
+                    fit = _fit_read_list(
+                        messages, two_text, two_stats, two_refs,
+                        model_id, flask_app.config,
+                        estimate=lambda msgs: assembled_prompt_size(
+                            list(reversed(node_chain)), user_id, model_id,
+                            msgs, msg_start, nodes_end, tools=agentic_tools,
+                            reads=ca_reply_ids | news_reply_ids, whole=True),
+                        fit=news_glean.fit_step_two,
+                        prior="threads")
+                    if fit.text is None:
+                        return _refuse_thread_too_long(fit.rest)
+                    news_content, news_stats, news_refs = (
+                        fit.text, fit.stats, fit.refs)
+                    if news_stats.get("cut_count"):
+                        logger.info(
+                            "Node %s: news step 2 left out %d shortlisted "
+                            "articles for the budget (texts cut to %s)",
+                            llm_node_id, news_stats["cut_count"],
+                            news_stats.get("text_cap"))
+                    news_glean.record_news_render(
+                        llm_node, news_stats, news_refs, days=news_days,
+                        steps=2, listed_external_ids=listed_ids,
+                        step1=news_step1, scores=news_scores_by_id,
+                        source=news_source)
+                    db.session.commit()
                 batch_mode = (needs_ca and not ca_live
                               and _read_batch_requested(llm_node))
                 if batch_mode or batch_resp is not None:
@@ -5689,6 +6749,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if needs_ca:
                     from backend.utils.ca_feed import FEED_SCHEMA
                     feed_schema = FEED_SCHEMA
+                elif needs_news:
+                    # The tweet feed's fields, described for articles (or
+                    # Sentinel's items); always a live call.
+                    feed_schema = (world_risks.FEED_SCHEMA if is_world_risks
+                                   else news_glean.NEWS_FEED_SCHEMA)
                 if prewarm_token:
                     # #187: the cache entry the finalize pre-warm writes
                     # exists only once its request has been processed. Wait
@@ -5713,12 +6778,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,
+                                max_tokens=reflection_output_cap,
                             )),
                         stream=feed_schema is None)
                     if needs_ca:
                         if _read_on_hold():
                             return _drop_held_read(response)
                         response = _collect_feed(response)
+                    elif needs_news:
+                        if _read_on_hold():
+                            return _drop_held_read(response)
+                        response = _collect_news(response)
                     break  # Success
                 except PromptTooLongError as e:
                     if attempt == MAX_RETRIES or not needs_export:
@@ -5797,8 +6867,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 target_node.llm_task_progress = 90
                 db.session.commit()
                 # A reply cut off by a provider failure has no usage
-                # figures to log (the call never completed).
-                if not resp.get("cut_off"):
+                # figures to log (the call never completed). A batch
+                # result an earlier collect already logged is not logged
+                # again (_feed_cost_already_logged).
+                if (not resp.get("cut_off")
+                        and not _feed_cost_already_logged(target_node, resp)):
                     _log_api_cost(resp, target_node)
 
                 # Nothing to save: the output limit ran out before the model
@@ -5812,6 +6885,21 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "output_tokens=%s", model_id, target_node.id,
                         resp.get("output_tokens"))
                     raise EmptyTruncatedReplyError()
+
+                # A first reflection before the start: the reply is kept
+                # within its visible length and ends at a sentence, also
+                # when the output ceiling cut it (never mid-sentence, never
+                # an error).
+                if reflection_reply_cap and f_llm_text.strip():
+                    from backend.utils.free_period import end_reply_cleanly
+                    kept = end_reply_cleanly(f_llm_text, reflection_reply_cap,
+                                             truncated=f_truncated)
+                    if kept != f_llm_text:
+                        logger.info(
+                            "First reflection reply ended at a sentence: "
+                            "node=%s %d -> %d chars", target_node.id,
+                            len(f_llm_text), len(kept))
+                        f_llm_text = kept
 
                 # Step 5: Update the placeholder LLM node with the response
                 self.update_state(state='PROGRESS', meta={
@@ -5873,6 +6961,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_tool_calls, target_node, node_chain, user_id,
                         quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
+                        copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if f_truncated:
                         for tr in tool_results:
@@ -5886,7 +6976,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # is_agentic): its verdict is no proposal, and the todo
                 # merge would run on the read's model, which may be read
                 # only (2026-10-02).
-                if (is_agentic and not needs_ca and not in_others_thread
+                if (is_agentic and not needs_ca and not needs_news
+                        and not in_others_thread
                         and not resp.get("cut_off")):
                     auto_drafts = _auto_create_drafts(
                         f_llm_text, target_node, node_chain, user_id
@@ -5957,7 +7048,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     'total_tokens': f_total_tokens,
                 }
                 if f_tool_meta:
-                    f_result['tool_calls_meta'] = f_tool_meta
+                    # The task's result is kept by the result backend for
+                    # a day; the record itself is on the node. Nothing
+                    # reads this copy: it names the actions only.
+                    from backend.utils.tool_meta import SHARED_TOOL_FIELDS
+                    f_result['tool_calls_meta'] = [
+                        {k: m[k] for k in SHARED_TOOL_FIELDS if k in m}
+                        for m in f_tool_meta if isinstance(m, dict)]
                 return f_result
 
             # ── Within-turn retrieval loop gating (#158) ───────────────────
@@ -6059,6 +7156,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         response_tool_calls, current_node, node_chain,
                         user_id, quote_labels=quote_labels, client=client,
                         hold=write_hold, licence=licence,
+                        copies=artifact_copies,
+                        window_references=window_references,
                     )
                     if interim_truncated:
                         for tr in tool_results:
@@ -6124,6 +7223,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             if current is not None:
                                 injection_strings.append(current)
                                 _pin_shown("user_artifact", current_row.id)
+                                if artifact_copies is not None:
+                                    artifact_copies.given(current_row)
                         elif tr.get("name") not in RETRIEVAL_TOOLS:
                             injection_strings.append(_action_result_text(tr))
                         elif tr.get("status") == "success":
@@ -6135,6 +7236,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 a_type, a_id = _retrieval_pin(tr)
                                 if a_type and a_id:
                                     _pin_shown(a_type, a_id)
+                                if (a_type == "user_artifact"
+                                        and artifact_copies is not None):
+                                    # The row the text was just read from
+                                    # (the session's own copy of it).
+                                    artifact_copies.given(
+                                        stored_version(a_id, user_id))
                             else:
                                 injection_strings.append(
                                     f"[{tr.get('name')}: the requested item "
@@ -6308,7 +7415,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # continuation node through the handler below; the
                     # interim step stays as it is.
                     if not _turn_still_readable(
-                            [n.id for n in node_chain] + [llm_node.id]):
+                            [n.id for n in node_chain] + [llm_node.id],
+                            chain_placeholder_ids):
                         from backend.utils.llm_nodes import AIUsageRefused
                         raise AIUsageRefused()
 

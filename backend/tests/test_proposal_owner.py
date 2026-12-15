@@ -5,7 +5,10 @@ sending feedback, saving shares) runs only when the reply is the
 requester's own AI reply, not deleted, and carries the propose_* entry of
 that kind (utils/proposals). That holds for the card's routes, the voice
 and text tools (llm_completion._execute_tool_calls) and the todo merge
-task, which checks again before it reads the proposal. Recordings can't
+task, which checks again before it reads the proposal. One exception: the
+share card's Save button saves the :::share blocks of any live node of
+the user's own, AI reply or entry, without the propose_share entry
+(utils/share.may_save_shares_from); what it makes is a private draft. Recordings can't
 carry a proposal label, and a recording can't start or finish under a
 deleted parent. The one-time clean-up script removes the proposal drafts
 that don't belong to their node's owner.
@@ -15,7 +18,8 @@ itself is what refuses. Nothing reaches a
 model or GitHub: the model, the GitHub call and the task dispatch are fakes,
 and Node.get_content is recorded to show the node was never read.
 
-In-memory SQLite, ENCRYPTION_DISABLED, real routes; the completion task
+In-memory SQLite (a database file for the test that runs two requests in
+threads), ENCRYPTION_DISABLED, real routes; the completion task
 module and the merge task module are imported for real against stub celery
 glue, as in test_share.py and test_retrieval_loop.py.
 """
@@ -25,6 +29,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import types
 from datetime import datetime
 from unittest.mock import MagicMock
@@ -116,7 +121,15 @@ KINDS = {
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, request):
+    """The app on an in-memory database; on a database file with
+    ``@pytest.mark.parametrize("app", ["file"], indirect=True)``.
+
+    In memory, every session shares one sqlite connection (Flask-SQLAlchemy
+    uses StaticPool for it), so requests run in two threads at once would
+    use that one connection at the same time, and one thread's query could
+    come back without its row (#839). With a file, each session has its own
+    connection, as each request has in production."""
     import backend.celery_app  # noqa: F401  (import-cycle warm-up)
     from flask_login import LoginManager
     from backend.routes.todo import todo_bp
@@ -127,7 +140,11 @@ def app(tmp_path, monkeypatch):
     import backend.routes.drafts as drafts_mod
 
     app = Flask(__name__)
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+    if getattr(request, "param", None) == "file":
+        app.config["SQLALCHEMY_DATABASE_URI"] = (
+            f"sqlite:///{tmp_path / 'proposal-owner.db'}")
+    else:
+        app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
     app.config["SECRET_KEY"] = "test-secret"
     app.config["TESTING"] = True
     app.config["SHARE_V1"] = True
@@ -151,6 +168,7 @@ def app(tmp_path, monkeypatch):
         yield app
         _db.session.remove()
         _db.drop_all()
+        _db.engine.dispose()
 
 
 class _Provider:
@@ -343,8 +361,16 @@ def _nothing_happened(effects, alice, node, kind, todo_before):
 
 # ── The proposal routes ──────────────────────────────────────────────────
 
-@pytest.mark.parametrize("kind", list(ROUTES))
-@pytest.mark.parametrize("case", ["other", "deleted", "not_proposal"])
+# Every case but one: the Save button saves the :::share blocks of the
+# user's own live AI reply whether or not it carries a propose_share
+# entry (test_save_button_saves_own_reply_without_a_proposal below).
+_REFUSALS = [(case, kind)
+             for case in ["other", "deleted", "not_proposal"]
+             for kind in ROUTES
+             if (case, kind) != ("not_proposal", "share")]
+
+
+@pytest.mark.parametrize("case,kind", _REFUSALS)
 def test_route_refuses_a_node_that_is_not_the_users_live_proposal(
         app, effects, case, kind):
     alice = _user("alice")
@@ -412,6 +438,25 @@ def test_share_route_still_saves_the_users_own_written_blocks(app, effects):
 
     assert resp.status_code == 200
     assert ShareDraft.query.one().user_id == alice.id
+
+
+def test_save_button_saves_own_reply_without_a_proposal(app, effects):
+    """alice's own live AI reply with a :::share block but no
+    propose_share entry (she wrote the block in, or the reply task left no
+    proposal): the Save button the page shows her saves it as a private
+    draft, as for blocks in her own entry. A stray pending draft on it is
+    used up, never acted on elsewhere."""
+    alice = _user("alice")
+    node = _case("not_proposal", alice, "share")
+
+    resp = _client(app, alice).post("/api/share/save-proposal",
+                                    json={"node_id": node.id})
+
+    assert resp.status_code == 200, resp.get_json()
+    row = ShareDraft.query.one()
+    assert row.user_id == alice.id and row.status == "draft"
+    assert row.source_node_id == node.id
+    assert Draft.query.filter_by(label="share_pending").count() == 0
 
 
 # ── The voice and text tools ─────────────────────────────────────────────
@@ -916,24 +961,41 @@ def test_route_files_the_right_issue_when_a_share_block_has_a_title(
     assert effects.issue.call_args.kwargs["title"] == "Record button does nothing"
 
 
+class _ThreadLock:
+    """A real lock that sets *waiting* when an acquire finds it taken."""
+    def __init__(self, waiting):
+        self._lock = threading.Lock()
+        self._waiting = waiting
+
+    def acquire(self, blocking=True):
+        if self._lock.acquire(blocking=False):
+            return True
+        self._waiting.set()
+        return self._lock.acquire(blocking=blocking)
+
+    def release(self):
+        self._lock.release()
+
+
 class _ThreadLocks:
-    """A stand-in for the Redis client: one real lock per name."""
+    """A stand-in for the Redis client: one real lock per name. *waiting*
+    is set once a request has found its lock taken and waits for it."""
     def __init__(self):
-        import threading
         self._locks = {}
         self._guard = threading.Lock()
-        self._threading = threading
+        self.waiting = threading.Event()
 
     def lock(self, name, timeout=None, blocking_timeout=None):
         with self._guard:
-            return self._locks.setdefault(name, self._threading.Lock())
+            return self._locks.setdefault(name, _ThreadLock(self.waiting))
 
 
+@pytest.mark.parametrize("app", ["file"], indirect=True)
 def test_concurrent_clicks_never_file_one_position_twice(app, effects,
                                                          monkeypatch):
     """Two requests for the same issue at once: the second waits for the
-    lock, reads the first one's record, and files nothing."""
-    import threading
+    lock, reads the first one's record, and files nothing. Each thread has
+    its own database connection (see the app fixture)."""
     import backend.utils.issue_proposals as ip
     locks = _ThreadLocks()
     monkeypatch.setattr(ip, "_lock_client", lambda: locks)
@@ -952,25 +1014,30 @@ def test_concurrent_clicks_never_file_one_position_twice(app, effects,
         return real(**kwargs)
     effects.issue.side_effect = slow
 
-    codes = {}
+    answers = {}
 
     def click(name):
         with app.app_context():
-            codes[name] = _client(app, User.query.get(alice_id)).post(
+            resp = _client(app, User.query.get(alice_id)).post(
                 "/api/github/create-issue",
-                json={"llm_node_id": node_id, "issue_index": 1}
-            ).status_code
+                json={"llm_node_id": node_id, "issue_index": 1})
+            answers[name] = (resp.status_code, resp.get_json())
 
     first = threading.Thread(target=click, args=("first",))
     first.start()
     assert inside.wait(5)
     second = threading.Thread(target=click, args=("second",))
     second.start()
+    # The first goes on only once the second waits for the lock.
+    second_waited = locks.waiting.wait(5)
     release.set()
     first.join(10)
     second.join(10)
 
-    assert sorted(codes.values()) == [200, 400]
+    assert second_waited, answers
+    assert {name: code for name, (code, _) in answers.items()} == {
+        "first": 200, "second": 400}, answers
+    assert answers["second"][1] == {"error": ip.ALREADY_FILED_MESSAGE}
     assert effects.issue.call_count == 1
     _db.session.expire_all()
     assert [f["index"] for f in _meta(node_id)[0]["filed"]] == [1]

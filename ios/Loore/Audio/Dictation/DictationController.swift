@@ -50,14 +50,20 @@ final class DictationController {
     @ObservationIgnored private var tickTask: Task<Void, Never>?
     @ObservationIgnored private var recordedData = Data()
     @ObservationIgnored private var warned = false
+    /// Codes already said for this recording's audio kept without its text
+    /// (`RecordingLimits`): once each.
+    @ObservationIgnored private var untranscribedNoticed: Set<String> = []
     @ObservationIgnored private var interruptionToast: Int?
     /// The current hold left the microphone running (a lost headset mic, #423).
     @ObservationIgnored private var holdKeepsCapture = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "dictation")
+    /// The upload queue (`.shared`; tests pass their own).
+    @ObservationIgnored private let uploader: ChunkUploader?
 
-    init(app: AppState) {
+    init(app: AppState, uploader: ChunkUploader? = nil) {
         self.app = app
+        self.uploader = uploader
     }
 
     var isActive: Bool { state == .initializing || state == .recording || state == .finalizing }
@@ -84,6 +90,7 @@ final class DictationController {
         hasRecording = false
         recordedData = Data()
         warned = false
+        untranscribedNoticed = []
         elapsed = 0
         flowTask = Task { [weak self] in
             guard let self else { return }
@@ -123,7 +130,13 @@ final class DictationController {
                 }
                 return
             }
-            guard gen == self.generation else { return }
+            guard gen == self.generation else {
+                // The form closed while the session was being made (`leave`,
+                // or sign-out): nothing records into it, and kept it would stay
+                // a draft that no Send or Discard removes (as Voice does).
+                _ = try? await app.api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid)))
+                return
+            }
             self.sessionId = sid
             do {
                 try app.audio.session.activateForRecording(microphone: !app.audio.usesDebugAudioFile)
@@ -152,8 +165,9 @@ final class DictationController {
             return nil
             #endif
         }()
-        let recorder = VoiceRecorder(debugFile: debugFile)
+        let recorder = VoiceRecorder(uploader: uploader, debugFile: debugFile)
         recorder.onFatal = { [weak self] message in self?.fatalUpload(message) }
+        recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in
             self?.holdForInterruption("Recording paused — the microphone stopped after an audio device change. Everything up to here is saved. Press Resume to continue.")
@@ -180,6 +194,15 @@ final class DictationController {
         }
     }
 
+    /// The transcription stream's options. Ends on `all_complete` and on
+    /// `session_taken_over` (#388). Not on `close`: the server ends one
+    /// connection after two hours (`backend/routes/sse.py`), recording or not,
+    /// so the stream reconnects from the last chunk, as the web does; a
+    /// dictation past two hours keeps its live text and hears the two-hour
+    /// message (`RecordingLimits`).
+    nonisolated static let streamOptions = SSEClient.Options(stallTimeout: 45, reconnectDelay: 3, maxReconnects: 20,
+                                                 terminalEvents: ["all_complete", RecordingDevice.takenOverCode])
+
     /// The draft's transcription stream: live `content_update`, then `all_complete`.
     private func listen(_ sid: String, _ gen: Int) {
         guard let app else { return }
@@ -188,9 +211,7 @@ final class DictationController {
         // `session_taken_over` and ends the stream.
         let stream = app.sse.subscribe(path: APIPath.sseDraftTranscription(sid),
                                        query: [URLQueryItem(name: "device_key", value: RecordingDevice.key)],
-                                       options: .init(stallTimeout: 45, reconnectDelay: 3, maxReconnects: 20,
-                                                      terminalEvents: ["all_complete", "close",
-                                                                       RecordingDevice.takenOverCode]),
+                                       options: Self.streamOptions,
                                        resumeQuery: { tracker.resumeQuery() })
         sseTask = Task { [weak self] in
             do {
@@ -201,6 +222,11 @@ final class DictationController {
                     switch TranscriptionStreamEvent(event) {
                     case .contentUpdate(let content, _):
                         self.callbacks.transcript(content)
+                    case .chunkError(_, _, let code):
+                        // Audio kept without its text (past the length one recording
+                        // may have transcribed): the recording goes on; said once,
+                        // no error sound.
+                        self.noticeUntranscribed(code)
                     case .allComplete(let done):
                         if self.state == .finalizing, let content = done.content {
                             self.complete(sid, content: content)
@@ -221,6 +247,15 @@ final class DictationController {
         }
     }
 
+    /// A `chunk_error` that keeps the chunk's audio without its text: a toast
+    /// once per code; nothing for a failure.
+    func noticeUntranscribed(_ code: String?) {
+        guard let code, let message = RecordingLimits.untranscribedMessage(code),
+              !untranscribedNoticed.contains(code), let app else { return }
+        untranscribedNoticed.insert(code)
+        app.toasts.show(message, duration: 10)
+    }
+
     private func startTicker(_ gen: Int) {
         tickTask?.cancel()
         tickTask = Task { [weak self] in
@@ -229,7 +264,7 @@ final class DictationController {
                 if !self.warned && self.elapsed >= 59 * 60 {
                     self.warned = true
                     self.app?.audio.sounds.playLongRecordingWarning()
-                    self.app?.toasts.show("You’ve been recording for 59 minutes — consider stopping soon and continuing in a new recording.", duration: 10)
+                    self.app?.toasts.show(RecordingLimits.longRecordingWarning, duration: 10)
                     LocalNotifier.post(.longRecording)
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -386,8 +421,50 @@ final class DictationController {
         LocalNotifier.withdraw(.recordingPaused)
     }
 
-    /// The form went away (web: unmount). Stored chunks stay on the server; the
-    /// Voice page's recovery banner offers them.
+    /// The form went away for good (web: unmount; `DictationLifetime`, #753).
+    /// - Recording: capture stops at once, the unfinished piece is queued with
+    ///   the others, and nothing is finalized: the Voice page's recovery banner
+    ///   offers the recording. Once the server has every chunk the session is
+    ///   released, so it is offered at once. A recording under
+    ///   `VoiceRecorder.shortestKeptRecording` with no earlier piece is
+    ///   discarded. A session continued meanwhile is left alone.
+    /// - Starting: no recording starts, and the session made for it is discarded.
+    /// - Finalizing: the Stop already on its way finishes, and its transcript is
+    ///   saved in the form's draft, as before.
+    /// - Returns: the left recording's task (tests await it), when one was left.
+    @discardableResult
+    func leave() -> Task<RecordingLeft, Never>? {
+        switch state {
+        case .recording:
+            guard let app, let recorder else {
+                cancel()
+                return nil
+            }
+            generation += 1
+            let api = app.api
+            let left = recorder.leave(
+                release: { sid in _ = try? await api.data(for: .streamingRelease(sid)) },
+                discard: { sid in _ = try? await api.data(for: APIRequest(.delete, APIPath.streamingDiscard(sid))) })
+            [sseTask, flowTask, tickTask].forEach { $0?.cancel() }
+            app.audio.session.deactivate()
+            if app.audio.activeDictation === self { app.audio.activeDictation = nil }
+            endInterruption()
+            reset()
+            callbacks.failed(nil, false)
+            return left
+        case .initializing:
+            // The start flow sees the new generation and discards its session.
+            generation += 1
+            state = .idle
+            callbacks.failed(nil, false)
+            return nil
+        case .finalizing, .idle, .error:
+            return nil
+        }
+    }
+
+    /// Sign-out (`AudioCenter.signedOut`): everything stops at once, and the
+    /// segment not yet cut is dropped. Stored chunks stay on the server.
     func cancel() {
         generation += 1
         recorder?.cancel()
@@ -409,6 +486,18 @@ final class DictationController {
         recorder = nil
     }
 
+    /// The server took no more of this recording (past what one recording may
+    /// hold, `ChunkUploader.onLimit`): said in its words, then stopped and
+    /// finalized with the chunks it holds, so the text comes as after Stop (web
+    /// `useStreamingTranscription` at the same refusal). The whole recording
+    /// stays for "Save audio". Found at Stop, it is only said.
+    func reachedLimit(_ message: String) {
+        guard state == .recording || state == .finalizing, let app else { return }
+        app.audio.sounds.playError()
+        app.toasts.show(message, duration: 10)
+        if state == .recording { stop() }
+    }
+
     private func fatalUpload(_ message: String) {
         guard state == .recording else { return }
         generation += 1
@@ -428,5 +517,23 @@ final class DictationController {
         tickTask?.cancel()
         state = .error
         callbacks.failed(message, false)
+    }
+}
+
+/// Held in the writing form's state next to its dictation: SwiftUI releases it
+/// when the form goes away for good (popped, its sheet closed, replaced), and
+/// then the dictation leaves (#753). A tab switch, a screen pushed over the
+/// form, a dialog over it or a scroll keep the state, so the recording goes on
+/// there, as Voice does.
+final class DictationLifetime {
+    private let ended: @MainActor () -> Void
+
+    init(ended: @escaping @MainActor () -> Void) {
+        self.ended = ended
+    }
+
+    deinit {
+        let ended = ended
+        Task { @MainActor in ended() }
     }
 }

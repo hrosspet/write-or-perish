@@ -124,10 +124,20 @@ struct VoiceView: View {
         }
     }
 
+    /// The question over the record button: "What's on your mind?", or, opened
+    /// under the node that holds an uninvited person's first question (the web's
+    /// `questionAt`), that question.
+    static func prompt(question: FirstQuestion?, threadId: Int?) -> String {
+        if let question, let node = question.nodeId, node == threadId, !question.text.isEmpty {
+            return question.text
+        }
+        return "What's on your mind?"
+    }
+
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text("What's on your mind?")
+            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.bottom, 40)
@@ -229,6 +239,7 @@ struct VoiceView: View {
             VoiceProposalSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
                               toolCallsMeta: voice.toolCallsMeta,
                               onContentChange: { voice.setReplyContent($0) },
+                              currentContent: { voice.replyContent },
                               onApplied: { voice.updateToolMeta($0, $1) })
             Spacer().frame(height: 32)
             OfflineNotice()
@@ -306,12 +317,16 @@ struct VoiceView: View {
     @ViewBuilder private var gleanButton: some View {
         if voice.showsGleanButton {
             let enabled = voice.canGlean && online
+            // It gleans the user's chosen source (NEWS_GLEAN_V1), named on the
+            // button when they have more than one, as on the web's Voice page.
+            let caps = app.capabilities
             Button(action: gleanPressed) {
                 HStack(spacing: 8) {
                     if voice.isGleaning {
                         ProgressView().controlSize(.small).tint(LooreColor.accent)
                     }
-                    Text(voice.isGleaning ? "Gleaning" : "Glean")
+                    Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
+                                                                            key: caps.gleanSource))
                 }
                 .font(LooreFont.sans(15.2, .regular))
                 .foregroundStyle(LooreColor.accent)
@@ -326,7 +341,8 @@ struct VoiceView: View {
             .opacity(enabled ? 1 : 0.5)
             .padding(.top, 22)
             .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
-                               ? "Find today's tweets worth your time, from what you have said so far"
+                               ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
+                                   ?? GleanSources.voiceHints[GleanSources.people] ?? ""
                                : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
                                : "Glean waits for Loore's reply to your last message")
             .accessibilityIdentifier("voice.glean")
@@ -873,12 +889,15 @@ struct VoiceProposalSlot: View {
     let nodeId: Int?
     let toolCallsMeta: [ToolCallMeta]?
     var onContentChange: (String) -> Void = { _ in }
+    /// The reply's text as the voice turn holds it now (#795).
+    var currentContent: (() -> String?)?
     var onApplied: (String, [String: JSONValue]) -> Void = { _, _ in }
 
     var body: some View {
         if let content, let nodeId, ProposalParser.hasProposalSections(content) {
             ProposalCard(content: content, nodeId: nodeId, toolCallsMeta: toolCallsMeta,
-                         roomy: true, onContentChange: onContentChange, onApplied: onApplied)
+                         roomy: true, onContentChange: onContentChange, currentContent: currentContent,
+                         onApplied: onApplied)
                 .frame(maxWidth: 620)
         }
     }

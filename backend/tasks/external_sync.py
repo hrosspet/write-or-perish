@@ -37,10 +37,17 @@ def _upsert_items(user_id, source, items):
     (READ_PICK_SOURCE): saving it turns that row into this source's
     reference in place, so its read mark and verdict carry over (#352).
     That counts as created — it is new to the references, and the
-    bookmark sync's early stop must not read it as a known bookmark."""
+    bookmark sync's early stop must not read it as a known bookmark.
+
+    A saved row without text (a link Save a link kept when Loore could not
+    read the tweet) is filled in place from an item that has text
+    (reference_rows.fill_empty_row) and counts as skipped: it was held
+    already. A row with text is left as it is."""
     from backend.models import TWEET_SOURCES
     from backend.utils.hidden_rows import reclaim_external_items
-    from backend.utils.reference_rows import pick_rows_by_tweet, save_pick_row
+    from backend.utils.reference_rows import (
+        fill_empty_row, pick_rows_by_tweet, save_pick_row,
+    )
     # A reference "Delete all my content" hid and the user imports again
     # is theirs again (#268), not a duplicate of a hidden row.
     items = list(items)
@@ -49,10 +56,16 @@ def _upsert_items(user_id, source, items):
         row[0] for row in db.session.query(ExternalItem.external_id).filter_by(
             user_id=user_id, source=source).all()
     }
+    # Empty text is stored as it is, never encrypted.
+    empty = {row.external_id: row for row in ExternalItem.query.filter_by(
+        user_id=user_id, source=source, content="").all()}
     picked = pick_rows_by_tweet(user_id) if source in TWEET_SOURCES else {}
     created = skipped = 0
     for item in items:
         if item["external_id"] in existing:
+            row = empty.pop(item["external_id"], None)
+            if row is not None:
+                fill_empty_row(row, item)
             skipped += 1
             continue
         pick_row = picked.pop(item["external_id"], None)
@@ -105,31 +118,58 @@ def _saved_by(user_id, external_ids, cutoff):
 @celery.task(name='backend.tasks.external_sync.fetch_community_archive',
              bind=True)
 def fetch_community_archive(self, user_id, username, max_items=2000):
+    return fetch_community_archive_impl(
+        self.request.id, user_id, username, max_items)
+
+
+def fetch_community_archive_impl(task_id, user_id, username, max_items):
+    """The task's work. The account's fetch key
+    (routes/external.CA_FETCH_LOCK_KEY) is held from the start, refreshed
+    from a thread while the fetch runs, and freed however it ends."""
     with flask_app.app_context():
-        username = (username or "").strip().lstrip("@")
-        from backend.utils.community_archive import CommunityArchiveRetired
+        from backend.routes.external import CA_FETCH_BEAT_SECONDS, ca_fetch_key
+        from backend.utils import run_locks
+        lock = ca_fetch_key(user_id, task_id, username)
         try:
-            account_id = ca_lookup_account(username)
-        except CommunityArchiveRetired as e:
-            # No key past the REST API's retirement (#688): not "not found".
-            logger.error("Community Archive fetch for user %s: %s", user_id, e)
-            return {"status": "unavailable", "username": username,
-                    "message": str(e)}
-        if account_id is None:
-            return {"status": "not_found", "username": username}
-        created, skipped = _upsert_items(
-            user_id, SOURCE_COMMUNITY_ARCHIVE,
-            ca_fetch_tweets(account_id, username, max_items=max_items),
-        )
-        logger.info(
-            "Community Archive fetch for user %s @%s: %d new, %d known",
-            user_id, username, created, skipped)
-        return {"status": "ok", "username": username,
-                "created": created, "skipped": skipped}
+            try:
+                lock.beat()   # the running TTL from now on
+            except run_locks.RunLockLost:
+                logger.warning("Community Archive fetch key was taken by "
+                               "another fetch")
+            with run_locks.heartbeat(lock, CA_FETCH_BEAT_SECONDS):
+                return _fetch_community_archive(user_id, username, max_items)
+        finally:
+            lock.release()
 
 
-# Import page anchor of the X Bookmarks card (ExternalImport.js).
-X_RECONNECT_LINK = "/import#x-bookmarks"
+def _fetch_community_archive(user_id, username, max_items):
+    """The fetch itself, in the task's app context."""
+    username = (username or "").strip().lstrip("@")
+    from backend.utils.community_archive import CommunityArchiveRetired
+    try:
+        account_id = ca_lookup_account(username)
+    except CommunityArchiveRetired as e:
+        # No key past the REST API's retirement (#688): not "not found".
+        logger.error("Community Archive fetch for user %s: %s", user_id, e)
+        return {"status": "unavailable", "username": username,
+                "message": str(e)}
+    if account_id is None:
+        return {"status": "not_found", "username": username}
+    created, skipped = _upsert_items(
+        user_id, SOURCE_COMMUNITY_ARCHIVE,
+        ca_fetch_tweets(account_id, username, max_items=max_items),
+    )
+    logger.info(
+        "Community Archive fetch for user %s @%s: %d new, %d known",
+        user_id, username, created, skipped)
+    return {"status": "ok", "username": username,
+            "created": created, "skipped": skipped}
+
+
+# References page anchor of the X Bookmarks card (ExternalImport.js, under
+# "Add from other sources"; on the Import page until 2026-12-10, whose
+# old /import#x-bookmarks links the web and the iPhone app send here).
+X_RECONNECT_LINK = "/references#x-bookmarks"
 
 
 def _oauth_error(exc):
@@ -194,14 +234,14 @@ def _grant_is_dead(code, error, description):
 def _mark_revoked(account, why):
     """X rejected the account's tokens — user revoked the app, or the
     rotating refresh-token family died. Park the account (nightly sync
-    skips it; the import page shows a reconnect state) instead of
+    skips it; the References page shows a reconnect state) instead of
     retrying forever."""
     account.revoked_at = datetime.utcnow()
     db.session.commit()
     logger.warning("X account for user %s marked revoked (%s)",
                    account.user_id, why)
     # The nightly sync fails silently otherwise — the user only learns
-    # bookmarks stopped arriving if they happen to open the import page.
+    # bookmarks stopped arriving if they happen to open References.
     # notify_user commits (and rolls back on failure), hence AFTER the
     # revoked_at commit above. The reconnect callback marks it read.
     notify_user(
@@ -211,7 +251,7 @@ def _mark_revoked(account, why):
         body=("X stopped accepting Loore's access"
               + (f" to @{account.handle}" if account.handle else "")
               + ". Your nightly bookmark sync is paused until you "
-              "reconnect on the Import page."),
+              "reconnect on the References page."),
         link=X_RECONNECT_LINK,
     )
     return {"status": "revoked"}
@@ -509,7 +549,7 @@ def _sync_due(account, in_use, now):
         paused_at = account.sync_paused_at
         account.sync_paused_at = None
         db.session.commit()
-        # A sync that finished since the pause began (the Import page's
+        # A sync that finished since the pause began (the References page's
         # "Sync now") has already caught up; the nightly rule goes on.
         if (account.last_synced_at is None
                 or account.last_synced_at < paused_at):

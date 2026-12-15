@@ -67,7 +67,8 @@ test('an ended subscription that never paid shows the not-let-in wording', async
   mockGet.mockResolvedValue({ data: { subscription: ended, levels: LEVELS } });
   render(<MemoryRouter><SubscribePage /></MemoryRouter>);
   expect(screen.getByText(/no active subscription yet/)).toBeInTheDocument();
-  expect(await screen.findByText(/free trial was used/)).toBeInTheDocument();
+  expect(await screen.findByText('The first payment is due at checkout.')).toBeInTheDocument();
+  expect(screen.queryByText(/trial/)).toBeNull();
   expect(screen.queryByText(/has ended/)).toBeNull();
   expect(screen.queryByText(/writing, reading and export stay/)).toBeNull();
 });
@@ -136,5 +137,34 @@ describe('download your data', () => {
     fireEvent.click(screen.getByText('Download your data'));
     expect(await screen.findByRole('alert')).toHaveTextContent("The export couldn't start");
     expect(clicked).toEqual([]);
+  });
+});
+
+// #714: Connect X (from the Account page) comes back here for an account
+// without a subscription. Peter, 2026-12-14: no page asks "Did someone
+// prepare a Loore account for you?" ("I actually don't think we can solve
+// this case").
+describe('Connect X on the subscribe page', () => {
+  const renderAt = (u, path = '/') => {
+    mockUserCtx = { user: u, setUser: jest.fn() };
+    mockGet.mockResolvedValue({ data: { subscription: sub(), levels: LEVELS } });
+    render(<MemoryRouter initialEntries={[path]}><SubscribePage /></MemoryRouter>);
+  };
+
+  test('no line asks whether an account was prepared', () => {
+    renderAt(user({ twitter_login: false, prepared_account_question: true }));
+    expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
+    expect(screen.queryByText('Sign in with X')).toBeNull();
+  });
+
+  test('Connect X coming back with no prepared account says so', () => {
+    renderAt(user({ twitter_login: true }), '/account?x_login=linked#x');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'No other Loore account was prepared for that X account');
+  });
+
+  test('an unknown outcome shows nothing', () => {
+    renderAt(user({ twitter_login: false }), '/account?x_login=bogus');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

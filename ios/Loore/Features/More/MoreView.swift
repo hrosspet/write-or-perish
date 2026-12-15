@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// More: the web NavBar's ⋮ menu as a screen (design doc §5; map A §2.1), in the
-/// web's order: Import data · Admin · Account · My public page · References ·
-/// Light mode · Craft mode (+ Write new entry, Export data, Prompts) · About · Logout.
+/// web's order: References · Import data · Admin · Account · My public page ·
+/// Light mode · Craft mode (+ Export data, Prompts) · About · Logout. "Write new
+/// entry" left the craft items for the Log's "+" (Peter, 2026-12-11).
 struct MoreView: View {
     @Environment(AppState.self) private var app
     @Environment(\.colorScheme) private var systemScheme
@@ -12,7 +13,8 @@ struct MoreView: View {
     @State private var exportFile: ExportFile?
     @State private var exportOnDisk: URL?
     @State private var confirmLogout = false
-    @State private var writingNewEntry = false
+    /// Logout would delete recorded audio that has not reached Loore (#763).
+    @State private var logoutDeletesAudio = false
 
     var body: some View {
         let caps = app.capabilities
@@ -22,7 +24,9 @@ struct MoreView: View {
                     .padding(.bottom, 20)
 
                 MenuGroup {
-                    MenuRow(title: "Import data") { app.open(.importData(anchor: nil)) }
+                    MenuRow(title: "References") { app.open(.references(anchor: nil)) }
+                        .accessibilityIdentifier("more.references")
+                    MenuRow(title: "Import data") { app.open(.importData) }
                         .accessibilityIdentifier("more.import")
                 }
 
@@ -37,9 +41,6 @@ struct MoreView: View {
                         MenuRow(title: "My public page") { app.open(.webPage(path: "/@\(username)")) }
                             .accessibilityIdentifier("more.publicPage")
                     }
-                    // The web has no menu entry for References (map A §7.2); the app lists it here.
-                    MenuRow(title: "References") { app.open(.references) }
-                        .accessibilityIdentifier("more.references")
                 }
 
                 MenuGroup {
@@ -47,8 +48,6 @@ struct MoreView: View {
                     craftModeRow
                     if caps.craftMode {
                         VStack(spacing: 0) {
-                            MenuRow(title: "Write new entry", craft: true) { writingNewEntry = true }
-                                .accessibilityIdentifier("more.writeNew")
                             MenuRow(title: exporting ? "Exporting…" : "Export data", craft: true) { export() }
                                 .disabled(exporting)
                                 .accessibilityIdentifier("more.export")
@@ -71,7 +70,10 @@ struct MoreView: View {
                 }
 
                 MenuGroup {
-                    MenuRow(title: "Logout") { confirmLogout = true }
+                    MenuRow(title: "Logout") {
+                        logoutDeletesAudio = app.signOutDeletesUnsentAudio
+                        confirmLogout = true
+                    }
                         .accessibilityIdentifier("more.logout")
                 }
             }
@@ -96,11 +98,11 @@ struct MoreView: View {
                 onCancel: { craftDialog = false })
         }
         .confirmationDialog("Log out of Loore?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Logout", role: .destructive) { Task { await app.signOut() } }
-            Button("Cancel", role: .cancel) {}
-        }
-        .sheet(isPresented: $writingNewEntry) {
-            WriteNewEntrySheet()
+            let words = SignOutQuestion.logOut
+            Button(logoutDeletesAudio ? words.confirm : "Logout", role: .destructive) { Task { await app.signOut() } }
+            Button(logoutDeletesAudio ? words.cancel : "Cancel", role: .cancel) {}
+        } message: {
+            if logoutDeletesAudio { Text(SignOutQuestion.logOut.message) }
         }
         .sheet(item: $exportFile, onDismiss: removeExport) { file in
             ShareSheet(items: [file.url]) {

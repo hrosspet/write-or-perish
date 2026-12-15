@@ -307,8 +307,7 @@ class TestDictation:
 
     def test_voice_keeps_its_own_rule(self, client, alice):
         # A Voice turn continuing a Chat thread starts even when the
-        # account's default (sent by the Voice page) is None.
-        alice.default_ai_usage = "none"
+        # ai_usage the Voice page sends is None: the thread decides.
         parent = Node(user_id=alice.id, human_owner_id=alice.id,
                       node_type="user", ai_usage="chat")
         parent.set_content("a chat thread")
@@ -317,6 +316,15 @@ class TestDictation:
         resp = client.post("/drafts/streaming/init", json={
             "ai_usage": "none", "label": "Voice", "parent_id": parent.id})
         assert resp.status_code == 201, resp.get_data(as_text=True)
+        # An account set to None starts no Voice turn there: its reply
+        # would be spoken, and such an account gets no new speech (Peter,
+        # 2026-12-14).
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        resp = client.post("/drafts/streaming/init", json={
+            "ai_usage": "none", "label": "Voice", "parent_id": parent.id})
+        assert resp.status_code == 403, resp.get_data(as_text=True)
+        assert resp.get_json()["scope"] == "account"
 
     def _session(self, alice, ai_usage, stored, session_id="sess-1"):
         draft = Draft(user_id=alice.id, session_id=session_id,
@@ -423,8 +431,10 @@ def tasks(monkeypatch, tmp_path):
     for module in (st, tr):
         monkeypatch.setattr(module, "compress_audio_if_needed",
                             lambda p, log: p)
-        monkeypatch.setattr(module, "get_audio_duration",
-                            lambda p, log: 15.0)
+        # The tasks count the decoded audio's length
+        # (utils/audio_processing.decoded_audio_seconds, #694).
+        monkeypatch.setattr(module, "decoded_audio_seconds",
+                            lambda p, **k: 15.0)
         monkeypatch.setattr(module, "get_openai_chat_key", lambda cfg: "key")
         monkeypatch.setattr(module, "OpenAI", fake_openai)
     monkeypatch.setattr(
@@ -554,9 +564,8 @@ class TestBatchTask:
         return parent
 
     def test_voice_turn_takes_the_threads_setting(self, tasks):
-        # The Voice page sends the account default (None here); the turn's
-        # entry takes the thread's Chat, so it is transcribed.
-        tasks.user.default_ai_usage = "none"
+        # The recording carries None; the turn's entry takes the thread's
+        # Chat, so it is transcribed (the account allows AI).
         parent = self._thread(tasks.user, "chat")
         _recording(tasks.user, "s-voice", "none", [0], tasks.root,
                    label="Voice", parent_id=parent.id)
@@ -564,6 +573,19 @@ class TestBatchTask:
         tasks.st.transcribe_chunk_batch(MagicMock(), "s-voice", [0])
 
         tasks.transcribe.assert_called_once()
+
+    def test_an_account_set_to_none_sends_no_chunk(self, tasks):
+        # Peter, 2026-12-14: "account ai usage None means no AI requests go
+        # out". The account was set to None while the turn was recorded:
+        # its chunks are kept, not sent, whatever the thread's setting.
+        tasks.user.default_ai_usage = "none"
+        parent = self._thread(tasks.user, "chat")
+        _recording(tasks.user, "s-voice-acct", "chat", [0], tasks.root,
+                   label="Voice", parent_id=parent.id)
+
+        tasks.st.transcribe_chunk_batch(MagicMock(), "s-voice-acct", [0])
+
+        tasks.transcribe.assert_not_called()
 
     def test_voice_turn_in_a_thread_set_to_none_is_not_sent(self, tasks):
         # The thread was set to None while the turn was recorded.
@@ -574,6 +596,10 @@ class TestBatchTask:
         tasks.st.transcribe_chunk_batch(MagicMock(), "s-voice-none", [0])
 
         tasks.transcribe.assert_not_called()
+        # Kept for AI usage, not because the audio could not be read.
+        chunk = NodeTranscriptChunk.query.filter_by(
+            session_id="s-voice-none", chunk_index=0).one()
+        assert (chunk.status, chunk.error) == ("failed", NOT_TRANSCRIBED_TEXT)
 
     def test_single_chunk_task_checks_too(self, tasks):
         _recording(tasks.user, "s-one", "none", [3], tasks.root)
@@ -582,6 +608,10 @@ class TestBatchTask:
         tasks.st.transcribe_draft_chunk(MagicMock(), "s-one", 3, str(path))
 
         tasks.transcribe.assert_not_called()
+        # Kept for AI usage, not because the audio could not be read.
+        chunk = NodeTranscriptChunk.query.filter_by(
+            session_id="s-one", chunk_index=3).one()
+        assert (chunk.status, chunk.error) == ("failed", NOT_TRANSCRIBED_TEXT)
 
 
 class TestDictationFinalize:
@@ -649,3 +679,81 @@ class TestLegacyStreaming:
         kept = tasks.root / f"nodes/{tasks.user.id}/{node.id}/chunk_0001.webm"
         assert kept.read_bytes() == b"kept audio"
         assert not folder.exists()
+
+
+# ── An account set to None (Peter, 2026-12-14) ───────────────────────────
+# "account ai usage None means no AI requests go out": entries marked Chat
+# or Train are refused or kept untranscribed too; the audio stays.
+
+ACCOUNT_SENTENCE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
+
+
+@pytest.mark.parametrize("usage", ["chat", "train"])
+class TestAccountSetToNoneRoutes:
+    def _none(self, alice):
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+
+    def _refused_for_account(self, resp):
+        assert resp.status_code == 403, resp.get_data(as_text=True)
+        data = resp.get_json()
+        assert data["code"] == "ai_usage_none"
+        assert data["scope"] == "account"
+        assert data["error"] == ACCOUNT_SENTENCE
+
+    def test_upload_is_refused(self, client, alice, stub_tasks, usage):
+        transcription, _ = stub_tasks
+        self._none(alice)
+        self._refused_for_account(client.post("/nodes/", data={
+            "audio_file": (BytesIO(b"fake audio"), "talk.m4a"),
+            "ai_usage": usage}, content_type="multipart/form-data"))
+        assert Node.query.count() == 0
+        transcription.transcribe_audio.delay.assert_not_called()
+
+    def test_streaming_and_dictation_are_refused(self, client, alice, usage):
+        self._none(alice)
+        self._refused_for_account(client.post(
+            "/nodes/streaming/init", json={"ai_usage": usage}))
+        self._refused_for_account(client.post(
+            "/drafts/streaming/init", json={"ai_usage": usage}))
+        assert Node.query.count() == 0
+        assert Draft.query.count() == 0
+
+
+@pytest.mark.parametrize("usage", ["chat", "train"])
+class TestAccountSetToNoneJobs:
+    def test_upload_task_sends_nothing(self, tasks, usage):
+        tasks.user.default_ai_usage = "none"
+        node = _upload_node(tasks.user, usage)
+        path = _write(tasks.root / "upload.m4a", b"fake audio")
+        result = tasks.tr.transcribe_audio(
+            MagicMock(), node.id, str(path), "recording.m4a")
+        assert result["status"] == "not_transcribed"
+        tasks.transcribe.assert_not_called()
+        assert path.exists()
+
+    def test_chunk_task_sends_nothing(self, tasks, usage):
+        tasks.user.default_ai_usage = "none"
+        node = Node(user_id=tasks.user.id, human_owner_id=tasks.user.id,
+                    node_type="user", ai_usage=usage,
+                    streaming_transcription=True,
+                    streaming_session_id=f"acct-{usage}",
+                    transcription_status="processing")
+        node.set_content("")
+        _db.session.add(node)
+        _db.session.commit()
+        _db.session.add(NodeTranscriptChunk(
+            node_id=node.id, chunk_index=0, status="processing"))
+        _db.session.commit()
+        path = _write(tasks.root / f"streaming-{usage}/chunk_0000.webm",
+                      b"audio")
+        tasks.st.transcribe_chunk(MagicMock(), node.id, 0, str(path))
+        tasks.transcribe.assert_not_called()
+
+    def test_dictation_batch_sends_nothing(self, tasks, usage):
+        tasks.user.default_ai_usage = "none"
+        _recording(tasks.user, f"acct-dict-{usage}", usage, [0], tasks.root)
+        tasks.st.transcribe_chunk_batch(MagicMock(), f"acct-dict-{usage}", [0])
+        tasks.transcribe.assert_not_called()

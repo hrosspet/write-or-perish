@@ -4,13 +4,18 @@ import os
 /// App-wide signals the client raises while handling answers. `AppState` turns
 /// them into a sign-out, the spend-cap banner, or a re-check of the user.
 enum APIEvent: Sendable, Equatable {
-    case unauthorized
+    /// With the account when the server said it is deleted (#777).
+    case unauthorized(DeletedAccount? = nil)
     case spendCapped(message: String)
     /// Payments on, no AI replies on this account (#438).
     case subscriptionRequired(message: String)
     /// Payments on, the account has no subscription yet (402 `no_subscription`):
     /// read the user again, which shows `NoSubscriptionView`.
     case notLetIn
+    /// First letters (#849): the account has not started its free period
+    /// (402 `free_period_not_started`): read the user again, which shows
+    /// `FreePeriodView`.
+    case freePeriodNotStarted
     case notApproved
 }
 
@@ -65,6 +70,8 @@ struct APIRequest: Sendable {
 ///   `remember_token` cookies are the only auth). The Keychain (`CookieVault`)
 ///   is the only place they persist: `HTTPCookieStorage.shared` would write the
 ///   `remember_token` to `Library/Cookies`, a plaintext file in device backups.
+///   The jar (`AppCookieJar`) takes no sign-in cookie from a sign-out until the
+///   next sign-in begins.
 /// - Memory-only `URLCache`: journal content never touches the disk cache.
 /// - `X-Timezone` on every request; `Cache-Control: no-cache` on polls.
 /// - Canonical trailing slashes (`APIPath.canonical`).
@@ -75,7 +82,8 @@ struct APIRequest: Sendable {
 final class APIClient: @unchecked Sendable {
     let environment: AppEnvironment
     let session: URLSession
-    let cookieStorage: HTTPCookieStorage
+    /// The session's jar: what the server sets goes through it (`AppCookieJar`).
+    let cookieStorage: AppCookieJar
     let decoder: JSONDecoder
 
     private let delegate = APISessionDelegate()
@@ -122,9 +130,10 @@ final class APIClient: @unchecked Sendable {
          configuration: URLSessionConfiguration? = nil,
          cookieStorage: HTTPCookieStorage = APIClient.makeCookieStorage()) {
         self.environment = environment
-        self.cookieStorage = cookieStorage
-        let config = configuration ?? Self.makeConfiguration(cookieStorage: cookieStorage)
-        if config.httpCookieStorage == nil { config.httpCookieStorage = cookieStorage }
+        let jar = (cookieStorage as? AppCookieJar) ?? AppCookieJar(wrapping: cookieStorage, host: environment.host)
+        self.cookieStorage = jar
+        let config = configuration ?? Self.makeConfiguration(cookieStorage: jar)
+        config.httpCookieStorage = jar
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         decoder = Self.makeDecoder()
     }
@@ -208,11 +217,12 @@ final class APIClient: @unchecked Sendable {
                                   contentType: http.value(forHTTPHeaderField: "Content-Type"),
                                   data: data)
         switch error {
-        case .unauthorized: emit(.unauthorized)
+        case .unauthorized(let deleted): emit(.unauthorized(deleted))
         case .spendCap(let message): emit(.spendCapped(message: message))
         case .subscriptionRequired(let message): emit(.subscriptionRequired(message: message))
         case .notApproved: emit(.notApproved)
         case _ where error.isNoSubscription: emit(.notLetIn)
+        case _ where error.isFreePeriodNotStarted: emit(.freePeriodNotStarted)
         default: break
         }
         throw error
@@ -297,7 +307,7 @@ final class APIClient: @unchecked Sendable {
             try? FileManager.default.removeItem(at: fileURL)
             let error = APIError.from(status: http.statusCode,
                                       contentType: http.value(forHTTPHeaderField: "Content-Type"), data: data)
-            if case .unauthorized = error { emit(.unauthorized) }
+            if case .unauthorized(let deleted) = error { emit(.unauthorized(deleted)) }
             throw error
         }
         return (fileURL, http)
@@ -324,11 +334,12 @@ final class APIClient: @unchecked Sendable {
         let error = APIError.from(status: http.statusCode,
                                   contentType: http.value(forHTTPHeaderField: "Content-Type"), data: data)
         switch error {
-        case .unauthorized: emit(.unauthorized)
+        case .unauthorized(let deleted): emit(.unauthorized(deleted))
         case .spendCap(let message): emit(.spendCapped(message: message))
         case .subscriptionRequired(let message): emit(.subscriptionRequired(message: message))
         case .notApproved: emit(.notApproved)
         case _ where error.isNoSubscription: emit(.notLetIn)
+        case _ where error.isFreePeriodNotStarted: emit(.freePeriodNotStarted)
         default: break
         }
         throw error
@@ -339,7 +350,8 @@ final class APIClient: @unchecked Sendable {
     /// this instead to keep the Keychain copy current.
     static let cookiesChanged = Notification.Name("org.loore.app.APIClient.cookiesChanged")
 
-    private func noteSetCookie(_ response: HTTPURLResponse) {
+    /// An answer that sets cookies: the Keychain copy follows (AuthService observes this).
+    func noteSetCookie(_ response: HTTPURLResponse) {
         guard response.value(forHTTPHeaderField: "Set-Cookie") != nil else { return }
         NotificationCenter.default.post(name: Self.cookiesChanged, object: self)
     }

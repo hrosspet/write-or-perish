@@ -75,6 +75,9 @@ struct ToolApproval: Decodable, Identifiable, Equatable, Sendable {
 
     var isArtifactWrite: Bool { tool == Self.artifactTool }
 
+    /// Approving this files a public GitHub issue: the sheet says so.
+    var isIssueFiling: Bool { tool == "apply_github_issue" }
+
     /// `title_change` / `description_change`: `from` is nil when there was none.
     struct FieldChange: Decodable, Equatable, Sendable {
         var from: String?

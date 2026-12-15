@@ -10,32 +10,34 @@ struct TextModeView: View {
 
     @Environment(AppState.self) private var app
     @State private var formToken = 0
-
-    /// A Glean session: the card's flag and the user's Glean (a copied link does
-    /// nothing for a user without it).
-    private var gleanEntry: Bool { glean && app.capabilities.gleanEnabled }
+    /// The form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Text("What's on your mind?")
-                    .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .padding(.bottom, 32)
-                    .accessibilityAddTraits(.isHeader)
-                NodeFormView(config: config) { result in
-                    formToken += 1
-                    Self.open(result, app: app)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Text("What's on your mind?")
+                        .font(LooreFont.serif(25.6, .light, relativeTo: .largeTitle))
+                        .foregroundStyle(LooreColor.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .padding(.bottom, 32)
+                        .accessibilityAddTraits(.isHeader)
+                    NodeFormView(config: config) { result in
+                        formToken += 1
+                        Self.open(result, app: app)
+                    }
+                    .id("\(formToken)-\(app.capabilities.craftMode)")
                 }
-                .id("\(formToken)-\(app.capabilities.craftMode)")
+                .padding(.horizontal, LooreSpacing.gutter)
+                .padding(.top, 60)
+                .padding(.bottom, 40)
+                .looreReadableWidth(1170)
             }
-            .padding(.horizontal, LooreSpacing.gutter)
-            .padding(.top, 60)
-            .padding(.bottom, 40)
-            .looreReadableWidth(1170)
+            .scrollDismissesKeyboard(.interactively)
+            .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: LooreSpacing.gutter,
+                                 readableWidth: 1170, background: LooreColor.bgDeep)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background {
             ZStack {
                 LooreColor.bgDeep
@@ -51,20 +53,26 @@ struct TextModeView: View {
         let craft = app.capabilities.craftMode
         var config = NodeFormConfig(parentId: nil, hidePowerFeatures: !craft, hideAudioUpload: !craft,
                                     placeholder: "Type what's on your mind…")
-        config.aiUsageFromGlobalDefault = true
-        let glean = gleanEntry
-        config.submitOverride = { [app] submission in try await Self.submit(submission, app: app, glean: glean) }
+        let fromGleanCard = glean
+        config.submitOverride = { [app] submission in
+            try await Self.submit(submission, app: app, glean: fromGleanCard)
+        }
         return config
     }
 
-    /// The page's own submit (web `WritePage.handleSubmit`). `glean` sends
-    /// `entry: "glean"` with the entry that starts the thread (typed or dictated).
+    /// The page's own submit (web `WritePage.handleSubmit`). `glean` (the Glean
+    /// card's flag) sends `entry: "glean"` with the entry that starts the thread
+    /// (typed or dictated) while the user gleans, read when it is sent: a copied
+    /// link does nothing for a user without Glean, and Glean turned off in Account
+    /// after the screen opened sends a plain entry.
     /// A public or circles entry asks for no automatic reply, whatever the stored
     /// auto-generate choice (which stays as it is).
     static func submit(_ s: NodeFormSubmission, app: AppState, glean: Bool = false,
                        defaults: UserDefaults = .standard) async throws -> NodeFormResult {
-        if !s.aiUsage.allowsAI {
-            app.toasts.show("Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
+        let glean = glean && app.capabilities.gleanEnabled
+        if !s.aiUsage.allowsAI || AccountAI.off(app.user?.defaultAIUsage) {
+            app.toasts.show(AccountAI.off(app.user?.defaultAIUsage) ? AccountAI.offMessage
+                            : "Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
             if let sid = s.streamingSessionId {
                 let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object([
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
@@ -92,7 +100,9 @@ struct TextModeView: View {
                                                                     json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
@@ -105,7 +115,9 @@ struct TextModeView: View {
         app.signals.post(.nodeCreated(answer.userNodeId))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }
@@ -127,14 +139,29 @@ struct TextModeView: View {
     }
 }
 
-/// "Write New Entry" (craft, More menu; web `NodeFormModal` with `allowAgenticPrompt`).
+/// "Write New Entry" (web `NodeFormModal` with `allowAgenticPrompt`): the Log's
+/// "+" for everyone, and Welcome's first-entry prompt. It was a craft item of
+/// More until 2026-12-11 (Peter: "the same looking plus icon, which would do
+/// what the Write new entry in the kebab menu does now").
+/// With `craftMode` the form is the one More opened; without it (Peter: "a
+/// simplified view without the privacy, ai usage, agentic reply, and
+/// auto-generate … The choices should be prefilled as they are prefilled now")
+/// those four controls are hidden and the entry is sent with the values they
+/// would show: the same `NodeFormModel` fills them in either way. Privacy and
+/// AI usage are the account's defaults in both (Peter, 2026-12-14), never the
+/// last values used.
 struct WriteNewEntrySheet: View {
+    var craftMode = true
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
 
+    /// The form's settings: only `hidePowerFeatures` differs between the two.
+    static func config(craftMode: Bool) -> NodeFormConfig {
+        NodeFormConfig(parentId: nil, hidePowerFeatures: !craftMode, allowAgenticPrompt: true)
+    }
+
     var body: some View {
-        NodeFormSheet(title: "Write New Entry",
-                      config: NodeFormConfig(parentId: nil, allowAgenticPrompt: true)) { result in
+        NodeFormSheet(title: "Write New Entry", config: Self.config(craftMode: craftMode)) { result in
             dismiss()
             guard let id = result.id else { return }
             app.signals.post(.nodeCreated(id))

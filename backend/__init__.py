@@ -1,5 +1,7 @@
 from flask import Flask, request, jsonify, redirect, url_for, current_app
 from dotenv import load_dotenv
+import logging
+import re
 import os
 
 # Load environment variables - check for .env.production first, then fall back to .env
@@ -19,7 +21,8 @@ else:
 from backend.config import Config
 from backend.extensions import db
 from backend.utils.error_privacy import (
-    install_traceback_scrubbing, scrub_sentry_breadcrumb, scrub_sentry_event,
+    install_traceback_scrubbing, mask_artifact_names, scrub_sentry_breadcrumb,
+    scrub_sentry_event,
 )
 from flask_migrate import Migrate
 from flask_login import LoginManager, current_user
@@ -46,6 +49,12 @@ PROFILE_CROSS_PROVIDER_KEYS = ("PROFILE_VERSION_MODEL_CROSS_PROVIDER",
                                "PROFILE_MERGE_MODEL_CROSS_PROVIDER")
 PROFILE_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high",
                              "xhigh")
+# The Saved References Digest's model per provider of the account's own
+# model (Peter, 2026-11-24: the middle model of that provider).
+DIGEST_MODEL_KEYS = (
+    ("DIGEST_MODEL_ANTHROPIC", "anthropic"),
+    ("DIGEST_MODEL_OPENAI", "openai"),
+)
 
 
 def validate_profile_models(config):
@@ -90,12 +99,254 @@ def validate_profile_models(config):
             f"PROFILE_MERGE_GROUP_SIZE={size!r} must be at least 2.")
 
 
-def validate_default_model(config):
+def validate_digest_settings(config):
+    """Refuse to boot on a digest model that is not an active
+    SUPPORTED_MODELS key of the provider its setting names, as for the
+    profile models: an account's references reach only models of its own
+    provider. No "chat" requirement: Sonnet 5.5 is read only in the
+    pickers and still runs background jobs. A cap below one token would
+    leave every digest empty."""
+    supported = config.get("SUPPORTED_MODELS") or {}
+    for key, provider in DIGEST_MODEL_KEYS:
+        model_id = config.get(key)
+        if not model_id:
+            continue
+        cfg = supported.get(model_id) or {}
+        if not cfg or cfg.get("deprecated") or cfg.get("provider") != provider:
+            raise RuntimeError(
+                f"{key}={model_id!r} is not an active {provider} model.")
+    tokens = config.get("DIGEST_MAX_PROMPT_TOKENS")
+    if tokens is not None and int(tokens) < 1:
+        raise RuntimeError(
+            f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
+
+
+def validate_tts_settings(config):
+    """Refuse to boot on a speech setting that would fail every spoken
+    reply or record it as free (#848): an unknown TTS_ENGINE, a
+    TTS_REALTIME_VOICE the Realtime API does not offer, or a
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
+    either engine, so a typo shows before production is switched. As
+    with LLM_NAME, a red deploy instead of silent failures."""
+    from backend.utils.realtime_speech import REALTIME_VOICES
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine not in ("speech", "realtime"):
+        raise RuntimeError(
+            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+    voice = config.get("TTS_REALTIME_VOICE")
+    if voice not in REALTIME_VOICES:
+        raise RuntimeError(
+            f"TTS_REALTIME_VOICE={voice!r} is not a Realtime API voice: "
+            f"{', '.join(REALTIME_VOICES)}.")
+    model = config.get("TTS_REALTIME_MODEL")
+    prices = config.get("REALTIME_SPEECH_PRICING") or {}
+    if model not in prices:
+        raise RuntimeError(
+            f"TTS_REALTIME_MODEL={model!r} has no REALTIME_SPEECH_PRICING "
+            f"row (priced: {', '.join(sorted(prices))}).")
+    retries = config.get("TTS_READ_CHECK_RETRIES")
+    if retries is not None and int(retries) < 0:
+        raise RuntimeError(
+            f"TTS_READ_CHECK_RETRIES={retries!r} must be 0 or more.")
+
+
+def validate_clipper_settings(config):
+    """Refuse to boot on a CLIPPER_WEB_STORE_URL that is not an https
+    address with a host (the check SENTINEL_SITE gets): the References
+    page links to it as the place to install the clipper. Empty is fine:
+    the card then says the clipper is not in the Chrome Web Store yet."""
+    raw = (config.get("CLIPPER_WEB_STORE_URL") or "").strip()
+    if not raw:
+        return
+    from urllib.parse import urlsplit
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError(
+            "CLIPPER_WEB_STORE_URL must be an https address, or empty.")
+
+
+_encryption_off_noted = False
+
+
+def note_encryption_off(environ=None):
+    """Write the line about encryption being off to the log, once per
+    process (a process builds the app more than once: the web app's
+    imports build the Celery app's). Nothing when this instance
+    encrypts."""
+    global _encryption_off_noted
+    from backend.utils.encryption import encryption_off_notice
+    notice = encryption_off_notice(environ)
+    if notice and not _encryption_off_noted:
+        _encryption_off_noted = True
+        logging.getLogger(__name__).warning(notice)
+
+
+def validate_keys(config, environ=None):
+    """Refuse to boot without the two keys the data depends on.
+
+    Encryption, in every environment: ENCRYPTION_DISABLED=true is the
+    only switch that turns it off (the local and staging Compose files
+    and the tests set it), with or without a key name beside it (a key
+    name then only serves reads of what was stored encrypted earlier). Where
+    it is not turned off, GCP_KMS_KEY_NAME names the key users' writing
+    is encrypted with, and the app does not start without it. The
+    rule is encryption_choice() in backend/utils/encryption.py, the same
+    one every write and read follows afterwards. An instance that starts
+    with encryption off writes one fixed line to its log saying so
+    (note_encryption_off).
+
+    SECRET_KEY, in production and on staging (DEPLOY_ENV: every
+    FLASK_ENV but "development" and "testing"): it signs the sign-in
+    cookies and links. It must be set in the env file and differ from
+    the placeholder in config.py.
+
+    A missing or placeholder value stops the start, as for LLM_NAME
+    below. The messages name the setting, never a value."""
+    from backend.config import PLACEHOLDER_SECRET_KEY
+    from backend.utils.encryption import encryption_choice
+    environ = os.environ if environ is None else environ
+    encryption_choice(environ)
+    env = (config.get("DEPLOY_ENV") or "production").lower()
+    if env in ("development", "testing"):
+        return
+    key = config.get("SECRET_KEY")
+    if not key or key == PLACEHOLDER_SECRET_KEY:
+        raise RuntimeError(
+            f"SECRET_KEY is not set (FLASK_ENV counts as {env!r}). Set it "
+            "in the env file this instance reads; an instance that had "
+            "one must get the same value back.")
+
+
+def validate_model_successors(supported):
+    """Refuse to boot on a ``replaced_by`` (the model that takes a retired
+    model's place) that does not lead to an active model of the retired
+    model's provider, or that is set on an active model: a typo would
+    move nobody and say nothing, and another provider's model would move
+    users to that provider, which is never acceptable. A replacement that
+    is retired itself is followed to its own replacement (as
+    llm_nodes.successor_model does). A retired model that could chat
+    needs a chat successor, one that could Read a Read successor."""
+    for model_id, cfg in supported.items():
+        successor = cfg.get("replaced_by")
+        if not successor:
+            continue
+        if not cfg.get("deprecated"):
+            raise RuntimeError(
+                f"{model_id!r} names replaced_by={successor!r} but is not "
+                f"deprecated.")
+        seen = {model_id}
+        target = supported.get(successor) or {}
+        while (target.get("deprecated") and target.get("replaced_by")
+               and successor not in seen
+               and target.get("provider") == cfg.get("provider")):
+            seen.add(successor)
+            successor = target["replaced_by"]
+            target = supported.get(successor) or {}
+        if (not target or target.get("deprecated")
+                or target.get("provider") != cfg.get("provider")):
+            raise RuntimeError(
+                f"{model_id!r}: replaced_by={successor!r} is not an active "
+                f"{cfg.get('provider')} model.")
+        if cfg.get("chat", True) and not target.get("chat", True):
+            raise RuntimeError(
+                f"{model_id!r}: replaced_by={successor!r} is read only, "
+                f"and {model_id!r} was a chat model.")
+        if cfg.get("read") and not target.get("read"):
+            raise RuntimeError(
+                f"{model_id!r}: replaced_by={successor!r} is not flagged "
+                f"'read', and {model_id!r} was a Read model.")
+
+
+# The settings that name a model: (config key, the variable to set, the
+# provider it must be of or None, what it must do: "chat", "read" or
+# None). The variable names the boot warning of replace_retired_settings.
+MODEL_SETTINGS = (
+    ("DEFAULT_LLM_MODEL", "LLM_NAME", None, "chat"),
+    ("CHAT_MODEL_ANTHROPIC", "CHAT_MODEL_ANTHROPIC", "anthropic", "chat"),
+    ("CHAT_MODEL_OPENAI", "CHAT_MODEL_OPENAI", "openai", "chat"),
+    ("READ_DEFAULT_MODEL", "READ_DEFAULT_MODEL", None, "read"),
+    ("GLEAN_MODEL_ANTHROPIC", "GLEAN_MODEL_ANTHROPIC", None, "read"),
+    ("GLEAN_MODEL_OPENAI", "GLEAN_MODEL_OPENAI", None, "read"),
+    *((key, key, provider, None) for key, provider in PROFILE_MODEL_KEYS),
+    *((key, key, None, None) for key in PROFILE_CROSS_PROVIDER_KEYS),
+    *((key, key, provider, None) for key, provider in DIGEST_MODEL_KEYS),
+)
+
+
+def retired_model_replacement(supported, model_id):
+    """The active model that replaces *model_id* when it is a retired
+    (deprecated) model naming one (``replaced_by``, followed while the
+    named model is retired too, within its provider); else None."""
+    cfg = supported.get(model_id) or {}
+    if not cfg.get("deprecated"):
+        return None
+    seen = {model_id}
+    successor = cfg.get("replaced_by")
+    while successor and successor not in seen:
+        target = supported.get(successor) or {}
+        if target.get("provider") != cfg.get("provider"):
+            return None
+        if not target.get("deprecated"):
+            return successor
+        seen.add(successor)
+        successor = target.get("replaced_by")
+    return None
+
+
+def replace_retired_settings(config, warn):
+    """A setting that names a retired model with a replacement runs on
+    the replacement, with one warning line naming the variable, the
+    retired id and the replacement: a server whose env file still names
+    GPT-6 Astra keeps serving (2026-11-24, #793 review). Before this, the
+    boot check refused it, and a graceful reload whose new workers refuse
+    to boot takes the site down. Only where the replacement fits the
+    setting (its provider, chat or Read); anything else is left for the
+    checks in validate_default_model to refuse, as before: an unknown id,
+    a model of another provider, a retired model without a replacement.
+    Returns {config key: (retired id, replacement)}."""
+    supported = config.get("SUPPORTED_MODELS") or {}
+    replaced = {}
+    for key, variable, provider, use in MODEL_SETTINGS:
+        model_id = config.get(key)
+        successor = retired_model_replacement(supported, model_id)
+        if not successor:
+            continue
+        cfg = supported[successor]
+        if ((provider and cfg.get("provider") != provider)
+                or (use == "chat" and not cfg.get("chat", True))
+                or (use == "read" and not cfg.get("read"))):
+            continue
+        config[key] = successor
+        replaced[key] = (model_id, successor)
+        warn(f"{variable}={model_id!r} names a retired model; running on "
+             f"its replacement {successor!r}. Set {variable}={successor} "
+             f"in the environment to silence this warning.")
+    return replaced
+
+
+# Boot warnings already written by this process: a web or Celery process
+# builds the app more than once (backend.celery_app builds its own when a
+# route first imports it), and one line per process is enough.
+_BOOT_WARNINGS_WRITTEN = set()
+
+
+def _warn_once(logger):
+    def warn(message):
+        if message not in _BOOT_WARNINGS_WRITTEN:
+            _BOOT_WARNINGS_WRITTEN.add(message)
+            logger.warning(message)
+    return warn
+
+
+def validate_default_model(config, warn=None):
     """Refuse to boot on an ``LLM_NAME`` that is not an active (non-
     deprecated) chat (not ``"chat": False``) SUPPORTED_MODELS key, on
     a READ_DEFAULT_MODEL that is not an active read model, or on a
     CHAT_MODEL_<PROVIDER> that is not an active chat model of that
-    provider.
+    provider, or on a retired model's replacement that does not fit
+    (validate_model_successors). A setting naming a retired model that
+    has a replacement is first moved to it, with a warning through *warn*
+    (replace_retired_settings), so it boots.
 
     The keys are the dotted display ids (``claude-opus-4.6``); the API ids
     use dashes (``claude-opus-4-6``). Setting the API id in the env file
@@ -104,8 +355,11 @@ def validate_default_model(config):
     context, digest) logs a per-user warning and skips — prod ran that way
     for five days on 2026-09-10..15 and once before in May. A boot failure
     turns the typo into a red deploy instead."""
-    model_id = config.get("DEFAULT_LLM_MODEL")
     supported = config.get("SUPPORTED_MODELS") or {}
+    validate_model_successors(supported)
+    replace_retired_settings(
+        config, warn or logging.getLogger("backend").warning)
+    model_id = config.get("DEFAULT_LLM_MODEL")
     if model_id in supported:
         # A deprecated default is in no picker and never inherited, so
         # every user without a preference would start on a model the UI
@@ -157,6 +411,7 @@ def validate_default_model(config):
                     f"{key}={chat_model!r} is not an active {provider} "
                     f"chat model. Active chat models: {chat_models}")
         validate_profile_models(config)
+        validate_digest_settings(config)
         return
     hint = ""
     dotted = (model_id or "").replace("-", ".")
@@ -183,7 +438,9 @@ SENTRY_PRIVACY_OPTIONS = {
 
 
 def _without_query(url):
-    return url.split("?", 1)[0].split("#", 1)[0]
+    """*url* without its query and fragment, and without the artifact
+    name an artifact address carries (mask_artifact_names)."""
+    return mask_artifact_names(url.split("?", 1)[0].split("#", 1)[0])
 
 
 def _drop_query_strings(event):
@@ -192,9 +449,12 @@ def _drop_query_strings(event):
     sends the request's query string, the Referer header carries the
     query of the page that made the call, and outgoing-HTTP breadcrumbs
     keep each call's query in `http.query`. All are removed; the paths
-    stay, so the route is still identifiable. (Access-log lines, which
-    hold whole request lines, are kept out by ignore_logger in
-    create_app.)"""
+    stay, so the route is still identifiable, except the name of an
+    artifact, which an artifact address carries in its path
+    (mask_artifact_names). (Access-log lines, which hold whole request
+    lines, are kept out by ignore_logger in create_app.)"""
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = mask_artifact_names(event["transaction"])
     request_info = event.get("request")
     if isinstance(request_info, dict):
         request_info.pop("query_string", None)
@@ -214,7 +474,17 @@ def _drop_query_strings(event):
                 data.pop("http.fragment", None)
                 if isinstance(data.get("url"), str):
                     data["url"] = _without_query(data["url"])
+                    # A request to an address (the careful reader of the
+                    # news glean and Save a link) keeps only its origin:
+                    # its path is the page a person saved.
+                    data["url"] = _ADDRESS_PATH_RE.sub(r"\1", data["url"])
     return event
+
+
+# A public address (the careful reader never connects to loopback).
+_ADDRESS_PATH_RE = re.compile(
+    r"^(https?://(?:(?!127\.)\d{1,3}(?:\.\d{1,3}){3}|\[(?!::1\])[0-9A-Fa-f:.]+\])"
+    r"(?::\d+)?)/.*$")
 
 
 def create_app():
@@ -278,15 +548,35 @@ def create_app():
 
     app = Flask(__name__)
     app.config.from_object(Config)
-    validate_default_model(app.config)
+    # Request bodies: DEFAULT_MAX_BODY_BYTES unless the route allows more
+    # (utils/request_size); a larger body gets a JSON 413 before it is
+    # read.
+    from backend.utils import request_size
+    app.request_class = request_size.SizedRequest
+    app.config["MAX_CONTENT_LENGTH"] = request_size.DEFAULT_MAX_BODY_BYTES
+    app.register_error_handler(413, request_size.too_large_response)
+    validate_keys(app.config)
+    note_encryption_off()
+    validate_default_model(app.config, warn=_warn_once(app.logger))
+    validate_tts_settings(app.config)
+    validate_clipper_settings(app.config)
     # Payments (#438): never on in production with a sandbox key.
-    from backend.utils.subscriptions import check_payments_config
+    from backend.utils.subscriptions import (
+        check_free_periods_config, check_payments_config)
     _payments_off = check_payments_config(app.config)
     if _payments_off:
         app.logger.error(_payments_off)
+    # The Beta's rules before the payment provider is live: they need
+    # COHORT_V1 (utils/subscriptions.beta_rules_apply).
+    _free_periods_off = check_free_periods_config(app.config)
+    if _free_periods_off:
+        app.logger.warning(_free_periods_off)
 
-    # Fix for running behind nginx reverse proxy - handles X-Forwarded-* headers
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+    # Behind nginx: the client address and scheme come from the
+    # X-Forwarded-For and X-Forwarded-Proto nginx sets. The host is the Host
+    # header nginx sets; X-Forwarded-Host and X-Forwarded-Prefix are not
+    # read: the app is served at the root of one host.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0, x_prefix=0)
 
     # Configure CORS to allow credentials from your frontend
     CORS(app, supports_credentials=True, origins=[app.config.get("FRONTEND_URL")])
@@ -296,11 +586,21 @@ def create_app():
     migrate = Migrate(app, db)
     login_manager = LoginManager(app)
     login_manager.login_view = "auth_bp.login"
+    # Each sign-in gets an id of its own in its session, so what it made
+    # for itself (the iPhone share sheet's tokens, A.171) ends when it signs
+    # out (utils/session_tokens). Connecting the same function again, as
+    # every create_app does, changes nothing.
+    from flask_login import user_logged_in
+    from backend.utils.session_tokens import give_sign_in_id
+    user_logged_in.connect(give_sign_in_id)
 
     @login_manager.unauthorized_handler
     def unauthorized():
         if request.path.startswith("/api"):
-            return jsonify({"error": "Unauthorized"}), 401
+            # A sign-in of a deleted account also says until when it can
+            # be restored (#777).
+            from backend.utils.account_deletion import unauthorized_answer
+            return unauthorized_answer()
         return redirect(url_for("auth_bp.login"))
 
     @login_manager.user_loader
@@ -321,8 +621,9 @@ def create_app():
     #     their address before approval).
     #   - For other API requests, return a 403 JSON error.
     #   - For other (HTML) requests, redirect to "/" with the query flag ?alpha=1.
-    # While payments are on, only an account the admin blocked is held here
-    # (utils/approval.py): every other one is approved on arrival.
+    # While payments are on, only an account the admin blocked or marked as
+    # spam is held here (utils/approval.py): every other one is approved on
+    # arrival.
     @app.before_request
     def touch_last_seen_hook():
         # Admin Activity tab: who came back, and where they last were.
@@ -337,7 +638,8 @@ def create_app():
             return  # nothing to check
 
         # `approved`, except, payments off, an account the gate let in by
-        # itself while they were on (#697: approval.waiting_again).
+        # itself while they were on (#697: approval.waiting_again), and,
+        # payments on, one held as spam (#713: approval.held_as_spam).
         from backend.utils import approval
         if approval.counts_as_approved(current_user):
             return  # approved users proceed
@@ -345,9 +647,11 @@ def create_app():
         # Payments on (#697; Peter, 2026-11-13): nobody waits for approval.
         # An account never approved is approved on its first request and
         # goes on to the trial step (block_accounts_without_subscription
-        # below); one the admin blocked is refused here, with its own text.
-        # No-op while payments are off.
-        if approval.let_in(current_user):
+        # below); one the admin blocked or marked as spam is refused here,
+        # with its own text. From a day's number of new accounts not
+        # prepared in advance, the next one waits for approval as before
+        # payments (approval.let_in_at_gate). No-op while payments are off.
+        if approval.let_in_at_gate(current_user):
             db.session.commit()
             return
 
@@ -361,11 +665,17 @@ def create_app():
         # or the redirect below would loop).
         if request.endpoint and request.endpoint.startswith("public_pages."):
             return
+        # First letters' letter page needs no account (COHORT_V1): its
+        # routes, its preview cards included.
+        from backend.utils.cohort import open_without_approval
+        if open_without_approval(request.path):
+            return
 
-        # Payments on (#697): an account the admin blocked reaches only who
-        # it is, its subscription and Stripe's page to cancel it, its data
-        # download, the terms and deleting itself (approval.BLOCKED_OPEN).
-        if approval.approval_waived() and approval.is_blocked(current_user):
+        # Payments on (#697): an account the admin blocked, or one held as
+        # spam (#713), reaches only who it is, its subscription and
+        # Stripe's page to cancel it, its data download, the terms and
+        # deleting itself (approval.BLOCKED_OPEN).
+        if approval.not_active(current_user):
             if approval.open_while_blocked(request.method, request.path):
                 return
             return _refuse_unapproved()
@@ -384,6 +694,20 @@ def create_app():
                 and (email_path == "/api/dashboard/email"
                      or email_path.startswith("/api/dashboard/email/"))) or \
            request.path.startswith("/api/terms"):
+            return
+
+        # The public pricing page's numbers, the same for everyone and
+        # nothing of any account (routes/pricing; a blocked account has
+        # them in approval.BLOCKED_OPEN).
+        from backend.utils.subscriptions import is_pricing_request
+        if is_pricing_request(request.method, request.path):
+            return
+
+        # What a page shown before sign-in needs to know about this
+        # server (routes/public_status: the Beta's wording), the same for
+        # everyone; a blocked account has it in approval.BLOCKED_OPEN.
+        from backend.utils.public_status import is_public_status_request
+        if is_public_status_request(request.method, request.path):
             return
 
         # Deleting the account (#269) is open to every account, waitlisted
@@ -460,6 +784,11 @@ def create_app():
     from backend.routes.admin import admin_bp
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
 
+    # Admin: pre-fill bundles from the lab (#698).
+    from backend.routes.prefill_bundles import prefill_bundles_bp
+    app.register_blueprint(prefill_bundles_bp,
+                           url_prefix="/api/admin/prefill-bundles")
+
     from backend.routes.profile import profile_bp
     app.register_blueprint(profile_bp, url_prefix="/api/profile")
 
@@ -512,6 +841,17 @@ def create_app():
     from backend.routes.billing import billing_bp
     app.register_blueprint(billing_bp, url_prefix="/api/billing")
 
+    # The public pricing page's numbers: 404 unless the Beta's rules apply
+    # (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED); open to everyone, signed
+    # out or in.
+    from backend.routes.pricing import pricing_bp
+    app.register_blueprint(pricing_bp, url_prefix="/api/pricing")
+
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording); open to everyone, signed out or in.
+    from backend.routes.public_status import public_status_bp
+    app.register_blueprint(public_status_bp, url_prefix="/api/public")
+
     # The invite (#439): 404 unless payments and referrals are on.
     from backend.routes.referrals import referrals_bp
     app.register_blueprint(referrals_bp, url_prefix="/api/referrals")
@@ -533,6 +873,29 @@ def create_app():
 
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+
+    # First letters (experiment, dark behind COHORT_V1; every route
+    # answers 404 while it is off): the public letter page and its preview
+    # cards, the invited person's own routes and the founder's admin
+    # routes.
+    from backend.routes.cohort import (
+        cohort_admin_bp, cohort_bp, invitation_bp)
+    from backend.routes.letter_cards import letter_cards_bp
+    app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
+    app.register_blueprint(letter_cards_bp, url_prefix="/api/invitation")
+    app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    # The letter screen (COHORT_V1): drafts of letters from prepared
+    # material, under the founder's cohorts.
+    from backend.routes.letter_drafts import letter_drafts_bp
+    app.register_blueprint(letter_drafts_bp, url_prefix="/api/admin/cohorts")
+    # Its reading record (routes/letter_tracking, also 404 while off).
+    from backend.routes.letter_tracking import letter_tracking_bp
+    app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # The free period that starts per person, in a dialog (#849; 404 while
+    # COHORT_V1 is off, its only source so far).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.
@@ -569,7 +932,8 @@ def create_app():
         from flask import jsonify as _jsonify
         from backend.extensions import db
         db.session.rollback()
-        return _jsonify({"error": "subscription_required",
+        return _jsonify({"error": getattr(exc, "code",
+                                          "subscription_required"),
                          "message": exc.message}), 402
 
     # A reply (or a Voice turn) where AI may not read: create_llm_placeholder
@@ -612,6 +976,21 @@ def create_app():
         db.session.rollback()
         return thread_too_long_response(exc)
 
+    # A reply while the account already has MAX_REPLIES_IN_PROGRESS replies
+    # waiting or being written: create_llm_placeholder raises TooManyReplies
+    # before the reply is written. Routes that keep the user's entry answer
+    # it themselves; any that lets it escape gets 429 {"error", "code":
+    # "too_many_replies"}, and whatever it flushed before the call is not
+    # kept (a Glean's prompt node).
+    from backend.utils.llm_nodes import TooManyReplies
+
+    @app.errorhandler(TooManyReplies)
+    def _handle_too_many_replies(exc):
+        from backend.extensions import db
+        from backend.utils.llm_nodes import too_many_replies_response
+        db.session.rollback()
+        return too_many_replies_response(exc)
+
     # --------------------------------------------------------------------
     # Health checks – liveness/readiness for monitoring (no auth).
     # --------------------------------------------------------------------
@@ -633,11 +1012,26 @@ def create_app():
     app.cli.add_command(pgvector_enable_command)
     app.cli.add_command(pgvector_compare_command)
     from backend.billing_cli import (
-        alpha_free_month_command, stripe_sync_catalog_command)
+        alpha_free_month_command, stripe_forget_customer_command,
+        stripe_sync_catalog_command)
     app.cli.add_command(stripe_sync_catalog_command)
     app.cli.add_command(alpha_free_month_command)
+    app.cli.add_command(stripe_forget_customer_command)
     from backend.unclaimed_cli import unclaimed_accounts_command
     app.cli.add_command(unclaimed_accounts_command)
+    from backend.activity_cli import artifact_names_cleanup_command
+    app.cli.add_command(artifact_names_cleanup_command)
+    from backend.references_cli import external_references_on_command
+    app.cli.add_command(external_references_on_command)
+    from backend.news_cli import (
+        news_fetch_command, news_sentinel_fetch_command,
+        news_sentinel_login_command, news_sentinel_logout_command)
+    app.cli.add_command(news_fetch_command)
+    app.cli.add_command(news_sentinel_login_command)
+    app.cli.add_command(news_sentinel_logout_command)
+    app.cli.add_command(news_sentinel_fetch_command)
+    from backend.dependency_check_cli import dependency_check_command
+    app.cli.add_command(dependency_check_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

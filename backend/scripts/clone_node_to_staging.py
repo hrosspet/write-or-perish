@@ -99,7 +99,10 @@ def export_payload(app, node_ids):
             chunks_data.append(row)
 
         return {
-            "users": [serialize_row(u) for u in users],
+            # Not the session token (A.153): staging gets none of prod's
+            # sign-ins; its accounts make their own on first use.
+            "users": [{k: v for k, v in serialize_row(u).items()
+                       if k != "session_token"} for u in users],
             "nodes": nodes_data,
             "chunks": chunks_data,
         }

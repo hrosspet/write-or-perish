@@ -348,3 +348,19 @@ def test_a_broken_decoder_is_not_resent(env, tmp_path):
         tts.synthesize_to_file(client, "Some text.", path)
 
     assert len(client.calls) == 1
+
+
+def test_loore_is_sent_to_speech_as_lore(env, tmp_path):
+    """Speech reads "Loore" with a long "oo"; every request says "Lore"
+    instead. Only the request's text changes."""
+    client = FakeClient(env.clock, FAST)
+    text = ("Welcome to Loore. Loore's founder wrote to you; LOORE and "
+            "loore.org are the same place. Folklore and Looreal stay? "
+            "Explore.")
+    tts.synthesize_to_file(client, text, tmp_path / "tts_chunk_0.mp3")
+    assert client.calls[0]["input"] == (
+        "Welcome to Lore. Lore's founder wrote to you; LORE and "
+        "lore.org are the same place. Folklore and Loreal stay? "
+        "Explore.")
+    assert tts.spoken_text("No name here.") == "No name here."
+    assert tts.spoken_text(None) == ""

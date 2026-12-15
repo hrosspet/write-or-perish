@@ -1,0 +1,283 @@
+name: Dependency lock refresh
+
+# Once a month: every locked Python package moves to its newest release that
+# is at least 7 days old (scripts/refresh_dependency_lock.sh --upgrade). The
+# new locks must install on Linux x86_64 (the server, CI, staging) and arm64
+# (local Docker on Apple silicon) and pass the backend tests; then they are
+# pushed to a new branch, and the run ends with a message that names the
+# branch. A person opens the pull request from it: the run's summary has a
+# link that opens it, a title and a description with the version changes.
+# Nothing happens when the locks do not change.
+#
+# The run needs no secret and no repository setting: it only pushes a
+# branch, with the workflow's own token. GitHub starts no other workflow
+# for a push made with that token, so CI does not run on the branch; the
+# checks in this workflow are its test.
+#
+# It prints no advisory findings: the check of the locked packages against
+# published advisories runs on the server and reports by email
+# (backend/utils/dependency_check.py), because a failing run in this public
+# repository would show which package has a published problem.
+
+on:
+  schedule:
+    - cron: '17 6 1 * *'  # the 1st of each month, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-lock-refresh
+  cancel-in-progress: false
+
+env:
+  # The files scripts/refresh_dependency_lock.sh writes: the only files the
+  # pull request may change. The exceptions file exists only while an
+  # exception is active. Every job checks the patch against this list
+  # before it applies it (scripts/check_dependency_lock_patch.py).
+  LOCK_FILES: >-
+    backend/requirements.lock.txt
+    backend/requirements-dev.lock.txt
+    backend/requirements.cooldown-exceptions.txt
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Refresh the locks
+        run: scripts/refresh_dependency_lock.sh --upgrade
+
+      # The change as a patch, so the checks and the pull request use exactly
+      # what this job resolved (a later run could resolve other versions).
+      - name: Collect the change
+        id: diff
+        run: |
+          for f in $LOCK_FILES; do
+            if [ -e "$f" ] || git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+              git add -A -- "$f"
+            fi
+          done
+          if git diff --cached --quiet; then
+            echo "The locks are unchanged."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --cached --binary > dependency-lock.patch
+            git diff --cached --stat
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the change
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dependency-lock-patch
+          path: dependency-lock.patch
+
+  check:
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    name: check (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            tests: true
+          # Installs only: the tests run on the server's architecture.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            tests: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download the change
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dependency-lock-patch
+
+      - name: Apply the change
+        run: |
+          # $LOCK_FILES unquoted: one argument per file.
+          # shellcheck disable=SC2086
+          python3 -I scripts/check_dependency_lock_patch.py dependency-lock.patch $LOCK_FILES
+          git apply dependency-lock.patch
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the server lock alone
+        run: |
+          python -m venv /tmp/server-env
+          /tmp/server-env/bin/pip install --require-hashes -r backend/requirements.lock.txt
+          /tmp/server-env/bin/pip check
+
+      - name: Install the dev lock
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r backend/requirements-dev.lock.txt
+
+      - name: Install system dependencies (ffmpeg for audio processing)
+        if: matrix.tests
+        timeout-minutes: 11
+        run: |
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          # A hung download used to hold the job until the step's time
+          # limit and fail it. Each attempt has three minutes; one that
+          # fails or hangs is tried again, three attempts in all. Every
+          # attempt refreshes the package list first.
+          for attempt in 1 2 3; do
+            if sudo timeout --kill-after=10 180 sh -c "apt-get $APT_OPTS update && apt-get $APT_OPTS install -y ffmpeg"; then
+              exit 0
+            fi
+            echo "ffmpeg install: attempt $attempt failed or timed out"
+            if [ "$attempt" -lt 3 ]; then
+              # An attempt stopped part-way can leave a package half set up.
+              sudo timeout 60 dpkg --configure -a || true
+              sleep 5
+            fi
+          done
+          exit 1
+
+      - name: Lint
+        if: matrix.tests
+        run: flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
+
+      - name: Run backend tests
+        if: matrix.tests
+        run: pytest backend/tests
+
+  push-branch:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The checkout keeps no token: only the push step below gets one.
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download the change
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dependency-lock-patch
+          path: ${{ runner.temp }}
+
+      - name: Commit the change to a new branch
+        id: branch
+        env:
+          PATCH: ${{ runner.temp }}/dependency-lock.patch
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          # $LOCK_FILES unquoted: one argument per file.
+          # shellcheck disable=SC2086
+          python3 -I scripts/check_dependency_lock_patch.py "$PATCH" $LOCK_FILES
+          git apply "$PATCH"
+          BRANCH="chore/dependency-lock-refresh-$(date -u +%Y-%m-%d)-$RUN_NUMBER"
+          CUTOFF=$(grep -m1 -oE 'Releases uploaded before [0-9TZ:-]+' backend/requirements.lock.txt | awk '{print $4}')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          for f in $LOCK_FILES; do
+            if [ -e "$f" ] || git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+              git add -A -- "$f"
+            fi
+          done
+          git commit -q -m "Dependency lock refresh: releases uploaded before $CUTOFF"
+          echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "cutoff=$CUTOFF" >> "$GITHUB_OUTPUT"
+
+      # The job's token, for this one git command only: the same header
+      # actions/checkout sets when it keeps the token, here through git's
+      # environment instead of .git/config.
+      - name: Push the branch
+        env:
+          BRANCH: ${{ steps.branch.outputs.name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+            git push -q origin "$BRANCH"
+
+      # This workflow opens no pull request (so it needs no token and no
+      # repository setting): it names the branch and leaves the pull
+      # request to a person, with a link, a title and a description.
+      - name: Leave the pull request to a person
+        env:
+          BRANCH: ${{ steps.branch.outputs.name }}
+          CUTOFF: ${{ steps.branch.outputs.cutoff }}
+          COMPARE_URL: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ steps.branch.outputs.name }}?expand=1
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "The monthly refresh of the Python dependency locks: every package at its newest release uploaded before $CUTOFF (the 7-day wait), from the ranges in \`backend/requirements.txt\` and \`backend/requirements-dev.txt\`."
+            echo
+            echo "Both locks installed with \`--require-hashes\` on Linux x86_64 and arm64, and the backend tests passed on x86_64: $RUN_URL (CI does not start for a branch a workflow pushed; this run is its check)."
+            echo
+            echo "| Package | Before | After |"
+            echo "|---|---|---|"
+            # -I: Python imports nothing from the working directory.
+            python3 -I - <<'PY'
+          import re
+          import subprocess
+
+          def pins(text):
+              return dict(re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)", text, re.M))
+
+          changes = {}
+          for path in ("backend/requirements-dev.lock.txt", "backend/requirements.lock.txt"):
+              old = subprocess.run(["git", "show", "HEAD~1:" + path], capture_output=True, text=True).stdout
+              before, after = pins(old), pins(open(path).read())
+              for name in set(before) | set(after):
+                  if before.get(name) != after.get(name):
+                      changes[name] = (before.get(name, "-"), after.get(name, "-"))
+          for name in sorted(changes):
+              print(f"| {name} | {changes[name][0]} | {changes[name][1]} |")
+          PY
+          } > "$RUNNER_TEMP/pr-body.md"
+          {
+            echo "## Open the pull request"
+            echo
+            echo "The new locks passed this run's checks and are on the branch \`$BRANCH\`. This workflow opens no pull request: a person opens it here: $COMPARE_URL"
+            echo
+            echo "Title:"
+            echo
+            echo '```text'
+            echo "Dependency lock refresh: releases uploaded before $CUTOFF"
+            echo '```'
+            echo
+            echo "Description:"
+            echo
+            echo '````markdown'
+            cat "$RUNNER_TEMP/pr-body.md"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/pr-body.md"
+          echo "::notice title=Open the pull request::The new locks are on the branch $BRANCH. A person opens the pull request: $COMPARE_URL (title and description in this run's summary)."

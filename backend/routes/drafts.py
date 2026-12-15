@@ -18,14 +18,20 @@ from backend.utils.audio_storage import (
 )
 from backend.utils.encryption import stage_encrypted_file
 from backend.utils.client_platform import request_client
+from backend.utils.recording_limits import (
+    FORM_OVERHEAD_BYTES, LONGEST_RECORDING_TEXT, MAX_STREAMING_CHUNK_BYTES,
+    NOT_ANNOUNCED_TEXT,
+)
+from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
 from backend.utils.recording_device import (
     SessionBusy, claim_session, is_taken_over, is_taken_over_locked,
     lock_writer_key, request_device_key, session_busy_response,
     taken_over_response, valid_device_key,
 )
 from backend.utils.llm_nodes import (
-    AIUsageRefused, ReadOnlyModelRefused, ai_usage_refused_response,
-    pick_model_for_generation, voice_turn_refusal,
+    AIUsageRefused, ReadOnlyModelRefused, TooManyReplies,
+    ai_usage_refused_response, pick_model_for_generation, voice_turn_model,
+    voice_turn_refusal,
 )
 from backend.utils.spend import require_spend_headroom
 from backend.utils.webm_utils import (
@@ -138,6 +144,80 @@ def _no_session_in_progress_clause():
         Draft.streaming_status.is_(None),
         Draft.streaming_status.notin_(('recording', 'finalizing')),
     )
+
+
+def _older_than_entry(draft, node):
+    """The edit draft was written on an older version of its entry.
+
+    A draft that knows the entry's text its form was opened on
+    (Draft.base_content): when that is no longer the entry's text. This
+    holds also when the form kept typing after the entry changed elsewhere,
+    and after an edit Save was refused for a newer version: reopened, the
+    form shows the entry as it is now and offers the draft instead of
+    loading it, so its Save can't put the older text back. A draft saved
+    by a client that doesn't send the base: when it was last saved before
+    the entry changed (#761; any change to the entry counts)."""
+    base = draft.get_base_content()
+    if base is not None:
+        return base != (node.get_content() or "")
+    return bool(draft.updated_at and node.updated_at
+                and draft.updated_at < node.updated_at)
+
+
+def _edit_drafts(node_id):
+    """The current user's typed edit drafts of *node_id*, newest first."""
+    return _input_drafts(node_id, None).filter(
+        _no_session_in_progress_clause(), Draft.session_id.is_(None))
+
+
+# Edit drafts (#799 review). A typed edit draft belongs to the entry's text
+# its form was opened on (Draft.base_content). An edit form's typing goes
+# into the row written on the same text, or into a new row; an autosave
+# never deletes another row. Opening the form loads the row written on the
+# entry's current text and offers the newest row written on an older one
+# beside it (_kept_older_edit); any other row is offered once that one is
+# used or discarded. Only the person deletes a row: Discard, or a Save,
+# which names the rows its form showed (delete_draft's draft_id). So no
+# typing is deleted unseen, whichever device typed last.
+
+def _row_for_base(node, base):
+    """The edit draft an edit form opened on the text *base* saves into:
+    the newest row written on that text; else the row GET loads as
+    current (_current_edit_draft), when a client that sends no base saved
+    it (the form loaded it, so its typing continues it, even when an older
+    row was saved after it: #799 second review); else None (a new row)."""
+    for row in _edit_drafts(node.id):
+        if row.get_base_content() == base:
+            return row
+    current = _current_edit_draft(node)
+    if current is not None and current.get_base_content() is None:
+        return current
+    return None
+
+
+def _current_edit_draft(node):
+    """The newest typed edit draft written on the entry's current text (or,
+    from a client that sends no base, not saved before its last change),
+    or None."""
+    for row in _edit_drafts(node.id):
+        if not _older_than_entry(row, node):
+            return row
+    return None
+
+
+def _kept_older_edit(node, newest):
+    """The older edit kept beside the newest edit draft (#766 review): the
+    newest row saved before the entry's last change, when the person has
+    typed since. None when there is none, or when it holds the newest
+    draft's own text (nothing to offer)."""
+    newest_content = newest.get_content()
+    for row in _edit_drafts(node.id).filter(Draft.id != newest.id):
+        if not _older_than_entry(row, node):
+            continue
+        if row.get_content() == newest_content:
+            return None
+        return row
+    return None
 
 
 def _dead_session_clause():
@@ -276,6 +356,12 @@ def get_draft():
     if not draft:
         return jsonify({"error": "No draft found"}), 404
 
+    if node_id and draft.session_id is None:
+        # The row written on the entry's current text loads, even when a
+        # row written on an older one was saved after it (two devices); the
+        # older one is offered beside it (below).
+        draft = _current_edit_draft(node) or draft
+
     response_data = {
         "id": draft.id,
         "content": draft.get_content(),
@@ -289,6 +375,28 @@ def get_draft():
         response_data["warning"] = (
             "Original parent was deleted; this draft is now top-level."
         )
+
+    # An edit draft last saved before the entry changed (#761: a checkbox
+    # ticked on the thread page, an edit on another device). Loaded in place
+    # of the entry's text, its Save would put the older text over the newer
+    # one; the iPhone shows the entry's text and offers the draft instead.
+    # Any change to the entry counts (updated_at), so none is missed.
+    if node_id and _older_than_entry(draft, node):
+        response_data["older_than_entry"] = True
+        response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
+    elif node_id:
+        # The person typed in the entry's text after such a draft was
+        # offered: that typing is the newest draft (above, as every client
+        # gets it), and the older edit is kept beside it (save_draft) until
+        # they use or discard it.
+        kept = _kept_older_edit(node, draft)
+        if kept is not None:
+            response_data["older_draft"] = {
+                "id": kept.id,
+                "content": kept.get_content(),
+                "updated_at": kept.updated_at.isoformat() + "Z",
+            }
+            response_data["entry_updated_at"] = node.updated_at.isoformat() + "Z"
 
     # Include streaming session info so frontend can trigger recovery
     if draft.session_id:
@@ -329,6 +437,12 @@ def get_interrupted_drafts():
     )
 
     drafts = query.order_by(Draft.updated_at.desc()).all()
+    # Before the free period starts (#849) only the first reflection's.
+    from backend.utils.subscriptions import in_first_reflection
+    from backend.utils.free_period import before_start
+    if before_start(current_user):
+        drafts = [d for d in drafts
+                  if in_first_reflection(current_user, d.parent_id)]
 
     # Resolve all referenced parent_ids in one query so we can apply the
     # plan §17 rules without N+1 lookups.
@@ -403,6 +517,7 @@ def get_interrupted_drafts():
 
 
 @drafts_bp.route("/", methods=["POST"])
+@body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
 def save_draft():
     """
@@ -419,6 +534,11 @@ def save_draft():
     content = data.get("content", "")
     node_id = data.get("node_id")
     parent_id = data.get("parent_id")
+    # An edit form's base: the entry's text it was opened on (see
+    # Draft.base_content). Only for edits; anything but text is ignored.
+    base = data.get("base_content") if node_id else None
+    if not isinstance(base, str):
+        base = None
 
     # Validate node_id if provided - user must own the node OR be LLM
     # requester (parent node owner); any other node answers 404.
@@ -449,9 +569,25 @@ def save_draft():
     draft = _input_drafts(node_id, parent_id).filter(
         _no_session_in_progress_clause()).first()
 
+    if draft and node_id and draft.session_id is None:
+        # A typed edit draft: the row written on this form's text (see
+        # _row_for_base), else a new one. Another row is never deleted
+        # here: it may hold typing the person has not seen yet (#799
+        # review). From a client that sends no base: the newest row, unless
+        # it is older than the entry (#761, #766: the typing on the newer
+        # text gets a row of its own and the older edit is kept).
+        if base is not None:
+            draft = _row_for_base(node, base)
+        elif _older_than_entry(draft, node):
+            draft = None
+
     if draft:
         # Update existing draft
         draft.set_content(content)
+        if base is not None and draft.get_base_content() is None:
+            # A row saved before its form sent a base: the form that loaded
+            # it as current says what it is written on.
+            draft.set_base_content(base)
     else:
         # Create new draft
         draft = Draft(
@@ -460,6 +596,7 @@ def save_draft():
             parent_id=parent_id
         )
         draft.set_content(content)
+        draft.set_base_content(base)
         db.session.add(draft)
 
     db.session.commit()
@@ -485,12 +622,16 @@ def delete_draft():
     Query params:
       - node_id: If editing an existing node (optional)
       - parent_id: If creating a new node under a parent (optional)
+      - draft_id: Only these drafts of the context (optional, may repeat;
+        an older edit the person discards, #766; the rows an edit form
+        showed, after its Save, #799 review)
 
     Called when user saves their work or explicitly discards the draft.
     Drafts are private - only the owner can delete them.
     """
     node_id = request.args.get("node_id", type=int)
     parent_id = request.args.get("parent_id", type=int)
+    draft_ids = request.args.getlist("draft_id", type=int)
 
     # Validate node_id if provided - user must own the node OR be LLM
     # requester (parent node owner); any other node answers 404.
@@ -504,8 +645,11 @@ def delete_draft():
     # composing draft under a proposal node must not take the pending
     # proposal with it) nor a session in progress (#320), a dead one
     # included (see _dead_session_clause).
-    drafts = _input_drafts(node_id, parent_id).filter(
-        _no_session_in_progress_clause()).all()
+    query = _input_drafts(node_id, parent_id).filter(
+        _no_session_in_progress_clause())
+    if draft_ids:
+        query = query.filter(Draft.id.in_(draft_ids))
+    drafts = query.all()
 
     if not drafts:
         return jsonify({"error": "No draft found"}), 404
@@ -606,8 +750,15 @@ def init_streaming():
     NO node is created until the user explicitly saves.
 
     A capped user gets 402 here, before the frontend opens the mic (#341).
-    Resuming an interrupted session never calls init, and its chunks
-    (audio-chunk, transcribe-remaining, finalize) are not cap-checked.
+    Resuming an interrupted session never calls init, and a session that
+    holds audio is never refused more audio for quiet time or the cap
+    (utils/recording_limits.audio_refusal).
+
+    429 ``too_many_recordings`` and no draft while the account holds
+    MAX_OPEN_RECORDINGS open recordings, counted under the account's lock
+    right before the draft is inserted (utils/recording_limits). A
+    recording accepted here is transcribed to its end, within the limits
+    on one recording.
 
     A Voice recording (label "Voice") where AI may not read gets 403
     ``{"error", "code": "ai_usage_none", "scope"}`` and no draft, so the
@@ -667,8 +818,11 @@ def init_streaming():
     # included, so the mic never opens for a recording nobody would turn
     # into text. Typing works as before.
     from backend.utils.subscriptions import refuse_billed_call
+    # The first reflection of an account whose free period has not
+    # started is open, within its limit (#849; the request gate asked).
     refused = refuse_billed_call(
-        current_user, "reply" if label == "Voice" else "transcribe")
+        current_user, "reply" if label == "Voice" else "transcribe",
+        thread_id=parent_id)
     if refused is not None:
         return refused
     if label == "Voice":
@@ -705,7 +859,7 @@ def init_streaming():
         from backend.utils.recording_ai_usage import (
             recording_refused_response,
         )
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -729,6 +883,13 @@ def init_streaming():
         streaming_device_key=device_key,
     )
     draft.set_content("")  # Will be populated as chunks are transcribed
+    # Counted under the account's lock right before the insert, so two
+    # starts at once cannot both pass (utils/recording_limits).
+    from backend.utils.recording_limits import recording_start_refusal
+    refused = recording_start_refusal(current_user.id, new=True,
+                                      usage=True)
+    if refused is not None:
+        return refused
     db.session.add(draft)
     db.session.commit()
 
@@ -762,6 +923,9 @@ def claim_streaming(session_id):
     409 session_live while another device or tab is recording the session,
     400 session_not_active once it is no longer recording, 404
     session_not_found. The same device may claim again (a retried claim).
+    A session without audio past EMPTY_SESSION_EXPIRES_AFTER (or
+    released), and one with audio inactive for a day, are continued only
+    past the checks of a start (utils/recording_limits.audio_refusal).
 
     Request body: { "device_key": "..." }
 
@@ -787,6 +951,15 @@ def claim_streaming(session_id):
             "code": "session_not_found",
         }), 404
     draft_id = draft.id
+
+    # A recording without audio whose time ran out, or one inactive for a
+    # day, is continued only past the checks of a start
+    # (utils/recording_limits.audio_refusal). Before the row lock below:
+    # the account's lock is always taken first, as a chunk upload does.
+    from backend.utils.recording_limits import audio_refusal
+    refused = audio_refusal(draft)
+    if refused is not None:
+        return refused
 
     # Locked: a keyed chunk upload being stored now finishes first, so the
     # count below includes it (recording_device.is_taken_over_locked). The
@@ -843,6 +1016,16 @@ def _move_staged(staged):
     return final
 
 
+def _queue_stored_chunks(session_id, chunks):
+    """Queue *chunks* (rows read as 'stored') for transcription, each
+    chunk claimed before it is queued
+    (utils/audio_storage.claim_and_queue_chunks). Returns the task ids
+    (none when another request took them all)."""
+    from backend.tasks.streaming_transcription import transcribe_chunk_batch
+    from backend.utils.audio_storage import claim_and_queue_chunks
+    return claim_and_queue_chunks(session_id, chunks, transcribe_chunk_batch)
+
+
 def _chunk_already_uploaded(chunk_index, chunk):
     return jsonify({
         "message": "Chunk already uploaded",
@@ -851,7 +1034,70 @@ def _chunk_already_uploaded(chunk_index, chunk):
     }), 200
 
 
+# Answers for a chunk past the limits on one recording
+# (utils/recording_limits); audio accepted before stays.
+_CHUNK_TOO_LARGE = (
+    {"error": "This part of the recording is larger than Loore accepts.",
+     "code": "chunk_too_large"}, 413)
+_CHUNK_INDEX_OUT_OF_RANGE = (
+    {"error": LONGEST_RECORDING_TEXT,
+     "code": "chunk_index_out_of_range"}, 400)
+# A chunk past the count a finalizing recording announced: not the bound,
+# so a code of its own.
+_CHUNK_NOT_ANNOUNCED = (
+    {"error": NOT_ANNOUNCED_TEXT, "code": "chunk_not_announced"}, 400)
+_RECORDING_TOO_LARGE = (
+    {"error": ("This recording is larger than Loore accepts. Everything "
+               "before this part is saved."),
+     "code": "recording_too_large"}, 413)
+
+
+def _limit_response(answer):
+    body, status = answer
+    return jsonify(body), status
+
+
+def _recording_size_error(chunk_dir, chunk_index, size):
+    """The answer when *size* more bytes would take a recording past the
+    bytes one recording may store, else None. A re-sent chunk replaces its
+    earlier copy, which is not counted (utils/recording_limits)."""
+    from backend.utils import recording_limits as limits
+    replaced = {f"chunk_{chunk_index:04d}{ext}{enc}"
+                for ext in (".webm", ".mp4") for enc in ("", ".enc")}
+    if (limits.stored_bytes(chunk_dir, replaced) + size
+            > limits.MAX_STREAMING_SESSION_BYTES):
+        return _limit_response(_RECORDING_TOO_LARGE)
+    return None
+
+
+def _stored_chunk_size_error(upload_path, chunk_dir, chunk_index):
+    """The answer for a stored upload that is larger than a chunk may be,
+    or that would take its recording past the bytes one recording may
+    store; None when it fits. The quick check before the chunk is
+    encrypted; the recording's bytes are checked again under the draft
+    row's lock, right before its files are moved into place
+    (_staged_size_error)."""
+    from backend.utils import recording_limits as limits
+    size = upload_path.stat().st_size
+    if size > limits.MAX_STREAMING_CHUNK_BYTES:
+        return _limit_response(_CHUNK_TOO_LARGE)
+    return _recording_size_error(chunk_dir, chunk_index, size)
+
+
+def _staged_size_error(staged, chunk_dir, chunk_index):
+    """_recording_size_error for the files an upload staged (the chunk, and
+    its init segment when it carries one). Asked under the draft row's
+    lock, which every chunk of the recording takes before its files are
+    moved into place, so the chunks of one recording are counted one after
+    the other."""
+    size = 0
+    for encrypted, _final in staged:
+        size += pathlib.Path(encrypted).stat().st_size
+    return _recording_size_error(chunk_dir, chunk_index, size)
+
+
 @drafts_bp.route("/streaming/<session_id>/audio-chunk", methods=["POST"])
+@body_limit(MAX_STREAMING_CHUNK_BYTES + FORM_OVERHEAD_BYTES)
 @login_required
 def upload_streaming_chunk(session_id):
     """
@@ -869,8 +1115,34 @@ def upload_streaming_chunk(session_id):
     - device_key: optional, the recording device's key (#388); 409
       session_taken_over when another device continued the session.
 
+    Limits on one recording (utils/recording_limits; a recording of four
+    hours reaches MAX_STREAMING_CHUNKS, and the apps then stop and finalize
+    with the chunks taken): a chunk over MAX_STREAMING_CHUNK_BYTES gets 413
+    ``chunk_too_large``, a chunk_index from MAX_STREAMING_CHUNKS on 400
+    ``chunk_index_out_of_range`` (LONGEST_RECORDING_TEXT; below 0, 400
+    "Invalid chunk_index"), and a chunk
+    that would take the recording past MAX_STREAMING_SESSION_BYTES 413
+    ``recording_too_large``. Nothing of it is stored; the chunks accepted
+    before stay. A copy of a stored chunk is answered as before, and a
+    re-sent chunk is not counted twice. A recording that holds audio is
+    never refused a chunk for quiet time or the usage limit. The first
+    chunk of a recording without audio past EMPTY_SESSION_EXPIRES_AFTER (or
+    released) is a new start: 402 at the usage limit, 429 past the count;
+    a recording with audio inactive for a day must fit under the count
+    again (utils/recording_limits.audio_refusal). A recording's first
+    audio is asked once more right before its row is stored, under the
+    account's lock. Once finalizing, only
+    the chunks it announced are taken (400 ``chunk_not_announced``, which
+    the apps do not treat as the bound).
+
     Returns: { "chunk_index": 0, "task_id": "celery-task-id" }
     """
+    from backend.utils import recording_limits
+    # Larger than a chunk can be: refused before the body is read.
+    if recording_limits.body_too_large(
+            recording_limits.MAX_STREAMING_CHUNK_BYTES):
+        return _limit_response(_CHUNK_TOO_LARGE)
+
     # Find the draft by session_id
     draft = Draft.query.filter_by(
         session_id=session_id,
@@ -899,6 +1171,14 @@ def upload_streaming_chunk(session_id):
             "code": "session_not_active",
         }), 400
 
+    # A recording that holds audio takes more whatever the gap (#341); the
+    # first audio of one without audio whose time ran out is a new start
+    # (utils/recording_limits.audio_refusal).
+    from backend.utils.recording_limits import audio_refusal
+    refused = audio_refusal(draft)
+    if refused is not None:
+        return refused
+
     # A chunk is the recording tab's sign of life (#320) — unless the tab
     # already released the session: an upload still in flight when the
     # tab left must not make it live again.
@@ -920,6 +1200,15 @@ def upload_streaming_chunk(session_id):
         chunk_index = int(chunk_index)
     except ValueError:
         return jsonify({"error": "Invalid chunk_index"}), 400
+    if chunk_index < 0:
+        return jsonify({"error": "Invalid chunk_index"}), 400
+    if chunk_index >= recording_limits.MAX_STREAMING_CHUNKS:
+        return _limit_response(_CHUNK_INDEX_OUT_OF_RANGE)
+    # Once finalizing, a recording takes only the chunks it announced.
+    if (draft.streaming_status == "finalizing"
+            and draft.streaming_total_chunks is not None
+            and chunk_index >= draft.streaming_total_chunks):
+        return _limit_response(_CHUNK_NOT_ANNOUNCED)
 
     # Normalize the chunk's mime to a family prefix; older frontends
     # without the field send WebM by definition.
@@ -969,6 +1258,11 @@ def upload_streaming_chunk(session_id):
     # lists those.)
     upload_path = chunk_dir / f"upload-{uuid.uuid4().hex}{ext}"
     chunk_file.save(upload_path)
+    # Measured once stored: a request may carry no Content-Length.
+    too_large = _stored_chunk_size_error(upload_path, chunk_dir, chunk_index)
+    if too_large is not None:
+        upload_path.unlink(missing_ok=True)
+        return too_large
 
     # The files this upload puts in place, as (encrypted file under a name
     # of its own, final path): the init segment when the chunk carries one,
@@ -1067,13 +1361,31 @@ def upload_streaming_chunk(session_id):
         _discard_staged(staged)
         raise
 
+    # The first audio of a recording (or audio that counts as a new start)
+    # is asked again here: the check above ended with the stamp's commit,
+    # before the body was read and the file encrypted, and what it counts
+    # (the open recordings, the audio waiting for its transcript) is the
+    # chunk rows. Asked now, the account's lock stays held through this
+    # chunk's row and its commit below, so first chunks of several
+    # recordings that arrive together are counted one after the other.
+    # The account's lock comes before the draft row's, as in a claim. For
+    # a recording that holds audio this asks nothing and takes no lock.
+    refused = audio_refusal(draft)
+    if refused is not None:
+        _discard_staged(staged)
+        return refused
+
     # A claim may have come in since the check above. From here to the
     # chunk's commit the draft row stays locked, so this chunk is stored
     # before a claim counts the chunks, or refused here, its files never
     # put in place (#388). Only quick steps until the commit: no KMS call
-    # or other network wait (recording_device.lock_writer_key).
+    # or other network wait (recording_device.lock_writer_key). A chunk
+    # without a device key takes the lock too: the recording's bytes are
+    # checked under it (below).
     try:
         taken_over = is_taken_over_locked(draft_id, device_key)
+        if device_key is None:
+            lock_writer_key(draft_id)
     except SessionBusy:
         _discard_staged(staged)
         return session_busy_response()
@@ -1093,6 +1405,13 @@ def upload_streaming_chunk(session_id):
         # stays, files included.
         _discard_staged(staged)
         return _chunk_already_uploaded(chunk_index, existing_chunk)
+
+    # The recording's bytes, counted again under the lock with the chunks
+    # moved into place since the check before encrypting.
+    too_large = _staged_size_error(staged, chunk_dir, chunk_index)
+    if too_large is not None:
+        _discard_staged(staged)
+        return too_large
 
     encrypted_path = _move_staged(staged)
     if session_mime:
@@ -1128,7 +1447,7 @@ def upload_streaming_chunk(session_id):
             return _chunk_already_uploaded(chunk_index, existing_chunk)
 
     # Check if we have enough stored chunks for a batch (20 × 15s = 5min)
-    BATCH_SIZE = 20
+    from backend.utils.recording_limits import BATCH_CHUNKS as BATCH_SIZE
     stored_chunks = NodeTranscriptChunk.query.filter_by(
         session_id=session_id,
         status='stored'
@@ -1149,28 +1468,18 @@ def upload_streaming_chunk(session_id):
             "Session %s: %d chunk(s) not transcribed, AI usage is None",
             session_id, len(stored_chunks))
     elif len(stored_chunks) >= BATCH_SIZE:
-        # Take the first BATCH_SIZE stored chunks and queue transcription
+        # Take the first BATCH_SIZE stored chunks and queue transcription;
+        # a chunk another upload of this recording queued meanwhile is
+        # left to that one (_queue_stored_chunks).
         batch = stored_chunks[:BATCH_SIZE]
         chunk_indices = [c.chunk_index for c in batch]
-
-        from backend.tasks.streaming_transcription import transcribe_chunk_batch
-
-        task = transcribe_chunk_batch.delay(
-            session_id=session_id,
-            chunk_indices=chunk_indices
-        )
-        task_id = task.id
-
-        # Mark batch chunks as processing
-        for c in batch:
-            c.status = 'processing'
-            c.task_id = task.id
-        db.session.commit()
-
-        current_app.logger.info(
-            f"Queued batch transcription for session {session_id}, "
-            f"chunks {chunk_indices}, task {task.id}"
-        )
+        task_ids = _queue_stored_chunks(session_id, batch)
+        if task_ids:
+            task_id = task_ids[0]
+            current_app.logger.info(
+                f"Queued batch transcription for session {session_id}, "
+                f"chunks {chunk_indices}, task {task_id}"
+            )
 
     # Count total chunks in DB for this session for debugging
     total_db_chunks = NodeTranscriptChunk.query.filter_by(
@@ -1211,6 +1520,11 @@ def finalize_streaming(session_id):
     {
         "total_chunks": 5  // Total number of chunks sent
         "device_key": "..."  // optional, the recording device (#388)
+        "label": "Voice",  // optional
+        "parent_id": 123,  // optional, the thread a Voice turn continues
+        "model": "..."  // optional, a new Voice thread's model; a turn
+                        // that continues a thread runs on the thread's
+                        // (voice_turn_model, #784)
     }
 
     Returns: { "message": "Finalization started", "draft_id": 123 }
@@ -1247,17 +1561,26 @@ def finalize_streaming(session_id):
     # "glean": a fresh Voice session started from the Glean card (#435);
     # the thread's root is stamped when the chain creates it.
     entry = data.get("entry") if data.get("entry") == "glean" else None
-    if not model and label in ("Reflect", "Orient", "Voice"):
-        # Resolve a model when the client didn't send one (e.g. user has no
-        # preferred_model). Without this, should_chain is False for Voice and
-        # node creation falls back to the frontend POST /voice path, which
-        # re-posts the draft's titled content. Walks ancestry from parent_id
-        # (if any) → user.preferred_model → DEFAULT.
+    if label in ("Reflect", "Orient", "Voice"):
+        # The reply's model (voice_turn_model, #784): a turn that continues
+        # a thread runs on the thread's model, as a Text reply that names
+        # none does, whatever model the client sent (both apps send the
+        # account's); a new thread on the sent model, else the account's,
+        # else DEFAULT. Also resolved when the client sent none: without
+        # a model, should_chain is False for Voice and node creation falls
+        # back to the frontend POST /voice path, which re-posts the
+        # draft's titled content. The cache pre-warm and the reply both
+        # get this model.
         parent_node = Node.query.get(parent_id) if parent_id else None
-        model = pick_model_for_generation(parent_node, current_user)
+        model = voice_turn_model(parent_node, current_user, model)
 
     if total_chunks is None:
         return jsonify({"error": "Missing total_chunks"}), 400
+    # A count no recording can have would keep the finalize task waiting
+    # for chunks that never come (utils/recording_limits).
+    from backend.utils.recording_limits import MAX_STREAMING_CHUNKS, int_in_range
+    if int_in_range(total_chunks, 0, MAX_STREAMING_CHUNKS) is None:
+        return jsonify({"error": "Invalid total_chunks"}), 400
 
     draft_id = draft.id
     # Locked from here to the commit, so a claim cannot slip in between the
@@ -1378,26 +1701,25 @@ def transcribe_remaining(session_id):
 
     chunk_indices = [c.chunk_index for c in stored_chunks]
 
-    from backend.tasks.streaming_transcription import transcribe_chunk_batch
-
-    task = transcribe_chunk_batch.delay(
-        session_id=session_id,
-        chunk_indices=chunk_indices
-    )
-
-    # Mark as processing
-    for c in stored_chunks:
-        c.status = 'processing'
-        c.task_id = task.id
-    db.session.commit()
+    # In batches of BATCH_CHUNKS, as the chunk route queues them; each
+    # chunk moved to processing before it is queued, so two requests at
+    # once (the web and the iPhone app opening the same draft) queue it
+    # once.
+    task_ids = _queue_stored_chunks(session_id, stored_chunks)
+    if not task_ids:
+        return jsonify({
+            "message": "No stored chunks to transcribe",
+            "chunk_count": 0
+        }), 200
 
     current_app.logger.info(
         f"Triggered transcribe-remaining for session {session_id}, "
-        f"chunks {chunk_indices}, task {task.id}"
+        f"chunks {chunk_indices}, tasks {task_ids}"
     )
 
     return jsonify({
-        "task_id": task.id,
+        "task_id": task_ids[0],
+        "task_ids": task_ids,
         "chunk_count": len(chunk_indices),
         "chunk_indices": chunk_indices
     }), 202
@@ -1513,6 +1835,7 @@ def release_streaming(session_id):
 
 
 @drafts_bp.route("/streaming/<session_id>/save-as-node", methods=["POST"])
+@body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
 def save_streaming_as_node(session_id):
     """
@@ -1587,14 +1910,23 @@ def save_streaming_as_node(session_id):
         if not validate_ai_usage(ai_usage):
             return jsonify({"error": f"Invalid ai_usage: {ai_usage}"}), 400
     if form_settings and draft.parent_id and privacy_level != "public":
-        # As for a typed entry (#228): replies under public posts are
-        # public.
-        parent = Node.query.get(draft.parent_id)
-        if parent is not None and parent.privacy_level == "public":
-            return jsonify({
-                "error": "Replies under public posts are public.",
-                "code": "public_reply_required",
-            }), 400
+        # As for a typed entry (#228): replies under other people's
+        # public posts are public; under a public node of the user's own
+        # the entry takes the level the form sent (Peter, 2026-11-24).
+        from backend.utils.public_reply_limits import (
+            public_reply_required_refusal)
+        err = public_reply_required_refusal(
+            current_user.id, Node.query.get(draft.parent_id), privacy_level)
+        if err is not None:
+            return err
+
+    # A day's public replies under other people's posts; the session
+    # stays, so the entry can be saved later.
+    from backend.utils.public_reply_limits import public_reply_refusal
+    err = public_reply_refusal(
+        current_user.id, draft.parent_id, privacy_level)
+    if err is not None:
+        return err
 
     # A public entry quotes only public nodes (Peter, 2026-11-12); the
     # session stays, so the text can be changed and saved again.
@@ -1634,32 +1966,34 @@ def save_streaming_as_node(session_id):
         # A recorded reply inside an existing thread (the reply box under
         # a read reply, #323): the textmode prompt goes under the parent
         # when no agentic prompt sits above it, as POST /textmode/from-node
-        # does for a typed reply; inside an agentic thread nothing is added.
+        # does for a typed reply; inside an agentic thread nothing is added,
+        # nor under someone else's node (a plain reply there).
         from backend.utils.session_helpers import attach_agentic_prompt_under
         parent_node = Node.query.get(draft.parent_id)
         if parent_node is None:
             return jsonify({"error": "Parent node not found"}), 404
+        # The prompt node is Public only for a Public message under a
+        # Public parent of an account whose default is Public
+        # (session_helpers.prompt_entry_privacy), as POST
+        # /textmode/from-node sets it for a typed reply: under a parent
+        # of another level it is given "private" (Peter, 2026-11-24: a
+        # public reply recorded under one's own private Glean does not
+        # publish its prompt entry).
+        prompt_level = (
+            privacy_level
+            if (parent_node.privacy_level or "private") == privacy_level
+            else "private")
         system_node = attach_agentic_prompt_under(
-            parent_node, current_user.id, "textmode", privacy_level, ai_usage)
+            parent_node, current_user.id, "textmode", prompt_level,
+            ai_usage)
         if system_node is not None:
             user_parent_id = system_node.id
     elif agentic:
-        from backend.utils.prompts import get_user_prompt_record
-        from backend.utils.context_artifacts import attach_context_artifacts
-        prompt_record = get_user_prompt_record(current_user.id, "textmode")
-        system_node = Node(
-            user_id=current_user.id,
-            human_owner_id=current_user.id,
-            parent_id=None,
-            node_type="user",
-            privacy_level=privacy_level,
-            ai_usage=ai_usage,
-        )
-        db.session.add(system_node)
-        db.session.flush()
-        attach_context_artifacts(
-            system_node.id, current_user.id, prompt_record=prompt_record,
-        )
+        # Public only for a Public entry of an account whose default is
+        # Public (session_helpers.prompt_entry_privacy).
+        from backend.utils.session_helpers import create_agentic_root
+        system_node = create_agentic_root(
+            current_user.id, "textmode", privacy_level, ai_usage)
         # Started from the Glean card (#435): every turn offers Glean.
         from backend.utils.glean import stamp_glean_entry
         stamp_glean_entry(system_node, current_user, data.get("entry"))
@@ -1679,9 +2013,15 @@ def save_streaming_as_node(session_id):
     from backend.utils.tokens import approximate_token_count
     node.set_content(content)
     node.token_count = approximate_token_count(content)
-    if form_settings and privacy_level == "public" and user_parent_id is None:
-        # A public root gets its permalink slug at birth, as a typed one
-        # does (POST /nodes/, #228).
+    if (privacy_level == "public" and draft.parent_id is None
+            and (form_settings or system_node is not None)):
+        # A public entry that starts a thread gets its permalink slug at
+        # birth, as a typed one does (POST /nodes/, #228): a root (when
+        # the form sent the settings), or the first entry under the
+        # thread's prompt root: under a private root the public pages
+        # list it as the top of its thread because it has the slug, and
+        # under a public one the root's card shows it and links to it
+        # (utils/public_threads).
         from backend.utils.slugs import generate_unique_public_slug
         node.public_slug = generate_unique_public_slug(
             current_user.id, content)
@@ -1730,7 +2070,8 @@ def save_streaming_as_node(session_id):
         # only the reply is skipped — same stance as /textmode/start.
         from backend.utils.spend import spend_capped_fields, user_is_capped
         from backend.utils.subscriptions import subscription_required_fields
-        skipped = subscription_required_fields(current_user)
+        skipped = subscription_required_fields(current_user,
+                                               thread_id=tip_node.id)
         if user_is_capped(current_user):
             response.update(spend_capped_fields(current_user))
         elif skipped:
@@ -1752,11 +2093,13 @@ def save_streaming_as_node(session_id):
                 response["task_id"] = task_id
             except (UserExportValidationError, ParentDeletedError,
                     AIUsageRefused, ReadOnlyModelRefused,
-                    ThreadTooLong) as e:
+                    ThreadTooLong, TooManyReplies) as e:
                 # A thread above that keeps AI out (AIUsageRefused), a
                 # read-only model asked to reply (ReadOnlyModelRefused),
-                # or a thread too long for another reply (ThreadTooLong,
-                # #648) skips the reply the same way: the entry is saved.
+                # a thread too long for another reply (ThreadTooLong,
+                # #648), or the account's replies in progress at their
+                # bound (TooManyReplies) skips the reply the same way: the
+                # entry is saved.
                 db.session.rollback()
                 # The message is written for the user (llm_error); the
                 # log keeps the type
@@ -1765,7 +2108,7 @@ def save_streaming_as_node(session_id):
                     node.id, describe_exception(e))
                 response["llm_error"] = str(e)
                 if isinstance(e, (AIUsageRefused, ReadOnlyModelRefused,
-                                  ThreadTooLong)):
+                                  ThreadTooLong, TooManyReplies)):
                     response["llm_error_code"] = e.code
 
     return jsonify(response), 201

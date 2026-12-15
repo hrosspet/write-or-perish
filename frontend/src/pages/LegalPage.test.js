@@ -8,8 +8,14 @@ import LegalDocument, { renderInline, internalPath, findPlaceholders } from '../
 import LegalLinks from '../legal/LegalLinks';
 import terms from '../legal/terms.json';
 import privacy from '../legal/privacy.json';
+import TermsModal from '../components/TermsModal';
+
+jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
+let mockUser = null;
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
 
 beforeAll(() => { window.scrollTo = () => {}; });
+beforeEach(() => { mockUser = null; });
 
 const renderAt = (path) => render(
   <MemoryRouter initialEntries={[path]}>
@@ -29,6 +35,29 @@ test('/terms shows the Terms and links to the Privacy Policy', () => {
   const links = screen.getAllByRole('link', { name: 'Privacy Policy' });
   expect(links.every((a) => /^\/privacy(#\w+)?$/.test(a.getAttribute('href')))).toBe(true);
   expect(links.every((a) => a.getAttribute('target') === null)).toBe(true);
+});
+
+test('the page has no navigation bar: its name leads back into Loore, and it names the tab', () => {
+  renderAt('/terms');
+  expect(screen.getByRole('link', { name: 'Loore' }).getAttribute('href')).toBe('/landing');
+  expect(document.title).toBe('Terms of Service — Loore');
+});
+
+test('signed in, the name leads home; /privacy names the tab after itself', () => {
+  mockUser = { id: 7, username: 'mia' };
+  renderAt('/privacy');
+  expect(screen.getByRole('link', { name: 'Loore' }).getAttribute('href')).toBe('/');
+  expect(document.title).toBe('Privacy Policy — Loore');
+});
+
+test('the page and the dialog show the same Terms; only the dialog has the sentence about its button', () => {
+  const { container: shared } = render(<MemoryRouter><LegalDocument doc={terms} variant="page" /></MemoryRouter>);
+  const { container: onPage } = renderAt('/terms');
+  const { container: inDialog } = render(<MemoryRouter><TermsModal onAccepted={() => {}} /></MemoryRouter>);
+  expect(onPage.textContent).toContain(shared.textContent);
+  expect(inDialog.textContent).toContain(shared.textContent);
+  expect(inDialog.textContent).toContain('I Agree');
+  expect(onPage.textContent).not.toContain('I Agree');
 });
 
 test('/privacy shows the Privacy Policy, every section with an anchor', () => {

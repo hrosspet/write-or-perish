@@ -158,8 +158,11 @@ struct ReadWindow: Decodable, Hashable, Sendable {
     var tweets: Int?
     var accounts: Int?
     var excluded: Int?
-    /// The archive had nothing newer than `windowEnd` when the read was made (#688).
+    /// The archive had nothing newer than `newestAt` when the read was made (#688).
     var exportStale: Bool?
+    /// The newest tweet the archive had (the day's end). A read of part of the
+    /// day (#717) has its own, older, `windowEnd`; absent on older servers.
+    var newestAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case days, scope, tweets, accounts, excluded
@@ -167,6 +170,7 @@ struct ReadWindow: Decodable, Hashable, Sendable {
         case windowStart = "window_start"
         case windowEnd = "window_end"
         case exportStale = "export_stale"
+        case newestAt = "newest_at"
     }
 
     init(from decoder: Decoder) throws {
@@ -180,6 +184,77 @@ struct ReadWindow: Decodable, Hashable, Sendable {
         accounts = c.flexibleInt(.accounts)
         excluded = c.flexibleInt(.excluded)
         exportStale = c.tolerant(.exportStale)
+        newestAt = c.tolerant(.newestAt)
+    }
+}
+
+/// What a news or World risks glean's reply read (NEWS_GLEAN_V1; `news_window` /
+/// `world_risks_window`, backend `news_glean.news_window_fields` and
+/// `world_risks.world_risks_window_fields`), sent to the reply's owner only.
+/// A World risks reply adds the digest's date and where its items came from.
+struct NewsWindow: Decodable, Hashable, Sendable {
+    var articles: Int?
+    var feeds: Int?
+    var steps: Int?
+    /// The first step of a two-step glean: "score" or "shortlist".
+    var step1: String?
+    var shortlisted: Int?
+    var sent: Int?
+    var withText: Int?
+    var descriptionOnly: Int?
+    var cut: Int?
+    var failedBatches: Int?
+    var windowStart: Date?
+    var windowEnd: Date?
+    /// World risks: the Sentinel digest's day ("2026-12-02"), "Sentinel" and its site.
+    var digestDate: String?
+    var via: String?
+    var site: String?
+
+    enum CodingKeys: String, CodingKey {
+        case articles, feeds, steps, step1, shortlisted, sent, cut, via, site
+        case withText = "with_text"
+        case descriptionOnly = "description_only"
+        case failedBatches = "failed_batches"
+        case windowStart = "window_start"
+        case windowEnd = "window_end"
+        case digestDate = "digest_date"
+    }
+
+    init(articles: Int? = nil, steps: Int? = nil, step1: String? = nil, shortlisted: Int? = nil, sent: Int? = nil,
+         withText: Int? = nil, descriptionOnly: Int? = nil, cut: Int? = nil, failedBatches: Int? = nil,
+         digestDate: String? = nil, via: String? = nil, site: String? = nil) {
+        self.articles = articles
+        self.steps = steps
+        self.step1 = step1
+        self.shortlisted = shortlisted
+        self.sent = sent
+        self.withText = withText
+        self.descriptionOnly = descriptionOnly
+        self.cut = cut
+        self.failedBatches = failedBatches
+        self.digestDate = digestDate
+        self.via = via
+        self.site = site
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        articles = c.flexibleInt(.articles)
+        feeds = c.flexibleInt(.feeds)
+        steps = c.flexibleInt(.steps)
+        step1 = c.tolerant(.step1)
+        shortlisted = c.flexibleInt(.shortlisted)
+        sent = c.flexibleInt(.sent)
+        withText = c.flexibleInt(.withText)
+        descriptionOnly = c.flexibleInt(.descriptionOnly)
+        cut = c.flexibleInt(.cut)
+        failedBatches = c.flexibleInt(.failedBatches)
+        windowStart = c.tolerant(.windowStart)
+        windowEnd = c.tolerant(.windowEnd)
+        digestDate = c.tolerant(.digestDate)
+        via = c.tolerant(.via)
+        site = c.tolerant(.site)
     }
 }
 
@@ -201,6 +276,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
     var trainRefused: Bool
     var pinnedAt: Date?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     /// nil = written in Loore; "twitter" | "chatgpt" | "claude" | "markdown" for imports.
     var origin: String?
     var llmTaskStatus: TaskStatus?
@@ -217,6 +295,13 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
     var systemPrompt: SystemPromptFields
     var readReply: Bool
     var readWindow: ReadWindow?
+    /// A glean's reply, for its owner (NEWS_GLEAN_V1): the source it gleaned
+    /// ("people", "news", "world_risks"); Glean on its page repeats it.
+    var gleanSource: String?
+    /// What a news glean's reply read (owner only).
+    var newsWindow: NewsWindow?
+    /// What a World risks glean's reply read (owner only).
+    var worldRisksWindow: NewsWindow?
 
     // Tree keys (GET only)
     var childCount: Int
@@ -255,6 +340,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         case trainRefused = "train_refused"
         case pinnedAt = "pinned_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case llmTaskStatus = "llm_task_status"
         case llmTaskError = "llm_task_error"
         case hasOriginalAudio = "has_original_audio"
@@ -264,6 +350,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         case feedPicksCount = "feed_picks_count"
         case readReply = "read_reply"
         case readWindow = "read_window"
+        case gleanSource = "glean_source"
+        case newsWindow = "news_window"
+        case worldRisksWindow = "world_risks_window"
         case childCount = "child_count"
         case inReadThread = "in_read_thread"
         case readReplyAbove = "read_reply_above"
@@ -286,6 +375,7 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         trainRefused = c.tolerant(.trainRefused, default: false)
         pinnedAt = c.tolerant(.pinnedAt)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         llmTaskStatus = c.tolerant(.llmTaskStatus)
         llmTaskError = c.tolerant(.llmTaskError)
@@ -297,6 +387,9 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
         systemPrompt = (try? SystemPromptFields(from: decoder)) ?? SystemPromptFields()
         readReply = c.tolerant(.readReply, default: false)
         readWindow = c.tolerant(.readWindow)
+        gleanSource = c.tolerant(.gleanSource)
+        newsWindow = c.tolerant(.newsWindow)
+        worldRisksWindow = c.tolerant(.worldRisksWindow)
         childCount = c.tolerant(.childCount, default: 0)
         ancestors = c.tolerant(.ancestors, default: [])
         children = c.tolerant(.children, default: [])
@@ -321,6 +414,9 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
     var deletedAt: Date?
     var username: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var content: String?
     var preview: String?
     var nodeType: NodeType
@@ -339,6 +435,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
         case id, deleted, username, content, preview
         case deletedAt = "deleted_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case nodeType = "node_type"
         case childCount = "child_count"
         case createdAt = "created_at"
@@ -356,6 +453,7 @@ struct AncestorNode: Decodable, Identifiable, Hashable, Sendable {
         deletedAt = c.tolerant(.deletedAt)
         username = c.tolerant(.username)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         content = c.tolerant(.content)
         preview = c.tolerant(.preview)
         nodeType = c.tolerant(.nodeType, default: .user)
@@ -386,6 +484,9 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
     var updatedAt: Date?
     var username: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var origin: String?
     var descendantCount: Int
     var userId: Int?
@@ -406,6 +507,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case descendantCount = "descendant_count"
         case userId = "user_id"
         case parentUserId = "parent_user_id"
@@ -428,6 +530,7 @@ struct TreeNode: Decodable, Identifiable, Hashable, Sendable {
         updatedAt = c.tolerant(.updatedAt)
         username = c.tolerant(.username)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         descendantCount = c.tolerant(.descendantCount, default: 0)
         userId = c.tolerant(.userId)
@@ -623,9 +726,15 @@ struct ResolvedQuotes: Decodable, Sendable {
         var recommendationKind: String?
         /// A gleaning pick's verdict on Loore's intro to the tweet (#502).
         var introVerdict: String?
+        /// A saved reference, or a glean's pick the user has not saved: the pick
+        /// card's bookmark shows which (nil from a server before NEWS_GLEAN_V1).
+        var saved: Bool?
+        /// What Loore read of a glean's pick of an article (NEWS_GLEAN_V1).
+        var looreRead: LooreRead?
 
         enum CodingKeys: String, CodingKey {
-            case id, content, source, title, url, feedback
+            case id, content, source, title, url, feedback, saved
+            case looreRead = "loore_read"
             case authorHandle = "author_handle"
             case authorName = "author_name"
             case postedAt = "posted_at"
@@ -656,6 +765,8 @@ struct ResolvedQuotes: Decodable, Sendable {
             ratedBefore = c.tolerant(.ratedBefore)
             recommendationKind = c.tolerant(.recommendationKind)
             introVerdict = c.tolerant(.introVerdict)
+            saved = c.tolerant(.saved)
+            looreRead = c.tolerant(.looreRead)
         }
     }
 
@@ -714,6 +825,9 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
     var username: String
     var humanOwnerUsername: String?
     var llmModel: String?
+    /// A message Loore prepared (a first reflection's first message, made ahead):
+    /// labelled "Loore", not by its stored model, which no one changes (`by_loore`).
+    var byLoore = false
     var origin: String?
     var hasOriginalAudio: Bool
     var promptKey: String?
@@ -730,6 +844,7 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
         case pinnedAt = "pinned_at"
         case humanOwnerUsername = "human_owner_username"
         case llmModel = "llm_model"
+        case byLoore = "by_loore"
         case hasOriginalAudio = "has_original_audio"
         case promptKey = "prompt_key"
     }
@@ -749,6 +864,7 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
         username = c.tolerant(.username, default: "")
         humanOwnerUsername = c.tolerant(.humanOwnerUsername)
         llmModel = c.tolerant(.llmModel)
+        byLoore = c.tolerant(.byLoore, default: false)
         origin = c.tolerant(.origin)
         hasOriginalAudio = c.tolerant(.hasOriginalAudio, default: false)
         promptKey = c.tolerant(.promptKey)

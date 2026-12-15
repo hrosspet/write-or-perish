@@ -209,12 +209,17 @@ export default function PromptDetailPage() {
         </h1>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {/* A prompt the server marks as not editable (first letters'
+              reflection prompt): read only, no way into edit mode. */}
           <button
+            disabled={prompt.editable === false}
             onClick={() => {
+              if (prompt.editable === false) return;
               if (editing) { handleSave(); } else { setEditing(true); setEditContent(prompt.content); }
             }}
             style={{
-              background: 'none', border: 'none', cursor: 'pointer', padding: 0,
+              background: 'none', border: 'none', padding: 0,
+              cursor: prompt.editable === false ? 'default' : 'pointer',
               fontFamily: 'var(--sans)', fontSize: '0.8rem', fontWeight: 300,
               color: 'var(--text-muted)',
               display: 'flex', alignItems: 'center', gap: '6px',
@@ -414,7 +419,7 @@ export default function PromptDetailPage() {
         onSelectVersion={handleSelectVersion}
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
-        onRevert={handleRevert}
+        onRevert={prompt.editable === false ? undefined : handleRevert}
       />
     </div>
   );

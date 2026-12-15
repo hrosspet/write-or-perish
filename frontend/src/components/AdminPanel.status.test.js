@@ -8,12 +8,32 @@ jest.mock('../api', () => ({
 }));
 jest.mock('../contexts/UserContext', () => ({ useUser: () => ({}) }));
 
-import { NEW_ACCOUNT_DAYS, isNewAccount, statusLabel } from './AdminPanel';
+import {
+  NEW_ACCOUNT_DAYS, intentionsInFlightLabel, isNewAccount, statusLabel,
+} from './AdminPanel';
+
+test('an intentions run under way names its phase (A.167)', () => {
+  expect(intentionsInFlightLabel({ state: 'generating', run: { phase: 'windows' } }))
+    .toBe('⏳ intentions run · windows');
+  expect(intentionsInFlightLabel({ state: 'generating', run: {} }))
+    .toBe('⏳ intentions run · starting');
+  // A batch of the earlier one-call path, submitted before the deploy.
+  expect(intentionsInFlightLabel({ state: 'generating', batch: { batch_id: 'b-1' } }))
+    .toBe('⏳ intentions batch');
+});
 
 test('payments on: Active, Blocked, Inactive', () => {
   expect(statusLabel({ approved: true, blocked: false }, true)).toBe('Active');
   expect(statusLabel({ approved: false, blocked: true }, true)).toBe('Blocked');
   expect(statusLabel({ approved: false, blocked: false }, true)).toBe('Inactive');
+});
+
+test('payments on: an account the spam mark holds (#713)', () => {
+  expect(statusLabel({ approved: false, blocked: false, held_as_spam: true }, true))
+    .toBe('Held (spam)');
+  // Blocked and marked: Blocked, with its Unblock button.
+  expect(statusLabel({ approved: false, blocked: true, held_as_spam: true }, true))
+    .toBe('Blocked');
 });
 
 test('control: payments off, as before', () => {
@@ -28,4 +48,12 @@ test('new: made in the last week', () => {
   expect(isNewAccount({ created_at: new Date(now - 2 * day).toISOString() }, now)).toBe(true);
   expect(isNewAccount({ created_at: new Date(now - 8 * day).toISOString() }, now)).toBe(false);
   expect(isNewAccount({ created_at: null }, now)).toBe(false);
+});
+
+test('payments on: a new account held for approval reads Waiting', () => {
+  expect(statusLabel({ approved: false, blocked: false, waits_for_approval: true }, true))
+    .toBe('Waiting');
+  expect(statusLabel({ approved: true, waits_for_approval: false }, true)).toBe('Active');
+  expect(statusLabel({ approved: false, blocked: true, waits_for_approval: false }, true))
+    .toBe('Blocked');
 });

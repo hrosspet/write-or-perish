@@ -27,10 +27,11 @@ final class ArtifactsStore {
             // it: fetch once more rather than bring the bubble back.
             for _ in 0..<2 {
                 let deletesBefore = deletes
+                let editsBefore = localEdits
                 do {
                     let list: ArtifactList = try await api.get(APIPath.artifacts)
                     if deletes != deletesBefore { continue }
-                    artifacts = list.artifacts
+                    artifacts = keepingLocalEdits(list.artifacts, since: editsBefore)
                     deletedKinds = list.deletedKinds
                     loaded = true
                 } catch {
@@ -86,6 +87,110 @@ final class ArtifactsStore {
         artifacts = []
         deletedKinds = []
         loaded = false
+        checklistEdits = [:]
+        localEdits = [:]
+    }
+
+    // MARK: Checklists
+
+    /// What the page says when a tick or the row "+" was refused because the
+    /// artifact changed elsewhere (#795: the AI wrote a version, another
+    /// device ticked a box). The page fetches the list again when the artifact
+    /// is opened again (web `NEWER_ARTIFACT_MESSAGE`, which says to reload).
+    static let newerArtifactMessage =
+        "There's a newer version of this artifact, so your change wasn't saved. Leave this artifact and open it again before continuing."
+
+    /// Ticks and the row "+" per kind (web ArtifactsPage `useChecklistEdits`):
+    /// shown at once, saved one after the other, each only over the text the
+    /// page shows (#795).
+    @ObservationIgnored private var checklistEdits: [String: ContentEditQueue] = [:]
+
+    /// A tick on the line `line` names in artifact `kind`: which of the lines
+    /// with that text was tapped, so equal lines are not ticked together.
+    func toggleCheckbox(_ kind: String, _ line: MarkdownEdits.LineRef, checked: Bool,
+                        api: APIClient, notify: @escaping (String) -> Void) {
+        applyChecklistEdit(kind, { MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) },
+                           api: api, notify: notify) { "Couldn't save change — reverted (\($0))" }
+    }
+
+    /// The row "+" in artifact `kind`: a new item below the line `line` names
+    /// (and below that line's sub-items), as on an entry.
+    func insertTask(_ kind: String, after line: MarkdownEdits.LineRef, _ newText: String,
+                    api: APIClient, notify: @escaping (String) -> Void) {
+        applyChecklistEdit(kind, {
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }, api: api, notify: notify) { "Couldn't add task — reverted (\($0))" }
+    }
+
+    /// Resolves once every queued tick and "+" of `kind` was saved (tests).
+    func checklistSettled(_ kind: String) async {
+        await checklistEdits[kind]?.settled()
+    }
+
+    /// `PATCH /api/artifacts/<kind>` with the edited text and the text it was
+    /// made on (`base_content`). The server edits the user's own latest
+    /// version in place, or starts a new version when the AI (or a revert)
+    /// wrote the latest one or a session pinned it. The answer's row (id,
+    /// author, date) replaces the listed one; the text stays the one on the
+    /// page, so a slow answer can't undo a later tap.
+    private func applyChecklistEdit(_ kind: String, _ edit: @escaping (String) -> String,
+                                    api: APIClient, notify: @escaping (String) -> Void,
+                                    failure: @escaping (String) -> String) {
+        let queue = checklistEdits[kind] ?? ContentEditQueue()
+        checklistEdits[kind] = queue
+        queue.apply(edit, to: ContentEditQueue.Target(
+            onScreen: { [weak self] in self?.artifact(kind)?.content },
+            show: { [weak self] in self?.setContent(kind, $0) },
+            save: { [weak self] content, base in
+                let answer: ArtifactSaveResponse = try await api.patch(APIPath.artifact(kind), json: .object([
+                    "content": .string(content),
+                    "base_content": .string(base),
+                ]))
+                self?.adoptSavedRow(answer.artifact)
+            },
+            notify: notify,
+            newerMessage: Self.newerArtifactMessage
+        ), failure: failure)
+    }
+
+    /// Per kind, bumped by every change a tick or "+" makes to the listed row
+    /// (its text shown or undone, the saved version's row adopted).
+    @ObservationIgnored private var localEdits: [String: Int] = [:]
+
+    private func setContent(_ kind: String, _ content: String) {
+        guard let index = artifacts.firstIndex(where: { $0.kind == kind }) else { return }
+        artifacts[index].content = content
+        localEdits[kind, default: 0] += 1
+    }
+
+    private func adoptSavedRow(_ saved: ArtifactDoc) {
+        guard let index = artifacts.firstIndex(where: { $0.kind == saved.kind }) else { return }
+        artifacts[index].rowId = saved.rowId
+        artifacts[index].generatedBy = saved.generatedBy
+        artifacts[index].createdAt = saved.createdAt
+        localEdits[saved.kind, default: 0] += 1
+    }
+
+    /// The fetched list, except for a kind ticked or added to on this device
+    /// after the list was requested, or with a save still on its way: the
+    /// server may have read the list before that save, so its row would put
+    /// the older text back on the page, and the next tap, made on that text,
+    /// would be refused as made on an older version (review of #858). Such a
+    /// kind keeps the text and version row the page shows; its title,
+    /// description and the rest come from the list. The next refresh with no
+    /// tap in between takes the server's row again.
+    private func keepingLocalEdits(_ fetched: [ArtifactDoc], since before: [String: Int]) -> [ArtifactDoc] {
+        fetched.map { row in
+            let tapped = localEdits[row.kind] != before[row.kind] || checklistEdits[row.kind]?.isSaving == true
+            guard tapped, let shown = artifact(row.kind), shown.exists else { return row }
+            var kept = row
+            kept.content = shown.content
+            kept.rowId = shown.rowId
+            kept.generatedBy = shown.generatedBy
+            kept.createdAt = shown.createdAt
+            return kept
+        }
     }
 }
 
@@ -93,7 +198,10 @@ final class ArtifactsStore {
 /// map E §10). Polls `/api/export/profile-progress` while a build runs (60 s
 /// for the batch pipeline, 5 s for the synchronous task, no duration cap,
 /// stops after 10 consecutive errors), publishes progress for the Profile page
-/// and toasts the outcome.
+/// and toasts the outcome. It also follows a pre-fill load's final merge that
+/// goes on after the person was let in (#731, `profile_merge_pending`, source
+/// "merge"): its version gets the usual "updated" toast; an end without one
+/// (`unchanged`) says nothing.
 @MainActor
 @Observable
 final class ProfileGenerationWatcher {
@@ -121,20 +229,40 @@ final class ProfileGenerationWatcher {
 
     private var source: String?
     private var syncTaskId: String?
+    /// The late merge last seen running (#731); once it ends, the endpoint says
+    /// from this id whether it saved a version.
+    private(set) var mergeId: Int?
     /// nil = never saw it running (`undefined` on the web); .some(nil) = running with no profile yet.
     private var startVersion: Int??
+    /// A batch or sync build was seen running during this watch: a late merge
+    /// that then ends without a version does not hide its outcome.
+    private var sawBuild = false
     private var batchPendingHint = false
     private var loop: Task<Void, Never>?
 
     /// Side effects, wired by `AppState`.
     var showToast: (String, TimeInterval) -> Void = { _, _ in }
-    /// Clears `profile_generation_task_id` / `profile_batch_pending` in the cached user.
+    /// Clears `profile_generation_task_id` / `profile_batch_pending` /
+    /// `profile_merge_pending` in the cached user.
     var clearUserFlags: () -> Void = {}
-    var fetch: (String?) async throws -> ProfileProgress = { _ in throw CancellationError() }
+    /// One poll, with the sync task and the late merge last seen running.
+    var fetch: (_ taskId: String?, _ mergeId: Int?) async throws -> ProfileProgress = { _, _ in
+        throw CancellationError()
+    }
+
+    /// The poll's query: `task_id` and `merge_id` when known (web: the endpoint string).
+    nonisolated static func query(taskId: String?, mergeId: Int?) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if let taskId { items.append(URLQueryItem(name: "task_id", value: taskId)) }
+        if let mergeId { items.append(URLQueryItem(name: "merge_id", value: String(mergeId))) }
+        return items
+    }
 
     /// The user payload says a build is running (web: `user` effect).
     func userLoaded(_ user: CurrentUser) {
-        guard user.profileGenerationTaskId != nil || user.profileBatchPending else { return }
+        guard user.profileGenerationTaskId != nil || user.profileBatchPending || user.profileMergePending else {
+            return
+        }
         batchPendingHint = user.profileBatchPending
         start()
     }
@@ -153,7 +281,9 @@ final class ProfileGenerationWatcher {
         active = false
         source = nil
         syncTaskId = nil
+        mergeId = nil
         startVersion = nil
+        sawBuild = false
         progress = nil
     }
 
@@ -166,7 +296,7 @@ final class ProfileGenerationWatcher {
         var lastStatus: String?
         while active && !Task.isCancelled {
             do {
-                let data = try await fetch(syncTaskId)
+                let data = try await fetch(syncTaskId, mergeId)
                 guard !Task.isCancelled, active else { return }
                 errors = 0
                 lastStatus = data.status
@@ -190,7 +320,9 @@ final class ProfileGenerationWatcher {
         guard active else { return nil }
         if data.running {
             source = data.source
+            if data.source == "batch" || data.source == "sync" { sawBuild = true }
             if data.source == "sync", let task = data.taskId, task != syncTaskId { syncTaskId = task }
+            if data.source == "merge", let merge = data.mergeId, merge != mergeId { mergeId = merge }
             if startVersion == nil { startVersion = .some(data.latestProfile?.id) }
             progress = Progress(running: true, status: data.status, progress: data.progress, message: data.message,
                                 source: data.source, latestProfileId: data.latestProfile?.id)
@@ -198,14 +330,21 @@ final class ProfileGenerationWatcher {
         }
         let sawRunning = startVersion != nil
         let newVersion = sawRunning && data.latestProfile?.id != startVersion!
+        // `unchanged`: the late merge ended without a version. A build seen during
+        // this watch keeps its own outcome (read as `idle`, as when no merge ran);
+        // with none, nothing is said.
+        let status = data.status == "unchanged" && sawBuild ? "idle" : data.status
         var outcome: Outcome?
-        if data.status == "failed" {
+        if status == "unchanged" {
+            // The person keeps the profile they have.
+            outcome = nil
+        } else if status == "failed" {
             outcome = .failed
-        } else if data.status == "stalled" || (data.status == "idle" && sawRunning && data.batchStepFailed) {
+        } else if status == "stalled" || (status == "idle" && sawRunning && data.batchStepFailed) {
             outcome = .stalled
-        } else if data.status == "completed" || (data.status == "idle" && newVersion) {
+        } else if status == "completed" || (status == "idle" && newVersion) {
             outcome = .completed
-        } else if data.status == "idle" && sawRunning {
+        } else if status == "idle" && sawRunning {
             outcome = .stalled
         }
         reset()
@@ -233,7 +372,9 @@ final class ProfileGenerationWatcher {
         active = false
         source = nil
         syncTaskId = nil
+        mergeId = nil
         startVersion = nil
+        sawBuild = false
         batchPendingHint = false
         clearUserFlags()
     }

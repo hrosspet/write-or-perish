@@ -1,0 +1,133 @@
+// The public pricing page (/pricing, pages/PricingPage; Peter, 2026-12-11:
+// "only the public pricing page is needed and the link on the dialog").
+// The numbers come from the server's settings through GET /api/pricing
+// (backend/routes/pricing.py), the same answer for everyone: { currency,
+// levels: [{level, amount_cents}], free_days, contact_email, letters,
+// open_sign_up, payments_open }; letters and open_sign_up say how people
+// get their free days on this server, so the page says only what is true
+// here; payments_open, whether a payment can be taken now (false before
+// the payment provider is live: the page then says that subscriptions are
+// not open yet instead of where to pay). The route answers 404 while the
+// Beta's rules are off, and the page then goes where an unknown address
+// goes. Neither phone app has this page or a link to it.
+import api from '../api';
+import { freePeriodOf } from './freePeriod';
+import { SUBSCRIPTIONS_NOT_OPEN_TEXT } from './subscription';
+
+export const PRICING_PATH = '/pricing';
+
+export function fetchPricing() {
+  return api.get('/pricing');
+}
+
+// The answer, checked: null when it is not one the page can show.
+export function readPricing(data) {
+  if (!data || !Array.isArray(data.levels)) return null;
+  const levels = data.levels.filter((l) => l && typeof l.level === 'string'
+    && Number(l.amount_cents) > 0);
+  if (!levels.length) return null;
+  return {
+    currency: typeof data.currency === 'string' && data.currency ? data.currency : 'usd',
+    levels,
+    freeDays: Number(data.free_days) > 0 ? Number(data.free_days) : 0,
+    contact: typeof data.contact_email === 'string' && data.contact_email
+      ? data.contact_email : null,
+    // Letters (COHORT_V1): the free period, with no card, for an invited
+    // person and, once let in, for a person without a letter.
+    letters: data.letters === true,
+    // A person without a letter is let in at sign-up (the server's
+    // UNINVITED_FREE_PERIOD); false: they join the waiting list first.
+    openSignUp: data.open_sign_up === true,
+    // A payment can be taken now; an answer without the key (an older
+    // server) counts as open.
+    paymentsOpen: data.payments_open !== false,
+  };
+}
+
+// Signed in with free days of one's own (first letters, #849), not yet
+// started or running: their length, as the dialog that starts them says.
+// 0 otherwise.
+export function ownFreeDays(user) {
+  const fp = freePeriodOf(user);
+  if (!fp || !(fp.state === 'not_started' || fp.state === 'running')) return 0;
+  return Number(fp.days) > 0 ? Number(fp.days) : 0;
+}
+
+// ── The page's words ────────────────────────────────────────────────────
+export const PAGE_TITLE = 'Pricing';
+
+// After a level's amount, as Settings says it.
+export const PRICE_AFTER = ' a month, plus tax where it applies.';
+
+// Under the levels (the first-visit stories, 2026-12-14; public wording,
+// live only on Peter's word): that a limit exists, without amounts. Only
+// new AI requests pause at the limit, not Loore (Peter, 2026-12-14). When
+// the limit resets differs (the calendar month, or a subscriber's paid
+// period), so the sentence names no moment; the limit's own message names
+// the date (utils/spendCap, the server's spend_cap_message).
+export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
+  + 'set well above everyday use. If you reach it, new AI requests pause '
+  + 'until the limit resets, and Loore tells you the date.';
+
+export const FREE_DAYS_HEADING = 'Free days';
+export const PAYING_HEADING = 'Paying and cancelling';
+
+export function ownFreeDaysText(days) {
+  return `Your ${days} free days need no card.`;
+}
+
+// One free run per account. No card trial any more (Peter, 2026-12-14:
+// "we decided against card before the free period"), so nothing is said
+// of cards here.
+export function freeDaysText(days) {
+  return `The first ${days} days are free, once per account.`;
+}
+
+// With letters on this server. A public page names no letter (Peter,
+// 2026-12-14: "we don't mention the letter anywhere publicly on Loore…
+// Say instead Without invitation"): it says invitation.
+export const LETTER_FREE_DAYS_TEXT = 'With an invitation, your free days '
+  + 'need no card and start when you choose.';
+
+// The free period's promise, as the dialog and the Account page put it.
+export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you; when '
+  + 'they end, it offers a subscription. Nothing is charged unless you choose it then.';
+
+// Without an invitation (Peter's words, 2026-12-14): let in at sign-up
+// while the server's UNINVITED_FREE_PERIOD is on, the waiting list first
+// while it is off; the same free days, with no card, either way.
+export const NO_LETTER_OPEN_TEXT = 'Without an invitation, the same free '
+  + 'days start when you sign up, with no card.';
+export const NO_LETTER_WAITING_TEXT = 'Without an invitation, you can join '
+  + 'the waiting list. When you are let in, you get the same free days, '
+  + 'with no card.';
+
+// The free days' sentences for someone without free days of their own,
+// from what this server gives: [[sentence, ...], ...], one list a
+// paragraph. Free days exist only with letters (the server sends
+// free_days 0 otherwise, and the page then has no Free days section).
+export function freeDaysParagraphs(pricing) {
+  const out = [[freeDaysText(pricing.freeDays)]];
+  if (pricing.letters) {
+    out.push([LETTER_FREE_DAYS_TEXT, BEFORE_THEY_END_TEXT]);
+    out.push([pricing.openSignUp ? NO_LETTER_OPEN_TEXT : NO_LETTER_WAITING_TEXT]);
+  }
+  return out;
+}
+
+export const PAYING_TEXT = 'A subscription is paid monthly and renews '
+  + 'until you cancel it.';
+
+export const STRIPE_PAGE_TEXT = "Your Account page opens Stripe's page, "
+  + 'where you can switch between Standard and Supporter, change your card, '
+  + 'see invoices or cancel.';
+
+// The paying paragraph: where to pay, or, before the payment provider is
+// live, that subscriptions are not open yet (no way to pay is named).
+export function payingText(pricing) {
+  const after = pricing && pricing.paymentsOpen === false
+    ? SUBSCRIPTIONS_NOT_OPEN_TEXT : STRIPE_PAGE_TEXT;
+  return `${PAYING_TEXT} ${after}`;
+}
+
+export const LOAD_FAILED = "Couldn't load the prices. Please try again later.";

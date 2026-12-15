@@ -41,6 +41,9 @@ api.interceptors.response.use(
             liftsOn: data.lifts_on,
             // Payments on (#438): a cap only the first payment lifts.
             liftsWithPayment: !!data.lifts_with_payment,
+            // First letters: a free period's ceiling (write to the
+            // founder; no payment lifts it).
+            freePeriodMessage: data.lifts_with_founder ? data.message : null,
           },
         }));
       } catch (e) {
@@ -54,6 +57,21 @@ api.interceptors.response.use(
         data && data.error === "no_subscription") {
       try {
         window.dispatchEvent(new CustomEvent("loore:no-subscription"));
+      } catch (e) {
+        // Ignore — CustomEvent unavailable.
+      }
+    }
+    // First letters (#849): the account's free period has not started, and
+    // the call was outside its letter and its first reflection (or a write
+    // after the reflection's limit, `reason: first_reflection_limit`). The
+    // dialog that starts the period opens (App, FreePeriodGate): the
+    // backstop to the pages App keeps from such an account.
+    if (error.response && error.response.status === 402 &&
+        data && data.error === "free_period_not_started") {
+      try {
+        window.dispatchEvent(new CustomEvent("loore:free-period-not-started", {
+          detail: { reason: data.reason || null, message: data.message },
+        }));
       } catch (e) {
         // Ignore — CustomEvent unavailable.
       }

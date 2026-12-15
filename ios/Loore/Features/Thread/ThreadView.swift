@@ -51,6 +51,8 @@ private struct ThreadContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledToFocal = false
     @State private var formToken = 0
+    /// The reply form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
 
     private var craftMode: Bool { app.capabilities.craftMode }
 
@@ -102,6 +104,9 @@ private struct ThreadContent: View {
                     .looreReadableWidth()
                 }
                 .scrollDismissesKeyboard(.interactively)
+                // The reply form sits 12 + 8 points in from the edge (content, focal section).
+                .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: 20,
+                                     readableWidth: LooreSpacing.maxContentWidth, background: LooreColor.bgDeep)
                 .task(id: node.id) {
                     // Once per focal node, after the first layout (web: scrollIntoView, block start).
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }
@@ -111,6 +116,12 @@ private struct ThreadContent: View {
                 }
             }
             .modifier(ThreadSheets(model: model, autoGenerate: $autoGenerate))
+            // With a choice of Glean sources (NEWS_GLEAN_V1) the ⋯ menu and the
+            // list beside Glean show what is waiting in each: asked for once the
+            // page is in, the last answer kept for every Glean control.
+            .task(id: model.gleanSources.count > 1 && model.isOwner) {
+                if model.gleanSources.count > 1 && model.isOwner { app.refreshGleanWaiting() }
+            }
         }
     }
 
@@ -141,9 +152,24 @@ private struct ThreadContent: View {
     }
 
     /// "Glean for this reflection" (#435): the way to glean in a thread not started
-    /// from the Glean card, at any time, on the server's default model.
+    /// from the Glean card, at any time, on the server's default model. With more
+    /// than one source (NEWS_GLEAN_V1) it opens one entry per source, each with
+    /// what is waiting there and a check on the user's source: the iPhone's thread
+    /// has no Glean group at its top (the web's), so the menu is where the source is
+    /// chosen; an entry gleans its source and remembers it. With one source it
+    /// gleans that one, as before.
     private func gleanMenuAction(_ id: Int) -> BubbleAction {
-        BubbleAction(label: ThreadModel.gleanMenuLabel) { model.glean(under: id) }
+        let sources = model.gleanSources
+        guard sources.count > 1 else {
+            return BubbleAction(label: ThreadModel.gleanMenuLabel) { model.gleanFromMenu(under: id) }
+        }
+        let chosen = model.userSource
+        return BubbleAction(label: ThreadModel.gleanMenuLabel, children: sources.map { source in
+            BubbleAction(label: source.name, subtitle: app.gleanWaiting?[source.key],
+                         checked: source.key == chosen) {
+                model.gleanFromMenu(under: id, source: source.key)
+            }
+        })
     }
 
     // MARK: Header
@@ -166,7 +192,7 @@ private struct ThreadContent: View {
                     } action: { model.startVoice() }
                     .disabled(model.voiceLoading)
                     .accessibilityHint("Continue this conversation by voice")
-                    if craftMode && node.aiUsage != .off {
+                    if craftMode && node.aiUsage != .off && !model.accountAIOff {
                         // A circles thread: off and locked; the stored choice is kept
                         // (public threads have no header controls at all).
                         let locked = model.isSharedThread
@@ -216,8 +242,8 @@ private struct ThreadContent: View {
             .padding(.bottom, 10)
             VStack(alignment: .leading, spacing: 0) {
                 NodeFooterView(username: node.authorUsername, createdAt: node.createdAt, childCount: node.childCount,
-                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, origin: node.origin,
-                               isPublic: node.privacyLevel == .public) {
+                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, byLoore: node.byLoore,
+                               origin: node.origin, isPublic: node.privacyLevel == .public) {
                     Button(action: model.togglePin) {
                         Image(systemName: node.pinnedAt != nil ? "pin.fill" : "pin")
                             .font(.system(size: 11))
@@ -231,6 +257,7 @@ private struct ThreadContent: View {
                     .accessibilityLabel(model.pinTitle)
                     NodeAudioControls(nodeId: node.id, content: node.content, isPublic: node.privacyLevel == .public,
                                       aiUsage: node.aiUsage, hasTTS: node.hasTTS,
+                                      hasRecording: node.hasOriginalAudio,
                                       onTtsGenerated: { model.ttsGenerated() },
                                       ownRecording: app.user?.paymentsEnabled == true && node.hasOriginalAudio
                                           && node.user?.id == app.user?.id)
@@ -294,6 +321,7 @@ private struct ThreadContent: View {
                                     hidePowerFeatures: !craftMode, hideAudioUpload: !craftMode, compact: true,
                                     placeholder: model.isReadReply ? "Ask about these picks, or say what you make of them…"
                                         : "Type what's on your mind…")
+        config.parentOwned = model.isOwner
         if model.isReadReply {
             config.submitOverride = { [model, autoGenerate] submission in
                 try await model.submitReadReply(submission, autoGenerate: autoGenerate)
@@ -310,26 +338,14 @@ private struct ThreadContent: View {
 
     /// Glean with its model picker (#435): a Glean-card thread, for everyone who
     /// gleans (the read models of both providers; the default is the glean model
-    /// set for the user's provider, from `suggested-model?purpose=read`).
+    /// set for the user's provider, from `suggested-model?purpose=read`). With more
+    /// than one source (NEWS_GLEAN_V1) Glean names its source and a small arrow
+    /// beside it lists the sources: [Glean: News ▾ | model ▾].
     private func readRow(_ node: NodeDetail) -> some View {
         // Another node is loading (NodePrefetch): a second press would start a second glean.
         let busy = model.readLoading || model.llmRequesting || model.llmTaskNodeId != nil || NodePrefetch.shared.isPending
         return AdaptiveStack(spacing: 0, verticalSpacing: 6) {
-            Button { model.gleanHere() } label: {
-                Text(model.readLoading ? "Starting…" : model.readLabel)
-                    .font(LooreFont.button)
-                    .foregroundStyle(LooreColor.textSecondary)
-                    .padding(.vertical, 10)
-                    .padding(.horizontal, 16)
-                    .overlay(UnevenRoundedRectangle(topLeadingRadius: LooreRadius.control,
-                                                    bottomLeadingRadius: LooreRadius.control)
-                        .strokeBorder(LooreColor.border))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(busy)
-            .accessibilityHint(model.readTitle)
-            .accessibilityIdentifier("thread.glean")
+            GleanSourceCell(model: model, busy: busy)
             ModelPicker(nodeId: node.id, selectedModel: $model.readModel, purpose: .read, disabled: busy)
                 .padding(.leading, -1)
             Spacer(minLength: 0)
@@ -367,7 +383,8 @@ private struct ThreadContent: View {
                                  + (model.readActions(craftMode: craftMode) ? " To glean again, use Glean." : "")
                                : "")
             .accessibilityIdentifier("thread.llmResponse")
-            ModelPicker(nodeId: node.id, selectedModel: $model.selectedModel, disabled: busy || underReadReply)
+            ModelPicker(nodeId: node.id, selectedModel: $model.selectedModel, disabled: busy || underReadReply,
+                        onPick: { [model] id in model.modelPicked(id) })
                 .padding(.leading, -1)
             Spacer(minLength: 0)
         }
@@ -402,6 +419,121 @@ struct ThreadLengthNotice: View {
             .strokeBorder(state == .limit ? LooreColor.accent : LooreColor.border))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(state == .limit ? "thread.lengthLimit" : "thread.lengthNotice")
+    }
+}
+
+/// Glean in the action row (web `GleanSourceGroup`'s name and arrow). The name
+/// gleans the source it names, one press as Glean always was. With more than one
+/// enabled source (NEWS_GLEAN_V1) a small arrow beside it opens the list of
+/// sources, each with what is waiting there (`GET /api/read/sources`, asked when
+/// the cell appears and when the list opens; the list never waits for it), the
+/// look of the model picker's list. Choosing one makes it Glean's source here and
+/// remembers it for the user. With one source there is no arrow and the button
+/// reads "Glean", as before.
+private struct GleanSourceCell: View {
+    @Bindable var model: ThreadModel
+    let busy: Bool
+    @Environment(AppState.self) private var app
+    @State private var open = false
+
+    var body: some View {
+        let sources = model.gleanSources
+        let several = sources.count > 1
+        let current = sources.first { $0.key == model.groupSource }
+        HStack(spacing: 0) {
+            Button { model.gleanHere() } label: {
+                Text(model.readLoading ? "Starting…" : model.readLabel)
+                    .font(LooreFont.button)
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .lineLimit(1)
+                    .padding(.vertical, 10)
+                    .padding(.leading, 16)
+                    .padding(.trailing, several ? 6 : 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityHint(model.readTitle)
+            .accessibilityIdentifier("thread.glean")
+            if several {
+                Button {
+                    open = true
+                    app.refreshGleanWaiting()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(LooreColor.textMuted)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 14)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel("Glean source: \(current?.name ?? "")")
+                .accessibilityHint("Choose what Glean reads")
+                .accessibilityIdentifier("thread.gleanSource")
+                .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                    GleanSourceList(sources: sources, selected: model.groupSource, waiting: app.gleanWaiting) { key in
+                        model.gleanSourceListChose(key)
+                        open = false
+                    }
+                    .presentationCompactAdaptation(.popover)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // The name and its arrow read as one cell, joined to the picker on the right.
+        .overlay(UnevenRoundedRectangle(topLeadingRadius: LooreRadius.control, bottomLeadingRadius: LooreRadius.control)
+            .strokeBorder(LooreColor.border))
+        .task(id: several) { if several { app.refreshGleanWaiting() } }
+    }
+}
+
+/// The list of Glean's sources (the model picker's look): the name, what is
+/// waiting there in a muted line once the server has said, and a check on the one
+/// Glean reads.
+struct GleanSourceList: View {
+    let sources: [GleanSourceRow]
+    let selected: String?
+    let waiting: [String: String]?
+    let choose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(sources, id: \.key) { source in
+                let isSelected = source.key == selected
+                Button { choose(source.key) } label: {
+                    HStack(spacing: 16) {
+                        Text(source.name)
+                            .font(LooreFont.sans(14, .regular))
+                            .foregroundStyle(isSelected ? LooreColor.textPrimary : LooreColor.textSecondary)
+                        if let line = waiting?[source.key] {
+                            Text(line)
+                                .font(LooreFont.sans(12.5, .light))
+                                .foregroundStyle(LooreColor.textMuted)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(LooreColor.accent)
+                            .opacity(isSelected ? 1 : 0)
+                    }
+                    .lineLimit(1)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityIdentifier("thread.gleanSource.\(source.key)")
+            }
+        }
+        .padding(6)
+        .frame(minWidth: 220, alignment: .leading)
+        .background(LooreColor.bgCard)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Glean source")
     }
 }
 
@@ -464,6 +596,13 @@ private struct FocalCard: View {
             if model.isReadReply, let window = node.readWindow {
                 ReadWindowLine(window: window)
             }
+            // A news or World risks gleaning (NEWS_GLEAN_V1): what it read.
+            if let window = node.newsWindow {
+                NewsWindowLine(window: window)
+            }
+            if let window = node.worldRisksWindow {
+                WorldRisksWindowLine(window: window)
+            }
             content
             if model.isReadReply && node.llmTaskStatus == .cancelled {
                 ReadCancelledLine(reason: node.llmTaskError)
@@ -517,20 +656,26 @@ private struct FocalCard: View {
             let showProposal = model.showProposal
             let split = showProposal ? ProposalParser.splitProposalText(node.content, shareOnly: !model.isLLMNode) : nil
             let display = split?.before ?? node.content
+            // A tick above the card edits the whole entry, so it counts over it.
+            let displayOffset = split.flatMap { ProposalParser.beforeOffset($0.before, in: node.content) }
             if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
                     nodeId: node.id,
                     checklist: model.isOwner ? ChecklistActions(toggle: { model.toggleCheckbox($0, checked: $1) },
                                                                 add: { model.insertTask(after: $0, $1) }) : nil,
+                    checklistText: displayOffset == nil ? nil : node.content,
+                    checklistOffset: displayOffset ?? 0,
                     onExternalReadChange: { model.updateExternalRead($0, readAt: $1) },
                     onExternalFeedbackChange: { model.updateExternalFeedback($0, feedback: $1) },
-                    onExternalIntroVerdictChange: { model.updateExternalIntroVerdict($0, verdict: $1) })
+                    onExternalIntroVerdictChange: { model.updateExternalIntroVerdict($0, verdict: $1) },
+                    onExternalSavedChange: { model.updateExternalSaved($0, saved: $1) })
             }
             if showProposal {
                 ProposalCard(content: node.content, nodeId: node.id, toolCallsMeta: node.toolCallsMeta,
                              shareOnly: !model.isLLMNode, canAct: model.isOwner,
                              onContentChange: model.isOwner ? { model.setContent($0) } : nil,
+                             currentContent: { model.node?.content },
                              onApplied: { model.updateToolMeta($0, $1) })
                 if let after = split?.after, !after.isEmpty {
                     QuotedContentView(content: after, quotes: model.quotes,

@@ -9,16 +9,14 @@ from backend.extensions import db
 from backend.utils.timefmt import iso_utc
 from backend.utils.profile_versions import not_set_internal
 from backend.utils.slugs import permalink_for
+from backend.utils.cohort import by_loore_fields
 from datetime import datetime
-from openai import OpenAI
 import os
 import re
 # Additional imports for Voice‑Mode functionality
 from functools import wraps
 from werkzeug.utils import secure_filename
 import pathlib
-from pydub import AudioSegment
-import tempfile
 # Privacy utilities
 from backend.utils.privacy import (
     validate_privacy_level,
@@ -32,7 +30,7 @@ from backend.utils.privacy import (
     owner_hidden,
     is_node_owner,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
     PrivacyLevel,
     AIUsage
 )
@@ -63,6 +61,12 @@ from backend.utils.llm_nodes import (
 )
 from backend.utils.placeholders import UserExportValidationError
 from backend.utils.thread_size import ThreadTooLong, thread_too_long_response
+from backend.utils.recording_limits import (
+    FORM_OVERHEAD_BYTES, MAX_STREAMING_CHUNK_BYTES, MAX_UPLOAD_CHUNK_BYTES,
+)
+from backend.utils.request_size import (
+    LONG_TEXT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, body_limit,
+)
 
 # ---------------------------------------------------------------------------
 # Voice‑Mode helpers
@@ -87,13 +91,26 @@ def voice_mode_required(f):
 
 
 def _own_recording(node):
-    """While payments are on (#438), the owner of a node may always play
-    and download its original recording, also without Voice mode: an
-    account whose subscription ended keeps reading what it said. New
-    speech stays behind Voice mode. Off: no exception, as before."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled() and node.user_id == current_user.id
+    """While the Beta's rules apply (#438; payments on, or before the
+    payment provider is live), the owner of a node may always play and
+    download its original recording, also without Voice mode: an account
+    whose subscription ended keeps reading what it said. New speech stays
+    behind Voice mode. Off: no exception, as before."""
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply() and node.user_id == current_user.id
                 and (node.audio_original_url or node.streaming_transcription))
+
+
+QUESTION_NO_AUDIO = "This question has no audio yet."
+
+
+def _is_signup_question(node):
+    """The question an uninvited person's answer thread opens with
+    (utils/signup_reflection.is_question_node): its speech is one file
+    for everyone. No query unless *node* is a completed reply of Loore's
+    under a parent."""
+    from backend.utils.signup_reflection import is_question_node
+    return is_question_node(node)
 
 
 def _visible_node(node_id):
@@ -114,11 +131,6 @@ def _node_not_found():
 # Root folder (can be overridden via env var)
 AUDIO_STORAGE_ROOT = pathlib.Path(os.environ.get("AUDIO_STORAGE_PATH", "data/audio")).resolve()
 AUDIO_STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
-
-# OpenAI API limits for audio transcription
-OPENAI_MAX_AUDIO_BYTES = 25 * 1024 * 1024  # 25 MB
-OPENAI_MAX_DURATION_SEC = 1400  # ~23 minutes (OpenAI's actual limit)
-CHUNK_DURATION_SEC = 20 * 60  # 20 minutes per chunk (leaves buffer below limit)
 
 # Allowed extensions and max size (in bytes) - 200 MB.
 ALLOWED_EXTENSIONS = {"webm", "wav", "m4a", "mp3", "mp4", "mpeg", "mpga", "ogg", "oga", "flac", "aac"}
@@ -178,222 +190,40 @@ def _upload_reply_options(values, parent_id, ai_usage, privacy_level=None):
     return agentic, model_id, None, auto_off
 
 
-def _save_audio_file(file_storage, user_id: int, node_id: int, variant: str) -> str:
+def _save_audio_file(file_storage, user_id: int, node_id: int, variant: str,
+                     before_encrypt=None) -> str:
     """Save an uploaded (or generated) audio file and return its relative URL
     (under /media) so that the front‑end can stream it.
 
     variant – either "original" or "tts".  The function ensures that the
     directory structure `user/{user_id}/node/{node_id}/` exists before saving.
+    before_encrypt – called with the saved file's path before it is
+    encrypted at rest (an upload is measured there).
+
+    The file is written under a random name of its own and reaches its
+    final name only once encrypted.
     """
+    import uuid
+    from backend.utils.encryption import encrypt_file_atomically
     filename = secure_filename(file_storage.filename or f"{variant}")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "webm"
     target_dir = AUDIO_STORAGE_ROOT / f"user/{user_id}/node/{node_id}"
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / f"{variant}.{ext}"
-    file_storage.save(target_path)
+    staged = target_dir / f"{variant}-upload-{uuid.uuid4().hex}.{ext}"
+    file_storage.save(staged)
+    try:
+        if before_encrypt is not None:
+            before_encrypt(staged)
+    except Exception:
+        staged.unlink(missing_ok=True)
+        raise
     # Encrypt the audio file at rest (URL stored without .enc)
-    encrypt_file(str(target_path))
+    encrypt_file_atomically(staged, target_path)
     # Produce URL to be consumed externally, routed via /media endpoint.
     # We use the relative path from AUDIO_STORAGE_ROOT for portability.
     rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
     return f"/media/{rel_path.as_posix()}"
-
-
-def _compress_audio_if_needed(file_path: pathlib.Path) -> pathlib.Path:
-    """
-    Compress audio file to MP3 if it's in an uncompressed format (WAV, FLAC)
-    or if it exceeds OpenAI's size limit.
-    Returns the path to the compressed file, or the original file if no compression needed.
-    """
-    file_size = file_path.stat().st_size
-    ext = file_path.suffix.lower()
-
-    # Check if file is uncompressed or too large
-    needs_compression = ext in {".wav", ".flac"} or file_size > OPENAI_MAX_AUDIO_BYTES
-
-    if not needs_compression:
-        return file_path
-
-    try:
-        current_app.logger.info(f"Compressing audio file {file_path.name} (size: {file_size / 1024 / 1024:.1f} MB)")
-
-        # Load audio file
-        audio = AudioSegment.from_file(str(file_path))
-
-        # Create compressed version
-        compressed_path = file_path.with_suffix('.mp3')
-
-        # Export as MP3 with reasonable quality (128kbps is good for speech)
-        audio.export(
-            str(compressed_path),
-            format="mp3",
-            bitrate="128k",
-            parameters=["-q:a", "2"]  # VBR quality setting
-        )
-
-        compressed_size = compressed_path.stat().st_size
-        current_app.logger.info(
-            f"Compressed {file_path.name}: {file_size / 1024 / 1024:.1f} MB -> "
-            f"{compressed_size / 1024 / 1024:.1f} MB"
-        )
-
-        return compressed_path
-
-    except Exception as e:
-        current_app.logger.exception(
-            "Audio compression failed: %s", describe_exception(e))
-        return file_path  # Return original if compression fails
-
-
-def _get_audio_duration(file_path: pathlib.Path) -> float:
-    """Get the duration of an audio file in seconds."""
-    try:
-        audio = AudioSegment.from_file(str(file_path))
-        return len(audio) / 1000.0  # pydub returns milliseconds
-    except Exception as e:
-        current_app.logger.exception(
-            "Failed to get audio duration: %s", describe_exception(e))
-        return 0.0
-
-
-def _chunk_audio(file_path: pathlib.Path, chunk_duration_sec: int = CHUNK_DURATION_SEC) -> list:
-    """
-    Split audio file into chunks of specified duration.
-    Returns list of temporary file paths for each chunk.
-    """
-    try:
-        audio = AudioSegment.from_file(str(file_path))
-        chunk_duration_ms = chunk_duration_sec * 1000
-        chunks = []
-
-        for i, start_ms in enumerate(range(0, len(audio), chunk_duration_ms)):
-            chunk = audio[start_ms:start_ms + chunk_duration_ms]
-
-            # Create temporary file for chunk
-            temp_file = tempfile.NamedTemporaryFile(
-                delete=False,
-                suffix='.mp3',
-                prefix=f'chunk_{i}_'
-            )
-            chunk.export(temp_file.name, format="mp3", bitrate="128k")
-            chunks.append(temp_file.name)
-
-            current_app.logger.info(
-                f"Created chunk {i + 1}: {start_ms / 1000:.0f}s - {(start_ms + len(chunk)) / 1000:.0f}s"
-            )
-
-        return chunks
-
-    except Exception as e:
-        current_app.logger.exception(
-            "Audio chunking failed: %s", describe_exception(e))
-        return []
-
-
-def _transcribe_audio_file(client: OpenAI, file_path: pathlib.Path) -> str:
-    """
-    Transcribe an audio file using OpenAI API.
-    Handles large files by compressing and/or chunking as needed.
-    Returns the transcript text.
-    """
-    # Step 1: Compress if needed
-    processed_path = _compress_audio_if_needed(file_path)
-
-    # Step 2: Check file size and duration
-    file_size = processed_path.stat().st_size
-    duration_sec = _get_audio_duration(processed_path)
-
-    current_app.logger.info(
-        f"Transcribing audio: {file_size / 1024 / 1024:.1f} MB, {duration_sec:.0f} seconds"
-    )
-
-    # Step 3: Determine if chunking is needed
-    needs_chunking = (
-        file_size > OPENAI_MAX_AUDIO_BYTES or
-        duration_sec > OPENAI_MAX_DURATION_SEC
-    )
-
-    try:
-        if not needs_chunking:
-            # Simple case: transcribe whole file
-            with open(processed_path, "rb") as audio_file:
-                resp = client.audio.transcriptions.create(
-                    model="gpt-4o-transcribe",
-                    file=audio_file,
-                    response_format="text"
-                )
-
-                # Extract transcript text
-                if hasattr(resp, "text"):
-                    return resp.text
-                elif isinstance(resp, dict):
-                    return resp.get("text") or resp.get("transcript") or ""
-                else:
-                    return str(resp)
-
-        else:
-            # Complex case: chunk and transcribe
-            current_app.logger.info(
-                f"File exceeds OpenAI limits (size: {file_size / 1024 / 1024:.1f} MB, "
-                f"duration: {duration_sec:.0f}s), using chunked transcription"
-            )
-
-            chunk_paths = _chunk_audio(processed_path)
-
-            if not chunk_paths:
-                raise Exception("Failed to create audio chunks")
-
-            transcripts = []
-
-            try:
-                for i, chunk_path in enumerate(chunk_paths):
-                    current_app.logger.info(f"Transcribing chunk {i + 1}/{len(chunk_paths)}")
-
-                    with open(chunk_path, "rb") as audio_file:
-                        resp = client.audio.transcriptions.create(
-                            model="gpt-4o-transcribe",
-                            file=audio_file,
-                            response_format="text"
-                        )
-
-                        # Extract transcript text
-                        if hasattr(resp, "text"):
-                            chunk_text = resp.text
-                        elif isinstance(resp, dict):
-                            chunk_text = resp.get("text") or resp.get("transcript") or ""
-                        else:
-                            chunk_text = str(resp)
-
-                        transcripts.append(chunk_text)
-
-                # Combine transcripts
-                full_transcript = "\n\n".join(transcripts)
-                current_app.logger.info(
-                    f"Chunked transcription complete: {len(chunk_paths)} chunks, "
-                    f"{len(full_transcript)} characters"
-                )
-
-                return full_transcript
-
-            finally:
-                # Clean up temporary chunk files
-                for chunk_path in chunk_paths:
-                    try:
-                        os.unlink(chunk_path)
-                    except Exception as e:
-                        current_app.logger.warning(
-                            "Failed to delete chunk file %s: %s",
-                            chunk_path, describe_exception(e))
-
-    finally:
-        # Clean up compressed file if it's different from original
-        if processed_path != file_path:
-            try:
-                os.unlink(processed_path)
-            except Exception as e:
-                current_app.logger.warning(
-                    "Failed to delete compressed file %s: %s",
-                    processed_path, describe_exception(e))
 
 
 nodes_bp = Blueprint("nodes_bp", __name__)
@@ -602,11 +432,39 @@ def _ai_usage_fields(node):
     entry fetched through the X API or a reply written from such posts,
     even if Train was stored before #689, plus ``train_refused`` on
     those, so the web and the iPhone don't offer Train for them."""
-    from backend.utils.privacy import shown_ai_usage, train_refused
-    fields = {"ai_usage": shown_ai_usage(node)}
+    from backend.utils.privacy import shown_ai_usage_to, train_refused
+    # To a reader who is not the owner, None while the owner's account is
+    # None (privacy.shown_ai_usage_to); the owner sees their own mark.
+    fields = {"ai_usage": shown_ai_usage_to(node)}
     if train_refused(node):
         fields["train_refused"] = True
     return fields
+
+
+def _children_shown(n, user_id):
+    """*n*'s children as a thread view lists them for *user_id*: a
+    living prompt entry the viewer may not read is replaced by the nodes
+    under it that belong to its owner (Text mode continued inside a
+    thread: the prompt entry stays its owner's, the messages under it
+    show where it hangs; utils/public_threads). The callers filter the
+    result by what the viewer may read, as before. The subtree is
+    prefetched by the thread view, so this reads no rows."""
+    from backend.utils.public_threads import passes_through
+    shown = []
+    seen = {n.id}
+    pending = list(n.children)
+    while pending:
+        child = pending.pop(0)
+        if child.id in seen:
+            continue
+        seen.add(child.id)
+        if (child.prompt_key and child.deleted_at is None
+                and not can_user_access_node(child, user_id)):
+            pending.extend(below for below in child.children
+                           if passes_through(child, below))
+            continue
+        shown.append(child)
+    return shown
 
 
 def serialize_node_recursive(n, user_id=None, parent_user_id=None):
@@ -650,7 +508,8 @@ def serialize_node_recursive(n, user_id=None, parent_user_id=None):
         s = serialize_node_status(child, user_id)
         return s is not None and not s.get("inaccessible")
 
-    visible_children = [c for c in n.children if _child_visible(c)]
+    visible_children = [c for c in _children_shown(n, user_id)
+                        if _child_visible(c)]
     # Mirror the focal serializer's parent_user_id derivation (nodes.py
     # ~line 822) so the frontend's ownedByMe check works the same way
     # at every depth.
@@ -689,6 +548,7 @@ def serialize_node_recursive(n, user_id=None, parent_user_id=None):
         "updated_at": iso_utc(n.updated_at),
         "username": n.user.username if n.user else "Unknown",
         "llm_model": n.llm_model,
+        **by_loore_fields(n),
         "origin": n.origin,
         # So the page can tell a failed or cancelled reply from one that
         # answers its parent (#416): only the latter hides LLM Response.
@@ -722,14 +582,16 @@ def approximate_token_count(text):
 
 
 @nodes_bp.route("/", methods=["POST"])
+@body_limit(LONG_TEXT_MAX_BODY_BYTES, form=UPLOAD_MAX_BODY_BYTES)
 @login_required
 def create_node():
     """Create a new node.
 
     Two usage modes:
-    1. JSON body     – `{ content, parent_id?, node_type? }` (existing behaviour)
+    1. JSON body     – `{ content, parent_id? }` (existing behaviour)
     2. multipart/form – Field `audio_file` containing a WebM / m4a / wav file.
-       Optional fields: `parent_id`, `node_type`.
+       Optional field: `parent_id`.
+    A `node_type` in either is ignored: the node is the user's ("user").
 
     When an audio file is provided the server stores it and returns the node
     immediately.  Transcription (to populate `content`) is handled
@@ -766,9 +628,18 @@ def create_node():
         content_length = request.content_length or 0
         if content_length > MAX_AUDIO_BYTES:
             return jsonify({"error": "File too large"}), 413
+        # Other uploads of the account still wait for their transcript
+        # (utils/recording_limits).
+        from backend.utils.recording_limits import too_many_uploads_response
+        too_many = too_many_uploads_response(current_user.id)
+        if too_many is not None:
+            return too_many
 
         parent_id = request.form.get("parent_id")
-        node_type = request.form.get("node_type", "user")
+        # What a client creates is its own writing: "llm" and "link"
+        # nodes are made by the server (create_llm_placeholder, the /link
+        # route), whatever node_type a request names.
+        node_type = "user"
 
         # Get privacy settings from form data (with defaults)
         privacy_level = request.form.get("privacy_level", PrivacyLevel.PRIVATE)
@@ -782,7 +653,7 @@ def create_node():
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed. Refused before the file is stored.
         from backend.utils.recording_ai_usage import recording_refused_response
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -791,17 +662,21 @@ def create_node():
         err = assert_parent_alive(parent_id)
         if err is not None:
             return err
+        # A day's public replies under other people's posts.
+        from backend.utils.public_reply_limits import public_reply_refusal
+        err = public_reply_refusal(current_user.id, parent_id, privacy_level)
+        if err is not None:
+            return err
 
-        # Public threads stay fully public (#228) — see the text path.
+        # A reply under someone else's public node is public (#228) — see
+        # the text path.
         if parent_id:
-            parent = Node.query.get(parent_id)
-            if (parent is not None
-                    and parent.privacy_level == PrivacyLevel.PUBLIC
-                    and privacy_level != PrivacyLevel.PUBLIC):
-                return jsonify({
-                    "error": "Replies under public posts are public.",
-                    "code": "public_reply_required",
-                }), 400
+            from backend.utils.public_reply_limits import (
+                public_reply_required_refusal)
+            err = public_reply_required_refusal(
+                current_user.id, Node.query.get(parent_id), privacy_level)
+            if err is not None:
+                return err
 
         agentic, auto_reply_model, err, auto_off = _upload_reply_options(
             request.form, parent_id, ai_usage, privacy_level)
@@ -827,18 +702,34 @@ def create_node():
             parent_id=system_node.id if system_node else parent_id,
             node_type=node_type,
             transcription_status='pending',  # Set initial status
+            upload_activity_at=datetime.utcnow(),
             privacy_level=privacy_level,
             ai_usage=ai_usage,
             token_count=_atc2(placeholder_text),
         )
         node.set_content(placeholder_text)
+        # Counted again under the account's lock right before the insert
+        # (utils/recording_limits).
+        from backend.utils.recording_limits import upload_start_refusal
+        refused = upload_start_refusal(current_user.id)
+        if refused is not None:
+            return refused
         db.session.add(node)
         db.session.commit()  # Need node.id for the file path.
 
-        # Save the audio file now that we know node.id
-        url = _save_audio_file(file, current_user.id, node.id, "original")
+        # Save the audio file now that we know node.id; measured before it
+        # is encrypted: its seconds count toward the account's usage at a
+        # start until its cost is recorded
+        # (utils/recording_limits.pending_audio_seconds).
+        from backend.utils.recording_limits import finalized_upload_seconds
+        waiting = []
+        url = _save_audio_file(
+            file, current_user.id, node.id, "original",
+            before_encrypt=lambda path: waiting.append(
+                finalized_upload_seconds(path)))
         node.audio_original_url = url
         node.audio_mime_type = file.mimetype
+        node.audio_pending_seconds = waiting[0] if waiting else None
         db.session.add(node)
         db.session.commit()
 
@@ -891,8 +782,12 @@ def create_node():
     if not content:
         return jsonify({"error": "Content is required"}), 400
     parent_id = data.get("parent_id")  # May be None for a root node.
-    node_type = data.get("node_type", "user")  # default is "user"
-    linked_node_id = data.get("linked_node_id")  # For linked nodes
+    # What a client creates is its own writing: "llm" and "link"
+    # nodes are made by the server (create_llm_placeholder, the /link
+    # route), whatever node_type a request names.
+    node_type = "user"
+    # Links between nodes go through POST /<id>/link, which checks the
+    # linked node; this route sets none.
 
     # Get privacy settings from request data (with defaults)
     privacy_level = data.get("privacy_level", PrivacyLevel.PRIVATE)
@@ -909,20 +804,25 @@ def create_node():
     err = assert_parent_alive(parent_id)
     if err is not None:
         return err
+    # A day's public replies under other people's posts.
+    from backend.utils.public_reply_limits import public_reply_refusal
+    err = public_reply_refusal(current_user.id, parent_id, privacy_level)
+    if err is not None:
+        return err
 
-    # Public threads stay fully public (#228): a reply under a public node
-    # must itself be public — private interaction with public content goes
+    # A reply under someone else's public node must itself be public
+    # (#228) — private interaction with other people's public content goes
     # through quoting it in your own threads instead. The frontend shows a
     # consent dialog before sending; this is the structural backstop.
+    # Under a public node of the user's own the reply takes the level the
+    # form sent (Peter, 2026-11-24), as in POST /textmode/from-node.
     if parent_id:
-        parent = Node.query.get(parent_id)
-        if (parent is not None
-                and parent.privacy_level == PrivacyLevel.PUBLIC
-                and privacy_level != PrivacyLevel.PUBLIC):
-            return jsonify({
-                "error": "Replies under public posts are public.",
-                "code": "public_reply_required",
-            }), 400
+        from backend.utils.public_reply_limits import (
+            public_reply_required_refusal)
+        err = public_reply_required_refusal(
+            current_user.id, Node.query.get(parent_id), privacy_level)
+        if err is not None:
+            return err
 
     # A public entry quotes only public nodes (Peter, 2026-11-12).
     if privacy_level == PrivacyLevel.PUBLIC:
@@ -947,7 +847,6 @@ def create_node():
         human_owner_id=current_user.id,
         parent_id=parent_id,
         node_type=node_type,
-        linked_node_id=linked_node_id,
         token_count=token_count,
         privacy_level=privacy_level,
         ai_usage=ai_usage
@@ -992,6 +891,26 @@ def create_node():
         "tip_id": parts[-1].id if parts else node.id
     }), 201
 
+
+# Who may read an entry, narrowest first: a setting later in either list
+# lets more people (privacy) or more AI use (AI usage) read it.
+_PRIVACY_REACH = ("private", "circles", "public")
+_AI_USAGE_REACH = ("none", "chat", "train")
+
+
+def _widens_access(node, data):
+    """Whether the edit request *data* sets the privacy or the AI usage of
+    *node* to one that lets more people or AI read it than now (#799
+    review: a form opened on an older text may narrow access to the
+    newer one, but not widen it)."""
+    def wider(levels, new, old):
+        return (new in levels and old in levels
+                and levels.index(new) > levels.index(old))
+    return (wider(_PRIVACY_REACH, data.get("privacy_level"),
+                  node.privacy_level)
+            or wider(_AI_USAGE_REACH, data.get("ai_usage"), node.ai_usage))
+
+
 # Update (edit) a node. (The node's prior content is saved in NodeVersion.)
 @nodes_bp.route("/<int:node_id>", methods=["PUT"])
 @login_required
@@ -1005,6 +924,33 @@ def update_node(node_id):
     new_content = data.get("content")
     if new_content is None:
         return jsonify({"error": "Content required for update"}), 400
+
+    # A checklist tick or row "+" (#795) and the edit form's Save name the
+    # text the page or the form was opened on: saved only while that is
+    # still the entry's text, so a page left open never puts its older
+    # text over a newer edit. The row is locked first, so two such saves
+    # from two tabs can't both pass the check. A Save whose text is the
+    # one it was opened on (only privacy or AI usage changed) has no text
+    # of its own to save: the entry keeps its text, whatever it is now.
+    from backend.utils.content_base import (
+        base_content_of, content_changed_response)
+    base_content, bad_base = base_content_of(data)
+    if bad_base is not None:
+        return bad_base
+    if base_content is not None:
+        node = Node.query.filter_by(id=node.id).populate_existing() \
+            .with_for_update().one()
+        stored = node.get_content()
+        if stored != base_content and (
+                new_content != base_content
+                or _widens_access(node, data)):
+            # A text made on an older version, or a setting that lets more
+            # people or AI read a text the form never showed (#799
+            # review): nothing is saved.
+            db.session.rollback()
+            return content_changed_response()
+        if new_content == base_content:
+            new_content = stored if stored is not None else new_content
 
     # Edits don't auto-split (re-parenting children mid-edit would be
     # surprising); above-cap content is rejected and the UI guides the
@@ -1042,6 +988,15 @@ def update_node(node_id):
                 "error": REPLY_IN_PROGRESS_MESSAGE,
                 "code": REPLY_IN_PROGRESS_CODE,
             }), 409
+        # Becoming public in someone else's thread counts as a public
+        # reply there.
+        if privacy_level == "public" and node.privacy_level != "public":
+            from backend.utils.public_reply_limits import (
+                public_reply_refusal)
+            err = public_reply_refusal(
+                current_user.id, node.parent_id, privacy_level)
+            if err is not None:
+                return err
         node.set_privacy_level(privacy_level)
         # Auto-unpin if node is made private
         if privacy_level == "private" and node.pinned_at is not None:
@@ -1112,9 +1067,12 @@ def update_node(node_id):
         ).delete()
 
     if content_changed:
-        # Sync context artifacts to match placeholders in new content
+        # Sync context artifacts to match placeholders in new content.
+        # Only placeholders the old text had and the new one lacks lose
+        # their pins: a tool read's pin on an AI reply stays (#786).
         from backend.utils.context_artifacts import sync_context_artifacts
-        sync_context_artifacts(node.id, node.user_id, new_content)
+        sync_context_artifacts(node.id, node.user_id, new_content,
+                               old_content=old_content)
 
         # Save the current version before update.
         version = NodeVersion(node_id=node.id)
@@ -1137,6 +1095,10 @@ def update_node(node_id):
         # edited text — chunk windowing and update gates sum this column.
         from backend.utils.tokens import approximate_token_count as _atc_upd
         node.token_count = _atc_upd(new_content)
+        # The :::share blocks saved from this node, and an AI proposal's
+        # pending share, follow the edited text (utils/share).
+        from backend.utils.share import sync_share_state_after_edit
+        sync_share_state_after_edit(node, old_content, new_content)
 
     # Optional cascade, chosen in the edit dialog when the node has replies:
     # the same privacy / AI-usage change applied to every alive reply below
@@ -1287,6 +1249,9 @@ def _focal_own_fields(node, viewer_id):
         # Pin-to-profile
         "pinned_at": iso_utc(node.pinned_at),
         "llm_model": node.llm_model,
+        # A message Loore prepared (a first reflection's first message):
+        # labelled Loore's, its stored model unchanged.
+        **by_loore_fields(node),
         "origin": node.origin,
         "llm_task_status": node.llm_task_status,
         # An audio upload is a placeholder until transcription finishes;
@@ -1313,7 +1278,7 @@ def _focal_own_fields(node, viewer_id):
         data["streaming_content"] = node.get_streaming_content()
     # Include tool call metadata for LLM nodes: in full for the reply's
     # owner, each action's name and outcome for anyone else.
-    if node.tool_calls_meta:
+    if node.tool_calls_meta_stored:
         from backend.utils.tool_meta import tool_calls_meta_for
         visible = tool_calls_meta_for(node, viewer_id)
         # A reply whose only entry was the app marker reads as a node
@@ -1342,6 +1307,25 @@ def _focal_own_fields(node, viewer_id):
             data["read_reply"] = True
             if (node.human_owner_id or node.user_id) == viewer_id:
                 data["read_window"] = read_window_fields(node.feed_render)
+                data["glean_source"] = "people"
+        elif (node.human_owner_id or node.user_id) == viewer_id:
+            # A news or World risks glean's reply (NEWS_GLEAN_V1): what it
+            # read, for the owner only (the counts follow their seen
+            # items), and which source it gleaned ("Glean again" repeats
+            # it).
+            from backend.utils.news_glean import news_window_fields
+            render = getattr(node, "news_render", None)
+            window = news_window_fields(render)
+            if window is not None:
+                if render.source == "world_risks":
+                    from backend.utils.world_risks import (
+                        world_risks_window_fields)
+                    data["world_risks_window"] = world_risks_window_fields(
+                        render)
+                    data["glean_source"] = "world_risks"
+                else:
+                    data["news_window"] = window
+                    data["glean_source"] = "news"
     return data
 
 
@@ -1358,7 +1342,7 @@ def _recommendation_fields(rec, item, counted):
     Loore's intro to the tweet (`intro_verdict`, #502), and
     `recommendation_kind` tells the card it is one: the card then shows
     the pick's own pair under it instead of the tweet's in its footer."""
-    from backend.utils.reference_log import KIND_READ, rated_before
+    from backend.utils.reference_log import PICK_KINDS, rated_before
     out = counted.get(rec.id)
     before = rated_before(rec, item)
     return {
@@ -1368,7 +1352,8 @@ def _recommendation_fields(rec, item, counted):
                           "at": iso_utc(before["at"])} if before else None),
         "recommendation_id": rec.id,
         "recommendation_kind": rec.kind,
-        "intro_verdict": rec.intro_verdict if rec.kind == KIND_READ else None,
+        # A news glean's pick ('news') has an intro too.
+        "intro_verdict": rec.intro_verdict if rec.kind in PICK_KINDS else None,
     }
 
 
@@ -1385,7 +1370,9 @@ def get_feed_picks(node_id):
     if owner_id != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
     from backend.utils.reference_log import outcomes
-    rows = (FeedPick.query.filter_by(node_id=node.id, kind="read")
+    from backend.utils.reference_log import PICK_KINDS
+    rows = (FeedPick.query.filter(FeedPick.node_id == node.id,
+                                  FeedPick.kind.in_(PICK_KINDS))
             .order_by(FeedPick.rank.asc()).all())
     counted = outcomes(rows)
     picks = []
@@ -1421,7 +1408,9 @@ def mark_feed_picks_read(node_id):
     from backend.utils.reference_log import ACTION_READ, record_action
     now = datetime.utcnow()
     read_at = {}
-    for row in FeedPick.query.filter_by(node_id=node.id, kind="read").all():
+    from backend.utils.reference_log import PICK_KINDS
+    for row in FeedPick.query.filter(FeedPick.node_id == node.id,
+                                     FeedPick.kind.in_(PICK_KINDS)).all():
         if row.item.read_at is None:
             record_action(row.item, ACTION_READ, node_id=node.id, at=now)
             row.item.read_at = now
@@ -1454,15 +1443,18 @@ def set_pick_verdict(node_id, item_id):
     does not have (or one hidden by a waiting deletion)."""
     from backend.models import ExternalItem, FeedPick
     from backend.routes.external import apply_item_feedback
-    from backend.utils.reference_log import KIND_READ
+    from backend.utils.reference_log import PICK_KINDS
     node = _visible_node(node_id)
     if node is None:
         return _node_not_found()
     if (node.human_owner_id or node.user_id) != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
-    pick = FeedPick.query.filter_by(
-        node_id=node.id, external_item_id=item_id, kind=KIND_READ,
-        user_id=current_user.id).first()
+    # A gleaning's pick, of tweets or (NEWS_GLEAN_V1) of news: the body's
+    # "tweet" key is the picked item's own verdict either way.
+    pick = FeedPick.query.filter(
+        FeedPick.node_id == node.id, FeedPick.external_item_id == item_id,
+        FeedPick.kind.in_(PICK_KINDS),
+        FeedPick.user_id == current_user.id).first()
     item = (ExternalItem.query.filter_by(id=item_id, user_id=current_user.id)
             .first() if pick is not None else None)
     if pick is None or item is None:
@@ -1539,7 +1531,11 @@ def get_node(node_id):
     from backend.utils.thread_tree import visible_child_counts
     ancestor_child_counts = visible_child_counts(
         [a.id for a in ancestor_nodes], current_user.id)
-    prefetch_deks(_render_set_ciphertexts(render_set))
+    from backend.utils.tool_record import sealed_parts
+    # The focal node's tool record goes to its owner in full.
+    prefetch_deks(_render_set_ciphertexts(render_set)
+                  + (sealed_parts([node])
+                     if is_node_owner(node, current_user.id) else []))
 
     # Build ancestors. Soft-deleted ancestors the viewer had pre-deletion
     # access to render as tombstones — without this the breadcrumb chain
@@ -1557,13 +1553,22 @@ def get_node(node_id):
     # taken here from content the loop decrypts anyway.
     read_prompt_above = False
     tombstone_below = False
+    # The chain node just below hangs under a prompt entry the viewer may
+    # not read, and is shown in its place (utils/public_threads): it is
+    # a child of this ancestor in the breadcrumb, though not in the count.
+    from backend.utils.public_threads import passes_through
+    prompt_below = False
+    chain_below = node
     for current in ancestor_nodes:
         status = serialize_node_status(current, current_user.id)
         # The count above skips deleted children, but the chain child just
         # below, when it is a tombstone in this breadcrumb, is visible.
         child_count = (ancestor_child_counts.get(current.id, 0)
-                       + (1 if tombstone_below else 0))
+                       + (1 if tombstone_below or prompt_below else 0))
         tombstone_below = bool(status and status.get("deleted"))
+        prompt_below = bool(status and status.get("inaccessible")
+                            and passes_through(current, chain_below))
+        chain_below = current
         if status is None:  # alive + accessible
             ancestor_content = current.get_content()
             if not read_prompt_above and (
@@ -1579,6 +1584,7 @@ def get_node(node_id):
                 "id": current.id,
                 "username": current.user.username if current.user else "Unknown",
                 "llm_model": current.llm_model,
+                **by_loore_fields(current),
                 "content": ancestor_content,
                 "preview": make_preview(ancestor_content),
                 "node_type": current.node_type,
@@ -1600,10 +1606,11 @@ def get_node(node_id):
                 _system_prompt_fields(current, current_user.id))
             ancestors.insert(0, ancestor_data)
         elif status.get("deleted"):
+            from backend.utils.privacy import shown_ai_usage_to
             ancestor_data = {
                 **status,
                 "child_count": child_count,
-                "ai_usage": current.ai_usage,
+                "ai_usage": shown_ai_usage_to(current),
                 "privacy_level": current.privacy_level,
             }
             ancestor_data.update(
@@ -1624,7 +1631,8 @@ def get_node(node_id):
         s = serialize_node_status(child, current_user.id)
         return s is not None and not s.get("inaccessible")
 
-    visible_children = [c for c in node.children if _child_visible(c)]
+    visible_children = [c for c in _children_shown(node, current_user.id)
+                        if _child_visible(c)]
 
     # Compute the focal node's effective owner so first-level children
     # carry the right parent_user_id without an N+1.
@@ -1664,7 +1672,8 @@ def get_node(node_id):
     # pre-selects it. The node's own ai_usage, except in the owner's read
     # thread, where the walk looks through the read (reply_ai_usage; only
     # there, so other threads pay no chain queries).
-    reply_usage = node.ai_usage or current_user.default_ai_usage
+    from backend.utils.privacy import shown_ai_usage_to
+    reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
     # An AI reply written from posts fetched from X is Chat by construction
     # (#689): the walk looks through it too.
     x_capped_reply = (node.node_type == "llm"
@@ -2156,6 +2165,11 @@ def get_audio_urls(node_id):
     # Only return URLs for files that actually exist on disk
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
+    if tts_url is None and _is_signup_question(node):
+        # The question an uninvited person's answer thread opens with:
+        # its speech is the one file made for everyone, when it is there.
+        from backend.utils.signup_reflection import question_audio_url
+        tts_url = question_audio_url()
     if own_only:
         # The recording only: no speech for an account without Voice mode.
         tts_url = None
@@ -2227,38 +2241,97 @@ def get_audio_chunks(node_id):
     # Duration from ffprobe is accurate; browser's audio.duration is not
     # for WebM files with continuous timestamps across chunks
     chunks = []
-    for f in chunk_files:
+    for f, duration in zip(chunk_files, _recorded_files_seconds(chunk_files)):
         # Strip .enc from filename for URL (media route handles .enc fallback)
         fname = f.name
         if fname.endswith('.enc'):
             fname = fname[:-4]
         url = f"/media/nodes/{node.user_id}/{node_id}/{fname}"
-        # For encrypted files, decrypt to temp file to get accurate duration
-        if f.name.endswith('.enc'):
-            temp_path = None
-            try:
-                temp_path = decrypt_file_to_temp(str(f))
-                duration = get_webm_duration(temp_path)
-                if duration is None:
-                    duration = 300.0
-            except Exception as e:
-                current_app.logger.warning(
-                    "Failed to get duration for encrypted chunk %s: %s",
-                    f.name, describe_exception(e))
-                duration = 300.0
-            finally:
-                if temp_path:
-                    try:
-                        os.unlink(temp_path)
-                    except OSError:
-                        pass
-        else:
-            duration = get_webm_duration(str(f))
-            if duration is None:
-                duration = 300.0
+        if duration is None:
+            duration = 300.0
         chunks.append({"url": url, "duration": duration})
 
     return jsonify({"chunks": chunks}), 200
+
+
+# Heuristic: how long a recorded file's length, measured for
+# /audio-chunks, is kept in Redis. The key holds the file's path, size and
+# modification time, so a file that changes is measured again; a
+# recording's files do not change once written. 30 days bounds the keys a
+# recording leaves; a key that expires or is lost costs one more
+# measurement of that file.
+AUDIO_SECONDS_KEPT_FOR = 30 * 24 * 60 * 60
+# Heuristic: how long a measurement that gave no length (ffprobe timed out
+# or stated none) is kept: a few minutes, so a busy moment does not fix a
+# file at the fallback length, while requests in between do not decrypt
+# and probe it again.
+AUDIO_SECONDS_UNKNOWN_KEPT_FOR = 5 * 60
+
+
+def _audio_seconds_key(f):
+    try:
+        st = f.stat()
+    except OSError:
+        return None
+    rel = f.relative_to(AUDIO_STORAGE_ROOT).as_posix()
+    return f"loore:audio_seconds:{rel}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _measure_recorded_file(f):
+    """The length ffprobe states for the recorded file *f* (decrypted to a
+    temporary file first when encrypted), or None. Raises when it cannot
+    be decrypted."""
+    if not f.name.endswith('.enc'):
+        return get_webm_duration(str(f))
+    temp_path = decrypt_file_to_temp(str(f))
+    try:
+        return get_webm_duration(temp_path)
+    finally:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+
+
+def _recorded_files_seconds(files):
+    """The length of each recorded file in *files* for /audio-chunks, in
+    order (None when it cannot be told). Each file is measured once
+    (decrypted and probed) and its length kept in Redis for
+    AUDIO_SECONDS_KEPT_FOR (utils/run_locks.keep_value), read back for
+    all files at once. A measurement that gave no length is kept for
+    AUDIO_SECONDS_UNKNOWN_KEPT_FOR only, and a file that could not be
+    decrypted is not kept: both are measured again. Without Redis every
+    file is measured, as before."""
+    from backend.utils import run_locks
+    keys = [_audio_seconds_key(f) for f in files]
+    present = [key for key in keys if key is not None]
+    kept = dict(zip(present, run_locks.kept_values(present)))
+    keeping = True
+    out = []
+    for f, key in zip(files, keys):
+        value = kept.get(key) if key is not None else None
+        if value is not None:
+            try:
+                out.append(float(value) if value else None)
+                continue
+            except ValueError:
+                pass
+        try:
+            seconds = _measure_recorded_file(f)
+        except Exception as e:
+            current_app.logger.warning(
+                "Failed to get duration for encrypted chunk %s: %s",
+                f.name, describe_exception(e))
+            out.append(None)
+            continue
+        if keeping and key is not None:
+            # Not tried again in this request once Redis is unreachable.
+            keeping = run_locks.keep_value(
+                key, "" if seconds is None else repr(seconds),
+                AUDIO_SECONDS_UNKNOWN_KEPT_FOR if seconds is None
+                else AUDIO_SECONDS_KEPT_FOR)
+        out.append(seconds)
+    return out
 
 
 @nodes_bp.route("/<int:node_id>/audio-download", methods=["GET"])
@@ -2274,10 +2347,14 @@ def download_audio(node_id):
                 'mp3' re-encodes the merged audio to MP3 for portability.
                 'webm' is accepted as a deprecated alias for 'original'
                 — it predates MP4 recording, when source was always WebM.
+
+    One download is prepared at a time per account, and at most
+    AUDIO_DOWNLOAD_SLOTS on the server; a request beyond those is
+    answered 429 (``download_busy``).
     """
-    from flask import send_file
     import subprocess
-    from backend.utils.webm_utils import concat_audio_files
+    from backend.utils.file_responses import send_temporary_file
+    from backend.utils.webm_utils import INPUT_FORMAT_ARGS, concat_audio_files
 
     fmt = request.args.get('format', 'original').lower()
     if fmt == 'webm':
@@ -2303,8 +2380,14 @@ def download_audio(node_id):
     if not chunk_files:
         return jsonify({"error": "No audio files found"}), 404
 
+    holds = _take_audio_download_holds(current_user.id)
+    if holds is None:
+        return jsonify({"error": AUDIO_DOWNLOAD_BUSY_TEXT,
+                        "code": "download_busy"}), 429
+
     # Decrypt encrypted files to temp paths
     temp_files = []
+    handed_off = False
     try:
         decrypted_paths = []
         for f in chunk_files:
@@ -2343,7 +2426,7 @@ def download_audio(node_id):
             os.close(mp3_fd)
             temp_files.append(mp3_path)
             result = subprocess.run(
-                ['ffmpeg', '-y', '-i', merged_path,
+                ['ffmpeg', '-y', *INPUT_FORMAT_ARGS, '-i', merged_path,
                  '-c:a', 'libmp3lame', '-q:a', '2', mp3_path],
                 capture_output=True, text=True, timeout=120,
             )
@@ -2354,35 +2437,77 @@ def download_audio(node_id):
             mimetype = 'audio/mpeg'
             ext = 'mp3'
 
-        resp = send_file(
-            output_path, mimetype=mimetype,
-            as_attachment=True,
+        # The decrypted copies and the intermediate merge go now; the
+        # output's name goes as soon as it is open (send_temporary_file),
+        # and the holds end when the response does.
+        temp_files.remove(output_path)
+        _end_audio_download(temp_files, [])
+        temp_files = [output_path]
+        resp = send_temporary_file(
+            output_path, on_close=lambda: _end_audio_download([], holds),
+            mimetype=mimetype, as_attachment=True,
             download_name=f'node-{node_id}-recording.{ext}',
         )
-
-        @resp.call_on_close
-        def cleanup():
-            for tmp in temp_files:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-
+        handed_off = True
         return resp
 
-    except Exception:
-        for tmp in temp_files:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        raise
+    finally:
+        # Every other way out (an error, a failed conversion).
+        if not handed_off:
+            _end_audio_download(temp_files, holds)
+
+
+# Heuristics: how many merged recording downloads (audio-download) are
+# prepared at once. Each decrypts the whole recording and runs ffmpeg over
+# all of it; a four-hour iPhone recording passes through about 1.4 GB of
+# WAV on disk. One per account: a person downloads or listens to one
+# recording at a time, and the apps fetch it once per listen. Two on the
+# server: downloads of recordings are rare and most take seconds.
+AUDIO_DOWNLOAD_SLOTS = 2
+# How long a download's holds last when the request that took them never
+# ends them (its worker was killed): longer than one merge's ffmpeg time
+# limits together (600 s to decode, 600 s to encode, 120 s to MP3).
+AUDIO_DOWNLOAD_HOLD_SECONDS = 30 * 60
+AUDIO_DOWNLOAD_BUSY_TEXT = ("Another download of a recording is being "
+                            "prepared. Please try again in a few minutes.")
+
+
+def _take_audio_download_holds(user_id):
+    """The holds a merged download takes (utils/run_locks): its account's
+    and one of AUDIO_DOWNLOAD_SLOTS. None when the account's is taken or
+    every slot is (nothing is held then). Without Redis every hold is
+    granted, unlocked, as for the run locks."""
+    from uuid import uuid4
+    from backend.utils.run_locks import RunLock
+    token = uuid4().hex
+    own = RunLock(f"loore:audio_download:user:{user_id}", token,
+                  AUDIO_DOWNLOAD_HOLD_SECONDS)
+    if not own.acquire():
+        return None
+    for slot in range(AUDIO_DOWNLOAD_SLOTS):
+        held = RunLock(f"loore:audio_download:slot:{slot}", token,
+                       AUDIO_DOWNLOAD_HOLD_SECONDS)
+        if held.acquire():
+            return [own, held]
+    own.release()
+    return None
+
+
+def _end_audio_download(temp_files, holds):
+    """A merged download is over: its temporary files go and its holds
+    are released."""
+    for tmp in temp_files:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    for held in holds:
+        held.release()
 
 
 @nodes_bp.route("/<int:node_id>/tts", methods=["POST"])
 @login_required
 @voice_mode_required
-@require_spend_headroom
 def generate_tts(node_id):
     """Trigger (mock) TTS generation for the node.
 
@@ -2391,6 +2516,11 @@ def generate_tts(node_id):
     `202 Accepted` (if generation was triggered) or `200 OK` (if it already
     exists). The user must be able to see the node (404 otherwise); the
     speech is billed to them.
+
+    Speech that exists, or is already being made, is answered whatever the
+    account's spend cap: it costs nothing more (a first letters' first
+    message made ahead plays at the press, utils/first_reflection). Only a
+    new run is refused for a capped account (402).
     """
     node = _visible_node(node_id)
     if node is None:
@@ -2405,6 +2535,17 @@ def generate_tts(node_id):
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
 
+    # The question an uninvited person's answer thread opens with: its
+    # speech is one file made once for everyone, never a speech request.
+    if _is_signup_question(node):
+        from backend.utils.signup_reflection import question_audio_url
+        url = question_audio_url()
+        if url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": url}), 200
+        return jsonify({"error": QUESTION_NO_AUDIO,
+                        "code": "question_audio_missing"}), 409
+
     # Already in progress (e.g. triggered by server-side LLM chain)?
     if node.tts_task_status in ('pending', 'processing'):
         current_app.logger.info(
@@ -2418,10 +2559,18 @@ def generate_tts(node_id):
             "node_id": node.id
         }), 202
 
+    # A new run is spent on the account: not past its cap.
+    from backend.utils.spend import spend_cap_response, user_is_capped
+    if user_is_capped(current_user):
+        return spend_cap_response(current_user)
+
     # New speech sends the text to a model: not for a node whose
-    # ai_usage is 'none', a model's reply included.
-    if not speech_allowed(node):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # ai_usage is 'none', a model's reply included, nor where the owner's
+    # or the asking account's Default AI usage is None (Peter,
+    # 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(node, current_user):
+        return jsonify({"error": speech_refused_message(
+            node, current_user)}), 403
 
     # Check if OpenAI API key is configured
     api_key = get_openai_chat_key(current_app.config)
@@ -2431,10 +2580,21 @@ def generate_tts(node_id):
     # Enqueue async TTS generation task
     from backend.tasks.tts import generate_tts_audio
 
-    # Set initial task status
-    node.tts_task_status = 'pending'
-    node.tts_task_progress = 0
-    db.session.commit()
+    # Set initial task status: a conditional UPDATE, so of requests at the
+    # same moment one queues the task (the check above read the status
+    # earlier in this request).
+    from backend.utils.audio_storage import claim_tts_start
+    if not claim_tts_start(Node, node.id):
+        db.session.refresh(node)
+        if node.audio_tts_url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": node.audio_tts_url}), 200
+        return jsonify({
+            "message": "TTS generation already in progress",
+            "task_id": node.tts_task_id,
+            "status": node.tts_task_status,
+            "node_id": node.id
+        }), 202
 
     # Enqueue task
     task = generate_tts_audio.delay(node.id, str(AUDIO_STORAGE_ROOT), requesting_user_id=current_user.id)
@@ -2545,12 +2705,18 @@ def get_llm_status(node_id):
                     'failed', 'cancelled'):
                 # A task that returned after marking its node failed or
                 # cancelled (spend cap, a withdrawn batch) keeps that.
-                node.llm_task_status = 'completed'
-                db.session.commit()
-                # Get the created node ID from task result
+                # Written on the owner's poll only; the task itself marks
+                # the node completed too.
+                if is_node_owner(node, current_user.id):
+                    node.llm_task_status = 'completed'
+                    db.session.commit()
+                # Get the created node ID from task result. Its text goes
+                # only to a user who may read that node itself: the final
+                # node of a multi-step reply is private until shared.
                 if task.result and 'llm_node_id' in task.result:
                     llm_node = Node.query.get(task.result['llm_node_id'])
-                    if llm_node:
+                    if llm_node and can_user_access_node(
+                            llm_node, current_user.id):
                         created_node = {
                             "id": llm_node.id,
                             "content": llm_node.get_content(),
@@ -2607,7 +2773,7 @@ def get_llm_status(node_id):
 
     # Include tool call metadata if present: in full for the reply's
     # owner, each action's name and outcome for anyone else.
-    if node.tool_calls_meta:
+    if node.tool_calls_meta_stored:
         from backend.utils.tool_meta import tool_calls_meta_for
         visible = tool_calls_meta_for(node, current_user.id)
         if visible:
@@ -2731,6 +2897,100 @@ def _invalid_upload_id():
     return jsonify({"error": "Invalid upload_id"}), 400
 
 
+def _upload_declaration_error(filesize, total_chunks):
+    """The answer for an init whose file size or piece count no upload can
+    have (utils/recording_limits), or None."""
+    from backend.utils.recording_limits import (
+        MAX_UPLOAD_CHUNK_BYTES, MAX_UPLOAD_CHUNKS, int_in_range,
+    )
+    if isinstance(filesize, bool) or not isinstance(filesize, int) \
+            or filesize < 1:
+        return jsonify({"error": "Invalid filesize",
+                        "code": "invalid_upload_size"}), 400
+    if filesize > MAX_AUDIO_BYTES:
+        return jsonify({"error": "File too large",
+                        "code": "file_too_large"}), 413
+    fewest = -(-filesize // MAX_UPLOAD_CHUNK_BYTES)
+    if int_in_range(total_chunks, fewest,
+                    min(filesize, MAX_UPLOAD_CHUNKS)) is None:
+        return jsonify({"error": "Invalid total_chunks",
+                        "code": "invalid_upload_size"}), 400
+    return None
+
+
+def _fail_unfinished_upload(chunk_dir):
+    """The app reports an upload failed (/upload/cleanup): its entry, still
+    waiting for its file, ends ``failed``, so it no longer counts among the
+    account's uploads in progress (utils/recording_limits)."""
+    import json
+    from backend.utils.recording_limits import UPLOAD_FAILED_TEXT
+    try:
+        with open(chunk_dir / "metadata.json") as f:
+            node_id = json.load(f).get("node_id")
+        node = db.session.get(Node, int(node_id))
+    except (OSError, ValueError, TypeError):
+        return
+    if (node is None or node.user_id != current_user.id
+            or node.transcription_status != "pending"
+            or node.audio_original_url is not None):
+        return
+    node.transcription_status = "failed"
+    node.transcription_error = UPLOAD_FAILED_TEXT
+    db.session.commit()
+
+
+def _hand_upload_to_transcription(node):
+    """A finalized upload is handed to transcription: renewed, so it counts
+    until its transcript is in (utils/recording_limits.UPLOAD_COUNTS_FOR).
+    Its measured seconds were set with its file (pending_audio_seconds). An
+    upload accepted at its start is transcribed, as a recording is
+    (#341)."""
+    node.upload_activity_at = datetime.utcnow()
+    db.session.commit()
+
+
+def _upload_chunk_too_large():
+    return jsonify({"error": "This piece of the file is larger than Loore "
+                             "accepts.",
+                    "code": "chunk_too_large"}), 413
+
+
+def _uploaded_bytes(chunk_dir, leave_out=None):
+    """Bytes of the pieces an upload has stored (chunk_NNNN), without the
+    piece *leave_out* (the copy a re-sent piece replaces)."""
+    total = 0
+    for path in chunk_dir.glob("chunk_*"):
+        if path.name == leave_out:
+            continue
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+# The entry's transcription error when its upload did not arrive as its
+# init announced.
+UPLOAD_SIZE_MISMATCH_TEXT = (
+    "The file did not arrive complete. Please upload it again.")
+
+
+def _upload_size_mismatch(chunk_dir, node, upload_id):
+    """Refuse a finalize whose pieces do not add up to the announced file:
+    the pieces and their folder go, and the entry's transcription ends
+    failed with UPLOAD_SIZE_MISMATCH_TEXT."""
+    import shutil
+    current_app.logger.warning(
+        "Upload %s refused at finalize: its pieces do not match the size "
+        "its init announced", upload_id)
+    shutil.rmtree(chunk_dir, ignore_errors=True)
+    node.transcription_status = "failed"
+    node.transcription_error = UPLOAD_SIZE_MISMATCH_TEXT
+    db.session.commit()
+    return jsonify({"error": UPLOAD_SIZE_MISMATCH_TEXT,
+                    "code": "upload_size_mismatch"}), 400
+
+
 @nodes_bp.route("/upload/init", methods=["POST"])
 @login_required
 @require_spend_headroom
@@ -2740,6 +3000,15 @@ def init_chunked_upload():
     Creates a placeholder node and prepares for chunk reception. A capped
     user gets 402 before the node exists (#341); the chunks and finalize of
     an upload accepted here are not cap-checked.
+
+    ``filesize`` must be a whole number of bytes up to MAX_AUDIO_BYTES (413
+    ``file_too_large`` above it), and ``total_chunks`` a count its pieces
+    can come in: at least the pieces of MAX_UPLOAD_CHUNK_BYTES the file
+    needs, at most MAX_UPLOAD_CHUNKS and never more than the file has
+    bytes (400 ``invalid_upload_size`` otherwise; utils/recording_limits).
+    The chunks and finalize hold the upload to both.
+    429 ``too_many_uploads`` while MAX_UPLOADS_IN_PROGRESS uploads of the
+    account wait for their transcript.
 
     Request body:
     {
@@ -2765,7 +3034,10 @@ def init_chunked_upload():
     total_chunks = data.get("total_chunks")
     upload_id = data.get("upload_id")
     parent_id = data.get("parent_id")
-    node_type = data.get("node_type", "user")
+    # What a client creates is its own writing: "llm" and "link"
+    # nodes are made by the server (create_llm_placeholder, the /link
+    # route), whatever node_type a request names.
+    node_type = "user"
 
     # Get privacy settings (with defaults)
     privacy_level = data.get("privacy_level", PrivacyLevel.PRIVATE)
@@ -2782,9 +3054,16 @@ def init_chunked_upload():
     if not _allowed_file(filename):
         return jsonify({"error": "Unsupported file type"}), 415
 
-    # Validate file size
-    if filesize > MAX_AUDIO_BYTES:
-        return jsonify({"error": "File too large"}), 413
+    # Validate file size and the pieces it is sent in
+    err = _upload_declaration_error(filesize, total_chunks)
+    if err is not None:
+        return err
+    # Other uploads of the account still wait for their transcript
+    # (utils/recording_limits).
+    from backend.utils.recording_limits import too_many_uploads_response
+    too_many = too_many_uploads_response(current_user.id)
+    if too_many is not None:
+        return too_many
 
     # Validate privacy settings
     if not validate_privacy_level(privacy_level):
@@ -2794,13 +3073,18 @@ def init_chunked_upload():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Finalize asks again (the entry can be edited meanwhile).
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
     # Race A guard: lock parent and reject if soft-deleted.
     from backend.utils.node_deletion import assert_parent_alive
     err = assert_parent_alive(parent_id)
+    if err is not None:
+        return err
+    # A day's public replies under other people's posts.
+    from backend.utils.public_reply_limits import public_reply_refusal
+    err = public_reply_refusal(current_user.id, parent_id, privacy_level)
     if err is not None:
         return err
 
@@ -2819,6 +3103,7 @@ def init_chunked_upload():
 
     # Create placeholder node
     placeholder_text = "[Voice note – upload in progress]"
+    from backend.utils.recording_limits import upload_start_refusal
     from backend.utils.tokens import approximate_token_count as _atc3
     node = Node(
         user_id=current_user.id,
@@ -2826,11 +3111,16 @@ def init_chunked_upload():
         parent_id=system_node.id if system_node else parent_id,
         node_type=node_type,
         transcription_status='pending',
+        upload_activity_at=datetime.utcnow(),
         privacy_level=privacy_level,
         ai_usage=ai_usage,
         token_count=_atc3(placeholder_text),
     )
     node.set_content(placeholder_text)
+    # Counted again under the account's lock right before the insert.
+    refused = upload_start_refusal(current_user.id)
+    if refused is not None:
+        return refused
     db.session.add(node)
     db.session.commit()
 
@@ -2871,6 +3161,7 @@ def init_chunked_upload():
 
 
 @nodes_bp.route("/upload/chunk", methods=["POST"])
+@body_limit(MAX_UPLOAD_CHUNK_BYTES + FORM_OVERHEAD_BYTES)
 @login_required
 def upload_chunk():
     """Receive and store a single chunk.
@@ -2880,7 +3171,22 @@ def upload_chunk():
     - chunk_index: integer
     - upload_id: string
     - node_id: integer
+
+    Held to what the init announced (utils/recording_limits): the index
+    must be one of its pieces (400 ``chunk_index_out_of_range``) and the
+    node its entry (400 ``upload_mismatch``); a piece over
+    MAX_UPLOAD_CHUNK_BYTES (413 ``chunk_too_large``), or one that would take
+    the pieces past the announced file size (413 ``upload_too_large``), is
+    not stored. A re-sent piece replaces its earlier copy. An upload
+    with no activity for UPLOAD_COUNTS_FOR takes no more pieces (410
+    ``upload_expired``).
     """
+    from backend.utils.recording_limits import (
+        MAX_UPLOAD_CHUNK_BYTES, body_too_large,
+    )
+    # Larger than a piece can be: refused before the body is read.
+    if body_too_large(MAX_UPLOAD_CHUNK_BYTES):
+        return _upload_chunk_too_large()
     if "chunk" not in request.files:
         return jsonify({"error": "Missing chunk file"}), 400
 
@@ -2909,16 +3215,51 @@ def upload_chunk():
     # Save chunk
     if not chunk_dir.exists():
         return jsonify({"error": "Upload session not found"}), 404
+    # An upload that no longer counts takes no more pieces
+    # (utils/recording_limits.UPLOAD_COUNTS_FOR).
+    from backend.utils.recording_limits import (
+        UPLOAD_EXPIRED_TEXT, upload_expired,
+    )
+    if upload_expired(node):
+        return jsonify({"error": UPLOAD_EXPIRED_TEXT,
+                        "code": "upload_expired"}), 410
 
-    chunk_path = chunk_dir / f"chunk_{chunk_index:04d}"
-    chunk_file.save(chunk_path)
-
-    # Update metadata
     import json
     metadata_path = chunk_dir / "metadata.json"
     with open(metadata_path, "r") as f:
         metadata = json.load(f)
+    if metadata.get("node_id") != node_id:
+        return jsonify({"error": "This piece belongs to another upload",
+                        "code": "upload_mismatch"}), 400
+    if not 0 <= chunk_index < metadata["total_chunks"]:
+        return jsonify({"error": "This upload has no such piece",
+                        "code": "chunk_index_out_of_range"}), 400
 
+    # Stored under a name of its own, measured, then moved into place: a
+    # piece too large never replaces a good copy, and a re-sent piece's
+    # earlier copy is not counted twice.
+    import uuid
+    chunk_name = f"chunk_{chunk_index:04d}"
+    staged = chunk_dir / f"upload-{uuid.uuid4().hex}"
+    chunk_file.save(staged)
+    size = staged.stat().st_size
+    if size > MAX_UPLOAD_CHUNK_BYTES:
+        staged.unlink(missing_ok=True)
+        return _upload_chunk_too_large()
+    if _uploaded_bytes(chunk_dir, leave_out=chunk_name) + size \
+            > metadata["filesize"]:
+        staged.unlink(missing_ok=True)
+        return jsonify({
+            "error": "The pieces are larger than the file announced",
+            "code": "upload_too_large",
+        }), 413
+    os.replace(staged, chunk_dir / chunk_name)
+    # A piece renews the upload (utils/recording_limits.touch_upload).
+    from backend.utils.recording_limits import touch_upload
+    touch_upload(node.id)
+    db.session.commit()
+
+    # Update metadata
     if chunk_index not in metadata["uploaded_chunks"]:
         metadata["uploaded_chunks"].append(chunk_index)
         metadata["uploaded_chunks"].sort()
@@ -2951,6 +3292,16 @@ def finalize_chunked_upload():
     }
 
     Returns: node info (same as create_node endpoint)
+
+    An upload whose pieces do not add up to the size its init announced
+    is refused (400 ``upload_size_mismatch``): its pieces and the
+    assembled file are deleted, and its entry's transcription ends
+    ``failed`` (UPLOAD_SIZE_MISMATCH_TEXT). 400 ``upload_mismatch`` for a
+    node that is not the upload's entry.
+
+    An upload accepted at its start (where the monthly usage limit is
+    asked) is transcribed, as a recording is (#341); one with no activity
+    for UPLOAD_COUNTS_FOR is not finalized (410 ``upload_expired``).
     """
     data = request.get_json() or {}
     upload_id = data.get("upload_id")
@@ -2980,6 +3331,18 @@ def finalize_chunked_upload():
     metadata_path = chunk_dir / "metadata.json"
     with open(metadata_path, "r") as f:
         metadata = json.load(f)
+    if metadata.get("node_id") != node_id:
+        return jsonify({"error": "This entry belongs to another upload",
+                        "code": "upload_mismatch"}), 400
+    # An upload with no activity for a day is not finalized either
+    # (utils/recording_limits.UPLOAD_COUNTS_FOR): its start was checked
+    # against the usage limit a day ago.
+    from backend.utils.recording_limits import (
+        UPLOAD_EXPIRED_TEXT, upload_expired,
+    )
+    if upload_expired(node):
+        return jsonify({"error": UPLOAD_EXPIRED_TEXT,
+                        "code": "upload_expired"}), 410
 
     # Verify all chunks received
     expected_chunks = list(range(metadata["total_chunks"]))
@@ -2989,6 +3352,21 @@ def finalize_chunked_upload():
             "error": "Incomplete upload",
             "missing_chunks": list(missing)
         }), 400
+    # The pieces must hold the file the init announced, no more, no less;
+    # checked before anything is assembled.
+    if _uploaded_bytes(chunk_dir) != metadata["filesize"]:
+        return _upload_size_mismatch(chunk_dir, node, upload_id)
+
+    # One finalize of an upload goes on: the one that moves its pieces'
+    # folder aside. Another one (sent twice at once, or again while the
+    # first runs) finds no folder and gets the answer a finalize sent after
+    # the upload finished gets.
+    unclaimed = chunk_dir
+    chunk_dir = unclaimed.with_name(unclaimed.name + ".finalizing")
+    try:
+        os.rename(unclaimed, chunk_dir)
+    except OSError:
+        return jsonify({"error": "Upload session not found"}), 404
 
     # Reassemble chunks
     filename = metadata["filename"]
@@ -2997,47 +3375,72 @@ def finalize_chunked_upload():
     target_dir = AUDIO_STORAGE_ROOT / f"user/{current_user.id}/node/{node.id}"
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / f"original.{ext}"
+    # Assembled and measured under a name of its own; it reaches
+    # target_path once encrypted.
+    import uuid
+    staged = target_dir / f"original-upload-{uuid.uuid4().hex}.{ext}"
 
     current_app.logger.info(f"Reassembling {metadata['total_chunks']} chunks for upload {upload_id}")
 
-    # Combine chunks into final file
-    with open(target_path, "wb") as outfile:
-        for chunk_index in range(metadata["total_chunks"]):
-            chunk_path = chunk_dir / f"chunk_{chunk_index:04d}"
-            with open(chunk_path, "rb") as infile:
-                outfile.write(infile.read())
+    try:
+        # Combine chunks into final file
+        with open(staged, "wb") as outfile:
+            for chunk_index in range(metadata["total_chunks"]):
+                chunk_path = chunk_dir / f"chunk_{chunk_index:04d}"
+                with open(chunk_path, "rb") as infile:
+                    outfile.write(infile.read())
 
-    # Verify file size
-    final_size = target_path.stat().st_size
-    if final_size != metadata["filesize"]:
-        current_app.logger.error(
-            f"File size mismatch for upload {upload_id}: "
-            f"expected {metadata['filesize']}, got {final_size}"
+        # Verify file size
+        final_size = staged.stat().st_size
+        if final_size != metadata["filesize"]:
+            staged.unlink(missing_ok=True)
+            return _upload_size_mismatch(chunk_dir, node, upload_id)
+
+        # Measured before it is encrypted: its seconds count toward the
+        # account's usage at a start until its cost is recorded
+        # (utils/recording_limits.pending_audio_seconds).
+        # Written in this transaction (an UPDATE, so a re-read of the
+        # entry keeps it) and committed below with the file's URL, before
+        # the transcription is queued; `updated_at` stays (not an edit).
+        from backend.utils.recording_limits import finalized_upload_seconds
+        Node.query.filter(Node.id == node.id).update(
+            {Node.audio_pending_seconds: finalized_upload_seconds(staged),
+             Node.updated_at: Node.updated_at},
+            synchronize_session=False)
+
+        # Encrypt the assembled audio file at rest (URL stored without .enc)
+        from backend.utils.encryption import encrypt_file_atomically
+        encrypt_file_atomically(staged, target_path)
+
+        # No AI means no AI (#665): init refused an entry set to None, but
+        # the entry can be set to None while its chunks upload (read again
+        # now, after the reassembly). The audio is kept and not
+        # transcribed; the entry and its transcription status say why.
+        db.session.refresh(node)
+        from backend.utils.recording_ai_usage import (
+            mark_not_transcribed, node_may_transcribe,
         )
-        # Don't fail - continue with transcription
+        transcribe = node_may_transcribe(node)
 
-    # Encrypt the assembled audio file at rest (URL stored without .enc)
-    encrypt_file(str(target_path))
-
-    # No AI means no AI (#665): init refused an entry set to None, but the
-    # entry can be set to None while its chunks upload (read again now,
-    # after the reassembly). The audio is kept and not transcribed; the
-    # entry and its transcription status say why.
-    db.session.refresh(node)
-    from backend.utils.recording_ai_usage import (
-        mark_not_transcribed, may_transcribe,
-    )
-    transcribe = may_transcribe(node.ai_usage)
-
-    # Update node with audio info
-    rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
-    node.audio_original_url = f"/media/{rel_path.as_posix()}"
-    node.audio_mime_type = f"audio/{ext}"
-    if transcribe:
-        node.set_content("[Voice note – transcription pending]")
-    else:
-        mark_not_transcribed(node, metadata["filename"])
-    db.session.commit()
+        # Update node with audio info
+        rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
+        node.audio_original_url = f"/media/{rel_path.as_posix()}"
+        node.audio_mime_type = f"audio/{ext}"
+        if transcribe:
+            node.set_content("[Voice note – transcription pending]")
+        else:
+            mark_not_transcribed(node, metadata["filename"])
+        db.session.commit()
+    except BaseException:
+        # Not finished: the pieces go back, so the upload can be finalized
+        # again.
+        staged.unlink(missing_ok=True)
+        if chunk_dir.exists():
+            try:
+                os.rename(chunk_dir, unclaimed)
+            except OSError:
+                pass
+        raise
 
     # Clean up chunks
     import shutil
@@ -3048,6 +3451,7 @@ def finalize_chunked_upload():
         current_app.logger.warning(
             "Failed to clean up chunks for upload %s: %s",
             upload_id, describe_exception(e))
+    _hand_upload_to_transcription(node)
 
     # Enqueue transcription task
     api_key = get_openai_chat_key(current_app.config)
@@ -3078,7 +3482,10 @@ def finalize_chunked_upload():
 @nodes_bp.route("/upload/cleanup", methods=["POST"])
 @login_required
 def cleanup_chunked_upload():
-    """Clean up a failed/cancelled chunked upload.
+    """Clean up a failed/cancelled chunked upload. Its entry, still waiting
+    for its file, ends ``failed`` (UPLOAD_FAILED_TEXT), so it no longer
+    counts among the account's uploads in progress
+    (utils/recording_limits).
 
     Request body:
     {
@@ -3096,6 +3503,7 @@ def cleanup_chunked_upload():
 
     if chunk_dir.exists():
         import shutil
+        _fail_unfinished_upload(chunk_dir)
         try:
             shutil.rmtree(chunk_dir)
             current_app.logger.info(f"Cleaned up failed upload {upload_id}")
@@ -3141,7 +3549,10 @@ def init_streaming_transcription():
     data = request.get_json() or {}
 
     parent_id = data.get("parent_id")
-    node_type = data.get("node_type", "user")
+    # What a client creates is its own writing: "llm" and "link"
+    # nodes are made by the server (create_llm_placeholder, the /link
+    # route), whatever node_type a request names.
+    node_type = "user"
     privacy_level = data.get("privacy_level", PrivacyLevel.PRIVATE)
     ai_usage = data.get("ai_usage", AIUsage.NONE)
     chunk_interval_ms = data.get("chunk_interval_ms", 300000)  # Default 5 minutes
@@ -3154,7 +3565,7 @@ def init_streaming_transcription():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Each chunk asks again.
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3163,6 +3574,19 @@ def init_streaming_transcription():
     err = assert_parent_alive(parent_id)
     if err is not None:
         return err
+    # A day's public replies under other people's posts.
+    from backend.utils.public_reply_limits import public_reply_refusal
+    err = public_reply_refusal(current_user.id, parent_id, privacy_level)
+    if err is not None:
+        return err
+    # This path's recordings wait for their transcript as entries, counted
+    # with the uploads (utils/recording_limits).
+    from backend.utils.recording_limits import (
+        too_many_uploads_response, upload_start_refusal,
+    )
+    too_many = too_many_uploads_response(current_user.id)
+    if too_many is not None:
+        return too_many
 
     # Generate session ID
     import uuid
@@ -3177,6 +3601,7 @@ def init_streaming_transcription():
         parent_id=parent_id,
         node_type=node_type,
         transcription_status='processing',
+        upload_activity_at=datetime.utcnow(),
         streaming_transcription=True,
         streaming_session_id=session_id,
         streaming_total_chunks=None,  # Unknown until recording stops
@@ -3186,6 +3611,10 @@ def init_streaming_transcription():
         token_count=_atc4(placeholder_text),
     )
     node.set_content(placeholder_text)
+    # Counted again under the account's lock right before the insert.
+    refused = upload_start_refusal(current_user.id)
+    if refused is not None:
+        return refused
     db.session.add(node)
     db.session.commit()
 
@@ -3207,6 +3636,7 @@ def init_streaming_transcription():
 
 
 @nodes_bp.route("/<int:node_id>/audio-chunk", methods=["POST"])
+@body_limit(MAX_STREAMING_CHUNK_BYTES + FORM_OVERHEAD_BYTES)
 @login_required
 def upload_audio_chunk(node_id):
     """Upload an audio chunk for streaming transcription.
@@ -3236,6 +3666,19 @@ def upload_audio_chunk(node_id):
     if not node.streaming_transcription:
         return jsonify({"error": "Node is not in streaming transcription mode"}), 400
 
+    # The limits on one recording (utils/recording_limits), as on the
+    # draft path.
+    from backend.utils import recording_limits as limits
+    if limits.body_too_large(limits.MAX_STREAMING_CHUNK_BYTES):
+        return jsonify({"error": "This part of the recording is larger than "
+                                 "Loore accepts.",
+                        "code": "chunk_too_large"}), 413
+    # A recording on this path idle for UPLOAD_COUNTS_FOR
+    # takes no more audio.
+    if limits.upload_expired(node):
+        return jsonify({"error": "This recording has ended.",
+                        "code": "recording_expired"}), 410
+
     # Get form data
     if "chunk" not in request.files:
         return jsonify({"error": "Missing chunk file"}), 400
@@ -3253,6 +3696,11 @@ def upload_audio_chunk(node_id):
         chunk_index = int(chunk_index)
     except ValueError:
         return jsonify({"error": "Invalid chunk_index"}), 400
+    if chunk_index < 0:
+        return jsonify({"error": "Invalid chunk_index"}), 400
+    if chunk_index >= limits.MAX_STREAMING_CHUNKS:
+        return jsonify({"error": limits.LONGEST_RECORDING_TEXT,
+                        "code": "chunk_index_out_of_range"}), 400
 
     # Verify session ID matches
     if node.streaming_session_id != session_id:
@@ -3266,7 +3714,24 @@ def upload_audio_chunk(node_id):
 
     chunk_filename = f"chunk_{chunk_index:04d}.webm"
     chunk_path = chunk_dir / chunk_filename
-    chunk_file.save(chunk_path)
+    import uuid
+    staged = chunk_dir / f"upload-{uuid.uuid4().hex}.webm"
+    chunk_file.save(staged)
+    size = staged.stat().st_size
+    if size > limits.MAX_STREAMING_CHUNK_BYTES or (
+            limits.stored_bytes(chunk_dir, {chunk_filename,
+                                            f"{chunk_filename}.enc"}) + size
+            > limits.MAX_STREAMING_SESSION_BYTES):
+        staged.unlink(missing_ok=True)
+        too_large = size > limits.MAX_STREAMING_CHUNK_BYTES
+        return jsonify({
+            "error": ("This part of the recording is larger than Loore "
+                      "accepts." if too_large else
+                      "This recording is larger than Loore accepts."),
+            "code": "chunk_too_large" if too_large else "recording_too_large",
+        }), 413
+    os.replace(staged, chunk_path)
+    limits.touch_upload(node.id)
 
     # Encrypt the audio chunk at rest
     encrypted_path = encrypt_file(str(chunk_path))
@@ -3305,9 +3770,9 @@ def upload_audio_chunk(node_id):
     # No AI means no AI (#665): the entry may have been set to None since
     # the recording started. The chunk stays stored and is not queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, may_transcribe,
+        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, node_may_transcribe,
     )
-    if not may_transcribe(node.ai_usage):
+    if not node_may_transcribe(node):
         mark_chunks_not_transcribed([transcript_chunk])
         db.session.commit()
         current_app.logger.info(

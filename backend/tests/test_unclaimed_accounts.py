@@ -180,6 +180,9 @@ SIGNALS = {
     "signed in with X": lambda u: setattr(u, "twitter_handle", "alicebirds"),
     "answered the tweet seed": lambda u: setattr(u, "prefill_consent", "yes"),
     "chose a Glean setting": lambda u: setattr(u, "glean_enabled", False),
+    "turned craft mode on": lambda u: setattr(u, "craft_mode", True),
+    "turned public sharing on": lambda u: setattr(
+        u, "public_sharing_enabled", True),
     "changed a default": lambda u: setattr(u, "default_ai_usage", "none"),
     "asked to change the email": lambda u: setattr(u, "pending_email", "a@b.c"),
     "an entry written in Loore": lambda u: _own_entry(u),
@@ -250,6 +253,11 @@ CONTROLS = {
     # A loader copies the time zone from a bundle; the browser's report
     # cannot be told apart from it.
     "a time zone": lambda u: setattr(u, "timezone", "Europe/Prague"),
+    # On for new accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on, and
+    # switched on by `flask external-references-on` (Peter, 2026-12-11:
+    # "a bad choice, tying these two unrelated things together").
+    "External references on": lambda u: setattr(
+        u, "external_content_enabled", True),
     "a pre-fill from before the provenance column": lambda u: _own_entry(
         u, origin="twitter", source_key="twitter:legacy-1"),
 }
@@ -350,7 +358,7 @@ def test_activate_and_welcome_keeps_the_account_for_the_links_30_days(
 
     # An unclicked sign-in link request on day 85 (its expiry: minutes).
     assert app.test_client().post(
-        "/auth/magic-link/send",
+        "/auth/magic-link/send", buffered=True,
         json={"email": "inv@example.com"}).status_code == 200
     assert _status(u).status == "waiting"
     assert _status(u, day_70 + 31 * DAY).status == "due"
@@ -673,13 +681,76 @@ def test_a_sign_in_by_email_link_is_recorded(app, stubs, mail):
     the record does not depend on the app loading afterwards."""
     u = _prefilled("emailer", email="emailer@example.com")
     c = app.test_client()
-    assert c.post("/auth/magic-link/send",
+    assert c.post("/auth/magic-link/send", buffered=True,
                   json={"email": "emailer@example.com"}).status_code == 200
     token = re.search(r"token=(\S+)", mail[-1][2]).group(1)
     c.get(f"/auth/magic-link/verify?token={token}")
     _db.session.expire_all()
     assert _db.session.get(User, u.id).last_seen_at is not None
     assert _status(u).status == "used"
+
+
+def _link_token(c, mail, address):
+    assert c.post("/auth/magic-link/send", buffered=True,
+                  json={"email": address}).status_code == 200
+    return re.search(r"token=(\S+)", mail[-1][2]).group(1)
+
+
+def test_a_sign_in_is_recorded_before_its_session_starts(
+        app, stubs, mail, monkeypatch):
+    """activity.record_sign_in commits the record before login_user, and a
+    sign-in whose record cannot be written signs nobody in: an account is
+    never signed in to while it reads as one nobody used (#685; the models
+    of a prepared account, profile_providers.prepared_and_unused, Peter
+    2026-12-14)."""
+    from backend.utils import activity
+    auth_routes = sys.modules["backend.routes.auth"]
+    _prefilled("early", email="early@example.com")
+    on_record = []
+    real_login = auth_routes.login_user
+
+    def login(user, *a, **kw):
+        on_record.append(_db.session.query(User.last_seen_at).filter(
+            User.id == user.id).scalar())
+        return real_login(user, *a, **kw)
+    monkeypatch.setattr(auth_routes, "login_user", login)
+    c = app.test_client()
+    c.get(f"/auth/magic-link/verify?token={_link_token(c, mail, 'early@example.com')}")
+    assert len(on_record) == 1 and on_record[0] is not None
+
+    v = _prefilled("late", email="late@example.com")
+
+    def refused(user, now=None):
+        raise RuntimeError("the record could not be written")
+    monkeypatch.setattr(activity, "record_sign_in", refused)
+    from flask import g
+    g.pop("_login_user", None)        # the app context outlives a request
+    c2 = app.test_client()
+    token = _link_token(c2, mail, "late@example.com")
+    with pytest.raises(RuntimeError):
+        c2.get(f"/auth/magic-link/verify?token={token}")
+    assert len(on_record) == 1                  # login_user never ran
+    with c2.session_transaction() as sess:
+        assert "_user_id" not in sess
+    _db.session.expire_all()
+    assert _db.session.get(User, v.id).last_seen_at is None
+
+
+def test_record_sign_in_raises_when_its_write_fails(app, monkeypatch):
+    """Unlike touch_last_seen, which swallows a failed write."""
+    from backend.utils import activity
+    u = _prefilled("writer")
+
+    def fail():
+        raise RuntimeError("write refused")
+    monkeypatch.setattr(_db.session, "commit", fail)
+    with pytest.raises(RuntimeError):
+        activity.record_sign_in(u)
+    monkeypatch.undo()
+    _db.session.rollback()
+    activity.record_sign_in(u)
+    _db.session.expire_all()
+    assert _db.session.get(User, u.id).last_seen_at is not None
 
 
 # ── The admin's report and Keep, the CLI, the beat ──────────────────────

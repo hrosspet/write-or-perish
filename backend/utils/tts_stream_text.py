@@ -519,21 +519,31 @@ class SpeechSchedule:
     than the batch schedule's would, and a slowly written one doesn't
     fall silent after its short first chunk."""
 
-    def __init__(self):
+    def __init__(self, rates=None):
+        """*rates*: the speech engine's timing model
+        (audio_processing.speech_rates, #848); the module's figures (the
+        Speech API's) when not given."""
         self.drain_at = None
+        self.gen_rate = rates.gen_chars_per_sec if rates else GEN_RATE
+        self.overhead = rates.overhead_secs if rates else OVERHEAD
+        self.refill_lead = (rates.refill_lead_secs if rates
+                            else REFILL_LEAD_SECS)
+        self.first_chunk_chars = min(int(3.0 * self.gen_rate),
+                                     TTS_MAX_CHARS)
 
     def plan(self, now, pending_chars):
         """(limit, jit, wake_at) for a chunk taken at *now*: the size
         limit, whether to cut whatever is ready because the queue is
         about to run out, and when that moment comes (None when cold)."""
-        if self.drain_at is None or self.drain_at - now <= OVERHEAD:
+        if self.drain_at is None or self.drain_at - now <= self.overhead:
             # Cold: nothing queued, or nothing can land before the queue
             # runs out. A small chunk restarts playback fast.
-            return FIRST_CHUNK_CHARS, False, None
-        window = self.drain_at - now - OVERHEAD
-        limit = max(min(int(max(window, 2.0) * GEN_RATE), TTS_MAX_CHARS), 1)
-        wake_at = (self.drain_at - OVERHEAD - pending_chars / GEN_RATE
-                   - JIT_MARGIN_SECS)
+            return self.first_chunk_chars, False, None
+        window = self.drain_at - now - self.overhead
+        limit = max(min(int(max(window, 2.0) * self.gen_rate),
+                        TTS_MAX_CHARS), 1)
+        wake_at = (self.drain_at - self.overhead
+                   - pending_chars / self.gen_rate - JIT_MARGIN_SECS)
         return limit, now >= wake_at, wake_at
 
     def next_cut(self, now, pending_chars):
@@ -544,7 +554,7 @@ class SpeechSchedule:
         if jit:
             return limit, True, 0, wake_at
         refill_at = (None if self.drain_at is None
-                     else self.drain_at - REFILL_LEAD_SECS)
+                     else self.drain_at - self.refill_lead)
         if refill_at is None or now >= refill_at:
             return limit, True, MIN_FIRST_CHUNK_CHARS, wake_at
         if wake_at is None:

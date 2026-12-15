@@ -65,7 +65,10 @@ extension AudioCenter {
     /// first (chunked recordings as a queue), else the TTS file with its
     /// chapters; nothing yet and voice mode on → `POST /tts`, then play the
     /// chunks as they stream in. Plays in the global player (the mini-player).
-    func listen(to target: ListenTarget, content: String?, onTtsGenerated: (() -> Void)? = nil) {
+    /// `refusal`: why no new speech may be made for it (`ListenFailure.newSpeechRefusal`);
+    /// then only what is stored plays, and the sentence is shown where nothing is.
+    func listen(to target: ListenTarget, content: String?, refusal: String? = nil,
+                onTtsGenerated: (() -> Void)? = nil) {
         guard let app = appState, loadingSource == nil else { return }
         let title = ListenTarget.title(from: content) ?? target.fallbackTitle
         let cacheKey = ListenCacheKey(target: target, content: content ?? "")
@@ -116,9 +119,21 @@ extension AudioCenter {
             }
             // Nothing exists: only voice-mode users may generate TTS.
             guard app.user?.voiceModeEnabled == true else { return }
+            // No new speech here (the stored speech is gone, or only part of a run
+            // was made): nothing is sent, and the server's reason is said (web
+            // `SpeakerIcon`). Parts of an unfinished run are not played on their own.
+            if let refusal {
+                app.toasts.show(refusal, duration: 6)
+                return
+            }
             do {
                 _ = try await api.data(for: .json(.post, "\(target.base)/tts", nil))
             } catch {
+                // A refusal the app could not foresee (another person's account
+                // set to None, a setting changed elsewhere): the server's words.
+                if let words = ListenFailure.refusalWords(error) {
+                    app.toasts.show(words, duration: 6)
+                }
                 return
             }
             await self.streamGeneratedTTS(target, title: title, cacheKey: cacheKey, onTtsGenerated: onTtsGenerated)
@@ -225,7 +240,7 @@ extension AudioCenter {
         } catch {
             guard !Task.isCancelled else { return }
             log.error("no playable copy of a WebM recording")
-            appState?.toasts.show(ListenFormats.webMMessage, duration: 6)
+            appState?.toasts.show(ListenFormats.convertedRecordingMessage(for: error), duration: 6)
         }
     }
 
@@ -260,12 +275,52 @@ extension AudioCenter {
 enum ListenFailure {
     static let nothingArrivedMessage = "Loore couldn't read this aloud. Tap the speaker to try again."
     static let partialMessage = "Loore couldn't read the rest aloud. Tap the speaker to try again from the start."
+    /// The server's refusal of new speech while the account's Default AI usage is
+    /// None (`SPEECH_REFUSED_ACCOUNT_MESSAGE`, web `ACCOUNT_SPEECH_REFUSED_TEXT`).
+    static let accountRefusedMessage = "Your Default AI usage is set to None, so no speech can be generated. "
+        + "You can change it in Account settings."
+    static let referenceRefusedMessage = accountRefusedMessage
+    /// The refusal for an entry, a reply or a profile version whose own AI usage is
+    /// None (`SPEECH_REFUSED_MESSAGE`, web `ROW_SPEECH_REFUSED_TEXT`).
+    static let rowRefusedMessage = "AI usage is set to none here, so no speech can be generated."
+
+    /// Why new speech for `target` is refused before it is asked for (the server's
+    /// `speech_allowed`), or nil: the entry's, reply's or profile version's own AI
+    /// usage is None (a saved reference has none of its own), or the account's
+    /// Default AI usage is. Unknown values (nil) are left to the server.
+    static func newSpeechRefusal(_ target: ListenTarget, aiUsage: AIUsage?, accountAIUsage: AIUsage?) -> String? {
+        if case .item = target {
+            // No AI usage of its own: only the account's decides.
+        } else if let aiUsage, !aiUsage.allowsAI {
+            return rowRefusedMessage
+        }
+        if let accountAIUsage, !accountAIUsage.allowsAI { return accountRefusedMessage }
+        return nil
+    }
+
+    /// The server's words of a 403 to `POST …/tts`, or nil.
+    static func refusalWords(_ error: Error) -> String? {
+        guard let apiError = error as? APIError, case .server(403, _) = apiError else { return nil }
+        return apiError.serverMessage
+    }
 }
 
 /// Recordings made in desktop Chrome are WebM/Opus, which AVFoundation cannot
 /// decode (map C §10.7).
 enum ListenFormats {
     static let webMMessage = "This recording is in WebM/Opus, which the app can't play."
+
+    /// The toast when the server's MP3 of a WebM recording could not be
+    /// fetched: the server's words for a refusal that carries a code (429
+    /// `download_busy`: another download is being prepared), else
+    /// `webMMessage`.
+    static func convertedRecordingMessage(for error: Error) -> String {
+        if let apiError = error as? APIError, apiError.code != nil,
+           let words = apiError.serverMessage {
+            return words
+        }
+        return webMMessage
+    }
 
     static func isWebM(_ url: String) -> Bool {
         let path = (url.split(separator: "?").first.map(String.init) ?? url).lowercased()

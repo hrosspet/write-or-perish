@@ -53,3 +53,40 @@ def save_pick_row(item, source):
     item.fetched_at = item.saved_at = datetime.utcnow()
     db.session.add(item)
     return item
+
+
+def stand_in_title(item):
+    """Whether *item*'s title stands in for the one of a reference Save a
+    link kept without its text: its address, or for a tweet "Tweet by
+    @handle". A save or sync that brings the text replaces it."""
+    from backend.models import TWEET_SOURCES
+    title = item.title or ""
+    return bool(title) and (
+        title == item.url
+        or (item.source in TWEET_SOURCES and title.startswith("Tweet by @")))
+
+
+def fill_empty_row(row, item):
+    """Fill a saved reference that has no text (a link Save a link kept
+    when Loore could not read it) from an import or sync *item* that has
+    text: the text, the author and date where missing, and the title in
+    place of a stand-in. A row with text is left as it is. Returns True
+    when it filled the row."""
+    from backend.models import TWEET_SOURCES
+    content = item.get("content") or ""
+    if not content.strip() or (row.get_content() or "").strip():
+        return False
+    row.set_content(content)
+    row.fetched_at = datetime.utcnow()
+    if item.get("author_handle") and not row.author_handle:
+        row.author_handle = item["author_handle"]
+    if item.get("posted_at") and not row.posted_at:
+        row.posted_at = item["posted_at"]
+    if stand_in_title(row):
+        row.title = item.get("title") or (
+            None if row.source in TWEET_SOURCES else row.title)
+    if item.get("public_source") is False:
+        row.public_source = False
+    elif row.public_source is None and item.get("public_source"):
+        row.public_source = True
+    return True

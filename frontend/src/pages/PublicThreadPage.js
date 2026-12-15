@@ -4,6 +4,8 @@ import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import MarkdownBody from '../components/MarkdownBody';
 import { formatDate } from '../utils/date';
+import { here, signInPath } from '../utils/destination';
+import NotSharedNotice from '../components/NotSharedNotice';
 
 /**
  * PublicThreadPage — the logged-out view of /node/:id (#228)
@@ -26,7 +28,7 @@ function authorLine(node) {
  * One node's card. The focused node (deep-link target) gets a faint accent
  * border so arriving readers land visibly.
  */
-function ThreadNode({ node, focusId, isRoot }) {
+function ThreadNode({ node, focusId, isRoot, pieceAuthor }) {
   const focused = node.id === focusId;
   return (
     <>
@@ -66,7 +68,9 @@ function ThreadNode({ node, focusId, isRoot }) {
           color: 'var(--text-secondary)',
           lineHeight: 1.75,
         }}>
-          <MarkdownBody>{node.content}</MarkdownBody>
+          {/* A reply by someone other than the piece's author: search
+              engines do not follow its links. */}
+          <MarkdownBody guestLinks={node.username !== pieceAuthor}>{node.content}</MarkdownBody>
         </div>
         <div style={{
           fontFamily: 'var(--sans)',
@@ -86,7 +90,7 @@ function ThreadNode({ node, focusId, isRoot }) {
           borderLeft: '2px solid var(--border)',
         }}>
           {node.children.map((child) => (
-            <ThreadNode key={child.id} node={child} focusId={focusId} isRoot={false} />
+            <ThreadNode key={child.id} node={child} focusId={focusId} isRoot={false} pieceAuthor={pieceAuthor} />
           ))}
         </div>
       )}
@@ -154,23 +158,16 @@ export default function PublicThreadPage({ nodeIdOverride }) {
     // this page via a failed permalink resolution — for them login would
     // redirect-loop, so they keep the plain not-found message.
     if (!user) {
-      const returnUrl = encodeURIComponent(location.pathname + location.search);
-      return <Navigate to={`/login?returnUrl=${returnUrl}`} replace />;
+      return <Navigate to={signInPath(here(location))} replace />;
     }
-    return shell(
-      <p style={{
-        textAlign: 'center', color: 'var(--text-muted)',
-        fontFamily: 'var(--sans)', fontSize: '0.9rem', fontWeight: 300,
-        marginTop: '20vh',
-      }}>
-        Nothing here.
-      </p>
-    );
+    // Signed in (a permalink that did not resolve): the same words as a
+    // thread the account may not open (#704).
+    return shell(<NotSharedNotice />);
   }
 
   return shell(
     <>
-      <ThreadNode node={data.thread} focusId={data.focus_id} isRoot />
+      <ThreadNode node={data.thread} focusId={data.focus_id} isRoot pieceAuthor={data.thread.username} />
 
       {data.truncated && (
         <p style={{
@@ -193,7 +190,7 @@ export default function PublicThreadPage({ nodeIdOverride }) {
         </p>
         <button
           type="button"
-          onClick={() => navigate(`/login?returnUrl=${encodeURIComponent('/node/' + id)}`)}
+          onClick={() => navigate(signInPath(here(location)))}
           style={{
             background: 'var(--accent)',
             color: 'var(--bg-deep)',

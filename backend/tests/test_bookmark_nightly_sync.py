@@ -162,7 +162,8 @@ def test_dead_refresh_grant_marks_revoked(app, monkeypatch):
 
 def test_revocation_notifies_user_with_reconnect_link(app, monkeypatch):
     """A parked account must not fail silently: the user gets one targeted
-    notification (deduped per unread) pointing at the Import page's X card."""
+    notification (deduped per unread) pointing at the X card under
+    References (on the Import page until 2026-12-10)."""
     uid = User.query.first().id
     _mk_account(uid)
 
@@ -175,7 +176,8 @@ def test_revocation_notifies_user_with_reconnect_link(app, monkeypatch):
         user_id=uid, type="x_disconnected").all()
     assert len(notices) == 1
     assert notices[0].status == "unread"
-    assert notices[0].link == "/import#x-bookmarks"
+    assert notices[0].link == "/references#x-bookmarks"
+    assert "reconnect on the References page" in notices[0].body
     assert "@tester" in notices[0].body
 
     # A second failing run (revoked accounts are skipped, but a stale
@@ -531,6 +533,26 @@ def test_public_source_sweep_asks_x_once_per_tweet_and_stamps_every_copy(
     assert page.public_source is False and page.public_source_checked_at is None
 
 
+def test_public_source_sweep_leaves_a_copy_marked_not_public(app, monkeypatch):
+    """A copy whose public_source is False keeps it when X answers for the
+    same tweet: only unknown copies take the verdict."""
+    uid = User.query.first().id
+    other = User(username="other2")
+    _db.session.add(other)
+    _db.session.commit()
+    unknown = _tweet_row(uid, "500")
+    marked = _tweet_row(other.id, "500", public_source=False)
+    monkeypatch.setattr(_sync_mod, "x_tweet_public_status",
+                        lambda tid: (True, 200))
+
+    _sync_mod.run_public_source_sweep(pause=0)
+
+    _db.session.refresh(unknown)
+    _db.session.refresh(marked)
+    assert unknown.public_source is True
+    assert marked.public_source is False
+
+
 def test_public_source_sweep_stops_on_a_throttle_and_queues_it_behind(
         app, monkeypatch):
     """Never-asked rows go first (newest save first). A 400-class answer
@@ -737,6 +759,34 @@ def test_payments_on_a_blocked_account_is_not_synced(app, monkeypatch):
     user.plan = "alpha"   # the paid set, by hand
     user.approved = False
     user.deactivated_at = datetime.utcnow()
+    _db.session.commit()
+    _mk_account(user.id)
+    dispatched = []
+    fake_task = MagicMock()
+    fake_task.apply_async = lambda args, countdown: dispatched.append(args[0])
+    monkeypatch.setattr(_sync_mod, "sync_twitter_bookmarks", fake_task)
+
+    monkeypatch.setitem(_app.config, "PAYMENTS_ENABLED", True)
+    assert _sync_mod.sync_all_twitter_bookmarks() == {
+        "status": "ok", "dispatched": 0}
+    monkeypatch.setitem(_app.config, "PAYMENTS_ENABLED", False)
+    assert _sync_mod.sync_all_twitter_bookmarks() == {
+        "status": "ok", "dispatched": 1}
+    assert dispatched == [user.id]
+
+
+def test_payments_on_an_account_marked_as_spam_is_not_synced(
+        app, monkeypatch):
+    """#713: while payments are on, the nightly sync skips an account the
+    gate let in that the admin then marked as spam, whatever its paid
+    set. Control: payments off, it is synced as before."""
+    from datetime import datetime
+    user = User.query.first()
+    user.timezone = _tz_at_hour(_sync_mod.NIGHTLY_SYNC_LOCAL_HOUR)
+    user.plan = "alpha"   # the paid set, by hand
+    user.approved = True
+    user.let_in_at = datetime.utcnow()   # let in by the gate, not by hand
+    user.spam = True
     _db.session.commit()
     _mk_account(user.id)
     dispatched = []

@@ -40,6 +40,7 @@ struct SignInView: View {
                 aboutLinks
                     .padding(.top, 28)
                     .looreFadeIn(delay: 0.4, offset: 16)
+
             }
             .padding(.horizontal, LooreSpacing.lg)
             .padding(.vertical, 40)
@@ -112,13 +113,24 @@ struct SignInView: View {
         .foregroundStyle(LooreColor.textMuted)
     }
 
+    /// The card's heading and sub-line, the web login card's (PR 910, the
+    /// first-visit stories, 2026-12-14): a newcomer arriving from a letter is
+    /// not coming back, and email signs in with a link, not a password.
+    static let heading = "Sign in to Loore"
+    static let subline = "With X, or with a link sent to your email."
+    /// Under the X button: the new-account note, then a line on the ways X's own
+    /// sign-in page offers that do not finish inside the app (2026-12-14).
+    static let xNewAccountNote = "Sign in with X makes a new account unless your X is already connected to one. "
+        + "To add X to an email account, sign in with email, then use Connect X under Account."
+    static let xProvidersNote = "Signing in to X with Apple or Google does not work inside the app yet."
+
     private var card: some View {
         VStack(spacing: 0) {
-            Text("Welcome back")
+            Text(Self.heading)
                 .font(LooreFont.serif(28.8, .light, relativeTo: .largeTitle))
                 .foregroundStyle(LooreColor.textPrimary)
                 .padding(.bottom, 8)
-            Text("Sign in to continue your lore")
+            Text(Self.subline)
                 .font(LooreFont.sans(15.2, .light))
                 .foregroundStyle(LooreColor.textMuted)
                 .multilineTextAlignment(.center)
@@ -131,12 +143,19 @@ struct SignInView: View {
             switch step {
             case .start, .email:
                 xButton
-                Text("Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account.")
+                Text(Self.xNewAccountNote)
+                    .font(LooreFont.sans(12.5, .light))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .padding(.bottom, 6)
+                Text(Self.xProvidersNote)
                     .font(LooreFont.sans(12.5, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .multilineTextAlignment(.center)
                     .lineSpacing(3)
                     .padding(.bottom, 4)
+                    .accessibilityIdentifier("signin.xProvidersNote")
                 if step == .start {
                     divider
                     Button {
@@ -359,7 +378,7 @@ struct SignInView: View {
         switch result {
         case .success(let login):
             do {
-                try app.auth.adoptWebLoginCookies(login.cookies)
+                try app.auth.adoptWebLoginCookies(login.cookies, landing: login.landing)
                 let landing = WebLoginRouting.appLanding(login.landing)
                 Task { await app.signInCompleted(landing: landing) }
             } catch {

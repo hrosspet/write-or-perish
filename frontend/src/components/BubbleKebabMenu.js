@@ -6,8 +6,16 @@ import { FaEllipsisV } from 'react-icons/fa';
 // 32 px tap target, and the menu opens below it, right-aligned. `style`
 // adds to the wrapper's style (e.g. marginLeft: 'auto' to push it to the
 // end of the row).
-function BubbleKebabMenu({ visible, items, onFocus, onBlur, inline = false, style }) {
+//
+// `onOpenChange(open)`: called when the menu opens or closes, so a host that
+// is itself a stacking context (Bubble, via its hover transform) can raise
+// itself above its later siblings while the menu is open.
+function BubbleKebabMenu({ visible, items, onFocus, onBlur, onOpenChange, inline = false, style }) {
   const [showMenu, setShowMenu] = useState(false);
+  useEffect(() => {
+    if (onOpenChange) onOpenChange(showMenu);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showMenu]);
   // When the dropdown would clip the viewport's right edge (narrow
   // screens), flip it to open leftward of the kebab instead. Reset on
   // each open so a viewport resize while the menu is closed is picked
@@ -95,6 +103,11 @@ function BubbleKebabMenu({ visible, items, onFocus, onBlur, inline = false, styl
         opacity: effectiveVisible ? 1 : 0,
         transition: 'opacity 0.15s ease',
         pointerEvents: effectiveVisible ? 'auto' : 'none',
+        // The wrapper's transform/opacity make it a stacking context, so the
+        // menu's own zIndex only ranks inside it. Without a z-index here, a
+        // later positioned sibling (a code block's `position: relative`
+        // wrapper) paints over the whole open menu. Raised only while open.
+        zIndex: showMenu ? 10 : undefined,
         ...style,
       }}
     >

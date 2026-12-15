@@ -14,7 +14,7 @@ write-or-perish/
 │   ├── config.py               # App configuration
 │   ├── extensions.py           # Flask extensions (e.g., SQLAlchemy instance)
 │   ├── models.py               # Database models
-│   ├── requirements.txt        # Python dependencies
+│   ├── requirements.txt        # Python dependencies (ranges; the exact versions are in requirements.lock.txt)
 │   ├── .env                    # Environment variables for backend (SECRET_KEY, DATABASE_URL, etc.)
 │   └── routes/                 # API routes
 │       ├── __init__.py
@@ -38,7 +38,7 @@ write-or-perish/
 ### Prerequisites
 
 Before starting, ensure you have the following installed:
-- Python 3.9+  
+- Python 3.12  
 - Conda (Anaconda or Miniconda)
 - PostgreSQL (ensure the server is installed and running)
 - Git
@@ -54,20 +54,20 @@ cd write-or-perish
 
 ### 2. Create and Activate the Conda Environment
 
-Create a new conda environment called `write-or-perish` with Python 3.9 (or your preferred version):
+Create a new conda environment called `write-or-perish` with Python 3.12 (the version the dependency lock is made for):
 
 ```
-conda create -n write-or-perish python=3.9
+conda create -n write-or-perish python=3.12
 conda activate write-or-perish
 ```
 
 ### 3. Install Python Dependencies
 
-Navigate to the backend folder and install dependencies via pip (the dependencies are listed in `backend/requirements.txt`):
+Navigate to the backend folder and install the locked dependencies via pip (`requirements-dev.lock.txt`: exact versions with file hashes, the server's packages plus the test tools; how to add or bump one is in `docs/LOCAL-DEV.md`):
 
 ```
 cd backend
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock.txt
 ```
 
 > Note: Even though you’re using conda, use pip inside your active conda environment.

@@ -7,36 +7,82 @@ import SwiftUI
 /// export"; the More menu's export, `DataExport`) and "Delete my account"
 /// (every account can delete itself). No price, no link, no button and no
 /// hint where to subscribe. When a subscription starts, the next refresh
-/// (foreground, or a refused call) lets the account in.
+/// (foreground, or a refused call) lets the account in. After the free days
+/// of a letter (#849) it says they have ended, in the web's words, and, for
+/// a person with a letter, that the letter and the first reflection stay
+/// readable on the web: a sentence with no link, since the web's letter shows
+/// Subscribe in this state.
 struct NoSubscriptionView: View {
     @Environment(AppState.self) private var app
     @State private var deleteModel: DeleteAccountModel?
+    /// After the free days: whether the person has a letter, known as on
+    /// `FreePeriodView` (the user's path, else `GET /api/free-period`'s).
+    @State private var letterScreen: FreePeriodScreenModel?
     @State private var exporting = false
     @State private var exportFile: ExportFile?
+    @State private var signOutQuestion = false
 
     static let message = "Your account has no active subscription yet."
     static let downloadLabel = "Download your data"
 
+    /// The heading, and the line under it after the free days (#849): the web's
+    /// subscribe page says "Your free days have ended" then, with its line
+    /// (no price, no way to buy); any other account reads `message`.
+    static func texts(user: CurrentUser?) -> (title: String, line: String?) {
+        if user?.freePeriod?.state == "ended" { return (FreePeriodText.endedTitle, FreePeriodText.endedLine) }
+        return (message, nil)
+    }
+
+    /// The letter's sentence shows only after the free days, and only when the
+    /// person has a letter (the start screen's condition: a letter's URL).
+    static func showsLetter(user: CurrentUser?) -> Bool {
+        user?.freePeriod?.state == "ended"
+    }
+
+    private var hasLetter: Bool {
+        Self.showsLetter(user: app.user) && letterScreen?.letterURL != nil
+    }
+
     var body: some View {
+        let texts = Self.texts(user: app.user)
         NavigationStack {
             ScrollView {
                 VStack(spacing: 0) {
                     LooreLogo(size: 40)
                         .opacity(0.6)
                         .padding(.bottom, 32)
-                    Text(Self.message)
+                    Text(texts.title)
                         .font(LooreFont.serif(28, .light, relativeTo: .title))
                         .foregroundStyle(LooreColor.textPrimary)
                         .multilineTextAlignment(.center)
                         .lineSpacing(4)
-                        .padding(.bottom, 40)
+                        .padding(.bottom, texts.line == nil ? 40 : 16)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("noSubscription.message")
+                    if let line = texts.line {
+                        Text(line)
+                            .font(LooreFont.body)
+                            .foregroundStyle(LooreColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(5)
+                            .padding(.bottom, hasLetter ? 16 : 40)
+                            .accessibilityIdentifier("noSubscription.line")
+                    }
+                    // No link: the web's letter shows Subscribe in this state.
+                    if hasLetter {
+                        Text(FreePeriodText.letterStaysReadable)
+                            .font(LooreFont.body)
+                            .foregroundStyle(LooreColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(5)
+                            .padding(.bottom, 40)
+                            .accessibilityIdentifier("noSubscription.letter")
+                    }
                     // "Start from your tweets?" (#697): with payments on, a new
                     // account comes here, not to the waitlist that asked it before.
                     PrefillConsentCard(eyebrow: "Already on X?")
                         .padding(.bottom, 40)
-                    Button("Sign out") { Task { await app.signOut() } }
+                    Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
                         .buttonStyle(.looreLink)
                         .accessibilityIdentifier("noSubscription.signOut")
                     Button(exporting ? "Preparing your data…" : Self.downloadLabel) { download() }
@@ -57,8 +103,14 @@ struct NoSubscriptionView: View {
             }
             .background(LooreColor.bgDeep.ignoresSafeArea())
         }
+        .signOutQuestion($signOutQuestion)
         .onAppear {
             if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
+            if letterScreen == nil, Self.showsLetter(user: app.user) {
+                let model = FreePeriodScreenModel(app: app)
+                letterScreen = model
+                Task { await model.load() }
+            }
         }
         .sheet(item: $exportFile) { file in
             // The file goes when the sheet closes, shared or not.

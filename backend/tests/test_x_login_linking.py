@@ -53,6 +53,7 @@ from backend.utils import community_archive as ca_mod  # noqa: E402
 from backend.utils import x_api  # noqa: E402
 from backend.utils import x_identity  # noqa: E402
 from backend.utils.x_identity import LOOKUP_TIMEOUT  # noqa: E402
+from backend.tests.session_ids import account_id, load_by_id  # noqa: E402
 
 FRONTEND_URL = "http://frontend.test"
 
@@ -74,7 +75,7 @@ def _make_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return User.query.get(int(user_id))
+        return load_by_id(User.query.get, user_id)
 
     from backend.routes.auth import auth_bp
     from backend.routes.admin import admin_bp
@@ -171,7 +172,7 @@ def _x_login(app, x_id, screen_name):
     with patch("backend.routes.auth.twitter", x):
         resp = client.get("/auth/login")
     with client.session_transaction() as sess:
-        uid = sess.get("_user_id")
+        uid = account_id(sess.get("_user_id"))
     return resp, (int(uid) if uid is not None else None)
 
 
@@ -990,9 +991,13 @@ class TestFailedCredentialsCheck:
             def get(self, *a, **k):
                 return self.resp
 
+        from backend.oauth import X_AUTHORIZED_SESSION_KEY
         client = app.test_client()
         with client.session_transaction() as sess:
+            # What X's callback leaves: the token, and the note that the
+            # next /auth/login is X's return.
             sess["twitter_oauth_token"] = {"oauth_token": "t", "oauth_token_secret": "s"}
+            sess[X_AUTHORIZED_SESSION_KEY] = True
         failing = SessionX(MagicMock(ok=False, status_code=401))
         with patch("backend.routes.auth.twitter", failing):
             first = client.get("/auth/login")
@@ -1100,7 +1105,7 @@ class TestConnectX:
         assert alice.username == "alice"  # the handle renames nothing
         assert User.query.count() == 1
         sess = _session(client)
-        assert sess.get("_user_id") == str(alice.id)
+        assert account_id(sess.get("_user_id")) == str(alice.id)
         assert "x_connect" not in sess
 
     def test_sign_in_with_x_then_opens_the_same_account(self, app):
@@ -1118,8 +1123,11 @@ class TestConnectX:
         # someone signs in to it (e.g. the duplicate an earlier "Sign in
         # with X" made for this very person)
         ({"last_seen_at": "now"}, "taken"),
-        # set up ahead of its owner (whitelist / pre-fill), never signed in
-        ({}, "taken_placeholder"),
+        # set up ahead of its owner (whitelist / pre-fill), never signed in,
+        # but being deleted or blocked by the admin. One that is neither
+        # is offered to its owner (#714, test_prepared_account.py).
+        ({"deleted_at": "now"}, "taken_placeholder"),
+        ({"deactivated_at": "now"}, "taken_placeholder"),
         # predates the last-seen record: may be an early X signup
         ({"created_at": "2026-08-01"}, "taken"),
     ])
@@ -1139,7 +1147,7 @@ class TestConnectX:
         assert alice.twitter_id is None and alice.twitter_handle is None
         assert holder.twitter_id == "123"
         sess = _session(client)
-        assert sess.get("_user_id") == str(alice.id)
+        assert account_id(sess.get("_user_id")) == str(alice.id)
         # the next try asks X again, maybe for another X account
         assert "twitter_oauth_token" not in sess
 
@@ -1244,7 +1252,7 @@ class TestConnectX:
         assert _outcome(resp) == "failed"
         sess = _session(client)
         assert "twitter_oauth_token" not in sess
-        assert sess.get("_user_id") == str(bob.id)
+        assert account_id(sess.get("_user_id")) == str(bob.id)
         _db.session.refresh(bob)
         assert bob.twitter_id is None
 
@@ -1262,7 +1270,7 @@ class TestConnectX:
         sess = _session(client)
         assert "x_connect" not in sess
         created = User.query.filter_by(twitter_id="123").one()
-        assert sess["_user_id"] == str(created.id) != str(alice.id)
+        assert account_id(sess["_user_id"]) == str(created.id) != str(alice.id)
         _db.session.refresh(alice)
         assert alice.twitter_id is None
 
@@ -1687,7 +1695,7 @@ class TestXCallbackBoundToSession:
         sess = _session(client)
         assert "twitter_oauth_token" not in sess
         assert "x_connect" not in sess
-        assert sess.get("_user_id") == str(victim.id)
+        assert account_id(sess.get("_user_id")) == str(victim.id)
         _db.session.refresh(victim)
         assert victim.twitter_id is None
 
@@ -1770,7 +1778,7 @@ class TestXCallbackBoundToSession:
         expected = {"authorize": "linked", "cancel": "cancelled",
                     "x_refuses_exchange": "cancelled"}[path]
         assert _outcome(resp) == expected
-        assert _session(client).get("_user_id") == str(alice.id)
+        assert account_id(_session(client).get("_user_id")) == str(alice.id)
         assert User.query.count() == 2  # alice and the holder, nothing new
 
     def test_a_repeated_oauth_token_is_refused(self, app):

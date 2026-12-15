@@ -1,27 +1,45 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useUser } from "../contexts/UserContext";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import api from "../api";
 import SubscriptionSection from "../components/SubscriptionSection";
 import DeleteAccountDialog from "../components/DeleteAccountDialog";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
+import { SUBSCRIBE_X_LOGIN_MESSAGES, xLoginOutcome } from "../utils/xLogin";
+import { forgetCohortOnSignOut } from "../utils/cohort";
+import { ENDED_LINE, ENDED_TITLE, freePeriodEnded } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
 // Payments on (#438; Peter, 2026-11-12: "people shouldn't be let in until
 // they have a subscription"): an account that never had a subscription sees
-// only this page, whatever the address. The levels, the code field and the
-// trial; signing out; downloading its data; deleting the account. The
+// only this page, whatever the address. The levels and the code field (no
+// trial days: Peter, 2026-12-14); signing out; downloading its data;
+// deleting the account. The
 // server answers every other
 // route with no_subscription, so nothing else could load anyway. Only this
 // page for now (Peter, 2026-11-12: "the initiation experience still remains
 // to be designed, so for now let's go with just the subscribe page").
 export default function SubscribePage() {
   const { user, setUser } = useUser();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkSent, setLinkSent] = useState(false);
   const [exportFailed, setExportFailed] = useState(false);
   const closeDelete = useCallback(() => setDeleteOpen(false), []);
+
+  // Connect X comes back to /account?x_login=<outcome>#x, which is this
+  // page for an account without a subscription: read the outcome once,
+  // then drop it from the address so a reload doesn't repeat it.
+  const [xMsg] = useState(
+    () => SUBSCRIBE_X_LOGIN_MESSAGES[xLoginOutcome(location.search)] || null);
+  useEffect(() => {
+    if (xLoginOutcome(location.search) !== null) {
+      navigate({ pathname: location.pathname, hash: location.hash }, { replace: true });
+    }
+  }, [location.search, location.pathname, location.hash, navigate]);
 
   // The account's own data as one file (Peter, 2026-11-13: "yes, Ben
   // should be able to export"), the menu's export: nothing else of the
@@ -42,6 +60,7 @@ export default function SubscribePage() {
   };
 
   if (!user) return null;
+  const ended = freePeriodEnded(user);
 
   const quiet = {
     background: "none", border: "none", padding: 0, cursor: "pointer",
@@ -55,18 +74,33 @@ export default function SubscribePage() {
         fontFamily: "var(--serif)", fontWeight: 300, fontSize: "1.6rem",
         color: "var(--text-primary)", margin: "0 0 0.75rem",
       }}>
-        Welcome to Loore
+        {ended ? ENDED_TITLE : "Welcome to Loore"}
       </h2>
       <p style={{
         fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.95rem",
         color: "var(--text-secondary)", lineHeight: 1.7, margin: "0 0 2rem",
       }}>
-        Your account has no active subscription yet. Loore opens as soon as one starts.
+        {/* First letters (#849): the free days ended; no card was ever
+            entered, so nothing here speaks of a trial. */}
+        {ended
+          ? ENDED_LINE
+          : "Your account has no active subscription yet. Loore opens as soon as one starts."}
       </p>
 
-      {/* "Start from your tweets?" (#697): with payments on, a new account
-          comes here, not to the waitlist that asked it before. Renders null
-          unless X sign-in and unanswered. */}
+      {xMsg && (
+        <p role="status" style={{
+          fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+          lineHeight: 1.6, margin: "0 0 1.5rem",
+          color: xMsg.type === "error" ? "var(--accent)" : "var(--text-secondary)",
+        }}>
+          {xMsg.text}
+        </p>
+      )}
+
+      {/* "Your public tweets are in the Community Archive" (#697, A.202):
+          with payments on, an account whose free days ended comes here.
+          Renders null unless Loore found the tweets for an X sign-in that
+          has not answered. */}
       <PrefillConsentCard delayHint="Already on X?"
         style={{ maxWidth: "none", marginBottom: "2rem" }} />
 
@@ -83,7 +117,7 @@ export default function SubscribePage() {
         </p>
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "1.5rem", marginTop: "3rem" }}>
-        <a href={`${backendUrl}/auth/logout`} style={quiet}>Sign out</a>
+        <a href={`${backendUrl}/auth/logout`} style={quiet} onClick={forgetCohortOnSignOut}>Sign out</a>
         <button type="button" style={quiet} onClick={downloadData}>
           Download your data
         </button>

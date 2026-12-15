@@ -123,7 +123,148 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertFalse(AccountModel(app: app).showsDisconnectX, "an X-only account cannot disconnect")
     }
 
-    // #662: "Start from your tweets" (AccountPage.tweetSeed.test.js).
+    // #815: Disconnect X as on the web (AccountPage.test.js "Disconnect X …",
+    // #494): an account whose X bookmarks sync to Loore is asked whether that
+    // ends too, and the answer is sent as `end_bookmark_sync`.
+
+    private static let accountData = "GET /api/account/data"
+    private static let disconnect = "DELETE /api/dashboard/x"
+
+    /// An email account that signs in with X; `xConnected` is the bookmarks
+    /// connection as the app loaded it.
+    private func signInWithX(xConnected: Bool) throws {
+        try signIn(["email": "a@example.com", "twitter_login": true, "twitter_handle": "sw",
+                    "data_deletion": ["status": NSNull(), "x_connected": xConnected],
+                    "account_deletion": ["grace_days": 30, "x_sign_in": true, "x_sign_in_revocable": true]])
+    }
+
+    /// The bookmarks connection as the server has it now, and its answer to the disconnect.
+    private func stubDisconnect(xConnected: Bool, answer: String, accountDataStatus: Int = 200) {
+        StubURLProtocol.install { request in
+            switch "\(request.httpMethod ?? "") \(request.url?.path(percentEncoded: true) ?? "")" {
+            case Self.accountData:
+                return .json(accountDataStatus, #"{"status":null,"x_connected":\#(xConnected)}"#)
+            case Self.disconnect:
+                return .json(200, answer)
+            default:
+                return .json(404, #"{"error":"unexpected"}"#)
+            }
+        }
+    }
+
+    private var disconnectRequest: URLRequest? {
+        StubURLProtocol.requests.last { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" == Self.disconnect }
+    }
+
+    func testWithoutABookmarkConnectionDisconnectXAsksNothingAndSendsNoBody() async throws {
+        try signInWithX(xConnected: false)
+        stubDisconnect(xConnected: false, answer: #"{"twitter_login":false,"x_access_removed":true,"bookmark_sync":null}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertNil(disconnectRequest?.httpBody, "the web sends no body without the yes")
+        XCTAssertNil(disconnectRequest?.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertEqual(model.xMessage, AccountModel.Message(kind: .success,
+                                                            text: "X disconnected. You sign in with email. Loore has removed its access on X."))
+        XCTAssertEqual(app.user?.twitterLogin, false)
+        XCTAssertNil(app.user?.twitterHandle)
+        XCTAssertFalse(model.xSaving)
+    }
+
+    /// The connection is read again at the tap: one made on Import (or the web)
+    /// after the app loaded the user is asked about, not kept without asking.
+    func testABookmarkConnectionIsAskedAboutAndNothingIsSentUntilTheAnswer() async throws {
+        try signInWithX(xConnected: false)
+        stubDisconnect(xConnected: true, answer: "{}")
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData], "nothing is disconnected until the user answers")
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true)
+        XCTAssertEqual(app.user?.twitterLogin, true)
+        XCTAssertNil(model.xMessage)
+        XCTAssertFalse(model.xSaving, "the dialog's choices are enabled")
+    }
+
+    func testWhenTheConnectionCannotBeReadTheUserLoadedWithTheAppDecides() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: false, answer: "{}", accountDataStatus: 500)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        XCTAssertEqual(calls, [Self.accountData])
+    }
+
+    func testStoppingTheBookmarkSyncTooSendsTheFlag() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: true, answer: #"{"message":"X disconnected.","twitter_login":false,"twitter_handle":null,"x_access_removed":true,"bookmark_sync":"ended"}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        XCTAssertTrue(model.disconnectXAsked)
+        let importRefreshes = app.signals.xBookmarksChanged
+        await model.disconnectX(endBookmarkSync: true)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertEqual(disconnectRequest?.httpBody.flatMap { String(data: $0, encoding: .utf8) },
+                       #"{"end_bookmark_sync":true}"#, "the web's body, and nothing else")
+        XCTAssertEqual(disconnectRequest?.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. Bookmark sync has stopped; bookmarks already in Loore stay. "
+                        + "Loore has removed its access on X.")
+        XCTAssertEqual(model.xMessage?.kind, .success)
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, false, "the deletion dialogs' X note")
+        XCTAssertEqual(app.user?.accountDeletion?.xSignIn, false)
+        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "References' X Bookmarks card reads its status again")
+    }
+
+    func testKeepingTheBookmarkSyncSendsNoFlag() async throws {
+        try signInWithX(xConnected: true)
+        stubDisconnect(xConnected: true, answer: #"{"twitter_login":false,"x_access_removed":false,"bookmark_sync":"kept"}"#)
+        let model = AccountModel(app: app)
+        await model.startDisconnectX()
+        await model.disconnectX(endBookmarkSync: false)
+        XCTAssertEqual(calls, [Self.accountData, Self.disconnect])
+        XCTAssertNil(disconnectRequest?.httpBody)
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. Your X bookmarks keep syncing, so X still lists Loore "
+                        + "as an app with access to your account.")
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true, "the connection stays")
+        XCTAssertEqual(app.user?.twitterLogin, false)
+    }
+
+    /// The web's `disconnectXMessage` for every answer, including a server from before #494.
+    func testTheMessageSaysWhatBecameOfTheSyncAndGivesTheStepsWhenXDidNotConfirm() throws {
+        let steps = "on X, open Settings and privacy, then Security and account access, Apps and sessions, "
+            + "Connected apps, choose Loore and revoke its permissions."
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: false)),
+                       "X disconnected. You sign in with email. X may still list Loore as an app with access to "
+                        + "your account. To remove it: " + steps)
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: false, bookmarkSync: .ended)),
+                       "X disconnected. You sign in with email. Bookmark sync has stopped; bookmarks already in Loore "
+                        + "stay. X may still list Loore as an app with access to your account. To remove it: " + steps)
+        XCTAssertEqual(AccountModel.disconnectXMessage(DisconnectXAnswer(xAccessRemoved: true, bookmarkSync: .kept)),
+                       "X disconnected. You sign in with email. Your X bookmarks keep syncing, so X still lists Loore "
+                        + "as an app with access to your account.", "kept: no steps, the sync needs the access")
+        let older = try decode(DisconnectXAnswer.self, #"{"message":"X disconnected.","twitter_login":false,"twitter_handle":null}"#)
+        XCTAssertEqual(older, DisconnectXAnswer(xAccessRemoved: false, bookmarkSync: nil))
+        XCTAssertNil(try decode(DisconnectXAnswer.self, #"{"bookmark_sync":"later"}"#).bookmarkSync, "an unknown value is none")
+    }
+
+    func testAFailedDisconnectClosesTheQuestionAndSaysWhy() async throws {
+        try signInWithX(xConnected: true)
+        StubURLProtocol.install { _ in .json(400, #"{"error":"X is your only way to sign in. Add an email first."}"#) }
+        let model = AccountModel(app: app)
+        model.disconnectXAsked = true
+        await model.disconnectX(endBookmarkSync: true)
+        XCTAssertFalse(model.disconnectXAsked)
+        XCTAssertEqual(model.xMessage, AccountModel.Message(kind: .error, text: "X is your only way to sign in. Add an email first."))
+        XCTAssertEqual(app.user?.twitterLogin, true)
+        XCTAssertEqual(app.user?.dataDeletion?.xConnected, true)
+    }
+
+    // #662, A.202: "Fill your account from your tweets" (AccountPage.tweetSeed.test.js).
 
     func testTweetSeedRowShowsWhereTheQuestionApplies() throws {
         try signIn(["email": "a@example.com"])
@@ -139,15 +280,16 @@ final class AccountModelTests: StubbedAppTestCase {
     func testTweetSeedTextIsTheWebsText() throws {
         try signIn(["twitter_login": true, "twitter_handle": "sw", "prefilled_handle": "sw_tw"])
         XCTAssertEqual(AccountModel.tweetSeedHelp(app.user!),
-                       "With Yes, Loore brings in your public tweets as @sw_tw, keeps them private in your Loore, "
-                       + "and drafts your profile and intentions from them. With No, it brings in no more of them "
+                       "With Yes, Loore fills your account with your public tweets as @sw_tw from the Community "
+                       + "Archive, as private entries that only you can read, and drafts your profile from them. "
+                       + "With No, it brings in no more of them "
                        + "and leaves the ones it brought in out whenever it reads through your writing. What it "
                        + "already made stays: those tweets, which you can delete, and your profile and intentions, "
                        + "which Loore keeps using in replies and Glean until you edit them. Until you answer, Loore "
                        + "may still bring them in.")
         try signIn(["twitter_login": true, "twitter_handle": "sw", "prefill_consent": "yes"])
         let answered = AccountModel.tweetSeedHelp(app.user!)
-        XCTAssertTrue(answered.hasPrefix("With Yes, Loore brings in your public tweets as @sw, "))
+        XCTAssertTrue(answered.hasPrefix("With Yes, Loore fills your account with your public tweets as @sw "))
         XCTAssertFalse(answered.contains("Until you answer"))
     }
 
@@ -170,12 +312,58 @@ final class AccountModelTests: StubbedAppTestCase {
 
     func testTheCardsNoOnAPrefilledAccountPromisesNoBlankPage() throws {
         try signIn(["twitter_login": true, "prefilled_handle": "sw_tw"])
-        let noted = AccountModel.tweetSeedNoted(app.user!, answer: .no)
+        let noted = AccountModel.tweetSeedNoted(app.user!, answer: .no) ?? ""
         XCTAssertFalse(noted.contains("blank page"))
         XCTAssertTrue(noted.contains("Your profile and intentions stay, and Loore keeps using them until you edit them."))
+        XCTAssertTrue(noted.hasSuffix("You can change this on your Account page."))
         try signIn(["twitter_login": true])
         XCTAssertEqual(AccountModel.tweetSeedNoted(app.user!, answer: .no),
-                       "Noted. You'll start from a blank page — you can always seed from your tweets later, from Settings.")
+                       "Noted. You can fill your account from your tweets later, on your Account page.")
+        XCTAssertNil(AccountModel.tweetSeedNoted(app.user!, answer: .yes), "no promise after a Yes (A.202)")
+    }
+
+    // A.202: the question's words (PrefillConsentCard.test.js), asked only when
+    // Loore found the tweets.
+
+    func testThePrefillQuestionIsTheWebsText() throws {
+        XCTAssertEqual(PrefillText.heading, "Your public tweets are in the Community Archive")
+        XCTAssertEqual(PrefillText.yes, "Yes, fill my account")
+        XCTAssertEqual(PrefillText.notNow, "Not now")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true, intentions: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, together with a profile and a list of intentions Loore has drafted from them. "
+                       + "Should Loore fill your account with them?")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, together with a profile Loore has drafted from them. Should Loore fill your "
+                       + "account with them?")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets")),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, and Loore drafts your profile from them. Should Loore fill your account with "
+                       + "them?")
+        XCTAssertEqual(PrefillText.accountLabel, "Fill your account from your tweets")
+        XCTAssertEqual(PrefillText.refused("nothing_found"),
+                       "Loore did not find your tweets in the Community Archive. To bring them in, upload your X "
+                       + "archive on the Import page.")
+        XCTAssertNil(PrefillText.refused(nil))
+        XCTAssertEqual(PrefillText.emptyNotice,
+                       "Your Loore is new and empty. You can bring what you have already written: an export of your "
+                       + "ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF.")
+    }
+
+    func testTheUserCarriesTheOfferTheRefusalAndTheNotice() throws {
+        try signIn(["twitter_login": true, "prefill_offer": ["state": "ask", "kind": "bundle", "profile": true,
+                                                             "intentions": false],
+                    "prefill_refused": "own_writing", "empty_account_notice": true])
+        XCTAssertEqual(app.user?.prefillOffer, PrefillOffer(state: "ask", kind: "bundle", profile: true))
+        XCTAssertTrue(app.user?.prefillOffer?.asks == true)
+        XCTAssertEqual(app.user?.prefillRefused, "own_writing")
+        XCTAssertTrue(app.user?.emptyAccountNotice == true)
+        try signIn(["twitter_login": true, "prefill_offer": ["state": "checking"]])
+        XCTAssertTrue(app.user?.prefillOffer?.checking == true)
+        XCTAssertFalse(app.user?.emptyAccountNotice == true)
+        try signIn(["twitter_login": true])
+        XCTAssertNil(app.user?.prefillOffer)
     }
 
     func testXLoginOutcomeMessages() async throws {
@@ -189,14 +377,36 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertNil(model.xMessage, "an unknown outcome shows nothing")
     }
 
+    /// #714: Connect X can land on the web's question about a prepared
+    /// account; the app says where to answer it.
+    /// (No user reload here: its timezone and updates calls would land in
+    /// the next test's call log.)
+    func testConnectXLandingOnAPreparedAccount() {
+        let base = "https://loore.test"
+        XCTAssertEqual(AccountModel.xConnectOutcome(URL(string: "\(base)/prepared-account")!), "prepared")
+        XCTAssertEqual(AccountModel.xConnectOutcome(URL(string: "\(base)/account?x_login=linked#x")!), "linked")
+        XCTAssertNil(AccountModel.xConnectOutcome(URL(string: "\(base)/dashboard")!))
+        let message = AccountModel.xLoginMessages["prepared"]
+        XCTAssertEqual(message?.text,
+                       "Loore prepared an account for that X account. To open it, use Connect X in Settings on the Loore website.")
+        XCTAssertEqual(message?.kind, .info)
+        XCTAssertEqual(AccountModel.xLoginMessages["taken_placeholder"]?.text,
+                       "An account was set up for that X account, but it can't be opened now. Write to info@loore.org.")
+        XCTAssertEqual(AccountModel.xLoginMessages["wait"]?.text,
+                       "Connect X was started many times from this network. Please wait a few minutes, then try again.")
+    }
+
+    /// A server from before #494 says nothing about X's access: the steps are given (web parity).
     func testDisconnectXCallsTheServerAndForgetsTheHandle() async throws {
         try signIn(["email": "a@example.com", "twitter_login": true, "twitter_handle": "sw"])
         let model = AccountModel(app: app)
         StubURLProtocol.install { _ in .json(200, #"{"twitter_login":false,"twitter_handle":null}"#) }
-        await model.disconnectX()
-        XCTAssertEqual(calls, ["DELETE /api/dashboard/x"])
+        await model.startDisconnectX()
+        XCTAssertEqual(calls, ["GET /api/account/data", "DELETE /api/dashboard/x"])
         XCTAssertEqual(app.user?.twitterLogin, false)
-        XCTAssertEqual(model.xMessage?.text, "X disconnected. You sign in with email.")
+        XCTAssertEqual(model.xMessage?.text,
+                       "X disconnected. You sign in with email. X may still list Loore as an app with access to your "
+                        + "account. To remove it: " + AccountDeletion.xRemoveAccessSteps)
     }
 
     func testUsernameValidation() {
@@ -204,6 +414,250 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertEqual(AccountModel.usernameError(String(repeating: "a", count: 65)), "Username must be 64 characters or fewer.")
         XCTAssertEqual(AccountModel.usernameError("bad name!"), "Only letters, numbers, and underscores allowed.")
         XCTAssertNil(AccountModel.usernameError("good_name_42"))
+    }
+}
+
+/// StartingPointProgress.test.js (#698): after a Yes the app follows the load of
+/// the material Loore prepared for the person's X account, and when it is ready
+/// reloads who the person is (now let in) and opens their profile.
+@MainActor
+final class StartingPointTests: StubbedAppTestCase {
+    private func signIn(_ fields: [String: Any]) throws {
+        var user: [String: Any] = ["id": 5, "username": "seowriter", "approved": false,
+                                   "terms_up_to_date": true, "twitter_login": true]
+        user.merge(fields) { _, new in new }
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, json(user)))
+    }
+
+    func testTheUserCarriesTheStartingPoint() throws {
+        try signIn(["starting_point": ["status": "preparing", "done": 3, "total": 7]])
+        XCTAssertEqual(app.user?.startingPoint, StartingPoint(status: "preparing", done: 3, total: 7))
+        XCTAssertTrue(app.user?.startingPoint?.isUnderWay == true)
+        try signIn(["starting_point": NSNull()])
+        XCTAssertNil(app.user?.startingPoint)
+        try signIn(["starting_point": ["status": "ready"]])
+        XCTAssertFalse(app.user?.startingPoint?.isUnderWay == true)
+    }
+
+    func testWhenReadyThePersonIsLetInAndTheProfileOpens() async throws {
+        try signIn(["starting_point": ["status": "preparing"]])
+        StubURLProtocol.install { request in
+            switch request.url?.path ?? "" {
+            case "/api/dashboard/starting-point":
+                return .json(200, #"{"starting_point":{"status":"ready","done":7,"total":7},"approved":true}"#)
+            default:
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"twitter_login":true}}"#)
+            }
+        }
+        app.router.selectedTab = .reflect
+        app.router.workspace = .todo
+        let model = StartingPointModel(app: app, initial: "preparing")
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertEqual(model.status, "ready")
+        XCTAssertTrue(app.isApproved, "who-am-I reloaded: the app leaves the waitlist")
+        XCTAssertTrue(calls.contains("GET /api/dashboard/"))
+        XCTAssertEqual(app.router.selectedTab, .artifacts)
+        XCTAssertEqual(app.router.workspace, .profile, "their profile opens")
+    }
+
+    /// #731: let in while the final merge goes on, the person's profile
+    /// watcher follows the merge (and its version gets the usual toast).
+    func testLetInWhileTheMergeGoesOnTheWatcherFollowsIt() async throws {
+        try signIn(["starting_point": ["status": "preparing"]])
+        StubURLProtocol.install { request in
+            switch request.url?.path ?? "" {
+            case "/api/dashboard/starting-point":
+                return .json(200, #"{"starting_point":{"status":"ready","done":7,"total":7},"approved":true}"#)
+            case "/api/export/profile-progress":
+                return .json(200, #"{"running":true,"source":"merge","status":"progress","merge_id":7,"message":"Integrating profile versions"}"#)
+            default:
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"twitter_login":true,"profile_merge_pending":true}}"#)
+            }
+        }
+        let model = StartingPointModel(app: app, initial: "preparing")
+        _ = await model.checkOnce()
+        XCTAssertTrue(app.profileWatcher.active)
+        app.profileWatcher.clearUserFlags()
+        XCTAssertEqual(app.user?.profileMergePending, false, "the watcher drops the flag when it ends")
+        app.profileWatcher.stop()
+    }
+
+    func testWhileLoadingItKeepsAskingAndANothingStops() async throws {
+        try signIn(["starting_point": ["status": "checking"]])
+        StubURLProtocol.install { _ in .json(200, #"{"starting_point":{"status":"preparing"},"approved":false}"#) }
+        let model = StartingPointModel(app: app, initial: "checking")
+        var more = await model.checkOnce()
+        XCTAssertTrue(more)
+        XCTAssertEqual(model.status, "preparing")
+        StubURLProtocol.install { _ in .json(200, #"{"starting_point":null,"approved":false}"#) }
+        more = await model.checkOnce()
+        XCTAssertFalse(more, "no material: nothing more to wait for")
+        XCTAssertEqual(model.status, "none")
+        StubURLProtocol.install { _ in .json(500, #"{"error":"down"}"#) }
+        let retried = StartingPointModel(app: app, initial: "preparing")
+        let again = await retried.checkOnce()
+        XCTAssertTrue(again, "a missed check is retried")
+        XCTAssertEqual(retried.status, "preparing")
+        StubURLProtocol.install { _ in .json(200, #"{"starting_point":{"status":"failed"},"approved":false}"#) }
+        let failed = StartingPointModel(app: app, initial: "preparing")
+        let more2 = await failed.checkOnce()
+        XCTAssertFalse(more2)
+        XCTAssertEqual(StartingPointModel.title(failed.status), "Your starting point isn't ready yet.")
+        XCTAssertFalse(app.isApproved)
+    }
+
+    /// A.202: the tweets alone (no bundle): no profile to open yet; the card says
+    /// when it comes.
+    func testTheTweetsAloneOpenNoProfile() async throws {
+        try signIn(["starting_point": ["status": "preparing", "kind": "tweets"]])
+        StubURLProtocol.install { _ in
+            .json(200, #"{"starting_point":{"status":"ready","kind":"tweets","profile_later":true},"approved":true}"#)
+        }
+        app.router.workspace = .todo
+        let model = StartingPointModel(app: app, initial: "preparing", kind: "tweets")
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertEqual(model.status, "ready")
+        XCTAssertTrue(model.profileLater)
+        XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
+        XCTAssertEqual(StartingPointModel.text("ready", kind: "tweets", profileLater: true),
+                       "Your public tweets are in your Loore. Your profile is being drafted from your tweets. "
+                       + "It will be ready later today.")
+    }
+
+    /// A.202: in the no-invitation flow the wait ends at ready, at the server's
+    /// limit, or at nothing; the user is read again and nothing opens.
+    func testInTheFlowTheWaitEndsAndTheUserIsReadAgain() async throws {
+        try signIn(["starting_point": ["status": "preparing", "kind": "bundle"]])
+        StubURLProtocol.install { request in
+            switch request.url?.path ?? "" {
+            case "/api/dashboard/starting-point":
+                return .json(200, #"{"starting_point":{"status":"preparing","kind":"bundle","waited_out":true},"approved":true}"#)
+            default:
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"twitter_login":true,"starting_point":{"status":"preparing","kind":"bundle","waited_out":true}}}"#)
+            }
+        }
+        app.router.workspace = .todo
+        let model = StartingPointModel(app: app, initial: "preparing", kind: "bundle", endsWait: true)
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertTrue(model.waitEnded)
+        XCTAssertTrue(calls.contains("GET /api/dashboard/"))
+        XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint),
+                       "Your starting point is still being prepared. It will appear when it is ready.")
+        XCTAssertEqual(StartingPointModel.text("preparing", kind: "bundle", inFlow: true),
+                       "Your public tweets and the profile drafted from them are on their way into your Loore. "
+                       + "This can take a few minutes.")
+    }
+
+    func testANothingFoundSaysSo() async throws {
+        try signIn(["starting_point": ["status": "checking"]])
+        StubURLProtocol.install { _ in .json(200, #"{"starting_point":null,"approved":true,"prefill_refused":"nothing_found"}"#) }
+        let model = StartingPointModel(app: app, initial: "checking")
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertEqual(model.refused, "nothing_found")
+    }
+
+    /// A.202 review: a check that has not answered within the limit lets the
+    /// person on; a Yes that found nothing says so above the question.
+    func testAfterTheWaitTheLineThatFits() throws {
+        try signIn(["prefill_consent": "yes",
+                    "starting_point": ["status": "checking", "waited_out": true]])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Your starting point is still being prepared. It will appear when it is ready.")
+        XCTAssertFalse(app.user?.startingPoint?.keepsWaiting == true)
+        try signIn(["prefill_consent": "yes", "prefill_refused": "nothing_found"])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Loore did not find your tweets in the Community Archive. To bring them in, upload your "
+                       + "X archive on the Import page.")
+        try signIn(["prefill_consent": "no", "prefill_refused": "nothing_found"])
+        XCTAssertNil(PrefillText.afterWait(app.user?.startingPoint, user: app.user))
+    }
+
+    /// A.202 review: the notice is shown once on this phone too.
+    func testTheEmptyNoticeIsMarkedSeenPerAccount() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "EmptyNoticeTests"))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        EmptyAccountNotice.markSeen(7, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        XCTAssertFalse(EmptyAccountNotice.seenHere(8, defaults: defaults))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+    }
+
+    /// Review of PR 920: a truly empty account meets the notice once; the user
+    /// is read again before it shows.
+    func testATrulyEmptyAccountMeetsTheNoticeOnce() async throws {
+        try signIn(["approved": true, "empty_account_notice": true])
+        StubURLProtocol.install { _ in
+            .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":true}}"#)
+        }
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertTrue(shown)
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        let again = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(again, "once")
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")
+        try signIn(["approved": true])
+        let none = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(none, "the server does not say so")
+    }
+
+    /// Review of PR 920: the person answers the first question, writes a reply
+    /// and goes to Home. The user the app held still said the account was
+    /// empty; Home reads it again and shows nothing.
+    func testAfterTheFirstAnswerAndAReplyHomeSaysNothing() async throws {
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true,
+                    "free_period": ["state": "running", "days": 14, "source": "signup",
+                                    "question": ["text": "Q?", "pending": true]]])
+        StubURLProtocol.install { request in
+            let wrote = StubURLProtocol.requests.contains {
+                $0.httpMethod == "POST" && $0.url?.path(percentEncoded: true) == "/api/nodes/"
+            }
+            switch (request.httpMethod ?? "", request.url?.path(percentEncoded: true) ?? "") {
+            case ("POST", "/api/free-period/reflection"):
+                return .json(201, #"{"created":true,"question_node_id":12,"free_period":{"state":"running","days":14,"source":"signup","question":{"text":"Q?","node_id":12,"pending":false}}}"#)
+            case ("POST", "/api/nodes/"):
+                return .json(201, #"{"id":13,"privacy_level":"private"}"#)
+            case ("GET", "/api/dashboard/"):
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":\#(!wrote)}}"#)
+            default:
+                return .json(404, #"{"error":"No draft"}"#)
+            }
+        }
+        try await app.answerFirstQuestion(byVoice: false)
+        XCTAssertTrue(app.user?.emptyAccountNotice == true, "the app still holds the old answer")
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
+        await reply.start()
+        reply.content = "My first answer."
+        await reply.submit()
+        XCTAssertTrue(calls.contains("POST /api/nodes/"))
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(shown, "Home: no notice")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        XCTAssertFalse(app.user?.emptyAccountNotice == true)
+    }
+
+    /// A.202: the empty-account notice tells the server once.
+    func testTheEmptyNoticeTellsTheServer() async throws {
+        StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }
+        EmptyAccountNotice.tellServer(app)
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/empty-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
+    }
+
+    func testTheTextIsTheWebsText() {
+        XCTAssertEqual(StartingPointModel.title("preparing"), "Preparing your starting point…")
+        XCTAssertEqual(StartingPointModel.text("preparing"),
+                       "Your public tweets and the profile drafted from them are on their way into your Loore. "
+                       + "This can take a few minutes; your profile opens here when it's ready.")
+        XCTAssertEqual(StartingPointModel.text("failed"),
+                       "Something went wrong while bringing it in. We've been alerted and will set it up for you.")
     }
 }
 
@@ -284,9 +738,80 @@ final class ProfileGenerationWatcherTests: XCTestCase {
         var cleared = 0
         w.showToast = { text, _ in toasts.append(text) }
         w.clearUserFlags = { cleared += 1 }
-        w.fetch = { _ in try await Task.sleep(nanoseconds: 60_000_000_000); throw CancellationError() }
+        w.fetch = { _, _ in try await Task.sleep(nanoseconds: 60_000_000_000); throw CancellationError() }
         w.start()
         return (w, { toasts }, { cleared })
+    }
+
+    private static let mergeRunning = ProfileProgress(
+        running: true, source: "merge", status: "progress", progress: 95, message: "Integrating profile versions",
+        mergeId: 7, latestProfile: .init(id: 1))
+
+    /// #731: the payload's `profile_merge_pending` starts the watcher, as the
+    /// build flags do; when the late merge saves its version, the usual toast.
+    func testALateMergeIsFollowedAndItsVersionSaysUpdated() throws {
+        let w = ProfileGenerationWatcher()
+        var toasts: [String] = []
+        w.showToast = { text, _ in toasts.append(text) }
+        w.fetch = { _, _ in try await Task.sleep(nanoseconds: 60_000_000_000); throw CancellationError() }
+        let user = try decode(CurrentUser.self, #"{"id":5,"approved":true,"profile_merge_pending":true}"#)
+        XCTAssertTrue(user.profileMergePending)
+        w.userLoaded(user)
+        XCTAssertTrue(w.active)
+        w.handle(Self.mergeRunning)
+        XCTAssertEqual(w.mergeId, 7, "the poll after it ends asks with its id")
+        XCTAssertEqual(ProfilePage.progressLabel(w.progress), "Integrating profile versions", "one call: no percentage")
+        XCTAssertEqual(w.handle(ProfileProgress(running: false, status: "completed", latestProfile: .init(id: 2))),
+                       .completed)
+        XCTAssertEqual(toasts, ["Your profile has been updated ✓"])
+        XCTAssertNil(w.mergeId)
+        w.stop()
+    }
+
+    func testALateMergeEndingWithoutAVersionSaysNothing() {
+        let (w, toasts, cleared) = watcher()
+        w.handle(Self.mergeRunning)
+        // Even when another version landed (the person's own edit won over the
+        // merge): the endpoint's `unchanged` decides.
+        XCTAssertNil(w.handle(ProfileProgress(running: false, status: "unchanged", latestProfile: .init(id: 2))))
+        XCTAssertTrue(toasts().isEmpty)
+        XCTAssertEqual(w.doneCount, 1)
+        XCTAssertEqual(cleared(), 1)
+        XCTAssertFalse(w.active)
+        w.stop()
+    }
+
+    /// A batch build saves its version while a late merge still runs, and the merge
+    /// then ends without one: the build's toast still comes, as when no merge runs.
+    func testABatchBuildSeenBeforeAnUnchangedMergeKeepsItsToast() {
+        let (w, toasts, _) = watcher()
+        w.handle(ProfileProgress(running: true, source: "batch", status: "progress", latestProfile: .init(id: 1)))
+        w.handle(ProfileProgress(running: true, source: "merge", status: "progress", message: "Integrating profile versions",
+                                 mergeId: 7, latestProfile: .init(id: 2)))
+        XCTAssertEqual(w.handle(ProfileProgress(running: false, status: "unchanged", latestProfile: .init(id: 2))),
+                       .completed)
+        XCTAssertEqual(toasts(), ["Your profile has been updated ✓"])
+        w.stop()
+    }
+
+    /// As after a usual build: an app opened once the merge has ended gets no
+    /// running flag, so nothing is followed and no toast comes.
+    func testNoRunningFlagStartsNothing() throws {
+        let w = ProfileGenerationWatcher()
+        let user = try decode(CurrentUser.self, #"{"id":5,"approved":true}"#)
+        XCTAssertFalse(user.profileMergePending)
+        w.userLoaded(user)
+        XCTAssertFalse(w.active)
+    }
+
+    func testThePollAsksWithTheTaskAndTheMerge() throws {
+        XCTAssertEqual(ProfileGenerationWatcher.query(taskId: nil, mergeId: nil), [])
+        XCTAssertEqual(ProfileGenerationWatcher.query(taskId: nil, mergeId: 7),
+                       [URLQueryItem(name: "merge_id", value: "7")])
+        XCTAssertEqual(ProfileGenerationWatcher.query(taskId: "t1", mergeId: 7),
+                       [URLQueryItem(name: "task_id", value: "t1"), URLQueryItem(name: "merge_id", value: "7")])
+        let answer = try decode(ProfileProgress.self, #"{"running":true,"source":"merge","status":"progress","merge_id":7}"#)
+        XCTAssertEqual(answer.mergeId, 7)
     }
 
     func testGivingUpOnErrorsWithStaleRunningDataIsQuiet() {
@@ -363,12 +888,23 @@ final class ReadReplyTests: StubbedAppTestCase {
         """)
         XCTAssertEqual(stale.exportStale, true)
         XCTAssertTrue(ReadWindowLine.text(stale, timeZone: utc)!.hasSuffix(
-            " The newest tweets available are from 3 November; the archive's daily export has not updated since."))
+            " The newest tweets available are from November 3; the archive's daily export has not updated since."))
         let fresh = try decode(ReadWindow.self, """
         {"window_start":"2026-11-02T12:00:00Z","window_end":"2026-11-03T12:00:00Z","tweets":900,"accounts":120,"excluded":0,"export_stale":false}
         """)
         XCTAssertFalse(ReadWindowLine.text(fresh, timeZone: utc)!.contains("newest tweets available"))
         XCTAssertNil(ReadWindowLine.staleExportNote(try window(excluded: 0)), "older servers send no flag")
+    }
+
+    func testAReadOfPartOfAStaleDayNamesTheArchivesNewestTweet() throws {
+        // #717: the bounds are the part's own; newest_at is the day's end.
+        let utc = TimeZone(identifier: "UTC")!
+        let part = try decode(ReadWindow.self, """
+        {"window_start":"2026-11-01T20:00:00Z","window_end":"2026-11-02T06:00:00Z","newest_at":"2026-11-03T12:00:00Z",\
+        "tweets":6000,"accounts":900,"excluded":0,"export_stale":true}
+        """)
+        XCTAssertTrue(ReadWindowLine.text(part, timeZone: utc)!.hasSuffix(
+            ": 6,000 by 900 accounts. The newest tweets available are from November 3; the archive's daily export has not updated since."))
     }
 
     func testCancelledLineSaysWhyToTheOwnerOnly() throws {
@@ -439,7 +975,8 @@ final class ReadReplyTests: StubbedAppTestCase {
     }
 }
 
-/// The todo save rule (design doc §10): re-fetch right before every PATCH.
+/// The todo save rules: a tick and the row "+" are saved on the version the
+/// page shows (#795); quick-add re-fetches right before its PATCH (design doc §10).
 @MainActor
 final class TodoModelTests: StubbedAppTestCase {
     private let shown = "## Today\n\n- [ ] water the plants\n"
@@ -465,14 +1002,25 @@ final class TodoModelTests: StubbedAppTestCase {
         return m
     }
 
-    func testToggleRefetchesAndAppliesTheTickToTheFreshContent() async {
+    /// #795: no re-fetch; the tick is made on the list the page shows.
+    func testATickIsSavedOnTheShownListWithoutARefetch() async {
         let m = await model(serverContent: fresher)
         let item = TodoSections.parse(m.todo?.content).first!.items.first!
         await m.toggle(item)
+        // Requests since the page loaded (installing a stub starts the list).
+        XCTAssertEqual(calls, ["PATCH /api/todo/"])
+        XCTAssertEqual(body(of: "PATCH /api/todo/")?["content"] as? String,
+                       "## Today\n\n- [x] water the plants\n")
+    }
+
+    func testQuickAddRefetchesAndGoesOnTheFreshContent() async {
+        let m = await model(serverContent: fresher)
+        let ok = await m.quickAdd("buy bread")
+        XCTAssertTrue(ok)
         XCTAssertEqual(calls.suffix(2), ["GET /api/todo/", "PATCH /api/todo/"])
         XCTAssertEqual(body(of: "PATCH /api/todo/")?["content"] as? String,
-                       "## Today\n\n- [x] water the plants\n- [ ] added by the AI\n", "the AI's item survives")
-        XCTAssertEqual(m.todo?.content, "## Today\n\n- [x] water the plants\n- [ ] added by the AI\n")
+                       "## Today\n\n- [ ] water the plants\n- [ ] added by the AI\n- [ ] buy bread\n",
+                       "the AI's item survives")
     }
 
     func testQuickAddGoesToTheEndOfToday() async {
@@ -499,9 +1047,47 @@ final class TodoModelTests: StubbedAppTestCase {
         }
     }
 
-    /// A merge saved a new version between the tick's GET and its PATCH: the
-    /// PATCH is refused, and the tick is applied to the newest list and saved.
-    func testATickRefusedForAStaleListIsAppliedToTheNewestList() async {
+    /// #795: a merge saved a new version after the page loaded. The tick's
+    /// PATCH (with the shown version's revision) is refused; the tick is undone,
+    /// nothing more is sent, and a toast says there is a newer version.
+    func testATickRefusedForAStaleListIsUndone() async {
+        let m = TodoModel(app: app)
+        StubURLProtocol.install { [shown] _ in .json(200, json(["todo": todoJSON(shown, "r1")])) }
+        await m.fetch()
+        StubURLProtocol.install { [fresher] request in
+            if request.httpMethod == "GET" { return .json(200, json(["todo": todoJSON(fresher, "r2", id: 2)])) }
+            return todoChanged(todoJSON(fresher, "r2", id: 2))
+        }
+        let item = TodoSections.parse(m.todo?.content).first!.items.first!
+        await m.toggle(item)
+        let bodies = sentBodies("PATCH")
+        XCTAssertEqual(bodies.count, 1)
+        XCTAssertEqual(bodies.first?["base_revision"] as? String, "r1")
+        XCTAssertEqual(m.todo?.content, shown, "undone; the page keeps its list")
+        XCTAssertEqual(app.toasts.toasts.last?.message, TodoModel.newerTodoMessage)
+        XCTAssertEqual(calls, ["PATCH /api/todo/"], "no re-fetch")
+    }
+
+    /// Two quick ticks on a list that changed elsewhere: the first is refused,
+    /// the second (made on the same version) is undone with it, one toast.
+    func testTicksWaitingBehindARefusedOneAreUndoneWithIt() async {
+        let m = TodoModel(app: app)
+        let two = "## Today\n\n- [ ] water the plants\n- [ ] feed the cat\n"
+        StubURLProtocol.install { _ in .json(200, json(["todo": todoJSON(two, "r1")])) }
+        await m.fetch()
+        StubURLProtocol.install { [fresher] _ in todoChanged(todoJSON(fresher, "r2", id: 2)) }
+        let items = TodoSections.parse(m.todo?.content).first!.items
+        async let first: Void = m.toggle(items[0])
+        async let second: Void = m.toggle(items[1])
+        _ = await (first, second)
+        XCTAssertEqual(sentBodies("PATCH").count, 1)
+        XCTAssertEqual(m.todo?.content, two)
+        XCTAssertEqual(app.toasts.toasts.count, 1)
+    }
+
+    /// Quick-add keeps #430: refused for a stale list, it is added to the
+    /// newest list the 409 carries and saved again.
+    func testAQuickAddRefusedForAStaleListGoesOnTheNewestList() async {
         let m = TodoModel(app: app)
         StubURLProtocol.install { [shown] _ in .json(200, json(["todo": todoJSON(shown, "r1")])) }
         await m.fetch()
@@ -512,13 +1098,12 @@ final class TodoModelTests: StubbedAppTestCase {
             let sent = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
             return .json(200, json(["todo": todoJSON(sent?["content"] as? String ?? "", "r3", id: 2)]))
         }
-        let item = TodoSections.parse(m.todo?.content).first!.items.first!
-        await m.toggle(item)
+        let ok = await m.quickAdd("buy bread")
+        XCTAssertTrue(ok)
         let bodies = sentBodies("PATCH")
         XCTAssertEqual(bodies.count, 2)
-        XCTAssertEqual(bodies.first?["base_revision"] as? String, "r1")
         XCTAssertEqual(bodies.last?["base_revision"] as? String, "r2")
-        let expected = "## Today\n\n- [x] water the plants\n- [ ] added by the AI\n"
+        let expected = "## Today\n\n- [ ] water the plants\n- [ ] added by the AI\n- [ ] buy bread\n"
         XCTAssertEqual(bodies.last?["content"] as? String, expected, "the merge's item survives")
         XCTAssertEqual(m.todo?.content, expected)
         XCTAssertTrue(app.toasts.toasts.isEmpty)
@@ -602,7 +1187,7 @@ final class TodoModelTests: StubbedAppTestCase {
         let both = "## Today\n\n- [x] water the plants\n- [x] feed the cat\n"
         XCTAssertEqual(server.content, both, "the second tick's PATCH builds on the first one's")
         XCTAssertEqual(m.todo?.content, both)
-        XCTAssertEqual(calls.suffix(4), ["GET /api/todo/", "PATCH /api/todo/", "GET /api/todo/", "PATCH /api/todo/"])
+        XCTAssertEqual(calls, ["GET /api/todo/", "PATCH /api/todo/", "PATCH /api/todo/"])
     }
 
     func testAQuickAddThenATickKeepsTheNewTask() async {

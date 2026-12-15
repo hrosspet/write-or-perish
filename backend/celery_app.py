@@ -71,6 +71,18 @@ celery.conf.update(
             'task': 'backend.tasks.disk_monitor.check_disk_usage',
             'schedule': 3600.0,  # every hour
         },
+        # The server's locked Python packages and the web app's locked
+        # packages looked up in the OSV advisory database
+        # (backend/utils/dependency_check.py): an email
+        # to the admin when the findings change, and once a week while
+        # any remain; the results never go to GitHub. Production only;
+        # DEPENDENCY_CHECK_ENABLED=false turns it off. A fixed time
+        # (#614); 04:13 UTC is away from the other fixed times and the
+        # :00, :07, :22, :37 and :43 hourly jobs.
+        'check-dependency-advisories': {
+            'task': 'backend.tasks.dependency_check.check_dependencies',
+            'schedule': schedules.crontab(hour=4, minute=13),  # daily, 04:13 UTC
+        },
         # A daily job gets a fixed time, never an interval: deploy.sh
         # deletes beat's schedule file, so an interval's countdown starts
         # over on every deploy and the job only runs after 24 h without
@@ -79,6 +91,13 @@ celery.conf.update(
         'cleanup-deleted-nodes': {
             'task': 'backend.tasks.node_cleanup.cleanup_deleted_nodes',
             'schedule': schedules.crontab(hour=3, minute=17),  # daily, 03:17 UTC
+        },
+        # Recordings that never received audio, a week old (bounded per
+        # run; tasks/recording_cleanup). 03:37 UTC: after the node
+        # cleanup, away from the :00 hourly jobs.
+        'remove-abandoned-empty-recordings': {
+            'task': 'backend.tasks.recording_cleanup.remove_abandoned_empty_recordings',
+            'schedule': schedules.crontab(hour=3, minute=37),  # daily, 03:37 UTC
         },
         # Backstop for the {ca_tweets} batch poll: a hard worker kill loses
         # the scheduled retry; this re-dispatches nodes whose poll
@@ -123,6 +142,25 @@ celery.conf.update(
         'roll-spend-carry': {
             'task': 'backend.tasks.spend_monitor.roll_carries',
             'schedule': schedules.crontab(minute=7),  # hourly, at :07 UTC
+        },
+        # The day's count of trials started by accounts not prepared in
+        # advance, with an email to the admin above
+        # OUTSIDE_TRIALS_EMAIL_PER_DAY (utils/trial_alerts). A fixed minute,
+        # so a deploy does not put the check off. Nothing while payments
+        # are off.
+        'check-trials-started': {
+            'task': 'backend.tasks.spend_monitor.check_trials',
+            'schedule': schedules.crontab(minute=22),  # hourly, at :22 UTC
+        },
+        # A subscription whose stored period has ended, or whose renewal
+        # payment failed, is read again from Stripe and settled as its
+        # event would be (utils/period_reread): a renewal whose event is
+        # late still starts the next period, and a late payment whose
+        # events were lost still gives access again. A fixed minute, so a
+        # deploy does not put the run off. Nothing while payments are off.
+        'reread-ended-periods': {
+            'task': 'backend.tasks.spend_monitor.reread_periods',
+            'schedule': schedules.crontab(minute=37),  # hourly, at :37 UTC
         },
         # Poll drafts ride the Batch API (#207); no-op when none pending.
         'collect-poll-draft-batches': {
@@ -200,6 +238,14 @@ celery.conf.update(
             'task': 'backend.tasks.chat_imports.resume_stalled_imports',
             'schedule': 60.0,  # every minute
         },
+        # A pre-fill bundle load (#698) whose run stopped without a trace
+        # (a killed worker, a lost message) is sent again once its
+        # heartbeat is 5 min old. Nothing while PREFILL_BUNDLES_ENABLED is
+        # off; one indexed query when no load is under way.
+        'resume-stalled-prefill-bundle-loads': {
+            'task': 'backend.tasks.prefill_bundles.resume_stalled_bundle_loads',
+            'schedule': 120.0,  # every 2 min
+        },
         # Anthropic Message Batches Loore no longer needs (#693): most
         # are deleted right after their results are saved; this deletes
         # the rest (a crash or a failed delete, batches given up on).
@@ -215,6 +261,34 @@ celery.conf.update(
         'expire-invites': {
             'task': 'backend.tasks.invites.expire_invites',
             'schedule': 3600.0,  # hourly
+        },
+        # The news collector (NEWS_GLEAN_V1, experimental): reads the
+        # public feeds in backend/news_feeds.py and stores new articles
+        # for the news glean. Returns at once while the switch is off.
+        'fetch-news-feeds': {
+            'task': 'backend.tasks.news.fetch_news_feeds',
+            'schedule': 1800.0,  # every 30 minutes
+        },
+        # The Sentinel monitor's digest (NEWS_GLEAN_V1, the World risks
+        # glean): twice a day; nothing without a stored sign-in.
+        'fetch-sentinel-digest': {
+            'task': 'backend.tasks.news.fetch_sentinel_digest',
+            'schedule': schedules.crontab(hour='7,19', minute=23),
+        },
+        # First letters' letter screen (COHORT_V1): collects the letter
+        # drafts' batches and moves their steps on. Returns at once while
+        # the flag is off; one query when no draft is at work.
+        'poll-letter-drafts': {
+            'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
+            'schedule': 60.0,  # every minute
+        },
+        # Intentions runs (A.167: the admin's Infer intentions and the
+        # letter screen's step 5): collects their window batches, sends
+        # the merge, collects it and saves the list. Not behind COHORT_V1;
+        # one indexed query when no run is under way.
+        'poll-intentions-runs': {
+            'task': 'backend.tasks.intentions_windows.poll_intentions_runs',
+            'schedule': 60.0,  # every minute
         },
     },
 )
@@ -273,6 +347,16 @@ from backend.tasks import imports  # noqa: F401
 from backend.tasks import chat_imports  # noqa: F401
 from backend.tasks import intentions  # noqa: F401
 from backend.tasks import user_purge  # noqa: F401
+from backend.tasks import recording_cleanup  # noqa: F401
+from backend.tasks import prefill_bundles  # noqa: F401
 from backend.tasks import unclaimed_accounts  # noqa: F401
 from backend.tasks import anthropic_batch_deletion  # noqa: F401
 from backend.tasks import invites  # noqa: F401
+from backend.tasks import news  # noqa: F401
+from backend.tasks import dependency_check  # noqa: F401
+from backend.tasks import cohort_notices  # noqa: F401
+from backend.tasks import letter_drafts  # noqa: F401
+from backend.tasks import first_reflection  # noqa: F401
+from backend.tasks import intentions_windows  # noqa: F401
+from backend.tasks import feedback_notices  # noqa: F401
+from backend.tasks import prefill_offer  # noqa: F401

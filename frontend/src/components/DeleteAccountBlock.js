@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import api from "../api";
-import DeleteAccountDialog from "./DeleteAccountDialog";
+import DeleteAccountDialog, { deleteAccountSectionText } from "./DeleteAccountDialog";
 
 // "Delete my account" as a short text, a button and the dialog (#269), for
 // the pages where the Account page can't be reached: the waitlist page and
@@ -53,10 +53,7 @@ export default function DeleteAccountBlock({ user, style, dialogZIndex }) {
           ? `Check your email: Loore sent a confirmation link to ${user.email}. `
             + "Nothing changes until you open it and confirm there. "
             + `The link works for ${minutes} minutes.`
-          : "Deletes your account at once and signs you out everywhere. If "
-            + "you change your mind, you can still restore it by signing in "
-            + `within ${days} days; after that it is deleted forever, with `
-            + "everything in it."}
+          : deleteAccountSectionText(!!info.confirm_by_email, days)}
       </p>
       {!linkSent && (info.refusal ? (
         <p style={deleteTextStyle}>{info.refusal.message}</p>

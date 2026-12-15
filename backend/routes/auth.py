@@ -6,6 +6,8 @@ from sqlalchemy.exc import IntegrityError
 from backend.models import User
 from backend.extensions import db
 from flask_dance.contrib.twitter import twitter
+from backend.oauth import X_AUTHORIZED_SESSION_KEY, X_RETURN_SESSION_KEY
+from backend.utils.destination import safe_destination
 from flask import session
 from backend.utils.magic_link import (
     generate_magic_link_token, verify_magic_link_token,
@@ -16,6 +18,7 @@ from backend.utils.email import (
     send_magic_link_email, send_x_connected_notice, is_valid_email)
 from backend.utils.reserved_usernames import derive_available_username
 from backend.utils import referrals
+from backend.utils.new_accounts import person_account
 import logging
 from urllib.parse import urlparse, quote
 
@@ -23,22 +26,26 @@ logger = logging.getLogger(__name__)
 auth_bp = Blueprint("auth_bp", __name__)
 
 
+def _loaded_into_a_page():
+    """True when the browser says this request loads something into a
+    page (an image, a script, a fetch) rather than opening it: the
+    Sec-Fetch-Dest header is there and is not "document". Signing in
+    with a link and signing out happen only when the URL is opened.
+    Clients that send no Sec-Fetch headers (the iPhone app, mail apps
+    opening links first) are not affected."""
+    dest = request.headers.get("Sec-Fetch-Dest")
+    return dest is not None and dest != "document"
+
+
+def _not_opened_as_a_page():
+    return jsonify({"error": "Open this link in the browser."}), 403
+
+
 def is_safe_redirect_url(target):
-    """
-    Validate that the redirect URL is safe (relative path only).
-    Prevents open redirect vulnerabilities.
-    """
-    if not target:
-        return False
-    # Must start with / and not // (which would be protocol-relative)
-    if not target.startswith('/') or target.startswith('//'):
-        return False
-    # Parse the URL to check for any tricks
-    parsed = urlparse(target)
-    # Ensure no scheme or netloc (hostname)
-    if parsed.scheme or parsed.netloc:
-        return False
-    return True
+    """True when *target* is a page inside Loore that a sign-in (or a sign-
+    out) may send the browser to: backend/utils/destination.py, the one
+    check for every such path, with its twin on the web (#704)."""
+    return safe_destination(target) is not None
 
 
 def _confirm_email_flow_redirect(next_url):
@@ -89,8 +96,9 @@ def _create_x_user(twitter_id, screen_name):
     insert fails on the unique X id, so re-read and use the winner's row.
     """
     for _attempt in range(2):
-        user = User(twitter_id=twitter_id, twitter_handle=screen_name,
-                    username=derive_available_username(screen_name))
+        user = person_account(twitter_id=twitter_id,
+                              twitter_handle=screen_name,
+                              username=derive_available_username(screen_name))
         db.session.add(user)
         try:
             db.session.commit()
@@ -135,10 +143,17 @@ def _connect_x(user, twitter_id, screen_name):
         return _account_redirect("other_x")
     holder = User.query.filter_by(twitter_id=twitter_id).first()
     if holder is not None:
-        _drop_x_token()
         # An account set up ahead of its owner (admin whitelist, pre-fill)
         # that nobody has signed in to: the owner is the person in front of
-        # us, and joining the two is a job for an admin, not an error.
+        # us (#714). The X id stays where it is, and so does this session's
+        # X token, the proof; the person chooses whether to open that
+        # account (utils/prepared_accounts).
+        from backend.utils import prepared_accounts
+        if prepared_accounts.is_prepared(holder):
+            return redirect(prepared_accounts.offer(
+                user, holder, twitter_id, screen_name))
+        _drop_x_token()
+        # One being deleted, or blocked by the admin: nothing to open now.
         from backend.utils.activity import sign_in_status
         placeholder = sign_in_status(holder) == "never"
         return _account_redirect("taken_placeholder" if placeholder else "taken")
@@ -167,6 +182,80 @@ def _connect_x(user, twitter_id, screen_name):
         # tells the old one, in case the session was not the owner's.
         send_x_connected_notice(user.email, screen_name)
     return _account_redirect("linked")
+
+
+# ── The prepared account Connect X found (#714) ──────────────────────────
+# The question behind /prepared-account: open the account prepared for the
+# X id this browser just proved, or stay. The work and its rules are in
+# utils/prepared_accounts.py. Not under /api: an account without a
+# subscription, or one still waiting for approval, reaches them too.
+
+_OFFER_EXPIRED = ("This question has expired. Use Sign in with X again to "
+                  "open the prepared account.")
+
+
+@auth_bp.route("/prepared-account", methods=["GET"])
+def prepared_account_question():
+    from backend.utils import prepared_accounts
+    found = prepared_accounts.current_offer()
+    if found is None:
+        return jsonify({"error": _OFFER_EXPIRED, "code": "expired"}), 410
+    data, user, prepared = found
+    return jsonify(prepared_accounts.describe(user, prepared, data["handle"]))
+
+
+@auth_bp.route("/prepared-account/open", methods=["POST"])
+def open_prepared_account():
+    """Open the prepared account: sign in to it as Sign in with X would,
+    deleting the email account on the way when the question said so.
+    Body: {"delete_this_account": bool}, what the question showed.
+    {"redirect": url}; 410 without the X proof, 409 when something changed,
+    503 when a trial could not be ended at Stripe."""
+    from backend.utils import prepared_accounts
+    found = prepared_accounts.current_offer()
+    if found is None:
+        return jsonify({"error": _OFFER_EXPIRED, "code": "expired"}), 410
+    data, user, prepared = found
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    try:
+        result = prepared_accounts.open_prepared(
+            user, prepared, twitter_id=data["twitter_id"],
+            delete_this_account=body.get("delete_this_account") is True)
+    except prepared_accounts.MoveRefused as e:
+        if e.code == "not_prepared":
+            prepared_accounts.forget()
+        return jsonify({"error": e.message, "code": e.code}), 409
+    except Exception as e:  # noqa: BLE001 - Stripe unreachable, mostly
+        # Ending a trial comes first, so a failure there changed nothing;
+        # a later one is rolled back, and a retry finds the trial ended.
+        db.session.rollback()
+        logger.error("Opening the prepared account %s for user %s failed: %s",
+                     prepared.id, user.id, type(e).__name__)
+        return jsonify({"error": "Could not open the prepared account now. "
+                                 "Please try again in a moment.",
+                        "code": "unavailable"}), 503
+    prepared_accounts.drop_offer()
+    logout_user()
+    # Where the email account was going is not where this sign-in goes.
+    session.pop('next_url', None)
+    redirect_to = _finish_x_sign_in(
+        prepared, False, session.pop(referrals.SESSION_KEY, None),
+        data["handle"])
+    if result["email_moved"]:
+        # A new way into the prepared account: tell the address, as
+        # Connect X does.
+        send_x_connected_notice(result["email_moved"], data["handle"])
+    return jsonify({"redirect": redirect_to})
+
+
+@auth_bp.route("/prepared-account/stay", methods=["POST"])
+def stay_in_this_account():
+    """Stay in the email account: forget the offer and the X token, so the
+    next Connect X asks X again."""
+    from backend.utils import prepared_accounts
+    prepared_accounts.forget()
+    return jsonify({"ok": True})
 
 
 def _pop_connect_intent():
@@ -198,8 +287,49 @@ def refuse_x_callback():
     exchanges it). Nothing is stored and a pending Connect X is dropped."""
     if _pop_connect_intent():
         return _account_redirect("failed")
+    return _back_to_sign_in("x_try_again")
+
+
+def refuse_x_start():
+    """Response for a Sign in with X or Connect X start over the
+    per-client limit (backend/oauth.py, before anything is asked of X):
+    Connect X goes back to the Account page ("wait"), a sign-in to the
+    sign-in page ("x_wait"), still on the way to where it started; both
+    pages say to wait a few minutes. An invite code waiting in the
+    session stays."""
+    if session.pop(X_CONNECT_SESSION_KEY, None) is not None:
+        return _account_redirect("wait")
+    return _back_to_sign_in("x_wait")
+
+
+def _back_to_sign_in(error):
+    """The sign-in page again, with *error* and the page this browser's
+    X sign-in started on (#704), which waited in the session: the next try
+    (with X or by email) still returns there."""
     frontend_url = current_app.config.get("FRONTEND_URL", "")
-    return redirect(f"{frontend_url}/login?error=x_try_again")
+    url = f"{frontend_url}/login?error={error}"
+    next_url = session.pop('next_url', None)
+    if is_safe_redirect_url(next_url):
+        url += f"&returnUrl={quote(next_url, safe='')}"
+    return redirect(url)
+
+
+def _remember_destination(starting):
+    """The X sign-in's destination (#704), kept in the session through the
+    round trip to X. A request that names one (`next`, from the sign-in
+    page) replaces what an earlier sign-in left; one that is not a page
+    inside Loore is dropped. A sign-in *starting* without one forgets an
+    earlier one, which an abandoned trip to X would otherwise hand to the
+    next sign-in in this browser. X's callback names none, and must keep
+    it."""
+    if 'next' in request.args:
+        next_url = request.args.get('next')
+        if is_safe_redirect_url(next_url):
+            session['next_url'] = next_url
+            return
+        session.pop('next_url', None)
+    elif starting:
+        session.pop('next_url', None)
 
 
 @auth_bp.route("/x/connect")
@@ -217,24 +347,62 @@ def x_connect():
     session[X_CONNECT_SESSION_KEY] = {"user_id": current_user.id}
     # A token left from an earlier X sign-in in this browser would skip X
     # and connect whichever X account that was; ask X which one instead.
+    # A question about a prepared account still waiting (#714) is asked
+    # again when this round trip comes back.
+    from backend.utils import prepared_accounts
+    prepared_accounts.forget()
     _drop_x_token()
     return redirect(url_for("twitter.login"))
 
 
+def _forget_prepared_question(connecting):
+    """The question about a prepared account (#714) keeps X's token for
+    that account only for its own answer. Any way through /auth/login but
+    the Connect X return that asks it (a new sign-in starting, an old tab,
+    a link) drops both first, so that token never signs anyone in; Connect
+    X asks again from the start."""
+    from backend.utils import prepared_accounts
+    if not connecting and prepared_accounts.has_offer():
+        prepared_accounts.forget()
+
+
 @auth_bp.route("/login")
 def login():
-    # Capture the 'next' parameter for post-login redirect
-    next_url = request.args.get('next')
-    if next_url and is_safe_redirect_url(next_url):
-        session['next_url'] = next_url
+    # X sent the browser back here without a token: Cancel on X's page, or
+    # an error (backend/oauth.py). A sign-in started from a page names
+    # `next`; a return from X never does.
+    returned = session.pop(X_RETURN_SESSION_KEY, None)
+    # X's callback stored a token for this return (backend/oauth.py).
+    from_x = session.pop(X_AUTHORIZED_SESSION_KEY, None)
+    if 'next' in request.args:
+        returned = from_x = None
+    if not from_x:
+        # Anything else starts a sign-in, and Sign in with X always starts
+        # a fresh round trip to X: a token an earlier X sign-in in this
+        # browser left in the session is dropped, never reused, and so is
+        # an unanswered offer from an earlier sign-in. Before anything
+        # reads twitter.authorized: flask-dance keeps a token it has loaded
+        # for the rest of the request.
+        _drop_x_token()
+        _forget_unanswered_offers()
+    # Where the sign-in started (#704), kept through the round trip to X.
+    _remember_destination(starting=not returned and not twitter.authorized)
 
     connecting = _pop_connect_intent()
+    _forget_prepared_question(connecting)
     # An invite code (#439) waits in the session through the round trip
     # to X (OAuth comes back to the browser that started it); it counts
     # when the X account that comes back is the one the invite names.
     invite = referrals.clean_code(request.args.get('invite'))
     if invite and not connecting:
         session[referrals.SESSION_KEY] = invite
+    # First letters (COHORT_V1 only): a sign-in started from a letter's
+    # page carries the invitation's code through the round trip, so that
+    # an account that is not the invited one waits for the founder before
+    # its first request could let it in (utils/cohort.note_link_sign_in).
+    if not twitter.authorized and not returned and not connecting:
+        from backend.utils.cohort import remember_link_code
+        remember_link_code(request.args.get('cohort'))
 
     if not twitter.authorized:
         if connecting:
@@ -242,6 +410,11 @@ def login():
             # here without a token means X sent the person back without one
             # (they cancelled). Starting over would open X's page again.
             return _account_redirect("cancelled")
+        if returned:
+            # Starting over would open X's page again (#704): back to the
+            # sign-in page, still on the way to where it started.
+            return _back_to_sign_in(
+                "x_cancelled" if returned == "cancelled" else "x_failed")
         # If not authorized, start the OAuth flow.
         return redirect(url_for("twitter.login"))
 
@@ -307,7 +480,30 @@ def _counts_as_new(user):
 # this browser's session, for as long as a sign-in link lasts, until the
 # person chooses: sign in differently (nothing was made) or continue
 # without the invitation (the account is made then, with no inviter).
+# Starting another sign-in in this browser forgets it, as signing in
+# differently does.
 INVITE_CHOICE_KEY = "invite_choice"
+
+
+def _forget_held_choice():
+    """Forget the sign-in held at the invite question; an X one's token
+    goes with it. What was held, or None."""
+    pending = session.pop(INVITE_CHOICE_KEY, None)
+    if isinstance(pending, dict) and pending.get("method") == "x":
+        _drop_x_token()
+    return pending
+
+
+def _forget_unanswered_offers():
+    """A new sign-in starts in this browser: what an earlier sign-in here
+    left waiting for an answer is forgotten. The question at the invite
+    (as "Sign in differently" does), the offer to restore a deleted
+    account, and the question about switching accounts; going Back to any
+    of these pages finds nothing to answer."""
+    from backend.utils.account_deletion import RESTORE_SESSION_KEY
+    session.pop(RESTORE_SESSION_KEY, None)
+    session.pop(SWITCH_SESSION_KEY, None)
+    _forget_held_choice()
 
 
 def _ask_about_invite(kind, pending):
@@ -337,15 +533,33 @@ def _finish_x_sign_in(user, new_account, invite, username):
     # invite's lookup was down).
     referrals.redeem_invite(user, invite, new_account, x_handle=username,
                             x_id=user.twitter_id)
+    # First letters: signed in from the page of an invitation made for
+    # someone else, an account not let in yet waits for the founder.
+    from backend.utils.cohort import LINK_SESSION_KEY, note_link_sign_in
+    note_link_sign_in(user, session.pop(LINK_SESSION_KEY, None))
+    # The first sign-in to an account prepared ahead of its owner while
+    # payments were off, with payments on now: it leaves "alpha" before
+    # its access is computed (#849, A.180; before the sign-in is recorded,
+    # which ends "nobody has signed in").
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(user)
+    # Record the sign-in itself, before its session starts, not only the
+    # app requests that follow: "has anyone ever signed into this account"
+    # (a placeholder has not) must not depend on the app loading
+    # afterwards, and a sign-in whose record cannot be written does not
+    # start (activity.record_sign_in). Time only, no path: the Activity
+    # tab's "where they last were" is an area of the app, and the app's
+    # bootstrap calls would not overwrite "/auth/login" until the person
+    # opened something.
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
     login_user(user, remember=True)
-    # Record the sign-in itself, not only the app requests that follow:
-    # "has anyone ever signed into this account" (a placeholder has not)
-    # must not depend on the app loading afterwards. Time only, no path:
-    # the Activity tab's "where they last were" is an area of the app, and
-    # the app's bootstrap calls would not overwrite "/auth/login" until
-    # the person opened something.
-    from backend.utils.activity import touch_last_seen
-    touch_last_seen(user, None)
+    # What Loore has for this X account (a bundle, or tweets in the
+    # Community Archive), looked up in the background now, so that it is
+    # known before the person is asked whether to fill their account
+    # (A.202). Only while they have not answered; never fails the sign-in.
+    from backend.utils.prefill_offer import ensure_check
+    ensure_check(user)
     flash("Logged in successfully!", "success")
 
     # Redirect to stored next_url if available, otherwise dashboard
@@ -369,6 +583,10 @@ def magic_link_send():
     if not is_valid_email(email):
         return jsonify({"error": "Please enter a valid email address."}), 400
 
+    # A new sign-in starts in this browser: an unanswered offer from an
+    # earlier sign-in here is forgotten.
+    _forget_unanswered_offers()
+
     if next_url and not is_safe_redirect_url(next_url):
         next_url = None
     if not send_limits.client_may_ask("sign-in", request.remote_addr):
@@ -376,53 +594,80 @@ def magic_link_send():
         # address.
         logger.info("Sign-in email request over the client limit")
         return jsonify({"error": send_limits.WAIT_MESSAGE}), 429
-    issued = None
 
+    # The same answer, and the same work before it, for every address:
+    # with an account or without, over a limit or a cap or not. Up to the
+    # answer the route only looks the address up and counts it (the same
+    # counters for every address, utils/sign_in_links.count_for_sending);
+    # the link is stored and the email handed to the relay after the
+    # answer has gone out (_send_after_answer), so that how long the
+    # answer takes does not tell whether an email was sent.
+    answer = _link_sent_answer()
+    issued = None
     try:
         token = generate_magic_link_token(email, next_url, invite=invite)
-        token_h = hash_token(token)
         # A link of its own, for the account that holds the address now
         # (or none): the links already sent keep working until they expire
         # (utils/sign_in_links.py).
         user = User.query.filter_by(email=email).first()
-        issued = sign_in_links.issue_for_sending(
-            email, token_h,
-            current_app.config.get("MAGIC_LINK_EXPIRY_SECONDS", 900),
-            user.id if user else None)
-        if issued is None:
-            # Over the address's limit: nothing is sent, and the answer is
-            # the one a sent link gets.
-            logger.info("Sign-in email not sent: the address's limit is "
-                        "reached (%s)",
-                        f"user {user.id}" if user else "no account")
-            return _link_sent_answer()
-
-        backend_url = request.host_url.rstrip("/")
-        magic_link_url = f"{backend_url}/auth/magic-link/verify?token={token}"
-        send_magic_link_email(email, magic_link_url,
-                              user_id=user.id if user else None)
+        user_id = user.id if user else None
+        issued = sign_in_links.count_for_sending(
+            email, request.remote_addr, user is not None)
     except Exception:
         logger.exception("Error in magic link send")
-        # Fall through — always return the same message to prevent enumeration
-        # A link whose email did not go out neither works nor counts.
         sign_in_links.give_back(issued)
+        return answer
+    if issued is None or not issued.send:
+        # Over the address's limit, or (no account) over a cap on sign-in
+        # emails: nothing is sent.
+        logger.info("Sign-in email not sent: %s (%s)",
+                    "the address's limit is reached" if issued is None
+                    else "a cap on sign-in emails is reached",
+                    f"user {user_id}" if user_id else "no account")
+        return answer
 
-    return _link_sent_answer()
+    app = current_app._get_current_object()
+    answer.call_on_close(
+        lambda: _send_after_answer(app, issued, email, token, user_id))
+    return answer
+
+
+def _send_after_answer(app, issued, email, token, user_id):
+    """Store the link of a counted sign-in email and hand the email to the
+    relay, once the answer has gone out (the request's context has ended
+    by then). A link whose email did not go out neither works nor counts
+    (sign_in_links.give_back). Never raises."""
+    with app.app_context():
+        try:
+            sign_in_links.store_link(
+                issued, email, hash_token(token),
+                app.config.get("MAGIC_LINK_EXPIRY_SECONDS", 900), user_id)
+            # On the configured address, whichever host the request named
+            # (nginx and the dev server send /auth/ there to this app).
+            frontend_url = app.config.get("FRONTEND_URL", "").rstrip("/")
+            send_magic_link_email(
+                email, f"{frontend_url}/auth/magic-link/verify?token={token}",
+                user_id=user_id)
+        except Exception:
+            logger.exception("Error in magic link send")
+            sign_in_links.give_back(issued)
 
 
 def _link_sent_answer():
     """The answer to every sign-in email request that is not refused for
     its client: an address with or without an account, a link sent or
-    not (the address's limit, a failed send)."""
+    not (the address's limit, a cap, a failed send)."""
     return jsonify({
         "message": "If that email is associated with an account, "
                    "you'll receive a sign-in link shortly. "
                    "If you're new, a link has been sent to create your account."
-    }), 200
+    })
 
 
 @auth_bp.route("/magic-link/verify")
 def magic_link_verify():
+    if _loaded_into_a_page():
+        return _not_opened_as_a_page()
     frontend_url = current_app.config.get("FRONTEND_URL", "http://localhost:3000")
     token = request.args.get("token", "")
 
@@ -447,18 +692,38 @@ def magic_link_verify():
     if refused is not None:
         return redirect(f"{frontend_url}/login?error={refused}")
     user = User.query.filter_by(email=email).first()
-    if user:
-        if user.deleted_at is not None:
-            # A deleted account in its grace period (#269): no sign-in;
-            # the browser is asked whether to restore it.
-            from backend.routes.account_deletion import offer_restore
-            return redirect(offer_restore(
-                user, next_url if next_url and is_safe_redirect_url(next_url)
-                else None))
-    else:
-        refused = _confirm_email_flow_redirect(next_url)
-        if refused is not None:
-            return refused
+    refused = _email_sign_in_refused(user, next_url)
+    if refused is not None:
+        return refused
+    if (_another_account_signed_in(user)
+            and (user is None or user.deleted_at is None)):
+        # This browser is signed in to another account: ask first
+        # (/switch-account), never switch by opening a link. A deleted
+        # account's link leads to the restore question instead, which
+        # asks by itself and signs in only when answered.
+        return _ask_about_switch(token_h, payload)
+    return _continue_email_sign_in(user, email, next_url, invite)
+
+
+def _email_sign_in_refused(user, next_url):
+    """The redirect when an email sign-in may not go on: it would make an
+    account on the way to /confirm-email (#260). Else None."""
+    if user is None:
+        return _confirm_email_flow_redirect(next_url)
+    return None
+
+
+def _continue_email_sign_in(user, email, next_url, invite):
+    """An email sign-in whose link checked out and that may go on
+    (_email_sign_in_refused), from the account it signs in to (None: the
+    address has none yet) on: the redirect to send the browser."""
+    if user and user.deleted_at is not None:
+        # A deleted account in its grace period (#269): no sign-in; the
+        # browser is asked whether to restore it.
+        from backend.routes.account_deletion import offer_restore
+        return redirect(offer_restore(
+            user, next_url if next_url and is_safe_redirect_url(next_url)
+            else None))
     if _counts_as_new(user):
         # An invite made for someone else (#439): ask first; no account
         # is made until they choose to go on without it.
@@ -478,7 +743,7 @@ def _finish_email_sign_in(user, email, next_url, invite):
     if user is None:
         # New user — create account
         username = generate_unique_username(email)
-        user = User(
+        user = person_account(
             twitter_id=None,
             username=username,
             email=email,
@@ -489,16 +754,125 @@ def _finish_email_sign_in(user, email, next_url, invite):
 
     # Who invited this account (#439); approval is untouched.
     referrals.redeem_invite(user, invite, new_account, email=email)
+    # A prepared account opened by email: as at the X sign-in (#849,
+    # A.180), before the sign-in is recorded.
+    from backend.utils.prepared_accounts import leave_alpha_at_sign_in
+    leave_alpha_at_sign_in(user)
+    # Record the sign-in itself before its session starts, as the X sign-in
+    # does: whether anyone ever signed in decides whether a pre-filled
+    # account is deleted after its period (#685) and which models build a
+    # prepared account's profile (Peter, 2026-12-14), and must not depend
+    # on the app loading afterwards (activity.record_sign_in).
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
     login_user(user, remember=True)
-    # Record the sign-in itself, as the X sign-in does: whether anyone ever
-    # signed in decides whether a pre-filled account is deleted after its
-    # period (#685), and must not depend on the app loading afterwards.
-    from backend.utils.activity import touch_last_seen
-    touch_last_seen(user, None)
 
     if next_url and is_safe_redirect_url(next_url):
         return f"{frontend_url}{next_url}"
     return f"{frontend_url}/dashboard"
+
+
+# ── A sign-in link opened in a browser signed in to another account ──────
+# (A.153). Opening the link does not switch accounts: the sign-in waits in
+# this browser's session, as the invite question's does, until the person
+# answers on /switch-account ("You are signed in as A. Sign in with
+# b@example.com instead?"). The same account, or a browser signed in to
+# nobody, goes on as before, with no question: mail apps and scanners open
+# links first, and the common sign-in must not get a step.
+#
+# The page shows the address the link is for, which is written in the link
+# itself, and nothing about the account behind it. Its answer is a JSON
+# POST from the page, so a request from another site carries no session
+# (SameSite=Lax) and finds nothing to confirm. The hold lasts as long as a
+# sign-in link (MAGIC_LINK_EXPIRY_SECONDS), and the link is checked again
+# when the person answers.
+SWITCH_SESSION_KEY = "sign_in_switch"
+
+_SWITCH_EXPIRED = ("This sign-in has expired. Open the link from your "
+                   "email again.")
+
+
+def _another_account_signed_in(user):
+    """This browser is signed in, to an account other than *user* (the
+    account the link signs in to; None: the link would make one)."""
+    return current_user.is_authenticated and (
+        user is None or user.id != current_user.id)
+
+
+def _ask_about_switch(token_h, payload):
+    session[SWITCH_SESSION_KEY] = {
+        "token_hash": token_h, "payload": payload,
+        "at": datetime.utcnow().timestamp()}
+    frontend_url = current_app.config.get("FRONTEND_URL", "")
+    return redirect(f"{frontend_url}/switch-account")
+
+
+def _held_switch():
+    """The sign-in waiting for the person's answer, or None (none, or held
+    longer than a sign-in link lasts: then forgotten)."""
+    held = session.get(SWITCH_SESSION_KEY)
+    max_age = current_app.config.get("MAGIC_LINK_EXPIRY_SECONDS", 900)
+    if (isinstance(held, dict) and isinstance(held.get("payload"), dict)
+            and isinstance(held.get("token_hash"), str)
+            and datetime.utcnow().timestamp() - float(held.get("at") or 0)
+            <= max_age):
+        return held
+    session.pop(SWITCH_SESSION_KEY, None)
+    return None
+
+
+@auth_bp.route("/magic-link/switch", methods=["GET"])
+def magic_link_switch_question():
+    """What /switch-account asks: the account this browser is signed in to
+    (its username, null when it signed out since) and the address the
+    link is for. 410 when nothing waits."""
+    held = _held_switch()
+    if held is None:
+        return jsonify({"error": _SWITCH_EXPIRED, "code": "expired"}), 410
+    return jsonify({
+        "signed_in_as": (current_user.username
+                         if current_user.is_authenticated else None),
+        "email": held["payload"].get("email"),
+    })
+
+
+@auth_bp.route("/magic-link/switch", methods=["POST"])
+def magic_link_switch_confirm():
+    """Sign in with the link instead: this browser's sign-in ends, then
+    the link signs in as it does in a browser signed in to nobody (a
+    deleted account is offered its restore, an invite made for someone
+    else is asked about). {"redirect": url}; 410 when nothing waits or
+    the link stopped working meanwhile (this browser stays signed in)."""
+    if not request.is_json:
+        return jsonify({"error": "Expected a JSON request."}), 415
+    held = _held_switch()
+    session.pop(SWITCH_SESSION_KEY, None)
+    if held is None:
+        return jsonify({"error": _SWITCH_EXPIRED, "code": "expired"}), 410
+    payload = held["payload"]
+    email = payload.get("email")
+    refused = sign_in_links.redeem(held["token_hash"], payload)
+    if refused is not None or not email:
+        return jsonify({"error": "This sign-in link no longer works. Ask "
+                                 "for a new one.",
+                        "code": refused or "invalid_or_expired"}), 410
+    user = User.query.filter_by(email=email).first()
+    next_url = payload.get("next_url")
+    response = _email_sign_in_refused(user, next_url)
+    if response is None:
+        if current_user.is_authenticated:
+            _sign_out_this_browser()
+        response = _continue_email_sign_in(
+            user, email, next_url, payload.get("invite"))
+    return jsonify({"redirect": response.headers["Location"]})
+
+
+@auth_bp.route("/magic-link/switch/cancel", methods=["POST"])
+def magic_link_switch_cancel():
+    """Stay in the account this browser is signed in to: the waiting
+    sign-in is forgotten."""
+    session.pop(SWITCH_SESSION_KEY, None)
+    return jsonify({"ok": True})
 
 
 @auth_bp.route("/invite-choice/continue", methods=["POST"])
@@ -552,21 +926,41 @@ def invite_choice_cancel():
     while referrals are off."""
     if not referrals.referrals_enabled():
         return jsonify({"error": "Not found"}), 404
-    pending = session.pop(INVITE_CHOICE_KEY, None)
-    if isinstance(pending, dict) and pending.get("method") == "x":
-        _drop_x_token()
-    return jsonify({"ok": True})
+    pending = _forget_held_choice()
+    # The page the sign-in started on goes back with the answer, so the
+    # next sign-in still returns to it (#704).
+    held = pending.get("next_url") if isinstance(pending, dict) else None
+    return jsonify({"ok": True,
+                    "next_url": held if is_safe_redirect_url(held) else None})
 
 
-@auth_bp.route("/logout")
-@login_required
-def logout():
+def _sign_out_this_browser():
+    """End this browser's sign-in, and what it kept for the account: the
+    iPhone share sheet's tokens this sign-in asked for end too (A.171),
+    also one made a moment before, whatever the app did with it."""
+    from backend.utils import api_tokens, session_tokens
+    if current_user.is_authenticated:
+        api_tokens.revoke_sign_in_share_tokens(
+            current_user.id, session_tokens.sign_in_id())
+    session_tokens.drop_sign_in_id()
     logout_user()
     # Drop flask-dance's stored X token as well. Left in the session, the
     # next "Sign in with X" in this browser skipped X and went straight
     # back into the account that just signed out (shared devices).
     _drop_x_token()
     session.pop(X_CONNECT_SESSION_KEY, None)
+    from backend.utils.prepared_accounts import drop_offer
+    drop_offer()   # the X token went just above
+
+
+@auth_bp.route("/logout")
+@login_required
+def logout():
+    """Sign out in this browser only: the account's other sign-ins (another
+    browser, the iPhone app) stay. Sign out everywhere ends them all."""
+    if _loaded_into_a_page():
+        return _not_opened_as_a_page()
+    _sign_out_this_browser()
     flash("Logged out successfully", "success")
     frontend_url = current_app.config.get("FRONTEND_URL")
     # "Sign out and use the other account" on /confirm-email comes back to
@@ -575,3 +969,27 @@ def logout():
     if next_url and is_safe_redirect_url(next_url):
         return redirect(f"{frontend_url}{next_url}")
     return redirect(frontend_url)
+
+
+@auth_bp.route("/sign-out-everywhere", methods=["POST"])
+def sign_out_everywhere():
+    """End every sign-in of the account (A.153): every browser, the iPhone
+    app, and this browser too. The account's session token is replaced
+    (utils/session_tokens), so every session and "stay signed in" cookie
+    that carries the old one stops working at its next request; the
+    iPhone share sheet's tokens, part of the app's sign-in, are revoked
+    with it (A.171). The Chrome clipper's tokens are separate and stay.
+    {"redirect": url}.
+
+    A JSON POST from the Account page, as every action there; a signed-out
+    request gets a 401, not flask-login's redirect to an X sign-in."""
+    if not current_user.is_authenticated:
+        return jsonify({"error": "Unauthorized"}), 401
+    if not request.is_json:
+        return jsonify({"error": "Expected a JSON request."}), 415
+    from backend.utils import session_tokens
+    user = current_user._get_current_object()
+    session_tokens.rotate(user)
+    _sign_out_this_browser()
+    logger.info("User %s signed out everywhere", user.id)
+    return jsonify({"redirect": current_app.config.get("FRONTEND_URL") or "/"})

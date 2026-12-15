@@ -24,6 +24,11 @@ final class ThreadModel {
     let nodeId: Int
     @ObservationIgnored private let initialAwaitLLM: Int?
     @ObservationIgnored private weak var app: AppState?
+
+    /// The account's Default AI usage is None: no control here starts a request
+    /// (LLM Response, Glean, Auto-generate), whatever an entry is marked (Peter,
+    /// 2026-12-14). Speech already made still plays.
+    var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail?
@@ -32,12 +37,35 @@ final class ThreadModel {
     private(set) var pageError: String?
     private(set) var quotes = QuoteData()
 
+    /// An entry this account may not open, or none at all (#704).
+    static let notSharedMessage = "This entry isn't shared with you. It may be private, or it may have been deleted."
+
     // Reply generation
     private(set) var llmTaskNodeId: Int?
     private(set) var llmRequesting = false
     private(set) var llmPollStatus: TaskStatus?
     private(set) var streamText = ""
+    /// The model the LLM Response picker shows: the account's until the picker fills
+    /// in the thread's.
     var selectedModel: String?
+    /// The model the person picked in that picker on this page, else nil.
+    private(set) var pickedModel: String?
+
+    /// The picker's row was chosen (not the default it fills in by itself).
+    func modelPicked(_ id: String) {
+        selectedModel = id
+        pickedModel = id
+    }
+
+    /// The model a reply asked for on this page names (#791): the one picked here,
+    /// while the picker still shows it. Otherwise none, and the server continues on
+    /// the thread's model (`resolve_chat_model`), the account's in a thread with no AI
+    /// reply yet. The account's model sent unpicked moved the thread to it, and that
+    /// turn read the whole thread uncached.
+    var requestModel: String? {
+        guard let pickedModel, pickedModel == selectedModel else { return nil }
+        return pickedModel
+    }
 
     // UI state
     private(set) var pinLoading = false
@@ -46,6 +74,10 @@ final class ThreadModel {
     /// The Glean button's own model (read models only, #355): the picker beside
     /// it, for everyone who gleans (#435, Peter 2026-10-09); nil until it loads.
     var readModel: String?
+    /// The Glean source chosen in the list beside Glean on this page
+    /// (NEWS_GLEAN_V1); it is remembered on the server too. Nil: Glean's own
+    /// default here (the reply's source, else the user's choice).
+    private(set) var pickedSource: String?
     var toolActionsExpanded = false
     var replyTarget: NodeTarget?
     var editTarget: NodeTarget?
@@ -200,7 +232,7 @@ final class ThreadModel {
     func showCraftBar(craftMode: Bool, autoGenerate: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate)
-            && node.aiUsage != .off && !isLLMPending && !atThreadLimit
+            && node.aiUsage != .off && !accountAIOff && !isLLMPending && !atThreadLimit
     }
 
     // MARK: Long threads (#648)
@@ -276,7 +308,9 @@ final class ThreadModel {
         } catch let error as APIError {
             loading = false
             if error.status == 404 || error.status == 403 {
-                pageError = "This node doesn't exist, was deleted, or isn't shared with you."
+                // The same words for private, deleted and missing: the
+                // server never says which (web NotSharedNotice, #704).
+                pageError = Self.notSharedMessage
             } else if !error.isCancelled {
                 pageError = "Error fetching node details."
             }
@@ -336,6 +370,14 @@ final class ThreadModel {
         guard let item = quotes.external[itemId] ?? nil else { return }
         var copy = item
         copy.introVerdict = verdict
+        quotes.external[itemId] = copy
+    }
+
+    /// A gleaning pick saved to the references or taken back out (its bookmark).
+    func updateExternalSaved(_ itemId: Int, saved: Bool) {
+        guard let item = quotes.external[itemId] ?? nil else { return }
+        var copy = item
+        copy.saved = saved
         quotes.external[itemId] = copy
     }
 
@@ -548,6 +590,10 @@ final class ThreadModel {
             // toast: the entry's page, where this goes back to, shows the limit.
             if !ThreadLength.isRefusal(data.errorCode) {
                 app.toasts.show(data.error ?? "Task failed", duration: 8)
+            } else if trackedId == nodeId && isReadReply {
+                // A Glean's refusal never counts as the thread's length (#717),
+                // so that page shows no limit: the toast says why (#746).
+                app.toasts.show(ThreadLength.message(data.error) ?? ThreadLength.limitText, duration: 8)
             }
             if trackedId == nodeId, let parent = parentAncestor, !parent.deleted {
                 // Back to the entry: pop when we came from it, else replace this dead node.
@@ -570,7 +616,8 @@ final class ThreadModel {
     /// LLM Response is the user's own request and does not say so.
     func requestLLM(for parentId: Int, automatic: Bool = false) async throws -> Int {
         guard let app else { throw CancellationError() }
-        var body: [String: JSONValue] = ["model": .optional(selectedModel), "source_mode": .string("textmode")]
+        var body: [String: JSONValue] = ["source_mode": .string("textmode")]
+        if let requestModel { body["model"] = .string(requestModel) }
         if automatic { body["auto_generate"] = .bool(true) }
         let answer: LLMRequestResponse = try await app.api.post(APIPath.nodeLLM(parentId), json: .object(body))
         return answer.nodeId
@@ -578,18 +625,17 @@ final class ThreadModel {
 
     func handleLLMRequestError(_ error: Error) {
         guard let app else { return }
-        if SpendCap.isSpendCapError(error) { return }
-        // No automatic reply under a shared node: not an error, LLM Response stays.
-        if (error as? APIError)?.isAutoGenerateOff == true { return }
         // The thread is too long for another reply (#648): the form says so and
         // offers a new thread, instead of a toast.
         if let apiError = error as? APIError, apiError.isThreadTooLong {
             threadReachedLimit(message: apiError.body?.error)
             return
         }
-        let message = (error as? APIError)?.userMessage(fallback: "Error requesting LLM response.")
-            ?? "Error requesting LLM response."
-        app.toasts.show(message, duration: 8)
+        // The spend cap's banner and a shared node's refused automatic reply show
+        // no toast (LLMRequestError, which Write New Entry uses too).
+        if let message = LLMRequestError.toastMessage(error) {
+            app.toasts.show(message, duration: 8)
+        }
     }
 
     /// The craft bar's LLM Response: the reply is watched on its own page (#367).
@@ -611,7 +657,9 @@ final class ThreadModel {
     /// otherwise turns auto-generate off with the web's toast. `entryPrivacy` is
     /// the new entry's: a public or circles entry gets no automatic reply,
     /// whatever the page it was written on, and neither does one the server
-    /// refuses as shared (nil: no reply, nothing shown).
+    /// refuses as shared (nil: no reply, nothing shown). Any other refusal is
+    /// thrown, the thread's length (#648) included, as the web's
+    /// `tryAutoGenerateFor`: the caller knows which page shows the limit.
     func tryAutoGenerate(for parentId: Int, chainAIUsages: [AIUsage?], autoGenerate: Binding<Bool>,
                          entryPrivacy: PrivacyLevel? = nil) async throws -> Int? {
         guard autoGenerateActive(autoGenerate.wrappedValue) else { return nil }
@@ -626,8 +674,7 @@ final class ThreadModel {
         }
         do {
             return try await requestLLM(for: parentId, automatic: true)
-        } catch let error as APIError where error.isAutoGenerateOff || error.isThreadTooLong {
-            // This entry took the thread past the limit (#648): its page shows it.
+        } catch let error as APIError where error.isAutoGenerateOff {
             return nil
         }
     }
@@ -651,6 +698,9 @@ final class ThreadModel {
             }
         } catch {
             openThread(newId, awaitLLM: nil)
+            // This entry took the thread past the limit (#648): its page, opening
+            // now, shows it. This page's own next reply would not include the entry.
+            if (error as? APIError)?.isThreadTooLong == true { return }
             handleLLMRequestError(error)
         }
     }
@@ -666,32 +716,40 @@ final class ThreadModel {
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
                 "ai_usage": .string(submission.aiUsage.rawString),
             ]
-            if submission.aiUsage != .off {
+            if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
                 body["auto_generate"] = .bool(auto)
-                body["model"] = .optional(selectedModel)
+                if let requestModel { body["model"] = .string(requestModel) }
             }
             let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
-        if submission.aiUsage == .off {
+        // With the account at None a plain note too; it keeps the thread's
+        // setting, for when the account allows AI again (Peter, 2026-12-14).
+        if submission.aiUsage == .off || accountAIOff {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
             ]))
             return NodeFormResult(id: created.id)
         }
-        let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object([
-            "content": .string(submission.content), "ai_usage": .string(submission.aiUsage.rawString),
-            "model": .optional(selectedModel), "auto_generate": .bool(auto),
-        ]))
+        var body: [String: JSONValue] = [
+            "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
+            "ai_usage": .string(submission.aiUsage.rawString), "auto_generate": .bool(auto),
+        ]
+        if let requestModel { body["model"] = .string(requestModel) }
+        let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               promptNodeId: answer.promptNodeId, spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }
@@ -708,19 +766,77 @@ final class ThreadModel {
     static let gleanMenuLabel = "Glean for this reflection"
     static let gleaningsTitle = "Today's gleanings"
 
-    /// The label stays "Glean" after the first gleaning; the hint says what the next press does.
-    var readLabel: String { "Glean" }
-    var readTitle: String { readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle }
+    /// The label stays "Glean" after the first gleaning; the hint says what the
+    /// next press does. With several sources (NEWS_GLEAN_V1) it names the source.
+    var readLabel: String { GleanSources.label(sources: gleanSources, key: groupSource) }
+    var readTitle: String {
+        guard let source = groupSource, source != GleanSources.people else {
+            return readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle
+        }
+        return GleanSources.titles[source] ?? Self.gleanTitle
+    }
 
-    /// The rollout gate and the user's own switch (`glean_enabled`).
+    /// The rollout gate and the user's own switch (`glean_enabled`); with Glean's
+    /// sources, at least one enabled source.
     var gleanEnabled: Bool { app?.capabilities.gleanEnabled ?? false }
     /// The thread was started from the Glean card.
     var gleanThread: Bool { node?.gleanThread ?? false }
 
-    /// The Glean entry: the read prompt a glean attaches (shown as "Glean").
+    // MARK: Glean's sources (NEWS_GLEAN_V1, web NodeDetail + GleanSourceGroup)
+
+    /// The sources the Glean menus offer: People alone outside the experiment.
+    var gleanSources: [GleanSourceRow] { app?.capabilities.gleanSources ?? [] }
+    private var gleanKeys: [String] { gleanSources.map(\.key) }
+
+    /// The user's own source: the one chosen on this page, else the one
+    /// remembered for them. "Glean for this reflection" gleans it.
+    var userSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        return app?.capabilities.gleanSource
+    }
+
+    /// The node's own source: a glean's reply names it (`glean_source`), a glean's
+    /// entry by its prompt.
+    var nodeSource: String? {
+        guard let node else { return nil }
+        if let source = node.gleanSource { return source }
+        guard node.systemPrompt.isSystemPrompt, let key = node.systemPrompt.promptKey else { return nil }
+        return GleanSources.sourceOfPromptKey[key]
+    }
+
+    /// What Glean in the action row gleans: one chosen in its list here, else this
+    /// node's own when it is a glean's reply or entry ("Glean again" repeats it),
+    /// else the user's.
+    var groupSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        if let nodeSource, gleanKeys.contains(nodeSource) { return nodeSource }
+        return userSource
+    }
+
+    /// A source chosen beside Glean or in the ⋯ menu: Glean here gleans it, and it
+    /// is remembered for the user (the home card and the next threads show it too).
+    func chooseGleanSource(_ key: String) {
+        guard let app, gleanKeys.contains(key) else { return }
+        pickedSource = key
+        app.setGleanSource(key)
+    }
+
+    /// A row of the list beside Glean. The row already checked changes nothing
+    /// (web `GleanSourceGroup.choose`): under an older People gleaning, whose
+    /// Glean reads People, tapping People to close the list must not make People
+    /// the user's source.
+    func gleanSourceListChose(_ key: String) {
+        guard key != groupSource else { return }
+        chooseGleanSource(key)
+    }
+
+    /// The Glean entry: the prompt a glean attaches (shown as "Glean"), while its
+    /// source is one the user has. With the experiment off a news entry is an
+    /// ordinary prompt, as before.
     var isGleanEntry: Bool {
-        guard let node, node.systemPrompt.isSystemPrompt else { return false }
-        return ["read", "read_thread"].contains(node.systemPrompt.promptKey ?? "")
+        guard let node, node.systemPrompt.isSystemPrompt,
+              let source = GleanSources.sourceOfPromptKey[node.systemPrompt.promptKey ?? ""] else { return false }
+        return gleanKeys.contains(source)
     }
 
     /// The Glean button (and its model picker) in the action row, for its owner,
@@ -731,7 +847,7 @@ final class ThreadModel {
     func readActions(craftMode: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != .off
-            && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
+            && !accountAIOff && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
             && !atThreadLimit  // a glean reads the thread too (#648)
     }
 
@@ -751,6 +867,7 @@ final class ThreadModel {
                            pending: Bool = false) -> Bool {
         Self.offersGleanInMenu(gleanEnabled: gleanEnabled, gleanThread: gleanThread, owned: owned,
                                deleted: deleted, isSystemPrompt: isSystemPrompt, aiUsage: aiUsage, pending: pending)
+            && !accountAIOff
     }
 
     /// Where a glean asked for on this page's node starts (#435 review): a
@@ -764,22 +881,34 @@ final class ThreadModel {
         return nodeId
     }
 
-    /// The action row's Glean: on the model picked beside it, from `gleanTarget`.
+    /// The action row's Glean: on the model picked beside it, from `gleanTarget`,
+    /// of the source it names.
     func gleanHere() {
-        glean(under: gleanTarget, model: readModel)
+        glean(under: gleanTarget, model: readModel, source: groupSource)
+    }
+
+    /// "Glean for this reflection" in an entry's ⋯ menu: the user's own source,
+    /// on the server's default model. With several sources the menu names one
+    /// (`source`): it is gleaned and becomes the user's choice, as one chosen in
+    /// the list beside Glean does.
+    func gleanFromMenu(under targetId: Int, source: String? = nil) {
+        if let source, source != userSource { chooseGleanSource(source) }
+        glean(under: targetId, source: source ?? userSource)
     }
 
     /// `POST /api/read/from-node/<id>` (billed, a live call): a glean under the
     /// node; the click is the request, so auto-generate does not apply. The menu
     /// entry sends no model: the server's default, a read model of the user's own
-    /// provider. Lands on the pending gleaning, which its page watches.
-    func glean(under targetId: Int, model: String? = nil) {
+    /// provider. Lands on the pending gleaning, which its page watches. `source`
+    /// (NEWS_GLEAN_V1) picks the route: People (the tweets, as above), News
+    /// (`/api/read/news/from-node/<id>`) or World risks (`…/world-risks/…`).
+    func glean(under targetId: Int, model: String? = nil, source: String? = nil) {
         guard let app, !readLoading, !NodePrefetch.shared.isPending else { return }
         readLoading = true
         pageError = nil
         Task {
             do {
-                let answer: GleanStartResponse = try await app.api.post(APIPath.readFromNode(targetId),
+                let answer: GleanStartResponse = try await app.api.post(GleanSources.path(source, nodeId: targetId),
                                                                         json: GleanRequest.body(model: model))
                 readLoading = false
                 if let id = answer.openId { openThread(id, awaitLLM: nil) }
@@ -802,15 +931,17 @@ final class ThreadModel {
         gleaningDone && node?.readWindow != nil && readPickIds.isEmpty && (node?.feedPicksCount ?? 0) <= 0
     }
 
-    /// "N tweets from today, chosen for what you said." once the picks are in.
+    /// "N tweets from today, chosen for what you said." once the picks are in; a
+    /// news or World risks gleaning names its articles or items (NEWS_GLEAN_V1).
     var gleaningsSubline: String? {
         guard gleaningDone else { return nil }
-        return Self.gleaningsSubline(picks: readPickIds.count)
+        return Self.gleaningsSubline(picks: readPickIds.count,
+                                     noun: GleanSources.pickNoun(source: node?.gleanSource))
     }
 
-    static func gleaningsSubline(picks: Int) -> String? {
+    static func gleaningsSubline(picks: Int, noun: String = "tweet") -> String? {
         guard picks > 0 else { return nil }
-        return "\(picks) \(picks == 1 ? "tweet" : "tweets") from today, chosen for what you said."
+        return "\(picks) \(picks == 1 ? noun : noun + "s") from today, chosen for what you said."
     }
 
     /// The empty day's small line, from the reply's `read_window.tweets`.
@@ -827,9 +958,10 @@ final class ThreadModel {
         pageError = nil
         Task {
             do {
-                let answer: VoiceFromNodeResponse = try await app.api.post(APIPath.voiceFromNode(nodeId), json: .object([
-                    "model": .optional(selectedModel),
-                ]))
+                // No model: Voice continues on the thread's model (#784); the LLM
+                // Response picker's choice is for LLM Response.
+                let answer: VoiceFromNodeResponse = try await app.api.post(APIPath.voiceFromNode(nodeId),
+                                                                           json: .object([:]))
                 // A thread started from the Glean card keeps its Glean button on the
                 // Voice screen too (#435). A gleaning answers "ready": nothing plays.
                 let glean = gleanThread && gleanEnabled
@@ -898,33 +1030,47 @@ final class ThreadModel {
 
     // MARK: Checklists and proposal edits on the focal node
 
-    func applyContentEdit(_ newContent: String, failure: @escaping (String) -> String) {
-        guard let app, let old = node?.content, newContent != old else { return }
-        node?.content = newContent
-        Task {
-            do {
-                let _: NodeUpdateResponse = try await app.api.put(APIPath.node(nodeId), json: .object([
-                    "content": .string(newContent),
+    /// What the screen says when a tick or "+" was refused because the entry
+    /// changed elsewhere (#795). The thread loads again when it is opened again.
+    static let newerEntryMessage =
+        "There's a newer version of this entry, so your change wasn't saved. Go back and open it again before continuing."
+
+    /// Ticks and the row "+" in the focal entry: shown at once, saved one after
+    /// the other, each only over the text the screen shows (#795).
+    @ObservationIgnored private let checklistEdits = ContentEditQueue()
+
+    func applyContentEdit(_ edit: @escaping (String) -> String, failure: @escaping (String) -> String) {
+        guard let app else { return }
+        let id = nodeId
+        checklistEdits.apply(edit, to: ContentEditQueue.Target(
+            onScreen: { [weak self] in self?.node.map(\.content) },
+            show: { [weak self] in self?.node?.content = $0 },
+            save: { content, base in
+                let _: NodeUpdateResponse = try await app.api.put(APIPath.node(id), json: .object([
+                    "content": .string(content),
+                    "base_content": .string(base),
                 ]))
-            } catch {
-                node?.content = old
-                let reason = (error as? APIError)?.serverMessage ?? (error as? APIError)?.errorDescription
-                    ?? error.localizedDescription
-                app.toasts.show(failure(reason))
-            }
-        }
+            },
+            notify: { [weak app] in app?.toasts.show($0, duration: 8) },
+            newerMessage: Self.newerEntryMessage
+        ), failure: failure)
     }
 
-    func toggleCheckbox(_ itemText: String, checked: Bool) {
+    /// A tick on the line `line` names: which of the lines with that text was
+    /// tapped, so equal lines are not ticked together (`MarkdownEdits.LineRef`).
+    func toggleCheckbox(_ line: MarkdownEdits.LineRef, checked: Bool) {
         guard let content = node?.content, !content.isEmpty else { return }
-        applyContentEdit(MarkdownEdits.toggleCheckbox(content, itemText: itemText, currentChecked: checked)) {
+        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) }) {
             "Couldn't save change — reverted (\($0))"
         }
     }
 
-    func insertTask(after itemText: String, _ newText: String) {
-        guard let content = node?.content else { return }
-        applyContentEdit(MarkdownEdits.insertItemAfter(content, afterItemText: itemText, newText: newText)) {
+    func insertTask(after line: MarkdownEdits.LineRef, _ newText: String) {
+        guard node?.content != nil else { return }
+        applyContentEdit({
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }) {
             "Couldn't add task — reverted (\($0))"
         }
     }
@@ -1024,6 +1170,9 @@ final class ThreadModel {
                 openThread(llmId, awaitLLM: llmId)
             }
         } catch {
+            // The edit is saved. An edit that made the thread too long for a reply
+            // (#648) switches this page's form to the limit now (#747), as the web
+            // does; the PUT's answer does not carry the thread's length.
             handleLLMRequestError(error)
         }
     }

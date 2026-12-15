@@ -4,6 +4,7 @@ from backend.utils.error_privacy import describe_exception
 from backend.models import UserProfile
 from backend.extensions import db
 from backend.utils.timefmt import iso_utc
+from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
 from pathlib import Path
 
 from flask import Blueprint
@@ -16,7 +17,7 @@ from backend.utils.privacy import (
     shown_ai_usage,
     account_allows_ai,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
 )
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.spend import require_spend_headroom
@@ -196,9 +197,11 @@ def generate_tts(profile_id):
         return refused
 
     # A profile version saved while the account's AI usage was 'none' is
-    # not sent to the speech model.
-    if not speech_allowed(profile):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # not sent to the speech model, nor any version while it is 'none'
+    # now (Peter, 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(profile, current_user):
+        return jsonify({"error": speech_refused_message(
+            profile, current_user)}), 403
 
     if not get_openai_chat_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
@@ -206,9 +209,22 @@ def generate_tts(profile_id):
     # Enqueue async TTS generation task
     from backend.tasks.tts import generate_tts_audio_for_profile
 
-    profile.tts_task_status = 'pending'
-    profile.tts_task_progress = 0
-    db.session.commit()
+    # One run at a time: the start is claimed by a conditional UPDATE, so
+    # of requests at the same moment one queues the task; the others
+    # follow the run in progress. A start whose task never ended stops
+    # holding it after PROFILE_TTS_START_HELD_FOR.
+    from backend.utils.audio_storage import (
+        PROFILE_TTS_START_HELD_FOR, claim_tts_start,
+    )
+    if not claim_tts_start(UserProfile, profile.id,
+                           held_for=PROFILE_TTS_START_HELD_FOR):
+        db.session.refresh(profile)
+        if profile.audio_tts_url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": profile.audio_tts_url}), 200
+        return jsonify({"message": "TTS generation already in progress",
+                        "task_id": profile.tts_task_id,
+                        "status": profile.tts_task_status}), 202
 
     task = generate_tts_audio_for_profile.delay(profile.id, str(AUDIO_STORAGE_ROOT), requesting_user_id=current_user.id)
 
@@ -264,6 +280,7 @@ def get_tts_status(profile_id):
 
 
 @profile_bp.route("/", methods=["POST"])
+@body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
 def create_profile():
     """Create a new profile version the user wrote (generated_by "user").
@@ -463,6 +480,7 @@ def _copy_audio(source, target):
 
 
 @profile_bp.route("/<int:profile_id>", methods=["PUT"])
+@body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
 def update_profile(profile_id):
     """Update the content of a user profile."""
@@ -500,11 +518,13 @@ def update_profile(profile_id):
     none_edit = (text_changed and profile.ai_usage in AI_ALLOWED
                  and not account_allows_ai(current_user))
     if words_changed or none_edit:
-        # A 'none' version gets no speech, so it never takes audio.
+        # "Keep existing audio" carries the speech already made, also to a
+        # version marked 'none': copying stored files sends nothing to a
+        # provider (Peter, 2026-12-14: "Already created AI content should
+        # be able to be viewed / heard"). Only new speech is refused there.
         return _save_edit_as_new_version(
             profile, new_content, data,
-            keep_audio=(_edit_ai_usage(profile) in AI_ALLOWED
-                        and not data.get("regenerate_tts")))
+            keep_audio=not data.get("regenerate_tts"))
 
     # Editing the text makes generated TTS audio stale. The frontend asks
     # the user whether to keep or regenerate and only sends

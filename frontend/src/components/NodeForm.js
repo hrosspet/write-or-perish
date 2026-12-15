@@ -17,6 +17,7 @@ import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import { useToast } from "../contexts/ToastContext";
 import RecoveryBanner from './RecoveryBanner';
 import { replySkippedForLength } from "../utils/threadLength";
+import { llmRequestErrorToast } from "../utils/llmRequestError";
 import api from "../api";
 import { uploadFileInChunks } from "../utils/chunkedUpload";
 import {
@@ -24,10 +25,35 @@ import {
 } from "../utils/spendCap";
 import { noteSkippedReply } from "../utils/subscription";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
+import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
+import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
+import { accountAiOff } from "../utils/aiUsage";
+
+// The privacy levels a new entry may start from: what both /nodes/ and
+// /textmode/start take (Circles is not offered; /textmode/start refuses
+// it).
+const NEW_ENTRY_PRIVACY = ["private", "public"];
+
+// Why Record and Upload are off with AI usage None, in a form that hides
+// the AI usage control (no craft mode): the place the person can change it.
+export const AUDIO_NEEDS_AI_ACCOUNT =
+  "Set Default AI usage on the Account page to Chat or Train to record or upload audio — transcription needs AI access.";
+// Above Send when the privacy control is hidden and the new entry will be
+// public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
+// Public only, so this is the one sentence; Private gets none.
+export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
+const privacyLineStyle = {
+  fontFamily: "var(--sans)",
+  fontWeight: 300,
+  fontSize: "0.85rem",
+  lineHeight: 1.5,
+  color: "var(--text-secondary)",
+  margin: "8px 0 0",
+};
 
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, aiUsageFromGlobalDefault = false, hasChildren = false, parentPrivacyLevel, trainRefused = false },
+    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -58,57 +84,82 @@ const NodeForm = forwardRef(
     const [showPublicReplyDialog, setShowPublicReplyDialog] = useState(false);
     // Parent's privacy, tracked whenever replying — drives the public-reply
     // consent dialog (#228). Independent of the inherit-defaults effect.
-    const [parentPrivacy, setParentPrivacy] = useState(null);
+    // A reply starts from the level the page already holds for the parent
+    // (parentPrivacyLevel), so a send before the form's own request for
+    // the parent answers, or after it failed, uses the parent's level and
+    // not the account's default.
+    const [parentPrivacy, setParentPrivacy] = useState(
+      (!editMode && parentId && parentPrivacyLevel) || null);
+    // Is the parent the user's own (they wrote it, or asked for the AI
+    // reply)? From the form's own request for the parent once it
+    // answers, before that from the page (parentOwnedByViewer). Under a
+    // public parent of the user's own the reply may be Private or
+    // Circles (Peter, 2026-11-24: "they should adhere to the form's
+    // selection"); under someone else's it is public (#228).
+    const [parentOwnerId, setParentOwnerId] = useState(undefined);
+    const parentOwned = parentOwnerId !== undefined
+      ? !!user && parentOwnerId === user.id
+      : !!parentOwnedByViewer;
     const [pendingPaste, setPendingPaste] = useState(null);
     const [splitAcknowledged, setSplitAcknowledged] = useState(false);
 
-    // Remember the user's last privacy / AI-usage choices for fresh
-    // top-level entries (#63), so they don't have to re-pick every time.
-    // Only consulted when there's no more-specific source: edit-mode
-    // (initialPrivacyLevel/initialAiUsage), parent inheritance (parentId),
-    // and explicit props all take precedence over these remembered
-    // values. Mirrors the localStorage pattern used by loore_auto_generate.
-    const remembersChoices = !editMode && !parentId
+    // A new top-level entry (a new thread) starts from the account's
+    // defaults, with or without craft mode: the simplified form sends
+    // them, and the full form's selectors start at them (Peter,
+    // 2026-12-14: "the account defaults are always taken in this
+    // simplified view"; "in the craft mode the visible settings should
+    // also be populated from account defaults, not from last setting
+    // used"). Nothing is remembered from an earlier entry. An edit shows
+    // the entry's own settings (initialPrivacyLevel / initialAiUsage) and a
+    // reply follows the thread it replies to (parentId, below).
+    const newEntry = !editMode && !parentId
       && !initialPrivacyLevel && !initialAiUsage;
-    const readRemembered = (key, fallback) => {
-      if (!remembersChoices) return fallback;
-      const stored = localStorage.getItem(key);
-      return stored === null ? fallback : stored;
-    };
 
-    // Privacy settings state - use initial values if provided (edit mode),
-    // then remembered choice (fresh top-level entry), then user defaults
-    // from context, then hardcoded fallback.
-    // For new nodes with a parent, we'll update these after fetching the parent.
+    // Privacy: the entry's own (edit), else the parent's as the page holds
+    // it (a reply; the form's request for the parent updates it), else the
+    // account's default, else Private. An account default the Account page
+    // cannot set (Circles, only through the API) is not used: a new entry
+    // starts Private or Public, nothing else (/textmode/start refuses
+    // Circles).
     const [privacyLevel, setPrivacyLevel] = useState(
       initialPrivacyLevel
-      || readRemembered('loore_last_privacy_level', user?.default_privacy_level)
+      || (!editMode && parentId && parentPrivacyLevel)
+      || (NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null)
       || "private"
     );
-    // Fresh agentic sessions (Voice/Text) take ai_usage from the user's
-    // global default rather than the last-used value — the global setting
-    // is the user's standing AI-interaction consent. Plain journaling
-    // entries still remember the last choice.
+    // AI usage: the entry's own (edit), else the account's default, the
+    // person's standing AI-interaction consent (a reply then takes the
+    // parent's from the form's request for it), else None.
+    // While the account's Default AI usage is None a new thread starts at
+    // None (Peter, 2026-12-14: "account ai usage None means no AI requests
+    // go out"). A reply keeps its thread's setting and an edit the entry's
+    // own mark, as before: the account's None alone stops every request,
+    // and the thread works again once the account allows AI.
+    const accountOff = accountAiOff(user);
     const [aiUsage, setAiUsage] = useState(
-      initialAiUsage
-      || (aiUsageFromGlobalDefault
-            ? user?.default_ai_usage
-            : readRemembered('loore_last_ai_usage', user?.default_ai_usage))
+      (accountOff && !editMode && !parentId ? 'none' : null)
+      || initialAiUsage
+      || user?.default_ai_usage
       || "none"
     );
+    // Whether this entry's text may go to a model: its own AI usage and the
+    // account's. Every control that would start a request follows it.
+    const aiOn = aiUsage !== 'none' && !accountOff;
 
-    // Persist choices whenever the user changes them on a fresh top-level
-    // entry, so the next Write dialog opens with the same selections.
-    useEffect(() => {
-      if (remembersChoices) {
-        localStorage.setItem('loore_last_privacy_level', privacyLevel);
-      }
-    }, [privacyLevel, remembersChoices]);
-    useEffect(() => {
-      if (remembersChoices && !aiUsageFromGlobalDefault) {
-        localStorage.setItem('loore_last_ai_usage', aiUsage);
-      }
-    }, [aiUsage, remembersChoices, aiUsageFromGlobalDefault]);
+    // Has the user changed the privacy / AI usage selector themselves? From
+    // then on the parent's settings arriving later (the form's request for
+    // the parent, an edit of the parent above) leave that choice alone.
+    const privacyChosenRef = useRef(false);
+    const aiUsageChosenRef = useRef(false);
+    const choosePrivacy = (level) => {
+      privacyChosenRef.current = true;
+      setPrivacyLevel(level);
+    };
+    const chooseAiUsage = (usage) => {
+      aiUsageChosenRef.current = true;
+      setAiUsage(usage);
+    };
+
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
     // offered (#261: a first message without it is the weakest possible
@@ -133,18 +184,28 @@ const NodeForm = forwardRef(
     // server's answer ({ message, quoted }), shown as a dialog; nothing
     // was saved (Peter, 2026-11-12).
     const [quotesRefusal, setQuotesRefusal] = useState(null);
+    // An edit's Save was refused: the entry changed since the form was
+    // opened (#799). The form keeps the person's text and says what to do.
+    const [newerVersion, setNewerVersion] = useState(false);
+    // An unsaved edit written on an older version of the entry (#761,
+    // #799): offered below the editor, never loaded into it.
+    const [olderDraft, setOlderDraft] = useState(null);
 
     // Draft auto-save hook
     const {
       draft,
       isLoaded: isDraftLoaded,
       saveDraft,
+      saveDraftNow,
       deleteDraft,
       lastSaved,
       isSaving: isDraftSaving
     } = useDraft({
       nodeId: editMode ? nodeId : null,
-      parentId: editMode ? null : parentId
+      parentId: editMode ? null : parentId,
+      // The entry's text the form was opened on: the draft records it, so
+      // a draft written on an older version is offered, not loaded (#799).
+      baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
     });
 
     // Audio file upload state
@@ -184,13 +245,23 @@ const NodeForm = forwardRef(
           .then((response) => {
             const parent = response.data;
             setParentPrivacy(parent.privacy_level || "private");
+            // An AI reply belongs to the user who asked for it.
+            setParentOwnerId((parent.node_type === "llm"
+              ? parent.parent_user_id : parent.user?.id) ?? null);
             if (!initialPrivacyLevel && !initialAiUsage) {
               // Set privacy settings to match parent's settings. AI usage
               // is the backend's reply default (#362): the parent's, but
               // under a Read the thread's, since a Read's nodes are 'chat'
-              // only for the tweets they quote.
-              setPrivacyLevel(parent.privacy_level || "private");
-              setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
+              // only for the tweets they quote. A selector the user has
+              // already changed keeps their choice (the user's edit wins):
+              // a Private picked before this answer arrives must not turn
+              // Public, nor a None turn Chat.
+              if (!privacyChosenRef.current) {
+                setPrivacyLevel(parent.privacy_level || "private");
+              }
+              if (!aiUsageChosenRef.current) {
+                setAiUsage(parent.reply_ai_usage || parent.ai_usage || "none");
+              }
             }
           })
           .catch((err) => {
@@ -202,32 +273,36 @@ const NodeForm = forwardRef(
 
     // The parent's privacy as the page holds it now: an edit of the parent
     // while this form is open (made public, or private again) moves the
-    // reply's privacy with it, and the public-reply dialog follows. The
-    // first value comes from the fetch above; the text typed stays.
+    // reply's privacy with it, and the public-reply dialog follows, unless
+    // the user has chosen the reply's level themselves. The first value
+    // comes from the fetch above; the text typed stays.
     const seenParentPrivacyProp = useRef(parentPrivacyLevel);
     useEffect(() => {
       if (editMode || !parentId || !parentPrivacyLevel) return;
       if (seenParentPrivacyProp.current === parentPrivacyLevel) return;
       seenParentPrivacyProp.current = parentPrivacyLevel;
       setParentPrivacy(parentPrivacyLevel);
-      setPrivacyLevel(parentPrivacyLevel);
+      if (!privacyChosenRef.current) setPrivacyLevel(parentPrivacyLevel);
     }, [parentPrivacyLevel, parentId, editMode]);
 
-    // Replies in a public thread are public (#228): pin the STATE, not just
-    // the display — a remembered 'private' from loore_last_privacy_level
-    // must never reach the submit path.
+    // Replies under someone else's public node are public (#228): pin the
+    // STATE, not just the display — a 'private' from the account's
+    // default must never reach the submit path. Under a
+    // public node of the user's own the reply starts at Public (the
+    // parent's level) and the selector stays free.
+    const publicParentLock = !editMode && parentPrivacy === "public"
+      && !parentOwned;
     useEffect(() => {
-      if (!editMode && parentPrivacy === "public"
-          && privacyLevel !== "public") {
+      if (publicParentLock && privacyLevel !== "public") {
         setPrivacyLevel("public");
       }
-    }, [parentPrivacy, privacyLevel, editMode]);
+    }, [publicParentLock, privacyLevel]);
 
     // A public (or circles) entry gets no automatic reply (Peter,
     // 2026-11-12): the toggle shows off and can't be turned on, and the
     // stored preference is left as the user set it for private entries.
     const autoGenerateLocked = isSharedPrivacy(
-      !editMode && parentPrivacy === "public" ? "public" : privacyLevel);
+      publicParentLock ? "public" : privacyLevel);
     const autoGenerateOn = useAutoGenerate && !autoGenerateLocked;
 
     // Auto-populate form with draft when loaded
@@ -236,11 +311,25 @@ const NodeForm = forwardRef(
         // A left-behind recording is offered in the banner instead (#389);
         // its text comes into the box only if the user chooses Recover.
         if (draft.session_id && draft.has_stored_chunks) return;
+        if (editMode && draft.older_than_entry) {
+          // Written on an older version of the entry (#761, #799): loaded,
+          // its Save would put the older text over the newer one. The form
+          // keeps the entry's text and offers the draft below it.
+          if (draft.content !== (initialContent || "")) {
+            setOlderDraft({ id: draft.id, content: draft.content, updated_at: draft.updated_at });
+          }
+          return;
+        }
         // Auto-populate the form with draft content
         setContent(draft.content);
         setHasDraft(true);
+        // Typed on the entry's text while such an edit was offered, which
+        // is still kept (#766).
+        if (editMode && draft.older_draft && draft.older_draft.content !== draft.content) {
+          setOlderDraft(draft.older_draft);
+        }
       }
-    }, [isDraftLoaded, draft]);
+    }, [isDraftLoaded, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Recovery: when a draft has stored (untranscribed) audio chunks,
     // trigger server-side transcription and poll for completion.
@@ -364,11 +453,22 @@ const NodeForm = forwardRef(
 
     // Handle discard draft
     const handleDiscardDraft = useCallback(() => {
-      deleteDraft();
+      // Only the text typed here; an older edit on offer stays (#766).
+      deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-    }, [deleteDraft, initialContent]);
+    }, [deleteDraft, initialContent, olderDraft]);
+
+    // "Discard" on the older edit: only its row goes; the form's text stays.
+    const handleDiscardOlderDraft = useCallback(() => {
+      const older = olderDraft;
+      setOlderDraft(null);
+      if (!older || !nodeId) return;
+      api.delete(`/drafts/?node_id=${nodeId}&draft_id=${older.id}`).catch((err) => {
+        if (err.response?.status !== 404) console.error("Error discarding the older edit:", err);
+      });
+    }, [olderDraft, nodeId]);
 
     // A new entry is sent: the form is cleared before the caller moves on.
     // The page can stay on screen until the entry's node loads
@@ -509,11 +609,15 @@ const NodeForm = forwardRef(
         }
       }
 
-      // Replying under a PUBLIC node: the reply is public (#228, enforced
-      // server-side too; the state is pinned public by the effect above).
-      // Make the consent felt once — the dialog offers don't-show-again.
+      // Replying under a PUBLIC node with a public reply: under someone
+      // else's node always (#228, enforced server-side too; the state is
+      // pinned public by the effect above), under the user's own when
+      // Public is chosen. Make the consent felt once — the dialog offers
+      // don't-show-again.
       if (
-        !editMode && parentPrivacy === "public" && !publicConfirmed
+        !editMode && parentPrivacy === "public"
+        && (publicParentLock || privacyLevel === "public")
+        && !publicConfirmed
         && localStorage.getItem(PUBLIC_REPLY_ACK_KEY) !== "true"
       ) {
         setShowPublicReplyDialog(true);
@@ -522,6 +626,7 @@ const NodeForm = forwardRef(
 
       setLoading(true);
       setError("");
+      setNewerVersion(false);
       try {
         let response;
 
@@ -571,7 +676,7 @@ const NodeForm = forwardRef(
         // the cap goes here too: the server splits it into parts and puts
         // the reply under the last one.
         if (useAgenticPrompt && !editMode && !uploadedFile
-            && !streamingSessionId && !parentId && aiUsage !== 'none') {
+            && !streamingSessionId && !parentId && aiOn) {
           const res = await api.post('/textmode/start', {
             content,
             privacy_level: privacyLevel,
@@ -617,7 +722,7 @@ const NodeForm = forwardRef(
           // /textmode/start), Auto-generate → LLM reply (like the
           // /nodes/<id>/llm follow-up). Replies (parentId) send neither —
           // NodeDetail fires auto-generate for those itself.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const response = await api.post(`/drafts/streaming/${streamingSessionId}/save-as-node`, {
             content,
             // The settings the form shows now, which can differ from the
@@ -636,6 +741,12 @@ const NodeForm = forwardRef(
               response.data.spend_cap_lifts_with_payment);
           }
           noteSkippedReply(response.data);
+          // Saved, but the reply was refused: say why, as the typed paths
+          // above do (#747). A thread too long for a reply shows the limit
+          // on the entry's page instead.
+          if (response.data.llm_error && !replySkippedForLength(response.data)) {
+            addToast(response.data.llm_error, 10000);
+          }
           // Land on the entry; ?awaitLlm hands a pending reply to NodeDetail.
           succeed({
             ...response.data,
@@ -649,6 +760,10 @@ const NodeForm = forwardRef(
           // Update (edit) existing node (text only)
           response = await api.put(`/nodes/${nodeId}`, {
             content,
+            // The text the form was opened on (#799): saved only while it is
+            // still the entry's text, so an older text never goes over a
+            // newer one. Untouched text saves only the settings.
+            ...(typeof initialContent === "string" && { base_content: initialContent }),
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             // Detaching the pinned prompt only makes sense when the text was
@@ -669,7 +784,7 @@ const NodeForm = forwardRef(
           // creates it). A page with its own submit policy (Text mode)
           // supplies them; otherwise the form's toggles do, for top-level
           // entries only, as in the recorded branch above.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const replyOptions = uploadReplyOptions
             ? (uploadReplyOptions({ ai_usage: aiUsage, privacy_level: privacyLevel }) || {})
             : {
@@ -747,8 +862,14 @@ const NodeForm = forwardRef(
             ai_usage: aiUsage
           });
         }
-        // Delete draft after successful save
-        deleteDraft();
+        // Delete draft after successful save. An edit deletes only the
+        // rows this form showed (its own, the older edit on offer): another
+        // device's unsaved edit of the entry stays (#799 review).
+        if (editMode) {
+          deleteDraft({ shownIds: olderDraft ? [olderDraft.id] : [] });
+        } else {
+          deleteDraft();
+        }
         setHasDraft(false);
 
         // Auto-generate path (without Agentic Reply): after creating
@@ -761,7 +882,7 @@ const NodeForm = forwardRef(
           && !uploadedFile
           && !streamingSessionId
           && !parentId
-          && aiUsage !== 'none'
+          && aiOn
           && !useAgenticPrompt  // agentic path already fires via /textmode/start
           && response?.data?.id;
         if (shouldAutoGenerate) {
@@ -781,8 +902,11 @@ const NodeForm = forwardRef(
             return;
           } catch (llmErr) {
             // LLM trigger failed — still fall through to plain success
-            // so the user at least keeps their entry.
+            // so the user at least keeps their entry, and say why, as the
+            // thread page does (#747).
             console.error('Auto-generate LLM trigger failed:', llmErr);
+            const message = llmRequestErrorToast(llmErr);
+            if (message) addToast(message, 8000);
           }
         }
 
@@ -794,6 +918,20 @@ const NodeForm = forwardRef(
         if (quotesErr) {
           // Nothing was saved: the form keeps its text and settings.
           setQuotesRefusal(quotesErr);
+        } else if (editMode && isContentChanged(err)) {
+          // Nothing was saved: the entry changed since the form was opened
+          // (#799). The text stays in the form, and the notice says what
+          // to do with it. It is saved as a draft at once, with the form's
+          // base: another device's Save may have deleted this form's draft,
+          // and a reload must not lose it (#799 review). Reopened, the
+          // form offers it beside the entry's current text. Only typed
+          // text: a refused settings-only Save keeps no copy of the old
+          // text as "your unsaved edit" (#799 second review).
+          setNewerVersion(true);
+          if (content !== initialContent) {
+            saveDraftNow(content);
+            setHasDraft(true);
+          }
         } else if (uploadedFile && isSpendCapError(err)) {
           // The client-side cap flag was stale; the server refused the
           // upload before storing anything (#341). The banner is up; the
@@ -816,8 +954,15 @@ const NodeForm = forwardRef(
     // Explain why the record/upload buttons are disabled (#62). The most
     // common cause is "No AI Access" — audio needs transcription, which
     // requires AI access. Surfaced as a tooltip on both buttons.
-    const audioDisabledReason =
-      aiUsage === 'none'
+    // A new entry without the AI usage control takes it from the
+    // account's default, so the reason names the Account page. With the
+    // account set to None the Account page's setting is the one that
+    // matters, also in the full form (choosing Chat here would not help).
+    const audioDisabledReason = accountOff
+      ? AUDIO_NEEDS_AI_ACCOUNT
+      : aiUsage === 'none' && hidePowerFeatures && newEntry
+        ? AUDIO_NEEDS_AI_ACCOUNT
+        : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
         : !isOnline
         ? "You're offline — reconnect to record or upload audio."
@@ -910,17 +1055,28 @@ const NodeForm = forwardRef(
           disabled={!editMode && uploadedFile}
         />
 
+        {newerVersion && (
+          <NewerVersionNotice message={NEWER_ENTRY_EDIT_MESSAGE} text={content} />
+        )}
+        {olderDraft && (
+          <OlderDraftBox
+            draft={olderDraft}
+            formShowsNewerText={hasDraft}
+            onDiscard={handleDiscardOlderDraft}
+          />
+        )}
+
         {/* Privacy Settings */}
         {!hidePowerFeatures && (
           <PrivacySelector
-            privacyLevel={parentPrivacy === "public" && !editMode
-              ? "public" : privacyLevel}
+            privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
-            onPrivacyChange={setPrivacyLevel}
-            onAIUsageChange={setAiUsage}
+            onPrivacyChange={choosePrivacy}
+            onAIUsageChange={chooseAiUsage}
             disabled={loading}
-            lockPrivacy={parentPrivacy === "public" && !editMode}
+            lockPrivacy={publicParentLock}
             trainRefused={trainRefused}
+            accountAiOff={accountOff}
           />
         )}
 
@@ -928,7 +1084,7 @@ const NodeForm = forwardRef(
             where AI is allowed. Mirrors the Craft-mode toggle visual
             from the NavBar. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -999,7 +1155,7 @@ const NodeForm = forwardRef(
             NodeDetail's inline toggle so there's one "auto-generate
             after submit" preference across the app. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -1161,6 +1317,15 @@ const NodeForm = forwardRef(
           </div>
         )}
 
+        {/* Without the privacy control (no craft mode), a new entry that
+            will be public says so above Send (Peter, 2026-12-11). Read
+            from the form's state, so it follows any change while open. */}
+        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
+          <p data-testid="entry-privacy-line" style={privacyLineStyle}>
+            {ENTRY_WILL_BE_PUBLIC}
+          </p>
+        )}
+
         {!hideSubmit && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
             <button
@@ -1237,7 +1402,7 @@ const NodeForm = forwardRef(
                     setLoading(false);
                     setIsStreamingRecording(false);
                   }}
-                  disabled={loading || uploadedFile || aiUsage === 'none'}
+                  disabled={loading || uploadedFile || !aiOn}
                 />
                 {!hideAudioUpload && (
                   <>
@@ -1252,8 +1417,8 @@ const NodeForm = forwardRef(
                         disabled elements don't fire hover, so a title on the
                         button itself never shows (#62). */}
                     <span
-                      title={(isStreamingRecording || aiUsage === 'none' || !isOnline) ? (audioDisabledReason || undefined) : undefined}
-                      style={{ display: 'inline-flex', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'default' }}
+                      title={(isStreamingRecording || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
+                      style={{ display: 'inline-flex', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
                     >
                       <button
                         type="button"
@@ -1268,8 +1433,8 @@ const NodeForm = forwardRef(
                           }
                           fileInputRef.current?.click();
                         }}
-                        disabled={isStreamingRecording || aiUsage === 'none' || !isOnline}
-                        style={{ padding: '8px 16px', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || aiUsage === 'none' || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'none' : 'auto' }}
+                        disabled={isStreamingRecording || !aiOn || !isOnline}
+                        style={{ padding: '8px 16px', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || !aiOn || !isOnline ? 'none' : 'auto' }}
                       >
                         Upload
                       </button>

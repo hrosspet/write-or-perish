@@ -3,7 +3,7 @@ import SwiftUI
 /// Payments on (#697; Peter, 2026-11-13): nobody waits for approval, so the
 /// only account that is not let in is one the admin blocked. The server
 /// refuses it everything else. One calm screen: the plain fact and the
-/// address (web `AccountNotActive` on `/alpha-thank-you`), "Download your
+/// address (web `AccountNotActive` on `/beta-thank-you`), "Download your
 /// data" (Peter, 2026-11-13: "yes, Ben should be able to export"; the More
 /// menu's export), signing out, and "Delete my account" (every account can
 /// delete itself). Nothing about paying: the web has the way to cancel a
@@ -13,6 +13,7 @@ struct AccountNotActiveView: View {
     @State private var deleteModel: DeleteAccountModel?
     @State private var exporting = false
     @State private var exportFile: ExportFile?
+    @State private var signOutQuestion = false
 
     static let message = "This account is not active. Write to info@loore.org."
     static let downloadLabel = "Download your data"
@@ -37,7 +38,7 @@ struct AccountNotActiveView: View {
                         .disabled(exporting)
                         .padding(.bottom, 20)
                         .accessibilityIdentifier("notActive.export")
-                    Button("Sign out") { Task { await app.signOut() } }
+                    Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
                         .buttonStyle(.looreLink)
                         .accessibilityIdentifier("notActive.signOut")
                     if let deleteModel, deleteModel.isAvailable {
@@ -53,6 +54,7 @@ struct AccountNotActiveView: View {
             }
             .background(LooreColor.bgDeep.ignoresSafeArea())
         }
+        .signOutQuestion($signOutQuestion)
         .onAppear {
             if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
         }

@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import api from "../api";
-import { markSpendBlocked } from "../utils/spendCap";
+import { freePeriodMessageOf, markSpendBlocked } from "../utils/spendCap";
 import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
+import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
 
 // Create a new context
@@ -21,15 +22,21 @@ export const UserProvider = ({ children }) => {
     api.get("/dashboard", { params: { profile: 0 } })
       .then((response) => {
         const fetchedUser = response.data.user;
+        // Before any form reads them: choices this browser remembers stay
+        // with the account that made them (utils/deviceChoices).
+        if (fetchedUser) choicesSignedIn(fetchedUser.id);
         setUser(fetchedUser);
         setLoading(false);
         // Remember an already-capped user so cost actions (e.g. starting a
         // voice recording) can be blocked up front this session (issue #85).
         if (fetchedUser?.spend_blocked) {
           markSpendBlocked(fetchedUser.spend_cap_lifts_on,
-            fetchedUser.spend_cap_lifts_with_payment);
+            fetchedUser.spend_cap_lifts_with_payment,
+            freePeriodMessageOf(fetchedUser));
         }
-        // Payments (#438): inert unless the server sends payments_enabled.
+        // Payments (#438): inert unless the server sends payments_enabled
+        // (the Beta's rules apply; payments_open says whether a payment can
+        // be taken now).
         rememberSubscription(fetchedUser);
         // Signed in: an invite code kept in this browser (#439) has done
         // its work, or was never this account's.
@@ -58,6 +65,7 @@ export const UserProvider = ({ children }) => {
       })
       .catch((err) => {
         console.error("Error fetching user:", err);
+        if (err?.response?.status === 401) choicesSignedOut();
         setError(err);
         setLoading(false);
       });
@@ -71,6 +79,21 @@ export const UserProvider = ({ children }) => {
       ? { ...prev, has_own_entries: true }
       : prev));
   }, []);
+
+  // Read the user again: after the terms are accepted, the server may
+  // offer what it could not before (an uninvited account's free period is
+  // offered only once the current terms are accepted, so the first
+  // who-am-I had none and the subscribe page would stay).
+  const reloadUser = useCallback(() => (
+    api.get("/dashboard", { params: { profile: 0 } })
+      .then((res) => {
+        if (res?.data?.user) {
+          rememberSubscription(res.data.user);
+          setUser(res.data.user);
+        }
+      })
+      .catch(() => {})
+  ), []);
 
   // Payments on (#438): the server says the account is not let in (its
   // first payment failed, say): read the user again, so the app shows
@@ -113,7 +136,7 @@ export const UserProvider = ({ children }) => {
   }, []);
 
   return (
-    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries }}>
+    <UserContext.Provider value={{ user, loading, error, setUser, markHasOwnEntries, reloadUser }}>
       {children}
     </UserContext.Provider>
   );

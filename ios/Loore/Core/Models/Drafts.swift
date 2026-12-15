@@ -15,6 +15,39 @@ struct Draft: Decodable, Identifiable, Sendable {
     var warning: String?
     var sessionId: String?
     var hasStoredChunks: Bool
+    /// An edit draft last saved before its entry changed (#761): not loaded in
+    /// place of the entry's text.
+    var olderThanEntry: Bool
+    /// When the entry last changed (set with `olderThanEntry` or `olderDraft`).
+    var entryUpdatedAt: Date?
+    /// An older edit kept beside this newer draft (#766): the person typed in
+    /// the entry's text while it was offered, and has not used or discarded it.
+    var olderDraft: OlderEdit?
+
+    /// An edit draft saved before its entry last changed (#761, #766).
+    struct OlderEdit: Decodable, Equatable, Sendable {
+        var id: Int
+        var content: String
+        var updatedAt: Date?
+
+        enum CodingKeys: String, CodingKey {
+            case id, content
+            case updatedAt = "updated_at"
+        }
+
+        init(id: Int, content: String, updatedAt: Date?) {
+            self.id = id
+            self.content = content
+            self.updatedAt = updatedAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(Int.self, forKey: .id)
+            content = c.tolerant(.content, default: "")
+            updatedAt = c.tolerant(.updatedAt)
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, content, warning
@@ -25,6 +58,9 @@ struct Draft: Decodable, Identifiable, Sendable {
         case parentDeleted = "parent_deleted"
         case sessionId = "session_id"
         case hasStoredChunks = "has_stored_chunks"
+        case olderThanEntry = "older_than_entry"
+        case entryUpdatedAt = "entry_updated_at"
+        case olderDraft = "older_draft"
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +75,9 @@ struct Draft: Decodable, Identifiable, Sendable {
         warning = c.tolerant(.warning)
         sessionId = c.tolerant(.sessionId)
         hasStoredChunks = c.tolerant(.hasStoredChunks, default: false)
+        olderThanEntry = c.tolerant(.olderThanEntry, default: false)
+        entryUpdatedAt = c.tolerant(.entryUpdatedAt)
+        olderDraft = c.tolerant(.olderDraft)
     }
 }
 
@@ -240,6 +279,11 @@ struct SaveAsNodeResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
+    /// The day the cap resets (`spend_cap_lifts_on`), when capped.
+    var spendCapLiftsOn: Date?
+    /// First letters: the free period's cap and the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -262,6 +306,9 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         case taskId = "task_id"
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -282,6 +329,9 @@ struct SaveAsNodeResponse: Decodable, Sendable {
         taskId = c.tolerant(.taskId)
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)
@@ -304,6 +354,11 @@ struct TextmodeStartResponse: Decodable, Sendable {
     /// The cap is one only the first payment lifts (#438: the trial's, the
     /// free month's), not the month's.
     var spendCapLiftsWithPayment: Bool
+    /// The day the cap resets (`spend_cap_lifts_on`), when capped.
+    var spendCapLiftsOn: Date?
+    /// First letters: the free period's cap and the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): the entry is saved, the reply skipped.
     var subscriptionRequired: Bool
@@ -322,6 +377,9 @@ struct TextmodeStartResponse: Decodable, Sendable {
         case taskId = "task_id"
         case spendCapped = "spend_capped"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case llmError = "llm_error"
         case subscriptionRequired = "subscription_required"
         case subscriptionMessage = "subscription_message"
@@ -337,6 +395,9 @@ struct TextmodeStartResponse: Decodable, Sendable {
         taskId = c.tolerant(.taskId)
         spendCapped = c.tolerant(.spendCapped, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         llmError = c.tolerant(.llmError)
         subscriptionRequired = c.tolerant(.subscriptionRequired, default: false)
         subscriptionMessage = c.tolerant(.subscriptionMessage)

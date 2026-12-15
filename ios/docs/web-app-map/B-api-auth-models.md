@@ -260,7 +260,7 @@ Notes: the whole subtree is returned (no depth limit, no pagination); children a
   - 400 `{"error":"Content is required"}` (JSON mode)
   - 400 `{"error":"Invalid privacy_level: <v>"}` / `{"error":"Invalid ai_usage: <v>"}`
   - 400 `{"error":"Invalid parent_id"}`; 404 `{"error":"Parent node not found"}`; 410 `{"error":"Parent node has been deleted"}`
-  - 400 `{"error":"Replies under public posts are public.","code":"public_reply_required"}` when the parent is public and `privacy_level != "public"` (the web forces public before sending, and shows a consent dialog `PublicReplyDialog`)
+  - 400 `{"error":"Replies under public posts are public.","code":"public_reply_required"}` when the parent is someone else's public node and `privacy_level != "public"` (the web forces public before sending, and shows a consent dialog `PublicReplyDialog`). Under a public node of the user's own (they wrote it, or asked for the AI reply: `privacy.is_node_owner`) the reply is saved at the level sent (Peter, 2026-11-24); the audio upload path and `save-as-node` apply the same rule (`public_reply_limits.public_reply_required_refusal`)
   - multipart only: 402 spend cap (checked before anything is stored); 400 `{"error":"Field 'audio_file' is required"}`, 400 `{"error":"No selected file"}`, 415 `{"error":"Unsupported file type"}`, 413 `{"error":"File too large"}`
   - 500 `{"error":"DB error creating node"}`
 - Frontend special handling: `NodeForm` shows `err.response.data.error` inline; for an upload that hits 402 it toasts a spend-cap message. After a successful top-level JSON create with auto-generate on (and agentic prompt off) it immediately calls `POST /api/nodes/<new id>/llm` with `{source_mode: "textmode"}`. For replies, `NodeDetail.handleInlineSuccess` calls `/llm` (with `model`, `source_mode: "textmode"`) if auto-generate is on and every node in `[node, ...ancestors]` has `ai_usage` in `chat|train`.
@@ -272,7 +272,7 @@ Notes: the whole subtree is returned (no depth limit, no pagination); children a
 - Request: none.
 - Response 200: shape A (`NodeDetail`) with `ancestors`, `children` (full subtree, recursive), `child_count`, `in_read_thread`, `read_reply_above`, `reply_ai_usage`.
 - Errors: 404 `{"error":"Node not found"}` for missing, soft-deleted (even for the owner), or not accessible (same body; the API never reveals which).
-- Frontend special handling: 404 or 403 → "This node doesn't exist, was deleted, or isn't shared with you." If `permalink` is set, the web rewrites the address bar to it. `?awaitLlm=<id>` in the web URL is purely client-side.
+- Frontend special handling: 404 or 403 → "This entry isn't shared with you. It may be private, or it may have been deleted." If `permalink` is set, the web rewrites the address bar to it. `?awaitLlm=<id>` in the web URL is purely client-side.
 - Notes: cost scales with ancestors + whole subtree (every node decrypted). For a streaming reply (`llm_task_status` pending/processing) subscribe to `GET /api/sse/nodes/<id>/llm-stream` and seed with `streaming_content`.
 
 ##### `PUT /api/nodes/<int:node_id>`
@@ -834,7 +834,7 @@ A recording is a Draft row with a `session_id` (UUID string). Audio is uploaded 
     "spend_capped"?: true,              // auto_generate skipped by the cap
     "llm_error"?: string }              // reply skipped: bad placeholder / parent deleted
   ```
-- Errors: `404 {"error":"Streaming session not found"}`, `400 {"error":"Streaming session is not complete"}`, `400 {"error":"agentic / auto_generate require ai_usage of 'chat' or 'train'"}`, `400 {"error":"Unsupported model: x"}`, `404 {"error":"Parent node not found"}`.
+- Errors: `404 {"error":"Streaming session not found"}`, `400 {"error":"Streaming session is not complete"}`, `400 {"code":"public_reply_required"}` (the form sent a level other than public for a reply under someone else's public node; the session stays), `400 {"error":"agentic / auto_generate require ai_usage of 'chat' or 'train'"}`, `400 {"error":"Unsupported model: x"}`, `404 {"error":"Parent node not found"}`.
 - Side effects: node created with `transcription_status="completed"`, `streaming_transcription=true`; audio moved to the node; draft deleted. The web client dispatches the spend-cap banner itself when `spend_capped` is true (it is a 201, not a 402), then navigates to the node with `?awaitLlm=<llm_node_id>`.
 
 ##### `DELETE /api/drafts/streaming/<session_id>/discard`
@@ -915,14 +915,14 @@ A recording is a Draft row with a `session_id` (UUID string). Audio is uploaded 
 - Backend: routes/textmode.py:continue_from_node
 - Auth: login; `human_owner_id` must be the caller.
 - Called from: NodeDetail `submitReadReplyMessage` (the reply box under a Read reply, typed path).
-- Request JSON: `{ "content": string (required), "model"?: string, "auto_generate"?: bool = true, "ai_usage"?: "chat"|"train" }`. Privacy comes from the node.
+- Request JSON: `{ "content": string (required), "model"?: string, "auto_generate"?: bool = true, "ai_usage"?: "chat"|"train", "privacy_level"?: "private"|"circles"|"public" }`. The message is saved at the `privacy_level` the form sent, whatever the node's level is now: a form that still shows Private after the node was made public in another tab saves a private message, with no refusal (Peter, 2026-11-24). No `privacy_level` (or `null`) → the node's level (older clients). The textmode prompt node inserted under the node takes the more private of the node's level and the message's. Automatic reply: decided by the message's level (none for public or circles, with `llm_error_code`; a private message gets one, also under a public node). A public message is refused when it quotes a node that is not public (`publish_refusal`), as on every route. The web and iPhone forms ask "This reply will be public" before sending a public reply when they know the parent is public (under someone else's public node the form's level is locked to Public; under one's own it is free); the server does not ask.
 - Response 202:
   ```
   { "prompt_node_id": int|null,   // textmode prompt inserted under the node, or null inside an agentic thread
     "user_node_id": int,
     "llm_node_id"?: int, "task_id"?: string, "spend_capped"?: true, "llm_error"?: string }
   ```
-- Errors: 404 (`get_or_404`, HTML-less default body), `403 {"error":"Unauthorized"}`, `400 {"error":"Content is required"}`, 422 char cap, `400 {"error":"Invalid ai_usage: x"}`, `400 {"error":"Text mode requires ai_usage of 'chat' or 'train'"}`, `400 {"error":"Unsupported model: x"}`. The spend cap is handled inline (`spend_capped`), not as a 402.
+- Errors: 404 (`get_or_404`, HTML-less default body), `403 {"error":"Unauthorized"}`, 410 deleted node (as `POST /api/nodes/`), `400 {"error":"Content is required"}`, 422 char cap, `400 {"error":"Invalid ai_usage: x"}`, `400 {"error":"Invalid privacy_level: x"}` (not one of the three levels, or not text), `400 {"error":"Text mode requires ai_usage of 'chat' or 'train'"}`, `400 {"error":"Unsupported model: x"}`. No `public_reply_required` here (unlike `POST /api/nodes/` and `save-as-node`). The spend cap is handled inline (`spend_capped`), not as a 402.
 - Notes: `ParentDeletedError` from `create_llm_placeholder` is not caught here and would surface as a 500. Web navigates to `/node/<user_node_id>?awaitLlm=<llm_node_id>`.
 
 ##### `GET /api/textmode/from-node/<node_id>`
@@ -1902,7 +1902,7 @@ Shared confirm response counters (Markdown, Claude, ChatGPT confirm, and the Twi
 
 #### 2.5.3 References (external items)
 
-An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (the Import page's references/X/clipper card).
+An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (References' "Add from other sources": Community Archive, X, a PDF by someone else, clipper; on the Import page until 2026-12-10).
 
 Item JSON (`_serialize_item`), used by list and detail:
 ```
@@ -2009,10 +2009,10 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Flow, step by step:
   1. Browser GETs `https://<backend>/api/external/twitter/connect`. Server generates PKCE `verifier` + `state` and stores them in the Flask signed session cookie under `session["x_oauth"] = {"verifier", "state"}`, which means a `Set-Cookie: session=...` comes back on this response. Responds `302 Location: https://twitter.com/i/oauth2/authorize?response_type=code&client_id=…&redirect_uri=<X_REDIRECT_URI>&scope=tweet.read users.read bookmark.read offline.access&state=…&code_challenge=…&code_challenge_method=S256`.
   2. X redirects to `X_REDIRECT_URI`, which defaults to `https://loore.org/api/external/twitter/callback`: a backend URL, registered with X.
-  3. `GET /api/external/twitter/callback` (routes/external.py:twitter_callback, `@login_required`) pops `session["x_oauth"]`, checks `state`, exchanges the code, calls `GET https://api.twitter.com/2/users/me`, stores tokens on `ExternalAccount(provider="twitter")`, marks any unread `x_disconnected` notifications read, and logs a $0.010 cost row. It then responds `302 Location: <FRONTEND_URL>/import?x_connect=ok`. Any failure (missing/mismatched state, missing code, token exchange or /users/me error) gives `302 <FRONTEND_URL>/import?x_connect=failed`.
+  3. `GET /api/external/twitter/callback` (routes/external.py:twitter_callback, `@login_required`) pops `session["x_oauth"]`, checks `state`, exchanges the code, calls `GET https://api.twitter.com/2/users/me`, stores tokens on `ExternalAccount(provider="twitter")`, marks any unread `x_disconnected` notifications read, and logs a $0.010 cost row. It then responds `302 Location: <FRONTEND_URL>/references?x_connect=ok`. Any failure (missing/mismatched state, missing code, token exchange or /users/me error) gives `302 <FRONTEND_URL>/references?x_connect=failed` (`/import` until 2026-12-10).
 - Cookies/session relied on: the Flask-Login session (and/or `remember_token`) cookie on both the connect and callback requests (`SameSite=Lax`, which is sent on top-level GET navigations coming back from x.com), plus the Flask `session` cookie carrying `x_oauth` between steps 1 and 3. If the callback arrives without a logged-in session, the unauthorized handler returns `401 {"error":"Unauthorized"}` JSON (because the path starts with `/api`) instead of redirecting.
 - Errors: 503 `{"error": "X API is not configured (set X_CLIENT_ID / X_REDIRECT_URI)."}` on connect when unconfigured.
-- Notes: the frontend does not read `x_connect`; it just re-fetches `/external/twitter/status` on mount. For iOS, this flow ends on a web URL (`FRONTEND_URL/import?...`). Without backend changes, the options are a WKWebView that holds the session cookie and watches for navigation to `/import?x_connect=`, or opening it in Safari with no way to return. `ASWebAuthenticationSession` with an https callback would need an associated-domains (apple-app-site-association) file, or a custom-scheme redirect, and either is a backend change.
+- Notes: the frontend does not read `x_connect`; it just re-fetches `/external/twitter/status` on mount. For iOS, this flow ends on a web URL (`FRONTEND_URL/references?...`). Without backend changes, the options are a WKWebView that holds the session cookie and watches for navigation to `/import?x_connect=`, or opening it in Safari with no way to return. `ASWebAuthenticationSession` with an https callback would need an associated-domains (apple-app-site-association) file, or a custom-scheme redirect, and either is a backend change.
 
 ##### `POST /api/external/twitter/sync`
 - Backend: routes/external.py:twitter_sync
@@ -2030,7 +2030,8 @@ Item JSON (`_serialize_item`), used by list and detail:
 - GET 200: `{ "tokens": [Token] }` (active only, newest first)
 - POST request `{ "name"?: str /* default "Chrome clipper", max 64 */ }` -> 201 `Token + { "token": "loore_<43 url-safe chars>" }` (plaintext shown only here). Errors: 403 `Turn on external content under Account first.` (`external_content_enabled` false); 400 `You already have 10 active tokens; revoke one first.`
 - DELETE 200: `{ "revoked": true, "id": int }`; 404 `not found`.
-- Notes: tokens have a single scope, `external:write`. It authorizes only `POST /api/external/clip` and `GET /api/external/clip/status`, so it cannot serve as a general native-app credential without backend changes.
+- Notes: these are the clipper's tokens, scope `external:write`. It authorizes only `POST /api/external/clip`, `GET /api/external/clip/status` and `POST /api/external/save-link` (A.162), so it cannot serve as a general native-app credential without backend changes. The list and the cap of 10 count clipper tokens only.
+- The iPhone share sheet's token (A.171), scope `reference:save`: `POST /api/external/share-token` (session only, JSON body `{}`) → 201 `{ "token": "loore_…", "expires_at": ISO }` (30 days); 429 `too_many_share_tokens` past 10 an hour; 415 without JSON. `DELETE /api/external/share-token {token}` → 200 `{ "revoked": bool }` (only the account's own share-sheet token). The token is taken by `POST /api/external/clip` and `POST /api/external/save-link` only; `/clip/status` refuses it. It ends when the sign-in that asked for it signs out (`/auth/logout`), with Sign out everywhere, after 30 days and past 5 per account.
 
 ##### `POST /api/external/clip` and `GET /api/external/clip/status` (Chrome extension)
 - Backend: routes/external.py:clip / clip_status
@@ -2038,7 +2039,13 @@ Item JSON (`_serialize_item`), used by list and detail:
 - Called from: `extension/background.js` (clip) and `extension/options.js` (status). The web app does not call them.
 - clip request: `{ "url": "http(s)://…", "content": str, "title"?: str, "author"?: str, "posted_at"?: ISO str, "author_protected"?: true }`. Responses: 201 `{ "created": true, "id", "source", "title", "truncated": bool }`; 200 for an already-known URL `{ "created": false, "updated": bool, "id", "source", "title", "truncated": bool }`. Errors 400 `url is required` / `content is required`. Content is truncated (not rejected) at 100,000 chars.
 - status 200: `{ "ok": true, "username": str, "counts": {source: int}, "token_name": str|null }`.
-- Notes: a native share extension could reuse this route: the user mints a token in the app via `POST /api/external/tokens`, and the extension posts clips with it.
+
+##### `POST /api/external/save-link` (Save a link, A.162)
+- Backend: routes/external.py:save_link; utils/saved_links.py (the page read with news_text's careful reader; tweets from a held row, the Community Archive API or X's public embed service). Stores through `save_clip`, as `/clip` does.
+- Auth: as `/clip` (session, or a token with `external:write`).
+- Called from: the References page (web `SaveLinkField.js`, iOS `SaveLink.swift`).
+- Request `{ "url": str }` (a link inside shared text and a bare `example.com/a` are taken). Responses: 201 `{ "created": true, "id", "source", "title", "truncated", "text_missing": bool, "reason"?: str, "item": ExternalItem }`; 200 for one saved before `{ "created": false, "updated": bool, … }`. A token gets neither `id`, `title` nor `item`. Errors: 400 `{error, code}` with `not_a_link`, `too_long`, `credentials`, `not_public` (a host on a private network or one that does not resolve, on any port; nothing saved); 429 `too_many_saves` (60 links an hour), `too_many_clips` (500 new references a day, shared with the clipper) or `save_in_progress` (another save of the account is reading); 503 `busy` (the server reads many links at once); 401 signed out. `reason` values include `too_short`, `not_html`, `http_<status>`, `timeout`, `blocked_port`, `not_public` (a redirect to such a host) and `tweet_unavailable`.
+- Notes: the iPhone share extension (A.171) posts here with the share sheet's own token (`reference:save`, above), which the app asks for while signed in; no clipper token is needed.
 
 ---
 
@@ -2088,7 +2095,8 @@ Share JSON (`_serialize`):
 - Called from: components/ProposalInline.js (the Save button on each `:::share` block in a node)
 - Request: `{ "node_id": int /* or "llm_node_id" */, "share_index"?: int /* 0-based block index; omit to save all unsaved blocks */ }`
 - Response 200: `{ "status": "completed" | "partial", "share": Share /* first saved by this call */, "shares": [Share], "saved_indexes": [int], "total": int }`
-- Errors: 400 `node_id is required` / `Invalid share_index` / `Already saved` / parse error text; 404 `Node not found` / `Origin node not found` / `No pending share found`.
+- Saves the blocks of the node sent, from its current text, for its owner only (the entry's author, or the user an AI reply was written for); no pending proposal needed (A.142).
+- Errors: 400 `node_id is required` / `Invalid share_index` / `Already saved` / parse error text; 404 `Node not found` (missing, deleted, not visible, or not the user's own) / `Not found` (sharing disabled).
 
 ##### `GET /api/share/public/<username>` (no auth)
 - Backend: routes/share.py:public_shares
@@ -2146,7 +2154,7 @@ Admin detection: `User.is_admin` (DB column). The server checks it in `admin_req
 | POST | `/users/<id>/toggle` | - | `{message, approved}` | 404 | AdminPanel |
 | GET | `/activity?days=` (7-60, default 14) | - | `activity_report()` dict | - | AdminPanel |
 | POST | `/users/<id>/build_profile` | - | 202 `{message, queued:true}` or 200 `{message, queued:false}` | 400 `{error, code}` (prefill refusal) | AdminPanel |
-| POST | `/users/<id>/infer_intentions` | `{mode?: "batch"\|"sync", cancel_pending?: bool}` | 202 `{task_id, mode, cancelled, errors}` | 400 | AdminPanel |
+| POST | `/users/<id>/infer_intentions` | `{cancel_pending?: bool}` | 202 `{run_id, run, cancelled, errors}` | 400 `{error, code}` (prefill refusal, `intentions_no_sync`), 409 `{error, code}` (`intentions_running`, `intentions_refused`) | AdminPanel |
 | POST | `/users/<id>/cancel_intentions` | - | `{cancelled, errors, message?}` | - | AdminPanel |
 | POST | `/users/<id>/toggle_spam` | - | `{message, spam}` | - | AdminPanel |
 | PUT | `/users/<id>/update_email` | `{email}` | `{message, email}` | 400, 409 | AdminPanel |
@@ -2257,18 +2265,18 @@ Logout (`GET /auth/logout`) calls `logout_user()`, which clears the session keys
 Redirect chain (every hop is a browser redirect; X's callback URL is registered on the backend host):
 
 1. Browser → `GET {BACKEND}/auth/login?next=<relative path>` (`LoginPage.handleTwitterLogin`). `next` is stored in `session["next_url"]` if safe.
-2. Not yet authorized with X → `302 /auth/twitter` (flask-dance `twitter.login`). The `oauth_before_login` hook stores the request token in `session["x_oauth_request_token"]`.
+2. Any `/auth/login` that is not X's return (step 5) drops an X token stored in the session and an unanswered offer from an earlier sign-in (the invite question, the restore offer; `POST /auth/magic-link/send` drops these offers too). A start then always goes on to `302 /auth/twitter` (flask-dance `twitter.login`). The `oauth_before_login` hook stores the request token in `session["x_oauth_request_token"]`.
 3. `302 https://api.twitter.com/oauth/authenticate?oauth_token=…` — the person signs in at X.
-4. X → `GET {BACKEND}/auth/twitter/authorized?oauth_token=…&oauth_verifier=…`. `_refuse_foreign_callback` requires the `oauth_token` to equal the one saved in *this* session cookie (login-CSRF protection); a mismatch → `302 {FRONTEND_URL}/login?error=x_try_again`. flask-dance exchanges the token, stores it in the session, → `302 /auth/login`.
-5. `/auth/login` again: calls X `account/verify_credentials.json`; failure → token dropped, `302 {FRONTEND_URL}`. Finds the user **by numeric X id only** (never by handle); unknown id → creates `User(twitter_id, twitter_handle, username=<derived from handle>)` with `approved=False` (column default). Refused (no account creation) when `next_url` is `/confirm-email…` → `302 {FRONTEND_URL}/login?error=confirm_needs_account&returnUrl=…`.
+4. X → `GET {BACKEND}/auth/twitter/authorized?oauth_token=…&oauth_verifier=…`. `_refuse_foreign_callback` requires the `oauth_token` to equal the one saved in *this* session cookie (login-CSRF protection); a mismatch → `302 {FRONTEND_URL}/login?error=x_try_again`. flask-dance exchanges the token, stores it in the session, notes `session["x_sign_in_authorized"]` (`oauth_authorized`), → `302 /auth/login`.
+5. `/auth/login` again (X's return: the note is there and the request names no `next`): calls X `account/verify_credentials.json`; failure → token dropped, `302 {FRONTEND_URL}`. Finds the user **by numeric X id only** (never by handle); unknown id → creates `User(twitter_id, twitter_handle, username=<derived from handle>)` with `approved=False` (column default). Refused (no account creation) when `next_url` is `/confirm-email…` → `302 {FRONTEND_URL}/login?error=confirm_needs_account&returnUrl=…`.
 6. `login_user(user, remember=True)` → `302 {FRONTEND_URL}{next_url}` or `302 {FRONTEND_URL}/dashboard`, with the auth cookies on this response.
 
-Cancel at X: X returns with `denied=…`, flask-dance redirects to `/auth/login`, which (not authorized) starts the flow again (step 2).
+Cancel at X: X returns with `denied=…`, flask-dance redirects to `/auth/login`, which goes back to `{FRONTEND_URL}/login?error=x_cancelled` (an X error: `x_failed`), with `&returnUrl=` when the sign-in started on a page.
 
 ### 3.4 Connect X to an existing account (#311) and X bookmarks
 
 - `GET /auth/x/connect` (Account page link). Signed out → `302 {FRONTEND_URL}/login?returnUrl=%2Faccount`. Signed in → stores `session["x_connect"] = {"user_id"}`, drops any cached X token, `302 /auth/twitter` → X → callback → `/auth/login`, which sees the connect intent and ends with `302 {FRONTEND_URL}/account?x_login=<outcome>#x`, outcome one of `linked`, `other_x` (account already has a different X id), `taken` (X id belongs to another account), `taken_placeholder` (belongs to a never-signed-in placeholder account), `cancelled`, `failed`. `AccountPage.js` maps these via `X_LOGIN_MESSAGES`.
-- X bookmark sync uses a **separate OAuth 2 PKCE** flow: top-level navigation to `GET /api/external/twitter/connect` (stores `session["x_oauth"] = {verifier, state}`, `302` to `https://twitter.com/i/oauth2/authorize?…`) → X → `X_REDIRECT_URI` (default `https://loore.org/api/external/twitter/callback`, `@login_required`; without a session it answers `401` JSON, not a redirect) → `302 {FRONTEND_URL}/import?x_connect=ok` or `?x_connect=failed`. Details in §2.5.3.
+- X bookmark sync uses a **separate OAuth 2 PKCE** flow: top-level navigation to `GET /api/external/twitter/connect` (stores `session["x_oauth"] = {verifier, state}`, `302` to `https://twitter.com/i/oauth2/authorize?…`) → X → `X_REDIRECT_URI` (default `https://loore.org/api/external/twitter/callback`, `@login_required`; without a session it answers `401` JSON, not a redirect) → `302 {FRONTEND_URL}/references?x_connect=ok` or `?x_connect=failed`. Details in §2.5.3.
 
 ### 3.5 Logout
 
@@ -2451,7 +2459,7 @@ When an `llm-status` response has `status == "completed"` and a non-empty `warni
 
 - **Spend cap (402).** Body `{"error": "monthly_spend_limit_reached", "message": "…"}`. Web behaviour: `api.js` interceptor raises a global banner (`SpendCapBanner.js`) for any such 402; `utils/spendCap.js` keeps a session flag set from `user.spend_blocked` on load or from any 402; before starting a recording or an audio upload the UI checks the flag and shows the toast `"You've reached your monthly usage limit, so you can't start a new recording|upload audio until it resets on <Month D>."` (reset date = first of next month in UTC). Call sites that get a 402 (NodeDetail LLM request, HomePage, useStreamingTTS) return silently because the banner already explains it. A recording already in progress is never lost to the cap (`test_spend_cap_recording.py`): chunk uploads and finalize are not cap-checked, only `*/init` and LLM/TTS starts.
 - **Provider rate limits / spend limits.** Not HTTP errors. They end the Celery task with `llm_task_status = "failed"` and the exception text in `error` of `llm-status` (e.g. an Anthropic `429 … enforced_spend_limit_reached`). Show `error` as-is with a retry action (`POST …/llm` again on the parent).
-- **Other statuses the web branches on** (details per endpoint in §2): `401` signed out; `403` not approved (text above) or not allowed; `404`/`403` on `GET /api/nodes/<id>` → "This node doesn't exist, was deleted, or isn't shared with you." (the backend does not distinguish missing/private/deleted; some 404s are Flask HTML pages, not JSON); `404` from `GET /api/nodes/<id>/audio` and `tts-chapters` is a normal "no audio" answer; `404` from drafts = no draft; `409 {"error": "deleted_content_matches", …}` from import confirm (offer to restore deleted content, `ImportData.js`); `413` on import upload (file too large); `409` from `POST /api/nodes/<id>/tts` when original audio exists; `400` from search is shown inline, other search errors are logged; `400 {"code": "init_parse_failed"}` from streaming audio-chunk upload means the recorder must restart (session dead).
+- **Other statuses the web branches on** (details per endpoint in §2): `401` signed out; `403` not approved (text above) or not allowed; `404`/`403` on `GET /api/nodes/<id>` → "This entry isn't shared with you. It may be private, or it may have been deleted." (the backend does not distinguish missing/private/deleted; some 404s are Flask HTML pages, not JSON); `404` from `GET /api/nodes/<id>/audio` and `tts-chapters` is a normal "no audio" answer; `404` from drafts = no draft; `409 {"error": "deleted_content_matches", …}` from import confirm (offer to restore deleted content, `ImportData.js`); `413` on import upload (file too large); `409` from `POST /api/nodes/<id>/tts` when original audio exists; `400` from search is shown inline, other search errors are logged; `400 {"code": "init_parse_failed"}` from streaming audio-chunk upload means the recorder must restart (session dead).
 - **Login redirect errors** arrive as `?error=` on `FRONTEND_URL/login` (§3.2/§3.3), and Connect X outcomes as `?x_login=` on `/account` (§3.4).
 
 ### 6.5 SSE

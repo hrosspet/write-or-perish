@@ -26,7 +26,8 @@ struct RootView: View {
             BottomNotices()
         }
         .sheet(item: $router.presentedWeb) { presentation in
-            WebPresentationView(presentation: presentation, cookies: app.api.backendCookies())
+            WebPresentationView(presentation: presentation, cookies: app.api.backendCookies(),
+                                environment: app.environment)
         }
         .sheet(isPresented: updatesBinding) {
             if let payload = app.pendingUpdates {
@@ -39,7 +40,13 @@ struct RootView: View {
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await app.refreshPayments() } }
+            if phase == .active {
+                Task { await app.refreshPayments() }
+                // A deletion of the content may have reached its date or finished (#268).
+                Task { await app.refreshDataDeletionIfPending() }
+                // The share sheet may have found its token refused (A.171).
+                app.keepShareSignIn()
+            }
         }
     }
 
@@ -56,10 +63,19 @@ struct RootView: View {
         case .accountDeleted(let deleteOn):
             AccountDeletedView(deleteOn: deleteOn)
         case .signedIn:
-            if app.isApproved, Self.showsNoSubscription(user: app.user,
+            if app.isApproved, Self.showsFreePeriodStart(user: app.user) {
+                // First letters (#849): the free period has not started; only
+                // the letter and the first reflection (on the web) are open.
+                FreePeriodView()
+            } else if app.isApproved, Self.showsNoSubscription(user: app.user,
                                                         recordingInProgress: app.audio.recordingInProgress) {
                 // Payments on, no subscription yet (#438).
                 NoSubscriptionView()
+            } else if app.isApproved, Self.showsFirstQuestion(user: app.user) {
+                // An uninvited person whose free period runs: the question
+                // Loore prepares for them first, until they answer or skip it
+                // (Peter, 2026-12-11; the web's /first-reflection).
+                FirstQuestionView()
             } else if app.isApproved {
                 MainTabView()
             } else if app.user?.accountBlocked == true {
@@ -79,6 +95,21 @@ struct RootView: View {
     /// not-let-in screen shows.
     static func showsNoSubscription(user: CurrentUser?, recordingInProgress: Bool) -> Bool {
         user?.notLetIn == true && !recordingInProgress
+    }
+
+    /// First letters (#849): an account offered a free period that has not
+    /// started it gets the dialog that starts it, and its screen. Before the
+    /// not-let-in check: such an account is in the subscription state "none"
+    /// too, but the server keeps its letter and first reflection open.
+    static func showsFreePeriodStart(user: CurrentUser?) -> Bool {
+        user?.approved == true && user?.freePeriodNotStarted == true
+    }
+
+    /// An uninvited person whose free period runs and whose question is still
+    /// to be shown (the server's `question.pending`: not answered, not skipped,
+    /// AI allowed on the account) gets the question's screen before the app.
+    static func showsFirstQuestion(user: CurrentUser?) -> Bool {
+        user?.approved == true && user?.freePeriod?.questionPending == true
     }
 
     /// The Updates sheet shows only when nothing blocks it (never over Terms).
@@ -140,6 +171,7 @@ struct UnreachableView: View {
     let message: String
     @Environment(AppState.self) private var app
     @State private var retrying = false
+    @State private var signOutQuestion = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -158,12 +190,15 @@ struct UnreachableView: View {
             .buttonStyle(.loorePrimary)
             .disabled(retrying)
             Button("Sign out") {
-                Task { await app.signOut() }
+                app.requestSignOut(question: $signOutQuestion)
             }
             .buttonStyle(.looreQuiet)
         }
         .padding(LooreSpacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .loorePageBackground()
+        // The user could not be loaded, so the sign-out deletes every account's
+        // unsent audio (`signOutDeletesUnsentAudio`), and the question says so.
+        .signOutQuestion($signOutQuestion, app.user == nil ? .everyAccount : .signOut)
     }
 }

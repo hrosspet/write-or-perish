@@ -18,10 +18,25 @@ extension ExternalItem {
     }
 }
 
-/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1).
+/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
+/// the intro, "Add from other sources" and the list. Save a link is in the sheet
+/// of the "+" right of the search (Peter, 2026-12-11), the Log's "+" in the same place.
+/// The header names the Log and References side by side (`RecordsHeader`).
 struct ReferencesView: View {
+    /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
+    /// other sources" and scrolls to that part once the list has loaded.
+    var anchor: String? = nil
+    /// The Log tab's page (`RecordsTabRoot`), switched to from the Log's header:
+    /// no navigation bar, as the Log, and "Log" switches back in place. Pushed
+    /// (from More or a link) it keeps its bar and Back.
+    var inLogTab = false
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var items: [ExternalItem] = []
+    /// "Add from other sources": nil until the first load, then open when the
+    /// list is empty or a link named a part of it; after that only taps change it,
+    /// so a first save does not close it.
+    @State private var sourcesOpen: Bool?
     @State private var loading = true
     @State private var loadingMore = false
     @State private var error: String?
@@ -29,39 +44,82 @@ struct ReferencesView: View {
     @State private var page = 1
     @State private var deleteTarget: ExternalItem?
     @State private var searching = false
+    @State private var saveLink = SaveLinkModel()
+    /// The sheet's second part: a PDF someone else wrote.
+    @State private var pdf = PdfReferenceModel()
+    /// The sheet's "Import page" link: the page opens once the sheet has closed.
+    @State private var importAfterSheet = false
+    /// "Account" in the sheet's references-off line: the switch, after the sheet closes.
+    @State private var accountAfterSheet = false
+    @State private var xConnected = false
+    /// A card to scroll to after a save: a new one just far enough to show it,
+    /// one saved before (listed) to the centre.
+    @State private var scrollTarget: ScrollRequest?
+
+    private struct ScrollRequest: Equatable {
+        var id: Int
+        var centred: Bool
+    }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        proxy.scrollTo(target.id, anchor: target.centred ? .center : nil)
+                    }
+                    scrollTarget = nil
+                }
+                .task {
+                    if loading { await fetch(1) }
+                    guard sourcesOpen == nil else { return }
+                    sourcesOpen = items.isEmpty || anchor != nil
+                    guard let anchor else { return }
+                    // The section's cards take their place first (as Import's anchor did).
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
+                }
+        }
+    }
+
+    private var list: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            // The top part is not lazy: the sources section keeps polling while it
+            // is scrolled out of view (a lazy stack would make it disappear).
+            VStack(alignment: .leading, spacing: 16) {
                 header.padding(.bottom, 24)
+                intro
+                if !loading && error == nil && items.isEmpty {
+                    emptyNote
+                }
+                sources
                 if loading {
                     LoadingLine(text: "Loading references...")
                 } else if let error {
                     Text(error).font(LooreFont.body).foregroundStyle(LooreColor.accent)
-                } else if items.isEmpty {
-                    Text("Pages and tweets you save from elsewhere will appear here.")
-                        .font(LooreFont.sans(15.2, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .lineSpacing(5)
-                } else {
-                    ForEach(items) { item in
-                        BubbleView(data: item.cardData, actions: actions(item),
-                                   tag: item.readAt != nil ? "Read · \(item.sourceLabel)" : item.sourceLabel,
-                                   footerOverride: AnyView(ReferenceFooter(item: item))) {
-                            app.open(.reference(id: item.id))
+                } else if !items.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(items) { item in
+                            BubbleView(data: item.cardData, actions: actions(item),
+                                       tag: item.readAt != nil ? "Read · \(item.sourceLabel)" : item.sourceLabel,
+                                       footerOverride: AnyView(ReferenceFooter(item: item))) {
+                                app.open(.reference(id: item.id))
+                            }
+                            .onAppear { if item.id == items.last?.id { loadMoreIfNeeded() } }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("reference.card.\(item.id)")
+                            .id(item.id)
                         }
-                        .onAppear { if item.id == items.last?.id { loadMoreIfNeeded() } }
-                        .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("reference.card.\(item.id)")
-                    }
-                    if loadingMore {
-                        Text("Loading more...").frame(maxWidth: .infinity).padding(20)
-                            .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
-                    } else if hasMore {
-                        Button("Load more...") { Task { await fetch(page + 1) } }
-                            .buttonStyle(.plain)
-                            .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
-                            .frame(maxWidth: .infinity).padding(20)
+                        if loadingMore {
+                            Text("Loading more...").frame(maxWidth: .infinity).padding(20)
+                                .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
+                        } else if hasMore {
+                            Button("Load more...") { Task { await fetch(page + 1) } }
+                                .buttonStyle(.plain)
+                                .font(LooreFont.body).foregroundStyle(LooreColor.textMuted)
+                                .frame(maxWidth: .infinity).padding(20)
+                        }
                     }
                 }
             }
@@ -70,10 +128,12 @@ struct ReferencesView: View {
             .padding(.bottom, 48)
             .looreReadableWidth(720)
         }
+        .scrollDismissesKeyboard(.interactively)
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(inLogTab ? .hidden : .automatic, for: .navigationBar)
         .refreshable { await fetch(1) }
-        .task { if loading { await fetch(1) } }
+        .task { await fetchXStatus() }
         .onChange(of: app.signals.referencesChanged) { _, _ in Task { await fetch(1) } }
         .looreDialog(isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             DeleteConfirmDialog(mode: .reference, onConfirm: { _ in confirmDelete() }, onCancel: { deleteTarget = nil })
@@ -81,32 +141,116 @@ struct ReferencesView: View {
         .sheet(isPresented: $searching) {
             SearchView(scope: .external)
         }
+        .sheet(isPresented: $saveLink.sheetOpen, onDismiss: {
+            if let outcome = saveLink.sheetDismissed() { showSaveOutcome(outcome) }
+            if importAfterSheet {
+                importAfterSheet = false
+                app.open(.importData)
+            }
+            if accountAfterSheet {
+                accountAfterSheet = false
+                app.open(.account(anchor: "references"))
+            }
+        }) {
+            SaveReferenceSheet(model: saveLink, xConnected: xConnected, onSave: {
+                Task {
+                    // Swiped away before Loore answered: shown when it does.
+                    if let outcome = await saveLink.saveFromSheet(api: app.api) { showSaveOutcome(outcome) }
+                }
+            }, pdf: pdf, onSavePdf: {
+                Task {
+                    guard let answer = await pdf.save(api: app.api) else { return }
+                    if let outcome = saveLink.sheetAnswered(answer) { showSaveOutcome(outcome) }
+                }
+            }, onOpenImport: {
+                importAfterSheet = true
+                saveLink.sheetOpen = false
+            }, referencesOff: SaveLinkCopy.referencesOff(app.user), onOpenAccount: {
+                accountAfterSheet = true
+                saveLink.sheetOpen = false
+            })
+        }
     }
 
-    /// H2 "References" with a rule the title's width, and the search button.
+    /// "Log" and "References" side by side, then search and "+" (Save a
+    /// reference, in the accent colour), where the Log has them.
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 12.8) {
-                Text("References")
-                    .font(LooreFont.pageTitle)
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Rectangle().fill(LooreColor.accent.opacity(0.5)).frame(height: 1)
-            }
-            .fixedSize()
-            Spacer()
-            Button { searching = true } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+        RecordsHeader(current: .references,
+                      onSwitch: { app.router.switchRecords(to: $0, inLogTab: inLogTab) },
+                      onSearch: { searching = true },
+                      onAdd: { saveLink.openSheet() },
+                      addIdentifier: "references.add")
+    }
+
+    /// No references yet: where adding one starts, since the field is no
+    /// longer on the page.
+    /// As on the web: "Save a link or a PDF" opens the "+" sheet.
+    private var emptyNote: some View {
+        (Text(Self.emptyNoteLead)
+         + Text("[\(Self.emptyNoteLink)](loore-app://save-reference)").foregroundColor(LooreColor.accent)
+         + Text(Self.emptyNoteTail))
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                saveLink.openSheet()
+                return .handled
+            })
+            .accessibilityIdentifier("references.empty")
+    }
+
+    static let emptyNoteLead = "Nothing saved yet. "
+    static let emptyNoteLink = "Save a link or a PDF"
+    static let emptyNoteTail = ", or add references from the sources below."
+    static var emptyNoteText: String { emptyNoteLead + emptyNoteLink + emptyNoteTail }
+
+    /// What a reference is, and where the person's own writing goes (web
+    /// `ReferencesPage`'s intro; the app names the search icon, not a shortcut).
+    private var intro: some View {
+        (Text("A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your profile. For your own writing, use the ")
+         + Text("[Import page](loore-app://import)").foregroundColor(LooreColor.accent)
+         + Text("."))
+            .font(LooreFont.sans(15.2, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                app.open(.importData)
+                return .handled
+            })
+            .accessibilityIdentifier("references.intro")
+    }
+
+    /// "Add from other sources": a row that opens the Community Archive, X
+    /// bookmarks and clipper cards (`ReferenceSourcesSection`).
+    private var sources: some View {
+        let open = sourcesOpen ?? false
+        return VStack(alignment: .leading, spacing: 16) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { sourcesOpen = !open }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Add from other sources")
+                        .font(LooreFont.sans(15.2, .regular))
+                        .foregroundStyle(LooreColor.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LooreColor.textMuted)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Search your references")
-            .keyboardShortcut("k", modifiers: .command)
-            .padding(-8)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("references.sources")
+            if open {
+                ReferenceSourcesSection()
+            }
         }
+        .id("sources")
     }
 
     private func actions(_ item: ExternalItem) -> [BubbleAction] {
@@ -116,6 +260,38 @@ struct ReferencesView: View {
         }
         list.append(BubbleAction(label: "Delete", destructive: true) { deleteTarget = item })
         return list
+    }
+
+    /// The sheet has closed after a save: its toast ("Saved", "Already in your
+    /// references", …) on this screen, where it can be seen, and the list's step:
+    /// a new reference on top, one saved before scrolled to or opened.
+    private func showSaveOutcome(_ outcome: SaveLinkOutcome) {
+        if let refusal = outcome.lateRefusalToast {
+            // The sheet was closed before Loore answered: its line under the
+            // field is not on screen.
+            app.toasts.show(refusal, duration: 6)
+            return
+        }
+        if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
+        switch outcome.apply(to: &items) {
+        case .none: break
+        case .reload(let reveal):
+            Task {
+                await fetch(1)
+                if let reveal, items.contains(where: { $0.id == reveal }) {
+                    scrollTarget = ScrollRequest(id: reveal, centred: false)
+                }
+            }
+        case .reveal(let id): scrollTarget = ScrollRequest(id: id, centred: false)
+        case .scrollTo(let id): scrollTarget = ScrollRequest(id: id, centred: true)
+        case .open(let id): app.open(.reference(id: id))
+        }
+    }
+
+    /// The note on X bookmarks shows for an account with X connected.
+    private func fetchXStatus() async {
+        let status: TwitterSyncStatus? = try? await app.api.get(APIPath.twitterStatus)
+        xConnected = (status?.connected ?? false) && !(status?.revoked ?? false)
     }
 
     private func loadMoreIfNeeded() {

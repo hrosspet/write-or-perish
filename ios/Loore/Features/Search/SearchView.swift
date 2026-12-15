@@ -59,14 +59,36 @@ struct SearchResult: Decodable, Identifiable, Sendable {
     }
 }
 
+/// An answer of `/api/search` or `/api/search/semantic`. A keyword search with
+/// words is a scan of part of the archive (`KeywordSearchModel`): it carries
+/// `exhausted`, `next_cursor`, `searched_back_to` and, when rows could not be
+/// read, `unreadable`; its `total` is only the number of results in that answer.
+/// A search by dates only and a search by meaning have none of these (nil, 0).
 struct SearchResponse: Decodable, Sendable {
     var results: [SearchResult]
     var total: Int
     var hasMore: Bool
+    var exhausted: Bool?
+    var nextCursor: String?
+    var searchedBackTo: Date?
+    var unreadable: Int
 
     enum CodingKeys: String, CodingKey {
-        case results, total
+        case results, total, exhausted, unreadable
         case hasMore = "has_more"
+        case nextCursor = "next_cursor"
+        case searchedBackTo = "searched_back_to"
+    }
+
+    init(results: [SearchResult] = [], total: Int = 0, hasMore: Bool = false, exhausted: Bool? = nil,
+         nextCursor: String? = nil, searchedBackTo: Date? = nil, unreadable: Int = 0) {
+        self.results = results
+        self.total = total
+        self.hasMore = hasMore
+        self.exhausted = exhausted
+        self.nextCursor = nextCursor
+        self.searchedBackTo = searchedBackTo
+        self.unreadable = unreadable
     }
 
     init(from decoder: Decoder) throws {
@@ -74,11 +96,16 @@ struct SearchResponse: Decodable, Sendable {
         results = c.tolerant(.results, default: [])
         total = c.tolerant(.total, default: 0)
         hasMore = c.tolerant(.hasMore, default: false)
+        exhausted = c.tolerant(.exhausted)
+        nextCursor = c.tolerant(.nextCursor)
+        searchedBackTo = c.tolerant(.searchedBackTo)
+        unreadable = c.tolerant(.unreadable, default: 0)
     }
 }
 
-/// Search snippets arrive as HTML with `<mark>` around matches (not escaped by
-/// the server): keep the text, highlight the marked runs, drop other tags.
+/// Search snippets arrive with `<mark>` around matches; the server escapes the
+/// text itself (`&lt;`, `&amp;`, ...). Keep the text, highlight the marked runs,
+/// decode the entities, and drop any other tag.
 enum SearchSnippet {
     struct Run: Equatable {
         var text: String
@@ -138,15 +165,42 @@ enum SearchAccess: Equatable {
     case keywordOnly
     /// The sheet says why there is no search.
     case needsAI
+    /// The account keeps its background work with this provider (its id) and search
+    /// data would be computed by OpenAI, so there is no search by meaning: the sheet says so. The server
+    /// refuses the search with `search_one_provider`.
+    case oneProvider(String)
 
     static let title = "Search needs AI"
     static let body = "Search needs AI to find things by meaning. Your Default AI usage is set to None, "
         + "so Loore keeps your entries away from AI. You can change it in Account settings."
 
+    static let oneProviderCode = "search_one_provider"
+    static let oneProviderTitle = "Search is off"
+
+    /// The web's `searchOneProviderText`; the setting is on the web's Account page.
+    static func oneProviderBody(_ provider: String) -> String {
+        let names = ["anthropic": "Anthropic", "openai": "OpenAI"]
+        let own = names[provider] ?? "your default model's provider"
+        return "Search by meaning is off for this account, in the app and in the AI's search of your "
+            + "archive. Search data would be computed by OpenAI, and you chose to keep your background work "
+            + "with \(own). You can change this under Background tasks in Account settings on loore.org."
+    }
+
     /// No user loaded yet: search by meaning, which the server refuses if it must.
-    static func decide(accountAIUsage: AIUsage?, isAdmin: Bool) -> SearchAccess {
-        guard let accountAIUsage, !accountAIUsage.allowsAI else { return .semantic }
-        return isAdmin ? .keywordOnly : .needsAI
+    static func decide(accountAIUsage: AIUsage?, isAdmin: Bool, keptToProvider: String? = nil) -> SearchAccess {
+        if let accountAIUsage, !accountAIUsage.allowsAI {
+            return isAdmin ? .keywordOnly : .needsAI
+        }
+        if let keptToProvider, !keptToProvider.isEmpty {
+            return isAdmin ? .keywordOnly : .oneProvider(keptToProvider)
+        }
+        return .semantic
+    }
+
+    /// The provider id of the server's one-provider refusal (403 `search_one_provider`).
+    static func oneProviderRefusal(_ error: Error) -> String? {
+        guard let api = error as? APIError, api.code == oneProviderCode else { return nil }
+        return api.body?.extra["provider"]?.stringValue ?? "unknown"
     }
 
     /// The server's refusal (403 `ai_usage_none`): the setting changed elsewhere.
@@ -155,8 +209,10 @@ enum SearchAccess: Equatable {
     }
 }
 
-/// The search sheet (web `SearchModal`): a 300 ms debounce (every semantic
-/// search is billed), an admin-only Semantic/Keyword switch, a date range.
+/// The search sheet (web `SearchModal`): search by meaning with a 300 ms
+/// debounce (every semantic search is billed), an admin-only Semantic/Keyword
+/// switch, a date range. Keyword search starts from the keyboard's Search key and
+/// goes further back on "Search further" (`KeywordSearchModel`).
 struct SearchView: View {
     enum Scope { case archive, external }
     let scope: Scope
@@ -166,30 +222,46 @@ struct SearchView: View {
     @State private var query = ""
     @State private var chosenSemantic = true
     @State private var refused = false
+    @State private var refusedProvider: String?
     @State private var showDates = false
     @State private var from: Date?
     @State private var to: Date?
+    // Search by meaning.
     @State private var results: [SearchResult] = []
-    @State private var total = 0
     @State private var loading = false
-    @State private var loadingMore = false
     @State private var hasSearched = false
-    @State private var page = 1
+    // Keyword search.
+    @State private var keyword: KeywordSearchModel
     @FocusState private var focused: Bool
+
+    /// `keyword`: a keyword search to show instead of a new one (tests draw its states).
+    init(scope: Scope, keyword: KeywordSearchModel? = nil) {
+        self.scope = scope
+        _keyword = State(initialValue: keyword ?? KeywordSearchModel())
+    }
 
     private var external: Bool { scope == .external }
 
     private var access: SearchAccess {
-        SearchAccess.decide(accountAIUsage: app.user?.defaultAIUsage, isAdmin: app.capabilities.isAdmin)
+        SearchAccess.decide(accountAIUsage: app.user?.defaultAIUsage, isAdmin: app.capabilities.isAdmin,
+                            keptToProvider: app.user?.searchKeptToProvider ?? refusedProvider)
     }
 
-    private var searchOff: Bool { refused || access == .needsAI }
+    /// The provider the notice names, when that is why there is no search.
+    private var keptToProvider: String? {
+        if case .oneProvider(let provider) = access { return provider }
+        return nil
+    }
+
+    private var searchOff: Bool { refused || access == .needsAI || keptToProvider != nil }
 
     /// Search by meaning: the admin's choice, never for an account set to None.
     private var semantic: Bool { chosenSemantic && access == .semantic }
 
     var body: some View {
-        if searchOff {
+        if let provider = keptToProvider, !refused, access != .needsAI {
+            oneProviderView(provider)
+        } else if searchOff {
             needsAIView
         } else {
             searchSheet
@@ -227,6 +299,31 @@ struct SearchView: View {
         .presentationDragIndicator(.visible)
     }
 
+    /// In place of the search box and its results, for an account that keeps to a
+    /// provider other than the search model's. The setting is on the web.
+    private func oneProviderView(_ provider: String) -> some View {
+        VStack(spacing: 0) {
+            Text(SearchAccess.oneProviderTitle)
+                .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
+                .foregroundStyle(LooreColor.textMuted)
+                .padding(.bottom, 16)
+                .accessibilityAddTraits(.isHeader)
+            Text(SearchAccess.oneProviderBody(provider))
+                .font(LooreFont.sans(14.4, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .lineSpacing(5)
+                .frame(maxWidth: 340)
+                .accessibilityIdentifier("search.oneProvider")
+            Spacer(minLength: 0)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.top, 40)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LooreColor.bgCard.ignoresSafeArea())
+        .presentationDragIndicator(.visible)
+    }
+
     private var searchSheet: some View {
         VStack(spacing: 0) {
             inputRow
@@ -237,24 +334,10 @@ struct SearchView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if loading {
-                        message("Searching...")
-                    } else if hasSearched && results.isEmpty {
-                        message("No results found")
-                    } else if !hasSearched {
-                        message(external ? "Type to search your references" : "Type to search your entries")
+                    if semantic {
+                        semanticResults
                     } else {
-                        ForEach(results) { row($0) }
-                        if total > results.count && !semantic {
-                            Button(loadingMore ? "Loading..." : "Show more (\(results.count) of \(total))") {
-                                Task { await loadMore() }
-                            }
-                            .buttonStyle(LooreButtonStyle(kind: .outline, font: LooreFont.sans(13, .regular)))
-                            .disabled(loadingMore)
-                            .frame(maxWidth: .infinity)
-                            .padding(12)
-                            .onAppear { Task { await loadMore() } }
-                        }
+                        keywordResults
                     }
                 }
                 .padding(.vertical, 8)
@@ -263,12 +346,102 @@ struct SearchView: View {
         }
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDragIndicator(.visible)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            let api = app.api
+            keyword.fetch = { items in try await api.get(APIPath.search, query: items) }
+        }
+        .onDisappear { keyword.cancel() }
+        // A mode switch starts over: the other mode's results are not this one's.
+        .onChange(of: semantic) {
+            keyword.reset()
+            results = []
+            hasSearched = false
+        }
         .task(id: searchKey) {
+            // Keyword search waits for the Search key (onSubmit), never for typing.
+            guard semantic else { return }
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
             await search()
         }
+    }
+
+    @ViewBuilder private var semanticResults: some View {
+        if loading {
+            message("Searching...")
+        } else if hasSearched && results.isEmpty {
+            message("No results found")
+        } else if !hasSearched {
+            message(external ? "Type to search your references" : "Type to search your entries")
+        } else {
+            ForEach(results) { row($0) }
+        }
+    }
+
+    @ViewBuilder private var keywordResults: some View {
+        switch keyword.phase {
+        case .idle:
+            message(KeywordSearchModel.emptyText(external: external))
+        case .searching:
+            message("Searching...")
+        case .failed:
+            message(KeywordSearchModel.failedText)
+                .accessibilityIdentifier("search.failed")
+        case .loaded:
+            if keyword.showsNoResults {
+                message(KeywordSearchModel.noResultsText)
+            } else {
+                ForEach(keyword.results) { row($0) }
+            }
+            if keyword.hasFooter { keywordFooter }
+        }
+    }
+
+    /// Under a keyword search's results: how far it looked, what it could not
+    /// read, a failed continuation, and the button that goes on. Nothing loads
+    /// by itself.
+    @ViewBuilder private var keywordFooter: some View {
+        VStack(spacing: 8) {
+            if let status = keyword.statusText {
+                Text(status)
+                    .font(LooreFont.sans(13, .regular))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("search.status")
+            }
+            if let unreadable = keyword.unreadableText {
+                Text(unreadable)
+                    .font(LooreFont.sans(12, .regular))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("search.unreadable")
+            }
+            if keyword.continuationFailed {
+                Text(KeywordSearchModel.failedText)
+                    .font(LooreFont.sans(13, .regular))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("search.failed")
+            }
+            if keyword.showsSearchFurther {
+                Button(keyword.continuing ? "Searching..." : "Search further") { keyword.searchFurther() }
+                    .buttonStyle(LooreButtonStyle(kind: .outline, font: LooreFont.sans(13, .regular)))
+                    .disabled(keyword.continuing)
+                    .accessibilityLabel(keyword.continuing ? "Searching" : "Search further")
+                    .accessibilityHint(external ? "Searches older references" : "Searches older entries")
+                    .accessibilityIdentifier("search.further")
+            }
+            if keyword.showsShowMore {
+                Button(keyword.continuing ? "Loading..." : "Show more (\(keyword.results.count) of \(keyword.total))") {
+                    keyword.showMore()
+                }
+                .buttonStyle(LooreButtonStyle(kind: .outline, font: LooreFont.sans(13, .regular)))
+                .disabled(keyword.continuing)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(12)
     }
 
     private var searchKey: String {
@@ -285,6 +458,7 @@ struct SearchView: View {
                 .focused($focused)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
+                .onSubmit { if !semantic { keyword.submit(keywordRequest) } }
                 .accessibilityIdentifier("search.field")
             if app.capabilities.isAdmin && access == .semantic {
                 chip(semantic ? "Semantic" : "Keyword", on: semantic) { chosenSemantic.toggle() }
@@ -386,51 +560,31 @@ struct SearchView: View {
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    private func params(page: Int) -> [URLQueryItem] {
-        var items: [URLQueryItem] = []
-        let trimmed = query.jsTrimmed
-        if !trimmed.isEmpty { items.append(URLQueryItem(name: "q", value: trimmed)) }
-        if let from { items.append(URLQueryItem(name: "from", value: Self.day(from))) }
-        if let to { items.append(URLQueryItem(name: "to", value: Self.day(to))) }
-        items.append(URLQueryItem(name: "per_page", value: "20"))
-        items.append(URLQueryItem(name: "page", value: String(page)))
-        if external { items.append(URLQueryItem(name: "scope", value: "external")) }
-        return items
+    /// The words, dates and scope as they are now (a keyword search captures them
+    /// when it starts; a search by meaning sends the same parameters).
+    private var keywordRequest: KeywordSearchModel.Request {
+        KeywordSearchModel.Request(query: query, from: from.map(Self.day), to: to.map(Self.day), external: external)
     }
 
+    /// Search by meaning (the debounce in `.task(id: searchKey)`).
     private func search() async {
         if query.jsTrimmed.isEmpty && from == nil && to == nil {
             results = []
-            total = 0
             hasSearched = false
-            page = 1
             return
         }
         loading = true
         hasSearched = true
-        page = 1
         defer { loading = false }
         do {
-            let answer: SearchResponse = try await app.api.get(semantic ? APIPath.semanticSearch : APIPath.search,
-                                                               query: params(page: 1))
+            let answer: SearchResponse = try await app.api.get(APIPath.semanticSearch,
+                                                               query: keywordRequest.items(page: 1))
             results = answer.results
-            total = answer.total
         } catch {
             if (error as? APIError)?.isCancelled == true { return }
             if SearchAccess.isRefusal(error) { refused = true }
+            if let provider = SearchAccess.oneProviderRefusal(error) { refusedProvider = provider }
             results = []
-            total = 0
-        }
-    }
-
-    private func loadMore() async {
-        guard !semantic, !loadingMore else { return }
-        loadingMore = true
-        defer { loadingMore = false }
-        if let answer: SearchResponse = try? await app.api.get(APIPath.search, query: params(page: page + 1)) {
-            results += answer.results
-            total = answer.total
-            page += 1
         }
     }
 }

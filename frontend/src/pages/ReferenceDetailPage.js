@@ -14,6 +14,7 @@ import ReferenceFeedback, { TWEET_LABELS } from '../components/ReferenceFeedback
 import { useToast } from '../contexts/ToastContext';
 import { formatDate, formatDateTime } from '../utils/date';
 import YouTubeEmbed from '../components/YouTubeEmbed';
+import LooreReadLine from '../components/LooreReadLine';
 import {
   bodyWithoutTitle, referenceKind, sourceLine, sourceLinkLabel, youtubeVideo,
 } from '../utils/references';
@@ -32,6 +33,11 @@ const SOURCE_GLYPH = {
   video: FiPlayCircle,
   page: FiFileText,
 };
+
+// Shown in place of the text of a reference that has none (a link Save a
+// link kept when Loore could not read the page).
+export const TEXT_MISSING_NOTE = 'Loore could not read this page.';
+export const TWEET_TEXT_MISSING_NOTE = 'Loore could not read this tweet.';
 
 // The SpeakerIcon button at the end of the byline: a larger tap target
 // than the glyph (10 px above and below, 8 px each side). The wrapper's
@@ -310,11 +316,15 @@ function ReferenceDetailPage() {
         </span>
         <Byline
           item={item}
-          listen={canListen && (
+          // Nothing to listen to while the reference has no text.
+          listen={canListen && !!(item.content || '').trim() && (
             <SpeakerIcon
               itemId={item.id}
               content={item.title ? `# ${item.title}\n${item.content || ''}` : item.content}
               isPublic={false}
+              // Stored speech plays also while the account's AI usage
+              // is None; new speech is then off (SpeakerIcon).
+              hasTts={!!item.has_tts}
               buttonStyle={listenButtonStyle}
               onTtsGenerated={() => setItem((prev) => (prev ? { ...prev, has_tts: true } : prev))}
             />
@@ -326,6 +336,21 @@ function ReferenceDetailPage() {
           // No title: the link stands where the title would be.
           <a className="ref-card-out ref-card-out-titleless" {...anchor}>
             {linkLabel}
+          </a>
+        )}
+        {/* A glean's pick of an article (NEWS_GLEAN_V1): what Loore read
+            of it, the text below; for a Sentinel item its discussion. */}
+        {item.loore_read && (
+          <LooreReadLine info={item.loore_read} style={{ margin: '4px 0 6px' }} />
+        )}
+        {item.loore_read && item.loore_read.discussion_url && (
+          <a
+            className="ref-card-out"
+            href={item.loore_read.discussion_url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Discussion ↗
           </a>
         )}
         {video && <YouTubeEmbed videoId={video.id} start={video.start} />}
@@ -347,6 +372,25 @@ function ReferenceDetailPage() {
               </div>
             )}
           </>
+        ) : !body.trim() ? (
+          // A link saved without its text (Save a link: Loore could not
+          // read the page). The person can paste the text in.
+          <p className="ref-card-missing" data-testid="reference-text-missing" style={{
+            fontFamily: 'var(--sans)', fontSize: '0.9rem', fontWeight: 300,
+            lineHeight: 1.6, color: 'var(--text-muted)', margin: '10px 0',
+          }}>
+            {referenceKind(item) === 'tweet' ? TWEET_TEXT_MISSING_NOTE : TEXT_MISSING_NOTE}{' '}
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              style={{
+                background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                font: 'inherit', color: 'var(--accent)', textDecoration: 'underline',
+              }}
+            >
+              Paste the text
+            </button>
+          </p>
         ) : (
           <div className="ref-card-text" data-testid="reference-text">
             <MarkdownBody>{body}</MarkdownBody>

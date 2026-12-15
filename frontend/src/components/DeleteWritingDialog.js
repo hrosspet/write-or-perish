@@ -170,7 +170,7 @@ function DeleteWritingDialog({ open, username, graceDays, xConnected, waitingUnt
         )}
         {xConnected && (
           <p style={bodyStyle}>
-            Loore also forgets your X connection for bookmarks and removes its access on X, at once. A restore brings back your saved bookmarks, not the connection: you can connect X again on the Import page. If X still lists Loore afterwards, remove it yourself: {X_REMOVE_ACCESS_STEPS}
+            Loore also forgets your X connection for bookmarks and removes its access on X, at once. A restore brings back your saved bookmarks, not the connection: you can connect X again on the References page. If X still lists Loore afterwards, remove it yourself: {X_REMOVE_ACCESS_STEPS}
           </p>
         )}
         <label htmlFor="delete-writing-confirm" style={{ ...bodyStyle, display: "block", marginBottom: "6px" }}>

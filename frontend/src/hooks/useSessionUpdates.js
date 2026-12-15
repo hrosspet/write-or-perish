@@ -5,11 +5,23 @@ import api from '../api';
 // here). The updates modal never opens over it (#392).
 export const WELCOME_PATH = '/welcome';
 
-// The account deletion confirmation (emailed link) and the restore offer.
-// The updates modal never opens over them either, nor over the page after:
-// a restore signs in with a full page load, so the next page is a new
-// session and only this flag, kept for the tab, carries the decision over.
-export const QUIET_PATHS = ['/confirm-account-deletion', '/account-restore'];
+// A letter's page (first letters, /invitation/<code>): the invited person
+// arrives there from X and goes on into a private reflection, so a visit
+// that starts on it does not ask either, as for /welcome.
+export function isLetterPath(pathname) {
+  return typeof pathname === 'string' && pathname.startsWith('/invitation/');
+}
+
+// The account deletion confirmation (emailed link), the restore offer,
+// the question about a prepared account (#714) and the Chrome clipper's
+// Connect step (A.175), whose button must not sit under a dialog. The
+// updates modal never opens over them either, nor over the page after: a
+// restore, or opening the prepared account, signs in with a full page
+// load, so the next page is a new session and only this flag, kept for
+// the tab, carries the decision over.
+export const QUIET_PATHS = [
+  '/confirm-account-deletion', '/account-restore', '/prepared-account',
+  '/clipper/connect'];
 export const QUIET_FLAG = 'loore.skipUpdatesOnce';
 
 // Call right before a full page load that must not open the modal (a
@@ -54,7 +66,7 @@ export function useSessionUpdates(user, pathname) {
     if (!user || !user.approved || !user.terms_up_to_date) return;
     if (asked.current) return;
     asked.current = true;
-    if (pathname === WELCOME_PATH) return;
+    if (pathname === WELCOME_PATH || isLetterPath(pathname)) return;
     api.get('/updates').then((res) => {
       const d = res.data || {};
       const count = (d.changelog?.length || 0) +

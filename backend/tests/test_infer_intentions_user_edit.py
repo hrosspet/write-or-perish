@@ -1,16 +1,18 @@
-"""#412: the admin "Infer intentions" route refuses to replace intentions
-the user wrote, restored or had updated in a conversation, unless the
-admin confirmed replacing that exact version as it was when asked; the
-refusal names the version, who made it and when it last changed, never
-its text. The Users-tab column shows a run whose result was dropped for
-the user's version as "kept"."""
+"""The admin "Infer intentions" route since A.167: one run read in
+windows, whose merge reads the person's own versions of their list, so a
+version the user wrote, restored or had updated in a conversation is no
+reason to ask any more (#412's dialog is gone). The route starts the run,
+refuses a synchronous one and a second run, and cancels the one under way
+first when asked. The Users-tab column shows a run under way, a run that
+failed with its sentence, and a run whose list was not saved because the
+person saved theirs meanwhile ("kept")."""
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock
 
 import pytest
 
 from backend.tests.test_prefill_consent import app, users, _login, _db  # noqa: F401
-from backend.models import APICostLog, ProfileBatchJob, UserArtifact
+from backend.models import (
+    APICostLog, IntentionsRun, ProfileBatchJob, UserArtifact)
 
 SECRET = "my private intention text"
 
@@ -27,16 +29,29 @@ def _version(user, generated_by, tokens_used=0, created_at=None):
 
 
 @pytest.fixture
-def task(monkeypatch):
+def runs(monkeypatch):
+    """The run's start (utils/intentions_windows.start_run) and the
+    admin's cancel, recorded; nothing reads or sends anything."""
     import backend.tasks.intentions as it
-    t = MagicMock()
-    t.delay.return_value.id = "task-1"
-    monkeypatch.setattr(it, "infer_intentions", t)
-    cancels = []
+    from backend.utils import intentions_windows as iw
+    calls = {"started": [], "cancels": [], "refuse": None}
+
+    def start_run(user, letter_draft_id=None):
+        if calls["refuse"] is not None:
+            raise calls["refuse"]
+        run = IntentionsRun(user_id=user.id, state="running",
+                            started_at=datetime.utcnow(),
+                            details={"phase": "rendering", "models": {
+                                "windows": "gpt-6-luna",
+                                "merge": "claude-opus-5.5"}})
+        _db.session.add(run)
+        _db.session.commit()
+        calls["started"].append(user.id)
+        return run
+    monkeypatch.setattr(iw, "start_run", start_run)
     monkeypatch.setattr(it, "cancel_pending_intentions", lambda uid: (
-        cancels.append(uid) or {"cancelled": 1, "errors": []}))
-    t.cancels = cancels
-    return t
+        calls["cancels"].append(uid) or {"cancelled": 1, "errors": []}))
+    return calls
 
 
 def _post(app, users, body):  # noqa: F811
@@ -46,113 +61,45 @@ def _post(app, users, body):  # noqa: F811
                        json=body)
 
 
-@pytest.mark.parametrize("author,by", [
-    ("user", "user"), ("revert", "revert"), ("claude-opus-5.5", "conversation")])
-def test_a_user_version_is_refused_with_its_metadata_only(app, users, task, author, by):  # noqa: F811
-    mine = _version(users["tw"], author)
-    resp = _post(app, users, {"mode": "sync", "cancel_pending": True})
-    assert resp.status_code == 409
+@pytest.mark.parametrize("author", ["user", "revert", "claude-opus-5.5"])
+def test_a_users_own_version_starts_the_run_without_asking(app, users, runs, author):  # noqa: F811
+    _version(users["tw"], author)
+    resp = _post(app, users, {})
+    assert resp.status_code == 202, resp.get_json()
     body = resp.get_json()
-    assert body["code"] == "intentions_edited"
-    assert body["version_id"] == mine.id and body["changed_by"] == by
-    assert body["changed_at"].startswith(f"{mine.created_at:%Y-%m-%d}")
-    assert SECRET not in resp.get_data(as_text=True)    # never the text
-    assert not task.delay.called
-    assert task.cancels == []                           # a refused click cancels nothing
+    assert body["run"]["state"] == "running" and body["run_id"]
+    assert runs["started"] == [users["tw"].id]
+    assert runs["cancels"] == []
+    assert SECRET not in resp.get_data(as_text=True)
 
 
-def _confirm(asked):
-    """The body the dialog's "Replace their version" sends for a 409."""
-    return {"replace_version_id": asked["version_id"],
-            "replace_changed_at": asked["changed_at"]}
+def test_there_is_no_synchronous_run(app, users, runs):  # noqa: F811
+    resp = _post(app, users, {"mode": "sync", "cancel_pending": True})
+    assert resp.status_code == 400
+    assert resp.get_json()["code"] == "intentions_no_sync"
+    assert runs["started"] == [] and runs["cancels"] == []
 
 
-def test_confirming_that_version_runs_and_passes_it_on(app, users, task):  # noqa: F811
-    from backend.utils.intentions_versions import confirmation
-    mine = _version(users["tw"], "user")
-    asked = _post(app, users, {}).get_json()
-    resp = _post(app, users, {"mode": "batch", **_confirm(asked)})
+def test_cancel_pending_cancels_the_run_under_way_first(app, users, runs):  # noqa: F811
+    resp = _post(app, users, {"cancel_pending": True})
     assert resp.status_code == 202
-    task.delay.assert_called_once_with(users["tw"].id, "batch", confirmation(mine))
+    assert resp.get_json()["cancelled"] == 1
+    assert runs["cancels"] == [users["tw"].id]
+    assert runs["started"] == [users["tw"].id]
 
 
-def test_a_stale_confirmation_asks_again_for_the_newer_version(app, users, task):  # noqa: F811
-    old = _version(users["tw"], "user", created_at=datetime.utcnow() - timedelta(days=2))
-    stale = _post(app, users, {}).get_json()
-    newer = _version(users["tw"], "user")
-    fresh = _post(app, users, {}).get_json()
-    for body in (_confirm(stale),
-                 {**_confirm(fresh), "replace_version_id": True},
-                 {**_confirm(fresh), "replace_version_id": str(newer.id)},
-                 {**_confirm(fresh), "replace_changed_at": stale["changed_at"]},
-                 {"replace_version_id": newer.id},
-                 {}):
-        resp = _post(app, users, body)
-        assert resp.status_code == 409, body
-        assert resp.get_json()["version_id"] == newer.id
-    assert old.id != newer.id and not task.delay.called
-
-
-def test_an_in_place_edit_after_the_confirmation_is_kept(app, users, task, monkeypatch):  # noqa: F811
-    """The review's sequence: the user's version X is current; the admin
-    confirms replacing it; while the batch is out, the user ticks a box,
-    which edits X in place (same id); the result arrives and must not
-    replace X. The next 409 shows the tick as the last change."""
-    import backend.tasks.intentions as it
-    from backend.routes.artifacts import artifacts_bp
-    from backend.utils.intentions_versions import KEPT_USER_EDIT_REF
-    app.register_blueprint(artifacts_bp, url_prefix="/api/artifacts")
-    app.config["SUPPORTED_MODELS"] = {"claude-opus-4.8": {
-        "provider": "anthropic", "api_model": "claude-opus-4-8",
-        "input_price_per_mtok": 5.0, "output_price_per_mtok": 25.0}}
-    owner = users["tw"]
-    x = _version(owner, "user", created_at=datetime.utcnow() - timedelta(days=1))
-    asked = _post(app, users, {}).get_json()
-    assert _post(app, users, {"mode": "batch", **_confirm(asked)}).status_code == 202
-    confirmed = task.delay.call_args.args[2]
-    item = {"custom_id": f"int-u{owner.id}", "user_id": owner.id,
-            "kind": "intentions", "budget": 1, "resubmitted": False,
-            "confirmed": confirmed}
-
-    from flask import g
-    g.pop("_login_user", None)     # Flask-Login caches the admin on g
-    client = app.test_client()
-    _login(client, owner.id)
-    resp = client.patch("/api/artifacts/intentions",
-                        json={"content": "- [x] my private intention"})
-    assert resp.status_code == 200, resp.get_data(as_text=True)
-    assert resp.get_json()["artifact"]["id"] == x.id
-    g.pop("_login_user", None)
-
-    saved = it.apply_intentions_item(owner, item, {
-        "content": "# Endorsed\ninferred", "input_tokens": 10, "output_tokens": 1})
-    assert saved["version"] is None and saved["kept_user_edit"] is True
-    current = UserArtifact.latest_for(owner.id, "intentions")
-    assert current.id == x.id
-    assert current.get_content() == "- [x] my private intention"
-    assert APICostLog.query.filter_by(user_id=owner.id).one().request_ref == KEPT_USER_EDIT_REF
-
-    again = _post(app, users, _confirm(asked))      # the old confirmation
-    assert again.status_code == 409
-    assert again.get_json()["changed_at"] > asked["changed_at"]
-    assert again.get_json()["changed_at"].startswith(f"{datetime.utcnow():%Y-%m-%d}")
-
-
-@pytest.mark.parametrize("inferred", [False, True])
-def test_no_dialog_without_a_user_version(app, users, task, inferred):  # noqa: F811
-    """No intentions yet, or the current version is an earlier inference
-    run's: the run starts without asking."""
-    if inferred:
-        _version(users["tw"], "user", created_at=datetime.utcnow() - timedelta(days=2))
-        _version(users["tw"], "claude-opus-4.8", tokens_used=120_000)
-    resp = _post(app, users, {"mode": "batch"})
-    assert resp.status_code == 202
-    task.delay.assert_called_once_with(users["tw"].id, "batch", None)
+def test_a_run_that_cannot_start_says_why(app, users, runs):  # noqa: F811
+    from backend.utils import intentions_windows as iw
+    runs["refuse"] = iw.Refused(iw.BUSY, code="intentions_running")
+    resp = _post(app, users, {})
+    assert resp.status_code == 409
+    assert resp.get_json() == {"error": iw.BUSY, "code": "intentions_running",
+                               "cancelled": 0, "errors": []}
 
 
 def test_the_column_shows_a_run_dropped_for_the_users_version(app, users):  # noqa: F811
-    """Sync or batch with a result: a cost row marked kept. A failed batch
-    not resubmitted: the item is marked. A newer version ends the state."""
+    """A cost row marked kept, a batch of the earlier path marked kept:
+    "kept". A newer version ends the state."""
     from backend.models import User
     from backend.utils.intentions_versions import KEPT_USER_EDIT_REF
     now = datetime.utcnow()
@@ -179,3 +126,48 @@ def test_the_column_shows_a_run_dropped_for_the_users_version(app, users):  # no
     assert states()[kept_item.username] == "kept"
     _version(User.query.get(kept.id), "user")
     assert states()[kept.username] == "complete"
+
+
+def test_the_column_follows_the_runs(app, users):  # noqa: F811
+    """A run under way: "generating" with its phase and models; a run that
+    failed: "failed" with its sentence; a run the admin cancelled changes
+    nothing; a version saved after a failure ends it."""
+    from backend.models import User
+    now = datetime.utcnow()
+    tw, mail = users["tw"], users["mail"]
+    _version(tw, "claude-opus-5.5", tokens_used=10,
+             created_at=now - timedelta(days=1))
+    _db.session.add_all([
+        IntentionsRun(user_id=tw.id, state="running",
+                      started_at=now - timedelta(minutes=10),
+                      details={"phase": "windows", "note": "3 windows sent.",
+                               "models": {"windows": "claude-haiku-5.5",
+                                          "merge": "claude-opus-5.5"},
+                               "cost_microdollars": 0}),
+        IntentionsRun(user_id=mail.id, state="failed",
+                      started_at=now - timedelta(hours=3),
+                      finished_at=now - timedelta(hours=2),
+                      details={"error": "Missing window lists."}),
+        IntentionsRun(user_id=mail.id, state="cancelled",
+                      started_at=now - timedelta(hours=1),
+                      finished_at=now - timedelta(minutes=30), details={}),
+    ])
+    _db.session.commit()
+    client = app.test_client()
+    _login(client, users["admin"].id)
+
+    def column():
+        rows = client.get("/api/admin/users").get_json()["users"]
+        return {r["username"]: r["intentions"] or {} for r in rows}
+    shown = column()
+    assert shown[tw.username]["state"] == "generating"
+    run = shown[tw.username]["run"]
+    assert run["phase"] == "windows" and run["source"] == "admin"
+    assert run["models"] == {"windows": "claude-haiku-5.5",
+                             "merge": "claude-opus-5.5"}
+    assert set(run) <= {"id", "state", "started_at", "finished_at", "note",
+                        "error", "phase", "models", "source", "cost_usd"}
+    assert shown[mail.username]["state"] == "failed"
+    assert shown[mail.username]["error"] == "Missing window lists."
+    _version(User.query.get(mail.id), "user")
+    assert column()[mail.username]["state"] == "complete"

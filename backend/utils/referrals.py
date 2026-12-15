@@ -311,6 +311,16 @@ def invite_url(invite, config=None):
     return f"{frontend}/invite/{invite.code}"
 
 
+def friend_waits(config=None):
+    """A friend who signs up through an invite joins the waiting list:
+    payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+    2026-12-14). The invite changes nothing about how an account is let
+    in (above), so the Account page says so while this holds."""
+    from backend.utils.free_period import periods_without_letter, signup_enabled
+    cfg = _config(config)
+    return bool(periods_without_letter(cfg) and not signup_enabled(cfg))
+
+
 def invite_state(user, now=None, config=None):
     """What the Account page shows: the open invite (its link, who it is
     for, until when), or whether one may be made now, or the day the next
@@ -320,7 +330,9 @@ def invite_state(user, now=None, config=None):
     current = open_invite(user.id)
     cents, currency = referral_credit(config)
     state = {"invite": None, "can_invite": False, "next_invite_on": None,
-             "credit": {"cents": cents, "currency": currency}}
+             "credit": {"cents": cents, "currency": currency},
+             # A friend who signs up joins the waiting list for now.
+             "friend_waits": friend_waits(config)}
     if current is not None:
         state["invite"] = {
             "url": invite_url(current, config), "kind": current.kind,
@@ -381,6 +393,16 @@ def create_invite(user, raw_to, now=None, config=None):
     _refuse_if_taken(user.id, now)
     x_id = None
     if target[0] == "x":
+        # The lookup may read from the paid X API: at most
+        # X_INVITE_LOOKUPS_PER_DAY (utils/billing_limits), counted before
+        # it, also when the handle turns out unknown. Asked the same way
+        # for every handle, so the answer says nothing about it.
+        from backend.utils import billing_limits
+        try:
+            billing_limits.check_and_count(user, "x_invite_lookup", cfg)
+        except billing_limits.TooManyBillingRequests:
+            raise InviteRefused(billing_limits.TOO_MANY_X_LOOKUPS_MESSAGE,
+                                429)
         x_id = lookup_x_id(target[1], user, cfg)
         if x_id and user.twitter_id and x_id == str(user.twitter_id):
             raise own
@@ -611,7 +633,9 @@ def _grant_side(gateway, referral, side, user, config=None, invoice=None):
     fixed referral_credit. The inviter's is at most what the friend paid
     on *invoice* (inviter_cap). A refusal Stripe would repeat is recorded
     as "failed" and logged, so the friend's subscription event still
-    applies; anything else raises, and the event is sent again."""
+    applies (a customer Stripe no longer has too, and its owner is told:
+    _held_for_missing_customer); anything else raises, and the event is
+    sent again."""
     if user is None:
         setattr(referral, f"{side}_reward", "skipped_no_account")
         return False
@@ -636,13 +660,10 @@ def _grant_side(gateway, referral, side, user, config=None, invoice=None):
                  "metadata": {"loore_referral": _marker(referral, side)}},
                 idempotency_key=_credit_key(referral, side))
     except Exception as e:  # noqa: BLE001
-        if not _permanent(e):
+        from backend.utils.stripe_billing import customer_missing
+        if not (customer_missing(e) or _permanent(e)):
             raise
-        logger.error("Referral %s: the %s's free week was refused by Stripe "
-                     "(%s); give it by hand in the Dashboard", referral.id,
-                     side, type(e).__name__)
-        setattr(referral, f"{side}_reward", "failed")
-        return False
+        return _not_granted(e, referral, side, user, config)
     setattr(referral, f"{side}_reward", "granted")
     setattr(referral, f"{side}_credit_cents", -int(txn.get("amount") or 0))
     setattr(referral, f"{side}_credit_currency",
@@ -657,6 +678,45 @@ INVITER_NOTICE = ("A free week, with thanks",
 FRIEND_NOTICE = ("A free week",
                  "You joined Loore through an invitation, so a free week is "
                  "taken off your next payment.")
+# Stripe no longer has the account's customer (#718): the free week is
+# theirs, but could not be added.
+HELD_NOTICES = {
+    "inviter": ("A free week, with thanks",
+                "Thank you for inviting a friend to Loore. A free week is "
+                "yours, but it could not be added."),
+    "friend": ("A free week",
+               "You joined Loore through an invitation, so a free week is "
+               "yours, but it could not be added."),
+}
+
+
+def _not_granted(exc, referral, side, user, config=None):
+    """A credit Stripe refused for good (*exc*), recorded as "failed".
+    When Stripe no longer has the account's customer, its owner is told
+    too (#718)."""
+    from backend.utils.stripe_billing import customer_missing
+    if customer_missing(exc):
+        return _held_for_missing_customer(referral, side, user, config)
+    logger.error("Referral %s: the %s's free week was refused by Stripe "
+                 "(%s); give it by hand in the Dashboard", referral.id,
+                 side, type(exc).__name__)
+    setattr(referral, f"{side}_reward", "failed")
+    return False
+
+
+def _held_for_missing_customer(referral, side, user, config=None):
+    """Stripe has no customer for the id stored on *user* (#718): one ERROR
+    names the account, the side is recorded as "failed" (the admin gives
+    it by hand, as any refused credit, once the account has a customer
+    again), and the person is told plainly to write to us. No customer is
+    made in its place."""
+    from backend.utils.stripe_billing import (
+        billing_record_message, report_customer_missing)
+    report_customer_missing(user.id, f"referral credit, {side}")
+    setattr(referral, f"{side}_reward", "failed")
+    title, body = HELD_NOTICES[side]
+    _notify(user.id, (title, f"{body} {billing_record_message(config)}"))
+    return False
 
 
 def _notify(user_id, notice):

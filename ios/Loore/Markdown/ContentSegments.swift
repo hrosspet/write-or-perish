@@ -53,17 +53,27 @@ enum ContentSegmenter {
 
     /// Splits content on the combined marker pattern, dropping empty pieces.
     static func segments(_ content: String) -> [ContentSegment] {
-        var out: [ContentSegment] = []
-        for part in JSRegex.splitKeepingCaptures(content, combinedPattern) where !part.isEmpty {
+        placedSegments(content).map(\.segment)
+    }
+
+    /// `segments(_:)` with where each piece starts in `content`, in UTF-16
+    /// units (a text piece's checklist ticks count the lines above it).
+    static func placedSegments(_ content: String) -> [(segment: ContentSegment, start: Int)] {
+        var out: [(segment: ContentSegment, start: Int)] = []
+        var start = 0
+        for part in JSRegex.splitKeepingCaptures(content, combinedPattern) {
+            let partStart = start
+            start += part.jsLength
+            guard !part.isEmpty else { continue }
             if let m = JSRegex.firstMatch(part, #"^\{quote_ext:(\d+)\}$"#), let id = m[1].flatMap({ Int($0) }) {
-                out.append(.externalQuote(id))
+                out.append((.externalQuote(id), partStart))
             } else if let m = JSRegex.firstMatch(part, #"^\{quote:(\d+)\}$"#), let id = m[1].flatMap({ Int($0) }) {
-                out.append(.quote(id))
+                out.append((.quote(id), partStart))
             } else if let m = JSRegex.firstMatch(part, #"^\{user_(profile|todo|recent_raw|recent|ai_preferences|memory|scratchpad|intentions)\}$"#),
                       let kind = m[1].flatMap(ArtifactPlaceholder.init(rawValue:)) {
-                out.append(.artifact(kind))
+                out.append((.artifact(kind), partStart))
             } else {
-                out.append(.text(part))
+                out.append((.text(part), partStart))
             }
         }
         return out

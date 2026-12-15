@@ -35,8 +35,9 @@ struct ServerErrorBody: Equatable, Sendable {
 
 /// Every failure the API client reports (design doc §3 "APIClient").
 enum APIError: Error, Equatable, Sendable {
-    /// 401: signed out. The app signs out when it sees this.
-    case unauthorized
+    /// 401: signed out. The app signs out when it sees this. Carries the
+    /// account when the server said the sign-in's account is deleted (#777).
+    case unauthorized(DeletedAccount? = nil)
     /// 403 with the approval message: a waitlisted user called a gated API
     /// (or, payments on, an account the admin blocked: `notActiveCode`).
     case notApproved(message: String)
@@ -59,12 +60,17 @@ enum APIError: Error, Equatable, Sendable {
     static let spendCapCode = "monthly_spend_limit_reached"
     static let defaultSpendCapMessage =
         "You've reached your monthly usage limit for the free alpha. It resets at the start of next month."
-    /// While payments are on (#438) the limit is not the free alpha's.
+    /// While payments are on (#438) the limit is not the free alpha's. Without
+    /// the day the server sent; with it, `SpendCap.paidCapMessage`.
     static let paidSpendCapMessage =
         "You've reached your monthly usage limit. It resets at the start of next month."
     static let subscriptionRequiredCode = "subscription_required"
     /// 402 for an account that was never let in (#438); kept as `.server`.
     static let noSubscriptionCode = "no_subscription"
+    /// 402 for an account that has not started its free period (#849, first
+    /// letters): only its letter and its first reflection are open until it
+    /// starts it; kept as `.server`.
+    static let freePeriodNotStartedCode = "free_period_not_started"
     static let defaultSubscriptionMessage =
         "Loore doesn't reply on an account without a subscription. Your writing is saved."
 
@@ -75,8 +81,9 @@ enum APIError: Error, Equatable, Sendable {
     /// The spend-cap text when the server sent none. A cap only the first
     /// payment lifts (#438) says so instead of a reset.
     static var spendCapFallbackMessage: String {
+        if let message = SpendCap.freePeriodMessage { return message }
         if SpendCap.liftsWithPayment { return SpendCap.untilPaymentMessage }
-        return paymentsEnabled ? paidSpendCapMessage : defaultSpendCapMessage
+        return paymentsEnabled ? SpendCap.paidCapMessage() : defaultSpendCapMessage
     }
 
     /// Maps a non-2xx HTTP answer. Checks `Content-Type` before reading the body.
@@ -85,10 +92,14 @@ enum APIError: Error, Equatable, Sendable {
         let body = isJSON ? ServerErrorBody(data: data) : nil
         switch status {
         case 401:
-            return .unauthorized
+            return .unauthorized(DeletedAccount(body: body))
         case 402 where body?.error == spendCapCode:
             // Which cap it is (#438), before the caller's toast reads it.
             SpendCap.liftsWithPayment = body?.extra["lifts_with_payment"]?.boolValue == true
+            if let day = body?.extra["lifts_on"]?.stringValue.flatMap(LooreDate.parse) { SpendCap.liftsOn = day }
+            // A free period's ceiling: its sentence is the message (web api.js).
+            SpendCap.freePeriodMessage = SpendCap.freePeriodMessage(
+                withFounder: body?.extra["lifts_with_founder"]?.boolValue == true, message: body?.message)
             return .spendCap(message: body?.message ?? spendCapFallbackMessage)
         case 402 where body?.error == subscriptionRequiredCode:
             return .subscriptionRequired(message: body?.message ?? defaultSubscriptionMessage)
@@ -128,7 +139,11 @@ enum APIError: Error, Equatable, Sendable {
     var serverMessage: String? {
         switch self {
         case .notApproved(let message), .spendCap(let message), .subscriptionRequired(let message): return message
-        case .server(_, let body): return body?.error ?? body?.message
+        case .server(_, let body):
+            // The free period's refusal names its state in `error` and says
+            // it in `message` (#849).
+            if body?.error == Self.freePeriodNotStartedCode { return body?.message ?? body?.error }
+            return body?.error ?? body?.message
         default: return nil
         }
     }
@@ -138,6 +153,7 @@ enum APIError: Error, Equatable, Sendable {
 
     var isNotFound: Bool { status == 404 }
     var isNoSubscription: Bool { status == 402 && body?.error == Self.noSubscriptionCode }
+    var isFreePeriodNotStarted: Bool { status == 402 && body?.error == Self.freePeriodNotStartedCode }
     var isCancelled: Bool {
         if case .transport(let code, _) = self { return code == NSURLErrorCancelled }
         return false

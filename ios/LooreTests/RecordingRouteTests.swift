@@ -57,6 +57,23 @@ final class AudioRouteTests: XCTestCase {
     }
 }
 
+/// The session a microphone recording uses (listening test, 2026-12-14).
+@MainActor
+final class RecordingSessionConfigurationTests: XCTestCase {
+    func testRecordsInModeDefault() {
+        let config = AudioSessionController.recording
+        XCTAssertEqual(config.category, .playAndRecord)
+        XCTAssertEqual(config.mode, .default, "videoChat and measurement lost parts of the voice through a Bluetooth headset")
+    }
+
+    // #424's options stay: the headset's mic over HFP, A2DP output, and the
+    // speaker rather than the earpiece when no headset is connected.
+    func testKeepsTheBluetoothAndSpeakerOptions() {
+        XCTAssertEqual(AudioSessionController.recording.options,
+                       [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
+    }
+}
+
 final class RecordingLogTests: XCTestCase {
     private var directory: URL!
 
@@ -140,5 +157,129 @@ final class LevelWindowTests: XCTestCase {
     func testSilenceIsMinusInfinity() {
         XCTAssertEqual(LevelWindow.dBFS(0), "-inf dBFS")
         XCTAssertEqual(LevelWindow.dBFS(1), "0.0 dBFS")
+    }
+}
+
+/// PR 911 review: with mode `.default` the preferred input is what keeps a
+/// recording on the headset's mic, so it is asked for again after route changes
+/// and at a resume, without looping and without overriding a person's choice.
+final class HeadsetInputKeeperTests: XCTestCase {
+    private let hfp = AudioRoute.Port(type: .bluetoothHFP, name: "Headset", uid: "AA:BB:CC:DD:EE:FF-tsco")
+    private let a2dp = AudioRoute.Port(type: .bluetoothA2DP, name: "Headset", uid: "AA:BB:CC:DD:EE:FF-tacl")
+    private let builtIn = AudioRoute.Port(type: .builtInMic, name: "iPhone Microphone", uid: "Built-In Microphone")
+    private let speaker = AudioRoute.Port(type: .builtInSpeaker, name: "Speaker", uid: "Speaker")
+    private let wired = AudioRoute.Port(type: .headsetMic, name: "Headset Microphone", uid: "Wired Headset")
+
+    private var onHeadset: AudioRoute { AudioRoute(inputs: [hfp], outputs: [hfp]) }
+    /// The #423 route: the headphones play, the phone's mic records.
+    private var phoneMicWhileHeadphonesPlay: AudioRoute { AudioRoute(inputs: [builtIn], outputs: [a2dp]) }
+    private var phoneOnly: AudioRoute { AudioRoute(inputs: [builtIn], outputs: [speaker]) }
+
+    func testNothingOutsideARecording() {
+        var keeper = HeadsetInputKeeper()
+        XCTAssertEqual(keeper.decide(recording: false, reason: .newDeviceAvailable, previous: phoneOnly,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .none)
+        XCTAssertEqual(keeper.attempts, 0)
+    }
+
+    // (1) Headphones connected after the record tap: they play, the phone's mic records.
+    func testHeadphonesConnectedMidRecordingGetTheirMicAsked() {
+        var keeper = HeadsetInputKeeper()
+        XCTAssertEqual(keeper.decide(recording: true, reason: .newDeviceAvailable, previous: phoneOnly,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // (3) An activation before the route settled: the next change, whatever its reason, asks.
+    func testARouteThatSettlesLaterIsAsked() {
+        var keeper = HeadsetInputKeeper()
+        XCTAssertEqual(keeper.decide(recording: true, reason: .categoryChange, previous: phoneOnly,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // (2) A resume (no route change): asked again even for a situation tried before.
+    func testAResumeAsksAgain() {
+        var keeper = HeadsetInputKeeper()
+        _ = keeper.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                          current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp])
+        keeper.reset()
+        XCTAssertEqual(keeper.decide(recording: true, reason: nil, previous: nil,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // The re-prefer's own route change cannot loop: on the headset nothing is
+    // asked, and a re-prefer that did not move the input is not repeated.
+    func testNoLoop() {
+        var keeper = HeadsetInputKeeper()
+        XCTAssertEqual(keeper.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+        // It worked: the change it caused ends on the headset.
+        XCTAssertEqual(keeper.decide(recording: true, reason: .override, previous: phoneMicWhileHeadphonesPlay,
+                                     current: onHeadset, available: [builtIn, hfp]), .none)
+        // It did not: the same input and port again is said in the log, not asked.
+        var stuck = HeadsetInputKeeper()
+        _ = stuck.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                         current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp])
+        XCTAssertEqual(stuck.decide(recording: true, reason: .override, previous: phoneMicWhileHeadphonesPlay,
+                                    current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .gaveUp(hfp))
+        XCTAssertEqual(stuck.attempts, 1)
+    }
+
+    // After a success the same situation may be tried again (headphones off and back on).
+    func testASuccessLetsTheSameSituationBeTriedAgain() {
+        var keeper = HeadsetInputKeeper()
+        _ = keeper.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                          current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp])
+        _ = keeper.decide(recording: true, reason: .override, previous: phoneMicWhileHeadphonesPlay,
+                          current: onHeadset, available: [builtIn, hfp])
+        XCTAssertEqual(keeper.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // Headphones that come back (a new Bluetooth output) are a new situation.
+    func testHeadphonesComingBackAreANewSituation() {
+        var keeper = HeadsetInputKeeper()
+        _ = keeper.decide(recording: true, reason: .routeConfigurationChange, previous: onHeadset,
+                          current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp])
+        XCTAssertTrue(HeadsetInputKeeper.deviceArrived(reason: .unknown, previous: phoneOnly,
+                                                       current: phoneMicWhileHeadphonesPlay))
+        XCTAssertFalse(HeadsetInputKeeper.deviceArrived(reason: .override, previous: onHeadset,
+                                                        current: phoneMicWhileHeadphonesPlay), "same device, other profile")
+        XCTAssertEqual(keeper.decide(recording: true, reason: .unknown, previous: phoneOnly,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // Never more than maxAttempts between resumes, whatever the route does.
+    func testAttemptsAreCapped() {
+        var keeper = HeadsetInputKeeper()
+        for _ in 0..<HeadsetInputKeeper.maxAttempts {
+            XCTAssertEqual(keeper.decide(recording: true, reason: .newDeviceAvailable, previous: phoneOnly,
+                                         current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+        }
+        XCTAssertEqual(keeper.decide(recording: true, reason: .newDeviceAvailable, previous: phoneOnly,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .gaveUp(hfp))
+        keeper.reset()
+        XCTAssertEqual(keeper.decide(recording: true, reason: nil, previous: nil,
+                                     current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]), .prefer(hfp))
+    }
+
+    // A person's own state is left alone: the output moved to the phone, a wired
+    // headset, or no headset at all.
+    func testADeliberateStateIsLeftAlone() {
+        var keeper = HeadsetInputKeeper()
+        XCTAssertEqual(keeper.decide(recording: true, reason: .override, previous: phoneMicWhileHeadphonesPlay,
+                                     current: phoneOnly, available: [builtIn, hfp]), .none, "output moved to the phone")
+        XCTAssertEqual(keeper.decide(recording: true, reason: .newDeviceAvailable, previous: phoneOnly,
+                                     current: AudioRoute(inputs: [wired], outputs: [speaker]), available: [builtIn, wired, hfp]),
+                       .none, "a wired headset's mic is a headset's")
+        XCTAssertEqual(keeper.decide(recording: true, reason: .oldDeviceUnavailable, previous: onHeadset,
+                                     current: phoneOnly, available: [builtIn]), .none, "headphones gone")
+        XCTAssertEqual(keeper.attempts, 0)
+    }
+
+    func testThePhoneMicWithAHeadsetOnOfferIsNoticed() {
+        XCTAssertTrue(AudioRoute.phoneMicDespiteHeadset(current: phoneMicWhileHeadphonesPlay, available: [builtIn, hfp]))
+        XCTAssertTrue(AudioRoute.phoneMicDespiteHeadset(current: phoneOnly, available: [builtIn, wired]))
+        XCTAssertFalse(AudioRoute.phoneMicDespiteHeadset(current: phoneOnly, available: [builtIn]))
+        XCTAssertFalse(AudioRoute.phoneMicDespiteHeadset(current: onHeadset, available: [builtIn, hfp]))
     }
 }

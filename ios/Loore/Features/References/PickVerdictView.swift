@@ -63,13 +63,21 @@ enum PickVerdict {
     }
 
     /// The names the glyphs carry (Peter, 2026-10-14: "the intro", not "the point").
-    static func label(_ subject: Subject, _ value: String) -> String {
+    /// `noun` names the picked item: "tweet", or for a news or World risks
+    /// gleaning's pick "article" / "item" (NEWS_GLEAN_V1, web `PickVerdict` noun);
+    /// the request still says "tweet" for the item's own verdict.
+    static func label(_ subject: Subject, _ value: String, noun: String = "tweet") -> String {
         let good = value == "good"
         switch subject {
         case .pick: return good ? "Good pick" : "Bad pick"
         case .intro: return good ? "Good intro" : "Bad intro"
-        case .tweet: return good ? "Good tweet" : "Bad tweet"
+        case .tweet: return good ? "Good \(noun)" : "Bad \(noun)"
         }
+    }
+
+    /// The title before the item's own pair once the pick is opened: "The tweet".
+    static func partTitle(_ subject: Subject, noun: String = "tweet") -> String {
+        subject == .intro ? "The intro" : "The \(noun)"
     }
 
     /// What a tap sends: the pick's tap sets both parts, a part's tap only its
@@ -104,6 +112,8 @@ struct PickVerdictView: View {
     var tweetShared = false
     /// The verdict the model knew when it picked, named beside an unrated tweet.
     var ratedBefore: (verdict: String, at: Date?)?
+    /// What the picked item is called: "tweet", "article" or "item".
+    var noun = "tweet"
     /// (answer, the parts sent)
     var onChange: ((PickVerdictAnswer, Set<String>) -> Void)?
 
@@ -114,15 +124,20 @@ struct PickVerdictView: View {
     @AccessibilityFocusState private var focus: String?
 
     var body: some View {
-        FlowLayout(spacing: 18, lineSpacing: 0) {
+        // 10 pt between the two parts and 36 pt wide glyphs: "The intro ⊕ ⊖
+        // The article ⊕ ⊖" then fits one row of a pick card on a 414 pt
+        // wide phone (with 18 and 40 it wrapped for "article", the longest
+        // noun). Each glyph's frame has empty room around its 16 pt symbol,
+        // so the parts still stand visibly apart.
+        FlowLayout(spacing: 10, lineSpacing: 0) {
             if marks.opened {
-                part("The intro", .intro)
-                part("The tweet", .tweet)
+                part(PickVerdict.partTitle(.intro, noun: noun), .intro)
+                part(PickVerdict.partTitle(.tweet, noun: noun), .tweet)
             } else {
                 pair(.pick)
             }
             if let ratedBefore, marks.tweet == nil {
-                Text("You rated this tweet \(ratedBefore.verdict) on \(LooreDateFormat.date(ratedBefore.at, relative: false))")
+                Text("You rated this \(noun) \(ratedBefore.verdict) on \(LooreDateFormat.date(ratedBefore.at, relative: false))")
                     .font(LooreFont.sansOblique(12.8, .light))
                     .foregroundStyle(LooreColor.textMuted)
                     .frame(minHeight: 40)
@@ -155,13 +170,13 @@ struct PickVerdictView: View {
 
     private func glyph(_ subject: PickVerdict.Subject, _ value: String, symbol: String) -> some View {
         let selected = marks.value(subject) == value
-        var label = PickVerdict.label(subject, value)
+        var label = PickVerdict.label(subject, value, noun: noun)
         if subject == .tweet && selected && sharedShown { label += " (your rating from another reply)" }
         return Button { choose(subject, value) } label: {
             Image(systemName: selected ? symbol + ".fill" : symbol)
                 .font(.system(size: 16, weight: .light))
                 .foregroundStyle(selected ? LooreColor.accent : LooreColor.textMuted)
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

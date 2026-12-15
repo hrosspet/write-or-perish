@@ -20,6 +20,15 @@ struct ArtifactsPage: View {
     @State private var showHistory = false
     @State private var pendingNav: WorkspaceDocument?
     @State private var saveError: String?
+    /// The text the edit form was opened on ("" for an artifact with no version
+    /// yet; nil while creating): its Save is refused when the artifact changed
+    /// since (#799), and the form keeps its text.
+    @State private var editBase: String?
+    @State private var newerVersion = false
+
+    /// What the form says when its Save was refused for a newer version (#799).
+    static let newerArtifactEditMessage =
+        "There's a newer version of this artifact, so your edit wasn't saved. Your text is still here: copy it, leave this artifact and open it again, then apply your changes to the newer version."
 
     static let kindBlurbs = [
         "memory": "Durable facts the AI remembers about you across sessions. It updates this on its own as you talk.",
@@ -83,6 +92,10 @@ struct ArtifactsPage: View {
             await fetchVersionCount()
         }
         .onChange(of: actions?.editRequest) { _, _ in takeEditRequest() }
+        // A tick or "+" that started a new version (the AI wrote the latest
+        // one, or a session pinned it) moves the chip to that version, as on
+        // the web; ticks on the same version fetch nothing.
+        .onChange(of: active?.rowId) { _, _ in Task { await fetchVersionCount() } }
         .onChange(of: dirty) { _, isDirty in
             guard let kind, !creating else { return }
             if isDirty { actions?.unsavedKind = kind } else if actions?.unsavedKind == kind { actions?.unsavedKind = nil }
@@ -157,7 +170,9 @@ struct ArtifactsPage: View {
                     if active.kind == "intentions" {
                         IntentionsView(content: active.content)
                     } else {
-                        MarkdownView(markdown: active.content, style: .profile)
+                        MarkdownView(markdown: active.content, style: .profile,
+                                     checklist: Self.checklist(for: active, store: app.artifacts, api: app.api,
+                                                               notify: { [weak app] in app?.toasts.show($0, duration: 8) }))
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -192,6 +207,15 @@ struct ArtifactsPage: View {
                       identifier: "artifact.editor", label: "Artifact text")
             if let saveError {
                 Text(saveError).font(LooreFont.meta).foregroundStyle(LooreColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                if newerVersion {
+                    Button("Copy my text") {
+                        UIPasteboard.general.string = editContent
+                        app.toasts.show("Copied your text")
+                    }
+                    .buttonStyle(.looreOutline)
+                    .accessibilityIdentifier("artifact.copyMine")
+                }
             }
             DocEditButtons(saving: saving,
                            saveDisabled: !saveEnabled || (creating && !ArtifactKinds.isValidKind(newKind)),
@@ -228,6 +252,9 @@ struct ArtifactsPage: View {
                 .foregroundStyle(LooreColor.textMuted)
             Button("Write \(active.title)") {
                 editContent = ""
+                editBase = ""
+                saveError = nil
+                newerVersion = false
                 editDescription = active.description ?? ""
                 editing = true
             }
@@ -250,6 +277,19 @@ struct ArtifactsPage: View {
         return text
     }
 
+    /// Ticks and the row "+" in the rendered artifact, as on an entry (web
+    /// ArtifactsPage passes `onCheckboxToggle` / `onAddTask` once the artifact
+    /// has a version). nil for an artifact with no version yet: there is
+    /// nothing to tick, and its "Write …" form makes the first version.
+    static func checklist(for artifact: ArtifactDoc, store: ArtifactsStore, api: APIClient,
+                          notify: @escaping (String) -> Void) -> ChecklistActions? {
+        guard artifact.exists else { return nil }
+        let kind = artifact.kind
+        return ChecklistActions(
+            toggle: { store.toggleCheckbox(kind, $0, checked: $1, api: api, notify: notify) },
+            add: { store.insertTask(kind, after: $0, $1, api: api, notify: notify) })
+    }
+
     static func updatedByLabel(_ generatedBy: String?) -> String {
         switch generatedBy {
         case "user", "manual": return "edited manually"
@@ -268,6 +308,9 @@ struct ArtifactsPage: View {
 
     private func startEditing(_ active: ArtifactDoc) {
         editContent = active.content
+        editBase = active.content
+        saveError = nil
+        newerVersion = false
         editDescription = active.description ?? ""
         editing = true
     }
@@ -287,14 +330,12 @@ struct ArtifactsPage: View {
         guard saveEnabled, !target.isEmpty else { return }
         saving = true
         saveError = nil
+        newerVersion = false
         Task {
             defer { saving = false }
             do {
-                let body: [String: JSONValue] = [
-                    "content": .string(editContent),
-                    "description": .string(editDescription.jsTrimmed),
-                    "generated_by": "user",
-                ]
+                let body = Self.saveBody(content: editContent, description: editDescription,
+                                         base: creating ? nil : editBase)
                 let _: EmptyResponse = try await app.api.put(APIPath.artifact(target), json: .object(body))
                 await app.artifacts.refresh(api: app.api)
                 app.signals.post(.artifactsChanged)
@@ -305,10 +346,29 @@ struct ArtifactsPage: View {
                     await fetchVersionCount()
                 }
             } catch let error as APIError {
-                // The web only logs; the app shows the server's reason (a bad kind slug).
-                saveError = error.serverMessage
+                if ContentEditQueue.isContentChanged(error) {
+                    // Nothing saved: the artifact changed since the form was
+                    // opened (#799). The form stays open with the text.
+                    newerVersion = true
+                    saveError = Self.newerArtifactEditMessage
+                } else {
+                    // The web only logs; the app shows the server's reason (a bad kind slug).
+                    saveError = error.serverMessage
+                }
             } catch {}
         }
+    }
+
+    /// The Save's body: with `base` (the text the form was opened on, #799) the
+    /// server refuses it when the artifact changed since.
+    static func saveBody(content: String, description: String, base: String?) -> [String: JSONValue] {
+        var body: [String: JSONValue] = [
+            "content": .string(content),
+            "description": .string(description.jsTrimmed),
+            "generated_by": "user",
+        ]
+        if let base { body["base_content"] = .string(base) }
+        return body
     }
 
     private func historySource(_ active: ArtifactDoc) -> VersionHistorySource {

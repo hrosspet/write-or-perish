@@ -36,7 +36,8 @@ _mock_task_result.id = "fake-task-id"
 _mock_llm_task_module.generate_llm_response.delay.return_value = (
     _mock_task_result
 )
-sys.modules["backend.tasks.llm_completion"] = _mock_llm_task_module
+# Installed in sys.modules by the app fixture, for that test only
+# (module_stubs.stub_module).
 
 import pytest  # noqa: E402
 from flask import Flask  # noqa: E402
@@ -47,6 +48,7 @@ for _mod in ["flask_login", "backend.models", "backend.extensions"]:
 
 import flask_login as _real_flask_login          # noqa: E402
 from backend.extensions import db as _db         # noqa: E402
+from backend.tests.module_stubs import stub_module  # noqa: E402
 from backend.models import User, Node            # noqa: E402
 import backend.models as _real_backend_models    # noqa: E402
 
@@ -88,7 +90,12 @@ def _make_app():
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    # Through monkeypatch, so a test's own stub of the module
+    # (monkeypatch.setitem) is undone first and the module before
+    # this one comes back last.
+    stub_module(monkeypatch, "backend.tasks.llm_completion",
+                _mock_llm_task_module)
     _affected = lambda k: (  # noqa: E731
         k == "flask_login"
         or k.startswith("backend.routes")
@@ -275,7 +282,9 @@ class TestTextmodeStart:
         data = resp.get_json()
         system = Node.query.get(data["conversation_id"])
         user_node = Node.query.get(data["user_node_id"])
-        assert system.privacy_level == "public"
+        # The prompt entry takes the account's default level (Private
+        # here), not the entry's.
+        assert system.privacy_level == "private"
         assert user_node.privacy_level == "public"
         assert user_node.ai_usage == "chat"
 
@@ -1360,9 +1369,11 @@ class TestTextmodeContinueFromNode:
 
     def test_under_a_read_the_message_takes_the_thread_not_the_read(self, app):
         # #362: the read reply is 'chat' for the tweets it quotes; the
-        # user's message under it takes their node above the read.
+        # user's message under it takes their node above the read. The
+        # account is Chat, so Train can only come from the thread (an
+        # account set to None gets no reply at all: Peter, 2026-12-14).
         client = app.test_client()
-        alice = _make_user("alice", default_ai_usage="none")
+        alice = _make_user("alice", default_ai_usage="chat")
         read = self._read_thread(alice)
         _db.session.commit()
         _login(client, alice.id)
@@ -1380,9 +1391,9 @@ class TestTextmodeContinueFromNode:
     def test_a_message_under_the_chat_turn_still_takes_the_thread(self, app):
         # One level down (#362): the AI answer about the picks carries the
         # thread's 'train', and so does the next message under it and its
-        # own answer.
+        # own answer. The account is Chat (see above).
         client = app.test_client()
-        alice = _make_user("alice", default_ai_usage="none")
+        alice = _make_user("alice", default_ai_usage="chat")
         read = self._read_thread(alice)
         _db.session.commit()
         _login(client, alice.id)

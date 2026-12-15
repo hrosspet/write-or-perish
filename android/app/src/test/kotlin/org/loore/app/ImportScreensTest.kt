@@ -1,0 +1,244 @@
+package org.loore.app
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.loore.app.designsystem.LooreTheme
+import org.loore.app.designsystem.ThemeChoice
+import org.loore.app.feature.importdata.ClipperClipboard
+import org.loore.app.feature.importdata.ImportDialogs
+import org.loore.app.feature.importdata.ImportScreen
+import org.loore.app.feature.importdata.NewTokenDialog
+import org.loore.app.feature.importdata.importWorkRoot
+import org.loore.app.feature.write.PrivacyOptions
+import org.loore.core.auth.AuthService
+import org.loore.core.auth.CookieVault
+import org.loore.core.auth.InMemorySecureStore
+import org.loore.core.feature.ClipperTokenCopy
+import org.loore.core.feature.ImportAnalysis
+import org.loore.core.feature.ImportKind
+import org.loore.core.feature.ImportModel
+import org.loore.core.json.LooreJson
+import org.loore.core.model.AIUsage
+import org.loore.core.model.CurrentUser
+import org.loore.core.model.PrivacyLevel
+import org.loore.core.net.ApiClient
+import org.loore.core.state.AppEnvironment
+import org.loore.core.state.AppState
+import org.loore.core.state.InMemoryPrefs
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
+
+/** The Import page, its confirm dialog and the clipper token's copy, under Robolectric (structure and texts, not looks). */
+@RunWith(AndroidJUnit4::class)
+class ImportScreensTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    private fun app(): AppState {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        // Pointed at a closed port: nothing here reaches a server.
+        val api = ApiClient(AppEnvironment.PRODUCTION, originOverride = "http://127.0.0.1:9")
+        return AppState(api, AuthService(api, CookieVault(InMemorySecureStore(), AppEnvironment.PRODUCTION)), InMemoryPrefs(), scope).apply {
+            useForTesting(CurrentUser(id = 5, approved = true, termsUpToDate = true, defaultAIUsage = AIUsage.CHAT, externalContentEnabled = true))
+        }
+    }
+
+    /** The Import page takes the person's own writing only (#870): the intro, the four importers, no reference cards. */
+    @Test
+    fun thePageOffersTheFourImportersOnly() {
+        val app = app()
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportScreen(app) } }
+        compose.onNodeWithText("Import Data").assertIsDisplayed()
+        compose.onNodeWithTag("import.intro").assertTextContains(
+            "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations " +
+                "with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you " +
+                "(in imported conversations, the AI's replies stay AI replies). For things written by someone else, use References.",
+        )
+        ImportKind.fileKinds.forEach { compose.onNodeWithTag("import.${it.raw}").assertExists().assertTextContains(it.buttonTitle) }
+        compose.onNodeWithText("Import References").assertDoesNotExist()
+        compose.onNodeWithTag("import.caCard").assertDoesNotExist()
+        compose.onNodeWithTag("import.xCard").assertDoesNotExist()
+    }
+
+    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the share sheet's card. */
+    @Test
+    fun theSourcesOfferTheReferenceCards() {
+        val app = app()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    org.loore.app.feature.importdata.ExternalImportSection(app)
+                }
+            }
+        }
+        compose.onNodeWithText("Import References").assertDoesNotExist()
+        compose.onNodeWithTag("import.caCard").assertExists()
+        compose.onNodeWithTag("import.xCard").assertExists()
+        // No X status (the server is not reached): the JSON import is offered.
+        compose.onNodeWithText("Direct sync isn't configured yet. You can still import a bookmarks JSON export:").assertExists()
+        compose.onNodeWithTag("import.bookmarksJSON").assertExists()
+        // External references on: how to save a page with the share sheet (in place of the clipper's card, #899).
+        compose.onNodeWithTag("import.shareSheetCard").assertExists()
+        compose.onNodeWithTag("import.clipperCard").assertDoesNotExist()
+    }
+
+    private fun analysis(kind: ImportKind, raw: String) = ImportAnalysis(kind, LooreJson.parseObject(raw))
+
+    /** #677: the line in place of the privacy choice; the AI usage shown is the account's (#593). */
+    @Test
+    fun theTwitterConfirmDialogShowsTheCountsTheChoicesAndThePrivacyLine() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(ImportKind.TWITTER, """{"import_token":"t","total_tweets":12,"original_count":9,"reply_count":3,"total_tokens":120,"original_tokens":90}"""),
+            aiUsage = AIUsage.CHAT,
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
+        compose.onNodeWithText("Confirm Twitter Import").assertIsDisplayed()
+        compose.onNodeWithText("Found 12 tweets (9 original, 3 replies)").assertExists()
+        compose.onNodeWithText("Estimated tokens: 90 (9 tweets)").assertExists()
+        compose.onNodeWithText("Include replies (3)").assertExists()
+        compose.onNodeWithText("Import as separate top-level nodes (one node per tweet)").assertExists()
+        compose.onNodeWithText("Order by modification date").assertDoesNotExist()
+        compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
+        compose.onNodeWithTag("privacy.select").assertDoesNotExist()
+        compose.onNodeWithText("PRIVACY LEVEL").assertDoesNotExist()
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+        compose.onNodeWithTag("import.confirm").assertTextContains("Confirm Import")
+        compose.onNodeWithTag("import.cancel").assertExists()
+    }
+
+    /** A PDF (web `ImportData`): its pages and chapters, and the sentence that it goes in as their own writing. */
+    @Test
+    fun aPdfsConfirmDialogSaysItIsTheirOwnWriting() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(
+                ImportKind.MARKDOWN,
+                """{"files":[{"name":"essay.pdf","source_format":"pdf","pages":12,"chapters":3}],"total_files":1,"total_size":16800,""" +
+                    """"total_tokens":4200,"errors":[{"name":"b.doc","error":"Old Word."}]}""",
+            ),
+            aiUsage = AIUsage.CHAT,
+        )
+        var references = 0
+        compose.setContent { LooreTheme(ThemeChoice.LIGHT) { ImportDialogs(model, state, onReferencesPdf = { references += 1 }) } }
+        compose.onNodeWithTag("import.confirmDialog").assertExists()
+        compose.onNodeWithText("Found 1 document (16,800 bytes)").assertExists()
+        compose.onNodeWithText("Estimated tokens: 4,200").assertExists()
+        compose.onNodeWithText("These files could not be imported and are left out:").assertExists()
+        compose.onNodeWithText("• b.doc: Old Word.").assertExists()
+        compose.onNodeWithTag("import.pdfPages").assertTextContains("12 pages, 3 chapters from its bookmarks")
+        compose.onNodeWithTag("import.pdfOwnWriting").assertTextContains(
+            "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.",
+        )
+        compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+    }
+
+    @Test
+    fun aBusyMarkdownDialogShowsItsProgressAndCannotBeCancelled() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(ImportKind.MARKDOWN, """{"files":[],"total_files":2,"total_size":1200,"total_tokens":300}"""),
+            stage = ImportModel.Stage.IMPORTING,
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
+        compose.onNodeWithText("Found 2 documents (1,200 bytes)").assertExists()
+        // The title stays; the button turns into the progress line.
+        compose.onNodeWithTag("import.confirm").assertTextContains("Importing…", substring = true)
+        compose.onNodeWithTag("import.cancel").assertIsNotEnabled()
+        compose.onNodeWithText("Order by creation date").assertExists()
+    }
+
+    @Test
+    fun theFinishedDialogShowsTheCountsTheNotesAndTheRebuildQuestion() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val result = org.loore.core.feature.ImportResult.from(
+            LooreJson.parseObject("""{"created":0,"updated":4,"ask_profile_rebuild":{"token":"t","entries":4}}"""),
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, ImportModel.State(result = result)) } }
+        compose.onNodeWithText("Import Finished").assertIsDisplayed()
+        compose.onNodeWithText("UPDATED").assertExists()
+        compose.onNodeWithText("Updated items were already imported; their AI-usage setting now matches this import.").assertExists()
+        compose.onNodeWithText("Rebuild your profile?").assertExists()
+        compose.onNodeWithTag("import.rebuildYes").assertTextContains("Rebuild my profile")
+        compose.onNodeWithTag("import.rebuildNo").assertTextContains("Keep my profile as it is")
+        compose.onNodeWithTag("import.ok").assertExists()
+    }
+
+    /** Other screens still offer every level (the iPhone's `ImportPrivacyTests`). */
+    @Test
+    fun otherScreensStillOfferAllLevels() {
+        assertEquals(listOf(PrivacyLevel.PRIVATE, PrivacyLevel.CIRCLES, PrivacyLevel.PUBLIC), PrivacyOptions.privacy.map { it.first })
+    }
+
+    private val clipboard: ClipboardManager get() = context.getSystemService(ClipboardManager::class.java)
+
+    /** §3.31: the token is one plain-text item, marked sensitive so the clipboard preview hides it. */
+    @Test
+    fun theTokenIsCopiedAsOneSensitivePlainTextItem() {
+        ClipperClipboard.copy(context, "loore_abc123")
+        val clip = clipboard.primaryClip!!
+        assertEquals(1, clip.itemCount)
+        assertEquals("loore_abc123", clip.getItemAt(0).text.toString())
+        assertTrue(clip.description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN))
+        assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+        assertEquals(ClipperTokenCopy.LABEL, clip.description.label)
+    }
+
+    @Test
+    fun theCopyIsTakenOffAfterFiveMinutes() {
+        ClipperClipboard.copy(context, "loore_abc123")
+        ShadowLooper.idleMainLooper(4, TimeUnit.MINUTES)
+        assertEquals("loore_abc123", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        ShadowLooper.idleMainLooper(61, TimeUnit.SECONDS)
+        assertFalse(clipboard.primaryClip?.getItemAt(0)?.text?.toString() == "loore_abc123")
+    }
+
+    @Test
+    fun aClipCopiedAfterTheTokenIsLeftAlone() {
+        ClipperClipboard.copy(context, "loore_abc123")
+        clipboard.setPrimaryClip(ClipData.newPlainText("note", "something else"))
+        ShadowLooper.idleMainLooper(6, TimeUnit.MINUTES)
+        assertEquals("something else", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
+    @Test
+    fun theTokenDialogCopiesOnATapAndSaysForHowLong() {
+        var closed = false
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { NewTokenDialog("loore_xyz789", onClose = { closed = true }) } }
+        compose.onNodeWithText("Your clipper token").assertIsDisplayed()
+        compose.onNodeWithTag("token.copyLine").assertTextContains(ClipperTokenCopy.TAP_TO_COPY)
+        compose.onNodeWithTag("token.copy").performClick()
+        assertEquals("loore_xyz789", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        compose.onNodeWithTag("token.copyLine").assertTextContains(ClipperTokenCopy.COPIED_TEXT)
+        compose.onNodeWithText("Done, I've saved it").performClick()
+        assertTrue(closed)
+    }
+}
