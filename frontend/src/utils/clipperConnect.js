@@ -7,6 +7,9 @@
 // address, so a link sent to someone offers nothing to press.
 
 export const CONNECT_PATH = '/clipper/connect';
+// The clipper's privacy page (pages/ClipperPrivacyPage): public, linked
+// from the Chrome Web Store listing and the extension's Options page.
+export const CLIPPER_PRIVACY_PATH = '/clipper-privacy';
 export const CHALLENGE_ATTRIBUTE = 'data-loore-clipper-challenge';
 export const CODE_MESSAGE = 'loore-clipper-code';
 export const RESULT_MESSAGE = 'loore-clipper-result';
