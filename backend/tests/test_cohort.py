@@ -138,6 +138,15 @@ def _make_app():
     app.register_blueprint(search_bp, url_prefix="/api")
     app.register_blueprint(textmode_bp, url_prefix="/api/textmode")
     app.register_blueprint(updates_bp, url_prefix="/api/updates")
+    # The Account page's deletion (the fallback of the delete button under
+    # a declined invitation) and saving references.
+    from backend.routes.account_deletion import account_deletion_bp
+    from backend.routes.external import external_bp
+    app.register_blueprint(account_deletion_bp, url_prefix="/api/account")
+    app.register_blueprint(external_bp, url_prefix="/api/external")
+    # The free period that starts per person (#849).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
     return app
 
 
@@ -298,6 +307,23 @@ def _claim(app, who, code):
     return _client(app, who).post("/api/cohort/claim", json={"code": code})
 
 
+def _claim_by_date(app, who, code):
+    """Accept as before #849: the account is offered no period of its own,
+    so its cohort's Free until applies (D7)."""
+    r = _claim(app, who, code)
+    if r.status_code == 200:
+        user = _user(who)
+        user.free_period_source = None
+        user.free_period_days = None
+        _db.session.commit()
+        ch.forget_cohort_cache()
+        if user.id is not None:
+            from backend.utils.spend import reconcile_trial_cap
+            reconcile_trial_cap(user, app.config)
+            _db.session.commit()
+    return r
+
+
 def _inv(code):
     return CohortInvitation.query.filter_by(code=code).first()
 
@@ -328,6 +354,9 @@ def test_with_the_flag_off_every_route_is_404_and_nothing_changes(app):
     anon = app.test_client()
     assert anon.get(f"/api/invitation/{code}").status_code == 404
     assert anon.post(f"/api/invitation/{code}/decline").status_code == 404
+    assert _client(app, "mara").post(
+        f"/api/invitation/{code}/delete-account",
+        json={"confirm": "mara"}).status_code == 404
     assert anon.get(f"/api/invitation/{code}/previews").status_code == 404
     assert anon.get(
         f"/api/invitation/{code}/assets/a.png").status_code == 404
@@ -408,7 +437,10 @@ def test_not_for_me_needs_the_invited_account_signed_in(app):
     assert _inv(code).declined_at is None
     assert anon.get(f"/api/invitation/{code}").get_json()["state"] == "open"
     r = _client(app, "chidi").post(f"/api/invitation/{code}/decline")
-    assert r.status_code == 200 and r.get_json() == {"state": "declined"}
+    # chidi's account holds nothing of his own and has no email address:
+    # the page's delete button deletes it at once.
+    assert r.status_code == 200 and r.get_json() == {
+        "state": "declined", "delete_at_once": True}
     assert ch.invitation_state(_inv(code)) == "declined"
     assert _claim(app, "chidi", code).status_code == 409
 
@@ -503,8 +535,7 @@ def test_every_part_of_the_letter_is_stored_encrypted(app, monkeypatch,
     monkeypatch.setattr(encryption, "_kms_decrypt", keys.decrypt)
 
     def forget_keys():
-        encryption._dek_cache.clear()
-        del encryption._dek_cache_order[:]
+        encryption._clear_dek_cache()
     forget_keys()
     request.addfinalizer(forget_keys)
     cid = _cohort(app)
@@ -1341,7 +1372,7 @@ def test_the_subscription_gate_lets_a_live_invitee_in_until_free_until(app):
         paid = {u.id for u in User.query.filter(User.paid_features_clause())}
         return mara.id in eligible, mara.id in paid
     assert background() == (False, False)
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     assert write().status_code == 201
     assert background() == (True, True)
     dash = c.get("/api/dashboard/").get_json()["user"]
@@ -1374,7 +1405,7 @@ def test_an_invitee_who_pays_keeps_their_own_subscription(app):
     mara.subscription_level = "standard"
     mara.subscription_status = "active"
     _db.session.commit()
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     mara = _user("mara")
     assert mara.plan_set_by_hand is False
     assert mara.cohort_free_access is False
@@ -1408,7 +1439,7 @@ def test_the_free_period_has_the_trials_ceiling_from_acceptance(app):
     cid = _cohort(app)
     # No first message made ahead: the press asks the model (gated).
     code = _invite(app, cid, first_message=None)
-    _claim(app, "mara", code)
+    _claim_by_date(app, "mara", code)
     mara = _user("mara")
     accepted = _inv(code).claimed_at
     assert mara.plan_set_by_hand
@@ -1470,7 +1501,7 @@ def test_the_free_periods_ceiling_leaves_everyone_else_as_they_were(app):
     assert spend.cohort_free_since(_user("ben")) is None
     cid = _cohort(app)
     code = _invite(app, cid)
-    _claim(app, "mara", code)
+    _claim_by_date(app, "mara", code)
     assert spend.cohort_free_since(_user("mara")) is not None
     app.config["COHORT_V1"] = False
     ch.forget_cohort_cache()
@@ -1484,7 +1515,7 @@ def _capped_invitee(app, who="mara", handle="mara"):
     app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
     cid = _cohort(app)
     code = _invite(app, cid, handle=handle, first_message=None)
-    assert _claim(app, who, code).status_code == 200
+    assert _claim_by_date(app, who, code).status_code == 200
     _spend(_user(who).id, 31, _inv(code).claimed_at + timedelta(minutes=5))
     spend.enforce_user_spend_cap(_user(who).id, app.config,
                                  send_email=lambda **kw: None)
@@ -1552,7 +1583,7 @@ def test_a_block_left_by_an_earlier_ceiling_does_not_stop_an_invitee(app):
     _db.session.commit()
     cid = _cohort(app)
     code = _invite(app, cid, handle="ben", first_message=None)
-    assert _claim(app, "ben", code).status_code == 200
+    assert _claim_by_date(app, "ben", code).status_code == 200
     _db.session.expire_all()
     ben = _user("ben")
     assert not ben.subscription_trial_capped
@@ -1574,8 +1605,8 @@ def test_an_invitee_whose_plan_was_set_by_hand_gets_no_free_period_ceiling(
     cid = _cohort(app)
     ben_code = _invite(app, cid, handle="ben")
     mara_code = _invite(app, cid, handle="mara")
-    assert _claim(app, "ben", ben_code).status_code == 200
-    assert _claim(app, "mara", mara_code).status_code == 200
+    assert _claim_by_date(app, "ben", ben_code).status_code == 200
+    assert _claim_by_date(app, "mara", mara_code).status_code == 200
     _db.session.expire_all()
     ben, mara = _user("ben"), _user("mara")
     assert ben.plan_set_by_hand and mara.plan_set_by_hand
@@ -2129,7 +2160,8 @@ def test_someone_else_signing_in_from_the_link_waits_and_the_founder_is_told(
     body = client.get(f"/api/invitation/{code}").get_json()
     assert body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": True}
+                              "let_in": False, "on_waitlist": True,
+                              "delete_at_once": False}
 
     data = _client(app, "peter").get(
         f"/api/admin/cohorts/{cid}/invitations").get_json()
@@ -2226,7 +2258,8 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
         body = c.get(f"/api/invitation/{code}").get_json()
     assert body["letter"] == LETTER and body["for"] == "mara"
     assert body["viewer"] == {"invited": False, "founder": False,
-                              "let_in": False, "on_waitlist": False}
+                              "let_in": False, "on_waitlist": False,
+                              "delete_at_once": False}
     assert _user("vic").came_through_invitation_id is None
     assert notices["queued"] == []
     # The page's own POST on load, with a JSON body, marks the account.
@@ -2250,7 +2283,7 @@ def test_a_signed_in_account_that_is_not_invited_waits_at_once(app, notices):
     b = _client(app, "ben")
     assert b.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
         "viewer"] == {"invited": False, "founder": False, "let_in": True,
-                      "on_waitlist": False}
+                      "on_waitlist": False, "delete_at_once": False}
     assert _user("ben").came_through_invitation_id is None
     p = _client(app, "peter")
     assert p.post(f"/api/invitation/{code}/waitlist", json={}).get_json()[
@@ -2312,6 +2345,485 @@ def test_a_blocked_account_that_came_through_is_never_let_in_from_the_list(
     assert not uma.approved and approval.is_blocked(uma)
 
 
+# ── Deleting the account under a declined invitation ───────────────────
+#
+# Peter, 2026-12-08: the delete button under "This invitation was
+# declined." deletes the account right away (after a warning that this
+# can't be undone) when it holds nothing of the person's own; an account
+# with their own writing gets the standard 30-day deletion.
+
+@pytest.fixture
+def purge_dispatch(monkeypatch, tmp_path):
+    """The purge runner's dispatch, recorded instead of queued; the purge's
+    folders under tmp_path; nothing in flight to stop."""
+    from backend.utils import audio_storage, twitter_archive, user_purge
+    sent = []
+    mod = MagicMock()
+    mod.dispatch = lambda job_id, token: sent.append((job_id, token))
+    monkeypatch.setitem(sys.modules, "backend.tasks.user_purge", mod)
+    monkeypatch.setattr(audio_storage, "AUDIO_STORAGE_ROOT",
+                        str(tmp_path / "audio"))
+    monkeypatch.setattr(twitter_archive, "STASH_ROOT",
+                        str(tmp_path / "stash" / "imports"))
+    monkeypatch.setattr(user_purge, "stop_in_flight",
+                        lambda *a, **k: MagicMock(counts={}, must_wait=False))
+    return sent
+
+
+def _prepared_material(user):
+    """What Loore prepares from public tweets: a tweet, a profile and the
+    intentions, all made by a model."""
+    from backend.models import UserArtifact, UserProfile
+    tweet = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                 origin="twitter", provenance="prefill_ca", source_key="t1",
+                 privacy_level="private", ai_usage="chat")
+    tweet.set_content("a public tweet")
+    profile = UserProfile(user_id=user.id, generated_by="claude-opus-5.5",
+                          generation_type="integration", tokens_used=10)
+    profile.set_content("A prepared profile.")
+    intentions = UserArtifact(user_id=user.id, kind="intentions",
+                              title="Intentions",
+                              generated_by="claude-opus-5.5", tokens_used=5)
+    intentions.set_content("Prepared intentions.")
+    _db.session.add_all([tweet, profile, intentions])
+    _db.session.commit()
+    return tweet.id
+
+
+def _delete_at_once(client, code, confirm="mara", **kw):
+    kw.setdefault("json", {"confirm": confirm})
+    return client.post(f"/api/invitation/{code}/delete-account", **kw)
+
+
+def test_an_account_holding_only_prepared_material_is_deleted_at_once(
+        app, purge_dispatch):
+    from backend.models import ReleasedUsername, UserDataPurge
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara_id = mara.id
+    tweet_id = _prepared_material(mara)
+    assert _thread(code)[1] is not None
+    c = _client(app, "mara")
+    r = c.post(f"/api/invitation/{code}/decline")
+    assert r.get_json() == {"state": "declined", "delete_at_once": True}
+    viewer = c.get(f"/api/invitation/{code}").get_json()["viewer"]
+    assert viewer["invited"] is True and viewer["delete_at_once"] is True
+
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202, r.get_json()
+    assert r.get_json() == {"status": "deleting"}
+    assert r.headers["Cache-Control"] == "private, no-store"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.user_id == mara_id and job.delete_account
+    assert job.source == "self" and job.scope == "all"
+    assert job.scheduled_for <= datetime.utcnow()
+    # Started at once: claimed and handed to the runner.
+    assert job.status == "running"
+    assert purge_dispatch == [(job.id, job.task_id)]
+    # Hidden from this moment, and this session has ended.
+    assert _db.session.get(User, mara_id).deleted_at is not None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    # Nothing can restore it.
+    from backend.utils.account_deletion import restore_account, restore_offer
+    assert restore_offer(_user("mara"))["restorable"] is False
+    assert restore_account(_user("mara")) is False
+
+    # The runner: the account and everything in it go, as after the
+    # standard deletion's grace period.
+    assert user_purge.run_purge_job(job.id, job.task_id) == "done"
+    _db.session.expire_all()
+    assert _db.session.get(User, mara_id) is None
+    assert _db.session.get(Node, tweet_id) is None
+    assert ReleasedUsername.query.filter_by(username="mara").count() == 1
+    inv = _inv(code)
+    assert inv.declined_at is not None and inv.user_id is None
+    assert (inv.opening, inv.letter, inv.letter_private, inv.first_message,
+            inv.first_question) == (None, None, None, None, None)
+    assert inv.x_handle == "mara"
+
+
+@pytest.mark.parametrize("own", [
+    "reflection_answer", "draft", "email", "subscription", "checkout",
+    "invite_sent"])
+def test_an_account_with_something_of_its_own_gets_the_standard_deletion(
+        app, purge_dispatch, own):
+    """Peter, 2026-12-08: at once only if the account holds nothing of the
+    person's own. Anything of theirs, an email address (its deletion is
+    confirmed from an emailed link) or a payment: 409, and the page offers
+    the Account page's deletion with its days. Checked at the press."""
+    from backend.models import (
+        CheckoutSession, Draft, Invite, UserDataPurge)
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    c = _client(app, "mara")
+    if own == "reflection_answer":
+        _claim(app, "mara", code)
+        _reflect(app)
+        _answer(app, "mara", _thread(code)[1].id, REFLECTION_WORDS)
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is (own != "reflection_answer")
+    mara = _user("mara")
+    if own == "draft":
+        _db.session.add(Draft(user_id=mara.id, content="", node_id=None))
+    elif own == "email":
+        mara.email = "mara@example.com"
+    elif own == "subscription":
+        mara.stripe_customer_id = "cus_test"
+        mara.stripe_subscription_id = "sub_test"
+        mara.subscription_level = "standard"
+        mara.subscription_status = "active"
+    elif own == "checkout":
+        _db.session.add(CheckoutSession(id="cs_test", user_id=mara.id,
+                                        level="standard", state="expired"))
+    elif own == "invite_sent":
+        _db.session.add(Invite(inviter_id=mara.id, code="inv-code-1",
+                               kind="x", target="someone", month="2026-12",
+                               expires_at=datetime.utcnow() + timedelta(days=7)))
+    _db.session.commit()
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    # Still signed in: the page goes on to the standard deletion.
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_the_delete_at_once_route_acts_only_for_the_invited_account(
+        app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    anon = app.test_client()
+    c = _client(app, "mara")
+    # Not declined.
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_not_declined"
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    # Signed out.
+    assert _delete_at_once(anon, code).status_code == 401
+    # Someone else (an account that would itself qualify) at her link.
+    r = _delete_at_once(_client(app, "ben"), code, confirm="ben")
+    assert r.status_code == 403 and r.get_json()["code"] == "cohort_not_yours"
+    # Her username typed wrong, or not at all.
+    for body in ({"confirm": "ben"}, {"confirm": ""}, {}, ["mara"]):
+        r = _delete_at_once(c, code, json=body)
+        assert r.status_code == 400, body
+        assert r.get_json()["code"] == "confirm_mismatch"
+    # Not a JSON body (as a form on another site would send it).
+    r = _delete_at_once(c, code, json=None, data={"confirm": "mara"})
+    assert r.status_code == 400
+    # An unknown code.
+    assert _delete_at_once(c, "nope").status_code == 404
+    # An invitation without a handle (local testing) counts only for the
+    # account that accepted it, not for anyone at its link.
+    open_code = _invite(app, cid, handle=None)
+    b = _client(app, "ben")
+    assert b.post(f"/api/invitation/{open_code}/decline").status_code == 200
+    assert b.get(f"/api/invitation/{open_code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(b, open_code, confirm="ben")
+    assert r.status_code == 403
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    for name in ("mara", "ben"):
+        assert _user(name).deleted_at is None
+
+
+def test_the_last_admin_is_not_deleted_at_once(app, purge_dispatch):
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    peter, mara = _user("peter"), _user("mara")
+    peter.is_admin = False
+    mara.is_admin = True
+    _db.session.commit()
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409 and r.get_json()["code"] == "last_admin"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+    assert _user("mara").deleted_at is None
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is not None
+
+
+def test_a_deletion_not_started_at_once_is_started_by_the_next_beat(
+        app, purge_dispatch, monkeypatch):
+    """The runner could not be sent: the account is hidden and signed out
+    all the same, the deletion counts as started (nothing restores it),
+    and the next beat claims the job at once."""
+    from backend.models import UserDataPurge
+    from backend.utils import user_purge
+    from backend.utils.account_deletion import restore_offer
+
+    def broken(job_id, token):
+        raise ConnectionError("broker down")
+    sys.modules["backend.tasks.user_purge"].dispatch = broken
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    r = _delete_at_once(c, code)
+    assert r.status_code == 202
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.status == "running" and job.heartbeat_at is None
+    mara = _user("mara")
+    assert mara.deleted_at is not None
+    assert restore_offer(mara)["restorable"] is False
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"] is None
+    tokens = []
+    assert user_purge.dispatch_due_jobs(
+        lambda j, t: tokens.append(t)) == [job.id]
+    assert user_purge.run_purge_job(job.id, tokens[0]) == "done"
+    _db.session.expire_all()
+    assert _user("mara") is None
+
+
+def test_every_column_naming_an_account_is_classified():
+    """Each foreign key into user is the person's own, told apart by a
+    rule, prepared, or a record (cohort.ACCOUNT_COLUMNS): a table added
+    later with such a column fails here until it is classified."""
+    user_table = User.__table__
+    columns = {f"{t.name}.{fk.parent.name}"
+               for t in _db.metadata.sorted_tables if t is not user_table
+               for fk in t.foreign_keys if fk.column.table is user_table}
+    assert set(ch.ACCOUNT_COLUMNS) == columns
+    assert set(ch.ACCOUNT_COLUMNS.values()) == {
+        ch.OWN, ch.RULE, ch.PREPARED, ch.RECORD}
+    # What "Delete all my content" hides is the person's content: none of
+    # it is a record (hidden rows count too, holds_own_things).
+    from backend.models import HIDDEN_ROW_TABLES
+    for model in HIDDEN_ROW_TABLES:
+        kind = ch.ACCOUNT_COLUMNS[f"{model.__tablename__}.user_id"]
+        assert kind in (ch.OWN, ch.RULE, ch.PREPARED), model.__tablename__
+
+
+def _everything_preparing_writes(user, cid):
+    """The rows preparing an account writes, beyond _prepared_material:
+    a bundle load and its entry map, an entry's embedding, the recent
+    context and a prompt copy a profile build makes, a range the provider
+    blocked, the founder's letter draft and first-message request, the
+    costs; and what a sign-in and a look around leave: a view of the
+    profile, the updates read, a notification."""
+    from backend.models import (
+        ArtifactView, ChangelogReadState, LetterDraft, NodeEmbedding,
+        PrefillBundleLoad, PrefillBundleNodeMap, ProfileBlockedRange,
+        UserNotification, UserRecentContext)
+    tweet_id = _prepared_material(user)
+    prompt = UserPrompt(user_id=user.id, prompt_key="profile",
+                        title="Profile", generated_by="default")
+    prompt.set_content("the default prompt")
+    recent = UserRecentContext(user_id=user.id, generated_by="claude-opus-5.5",
+                               content="")
+    recent.set_content("recent")
+    load = PrefillBundleLoad(user_id=user.id, x_id=X_IDS["mara"],
+                             origin="ca", bundle_sha256="0" * 64)
+    _db.session.add(load)
+    _db.session.flush()
+    _db.session.add_all([
+        prompt, recent,
+        PrefillBundleNodeMap(load_id=load.id, old_id=1, new_id=tweet_id,
+                             user_id=user.id),
+        NodeEmbedding(node_id=tweet_id, user_id=user.id, model="e",
+                      content_hash="h", vector=b"\x00"),
+        ProfileBlockedRange(user_id=user.id, range_end=datetime.utcnow(),
+                            code="blocked"),
+        LetterDraft(cohort_id=cid, x_handle="mara", user_id=user.id),
+        FirstMessageDraft(cohort_id=cid, user_id=user.id, state="done"),
+        APICostLog(user_id=user.id, model_id="gpt-5",
+                   request_type="profile_batch", cost_microdollars=10),
+        APICostLog(user_id=user.id, model_id="gpt-5",
+                   request_type="cohort_tts", cost_microdollars=10),
+        ArtifactView(user_id=user.id, kind="profile"),
+        ChangelogReadState(user_id=user.id, section_id="2026-12"),
+        UserNotification(user_id=user.id, type="note", title="Hello"),
+    ])
+    _db.session.commit()
+
+
+def test_a_freshly_prepared_declined_account_is_still_deleted_at_once(
+        app, purge_dispatch):
+    """Nothing that preparing the account writes, nor a look around after
+    the sign-in, counts as the person's own."""
+    from backend.models import UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _everything_preparing_writes(_user("mara"), cid)
+    assert _thread(code)[1] is not None
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is True
+    mara = _user("mara")
+    assert ch.own_rows(mara.id, first=False) == []
+    assert ch.holds_own_things(mara) is False
+    assert _delete_at_once(c, code).status_code == 202
+    assert UserDataPurge.query.one().delete_account
+
+
+def _saved_reference(app, how, mara, monkeypatch):
+    """A saved reference made the way *how* names, through the route or
+    the task that makes it, with nothing else."""
+    from backend.models import ExternalItem, SOURCE_DOCUMENT
+    if how == "pdf_reference":
+        # As /api/import/confirm's _save_pdf_reference stores a PDF
+        # imported as someone else's writing: a reference, no entry.
+        item = ExternalItem(user_id=mara.id, source=SOURCE_DOCUMENT,
+                            external_id="pdf-1", public_source=False)
+        item.set_content("A paper by someone else.")
+        _db.session.add(item)
+        _db.session.commit()
+        return
+    if how == "clip":
+        r = _client(app, "mara").post("/api/external/clip", json={
+            "url": "https://example.org/a-page", "content": "A page."})
+        assert r.status_code == 201, r.get_json()
+        return
+    # The bookmarks upload and the Community Archive fetch write through
+    # tasks/external_sync, which imports the Celery app.
+    # Both come back when the test ends (module_stubs).
+    from backend.tests.module_stubs import forget_module, stub_module
+    stub_module(monkeypatch, "backend.celery_app", MagicMock())
+    forget_module(monkeypatch, "backend.tasks.external_sync")
+    if how == "bookmarks_upload":
+        r = _client(app, "mara").post(
+            "/api/external/bookmarks/import",
+            json=[{"id": "77", "text": "a bookmarked post",
+                   "author": "someone"}])
+        assert r.status_code == 200 and r.get_json()["created"] == 1
+    else:
+        # The fetch's task stores what the archive answered.
+        from backend.tasks import external_sync
+        created, _ = external_sync._upsert_items(
+            mara.id, external_sync.SOURCE_COMMUNITY_ARCHIVE,
+            [{"external_id": "88", "content": "an archived post",
+              "author_handle": "someone"}])
+        assert created == 1
+
+
+@pytest.mark.parametrize("how", [
+    "pdf_reference", "clip", "bookmarks_upload", "community_archive_fetch"])
+def test_a_saved_reference_is_the_persons_own(app, purge_dispatch,
+                                              monkeypatch, how):
+    from backend.models import ExternalItem, UserDataPurge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _prepared_material(_user("mara"))
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is True
+    _saved_reference(app, how, _user("mara"), monkeypatch)
+    assert ExternalItem.query.filter_by(user_id=_user("mara").id).count() == 1
+    # The reference is the only row of hers the rule sees.
+    assert ch.own_rows(_user("mara").id, first=False) == [
+        "external_item.user_id"]
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    assert UserDataPurge.query.count() == 0 and purge_dispatch == []
+
+
+def test_a_read_mark_is_the_persons_own(app, purge_dispatch):
+    """A read mark (or an open, or a verdict) on a reference: the
+    person's own, as the reference is."""
+    from backend.models import ExternalItem, ReferenceAction
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    item = ExternalItem(user_id=mara.id, source="read_pick",
+                        external_id="99")
+    item.set_content("a gleaned post")
+    _db.session.add(item)
+    _db.session.commit()
+    c = _client(app, "mara")
+    r = c.post(f"/api/external/items/{item.id}/read", json={})
+    assert r.status_code == 200
+    assert ReferenceAction.query.filter_by(user_id=mara.id).count() == 1
+    assert ch.own_rows(mara.id, first=False) == [
+        "external_item.user_id", "reference_action.user_id"]
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is False
+    assert _delete_at_once(c, code).status_code == 409
+
+
+def test_after_delete_all_my_content_the_standard_deletion_takes_it_over(
+        app, purge_dispatch):
+    """A waiting "Delete all my content" hides her draft and her own
+    intentions version, and can still be undone for 30 days. The hidden
+    rows still count as hers, the waiting job alone also refuses the
+    deletion at once, and the Account page's deletion (the page's
+    fallback) takes the job over with its days, as it does anywhere."""
+    from backend.models import Draft, UserArtifact, UserDataPurge
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    _prepared_material(mara)
+    own = UserArtifact(user_id=mara.id, kind="intentions", title="Mine",
+                       generated_by="user", tokens_used=0)
+    own.set_content("intentions she wrote")
+    _db.session.add_all([own, Draft(user_id=mara.id, content="")])
+    _db.session.commit()
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").get_json()[
+        "delete_at_once"] is False
+    mara = _user("mara")
+    content_job, created = user_purge.schedule_purge(
+        mara, requested_by_id=mara.id, source="self")
+    assert created and not content_job.delete_account
+    content_job_id, due = content_job.id, content_job.scheduled_for
+    # Hidden from every ordinary query, still counted here.
+    assert Draft.query.filter_by(user_id=mara.id).count() == 0
+    assert ch.holds_own_things(_user("mara")) is True
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    r = _delete_at_once(c, code)
+    assert r.status_code == 409
+    assert r.get_json()["code"] == "cohort_delete_not_at_once"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert (job.id, job.status, job.delete_account, job.scheduled_for) == (
+        content_job_id, "scheduled", False, due)
+    assert _user("mara").deleted_at is None and purge_dispatch == []
+    # The fallback: the Account page's deletion, with its days.
+    r = c.post("/api/account/delete", json={"confirm": "mara"})
+    assert r.status_code == 202 and r.get_json()["status"] == "scheduled"
+    _db.session.expire_all()
+    job = UserDataPurge.query.one()
+    assert job.id == content_job_id and job.delete_account
+    assert job.replaced is not None and job.status == "scheduled"
+    assert job.scheduled_for > datetime.utcnow() + timedelta(days=29)
+    assert purge_dispatch == []
+
+
+def test_a_waiting_content_deletion_alone_refuses_the_deletion_at_once(
+        app, purge_dispatch):
+    from backend.utils import user_purge
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _prepared_material(_user("mara"))
+    c = _client(app, "mara")
+    assert c.post(f"/api/invitation/{code}/decline").status_code == 200
+    mara = _user("mara")
+    user_purge.schedule_purge(mara, requested_by_id=mara.id, source="self")
+    assert ch.holds_own_things(_user("mara")) is False
+    assert c.get(f"/api/invitation/{code}").get_json()["viewer"][
+        "delete_at_once"] is False
+    assert _delete_at_once(c, code).get_json()["code"] == (
+        "cohort_delete_not_at_once")
+
+
 # ── Reopen after acceptance, and the founder's own visits ───────────────
 
 def test_a_not_for_me_after_acceptance_can_be_reopened_as_it_was(app):
@@ -2322,7 +2834,7 @@ def test_a_not_for_me_after_acceptance_can_be_reopened_as_it_was(app):
     app.config["PAYMENTS_ENABLED"] = True
     cid = _cohort(app)
     code = _invite(app, cid)
-    assert _claim(app, "mara", code).status_code == 200
+    assert _claim_by_date(app, "mara", code).status_code == 200
     _reflect(app)
     claimed_at = _inv(code).claimed_at
     mara = _user("mara")
@@ -2604,3 +3116,978 @@ def test_picture_files_are_checked_strictly(app, tmp_path):
         "x.com/a/status/1")
     assert preview_key("https://example.com/Path/") == "example.com/Path"
     assert preview_key("javascript:alert(1)") is None
+
+
+# ── The free period that starts per person (#849) ───────────────────────
+#
+# Peter, 2026-12-10 (D1-D7 in utils/free_period.py): a length, started by
+# the person in a dialog; until then only the letter and the first
+# reflection, with a limit; the old cohort date for invitations accepted
+# before. The URL map's walk is tests/test_free_period_gate.py.
+
+READY_MESSAGE = ("Welcome, Mara. Only you can read this. A question was "
+                 "prepared for you. Are you ready for it?")
+
+
+def _not_started(app, first_message=READY_MESSAGE, **kw):
+    """mara accepted her invitation with payments on: offered her period,
+    not started."""
+    app.config["PAYMENTS_ENABLED"] = True
+    # Standard's price, which the dialog names only when asked to.
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    cid = _cohort(app, **kw)
+    code = _invite(app, cid, first_message=first_message)
+    mara = _user("mara")
+    mara.plan = "free"   # what the whitelist gives while payments are on
+    _db.session.commit()
+    assert _claim(app, "mara", code).status_code == 200
+    return cid, code
+
+
+def _fp(app, who="mara"):
+    return _client(app, who).get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+
+
+def _start(app, who="mara"):
+    return _client(app, who).post("/api/free-period/start", json={})
+
+
+def _write(app, who="mara", parent_id=None):
+    return _client(app, who).post("/api/nodes/", json={
+        "content": "a note", "privacy_level": "private", "ai_usage": "chat",
+        "parent_id": parent_id})
+
+
+def _ai_reply(parent_id, text, status="completed", who="mara"):
+    """A reply of Loore's as the reply task leaves it (the task is
+    stubbed here)."""
+    from backend.utils import first_reflection as _fr
+    reply = Node(user_id=_fr._model_account("gpt-5").id, parent_id=parent_id,
+                 human_owner_id=_user(who).id, node_type="llm",
+                 llm_model="gpt-5", llm_task_status=status,
+                 privacy_level="private", ai_usage="chat")
+    reply.set_content(text)
+    _db.session.add(reply)
+    _db.session.commit()
+    return reply.id
+
+
+def _background(who="mara"):
+    uid = _user(who).id
+    eligible = {u.id for u in User.profile_eligible_query()}
+    paid = {u.id for u in User.query.filter(User.paid_features_clause())}
+    return uid in eligible, uid in paid
+
+
+def test_acceptance_offers_a_period_that_has_not_started(app):
+    _cid, code = _not_started(app)
+    mara = _user("mara")
+    assert (mara.free_period_source, mara.free_period_days) == ("cohort", 14)
+    assert mara.free_period_started_at is None
+    assert mara.plan_set_by_hand is False
+    assert mara.has_voice_mode is True   # Voice in the first reflection
+    letter = {"letter": f"/invitation/{code}", "reflection": None}
+    # The default names no price (Peter, 2026-12-13).
+    assert _fp(app) == {"state": "not_started", "days": 14,
+                        "started_at": None, "ends_at": None,
+                        "ending_soon": False,
+                        # Ended while no payment can be taken (A.201).
+                        "kept_open": False,
+                        "price": None,
+                        "source": "cohort",
+                        "paths": letter}
+    # Once the reflection is opened, its thread at its tip.
+    opened = _reflect(app)
+    assert _fp(app)["paths"]["reflection"] == \
+        f"/node/{opened['opening_node_id']}"
+    # Nothing runs for her in the background before the start.
+    assert _background() == (False, False)
+    # The other answer is one switch away.
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = True
+    assert _fp(app)["price"] == {"cents": 3000, "currency": "usd"}
+    # Everyone else: no period.
+    assert _client(app, "ben").get("/api/dashboard/").get_json()[
+        "user"]["free_period"] is None
+
+
+def test_the_cohorts_length_is_the_persons(app):
+    cid, code = _not_started(app)
+    r = _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                                  json={"free_days": 21})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["cohort"]["free_days"] == 21
+    # Not started yet: the new length reaches her.
+    assert _fp(app)["days"] == 21
+    assert _start(app).status_code == 200
+    # A period running keeps its length.
+    _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                              json={"free_days": 7})
+    mara = _user("mara")
+    assert mara.free_period_days == 21
+    assert mara.free_period_ends_at - mara.free_period_started_at == \
+        timedelta(days=21)
+    for bad in (0, 366, "x", True, 1.5, "14 days"):
+        r = _client(app, "peter").put(f"/api/admin/cohorts/{cid}",
+                                      json={"free_days": bad})
+        assert r.status_code == 400, bad
+    # A new cohort starts at the trial's days.
+    r = _client(app, "peter").post("/api/admin/cohorts",
+                                   json={"name": "January"})
+    assert r.get_json()["cohort"]["free_days"] == 14
+
+
+def test_before_the_start_only_the_letter_and_the_first_reflection_open(app):
+    _cid, code = _not_started(app)
+    c = _client(app, "mara")
+
+    def refused(r, reason=None):
+        assert r.status_code == 402, r.get_json()
+        body = r.get_json()
+        assert body["error"] == "free_period_not_started", body
+        assert body.get("reason") == reason
+        return True
+
+    # Outside: refused with the dialog's code (never "no_subscription").
+    assert refused(_write(app))
+    assert refused(c.get("/api/updates"))
+    assert refused(c.get("/api/prompts/"))
+    # What stays open: who am I, the letter, the free period's routes.
+    assert c.get("/api/dashboard/").status_code == 200
+    assert c.get("/api/cohort/me").status_code == 200
+    assert c.get(f"/api/invitation/{code}").status_code == 200
+    assert c.get("/api/free-period").status_code == 200
+    # The first reflection, by text: open, its reply asked for.
+    opened = _reflect(app)
+    root = opened["reflection_node_id"]
+    tip = opened["opening_node_id"]
+    assert c.get(f"/api/nodes/{tip}").status_code == 200
+    r = _write(app, parent_id=tip)
+    assert r.status_code == 201, r.get_json()
+    write = r.get_json()["id"]
+    r = c.post(f"/api/nodes/{write}/llm", json={"source_mode": "textmode"})
+    assert r.status_code in (200, 202), r.get_json()
+    # A second live reply under the same write is not asked for (the app
+    # answers SubscriptionRequired with its code).
+    from backend.utils.subscriptions import SubscriptionRequired
+    with pytest.raises(SubscriptionRequired) as raised:
+        c.post(f"/api/nodes/{write}/llm", json={"source_mode": "textmode"})
+    assert raised.value.code == "free_period_not_started"
+    # Another thread of hers is outside.
+    other = Node(user_id=_user("mara").id, human_owner_id=_user("mara").id,
+                 node_type="user", privacy_level="private", ai_usage="chat")
+    other.set_content("elsewhere")
+    _db.session.add(other)
+    _db.session.commit()
+    assert refused(c.get(f"/api/nodes/{other.id}"))
+    assert refused(_write(app, parent_id=other.id))
+    # Voice opens for the first reflection.
+    assert _client(app, "mara").post(
+        "/api/cohort/reflection/start", json={"mode": "voice"}
+    ).status_code == 200
+    assert c.get(f"/api/nodes/{root}").status_code == 200
+
+
+def test_start_is_once_and_opens_the_rest(app):
+    _not_started(app)
+    c = _client(app, "mara")
+    assert c.post("/api/free-period/start", data="x").status_code == 400
+    r = _start(app)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["started"] is True
+    fp = body["free_period"]
+    assert fp["state"] == "running" and fp["days"] == 14
+    mara = _user("mara")
+    started = mara.free_period_started_at
+    assert mara.free_period_ends_at == started + timedelta(days=14)
+    again = _start(app).get_json()
+    assert again["started"] is False
+    assert _user("mara").free_period_started_at == started
+    assert _write(app).status_code == 201
+    assert _background() == (True, True)
+    assert _user("mara").plan_set_by_hand is True
+    assert _fp(app)["state"] == "running"
+
+
+def test_start_is_refused_where_no_period_applies(app):
+    # No invitation.
+    app.config["PAYMENTS_ENABLED"] = True
+    r = _start(app, "eve")
+    assert r.status_code == 409 and r.get_json()["code"] == "free_period_none"
+    # Payments off: nothing here changes what an account can do.
+    _not_started(app)
+    app.config["PAYMENTS_ENABLED"] = False
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    assert _start(app).get_json()["code"] == "free_period_none"
+    # The flag off: the routes are not there.
+    app.config["COHORT_V1"] = False
+    assert _start(app).status_code == 404
+    assert "free_period" not in _client(app, "mara").get(
+        "/api/dashboard/").get_json()["user"]
+
+
+def test_an_account_with_access_of_its_own_is_never_held(app):
+    _, code = _not_started(app)
+    mara = _user("mara")
+    mara.plan = "alpha"   # what an invited account has with payments off
+    # An alpha tester in use before the letter (review of PR 916): the
+    # alpha plan is its own access, and the alpha testers' month comes
+    # later; never held.
+    _inv(code).account_prepared = False
+    _db.session.commit()
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    assert _user("mara").plan == "alpha"
+    # One that came in by its letter while the rules were off: its
+    # letter's free period, at its next request (the start dialog).
+    _inv(code).account_prepared = True
+    _db.session.commit()
+    assert _fp(app)["state"] == "not_started"
+    assert _user("mara").plan == "free"
+    mara = _user("mara")
+    mara.plan = "alpha"
+    _inv(code).account_prepared = False
+    _db.session.commit()
+    mara = _user("mara")
+    mara.plan = "free"
+    mara.subscription_level = "standard"
+    mara.subscription_status = "active"
+    _db.session.commit()
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+
+
+def test_the_period_ends_with_the_subscribe_gate_and_no_second_trial(app):
+    _not_started(app)
+    _start(app)
+    mara = _user("mara")
+    mara.free_period_started_at -= timedelta(days=15)
+    mara.free_period_ends_at = datetime.utcnow() - timedelta(minutes=1)
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    r = _write(app)
+    assert r.status_code == 402 and r.get_json()["error"] == "no_subscription"
+    user = _client(app, "mara").get("/api/dashboard/").get_json()["user"]
+    assert user["free_period"]["state"] == "ended"
+    assert user["subscription"]["state"] == "none"
+    # The free period was the trial (Peter, 2026-11-30): none on top.
+    assert user["subscription"]["trial_available"] is False
+    from backend.utils.stripe_billing import checkout_session_params
+    app.config["SUBSCRIPTION_TRIAL_DAYS"] = 14
+    params = checkout_session_params(_user("mara"), "standard", "price_x",
+                                     app.config)
+    assert "trial_period_days" not in params["subscription_data"]
+    r = _start(app)
+    assert r.status_code == 409 and r.get_json()["code"] == "free_period_ended"
+    assert _background() == (False, False)
+
+
+def test_close_ends_the_free_period_started_or_not(app):
+    cid, code = _not_started(app)
+    _start(app)
+    assert _write(app).status_code == 201
+    _client(app, "peter").post(
+        f"/api/admin/cohorts/{cid}/invitations/{_inv(code).id}/close")
+    r = _write(app)
+    assert r.status_code == 402 and r.get_json()["error"] == "no_subscription"
+    assert _fp(app) is None
+    assert _background() == (False, False)
+
+
+def test_the_ceiling_counts_from_the_start(app):
+    from backend.utils import spend
+    app.config["SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD"] = 30.0
+    _not_started(app)
+    mara = _user("mara")
+    assert spend.cohort_free_since(mara) is None
+    assert not spend.under_trial_ceiling(mara)
+    # The first reflection's cost before the start does not count.
+    _spend(mara.id, 25, datetime.utcnow() - timedelta(minutes=5))
+    _start(app)
+    mara = _user("mara")
+    assert spend.trial_ceiling_start(mara) == mara.free_period_started_at
+    assert spend.trial_limit_usd(mara, app.config) == 30.0
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert not spend.user_is_capped(_user("mara"))
+    _spend(mara.id, 31, datetime.utcnow() + timedelta(seconds=1))
+    spend.enforce_user_spend_cap(mara.id, app.config,
+                                 send_email=lambda **kw: None)
+    _db.session.expire_all()
+    assert spend.user_is_capped(_user("mara"))
+    assert spend.cap_lifts_with_founder(_user("mara"))
+
+
+def test_invitations_accepted_before_keep_their_cohorts_date(app):
+    """D7: an account offered no period of its own (accepted before #849)
+    is let in by its cohort's Free until, as before; no dialog."""
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    mara = _user("mara")
+    mara.plan = "free"
+    _db.session.commit()
+    assert _claim_by_date(app, "mara", code).status_code == 200
+    assert _fp(app) is None
+    assert _write(app).status_code == 201
+    assert _background() == (True, True)
+    r = _client(app, "peter").get(f"/api/admin/cohorts/{cid}/invitations")
+    row = r.get_json()["invitations"][0]
+    assert row["free_period"]["state"] == "by_date"
+    cohort = _db.session.get(Cohort, cid)
+    cohort.free_until = date.today() - timedelta(days=1)
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    assert _write(app).get_json()["error"] == "no_subscription"
+
+
+# The first reflection's limit (D4, O2).
+
+def _reflection_at_question(app, first_message=READY_MESSAGE):
+    """mara opened her first reflection, said she is ready, and Loore's
+    reply said the question. Returns (root id, the question reply)."""
+    _not_started(app, first_message=first_message)
+    opened = _reflect(app)
+    yes = _write(app, parent_id=opened["opening_node_id"]).get_json()["id"]
+    return opened["reflection_node_id"], _ai_reply(yes, QUESTION)
+
+
+def _turns(app, parent, n):
+    """n turns of mara's, each answered."""
+    for _ in range(n):
+        r = _write(app, parent_id=parent)
+        assert r.status_code == 201, r.get_json()
+        parent = _ai_reply(r.get_json()["id"], "An answer.")
+    return parent
+
+
+def test_the_limit_defaults_are_five_turns_and_two_recorded_hours(app):
+    from backend.utils import free_period as fp
+    from backend.config import Config
+    assert Config.FIRST_REFLECTION_TURNS == 5
+    assert Config.FIRST_REFLECTION_AUDIO_MINUTES == 120
+    # The fallbacks, when the config holds nothing.
+    saved = {k: app.config.pop(k, None) for k in (
+        "FIRST_REFLECTION_TURNS", "FIRST_REFLECTION_AUDIO_MINUTES")}
+    try:
+        assert fp.turn_limit() == 5
+        assert fp.audio_limit_seconds() == 120 * 60
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                app.config[k] = v
+
+
+def test_turns_count_after_the_first_write(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+    mara = _user("mara")
+    usage = fp.reflection_usage(mara)
+    # Her "yes" to "are you ready?" does not count.
+    assert (usage.turns, usage.reached) == (0, False)
+    tip = _turns(app, asked, fp.turn_limit() - 1)
+    assert fp.reflection_usage(_user("mara")).turns_left == 1
+    # The last turn's reply is asked for and closes the reflection.
+    r = _write(app, parent_id=tip)
+    assert r.status_code == 201
+    last = r.get_json()["id"]
+    r = _client(app, "mara").post(f"/api/nodes/{last}/llm",
+                                  json={"source_mode": "textmode"})
+    assert r.status_code in (200, 202), r.get_json()
+    inv = CohortInvitation.query.first()
+    assert inv.reflection_limit_at is not None
+    closing = _ai_reply(last, "Thank you. The rest opens with your free "
+                              "period.")
+    # A turn past the limit is refused, with the limit's reason; the thread
+    # stays readable.
+    r = _write(app, parent_id=closing)
+    assert r.status_code == 402
+    assert r.get_json() == {"error": "free_period_not_started",
+                            "reason": "first_reflection_limit",
+                            "message": fp.LIMIT_MESSAGE}
+    c = _client(app, "mara")
+    assert c.get(f"/api/nodes/{closing}").status_code == 200
+    body = c.get("/api/free-period").get_json()
+    assert body["reflection"]["usage"]["limit_reached"] is True
+    assert body["reflection"]["open"]["text"] == f"/node/{closing}"
+    # Started: the reflection goes on, without a limit.
+    _start(app)
+    assert _write(app, parent_id=closing).status_code == 201
+    assert c.get("/api/free-period").get_json()["reflection"][
+        "usage"] is None
+
+
+def test_an_opening_that_asked_the_question_counts_from_the_first_turn(app):
+    from backend.utils import free_period as fp
+    # FIRST_MESSAGE ends with the question itself (rows from before the
+    # "are you ready" rule).
+    _not_started(app, first_message=FIRST_MESSAGE)
+    opened = _reflect(app)
+    _turns(app, opened["opening_node_id"], 1)
+    assert fp.reflection_usage(_user("mara")).turns == 1
+
+
+def test_a_late_question_never_lowers_the_count(app):
+    """The person talks before the question comes: those turns count
+    (the count only grows)."""
+    from backend.utils import free_period as fp
+    _not_started(app)
+    opened = _reflect(app)
+    tip = _turns(app, opened["opening_node_id"], 3)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    late = _ai_reply(_db.session.get(Node, tip).parent_id, QUESTION)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+    _turns(app, late, 1)
+    assert fp.reflection_usage(_user("mara")).turns == 3
+
+
+def test_a_long_entry_in_parts_is_one_turn(app):
+    """Before the start, one write in the first reflection is at most the
+    node cap (100,000 characters, what the apps send in one entry): a
+    longer one is refused, not saved as a chain of parts. A chain of parts
+    there (utils/node_split) still counts as one turn, and its reply goes
+    under its last part as for any turn."""
+    from datetime import datetime as _dt
+    from backend.utils import free_period as fp
+    from backend.utils.node_split import NODE_CHAR_CAP, PART_STEP
+    _root, asked = _reflection_at_question(app)
+    r = _client(app, "mara").post("/api/nodes/", json={
+        "content": "word " * (NODE_CHAR_CAP // 5 * 2 + 10),
+        "privacy_level": "private", "ai_usage": "chat", "parent_id": asked})
+    assert r.status_code == 400, r.get_json()
+    assert r.get_json()["code"] == "first_reflection_entry_too_long"
+    mara = _user("mara")
+    start, parent = _dt.utcnow(), asked
+    for i in range(3):
+        part = Node(user_id=mara.id, human_owner_id=mara.id,
+                    parent_id=parent, node_type="user",
+                    privacy_level="private", ai_usage="chat",
+                    created_at=start + i * PART_STEP)
+        part.set_content("word " * 100)
+        _db.session.add(part)
+        _db.session.commit()
+        parent = part.id
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 1
+    tip = max(n.id for n in Node.query.filter(
+        Node.node_type == "user", Node.id > asked))
+    assert fp.reply_allowed(_user("mara"), tip)
+
+
+def test_without_the_question_every_turn_after_the_first_counts(app):
+    from backend.utils import free_period as fp
+    _not_started(app)
+    opened = _reflect(app)
+    _turns(app, opened["opening_node_id"], 3)
+    assert fp.reflection_usage(_user("mara")).turns == 2
+
+
+def test_recorded_minutes_reach_the_limit(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+
+    def recorded(node_id, seconds):
+        # The transcription's cost rows, as the transcription task writes
+        # them (the real finalize: test_free_period_recorded_time.py).
+        for s in seconds:
+            _db.session.add(APICostLog(
+                user_id=_user("mara").id, model_id="gpt-4o-transcribe",
+                request_type="transcription", audio_duration_seconds=s,
+                cost_microdollars=1))
+        _db.session.commit()
+    r = _write(app, parent_id=asked)
+    node = _db.session.get(Node, r.get_json()["id"])
+    limit = fp.audio_limit_seconds()
+    recorded(node.id, [limit - 60.0])
+    assert not fp.reflection_usage(_user("mara")).reached
+    reply = _ai_reply(node.id, "An answer.")
+    node2 = _db.session.get(Node, _write(app, parent_id=reply).get_json()[
+        "id"])
+    recorded(node2.id, [61.0])
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == 2 and usage.reached
+    reply2 = _ai_reply(node2.id, "Closing.")
+    r = _write(app, parent_id=reply2)
+    assert r.status_code == 402
+    assert r.get_json()["reason"] == "first_reflection_limit"
+    app.config["FIRST_REFLECTION_AUDIO_MINUTES"] = limit // 60 + 60
+    assert _write(app, parent_id=reply2).status_code == 201
+
+
+def test_the_model_is_told_the_limit_and_when_to_close(app):
+    from backend.utils import free_period as fp
+    _root, asked = _reflection_at_question(app)
+    mara = _user("mara")
+    # Before any counted turn: nothing.
+    assert fp.reflection_note(mara.id, asked) is None
+    tip = asked
+    notes = []
+    limit = fp.turn_limit()
+    for _ in range(limit):
+        w = _write(app, parent_id=tip).get_json()["id"]
+        notes.append(fp.reflection_note(mara.id, w))
+        tip = _ai_reply(w, "An answer.")
+    assert notes[0] == fp.LIMIT_NOTE_TURNS.format(left=limit - 1)
+    assert notes[limit - 3] == fp.LIMIT_NOTE_TURNS.format(left=2)
+    assert notes[limit - 2] == fp.LIMIT_NOTE_ONE
+    assert notes[limit - 1] == fp.LIMIT_NOTE_LAST
+    assert "close the reflection" in notes[-1]
+    assert "free period" in notes[-1]
+    # Outside the reflection, or once started: no note.
+    assert fp.reflection_note(_user("ben").id, tip) is None
+    _start(app)
+    assert fp.reflection_note(mara.id, tip) is None
+
+
+def test_says_question_matches_the_words_not_the_punctuation():
+    from backend.utils.free_period import says_question
+    q = "What would you build if nobody watched?"
+    assert says_question("What would you build, if nobody watched", q)
+    assert says_question("So: what would you build if nobody watched?", q)
+    assert not says_question("Are you ready for the question?", q)
+    assert not says_question("", q)
+    assert not says_question("short", "short")
+
+
+def test_the_founder_sees_each_persons_period_and_the_funnel(app):
+    cid, code = _not_started(app)
+    c = _client(app, "peter")
+    row = c.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"][0]
+    assert row["free_period"] == {"state": "not_started", "days": 14,
+                                  "started_at": None, "ends_at": None}
+    funnel = c.get(f"/api/admin/cohorts/{cid}").get_json()["cohort"]["funnel"]
+    assert funnel == {"invitations": 1, "opened": 1, "signed_in": 1,
+                      "reflection_started": 0, "reflection_finished": 0,
+                      "free_period_started": 0}
+    _reflect(app)
+    _start(app)
+    row = c.get(f"/api/admin/cohorts/{cid}/invitations").get_json()[
+        "invitations"][0]
+    assert row["free_period"]["state"] == "running"
+    assert row["free_period"]["ends_at"]
+    funnel = c.get(f"/api/admin/cohorts/{cid}").get_json()["cohort"]["funnel"]
+    assert funnel["reflection_started"] == 1
+    assert funnel["free_period_started"] == 1
+    # Times and counts only: nothing of the reflection.
+    assert set(row["free_period"]) == {"state", "days", "started_at",
+                                       "ends_at"}
+
+
+def test_replies_before_the_start_are_limited_to_the_persons_own_turns(app):
+    """Before the start a reply is asked for only under the reflection's
+    root or one of the person's own writes in it, one live reply under
+    each, and none under a write made once the limit was reached."""
+    from backend.utils import free_period as fp
+    from backend.utils.subscriptions import ai_replies_allowed
+    _root, asked = _reflection_at_question(app)
+    opened = CohortInvitation.query.first()
+    root, opening = opened.reflection_node_id, opened.reflection_reply_node_id
+    mara = _user("mara")
+
+    def allowed(parent, reply_id=None):
+        return ai_replies_allowed(_user("mara"), parent_id=parent,
+                                  reply_id=reply_id)
+    # Under Loore's own replies (the opening, the question, a closing):
+    # never, whatever else waits for a reply.
+    w = _write(app, parent_id=asked).get_json()["id"]
+    for target in (opening, asked):
+        assert not allowed(target), target
+    # Under the root: only while it holds no live reply (the first message
+    # is there).
+    assert not allowed(root)
+    # Under her own write: once; a failed one may be asked for again.
+    assert allowed(w)
+    failed = _ai_reply(w, "", status="failed")
+    assert allowed(w)
+    live = _ai_reply(w, "An answer.")
+    assert not allowed(w)
+    # Its own run (the task's check) does not count itself.
+    assert allowed(w, reply_id=live)
+    assert failed
+    # Not in her thread, or not hers: never.
+    assert not allowed(999999)
+    ben = _user("ben")
+    ben.plan = "free"
+    _db.session.commit()
+    assert not ai_replies_allowed(_user("ben"), parent_id=w)
+    # The limit: the turns up to it, then a write made after it (as a
+    # recording under way when it was reached would leave) gets no reply.
+    limit = fp.turn_limit()
+    tip = _turns(app, live, limit - 1)
+    usage = fp.reflection_usage(_user("mara"))
+    assert usage.turns == limit and usage.reached
+    late = Node(user_id=mara.id, human_owner_id=mara.id, parent_id=tip,
+                node_type="user", privacy_level="private", ai_usage="chat")
+    late.set_content("after the limit")
+    _db.session.add(late)
+    _db.session.commit()
+    assert not allowed(late.id)
+    # The last turn's own reply (it closes the reflection) was allowed
+    # before it existed.
+    last_turn = _db.session.get(Node, tip).parent_id
+    assert allowed(last_turn, reply_id=tip)
+
+
+def test_one_free_run_per_account(app):
+    """An account that had a subscription's trial (or an alpha tester's
+    month, or a payment) is not offered free days to start, and an
+    account that started its free days gets no card trial after them."""
+    from backend.utils import free_period as fp
+    for used in ({"subscription_trial_used": True},
+                 {"subscription_trial_start": datetime.utcnow()},
+                 {"subscription_ever_paid": True},
+                 {"alpha_free_granted_at": datetime.utcnow()}):
+        _db.session.rollback()
+        mara = _user("mara")
+        if mara is None:
+            _not_started(app)
+            mara = _user("mara")
+        for key in ("subscription_trial_used", "subscription_trial_start",
+                    "subscription_ever_paid", "alpha_free_granted_at"):
+            setattr(mara, key, False if key.endswith(("_used", "_paid"))
+                    else None)
+        for key, value in used.items():
+            setattr(mara, key, value)
+        _db.session.commit()
+        ch.forget_cohort_cache()
+        r = _start(app)
+        assert r.status_code == 409, used
+        assert r.get_json()["code"] == "free_period_used", used
+        assert not fp.start(_user("mara"))
+        assert _fp(app) is None, used
+        assert _user("mara").free_period_started_at is None
+    # The other way round: free days started, then no card trial.
+    mara = _user("mara")
+    for key in ("subscription_trial_used", "subscription_ever_paid"):
+        setattr(mara, key, False)
+    mara.subscription_trial_start = None
+    mara.alpha_free_granted_at = None
+    _db.session.commit()
+    ch.forget_cohort_cache()
+    assert _start(app).status_code == 200
+    from backend.utils.stripe_billing import checkout_session_params
+    app.config["SUBSCRIPTION_TRIAL_DAYS"] = 14
+    params = checkout_session_params(_user("mara"), "standard", "price_x",
+                                     app.config)
+    assert "trial_period_days" not in params["subscription_data"]
+    assert "trial_end" not in params["subscription_data"]
+
+
+def test_the_reflections_prompt_says_what_the_period_costs(app):
+    """The prompt's line on cost, filled when the thread is made: with
+    payments on, the period the person starts, its days and the price the
+    dialog names (O1); off, the line as it was (no price goes live
+    before the Beta)."""
+    from backend.utils import free_period as fp
+    app.config["SUBSCRIPTION_PRICE_CENTS_STANDARD"] = 3000
+    app.config["PAYMENTS_ENABLED"] = False
+    off = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert fp.COST_LINE_WITHOUT_PAYMENTS in off
+    assert "$" not in off and "{free_period_cost}" not in off
+    app.config["PAYMENTS_ENABLED"] = True
+    on = ch.reflection_prompt_text("Peter", LETTER, QUESTION, free_days=21)
+    assert "starts their free period" in on and "21 days" in on
+    # The default names no price (Peter, 2026-12-13).
+    assert "$" not in on
+    assert "when they end, it offers a subscription" in on
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = True
+    priced = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert "$30 a month plus tax where it applies" in priced
+    app.config["FREE_PERIOD_DIALOG_SHOWS_PRICE"] = False
+    plain = ch.reflection_prompt_text("Peter", LETTER, QUESTION)
+    assert "$" not in plain and "14 days" in plain
+    assert "tells them the price" not in plain
+
+
+# ── A prepared account on "alpha" gets the free period (#849, A.180) ────
+#
+# An account prepared while payments were off was made on the "alpha"
+# plan (models._default_plan). Invited and accepted after payments are on,
+# it would have access of its own and no free period. When the founder
+# adds the invitation, Loore records whether nobody had signed in to the
+# account yet (prepared_accounts.is_prepared); at the acceptance, with
+# payments on, such an account still on "alpha" (no alpha month, not an
+# admin) moves to "free" before its free period is offered. The alpha
+# testers' month is not given to it either.
+
+def _prepared(app, name="dana", plan="alpha", approved=True):
+    """An account prepared ahead of its owner (a pre-fill while payments
+    were off): on *plan*, never signed in to; approved or still waiting
+    for the admin's approval."""
+    user = User(username=name, twitter_id=X_IDS[name], twitter_handle=name,
+                approved=approved, plan=plan, default_ai_usage="chat")
+    _db.session.add(user)
+    _db.session.commit()
+    return user
+
+
+def _alpha_month_running():
+    """The alpha testers' month has been given (another account has it)."""
+    now = datetime.utcnow()
+    tester = User(username="tester", approved=True, plan="free",
+                  alpha_free_granted_at=now,
+                  alpha_free_start=now - timedelta(days=1),
+                  alpha_free_until=now + timedelta(days=29))
+    _db.session.add(tester)
+    _db.session.commit()
+    return tester
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_prepared_alpha_account_gets_the_dialog_and_the_days(app, approved):
+    dana = _prepared(app, approved=approved)
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    _alpha_month_running()
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    inv = _inv(code)
+    assert inv.account_prepared is True
+    # Not swept into the alpha testers' month at the invitation: it leaves
+    # "alpha" there, with payments on.
+    dana = _user("dana")
+    assert dana.alpha_free_granted_at is None and dana.plan == "free"
+    assert _claim(app, "dana", code).status_code == 200
+    dana = _user("dana")
+    assert dana.plan == "free"
+    fp = _client(app, "dana").get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+    assert fp["state"] == "not_started" and fp["days"] == 14
+    # The gate holds it until the start; then it is in.
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.get_json()["error"] == "free_period_not_started"
+    assert _client(app, "dana").post("/api/free-period/start",
+                                     json={}).status_code == 200
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.status_code == 201
+
+
+def test_an_account_someone_used_keeps_its_plan(app):
+    ben = _user("ben")   # signed in before: a last-seen on record
+    ben.last_seen_at = datetime.utcnow()
+    ben.plan = "alpha"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="ben")
+    assert _inv(code).account_prepared is False
+    assert _claim(app, "ben", code).status_code == 200
+    ben = _user("ben")
+    assert ben.plan == "alpha"
+    assert _client(app, "ben").get("/api/dashboard/").get_json()[
+        "user"]["free_period"] is None
+
+
+def test_with_payments_off_nothing_moves(app):
+    _prepared(app)
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    assert _inv(code).account_prepared is True
+    assert _claim(app, "dana", code).status_code == 200
+    assert _user("dana").plan == "alpha"
+
+
+def test_the_alpha_month_command_leaves_prepared_accounts_out(app):
+    from backend.utils.subscriptions import alpha_free_month_candidates
+    dana = _prepared(app)
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    names = {u.username for u in alpha_free_month_candidates()}
+    assert "chidi" in names
+    assert dana.username not in names
+
+
+# One rule for prepared accounts on "alpha" (A.180, second round): with
+# payments on, an approved account prepared ahead of its owner that nobody
+# has signed in to, on "alpha" without an alpha month and not an admin,
+# moves to "free": when the founder adds an invitation for it, in the
+# alpha-month command, when it is let in later (convert_if_alpha), and at
+# the first sign-in to it. An account someone used is never moved.
+
+def _x_sign_in_end(app, name):
+    """The end of an X sign-in to *name*'s account (routes/auth)."""
+    from backend.routes.auth import _finish_x_sign_in
+    with app.test_request_context("/auth/x/callback"):
+        _finish_x_sign_in(_user(name), False, None, name)
+
+
+def test_an_invited_prepared_account_never_keeps_alpha(app):
+    """Invited with payments on, signed in, never accepting: the account
+    is not let in on "alpha" (it has the subscribe page)."""
+    _prepared(app)
+    app.config["PAYMENTS_ENABLED"] = True
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")
+    assert _inv(code).account_prepared is True
+    assert _user("dana").plan == "free"
+    r = _client(app, "dana").post("/api/nodes/", json={
+        "content": "x", "privacy_level": "private", "ai_usage": "chat"})
+    assert r.status_code == 402
+    assert r.get_json()["error"] == "no_subscription"
+
+
+def test_the_first_sign_in_to_a_prepared_account_leaves_alpha(app):
+    _prepared(app)
+    app.config["PAYMENTS_ENABLED"] = True
+    _x_sign_in_end(app, "dana")
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    # Its owner signed in: not again, and nothing else moves.
+    dana.plan = "alpha"
+    _db.session.commit()
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "alpha"
+
+
+def test_an_account_someone_used_is_never_moved(app):
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    _x_sign_in_end(app, "chidi")
+    assert _user("chidi").plan == "alpha"
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="chidi")
+    assert _inv(code).account_prepared is False
+    assert _user("chidi").plan == "alpha"
+    from backend.utils.prepared_accounts import leave_alpha
+    assert not leave_alpha(_user("chidi"))
+
+
+def test_with_payments_off_the_sign_in_moves_nothing(app):
+    _prepared(app)
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "alpha"
+
+
+def test_the_alpha_month_command_moves_prepared_accounts_to_free(app):
+    from backend.billing_cli import alpha_free_month_command
+    app.config["PAYMENTS_ENABLED"] = True
+    _prepared(app)
+    chidi = _user("chidi")
+    chidi.plan = "alpha"
+    chidi.last_seen_at = datetime.utcnow()
+    # ben has signed in before too (the fixture's accounts never did).
+    _user("ben").last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    result = app.test_cli_runner().invoke(
+        alpha_free_month_command, ["--start", "2026-12-20", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert ("1 prepared account(s) nobody has signed in to move to the "
+            "free plan without the month:\n  dana\n") in result.output
+    dana, chidi = _user("dana"), _user("chidi")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    assert chidi.plan == "free" and chidi.alpha_free_granted_at is not None
+
+
+def test_let_in_later_a_prepared_account_gets_no_alpha_month(app):
+    from backend.utils.subscriptions import convert_if_alpha
+    app.config["PAYMENTS_ENABLED"] = True
+    _alpha_month_running()
+    dana = _prepared(app)
+    assert convert_if_alpha(dana) is False
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+
+
+def test_an_invitation_from_before_is_covered_by_the_first_sign_in(app):
+    """account_prepared NULL (an invitation from before A.180): the claim
+    cannot tell, so it moves nothing; the first sign-in with payments on
+    did it already."""
+    _prepared(app)
+    cid = _cohort(app)
+    code = _invite(app, cid, handle="dana")   # payments off: stays alpha
+    inv = _inv(code)
+    inv.account_prepared = None
+    _db.session.commit()
+    assert _user("dana").plan == "alpha"
+    app.config["PAYMENTS_ENABLED"] = True
+    app.config.setdefault("SUBSCRIPTION_PRICE_CENTS_STANDARD", 3000)
+    _x_sign_in_end(app, "dana")
+    assert _user("dana").plan == "free"
+    assert _claim(app, "dana", code).status_code == 200
+    fp = _client(app, "dana").get("/api/dashboard/").get_json()[
+        "user"]["free_period"]
+    assert fp["state"] == "not_started"
+
+
+# Every sign-in finisher asks the rule (A.180, third round): the email
+# link (web and iPhone; the invite question's email branch finishes the
+# same way) and a restore, as the X sign-in; and an account not approved
+# yet moves at its owner's first sign-in, so a later approval finds
+# "free".
+
+def _email_sign_in_end(app, name, email):
+    """The end of an email-link sign-in to *name*'s account."""
+    from backend.routes.auth import _finish_email_sign_in
+    with app.test_request_context("/auth/magic-link/verify"):
+        _finish_email_sign_in(_user(name), email, None, None)
+
+
+def test_an_email_sign_in_to_a_prepared_account_leaves_alpha(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None
+    # The sign-in was recorded after the move: not prepared any more.
+    from backend.utils.prepared_accounts import is_prepared
+    assert not is_prepared(dana)
+
+
+def test_an_email_sign_in_with_payments_off_moves_nothing(app):
+    dana = _prepared(app)
+    dana.email = "dana@example.com"
+    _db.session.commit()
+    _email_sign_in_end(app, "dana", "dana@example.com")
+    assert _user("dana").plan == "alpha"
+
+
+def test_a_restore_sign_in_to_a_prepared_account_leaves_alpha(
+        app, monkeypatch):
+    import time
+    from flask import session
+    from backend.routes import account_deletion as acc
+    dana = _prepared(app)
+    dana.deleted_at = datetime.utcnow()
+    _db.session.commit()
+    app.config["PAYMENTS_ENABLED"] = True
+
+    def restore_account(user):
+        user.deleted_at = None
+        _db.session.commit()
+        return True
+    monkeypatch.setattr(acc, "restore_account", restore_account)
+    with app.test_request_context("/api/account/restore", method="POST"):
+        session[acc.RESTORE_SESSION_KEY] = {"user_id": dana.id,
+                                            "at": time.time()}
+        response = acc.restore()
+        assert response[1] == 200
+    assert _user("dana").plan == "free"
+
+
+def test_a_prepared_account_approved_after_its_first_sign_in_is_free(app):
+    """Not approved yet when its owner first signs in: it moves then, and
+    the admin's approval later finds "free" (no alpha month)."""
+    from backend.utils.subscriptions import convert_if_alpha
+    app.config["PAYMENTS_ENABLED"] = True
+    _alpha_month_running()
+    _prepared(app, approved=False)
+    _x_sign_in_end(app, "dana")
+    dana = _user("dana")
+    assert dana.plan == "free"
+    dana.approved = True
+    convert_if_alpha(dana)
+    _db.session.commit()
+    dana = _user("dana")
+    assert dana.plan == "free" and dana.alpha_free_granted_at is None

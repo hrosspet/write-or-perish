@@ -5,6 +5,7 @@ import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { parseNodeLink, fetchNodeTitle, cachedNodeTitle } from '../utils/nodeLinks';
 import { classifyImageSource } from '../utils/markdownImages';
 import { normalizeLinkedImages } from '../utils/markdownLinkedImages';
+import { checklistRefs } from '../utils/markdown';
 import CopyButton from './CopyButton';
 
 /**
@@ -221,7 +222,9 @@ const toggleBaseStyle = {
 };
 
 function MarkdownListItem({ node, children: liChildren, ...props }) {
-  const { onCheckboxToggle, onAddTask, addingAfter, setAddingAfter } = React.useContext(MarkdownContext);
+  const {
+    onCheckboxToggle, onAddTask, addingAfter, setAddingAfter, checklistRefs: refs,
+  } = React.useContext(MarkdownContext);
   const isTask = props.className === 'task-list-item';
 
   if (!isTask) {
@@ -240,14 +243,35 @@ function MarkdownListItem({ node, children: liChildren, ...props }) {
   }
 
   const itemText = (onCheckboxToggle || onAddTask) ? extractText(liChildren).trim() : null;
+  // Which line of the text this item is: its checklist key, which line with
+  // that key it is and how many there are (checklistRefs), so a tick changes
+  // only this line when other lines have the same text. react-markdown
+  // always gives a position; without one the item is named by its text alone
+  // (every line with that text, the rule before 2026-12-08). An item whose
+  // line is not a `- [ ]` line of the text (`* [ ]`, `1. [ ]`, inside a
+  // quote block) is not tickable: no edit could find that line, and naming
+  // it by its text would tick another line with the same text.
+  const start = node && node.position && node.position.start;
+  const offset = start && typeof start.offset === 'number' ? start.offset : null;
+  const ref = offset !== null && refs ? refs.get(offset) : undefined;
+  const toggle = !onCheckboxToggle ? null
+    : ref ? (isChecked) => onCheckboxToggle(ref.key, isChecked, ref.occurrence, ref.count)
+      : offset === null ? (isChecked) => onCheckboxToggle(itemText, isChecked)
+        : null;
+  // The row "+" names its row the same way; on a row that is not a `- [ ]`
+  // line it keeps the text rule (insertItemAfter also finds `* ` rows).
+  const addAfter = (t) => (ref
+    ? onAddTask(ref.key, t, ref.occurrence, ref.count)
+    : onAddTask(itemText, t));
+  const rowId = ref ? `${ref.occurrence}:${ref.key}` : offset !== null ? `@${offset}` : `:${itemText}`;
   const { children: filteredChildren } = replaceCheckboxes(
     liChildren,
     (isChecked) => {
-      const interactive = !!onCheckboxToggle;
+      const interactive = !!toggle;
       const handlers = interactive ? {
         onClick: (e) => {
           e.preventDefault();
-          onCheckboxToggle(itemText, isChecked);
+          toggle(isChecked);
         },
         role: 'checkbox',
         'aria-checked': isChecked,
@@ -255,7 +279,7 @@ function MarkdownListItem({ node, children: liChildren, ...props }) {
         onKeyDown: (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onCheckboxToggle(itemText, isChecked);
+            toggle(isChecked);
           }
         },
       } : {};
@@ -298,8 +322,8 @@ function MarkdownListItem({ node, children: liChildren, ...props }) {
             className="loore-add-task"
             title="Add an item below"
             aria-label="Add an item below"
-            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); setAddingAfter(itemText); }}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); setAddingAfter(itemText); }}
+            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); setAddingAfter(rowId); }}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); setAddingAfter(rowId); }}
             style={{
               background: 'none',
               border: 'none',
@@ -315,9 +339,9 @@ function MarkdownListItem({ node, children: liChildren, ...props }) {
         )}
       </span>
       {nestedLists}
-      {addable && addingAfter === itemText && (
+      {addable && addingAfter === rowId && (
         <AddTaskInput
-          onSubmit={(t) => { onAddTask(itemText, t); setAddingAfter(null); }}
+          onSubmit={(t) => { addAfter(t); setAddingAfter(null); }}
           onCancel={() => setAddingAfter(null)}
         />
       )}
@@ -468,8 +492,16 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
  *   children: markdown string
  *   style: optional style object applied to the outer <div>
  *   paragraphMargin: optional margin for <p> elements (default: "0.5em 0")
- *   onCheckboxToggle: optional callback(lineText, currentChecked) for clickable checkboxes
- *   onAddTask: optional callback(afterItemText, newText) — enables the per-row hover "+"
+ *   onCheckboxToggle: optional callback(key, currentChecked, occurrence, count)
+ *     for clickable checkboxes: the clicked line is the `occurrence`-th of the
+ *     `count` checklist lines whose label (inline markdown stripped) is
+ *     `key`; pass them on to tickEdit / toggleCheckbox (utils/markdown.js)
+ *   onAddTask: optional callback(afterKey, newText, occurrence, count) —
+ *     enables the per-row hover "+"; the row is named as for onCheckboxToggle
+ *   checklistText, checklistOffset: when `children` is a piece of a longer
+ *     text that ticks edit (QuotedContent's pieces between quotes), that
+ *     text and where the piece starts in it, so occurrences count its lines
+ *     above the piece too
  *   onInternalLinkClick: optional callback(href) for app-internal links
  *     (href starting with "/"). When set, those links suppress the default
  *     new-tab behavior and hand navigation to the caller — e.g. the updates
@@ -492,14 +524,28 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
 // rehypePlugins: extra rehype plugins (the first letters' letter page
 // wraps its words to write them out one by one, and turns its notes into
 // spans).
-const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false, rehypePlugins }) => {
+const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false, rehypePlugins, checklistText, checklistOffset = 0 }) => {
   const [addingAfter, setAddingAfter] = React.useState(null);
   // MarkdownBody renders inside the app's BrowserRouter, but unit tests and
   // any future router-less host must not crash on useNavigate.
   const inRouter = useInRouterContext();
+  // Clips saved before extension 0.1.2 hold broken linked images.
+  const source = React.useMemo(() => normalizeLinkedImages(children), [children]);
+  // Which checklist line each rendered task item is, by where it starts in
+  // `source` (react-markdown's positions refer to the string it parsed).
+  const interactive = !!(onCheckboxToggle || onAddTask);
+  const refs = React.useMemo(
+    () => (interactive
+      ? checklistRefs(source, children, checklistText === undefined ? children : checklistText, checklistOffset)
+      : null),
+    [interactive, source, children, checklistText, checklistOffset],
+  );
   const context = React.useMemo(
-    () => ({ onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, setAddingAfter, guestLinks }),
-    [onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, guestLinks],
+    () => ({
+      onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, setAddingAfter, guestLinks,
+      checklistRefs: refs,
+    }),
+    [onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, guestLinks, refs],
   );
   // Memoized on the layout props only: everything that changes from render
   // to render reaches `li` and `a` through MarkdownContext (see above).
@@ -591,9 +637,6 @@ const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText =
       <td style={{ padding: '6px 10px', borderTop: '1px solid var(--border)' }} {...props} />
     ),
   }), [inline, flowText, paragraphMargin]);
-
-  // Clips saved before extension 0.1.2 hold broken linked images.
-  const source = React.useMemo(() => normalizeLinkedImages(children), [children]);
 
   const Wrapper = inline ? 'span' : 'div';
   return (

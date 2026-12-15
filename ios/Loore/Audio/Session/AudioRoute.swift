@@ -68,6 +68,12 @@ struct AudioRoute: Equatable, Sendable {
         }
     }
 
+    /// The phone's own mic is the input while a headset's mic is on offer: the
+    /// case a recording should never be in unnoticed (PR 911 review).
+    static func phoneMicDespiteHeadset(current: AudioRoute, available: [Port]) -> Bool {
+        current.input?.type == .builtInMic && available.contains { headsetInputTypes.contains($0.type) }
+    }
+
     /// One line for the recording log: port types and names, no addresses.
     var summary: String {
         func describe(_ ports: [Port]) -> String {
@@ -90,6 +96,80 @@ extension AVAudioSession.RouteChangeReason {
         case .noSuitableRouteForCategory: return "noSuitableRouteForCategory"
         case .routeConfigurationChange: return "routeConfigurationChange"
         @unknown default: return "reason \(rawValue)"
+        }
+    }
+}
+
+/// Keeps a recording on the headset's mic after the record tap (PR 911 review).
+/// In mode `.default` the preferred input is what keeps the input there, and
+/// one `setPreferredInput` at activation does not cover headphones connected
+/// later, a resume after a hold or a call, or an activation before the route
+/// settled. So the session asks again on every route change while a recording
+/// runs or is held, and at each resume. Pure: the session feeds it the routes
+/// and acts on its answer.
+///
+/// - It asks only when the input is not a headset's and a Bluetooth device
+///   plays (`AudioRoute.preferredHeadsetInput`): a person who moved the output
+///   to the phone, or has no headset, is left as they chose.
+/// - It cannot loop. A re-prefer that works ends on a headset input, which
+///   asks nothing. One that does not is not repeated for the same input and
+///   port until the situation changes (a success, a new device, a resume), and
+///   never more than `maxAttempts` times between resumes.
+struct HeadsetInputKeeper: Equatable {
+    enum Decision: Equatable {
+        /// Nothing to do: no recording, the input is a headset's, or no headset plays.
+        case none
+        /// Ask iOS again for this port.
+        case prefer(AudioRoute.Port)
+        /// This port was already asked for in this situation and the phone's
+        /// mic is still the input: say so in the recording log, ask nothing.
+        case gaveUp(AudioRoute.Port)
+    }
+
+    /// INTRODUCED HEURISTIC: re-prefers between two resumes, a backstop against
+    /// a route that keeps changing back and forth. A walk's route changes
+    /// (headphones off and on, a call) are a few per recording.
+    static let maxAttempts = 8
+
+    /// "input uid → port uid" pairs already asked for since the last success,
+    /// new device or resume.
+    private(set) var tried: Set<String> = []
+    private(set) var attempts = 0
+
+    /// A resume or a new activation: every situation may be tried again.
+    mutating func reset() {
+        tried.removeAll()
+        attempts = 0
+    }
+
+    /// - Parameters:
+    ///   - recording: a microphone recording runs or is held.
+    ///   - reason: the route change's reason; nil at a resume.
+    ///   - previous: the route before the change (nil at a resume).
+    mutating func decide(recording: Bool, reason: AVAudioSession.RouteChangeReason?, previous: AudioRoute?,
+                         current: AudioRoute, available: [AudioRoute.Port]) -> Decision {
+        guard recording else { return .none }
+        if current.hasHeadsetInput {
+            tried.removeAll()
+            return .none
+        }
+        guard let port = AudioRoute.preferredHeadsetInput(current: current, available: available) else { return .none }
+        if Self.deviceArrived(reason: reason, previous: previous, current: current) { tried.removeAll() }
+        let key = "\(current.input?.uid ?? "none") → \(port.uid)"
+        guard !tried.contains(key), attempts < Self.maxAttempts else { return .gaveUp(port) }
+        tried.insert(key)
+        attempts += 1
+        return .prefer(port)
+    }
+
+    /// Headphones that connected (or came back) since the previous route.
+    static func deviceArrived(reason: AVAudioSession.RouteChangeReason?, previous: AudioRoute?,
+                              current: AudioRoute) -> Bool {
+        if reason == .newDeviceAvailable { return true }
+        guard let previous else { return false }
+        let before = Set(previous.outputs.filter { AudioRoute.bluetoothOutputTypes.contains($0.type) }.map(\.deviceAddress))
+        return current.outputs.contains {
+            AudioRoute.bluetoothOutputTypes.contains($0.type) && !before.contains($0.deviceAddress)
         }
     }
 }

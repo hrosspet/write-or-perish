@@ -136,7 +136,7 @@ class Provider:
             return []
         return [r for reqs in self.submits[i].values() for r in reqs]
 
-    def collect(self, batch_ids, keys):
+    def collect(self, batch_ids, keys, **_kw):
         results = {}
         for reqs in [r for s in self.submits for rs in s.values() for r in rs]:
             res = self.respond(reqs["custom_id"], reqs)
@@ -4437,6 +4437,13 @@ def test_a_pass_over_private_writing_marks_the_user_for_good(world, consent):
     u = db.session.get(User, u.id)
     assert u.profile_private_read is True
     db.session.delete(private)                      # purged
+    # A purge leaves its record; with it the account is not one nobody
+    # used (profile_providers.prepared_and_unused, 2026-12-14), so the
+    # mark decides.
+    from backend.models import UserDataPurge
+    db.session.add(UserDataPurge(
+        user_id=u.id, source="self", scope="hidden", status="done",
+        scheduled_for=datetime.utcnow()))
     u.profile_both_providers = False
     db.session.commit()
     from backend.utils.profile_providers import entries_public_only
@@ -4835,6 +4842,265 @@ def test_a_prefill_signed_into_before_its_final_is_integrated_privately(
     assert "_f_" in final[1]["custom_id"]
 
 
+# ── accounts prepared in advance that nobody used (Peter, 2026-12-14) ────
+# "if the user never used the account, pls go with my choice: Luna 6 for
+# windows, Opus 5.5 for merges", whatever the public-only test says; "if
+# a user has used the account, we need to respect their choices".
+
+def _loaded(**kw):
+    """An account loaded from a bundle and never used: a pre-fill's handle
+    and time, the load's private mark (#687), a pre-filled tweet."""
+    kw.setdefault("prefilled_handle", "alice")
+    kw.setdefault("prefilled_at", datetime.utcnow())
+    kw.setdefault("profile_private_read", True)
+    u = _user(**kw)
+    _node(u, provenance="prefill_ca")
+    return u
+
+
+def _sign_in(user):
+    """The first sign-in, written as the sign-in request writes it
+    (activity.record_sign_in): a Core UPDATE, so a pass's loaded User
+    object still shows nobody."""
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user.id)
+                       .values(last_seen_at=datetime.utcnow()))
+    db.session.commit()
+
+
+def _models_by_kind(world, since=0):
+    out = {}
+    for provider, r in _all_reqs(world, since):
+        kind = "window" if "_w" in r["custom_id"] else "merge"
+        out.setdefault(kind, set()).add((provider, r["model_id"]))
+    return out
+
+
+LUNA_OPUS = {"window": {("openai", "gpt-6-luna")},
+             "merge": {("anthropic", "claude-opus-5.5")}}
+HAIKU_OPUS = {"window": {("anthropic", "claude-haiku-5.5")},
+              "merge": {("anthropic", "claude-opus-5.5")}}
+
+
+@pytest.mark.parametrize("size", ["one_window", "many_windows"])
+def test_an_unused_loaded_account_takes_luna_and_opus(app, world, size):
+    """The load marks the account private (#687), so the public-only test
+    says no; nobody has used it, so Peter's choice applies: GPT-6 Luna
+    reads the windows and Opus 5.5 merges them, also when all of it fits
+    one window of the chat model."""
+    _one_chunk_switches(app)
+    u = _loaded(profile_needs_full_regen=True)
+    assert pw.writing_is_public_only(u) is False
+    assert pw.prepared_and_unused(u) is True
+    assert pw.cross_provider_allowed(u) is True
+    world.corpus = Corpus(50) if size == "one_window" else _windows_corpus(4)
+    _finish(world, u)
+    assert _models_by_kind(world) == LUNA_OPUS
+    assert len(_finals(u)) == 1
+
+
+@pytest.mark.parametrize("answer", ["never_answered", "one_provider",
+                                    "both_providers"])
+def test_after_the_first_sign_in_the_persons_rules_apply(world, answer):
+    """The same account once someone has signed in: the rules of
+    2026-11-05, unchanged. An Anthropic account that did not agree to
+    both providers gets Haiku 5.5 for the windows and Opus 5.5 for the
+    merges; a yes is the person's own choice of the pair."""
+    kw = {}
+    if answer != "never_answered":
+        kw = {"profile_both_providers": answer == "both_providers",
+              "profile_both_providers_answered_at": datetime.utcnow()}
+    u = _loaded(profile_needs_full_regen=True, **kw)
+    _sign_in(u)
+    assert pw.prepared_and_unused(u) is False
+    world.corpus = _windows_corpus(4)
+    _finish(world, u)
+    assert _models_by_kind(world) == (
+        LUNA_OPUS if answer == "both_providers" else HAIKU_OPUS)
+
+
+def test_an_ordinary_account_is_unchanged(world):
+    """Not prepared in advance: the rules of 2026-11-05 as before."""
+    u = _user(profile_needs_full_regen=True)
+    _node(u, provenance="prefill_ca")
+    assert pw.prepared_and_unused(u) is False
+    assert pw.cross_provider_allowed(u) is pw.writing_is_public_only(u)
+    v = _user(profile_needs_full_regen=True)
+    _node(v)                                   # one private entry
+    assert pw.cross_provider_allowed(v) is False
+    world.corpus = _windows_corpus(4)
+    _finish(world, v)
+    assert _models_by_kind(world) == HAIKU_OPUS
+
+
+def test_a_first_sign_in_while_windows_render_sends_nothing_more_to_openai(
+        world, monkeypatch):
+    """A build that began while nobody had used the account: the first
+    sign-in is read again before the next window's token count and before
+    the slice goes out, so nothing rendered before it reaches OpenAI, and
+    the next pass reads every window with the person's own provider."""
+    u = _loaded(profile_needs_full_regen=True)
+    world.corpus = _windows_corpus(4)
+    export = world.corpus.export
+    signed_in = []
+
+    def render_then_sign_in(*a, **k):
+        out = export(*a, **k)
+        if not signed_in:
+            signed_in.append(True)
+            _sign_in(u)
+        return out
+    monkeypatch.setattr(pw._exports, "build_user_export_content",
+                        render_then_sign_in)
+    assert _advance(u) == "partial"
+    assert world.provider.submits == []
+    assert not _items()
+    _finish(world, u)
+    assert _models_by_kind(world) == HAIKU_OPUS
+
+
+def test_windows_sent_before_the_first_sign_in_are_merged_on_its_provider(
+        world):
+    """Windows GPT-6 Luna read while nobody had used the account are
+    collected and kept (what they read was only what Loore put there);
+    after the first sign-in nothing more goes to OpenAI, and the merges
+    run on the merge model of the person's own provider."""
+    u = _loaded(profile_needs_full_regen=True)
+    world.corpus = _windows_corpus(4)
+    _advance(u)
+    assert _models_by_kind(world) == {"window": {("openai", "gpt-6-luna")}}
+    _poll()
+    windows = len(_rows(u, "window"))
+    assert windows >= 2
+    _sign_in(u)
+    n = len(world.provider.submits)
+    _finish(world, u)
+    assert _models_by_kind(world, n) == {
+        "merge": {("anthropic", "claude-opus-5.5")}}
+    assert len(_rows(u, "window")) == windows
+    assert len(_finals(u)) == 1
+
+
+def _used_by_accepting(u):
+    from backend.models import Cohort, CohortInvitation
+    cohort = Cohort(name="c", owner_user_id=_user(is_admin=True).id)
+    db.session.add(cohort)
+    db.session.flush()
+    db.session.add(CohortInvitation(cohort_id=cohort.id, code=f"c{u.id}",
+                                    x_handle="alice", user_id=u.id))
+
+
+def _used_row(model, **kw):
+    def add(u):
+        row = model(user_id=u.id, **kw)
+        if hasattr(row, "set_content") and "content" not in kw:
+            row.set_content("synthetic")
+        db.session.add(row)
+    return add
+
+
+def _used_by_editing(u):
+    from backend.models import NodeVersion
+    tweet = Node.query.filter_by(user_id=u.id).first()
+    version = NodeVersion(node_id=tweet.id)
+    version.set_content("the text before the edit")
+    db.session.add(version)
+
+
+def _used_set(**values):
+    return lambda u: [setattr(u, k, v) for k, v in values.items()]
+
+
+def _used_models():
+    import backend.models as m
+    return m
+
+
+# What makes an account count as used (any doubt): a sign-in or a mark
+# only a signed-in person leaves, a setting a person chose, anything in
+# it Loore did not put there.
+USED = {
+    "not_prepared": _used_set(prefilled_handle=None, prefilled_at=None),
+    "signed_in": _used_set(last_seen_at=datetime.utcnow()),
+    "terms_accepted": _used_set(accepted_terms_at=datetime.utcnow()),
+    "older_than_the_record": _used_set(created_at=datetime(2026, 8, 1)),
+    "x_sign_in": _used_set(twitter_handle="alice"),
+    "x_connected": _used_set(x_connected_at=datetime.utcnow()),
+    "sign_ins_ended": _used_set(sessions_ended_at=datetime.utcnow()),
+    "email_change": _used_set(pending_email="a@example.com"),
+    "deletion_asked": _used_set(account_deletion_token_hash="h"),
+    "deleted": _used_set(deleted_at=datetime.utcnow()),
+    "admin": _used_set(is_admin=True),
+    "came_through_an_invitation": _used_set(came_through_invitation_id=1),
+    "free_period": _used_set(free_period_source="cohort"),
+    "let_in_by_the_gate": _used_set(let_in_at=datetime.utcnow()),
+    "paid": _used_set(stripe_customer_id="cus_x"),
+    "a_trial": _used_set(subscription_status="trialing"),
+    "alpha_tester": _used_set(alpha_free_granted_at=datetime.utcnow()),
+    "tweet_answer": _used_set(prefill_consent="yes"),
+    "providers_answer": _used_set(profile_both_providers_answered_at=(
+        datetime.utcnow())),
+    "references_set": _used_set(external_content_set_at=datetime.utcnow()),
+    "glean_off": _used_set(glean_enabled=False),
+    "craft_mode": _used_set(craft_mode=True),
+    "public_sharing": _used_set(public_sharing_enabled=True),
+    "a_saved_model": _used_set(preferred_model="claude-opus-5.5"),
+    "a_time_zone": _used_set(timezone="Europe/Prague"),
+    "ai_usage_changed": _used_set(default_ai_usage="train"),
+    "privacy_changed": _used_set(default_privacy_level="public"),
+    "a_private_entry": lambda u: _node(u),
+    "a_deleted_private_entry": lambda u: _node(u, deleted=True),
+    "an_own_upload": lambda u: _node(u, provenance="archive_upload"),
+    "an_edit": _used_by_editing,
+    "a_reply_of_another_account": lambda u: _node(
+        _user(), provenance="prefill_ca",
+        parent=Node.query.filter_by(user_id=u.id).first()),
+    "a_profile_the_person_wrote": lambda u: _profile(
+        u, generated_by="user", gen_type="initial"),
+    "intentions_the_person_saved": _used_row(
+        lambda **kw: _used_models().UserArtifact(
+            kind="intentions", title="Intentions", generated_by="user",
+            tokens_used=0, **kw)),
+    "an_own_prompt": _used_row(lambda **kw: _used_models().UserPrompt(
+        prompt_key="profile_generation", title="t", generated_by="user",
+        **kw)),
+    "a_draft": _used_row(lambda **kw: _used_models().Draft(content="x", **kw)),
+    "an_accepted_invitation": _used_by_accepting,
+    "a_purge_on_record": _used_row(lambda **kw: _used_models().UserDataPurge(
+        source="admin", scope="hidden", status="done",
+        scheduled_for=datetime.utcnow(), **kw)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(USED))
+def test_what_counts_as_used(app, case):
+    u = _loaded()
+    assert pw.prepared_and_unused(u) is True
+    USED[case](u)
+    db.session.commit()
+    assert pw.prepared_and_unused(u) is False
+    assert pw.cross_provider_allowed(u) is False
+
+
+def test_loores_own_material_does_not_count_as_use(app):
+    """What preparing an account writes: pre-filled tweets (deleted ones
+    too), profile and intentions versions a model wrote, the prompt rows
+    a job copies. None is a person's."""
+    from backend.models import UserArtifact, UserPrompt
+    u = _loaded(prefilled_handle=None)        # prefilled_at alone is enough
+    _node(u, provenance="prefill_x", deleted=True)
+    _profile(u, generated_by="claude-opus-5.5")
+    art = UserArtifact(user_id=u.id, kind="intentions", title="Intentions",
+                       generated_by="claude-opus-5.5", tokens_used=0)
+    art.set_content("synthetic")
+    prompt = UserPrompt(user_id=u.id, prompt_key="profile_generation",
+                        title="t", generated_by="default")
+    prompt.set_content("synthetic")
+    db.session.add_all([art, prompt])
+    db.session.commit()
+    assert pw.prepared_and_unused(u) is True
+
+
 # ── one run per user (2026-11-07: a redelivered build and a second dispatch
 # rendered at the same time) ───────────────────────────────────────────────
 
@@ -5214,3 +5480,409 @@ def test_windows_read_after_a_no_are_merged(world):
     assert _rows(u, "integration")
     assert {r.ai_usage for r in _rows(u, "window")} == {"chat"}
     assert len(_items("window")) == len(_rows(u, "window"))
+
+
+# ── a pass reads the account again before each step ──────────────────────
+# Rendering a pass can take many minutes. Before each window's render and
+# token count, each merge, each slice and each skip row, the pass asks the
+# database again whether the account's writing may still be read (no
+# deletion of it requested since the pass began reading, the account not
+# deleted or on hold, AI usage not None) and whether the account's
+# provider is still the one the pass began with. Each change below is
+# written as another request would write it (Core statements, so the
+# pass's loaded User object still holds the values it began with).
+
+def _render_then(world, monkeypatch, action, after=1):
+    """Run ``action`` once, right after the ``after``-th window render."""
+    export = world.corpus.export
+    renders = [0]
+
+    def render(*a, **k):
+        out = export(*a, **k)
+        renders[0] += 1
+        if renders[0] == after:
+            action()
+        return out
+    monkeypatch.setattr(pw._exports, "build_user_export_content", render)
+
+
+def _counts(monkeypatch):
+    """The model ids of the token counts, in order."""
+    import backend.llm_providers as lp
+    counted = []
+
+    def count(model_id, messages, keys):
+        counted.append(model_id)
+    monkeypatch.setattr(lp.LLMProvider, "count_tokens", staticmethod(count))
+    return counted
+
+
+def _cancels(monkeypatch):
+    """The provider cancels: (provider, batch id, files deleted)."""
+    import backend.utils.llm_batch as lb
+    out = []
+
+    def anthropic(key, batch_id, delete_files=False):
+        out.append(("anthropic", batch_id, delete_files))
+
+    def openai(key, batch_id, delete_files=False):
+        out.append(("openai", batch_id, delete_files))
+    monkeypatch.setattr(lb, "anthropic_batch_cancel_one", anthropic)
+    monkeypatch.setattr(lb, "openai_batch_cancel_one", openai)
+    return out
+
+
+def _request_content_deletion(user):
+    """"Delete all my content", requested now."""
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="hidden", status="scheduled",
+        requested_at=now, first_requested_at=now,
+        scheduled_for=now + timedelta(days=30), delete_account=False))
+
+
+def _request_account_deletion(user):
+    from backend.models import UserDataPurge
+    now = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=user.id, source="self", scope="all", status="scheduled",
+        requested_at=now, scheduled_for=now + timedelta(days=30),
+        delete_account=True))
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user.id)
+                       .values(deleted_at=now))
+
+
+def _set_ai_usage_none(user):
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user.id)
+                       .values(default_ai_usage="none"))
+
+
+def _switch_model(user, model_id):
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user.id)
+                       .values(preferred_model=model_id))
+
+
+_STOPS = {"content deletion": _request_content_deletion,
+          "account deletion": _request_account_deletion,
+          "AI usage None": _set_ai_usage_none}
+
+
+@pytest.mark.parametrize("change", sorted(_STOPS))
+def test_a_deletion_or_ai_none_while_a_pass_renders_sends_nothing_more(
+        world, monkeypatch, change):
+    """The change comes right after the first window is rendered: not its
+    token count, not any later window, nothing of the slice goes out, and
+    the pass ends without a new task."""
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    counted = _counts(monkeypatch)
+    _render_then(world, monkeypatch, lambda: _STOPS[change](u))
+    assert _advance(u) == "off"
+    assert counted == []
+    assert world.provider.submits == []
+    assert not _items()
+    assert len(world.corpus.renders) == 1
+    # Only the test's own dispatch: no new task.
+    assert pw.advance_profile_windows.apply_async.call_count == 1
+
+
+@pytest.mark.parametrize("chat, provider", [
+    (None, "anthropic"), ("gpt-6.2-astra", "openai")])
+def test_a_deletion_after_a_slice_went_out_cancels_it_and_saves_nothing(
+        app, world, monkeypatch, chat, provider):
+    """Each window goes out in its own slice. "Delete all my content"
+    comes while the second window renders: nothing more is counted or
+    sent, the batch already out is cancelled at the provider (an OpenAI
+    batch's input file deleted with it; its output and error files stay
+    for the poller), its job stays pending so what ran is collected,
+    dropped and costed, and no row is saved."""
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    world.corpus = _windows_corpus(4)
+    u = _user(preferred_model=chat, profile_needs_full_regen=True)
+    counted = _counts(monkeypatch)
+    cancels = _cancels(monkeypatch)
+    _render_then(world, monkeypatch, lambda: _request_content_deletion(u),
+                 after=2)
+    assert _advance(u) == "off"
+    assert len(world.provider.submits) == 1
+    assert len(counted) == 1
+    job = ProfileBatchJob.query.one()
+    assert job.status == "pending"
+    assert cancels == [(provider, job.batch_id,
+                        "input" if provider == "openai" else False)]
+    _poll()
+    assert _rows(u, "window") == []
+    assert {i.get("outcome") for i in _items()} == {"dropped"}
+    assert APICostLog.query.filter_by(user_id=u.id).count() == 1
+
+
+def test_a_deletion_while_a_slice_goes_out_cancels_that_slice(
+        app, world, monkeypatch):
+    """The request lands while the slice's submission is under way, after
+    the check before it: the pass sees it right after, sends nothing
+    more, and the batch that went out is cancelled."""
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    cancels = _cancels(monkeypatch)
+    submit = world.provider.submit
+
+    def submit_then_delete(*a, **k):
+        out = submit(*a, **k)
+        _request_content_deletion(u)
+        return out
+    monkeypatch.setattr(pb, "batch_submit", submit_then_delete)
+    assert _advance(u) == "off"
+    assert len(world.provider.submits) == 1
+    job = ProfileBatchJob.query.one()
+    assert cancels == [("anthropic", job.batch_id, False)]
+
+
+@pytest.mark.parametrize("change", ["account deletion", "AI usage None"])
+def test_a_build_s_next_part_cancels_what_an_earlier_part_sent(
+        app, world, monkeypatch, change):
+    """The first part of a build sent a window and handed the rest to a
+    new task; the account is deleted, or set to None, before that task
+    runs. The task sends nothing, and the batch the first part sent is
+    cancelled (the poller would only drop what it brings back)."""
+    app.config["PROFILE_WINDOW_RENDER_SECONDS"] = 0
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    cancels = _cancels(monkeypatch)
+    assert _advance(u) == "partial"
+    job = ProfileBatchJob.query.one()
+    _STOPS[change](u)
+    db.session.commit()
+    db.session.expire_all()
+    task_id = "t-next-part"
+    u = User.query.get(u.id)
+    pw._claim(u, task_id)
+    assert pw.advance(u.id, task_id) == "off"
+    assert len(world.provider.submits) == 1
+    assert cancels == [("anthropic", job.batch_id, False)]
+    assert ProfileBatchJob.query.one().status == "pending"
+
+
+def test_a_deletion_before_the_merges_sends_no_merge(world, monkeypatch):
+    """The windows are in and the merges are due: "Delete all my content"
+    after the pass read the set stops the merges before their token count
+    and before they go out."""
+    u = _user()
+    rows = _set_of(u, 65)
+    _corpus_for(world, rows)
+    counted = _counts(monkeypatch)
+    real = pw.merge_plan
+    done = []
+
+    def plan_then_delete(*a, **k):
+        out = real(*a, **k)
+        if not done:
+            done.append(True)
+            _request_content_deletion(u)
+        return out
+    monkeypatch.setattr(pw, "merge_plan", plan_then_delete)
+    assert _advance(u) == "off"
+    assert counted == []
+    assert world.provider.submits == []
+
+
+def test_a_pass_that_began_after_a_content_deletion_goes_on(world):
+    """#590: after "Delete all my content" the account works as a new
+    one. A pass that began reading after the request is not stopped by
+    it."""
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    _request_content_deletion(u)
+    db.session.commit()
+    assert _advance(u) == "submitted"
+    assert world.provider.submits
+
+
+def test_a_second_content_deletion_during_a_fresh_start_pass_stops_it(
+        world, monkeypatch):
+    """The account pressed "Delete all my content" a minute ago, and a
+    build of what it wrote since runs (#590). It presses it again while
+    the first window renders: the waiting request takes the new time
+    (user_purge.extend_waiting_purge), which the pass reads from the
+    database, not from the request row it loaded at its first check.
+    Nothing it read goes out."""
+    from backend.models import UserDataPurge
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    first = datetime.utcnow() - timedelta(minutes=1)
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=u.id, source="self", scope="hidden", status="scheduled",
+        requested_at=first, first_requested_at=first,
+        scheduled_for=first + timedelta(days=30), delete_account=False))
+    db.session.commit()
+    counted = _counts(monkeypatch)
+
+    def again():
+        db.session.execute(UserDataPurge.__table__.update()
+                           .where(UserDataPurge.__table__.c.user_id == u.id)
+                           .values(requested_at=datetime.utcnow()))
+    _render_then(world, monkeypatch, again)
+    assert _advance(u) == "off"
+    assert counted == []
+    assert world.provider.submits == []
+
+
+def test_the_deletion_cutoff_is_read_from_the_database(app):
+    """A second "Delete all my content" moves the waiting request's time
+    while a job keeps reading: the cut-off is the column as the database
+    holds it now, not a request row the job's session loaded before."""
+    from backend.models import UserDataPurge
+    from backend.utils.hidden_rows import content_deletion_cutoff
+    u = _user()
+    first = datetime.utcnow() - timedelta(minutes=1)
+    db.session.execute(UserDataPurge.__table__.insert().values(
+        user_id=u.id, source="self", scope="hidden", status="scheduled",
+        requested_at=first, first_requested_at=first,
+        scheduled_for=first + timedelta(days=30), delete_account=False))
+    db.session.commit()
+    assert content_deletion_cutoff(u.id) == first
+    # The session holds the request row (as code that loaded it would).
+    job = UserDataPurge.query.filter_by(user_id=u.id).one()
+    later = datetime.utcnow()
+    db.session.execute(UserDataPurge.__table__.update()
+                       .where(UserDataPurge.__table__.c.user_id == u.id)
+                       .values(requested_at=later))
+    assert content_deletion_cutoff(u.id) == later
+    assert job.requested_at == first   # the loaded row was not read again
+
+
+def test_a_cancelled_batch_is_asked_once_and_what_never_ran_is_dropped(
+        app, world, monkeypatch):
+    """An OpenAI account's build sends each window in its own slice; AI
+    usage is set to None while the third window renders. The pass
+    cancels the two batches it sent, keeping their output for the poller
+    (only the input file goes). The poller collects them, and each
+    collect starts an advance that finds the account None: it does not
+    ask again. The items that never ran end as dropped: no provider stop,
+    no "failed at the provider" note, no report."""
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    world.corpus = _windows_corpus(12)
+    u = _user(preferred_model="gpt-6.2-astra",
+              profile_needs_full_regen=True)
+    cancels = _cancels(monkeypatch)
+    reports = []
+    monkeypatch.setattr(pw, "_report",
+                        lambda title, **k: reports.append(title))
+    _render_then(world, monkeypatch, lambda: _set_ai_usage_none(u),
+                 after=3)
+    assert _advance(u) == "off"
+    ids = [j.batch_id for j in
+           ProfileBatchJob.query.order_by(ProfileBatchJob.id).all()]
+    assert len(ids) == 2
+    assert cancels == [("openai", i, "input") for i in ids]
+
+    def advance_now(user_ids):
+        for uid in user_ids:
+            task_id = pw.dispatch_advance(User.query.get(uid))
+            if task_id:
+                pw.advance(uid, task_id)
+    monkeypatch.setattr(pb, "_advance_users", advance_now)
+    world.provider.respond = lambda cid, req: None   # nothing ran
+    _poll()
+    assert cancels == [("openai", i, "input") for i in ids]
+    assert {i.get("outcome") for i in _items()} == {"dropped"}
+    assert {j.status for j in ProfileBatchJob.query} == {"collected"}
+    db.session.expire_all()
+    u = User.query.get(u.id)
+    assert not (u.profile_seed_error or "").startswith(pw.STOP_NOTE)
+    assert reports == []
+
+
+def test_a_provider_change_while_a_pass_renders_sends_nothing_to_the_old(
+        world, monkeypatch):
+    """An Anthropic user picks an OpenAI model while the first window is
+    rendered: not that window's token count nor anything else goes to
+    Anthropic, the pass ends with a new task, and the next pass reads the
+    writing with the new provider's models."""
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    _node(u)                                   # private writing
+    counted = _counts(monkeypatch)
+    _render_then(world, monkeypatch,
+                 lambda: _switch_model(u, "gpt-6.2-astra"))
+    assert _advance(u) == "partial"
+    assert counted == []
+    assert world.provider.submits == []
+    assert not _items()
+    monkeypatch.setattr(pw._exports, "build_user_export_content",
+                        world.corpus.export)
+    _finish(world, u)
+    reqs = _all_reqs(world)
+    assert reqs and {p for p, _r in reqs} == {"openai"}
+    assert {r["model_id"] for _p, r in reqs} == {"gpt-6-luna",
+                                                 "gpt-6.1-sol"}
+    assert set(counted) <= {"gpt-6-luna", "gpt-6.1-sol"}
+
+
+def test_a_provider_change_after_a_slice_went_out_sends_no_more_to_it(
+        app, world, monkeypatch):
+    """The slice already out stays (it went to the provider the person
+    had chosen when it was sent, and a no of #599 cancels nothing sent
+    either); nothing more goes to the old provider."""
+    app.config["PROFILE_BATCH_MAX_BYTES"] = 1
+    world.corpus = _windows_corpus(4)
+    u = _user(profile_needs_full_regen=True)
+    counted = _counts(monkeypatch)
+    cancels = _cancels(monkeypatch)
+    _render_then(world, monkeypatch,
+                 lambda: _switch_model(u, "gpt-6.2-astra"), after=2)
+    assert _advance(u) == "partial"
+    assert len(world.provider.submits) == 1
+    assert counted == ["claude-haiku-5.5"]
+    assert cancels == []
+
+
+def _same_shape(reqs):
+    """The requests with the account's id and the set's id taken out of
+    their custom ids, for comparing two accounts' builds."""
+    out = []
+    for provider, r in reqs:
+        r = dict(r)
+        r.pop("user_id", None)
+        r["custom_id"] = re.sub(r"^profile_\d+_[0-9a-f]+_", "profile_",
+                                r["custom_id"])
+        out.append((provider, json.dumps(r, sort_keys=True, default=str)))
+    return out
+
+
+def test_an_ordinary_build_makes_the_same_requests_as_before(
+        world, monkeypatch):
+    """No deletion, no AI usage change, no change of provider: what goes
+    out is what went out before the pass read the account again. The same
+    four-window build runs for two accounts, once as it runs now and once
+    with a submission that has no account to read again (the pipeline
+    before): the same token counts and the same requests, in the same
+    order."""
+    world.provider.respond = lambda cid, req: {
+        "content": _good(events="_w" in cid, tag="x"),
+        "input_tokens": 1000, "output_tokens": 500, "batch": True}
+    counted = _counts(monkeypatch)
+
+    def build():
+        u = _user(profile_needs_full_regen=True)
+        _node(u)
+        del counted[:]
+        n = len(world.provider.submits)
+        world.corpus = _windows_corpus(4)
+        _finish(world, u)
+        assert _rows(u, "integration")
+        return list(counted), _same_shape(_all_reqs(world, n))
+
+    now = build()
+
+    class Before(pw._Submission):
+        def __init__(self, keys, providers, recheck=None, own=None,
+                     **_kw):
+            super().__init__(keys, providers, recheck, own=own)
+    monkeypatch.setattr(pw, "_Submission", Before)
+    before = build()
+    assert now[1] and now == before

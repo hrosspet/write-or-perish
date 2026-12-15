@@ -826,8 +826,11 @@ def test_one_trial_per_account_holds_for_an_account_let_in(real_app):
     _me(_client(real_app, u))
     user = _fresh(u)
     assert user.approved is True
+    # No checkout carries trial days (Peter, 2026-12-14), before a trial
+    # or after one.
     params = stripe_billing.checkout_session_params(user, "standard", "p")
-    assert params["subscription_data"]["trial_period_days"] == 14
+    assert "trial_period_days" not in params["subscription_data"]
+    assert "trial_end" not in params["subscription_data"]
     user.stripe_customer_id = "cus_t"
     user.subscription_trial_used = True
     user.subscription_trial_sub_id = "sub_first"

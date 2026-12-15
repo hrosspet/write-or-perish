@@ -7,6 +7,8 @@ import os
 import pathlib
 import re
 import tempfile
+from collections import namedtuple
+
 import ffmpeg
 from flask import current_app
 
@@ -341,6 +343,44 @@ TTS_GEN_CHARS_PER_SEC = 106.0
 TTS_AUDIO_SECS_PER_CHAR = 0.062
 TTS_CHUNK_OVERHEAD_SECS = 7.0
 
+
+class SpeechRates(namedtuple("SpeechRates", "gen_chars_per_sec "
+                             "audio_secs_per_char overhead_secs "
+                             "refill_lead_secs", defaults=(2.5,))):
+    """One speech engine's timing model: characters made per second,
+    seconds of audio per character, fixed seconds per chunk, and how long
+    before the streamed reply's queue runs out a short chunk is cut
+    (tts_stream_text.REFILL_LEAD_SECS)."""
+
+
+# Per engine (#848; config TTS_ENGINE). "speech": the figures above.
+# "realtime", INTRODUCED HEURISTIC from 99 reply-shaped texts read by
+# gpt-realtime-2.1-mini on 2026-12-09 (four at a time): 0.00925 s per
+# character + 0.65 s to the first audio, so 108 characters a second;
+# 0.068 s of audio per character (median); the fixed part is the Speech
+# API's 7.0 s plus about 0.6 s to open the connection and about 1.5 s for
+# the edge check's transcription (utils/realtime_speech.EdgeCheck). Not
+# yet calibrated on staging wall times as the 7.0 s was. The short
+# chunk's lead gets the same 1 s for the check (2.5 s on the Speech API).
+SPEECH_RATES = {
+    "speech": SpeechRates(TTS_GEN_CHARS_PER_SEC, TTS_AUDIO_SECS_PER_CHAR,
+                          TTS_CHUNK_OVERHEAD_SECS, 2.5),
+    "realtime": SpeechRates(108.0, 0.068, 9.0, 3.5),
+}
+
+
+def speech_rates(engine=None):
+    """The timing model of *engine*, by default the one in the app's
+    config (TTS_ENGINE); the Speech API's outside an app context or for
+    an unknown name."""
+    if engine is None:
+        try:
+            engine = current_app.config.get("TTS_ENGINE")
+        except RuntimeError:     # no app context
+            engine = None
+    return SPEECH_RATES.get(engine or "speech", SPEECH_RATES["speech"])
+
+
 # Minimum sensible first chunk (#140): a tiny first sentence ("Okay.")
 # produces a sub-second clip — an audible stitch artifact and a wasted
 # API round-trip. Below this size we split word-aware at the target
@@ -410,7 +450,7 @@ def split_sections(text, adaptive=True):
 
 
 def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
-                             adaptive_level=True):
+                             adaptive_level=True, rates=None):
     """Chunk text for streaming TTS without crossing chapter boundaries.
 
     Returns [(chunk_text, section_title, section_index)]. The adaptive
@@ -428,12 +468,16 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
 
     adaptive_level=False splits at h1/h2 only (see split_sections).
 
+    *rates* is the speech engine's timing model (speech_rates; by
+    default the configured engine's, #848).
+
     Sections whose body is empty (e.g. a heading directly followed by
     another heading) are skipped — they'd produce zero-length audio.
     """
-    gen_chars_per_sec = TTS_GEN_CHARS_PER_SEC
-    audio_secs_per_char = TTS_AUDIO_SECS_PER_CHAR
-    overhead_secs = TTS_CHUNK_OVERHEAD_SECS
+    rates = rates or speech_rates()
+    gen_chars_per_sec = rates.gen_chars_per_sec
+    audio_secs_per_char = rates.audio_secs_per_char
+    overhead_secs = rates.overhead_secs
 
     first_chunk_chars = min(
         int(first_chunk_gen_secs * gen_chars_per_sec), TTS_MAX_CHARS)

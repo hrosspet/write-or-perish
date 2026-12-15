@@ -64,4 +64,8 @@ test('errorSentence shows the server\'s sentence, never an app-wide code', () =>
   expect(errorSentence(err({ error: 'subscription_required', message: 'Loore needs a subscription.' })))
     .toBe('Loore needs a subscription.');
   expect(errorSentence({})).toBe('That did not work. Try again.');
+  // The free period's code (#849): its sentence, never the code.
+  expect(errorSentence(err({ error: 'free_period_not_started',
+    message: 'Start your free period to open the rest of Loore.' })))
+    .toBe('Start your free period to open the rest of Loore.');
 });

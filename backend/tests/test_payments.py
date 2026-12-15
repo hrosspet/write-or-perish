@@ -501,10 +501,15 @@ class TestCheckout:
         assert [lv["level"] for lv in data["levels"]] == [
             "standard", "supporter"]
         assert [lv["amount_cents"] for lv in data["levels"]] == [3000, 9900]
-        assert data["subscription"]["trial_available"] is True
+        # No card trial (Peter, 2026-12-14): never available; the key stays
+        # for clients that read it.
+        assert data["subscription"]["trial_available"] is False
         assert data["subscription"]["trial_days"] == 14
 
-    def test_standard_with_a_trial(self, app, gateway):
+    def test_standard_with_no_trial_days(self, app, gateway):
+        """Peter, 2026-12-14: "we decided against card before the free
+        period". An account that never had a trial or a free period pays
+        at checkout: no trial days, no trial end."""
         u = _user()
         r = _client(app, u).post("/api/billing/checkout",
                                  json={"level": "standard"})
@@ -516,7 +521,8 @@ class TestCheckout:
         assert params["managed_payments"] == {"enabled": True}
         assert params["line_items"] == [{"price": "price_standard",
                                          "quantity": 1}]
-        assert params["subscription_data"]["trial_period_days"] == 14
+        assert "trial_period_days" not in params["subscription_data"]
+        assert "trial_end" not in params["subscription_data"]
         assert params["client_reference_id"] == str(u.id)
         assert params["customer"] == _db.session.get(
             User, u.id).stripe_customer_id

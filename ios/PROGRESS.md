@@ -79,7 +79,7 @@ ios/project.yml                 XcodeGen spec (packages: swift-markdown 0.7.3, Z
 ios/Config/Signing.xcconfig     team id / bundle id (+ git-ignored Signing.local.xcconfig)
 ios/Loore/App/                  LooreApp, AppState, RootView (gating), MainTabView (tabs, RouteDestination),
                                 Router, AppRoute (web path → route), AppEnvironment, LaunchOptions
-ios/Loore/Core/Networking/      APIClient (+APIRequest, MultipartFormData), APIError, APIPaths, SSE, Poller
+ios/Loore/Core/Networking/      APIClient (+APIRequest, MultipartFormData), AppCookieJar, APIError, APIPaths, SSE, Poller
 ios/Loore/Core/Auth/            AuthService, CookieVault, KeychainStore, MagicLink, WebLoginView (X)
 ios/Loore/Core/Models/          LooreDate, JSONValue, OpenEnum (+enums), User, Nodes, Replies, Drafts,
                                 Updates, StreamEvents, DecodingHelpers, Workspace, References, ShareCommons,
@@ -113,7 +113,7 @@ ios/Loore/Features/Write/       NodeFormView/NodeFormModel, DraftAutosaver, Priv
                                 FieldLabel, LabeledPillToggle), WritingDialogs, TextModeView (+WriteNewEntrySheet)
 ios/Loore/Features/Proposals/   ProposalParser (ProposalInline.js port), ProposalCard (compact in threads, roomy on Voice)
 ios/Loore/Features/Log/         LogView
-ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult)
+ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult, SearchResponse), KeywordSearchModel
 ios/Loore/Features/Voice/       M3: VoiceView (+VoiceVisuals), MiniPlayerView, VoiceSettingsSection,
                                 NodeAudioButtons (SpeakerButton, DownloadAudioButton), StreamingMicButton
 ios/Loore/Features/Workspace/   WorkspaceView (Artifacts tab root; document switched in place), ArtifactsNavRow,
@@ -129,7 +129,8 @@ ios/Loore/Features/Account/     AccountView, AccountModel (Debug environment swi
 ios/Loore/Features/Import/      ImportView (+ExternalImportSection, NewTokenDialog), ImportDataSection,
                                 ImportModel, ImportFiles (ZIPFoundation streaming, multipart files)
 ios/Loore/Features/{Share,Commons}/  ShareView, CommonsView (+CommonsModel)
-ios/Loore/Features/Web/         SafariView, AuthenticatedWebView, CookieWebFlowSheet (Connect X, X bookmarks)
+ios/Loore/Features/Web/         SafariView, AuthenticatedWebView, CookieWebFlowSheet (Connect X, X bookmarks),
+                                WebFlow (where each web view may go; the cookies it gets)
 ios/LooreTests/                 unit tests + Fixtures/ (captured from user 5, trimmed, email scrubbed)
 ios/LooreUITests/               flows against the local backend (not in CI)
 ios/scripts/                    check_terms_text.py, local_backend.sh
@@ -184,7 +185,7 @@ ios/scripts/                    check_terms_text.py, local_backend.sh
 - A container with `.accessibilityIdentifier` needs `.accessibilityElement(children: .contain)` first, or
   SwiftUI copies the identifier onto every child and UI tests cannot find the buttons inside.
 - Test identifiers: `thread.focal`, `thread.focalKebab`, `thread.llmResponse`, `nodeForm.text.<new|inline|edit>`,
-  `nodeForm.send.<…>`, `search.field`, `more.writeNew`, `home.reflect` / `home.glean` (the cards), `home.reflect.mode` (a card's switch), `voice.glean`,
+  `nodeForm.send.<…>`, `search.field`, `log.writeNew` / `references.add` (the "+"), `home.reflect` / `home.glean` (the cards), `home.reflect.mode` (a card's switch), `voice.glean`,
   `thread.glean`, `tab.reflect` (the Home tab), `more.*`.
 - Per-device preferences use the web's localStorage names (`DefaultsKey`).
 - No content in logs (ids, statuses, byte counts only).
@@ -210,7 +211,7 @@ ios/scripts/                    check_terms_text.py, local_backend.sh
   Updates sheet once per launch (notifications, polls with the two-step opt-in, changelog);
   spend-cap flag from `spend_blocked`; time-zone PATCH for approved users.
 - Tab shell with Home (greeting, Voice/Text/Share cards).
-- More: Import · Admin (web view, admins) · Account · My public page (flag) · References ·
+- More: References · Import · Admin (web view, admins) · Account · My public page (flag) ·
   Light mode · Craft mode (+ dialog, toast, glow, persistence) · Write new entry · Export
   data (share sheet) · Prompts · About (Safari views) · Logout.
 - Debug launch arguments (`LaunchOptions`), `ios/README.md`, this file.
@@ -391,6 +392,10 @@ reached by routes that never push (admin, waitlist, web pages).
   sanitiser and validation, description required, unsaved-changes guard, `viewed` ping, Intentions view, history).
 - **Version history**: list → detail sheet; line diff with word refinement, folded unchanged runs, Changes/Full
   text (heavy rewrites open in Full), "Initial version", revert; prompts' file default as v0.
+- **Save a link** (A.162, 2026-12-09): a "Paste a link" field with the system Paste control and Save, the web's
+  toasts and refusal line, the X bookmarks note when X is connected; at the top of References (also when empty)
+  until 2026-12-11, since then in the sheet of References' "+" (see "The "+" on the Log and References"); a
+  reference saved without text says "Loore could not read this page." with "Paste the text" (opens the Edit sheet).
 - **References**: list (cards with reference footer and tags, page paging, Open source, Delete), detail (title
   with speaker, tweet embed via widgets.js, YouTube nocookie embed, stored text toggle, footer and tags,
   surfacing line, Good/Bad verdict, read toggle, Edit sheet with the cap and regenerate-audio question, Delete).
@@ -532,8 +537,8 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 14 | `/log` | Log tab | deviation | refreshes on change and pull-to-refresh, not per visit |
 | 15–17 | `/feed`, `/dashboard`, `/dashboard/:u` | Log, Profile, `/@u` web view | parity | legacy redirects |
 | 18–19 | `/prompts`, `/prompts/:key` | `PromptsView`, `PromptDetailView` (More, craft) | parity | default-updated banner unseen (staging) |
-| 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4) |
-| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | listed in More (web has no entry); embeds in small web views; YouTube unseen |
+| 20 | `/import` | `ImportView` | deviation | native file picker, 200 MB pre-check, 504 wording (Deviations, M4); Markdown, Word (.docx) or PDF since 2026-12-11 |
+| 21–22 | `/references`, `/references/:id` | `ReferencesView` (More), `ReferenceDetailView` | deviation | first in More, as in the web's ⋮ menu since 2026-12-09; no Log / References header (web `RecordsHeader`); embeds in small web views; YouTube unseen |
 | 23–25 | `/ai-preferences`, `/artifacts`, `/artifacts/:kind`, `?create=1` | Artifacts tab documents | parity | documents switch in place (Deviations, M4) |
 | 26 | `/share` | `ShareView` | parity | "Not available." without the flag |
 | 27 | `/commons` | Commons tab (flag) | deviation | cards open the thread by id; never opened locally (staging) |
@@ -555,7 +560,8 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | Terms modal | `TermsView` over everything | parity | text checked by `check_terms_text.py` |
 | Updates modal | `UpdatesSheet` | deviation | bottom sheet; poll "Draft with AI" not exercised (billed) |
 | Search modal | `SearchView` sheet | deviation | from the Log and References magnifiers (⌘K there); no app-wide ⌘K |
-| NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text |
+| NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text; Write New Entry from the Log's "+" (2026-12-11) |
+| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link and a PDF someone else wrote; no upload percentage ("Reading the PDF…" throughout) |
 | Craft mode dialog | `CraftModeDialog` | deviation | copy says "in More" |
 | New token dialog | `NewTokenDialog` | deviation | "Tap" for "Click" |
 | Delete, Rename, Regenerate audio, Apply to replies, Public reply, Split content, Unsaved changes, Not public yet (2026-11-12) dialogs | `.looreDialog` cards | parity | one presenter per dialog chain |
@@ -580,15 +586,16 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | About ▾ (signed out) | links under the sign-in card | parity | M5 |
 | Login | sign-in screen | parity | |
 | ⋮ | More tab | deviation | design §5 |
-| Import data, Admin, Account, My public page | More rows | parity | |
-| References | More row | deviation | not in the web menu |
+| References, Import data, Admin, Account, My public page | More rows | parity | References first, as on the web since 2026-12-09 |
 | Light mode, Craft mode (+ dialog, toast, glow) | More rows | parity | |
-| Write new entry, Export data, Prompts (craft) | More rows | parity | export via the share sheet |
+| Write new entry | the Log's "+" (everyone; craft form or simplified) | parity | left the ⋮ menu on both (Peter, 2026-12-11) |
+| Export data, Prompts (craft) | More rows | parity | export via the share sheet |
 | About: Why Loore, Vision, How To | More rows | parity | |
 | Logout | More row | deviation | asks for confirmation |
 
 Totals (a range of routes counts as one row): routes 15 parity · 11 deviation · 1 gap; global UI 12 parity ·
-7 deviation; NavBar/⋮ 6 parity · 4 deviation. Overall **33 parity, 22 deviation, 1 gap** (56 rows).
+8 deviation; NavBar/⋮ 7 parity · 3 deviation. Overall **34 parity, 22 deviation, 1 gap** (57 rows; the
+References "+" modal and the split of the craft row added 2026-12-11).
 
 ---
 
@@ -625,7 +632,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   step and paste field, plus a note that sign-up links work once. After sign-in the app opens Reflect (the
   web's default target is `/profile`); a link minted with another landing page (`/welcome`, `/confirm-email`)
   opens that page (M5).
-- **More is a tab/screen**, not a dropdown; it also lists **References** (the web has no entry).
+- **More is a tab/screen**, not a dropdown.
   Menu rows use `text-secondary` instead of the dropdown's `text-muted` for legibility on a full screen.
 - **Logout asks for confirmation** (the web logs out on click): re-signing in on a phone
   means fetching a new email link.
@@ -721,7 +728,10 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   landing; then the user reloads (Account) or the card refreshes (Import). "Paste the link" for an email
   confirmation is added to the pending-email notice and the waitlist (design §4.6); the confirmation shows in a
   sheet. "Sign out and use the other account" signs out (the link is pasted again after signing in). The default
-  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control.
+  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control. Sign out
+  everywhere's row says "Logout in More signs out only this phone." (web: "…in the menu… only this browser."), and
+  it keeps the phone's unsent recorded audio for the account's next sign-in (A.193). "Delete all my content"'s
+  dialog is a sheet, as "Delete my account"'s is.
 - **Import**: native file picker; a JSON candidate counts as an array when its first non-blank byte is `[`
   and its last `]` (not parsed whole); files above 200 MB are refused before upload ("This file is larger than
   200 MB, the most Loore accepts in one upload."; ChatGPT keeps the web's 413 text); a confirm that hits nginx's
@@ -1350,3 +1360,523 @@ change the old on/off switches also to this toggle? Both iPhone and web". This i
   saved value, the panel's condition, the words; `AccountSwitchesRenderingTests`: the Account screen light and dark
   with the panel, without it (Glean off; Glean on outside the experiment), with a refused Glean, source and External
   references save, and at accessibility size 3). Seen in those renders; not run against a backend and not on a phone.
+
+## Ticks and the row "+" in an artifact (Peter, 2026-12-09, A.164)
+
+Peter: "Checklists on artifacts don't inherit the functionality of easy adding new items from node checklist on
+iPhone." The app's artifacts page drew an artifact's checklist without the tick and without the row "+" (A.137 noted
+"the iPhone artifacts page has no ticking"); an entry in the thread has both, and so does the web artifacts page (A.39),
+at desktop and phone width. No server change; on `fix/tick-one-of-equal-lines` (A.160), whose line naming it uses.
+
+- The page gives its `MarkdownView` the `ChecklistActions` the thread gives an entry
+  (`ArtifactsPage.checklist(for:store:api:notify:)`), so `TaskItemView` draws the same round tick and "+" (VoiceOver
+  "Add an item below"; the input "New item…"; Return adds below the row and its sub-items; an empty input closes when it
+  loses focus). Only for an artifact with a version (the web's `active.created_at`): an empty one shows its "Write …"
+  form. Intentions' structured view stays read-only, as on the web.
+- Saving (`ArtifactsStore.toggleCheckbox` / `insertTask`, the thread's `ContentEditQueue`, one per kind): the change is
+  shown at once and sent as `PATCH /api/artifacts/<kind> {content, base_content}`, one request per tap or Return (none
+  while typing), one after the other. The server edits the user's own unpinned latest version in place, or starts a
+  new user version when the AI (or a revert) wrote the latest one or a session pinned it, as for a web tick. The
+  answer's row (`ArtifactSaveResponse`: id, `generated_by`, `created_at`) replaces the listed one, the text stays the one
+  on the page; the version chip is fetched again when the row id changes, and the meta line says "edited manually".
+- Refusals: an artifact changed elsewhere (409 `content_changed`) undoes every waiting tap and toasts "There's a newer
+  version of this artifact, so your change wasn't saved. Leave this artifact and open it again before continuing."
+  (`ArtifactsStore.newerArtifactMessage`; the web says to reload, the app's page fetches the list when it opens). Any
+  other failure undoes that tap: "Couldn't save change — reverted (…)" / "Couldn't add task — reverted (…)", 8 s, as in
+  the thread.
+- A later visit shows the cached list at once while `ArtifactsStore.refresh` fetches it again (the server decrypts every
+  artifact, so it takes a moment). A tap made before that list arrives is saved, but the list may have been read before
+  the save: `refresh` keeps the text and version row of a kind ticked or added to after the list was requested
+  (`localEdits`, a count per kind like `deletes`) or with a save still out (`ContentEditQueue.isSaving`); title,
+  description and the rest come from the list. Before, the list put the older text back and the next tap got a 409 and
+  the "newer version" toast (review of #858). The controls are not held back while the list loads.
+- Tests: `ArtifactChecklistTests.swift` — `ArtifactChecklistTests` (which artifacts get the actions; "+" adds below the
+  row, trimmed, one save over the shown text; "+" under the second of two "Review" rows; a tick on the second "Done.";
+  an add on the AI's version takes the new row and keeps the text; an add and a tick in quick succession; a refusal; a
+  404), `ArtifactChecklistPageTests` (the artifact page and an entry with the same checklist drawn, images with
+  `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; an add that starts a new version fetches the version count again),
+  `ArtifactChecklistRefreshTests` (the list answer delayed 0.5 s: a tick, then an add, made before it arrives stays on
+  the page and the next one is saved without a 409; a later refresh with no tap shows the server's text),
+  `EntryChecklistAddTests` (an entry's "+" under the second of two equal rows still
+  adds below it). Seen in those renders (each row ends in the same "+" on both); not run against a backend and not on a
+  phone.
+
+## Loore in the share sheet (Peter, 2026-12-10, A.171)
+
+Peter wants it for the Beta. The web has no counterpart: Android's installed web app fills the References field
+from its share target (A.162); the Chrome clipper is the desktop's. A new target, `LooreShare`
+(`ios/share-extension.yml`, included by `project.yml`), and server routes for its sign-in.
+
+- Share → Loore in Safari and in any app that shares a link (or text with a link in it). A sheet in Loore's colours
+  says "Saving to Loore…" with the site, then "Saved to References" (or "Already in your References") and closes by
+  itself after 1.4 s; Done closes it at once. A failure is "Not saved" with one sentence; signed out (no token, or
+  Loore refused it) and no subscription also offer **Open Loore**. Text without a link: "There is no web link in
+  what you shared." The system presents a share extension as a sheet of its own; the view fills it (a smaller card
+  inside it sat on the system's grey: tried and dropped).
+- A link goes to Save a link (`/api/external/save-link`). From Safari, `LoorePage.js` (the Chrome clipper's reader
+  from `extension/`, written into the extension at build time, and `LooreShare/SafariPage.js`) reads the page as the
+  person sees it, and it goes to `/api/external/clip` as the clipper sends it; no text, a 400, 413 or 5xx: its link
+  through Save a link. The page is saved under the tab's own address (Safari hands over the reader's results alone,
+  with no URL attachment: checked in the simulator; the script reads the address from `location`, which a page cannot
+  replace); the reader's own address counts only on the same site, a tweet author's lock only on X (a page may
+  replace the built-ins the reader uses).
+- Sign-in (`ShareSignIn`, `ShareCommon/ShareCredential.swift`): while signed in and approved (not blocked, let in),
+  the app asks `POST /api/external/share-token` after a sign-in, at launch and on returning to the foreground, when
+  it holds no token for this account and server or the one it holds ends within a day, and keeps it with the
+  server, the account and its end in the Keychain group `<team>.org.loore.app.share`. Logout ends it on the server
+  first (`DELETE`, waiting for a request still under way), then forgets it; a refused sign-in, a deletion and no
+  sign-in at launch forget it. A sign-out while Loore answers keeps nothing (a generation counter, and the app must
+  still be signed in as the same account on the same server). The extension removes a token Loore refuses.
+- Deviation from the request: no App Group. The Keychain group is enough to share the token (and the server it
+  belongs to), and needs nothing registered at Apple; an App Group would.
+- Checked in the iPhone 17 simulator (iOS 26.3) against a stand-in backend on 127.0.0.1: the app asked for the token
+  with its session cookie and kept it in the shared group (the cookie vault stayed in the app's own group); Safari →
+  "…" → Share showed Loore in the row of apps; the sheet in light and dark; the extension sent the page's Markdown,
+  title and author to `/clip` with the token and no cookie, under the tab's address; a refused token gave the
+  signed-out sentence, was removed, and **Open Loore** brought the app forward on its sign-in screen. Not on a phone
+  and not against the real backend (its routes are covered by `test_share_sheet_token.py`).
+- Tests: `ShareExtensionTests.swift` (the share sheet's items, the request, each sentence, the credential, one share
+  end to end, the app's side: asking, keeping, renewing, ending, forgetting, a sign-out or another account while
+  Loore answers) and `ShareSafariPageTests.swift` (Safari's page, its fallbacks, a page that lies about its address,
+  `SafariPage.js` in JavaScriptCore on a page that replaced the built-ins first).
+
+## Web views on Loore's and X's addresses; no sign-in cookie after sign-out (2026-12-11, A.181)
+
+Found while porting the app to Android: the Android app's `WebFlow.kt` and `AuthService.kt` (branch
+`feat/android-m1`) have these rules, and the iPhone now has them, with X's hosts counted as X's sites (the review
+of PR #881; the Android app needs the same widening). No server change.
+
+- Every navigation of Sign in with X (`WebLoginView`), Connect X and the X bookmarks connect (`CookieWebFlowSheet`)
+  and the signed-in page (Admin, `WebPresentationView`) is decided by `WebFlow.decide`
+  (`Loore/Features/Web/WebFlow.swift`): load it, block it, finish the flow on it, or leave (open it in the browser).
+  An X flow ends on its first frontend page (`WebLoginRouting.isFrontendLanding`, now with the host compared
+  case-insensitively) and otherwise stays on the environment's backend and frontend hosts (`sessionHosts`) and X's
+  sites over https (`SessionWebFlowHosts.isX`): `x.com`, `twitter.com` and any subdomain of either, the test X's own
+  web client uses for its hosts. The flows go through `api.twitter.com` (flask-dance's OAuth 1 page for Sign in with
+  X and Connect X, `make_twitter_blueprint`), `api.x.com` (where X moves that page), `twitter.com` (the bookmarks'
+  `X_AUTHORIZE_URL`) and `x.com` (where X signs the person in, with its 2-step and other checks, and continues); the
+  subdomain rule keeps any further step of X's in the sheet. `t.co` is not one of X's sites here. The signed-in page
+  stays on `sessionHosts` and the exact `SessionWebFlowHosts.all` (Stripe's checkout and billing pages, twitter.com,
+  x.com), as before. A frame inside the page is left alone; about:, data: and blob: load; any other scheme (an app's
+  own, mailto:, file:) is not loaded.
+- When a step of Sign in with X leaves those sites, it opens in Safari and the sheet says "This step opened in
+  your browser. Come back and try again, or sign in by email link." (`WebLoginSheet.leftForSafariNotice`); the spinner
+  stops (`didFailProvisionalNavigation`). X's "Sign in with Apple / Google" is a popup window
+  (`window.open`), which the sheet does not show: an X account that signs in only that way cannot use Sign in with X
+  in the app and signs in with the email link. Hosting X's popup would be separate work.
+- Those web views get the app's cookies as cookies of the backend's host only, without an expiry
+  (`WebFlow.webViewCookies`): a cookie the server set for a whole domain is narrowed to the host, so the session
+  cookie never goes to another host. Sign in with X starts with none of the app's cookies, as before.
+- The app's jar is `AppCookieJar` (`Loore/Core/Networking/AppCookieJar.swift`): an `HTTPCookieStorage` subclass
+  around the in-memory ephemeral jar, set as the session's `httpCookieStorage`. URLSession stores an answer's cookies
+  through its `storeCookies(_:for:)` (a test checks it against a server on 127.0.0.1 in the simulator). From a
+  sign-out (`clearLocalSession`) until the next sign-in begins, `AuthService.acceptsSignIn` is false: the jar refuses
+  `session` and `remember_token` for the backend on every way in, and `captureCookies` writes nothing to the Keychain.
+  So an answer to a request made before the sign-out cannot sign the next launch in.
+- A sign-in attempt (a pasted link, the invite choice, Sign in with X) begins with `beginSignIn`: a pasted link and
+  Sign in with X start from an empty jar; the attempt's cookies reach the Keychain only when it succeeds. A refused
+  link, a failed or cancelled invite choice remove the sign-in cookies they collected and go back to refusing them;
+  a failure undoes only its own attempt. The held sign-in of an invite choice stays in the jar for the choice and is
+  not written to the Keychain until the person continues. The share sheet's token flow runs while signed in and is
+  unchanged.
+- Tests: `WebFlowTests.swift` (`WebFlowTests`: the flows' start addresses, a flow through the backend and X to its
+  landing, 11 addresses that stay and 16 that leave, X's sites, locally, frames and schemes, the signed-in page;
+  `WebLoginRoutingTests`; `WebViewCookiesTests`: the seeded cookies and that they are sent to the backend's host
+  only; `WebLoginCoordinatorTests`: the sheet's web view on a step that leaves, X's pages, an app's scheme, a page
+  that never started, back from X without a sign-in) and `SignInCookieTests.swift` (`SignInCookieTests`: a late
+  answer after sign-out, then the next sign-in stored; an empty jar at a sign-in; a refused link; the invite choice
+  kept, cancelled, failed and continued; a stored record left alone by a failed attempt; Sign in with X after a
+  sign-out and without a sign-in cookie; sign-out; `AppCookieJarTests`: each way into the jar, the client's session
+  using it, and URLSession's own handling of real answers from `LoopbackHTTPServer` on 127.0.0.1: storing through the
+  jar, and sending the jar's cookies, which the server echoes).
+- Before a TestFlight build carries this: one real Sign in with X on a phone (Debug build, `-LooreEnvironment
+  staging`, an X account with a password and 2-step verification), as listed in PR #881.
+
+### Found on a phone, 2026-12-11 (PR 881)
+
+- A link on X's page that asks for a new window (help, terms) opens in the browser; the sign-in goes on in the
+  sheet and no notice shows. The notice is for a step of the sign-in itself that left, and it goes when the
+  sign-in goes on.
+- The sheet's web views share one in-memory store for the run of the app, emptied before each attempt
+  (first `WebLoginView.store`, now `WebSheetStore.shared`). With a new store per attempt, X's own login did not
+  finish on the second attempt of a run: X showed its login page again and never came back to Loore.
+- Connect X (Account) and the X bookmarks connect (References) failed the same way (Peter, 2026-12-11:
+  "disconnect X -> connect X fails the same way. Pls fix"). They and the signed-in pages (Admin, "Open on the
+  web", whose web pages can start Connect X) now use the same store as Sign in with X (`WebSheetStore`,
+  `Loore/Features/Web/WebSheetStore.swift`): emptied before each sheet's first page, then given the app's
+  cookies (`WebFlow.webViewCookies`, as before), so a second Connect X shows X's login again and can take
+  another X account. A sign-out empties it, as before. One store for all of them, not one per kind of sheet: a
+  store of its own for Connect X would be a second store in the run after a Sign in with X, which is what
+  failed; and one is enough because only one of these sheets shows at a time (Sign in with X only while signed
+  out, the others only while signed in, each as a sheet over the whole screen). The YouTube player on a
+  reference page keeps its own store: it carries no sign-in and does not go to X.
+- Tests: `WebSheetStoreTests` (5): every web sheet's web view is on the one store; Sign in with X starts from an
+  empty store; a signed-in sheet starts from an empty store with the app's sign-in only; Connect X again uses
+  the same store without the first X login; a sign-out empties it. Real WebKit, the web views load about:blank.
+- Still for the phone: Account: Disconnect X, Connect X, twice in one run; References: connect X bookmarks
+  twice (README device checks).
+- A web sign-in is taken only with the remember cookie every sign-in sets; the sheet reads its store for up to
+  three seconds until that cookie is there. A sign-in that ends without one says "Sign in with X did not
+  finish. Please try again."
+
+## The "+" on the Log and References (Peter, 2026-12-11)
+
+Peter, about the web References page: "I can see the input link for adding new references. I don't like the
+visual. There should be a plus instead, which would pop up a modal with the input field and save button that is now
+at the top of the page. When Log is opened instead of references, there should be the same looking plus icon, which
+would do what the Write new entry in the kebab menu does now. It should also not be in the kebab menu anymore." Who
+sees the Log's "+": "everyone, but what opens should depend on whether craft mode is on, or not. If yes, it's the
+same as now. If not, a simplified view without the privacy, ai usage, agentic reply, and auto-generate should be
+shown. The choices should be prefilled as they are prefilled now." Platforms: "all three - web, iphone, android".
+No server change.
+
+- **Where the "+" is.** In the page title's row, right of the search icon (search, then "+"), on both screens, as on
+  the web and Android: the Log hides the navigation bar and both pages already keep their search there.
+  `PageHeaderIconButton` (Buttons.swift) draws both icons: a light SF Symbol (`magnifyingglass` muted, `plus` in
+  `LooreColor.accent`, as the web draws it) that grows with Dynamic Type (the search icon was a fixed 18 pt), in a tap
+  area of at least 44 pt.
+- **References.** The "Paste a link" field left the page. The "+" (VoiceOver "Save a reference") opens the "Save a
+  reference" sheet (`SaveReferenceSheet`, SaveLink.swift; medium and large detents): the same field, Paste and Save,
+  the refusal under the field, the X bookmarks note. The field does not take the keyboard by itself: a focused field
+  pulls a medium sheet up to full height, and Paste needs no keyboard. A save (new,
+  already saved, text filled in, still without text) closes the sheet; its toast shows on References after the sheet
+  has gone (toasts are drawn under a sheet), so "Already in your references" is seen. A new card goes on top and is
+  scrolled into view only when something above pushed it out of sight (the open sources section); a card saved
+  before is centred, or its page opens when the loaded pages do not hold it, as before. A refusal keeps the sheet
+  open with the link and its sentence. A sheet swiped away (or closed with ×) before Loore answered shows the
+  answer's toast and list step when it comes. A link typed and not saved is still there when the sheet opens again. The
+  sheet keeps its ways of adding one under the other: the link, then (since the next section) a PDF someone else
+  wrote.
+- At accessibility text sizes the sheet puts Paste and Save under the field (`AdaptiveStack`); side by side they
+  squeezed the field to a few letters (seen at accessibility size 3; the field on the page did the same before).
+- **An empty References screen** says, under the intro: "Nothing saved yet. Tap + at the top to save a link, or add
+  from other sources below." ("Add from other sources" opens by itself when the list is empty, as before.) Since the
+  PDF part: the web's "Nothing saved yet. Save a link or a PDF, or add references from the sources below.", where
+  "Save a link or a PDF" opens the sheet.
+- **No link arrives pre-filled on the iPhone**: the share sheet (A.171) saves without opening the app and no route
+  carries a link. The web's share target (Android's installed web app, A.162) fills its field.
+- **Log.** The same "+" (VoiceOver "Write new entry"), for everyone, opens Write New Entry (`WriteNewEntrySheet`).
+  Craft mode on: the form More opened. Off: the same form with `hidePowerFeatures`, which hides Privacy, AI usage,
+  Agentic Reply and Auto-generate; the entry goes out with the values they would show, set by the same
+  `NodeFormModel.init`: the last privacy and AI usage of a new entry on this device, else the account's defaults;
+  Agentic Reply and Auto-generate as last set, else on. So a public or circles entry still gets no automatic reply,
+  and an account whose Default AI usage is None saves a plain entry with no reply. The paperclip (upload audio or
+  video) stays in both: Peter named four controls.
+- **Hidden controls only read** (the web review's three findings, 2026-12-11). (1) The simplified form stores no
+  choice when it opens or sends (the stored values change only through the selectors and toggles), so a later
+  change of Account's defaults reaches the next entry. (2) With AI usage None, Record and Upload are off; their
+  VoiceOver hint (`audioDisabledReason`) in a form with hidden selectors now names Account's Default AI usage when
+  the form took it from there, else craft mode (a None remembered from the craft form, a reply's thread); it named
+  the hidden selector before, in Text mode and replies too. (3) A stored privacy a new entry cannot be sent with
+  falls back to the account's default (Private when that cannot be sent either), in every new-entry form; so does an
+  unknown stored AI usage. That includes "circles": `/textmode/start` (an agentic entry, Text mode) takes only
+  private, anonymous and public (backend textmode.py); `/nodes/` and `save-as-node` take circles. The first version
+  of this PR said every route took it (its test's stub took any body); the second review found it.
+- **"This entry will be public."** (Peter, 2026-12-11, "yes pls" to one line "This entry will be public" when it is
+  not Private): a new top-level entry in a form with hidden selectors that will be sent public says so in one
+  secondary line just above Send (`NodeFormModel.hiddenPrivacyNotice`, `nodeForm.privacyNotice`): the Log's
+  simplified Write New Entry and Text mode without craft mode, which is the same form for a new entry. No line when
+  Private, none in the craft form (its selector shows the level), none for replies; nothing about AI usage. Only
+  Private and Public can be sent from these forms (`newEntryPrivacy`), so there is no other sentence.
+- **Circles is shown and not selectable** in the privacy selector (`PrivacySelectorView.unselectablePrivacy`,
+  `SelectField(unselectable:)`), as on the web (PR 885) and Account: a remembered Circles otherwise left the
+  simplified form, which has no selector, refused by `/textmode/start` with no way out there. An entry already at
+  Circles still shows it as its level.
+- **A refusal after the sheet was closed** (swiped away or × while Loore was answering) shows as a toast on
+  References: "Could not save the link. " and the server's sentence, 6 s (web `linkNotSavedMessage`).
+- **The References header at the largest text sizes**: when the title row is wider than the page (accessibility
+  sizes 4–5 on a 375 pt phone), search and "+" go under the title, at the right (`ViewThatFits`); the row pushed the
+  whole page past its left margin before. At ordinary sizes nothing changes.
+- **More.** "Write new entry" left the craft items (Export data and Prompts stay). Welcome's first-entry prompt still
+  opens the craft form, as before (`WriteNewEntrySheet`'s default).
+- `SheetTitleBar` (ThreadSheets.swift): `NodeFormSheet`'s serif title and ×, shared with the new sheet.
+- Test identifiers: `log.writeNew`, `references.add`, `references.empty`; `more.writeNew` is gone
+  (`M2ScreensUITests.testCraftModeForms` opens Write New Entry from the Log, craft on and off).
+- Tests: `PlusButtonTests.swift`. `SaveReferenceSheetTests` (the sheet opens with an unsaved link kept; a save
+  closes it, the outcome is handed over once, the new card goes on top; "already saved" closes it and is scrolled to
+  or opened; a refusal and "could not be reached" keep it open; a sheet swiped away before Loore answered still
+  shows what the save came to, once, a refusal included; nothing to save sends nothing; each outcome's list
+  step; the empty screen's words). `WriteNewEntryPlusTests` (the craft form is the one More opened; craft off hides
+  the four controls and changes nothing else; the Log follows the account's craft mode; the hidden values equal the
+  craft form's prefilled ones on a fresh device, with remembered choices and for Default AI usage None; opening the
+  simplified form stores nothing; both forms send the same requests for an agentic entry, an entry with a reply asked
+  after it, a remembered Public and Default AI usage None; account defaults Public/Chat, a send, then Private/None:
+  the next entry goes out private with None and nothing was stored; the AI-usage-None reason per form; a remembered
+  Circles or unknown value falls back to the account default, or Private, and is sent, against a stub that refuses
+  what each real route refuses; Circles is not selectable). `PlusButtonRenderingTests` draws the Log and References,
+  each sheet, the empty References screen and both pages at accessibility sizes 3 to 5, light and dark, at the
+  simulator's screen size, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`; it skips without it (the size-5 headers were
+  checked on an iPhone SE, 375 pt).
+- Seen in those renders (each sheet presented with SwiftUI's `.sheet` over its page; a sheet presented through UIKit
+  in a test window drew no system Paste control); not run against a backend and not on a phone.
+
+## A PDF someone else wrote, from the "+" sheet (Peter, 2026-12-11)
+
+Peter, on the default "not built now" for the iPhone: "that's a bad default … we want the phone apps to mirror the
+web apps". The web's `PdfReferenceUpload` (PR 885) on the iPhone; no server change.
+
+- **Where.** In the "Save a reference" sheet, under the link field and a hairline: "Or save a PDF someone else wrote,
+  such as a paper or a book. A PDF you wrote belongs on the Import page." ("Import page" closes the sheet and opens
+  it), and an outlined "Choose a PDF" (`PdfReferencePart`, PdfReference.swift). It opens the system document picker
+  for PDFs only.
+- **Reading.** The picked file is copied into the app first (`ImportFiles.copyPicked`: a file from Files or iCloud
+  is readable only while its security-scoped access is open), checked against the 200 MB upload limit, and sent as
+  the Import page sends a file: a multipart body written to a temporary file (`ImportFiles.multipartBody`, field
+  `zip_file`, `application/pdf`) and `APIClient.upload` to `POST /api/import/analyze`. The button says "Reading the
+  PDF…" meanwhile; the web shows the upload's percentage first, which the app's upload call does not report. A
+  signed-out answer or the usage limit go through the app's usual handling.
+- **What was read.** "“Title” by Author, N pages, M chapters from its bookmarks." (and, for a PDF longer than a
+  reference holds, "This PDF is longer than a reference holds: only the first N characters are saved."), with
+  "Save as a reference" (filled) and Cancel. Save posts the analyzed entry back to `POST /api/import/confirm` with
+  `import_type: separate_nodes`, `date_ordering: modified`, `privacy_level: private`, `whose_writing:
+  someone_else` (no AI usage, as the web), from a file as the Import page's confirm.
+- **After a save** the sheet closes, as for a link: "Saved" (or "Saved. The PDF was longer than a reference holds,
+  so only its beginning was saved.", 6 s), and the first page is fetched again with the new card on top; the same
+  PDF saved before: "Already in your references", its card is scrolled to or its page opens. A refusal stays under
+  the part; one that arrives after the sheet was closed is a toast: "Could not save the PDF. " and the server's
+  sentence (`SaveLinkOutcome.pdfSaved / pdfAlreadySaved / pdfRefused`, `SaveLinkModel.sheetAnswered`).
+- **Messages, as the web:** "Choose a PDF file." (not a .pdf), "Loore could not read a PDF from this file." (no PDF
+  in the answer), the server's sentence, else the web's words for 413, 504, 502/503, 5xx, a timeout and no
+  connection; the app's "This file is larger than 200 MB, the most Loore accepts in one upload." before sending;
+  the web's sentence when the file cannot be copied.
+- **Gap, closed in the same merge train:** the sentence sends a PDF the person wrote to the Import page, which took
+  only .zip archives on the iPhone; since #889 it also takes a .pdf and a .docx, as the web's (next section).
+- The note in ReferenceSources.swift that the app has no PDF upload is gone; no card sends people to the web for it.
+- Tests: `PdfReferenceTests.swift` (the multipart request and the summary, one page / no author / a long PDF, not a
+  PDF, no PDF in the answer, the server's sentence, too large before sending, the web's upload messages, the confirm
+  body, a truncated save, saved before, a refused save keeps what was read, a save without the server's words, Cancel,
+  the sheet's close and a late refusal, the empty screen and the sentence), against a stub that refuses what the
+  routes refuse (confirm without `whose_writing` for a PDF, more than one PDF as a reference, no `zip_file`).
+  `PlusButtonRenderingTests.testThePDFPartOfTheSheet` draws nothing chosen, a PDF read, saving and an error.
+
+## Import: Markdown, Word (.docx) or PDF (Peter, 2026-12-11)
+
+The standing rule of 2026-12-11, "we want the phone apps to mirror the web apps": the Import page's fourth way is the
+web's "Import Markdown, Word (.docx) or PDF" (it took only a .zip of Markdown on the iPhone). No server change.
+
+- **What it takes.** The system file picker offers a .zip, a .docx, a .doc and a .pdf, as the web's `accept`
+  (`ImportKind.pickerTypes`; the other importers keep .zip). A .doc is refused before any upload with the server's
+  own sentence: "Old Word (.doc) files can't be imported. Open it in Word or Google Docs, save it as .docx, and upload
+  that." One file is uploaded, as it is: a .zip of Markdown, a Word document or a PDF.
+- **Upload.** The Import page's machinery: the picked file is copied into the app inside its security-scoped access
+  (`ImportFiles.copyPicked`; a file from Files or iCloud), a .docx without its `word/media/` pictures, which the
+  server never reads (`ImportFiles.docxWithoutMedia`, ZIPFoundation; any trouble sends the original, as the web's
+  `stripDocxMedia`), checked against 200 MB, then `POST /api/import/analyze` with the multipart body written to a
+  temporary file (field `zip_file`, the file's own name and type). A copy that fails says the web's "Loore couldn't
+  read this file from your phone. …"; a failed upload the web's `describeAnalyzeError` words for a PDF or a document
+  (`ImportFiles.documentAnalyzeMessage`), the server's sentence first.
+- **Confirm Import.** "Found N document(s) (bytes)", the estimated tokens, the files the server left out (one line
+  per message: "a.pdf, c.pdf: …"), for a PDF its pages and chapters and the web's sentence "Loore imports this PDF as
+  your own writing. If someone else wrote it, save it on References instead." ("References" closes the dialog,
+  importing nothing, and Welcome's Import sheet too (`ImportDataSection(close:)`, review of #889), then opens
+  References, `ImportModel.leaveForReferences`; once the "+" sheet's PDF part, #888, is in, it can open that part as the
+  web's `/references#pdf` does). Import type, date ordering and AI usage (from the account's default) as before;
+  privacy is always Private. The confirm sends `whose_writing: "mine"` for a PDF. Import Finished, the profile watcher
+  and the rebuild question as for every import.
+- Tests: `ImportDocumentsTests.swift` (the button and the picker's types, a PDF uploaded alone and confirmed as the
+  person's own, a .docx without its picture, a .docx without pictures or not a zip goes as it is, a .doc refused
+  before uploading, the server's sentence, the web's upload words, files left out one line per message, the PDF
+  sentence, no `whose_writing` for a zip of Markdown), against a stub that refuses what the routes refuse (no
+  `zip_file`, a .doc, a PDF without `whose_writing`). `ImportDocumentsRenderingTests` draws the Import page, the
+  confirm dialog for a PDF and the .doc refusal, light and dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR`.
+  `ImportDataSection(model:)`: a test can draw a given model.
+
+## The Beta walk as a new person, iPhone (2026-12-12, A.190)
+
+An agent tapped through the app on a simulator as a new person (Loore node 202561); branch `fix/beta-walk-ios`, on
+PR 897. The standing rules: the phone mirrors the web, with the web's sentences; no price, amount or link to pricing in
+the app; nothing changes for people outside the free-period flows. No server change: what the app needed was sent
+already.
+
+- **Send above the keyboard** (`Features/Write/PinnedFormActions.swift`). In Write New Entry and a thread's reply form
+  the keyboard covered the Send / discard / record / attach row. The rule (review of PR 899): the caret's line stays
+  visible; the form scrolls by itself only when the keyboard appears or changes, the text gains focus or changes height;
+  the person's own scrolling is never undone; Send is visible.
+  - While the text has focus the row is pinned under the scroll view that holds the form (`NodeFormSheet`, Text mode,
+    `ThreadView`: `.pinsNodeFormActions(host, proxy:…)`), so it sits just above the keyboard; the selects and toggles
+    stay in the scrolling content; without focus the row is back in the form. Below the scroll view, not in a
+    safe-area inset over it: the text view keeps its caret inside the scroll view's frame, and with an inset the line
+    being typed sat behind the row (seen in the simulator).
+  - While it has focus the text is never taller than the visible part of the scroll view (`focusedLines`,
+    `focusedMinHeight`: the lines that fit, from the body font's line height at the current text size); beyond that it
+    scrolls inside itself and keeps its own caret in view. The scroll view around a vertical `TextField` does not follow
+    a caret that moves below its frame (seen in the simulator: unbounded, the 22nd line was typed under the keyboard).
+  - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
+    height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
+    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
+    only while it has focus, so a scroll of the content redraws nothing and asks for nothing.
+  - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
+    not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
+    form's release still ends it (#753).
+  - Second review: the row is not pinned while VoiceOver runs (it would come after every reply in a thread's reading
+    order, and focus would jump when it moves), nor when pinning it would leave fewer than two lines of the text in
+    view (`NodeFormActionPlacement.pinned`: the height above the keyboard for the scroll view and the row, less the
+    row with its notices, as measured where it is drawn, its 17-point chrome, the margins and the text's padding;
+    large text sizes, "Recording paused…" in landscape): then it stays in the form, as before. When the scroll view
+    goes away its pinned row goes too (`containerDisappeared`): the row's actions hold the form and its dictation.
+  - The visible part (`MeasuredFrame.visible`) takes off only the part of the bottom safe-area inset that overlaps
+    the frame: a view laid out above the keyboard still reported the keyboard's height as its bottom inset (seen in the
+    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout.
+  - Left as it is: the form may scroll the text back into view when a dictation changes the text's height, or when
+    the row's own height changes (a recording notice).
+  - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
+    top in a tall form (craft mode's selects, Edit Text, landscape) and scrolled back against the person's own
+    scrolling; it is gone.
+  - Dragging the text down into the keyboard closes it: `.scrollDismissesKeyboard(.interactively)` was there already;
+    the walk's drag stopped about 90 points above the keyboard, where it does nothing.
+  - Checked on iPhone 17 (iOS 26.3) with the software keyboard, craft mode on and off: Write New Entry with the caret on
+    the first line of an empty entry and at the end of a 22-line entry (no jump after a pause), a thread's reply
+    scrolled up by hand with the keyboard open (it stays), Edit Text with the caret near the top of a 40-paragraph
+    entry, Text mode, landscape, and a dictation started in the pinned row that kept running when the keyboard was
+    dragged away and the row went back into the form.
+- **Account's Subscription row** read "Included with your plan (Free)." during the free days (they let the account in
+  as a plan set by hand). `statusText(plan:freePeriod:)` says the web's sentences: running ("Your free period runs until
+  24 December. When it ends, Loore offers a subscription. Nothing is charged unless you choose it
+  then."), not started, ended ("Your 14 free days ended on 24 December."). Deviation: the web's "here" and ", so the
+  first payment is due at checkout" are left out; both name a place to buy, which the app does not offer.
+- **The end of the free days.** `FreePeriodNotice` (web's): from `ending_soon` (3 days), one line at the top of each
+  page under its navigation bar, "Your free period ends on 24 December.", a "Subscription" link to Account's row
+  (`/account#subscription`) and × (dismissed for that end date, the web's key `loore:free-period-notice-dismissed`). Not
+  on Voice or a thread (the web's `isConversationPage`; Text mode shows it, as `/textmode` on the web). It is a top inset
+  of each page of `TabStack`, not of the `NavigationStack` (there it covered the back button). After the end,
+  `NoSubscriptionView` says the web subscribe page's "Your free days have ended" and its line; still no price, link or
+  button to subscribe.
+- **Before the start** (`FreePeriodView`): "Open your letter" (outline, under Start) opens the person's own letter in
+  Safari, where the reflection lives: `free_period.paths.letter` on the user (sent before the start, for the account's own
+  live invitation only), else `reflection.letter_path` from `GET /api/free-period`; only an `/invitation/<code>` path on
+  the environment's site opens (`FreePeriodScreenModel.letterURL`). The screen reads `GET /api/free-period` on opening and
+  when the app comes back; with `reflection.usage.limit_reached` it says the web's "Your first reflection is complete for
+  now." and "The rest of it, and of Loore, opens when you start your free period: 14 days of everything, with no card.",
+  and the dialog's note drops its sentence about the reflection continuing.
+- **References** on the iPhone showed the Chrome clipper's install card. In a build with the share extension
+  (`ShareKeychain.buildHasShareExtension()`: the Info.plist key `share-extension.yml` writes) the card is "Save from
+  Safari or another app" with PR 873's account of the share sheet and the clipper card's sentence on what a saved page
+  is; clipper tokens made on a computer are listed there with Revoke, and no token is made on the phone. Account's
+  External references helper says the share sheet and the clipper stop saving when it is off and points to References
+  for the share sheet. A build without the extension keeps the clipper card.
+- **Delete my account**: the sentence above the button follows the dialog's per-case rule ("at once" only without an
+  email address), on the web (Account, the waitlist page: `deleteAccountSectionText`) and here.
+- **Sign-in**: "Terms & privacy" under the About links opens `/terms` in the same sheet; `AppRoute` parses `/terms` and
+  `/privacy` as web pages.
+- **Dates**: `AccountDeletion.formatDate` writes "10 January 2027" (the web's `formatDeletionDate` example).
+- **Not a defect of the app**: the "?" box in Confirm Import's AI-usage selector is the 💬 of "💬 Chat · …" (the web's
+  own label); this simulator runtime draws every emoji as that box, and Safari in the same simulator draws 💬 the same.
+- Unit tests 1,365 (19 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
+  notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
+  `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
+
+## Three parts of the web's Account page: Sign out everywhere, Delete all my content, Background tasks (2026-12-13, A.193)
+
+The web's Account page had three parts the iPhone's lacked. The rule: the phone apps mirror the web, with the web's
+sentences. Branch `feat/ios-account-parts`, on `fix/free-period-offer-wording`. No server change: every route was
+there (`POST /auth/sign-out-everywhere`, `GET`/`DELETE /api/account/data`, `POST /api/account/data/restore`,
+`PUT /api/dashboard/user {profile_both_providers}`), and the user already carried `data_deletion`,
+`profile_both_providers` and `profile_provider`. No price anywhere.
+
+- **Sign out everywhere** (A.153; `AccountModel` "Sign out everywhere", `SignOutEverywhereDialog`). A "Signed-in
+  devices" row after X, as on the web: "Sign out everywhere…" asks first with the web dialog's title, two paragraphs,
+  "Sign out everywhere" (accent) and Cancel; Cancel or a tap outside sends nothing. Confirmed, the app posts `{}` as
+  JSON (the server refuses any other body), and only a 2xx answer signs this phone out
+  (`AppState.signedOutEverywhere`): the session state is reset first (answers still in flight cannot start a second
+  sign-out), the share sheet's token is forgotten (the server revoked it with the sign-ins, A.171), and the stored
+  session is cleared as at Logout (`AuthService.clearLocalSession`); the sign-in screen shows. A refusal stays in the
+  dialog with the server's words, else the web's "Could not sign out everywhere. Please try again."; a redirect counts
+  as a failure (the route answers JSON); a 401 signs out the app's usual way. Recorded audio that has not reached Loore
+  stays on the phone and is sent when the same account signs in again, as after any sign-in the server ended
+  (`UnsentAudio.keep`); Logout deletes it after asking (#763), but this question is about other devices.
+  Deviation: the row's second sentence names the phone's Logout, "Logout in More signs out only this phone." (web:
+  "Logout in the menu signs out only this browser.").
+- **Delete all my content** (#268; `DeleteContent.swift`). The web's section above "Delete my account" (anchor
+  `delete-data`) with its states and sentences: nothing waiting (the description, and after a finished deletion its date
+  and, when it removed the X connection, the X steps), the content hidden and restorable ("Your content is deleted.",
+  the date, "Restore my content"; when something was written since, the web's paragraph and the button again), waiting
+  but not restorable, running, failed. The state is read again when the page opens (`GET /api/account/data`).
+  "Delete all my content…" opens the web dialog as a sheet, as "Delete my account" is: every paragraph of the web's
+  (the "since your content was deleted" variant with the one new date and ", instead of <old date>" when the day
+  differs; the X note when X is connected), "To confirm, type your username, **name**.", the field, and "Delete all my
+  content" with the web's subline, in the error colour with the destructive role, disabled until the username matches
+  (case and surrounding spaces aside; an empty username never matches); the keyboard's Done is the web's Enter, under
+  the same gate. "Keep my content" and a swipe down send nothing; the sheet cannot be swiped away while the request
+  runs. The request is `DELETE /api/account/data {"confirm": "<typed, trimmed>"}`; nothing is sent before the username
+  matches. Success: the sheet closes, the section shows the server's state, asked again it says the web's "What you
+  wrote since is deleted too. You can restore all of it until …", the user is read again (the web's `reloadUser`,
+  `AppState.reloadUser`), and the Log, artifacts, todo and References read their lists again
+  (`AppState.contentChanged`). A failure keeps the sheet with the server's words, else "Could not delete your content.
+  Please try again."; when the earlier deletion started meanwhile (`already_running`) the user is read again so the
+  section says so. Restore: `POST /api/account/data/restore`, then "Your content is restored." or the server's words,
+  else "Could not restore your content. Please try again.".
+- **The status bar on every other page** (web `DataDeletionBanner`): while a deletion waits or runs, every page of a
+  tab but Account shows "CONTENT DELETED" (or "DELETING YOUR CONTENT"), the web's sentence and, while it can be
+  restored, "Restore my content", with a failed restore's words under it. It stands at the top of each page, in the
+  same inset as the free period's line (`PageTopNotices` in `TabStack`), above it as on the web; on the web's
+  `--accent-subtle`.
+- **Background tasks** (#599; `AccountModel` "Background tasks"). After Default model, as on the web: a select with
+  "Anthropic and OpenAI" and "<provider> only" (`profile_provider`; "your default model's provider" without one), "Not
+  answered yet" shown and not offered until the user answers (no answer is not a no), the web's helper with ", as it
+  does until you answer." before an answer. A change sends `PUT /api/dashboard/user {profile_both_providers}` and the
+  answer replaces the user; a failure says "Couldn't save your answer. Please try again." and the select keeps the saved
+  answer. Not here: the web's both-providers question itself (on opening Loore, after a model change, after an import).
+- `ChoiceButton` takes a `role`. Anchors: `sign-out-everywhere`, `background-tasks`, `delete-data`. Test identifiers:
+  `account.signOutEverywhere`, `signOutEverywhere.confirm` / `.cancel` / `.error`, `account.backgroundTasks`,
+  `deleteContent.open` / `.confirmField` / `.confirm` / `.keep` / `.restore` / `.error` / `.message`,
+  `dataDeletion.notice` / `.restore` / `.error`.
+- Review of PR 904: an app kept in memory past the deletion's date offered a restore that no longer exists. Now
+  neither the bar nor the section offers "Restore my content" from the server's `purge_at` on
+  (`DataDeletionStatus.restorable(at:)`, `isDue(at:)`); past it both say the web's "being deleted forever now". The
+  state is read again (`AppState.refreshDataDeletion`, one request at a time) when Account opens, when a bar shows a
+  deletion that is due or running, when the app returns to the foreground while one waits or runs, and after any
+  refused restore, whose line is the server's words ("There is nothing to restore." for `not_scheduled`); when that
+  read ends the bar, the words come as a toast. After a deletion or a restore, thread and saved-reference pages left
+  open in the tabs close (`AppState.contentChanged`; no signal reloads a thread page), except the page in front, and
+  nothing closes while a recording runs. Four tests more in `DeleteContentTests` (22), run alone.
+- Tests: `AccountPartsTests.swift`, 29 new (`SignOutEverywhereTests` 6, `BackgroundTasksTests` 5,
+  `DeleteContentTests` 18: every state and sentence, the confirmation gate, the requests, success, failures, 401),
+  against stubbed answers. Unit tests 1,399 (5 skip without their inputs), all passing on an iPhone 17 simulator
+  (iOS 26.3). Not run against a backend (the deletion is never sent to a server), not drawn, not on a phone.
+
+## Keyword search: Search further (Peter, 2026-12-04, A.150)
+
+Keyword search (admins only) read every entry of the account on each request and each keystroke; on a large archive
+a request took longer than the server allows, and the sheet then said "No results found". The server now scans newest first and stops
+when the page is full, after a time budget, or at the end, and says how far it looked (the backend half of this PR).
+The app follows it in Keyword mode only; search by meaning is unchanged.
+
+- Starting: a keyword search starts from the keyboard's Search key (`.onSubmit` of `search.field`), never while
+  typing and not when a date changes. No words and no dates: back to the empty state, which reads "Tap Search to
+  search your entries" ("... your references" on the References page). Search by meaning keeps its 300 ms debounce
+  and "Type to search ...".
+- `KeywordSearchModel` (`Features/Search/KeywordSearchModel.swift`) holds the keyword state; `SearchView` draws it.
+  A search captures its words, dates and scope (`Request`); "Search further" sends them again with
+  `cursor=<next_cursor>` and no `page`. A newer search, a mode switch and closing the sheet cancel the request in
+  flight (task cancellation, which cancels the `URLSession` call), and an older search's answer, first page or
+  continuation, is ignored (a generation number). A cancelled request shows nothing. A mode switch clears both
+  modes' results.
+- Nothing loads by itself: the old "Show more" auto-load on appear is gone. Under the results:
+  - "Searched back to Mar 12, 2026" (`LooreDateFormat.date`, absolute form) and the button "Search further", which
+    appends; while it runs it reads "Searching..." and is disabled. An answer without `searched_back_to` keeps the
+    previous date; with none at all the line reads "Searched some of your entries" ("references").
+  - No results yet and not at the end: "Nothing yet. Searched back to Mar 12, 2026." and "Search further".
+  - At the end: "Searched everything" and no button; with no results at all only "No results found", the one place
+    a keyword scan says it.
+  - Rows the server could not read (`unreadable`, summed over the answers): one quiet line "N entries could not be
+    read." ("1 entry", "references").
+  - A failed request: "Search failed. Try again." in place of the results for the first request; under the kept
+    results for a continuation, with "Search further" enabled to try again.
+- A search by dates only (no words) is not a scan on the server (no `exhausted`; it still has a total): it keeps
+  "Show more (x of y)", now on a tap only. A scan answer never shows "Show more".
+- `SearchResponse` decodes `exhausted` (optional; its presence marks a scan answer), `next_cursor`,
+  `searched_back_to` and `unreadable` (0 when absent), each tolerantly, so the old answer shape still decodes.
+- What an older build shows: it reads `total`, which the server now sets to the number of results in the answer,
+  so its "Show more" never appears and it never auto-loads: it shows the first answer only (the results the first
+  20 s found, or "No results found" if they found none even though older entries were not searched). It still
+  searches 300 ms after typing stops.
+- `SearchView(scope:keyword:)`: a test can draw a given keyword model.
+- Test identifiers: `search.status`, `search.further`, `search.unreadable`, `search.failed`.
+- Tests: `KeywordSearchTests.swift` (`KeywordSearchDecodingTests`: a scan answer, an exhausted one with nulls, the
+  old shape, odd values, a semantic answer; `KeywordSearchModelTests`: nothing searched before Submit, the first
+  answer, "Search further" with the cursor and the captured parameters, the button while it runs, the end, "No
+  results found" only at the end, "Nothing yet", the line without a date, failures of the first request and of a
+  continuation, `unreadable` summed, a newer search ignoring an older answer and a continuation in flight, a
+  cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
+  `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
+  backend and not on a phone.

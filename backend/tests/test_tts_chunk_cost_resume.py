@@ -60,7 +60,9 @@ class FakeSegment:
         assert other == 0   # sum()
         return self
 
-    def export(self, path, format):
+    # The joined file is written at the parts' rate (TTS_MP3_BITRATE):
+    # the fake takes it and writes the texts as before.
+    def export(self, path, format, bitrate=None):
         Path(path).write_text(json.dumps(self.parts))
 
 

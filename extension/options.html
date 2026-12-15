@@ -11,29 +11,45 @@
   .row { display: flex; gap: 8px; margin-top: 14px; }
   button { padding: 7px 14px; border-radius: 6px; border: 1px solid #c4956a; background: #c4956a; color: #fff; font: inherit; cursor: pointer; }
   button.ghost { background: none; color: #6b635a; border-color: #d9d2c8; }
+  button:disabled { opacity: 0.45; cursor: default; }
   #status { margin-top: 12px; font-size: 12px; color: #6b635a; min-height: 18px; }
   #status.ok { color: #3f7a3f; } #status.err { color: #b3423f; }
+  #connection { font-size: 13px; color: #6b635a; margin: 0 0 4px; }
+  #connection.ok { color: #3f7a3f; }
   p.help { font-size: 12px; color: #6b635a; margin: 8px 0 0; }
+  details { margin-top: 16px; border-top: 1px solid #e6dfd5; padding-top: 10px; }
+  summary { font-size: 12px; color: #6b635a; cursor: pointer; }
   a { color: #c4956a; }
 </style>
 </head>
 <body>
   <h1>Loore Clipper</h1>
+  <p id="connection">Not connected to Loore yet.</p>
   <label for="baseUrl">Loore instance</label>
   <select id="baseUrl">
     <option value="https://loore.org">loore.org</option>
     <option value="https://staging.loore.org">staging.loore.org</option>
     <option value="http://localhost:3001">localhost:3001 (dev)</option>
   </select>
-  <label for="token">Token</label>
-  <input id="token" type="password" placeholder="loore_…" autocomplete="off" spellcheck="false">
-  <p class="help">Create one on the <a id="importLink" href="#" target="_blank" rel="noopener">Import page</a> under “Chrome clipper”. It can add references to your account and replace one saved before with a fuller copy; it cannot read your entries or the text of your references.</p>
   <div class="row">
-    <button id="save">Save</button>
-    <button id="test" class="ghost">Test connection</button>
+    <button id="connect">Connect to Loore</button>
   </div>
+  <p class="help">Opens Loore in a new tab. Sign in there if needed and press Connect: Loore gives this extension its own token, and you copy nothing. The token can add pages to your references and replace one saved before with a fuller copy; it cannot read your entries or the text of your references. Revoke it on Loore’s References page at any time.</p>
+  <details id="advanced">
+    <summary>Advanced: paste a token instead</summary>
+    <label for="token">Token</label>
+    <input id="token" type="password" placeholder="loore_…" autocomplete="off" spellcheck="false">
+    <p class="help">Create one on the <a id="referencesLink" href="#" target="_blank" rel="noopener">References page</a>, under “Add from other sources”, in “Chrome clipper”. It can add references to your account and replace one saved before with a fuller copy; it cannot read your entries or the text of your references.</p>
+    <div class="row">
+      <button id="save">Save</button>
+      <button id="test" class="ghost">Test connection</button>
+    </div>
+  </details>
   <div id="status"></div>
+  <p class="help">When you press the shortcut or the button, the extension sends this page's address, title, author and date (when the page gives them) and readable text, any text you selected, and for tweets the protected-account flag, to your Loore account at the address above, and to nobody else. It reads a page only at that moment and keeps no history of pages you visit. The token is stored in this browser only.</p>
   <p class="help">Shortcut: Alt+Shift+L clips and closes the tab, Alt+Shift+K clips and keeps it. Change them at <code>chrome://extensions/shortcuts</code>.</p>
+  <script src="instances.js"></script>
+  <script src="answers.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

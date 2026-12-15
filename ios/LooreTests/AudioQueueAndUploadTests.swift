@@ -1559,7 +1559,10 @@ final class SignOutUnsentAudioTests: StubbedAppTestCase {
         let refusal = deletedAnswer(deleteOn: "2026-12-23T10:00:00Z")
         StubURLProtocol.install { _ in .json(401, refusal) }
         let _: EmptyResponse? = try? await app.api.get("/api/drafts")
-        let deadline = Date().addingTimeInterval(3)
+        // The sign-out clears the web views' data, which a busy CI simulator
+        // has taken well over 3 s to do: wait for the phase itself, up to a
+        // ceiling that only a hang reaches.
+        let deadline = Date().addingTimeInterval(60)
         while app.phase != .signedOut && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertTrue(uploader.isHeld)

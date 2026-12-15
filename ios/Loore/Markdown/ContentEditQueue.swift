@@ -74,6 +74,9 @@ final class ContentEditQueue {
         await chain?.value
     }
 
+    /// An edit is shown and its save has not finished yet.
+    var isSaving: Bool { !pending.isEmpty }
+
     private func send(_ entry: Entry) async {
         // Dropped: an edit before it was refused.
         guard pending.contains(where: { $0.id == entry.id }) else { return }

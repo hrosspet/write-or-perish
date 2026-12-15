@@ -91,3 +91,17 @@ test('leaving the page closes it without an answer', () => {
   expect(result.current[0]).toBe(false);
   expect(window.sessionStorage.getItem(LATER_FLAG)).toBe('1');
 });
+
+test('not on the public pages shown without the app (terms, privacy, prices): the question waits for the next page', () => {
+  for (const page of ['/terms', '/privacy', '/pricing', '/pricing/']) {
+    window.sessionStorage.clear();
+    const { result, rerender, unmount } = renderAt(page);
+    expect(result.current[0]).toBe(false);
+    // Following the page's "Loore" link: the question opens there, not
+    // held as "later".
+    rerender({ u: ASK, p: '/', b: false });
+    expect(result.current[0]).toBe(true);
+    expect(window.sessionStorage.getItem(LATER_FLAG)).toBeNull();
+    unmount();
+  }
+});

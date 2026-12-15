@@ -53,7 +53,8 @@ def _account(name, preferred_model=None, both=None):
     both-providers question, None never answered."""
     user = User(username=name, timezone=_night(),
                 preferred_model=preferred_model,
-                last_seen_at=datetime.utcnow())
+                last_seen_at=datetime.utcnow(),
+                external_content_enabled=True)
     if both is not None:
         user.profile_both_providers = both
         user.profile_both_providers_answered_at = datetime.utcnow()

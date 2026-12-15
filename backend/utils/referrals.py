@@ -311,6 +311,16 @@ def invite_url(invite, config=None):
     return f"{frontend}/invite/{invite.code}"
 
 
+def friend_waits(config=None):
+    """A friend who signs up through an invite joins the waiting list:
+    payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+    2026-12-14). The invite changes nothing about how an account is let
+    in (above), so the Account page says so while this holds."""
+    from backend.utils.free_period import periods_without_letter, signup_enabled
+    cfg = _config(config)
+    return bool(periods_without_letter(cfg) and not signup_enabled(cfg))
+
+
 def invite_state(user, now=None, config=None):
     """What the Account page shows: the open invite (its link, who it is
     for, until when), or whether one may be made now, or the day the next
@@ -320,7 +330,9 @@ def invite_state(user, now=None, config=None):
     current = open_invite(user.id)
     cents, currency = referral_credit(config)
     state = {"invite": None, "can_invite": False, "next_invite_on": None,
-             "credit": {"cents": cents, "currency": currency}}
+             "credit": {"cents": cents, "currency": currency},
+             # A friend who signs up joins the waiting list for now.
+             "friend_waits": friend_waits(config)}
     if current is not None:
         state["invite"] = {
             "url": invite_url(current, config), "kind": current.kind,

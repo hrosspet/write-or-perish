@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Terms & Conditions, version 2.0, copied verbatim from
-/// `frontend/src/components/TermsModal.js` (the backend only knows whether the
+/// `frontend/src/components/TermsText.js`, under TermsModal's title (the backend only knows whether the
 /// accepted version is current: `CURRENT_TERMS_VERSION = "2.0"`).
 ///
 /// Inline Markdown marks what the web renders bold (`**…**`), italic (`*…*`)

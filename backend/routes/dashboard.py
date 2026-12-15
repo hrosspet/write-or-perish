@@ -22,6 +22,7 @@ from backend.routes.terms import CURRENT_TERMS_VERSION
 from backend.utils.reserved_usernames import validate_username
 from backend.utils.spend import spend_cap_payload, user_is_capped
 from backend.utils.subscriptions import user_payload_fields
+from backend.utils.public_status import beta_wording
 from backend.utils.approval import (
     counts_as_approved as approval_counts_as_approved,
     user_payload_fields as approval_payload_fields)
@@ -31,6 +32,7 @@ from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
+from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.news_glean import news_glean_available
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
@@ -38,6 +40,10 @@ from backend.utils.glean_sources import (
 from backend.utils.profile_providers import (
     both_providers_answer, both_providers_ask, profile_provider,
     search_kept_to_provider, set_both_providers)
+from backend.utils.prefill_offer import (
+    empty_notice, ensure_check, mark_empty_notice_seen,
+    offer_payload as prefill_offer_payload, on_yes as on_prefill_yes,
+    prefill_refused)
 
 logger = logging.getLogger(__name__)
 dashboard_bp = Blueprint("dashboard_bp", __name__)
@@ -72,10 +78,12 @@ def get_latest_profile(user):
             ),
             "generation_type": profile.generation_type,
             # Whether this profile has generated TTS audio — drives the
-            # "regenerate audio?" edit prompt (#66).
+            # "regenerate audio?" edit prompt (#66), and the speaker plays
+            # it whatever the AI usage.
             "has_tts": bool(profile.audio_tts_url),
-            # The speaker icon is off where AI may not read the version
-            # (POST /profile/<id>/tts refuses it: speech_allowed).
+            # No new speech where AI may not read the version (POST
+            # /profile/<id>/tts refuses it: speech_allowed); the speaker is
+            # off only when nothing is stored either.
             "ai_usage": shown_ai_usage(profile),  # #689
         }
     return None
@@ -160,6 +168,11 @@ def _serialize_current_user():
             current_app.config.get("SEMANTIC_SEARCH_AGENTIC", True)),
         "external_content_enabled": bool(
             current_user.external_content_enabled),
+        # The clipper's Chrome Web Store page (CLIPPER_WEB_STORE_URL),
+        # "" while it is not in the store: the References page's clipper
+        # card links to it, or says it is not there yet.
+        "clipper_web_store_url": current_app.config.get(
+            "CLIPPER_WEB_STORE_URL") or "",
         # Glean (#435): available = inside the rollout gate (Account
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
@@ -174,6 +187,10 @@ def _serialize_current_user():
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),
+        # The free period that starts per person (#849; COHORT_V1 only,
+        # no key while it is off): null, or its state, days, start, end,
+        # whether it ends soon, and the price the web dialog names.
+        **free_period_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).
@@ -192,14 +209,33 @@ def _serialize_current_user():
         # "Delete my account" (#269): the numbers the Account page
         # states, and why the account cannot be deleted, if it can't.
         "account_deletion": account_deletion_info(current_user),
-        # A pre-fill bundle load into this account (#698): "preparing"
-        # while it runs, so the screens say "Preparing your starting
-        # point…" until it is ready. Null when bundles are off or there
-        # is none.
-        "starting_point": _starting_point(current_user.id),
-        # Payments (#438), only while PAYMENTS_ENABLED is on:
-        # payments_enabled and the subscription's state (level, status,
-        # dates, whether AI replies are on). Off: no key at all.
+        # A pre-fill bundle load into this account (#698), or the fetch of
+        # the person's tweets from the Community Archive after their Yes
+        # (A.202): "preparing" while it runs, so the screens say
+        # "Preparing your starting point…" until it is ready (or
+        # waited_out). Null when there is none.
+        "starting_point": _starting_point(current_user),
+        # Whether to ask "Your public tweets are in the Community Archive"
+        # and with which words (A.202): null, {"state": "checking"} for a
+        # few seconds while Loore looks, or {"state": "ask", "kind",
+        # "profile", "intentions"}. Asked only when material was found.
+        "prefill_offer": prefill_offer_payload(current_user),
+        # A Yes that did not load the prepared material because the
+        # account holds writing of its own: "own_writing", else null.
+        "prefill_refused": prefill_refused(current_user),
+        # Home tells an account with no entries, once, that it is new and
+        # empty and where to import what the person already wrote.
+        "empty_account_notice": empty_notice(current_user),
+        # The Beta's wording (BETA_WORDING): the Welcome page says Beta
+        # instead of alpha. The same for every account; pages shown
+        # before sign-in read it from GET /api/public/status.
+        "beta_wording": beta_wording(),
+        # Payments (#438), only while the Beta's rules apply
+        # (PAYMENTS_ENABLED, or FREE_PERIODS_ENABLED before the payment
+        # provider is live): payments_enabled (the rules apply; the name
+        # installed iPhone builds read), payments_open (a payment can be
+        # taken now) and the subscription's state (level, status, dates,
+        # whether AI replies are on). Off: no key at all.
         **user_payload_fields(current_user),
         # Payments on (#697): account_blocked, whether the admin blocked
         # it. Off: no key.
@@ -207,12 +243,9 @@ def _serialize_current_user():
     }
 
 
-def _starting_point(user_id):
-    from backend.utils.prefill_bundles import bundles_enabled
-    if not bundles_enabled():
-        return None
-    from backend.utils.prefill_bundle_load import starting_point
-    return starting_point(user_id)
+def _starting_point(user):
+    from backend.utils.prefill_offer import starting_point
+    return starting_point(user)
 
 
 def _late_merge_pending(user_id):
@@ -224,13 +257,25 @@ def _late_merge_pending(user_id):
 @login_required
 def get_starting_point():
     """The state of the pre-fill bundle load into the signed-in account
-    (#698), polled by "Preparing your starting point…": {"starting_point":
-    null | {"status": "preparing" | "ready" | "failed", "done", "total"},
-    "approved"}. Counts only."""
+    (#698), or of the fetch of the person's tweets (A.202), polled by
+    "Preparing your starting point…": {"starting_point": null | {"status":
+    "checking" | "preparing" | "ready" | "failed", "done", "total", "kind",
+    "waited_out", "profile_later"}, "approved", "prefill_refused"}.
+    Counts only."""
     # "approved" as GET /api/dashboard says it (#697: an account the gate
     # let in while payments were on waits again once they are off).
-    return jsonify({"starting_point": _starting_point(current_user.id),
-                    "approved": approval_counts_as_approved(current_user)}), 200
+    return jsonify({"starting_point": _starting_point(current_user),
+                    "approved": approval_counts_as_approved(current_user),
+                    "prefill_refused": prefill_refused(current_user)}), 200
+
+
+@dashboard_bp.route("/empty-notice", methods=["POST"])
+@login_required
+def empty_notice_seen():
+    """Home showed "Your Loore is new and empty." (A.202): it is not shown
+    again. Answers with the user."""
+    mark_empty_notice_seen(current_user)
+    return jsonify({"user": _serialize_current_user()}), 200
 
 
 # The signed-in user's own dashboard: who they are, and their newest profile
@@ -250,6 +295,11 @@ def get_dashboard():
     # Nothing for an account with no Yes or no X id; never fails.
     from backend.utils.prefill_bundle_load import resume_after_hold
     resume_after_hold(current_user)
+    # Before the person is asked whether to fill their account from their
+    # tweets (A.202): what exists for their X id, looked up in the
+    # background once (an account that signed in before this check
+    # existed, a Connect X, a check that failed). Never fails.
+    ensure_check(current_user)
     dashboard = {
         "user": _serialize_current_user(),
     }
@@ -638,6 +688,9 @@ def update_user():
     if "external_content_enabled" in data:
         current_user.external_content_enabled = bool(
             data["external_content_enabled"])
+        # The person's own choice, on record: `flask
+        # external-references-on` never overrides it.
+        current_user.external_content_set_at = datetime.utcnow()
 
     # The user's own Glean switch (#435): an explicit choice, which wins
     # over the default from their X / Community Archive data.
@@ -718,10 +771,11 @@ def update_user():
             invalidate_for_user(current_user, former_handle=renamed_from)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
-            # made some for their X id (#698); otherwise nothing changes.
-            # Never fails the request: the answer is saved either way.
-            from backend.utils.prefill_bundle_load import maybe_start_self_load
-            maybe_start_self_load(current_user)
+            # made some for their X id (#698), or fetches their tweets
+            # from the Community Archive when it has them and there is no
+            # bundle (A.202); otherwise nothing changes. Never fails the
+            # request: the answer is saved either way.
+            on_prefill_yes(current_user)
         # Include voice mode feature flag and user plan in the response
         return jsonify({
             "message": "Profile updated successfully.",

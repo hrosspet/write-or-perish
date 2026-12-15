@@ -18,15 +18,15 @@ jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import AdminCohorts, {
-  STATE_LABELS, cameThroughState, cohortBody, formFromCohort, freeUntilDefault,
-  invitationActions, openingFromTemplate,
+  STATE_LABELS, cameThroughState, cohortBody, formFromCohort, freePeriodLine,
+  funnelLine, invitationActions, openingFromTemplate,
 } from './AdminCohorts';
 
 const COHORT = {
   id: 1, name: 'December letters',
   about: 'Dear @[handle], I am Peter. Loore keeps what you say.',
   founder_name: 'Peter', founder: 'Peter',
-  free_until: '2027-01-08', created_at: '2026-11-27T09:00:00Z',
+  free_until: '2027-01-08', free_days: 21, created_at: '2026-11-27T09:00:00Z',
   state_counts: { claimed: 1, invited: 1 },
 };
 
@@ -60,15 +60,18 @@ beforeEach(() => {
 
 const DEFAULT_FIRST = "Welcome to Loore, Mara. Upon reading your public tweets I noticed a question you've been circling that I think you'd benefit from asking yourself. Are you ready for the question now?";
 
-test('the cohort form: name, your name, the letter template, free until', () => {
+test('the cohort form: name, your name, the letter template, the free days', () => {
   const form = formFromCohort(COHORT);
   expect(form).toEqual({
     name: 'December letters', founder_name: 'Peter',
-    about: COHORT.about, free_until: '2027-01-08',
+    about: COHORT.about, free_days: '21',
   });
-  expect(cohortBody({ ...form, free_until: '' })).toEqual({
-    name: 'December letters', founder_name: 'Peter', about: COHORT.about, free_until: null,
+  // #849: a length; the old date is not sent (it stays for invitations
+  // accepted before), and an empty length is the server's default.
+  expect(cohortBody(form)).toEqual({
+    name: 'December letters', founder_name: 'Peter', about: COHORT.about, free_days: 21,
   });
+  expect(cohortBody({ ...form, free_days: '' }).free_days).toBeNull();
   expect(STATE_LABELS.reflection_started).toBe('Reflection begun');
   expect(Object.keys(STATE_LABELS)).toEqual(
     ['invited', 'opened', 'claimed', 'reflection_started', 'declined', 'closed']);
@@ -257,18 +260,35 @@ test('on a narrow screen each invitation is a card with its actions in view', as
   }
 });
 
-test('a new cohort is free for the trial\'s length from today by default', () => {
-  expect(freeUntilDefault(14, new Date(2026, 10, 30, 23, 30))).toBe('2026-12-14');
-  expect(freeUntilDefault(14, new Date(2026, 11, 25))).toBe('2027-01-08');
-  expect(freeUntilDefault(0)).toBe('');
-  expect(formFromCohort(null, 14).free_until).toBe(freeUntilDefault(14));
-  expect(formFromCohort({ ...COHORT, free_until: null }, 14).free_until).toBe('');
+test('a new cohort has the trial\'s length by default', () => {
+  expect(formFromCohort(null, 14).free_days).toBe('14');
+  expect(formFromCohort({ ...COHORT, free_days: null }, 14).free_days).toBe('14');
 });
 
-test('the new-cohort form starts with the trial\'s length', async () => {
+test('the new-cohort form starts with the trial\'s length, in days', async () => {
   serve({ cohorts: [] });
   await act(async () => { render(<AdminCohorts />); });
-  expect(screen.getByLabelText('Free until')).toHaveValue(freeUntilDefault(14));
+  expect(screen.getByLabelText('Free period, in days')).toHaveValue(14);
+});
+
+test('each person\'s free period and the funnel, times and counts only', () => {
+  const fmt = (iso) => iso.slice(0, 10);
+  expect(freePeriodLine(null, fmt)).toBeNull();
+  expect(freePeriodLine({ state: 'not_started', days: 14 }, fmt))
+    .toBe('Free period not started (14 days)');
+  expect(freePeriodLine({ state: 'running', days: 14, started_at: '2026-12-10T10:00:00Z',
+    ends_at: '2026-12-24T10:00:00Z' }, fmt))
+    .toBe('Free period started 2026-12-10, ends 2026-12-24');
+  expect(freePeriodLine({ state: 'ended', days: 14, started_at: '2026-11-10T10:00:00Z',
+    ends_at: '2026-11-24T10:00:00Z' }, fmt))
+    .toBe('Free period started 2026-11-10, ended 2026-11-24');
+  expect(freePeriodLine({ state: 'by_date', until: '2027-01-08' }, fmt))
+    .toBe('Free until 2027-01-08 (accepted before per-person free periods)');
+  expect(funnelLine({ invitations: 0 })).toBeNull();
+  expect(funnelLine({ invitations: 3, opened: 3, signed_in: 2, reflection_started: 2,
+    reflection_finished: 1, free_period_started: 1 })).toBe(
+    '3 of 3 opened the letter · 2 signed in · 2 began the first reflection'
+    + ' · 1 reached its limit · 1 started the free period');
 });
 
 const came = (overrides) => ({

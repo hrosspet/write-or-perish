@@ -222,8 +222,8 @@ final class AccountSwitchesTests: StubbedAppTestCase {
 
     // MARK: Words
 
-    /// The names and helper texts are the web's (AccountPage.js), "Experimental"
-    /// included; only the select's "On (experimental)" option is gone.
+    /// The names and helper texts are the web's (AccountPage.js), Public sharing's
+    /// "Experimental" included; only the select's "On (experimental)" option is gone.
     func testTheWordsAreTheWebs() {
         XCTAssertEqual(AccountModel.Switch.allCases.map(\.name), ["External references", "Public sharing", "Craft mode"])
         XCTAssertEqual(AccountModel.Switch.publicSharing.helper,
@@ -238,6 +238,51 @@ final class AccountSwitchesTests: StubbedAppTestCase {
         XCTAssertNil(AccountModel.Switch.externalReferences.helper, "written by the view, with its Import link")
         XCTAssertEqual(AccountModel.saveFailed, AccountModel.gleanSaveFailed, "one line for every switch")
         XCTAssertEqual(Set(AccountModel.Switch.allCases.map(\.identifier)).count, 3)
+    }
+
+    /// External references' helper says what off means, in the web's words.
+    func testExternalReferencesHelperSaysWhatOffMeans() {
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.contains(
+            "When it is off, the Chrome clipper does not save pages, and Loore does not index your saved "
+            + "references or read them for its nightly digest; they stay on your References page."))
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasPrefix("Let Loore also search your saved external"))
+        XCTAssertTrue(AccountModel.externalReferencesHelperLead.hasSuffix("set up the Chrome clipper on the "))
+    }
+
+    /// The Beta walk of 2026-12-12: on the iPhone, References showed the Chrome
+    /// clipper's install steps (a desktop browser's) and Account sent people to
+    /// "set up the Chrome clipper"; neither named the app's own share sheet.
+    func testOnTheIPhoneSavingPagesMeansTheShareSheet() {
+        XCTAssertTrue(ShareKeychain.buildHasShareExtension(), "this build has Loore in the share sheet")
+        let lead = AccountModel.externalReferencesHelperLead(shareSheet: true)
+        XCTAssertTrue(lead.hasPrefix("Let Loore also search your saved external"))
+        XCTAssertTrue(lead.contains("When it is off, Loore in the share sheet and the Chrome clipper do not save pages, "
+                                    + "and Loore does not index your saved references"))
+        XCTAssertTrue(lead.hasSuffix("See how to save pages with the share sheet, or add bookmarks, on the "))
+        XCTAssertFalse(lead.contains("set up the Chrome clipper"))
+        XCTAssertEqual(AccountModel.externalReferencesHelperLead(shareSheet: false),
+                       AccountModel.externalReferencesHelperLead, "a build without the extension: the web's words")
+
+        typealias Section = ReferenceSourcesSection
+        XCTAssertEqual(Section.savePagesCard(externalReferences: true, shareExtension: true), .shareSheet)
+        XCTAssertEqual(Section.savePagesCard(externalReferences: true, shareExtension: false), .clipper)
+        XCTAssertNil(Section.savePagesCard(externalReferences: false, shareExtension: true),
+                     "off: nothing saves pages, as the clipper card before")
+        XCTAssertEqual(Section.shareSheetTitle, "Save from Safari or another app")
+        for words in ["tap Share, then Loore", "“Saved to References”", "closes by itself", "as you see it",
+                      "never enter your profile"] {
+            XCTAssertTrue(Section.shareSheetText.contains(words), words)
+        }
+        for desktop in ["chrome://", "Developer mode", "Load unpacked", "extension/", "token"] {
+            XCTAssertFalse(Section.shareSheetText.contains(desktop), desktop)
+        }
+    }
+
+    /// No "Experimental" after the link since 2026-12-11 (Peter: "It's no longer
+    /// experimental, I've been using it for months"): the sentence ends there.
+    func testExternalReferencesHelperIsNotExperimental() {
+        XCTAssertEqual(AccountModel.externalReferencesHelperEnd, ".")
+        XCTAssertFalse(AccountModel.externalReferencesHelperLead.contains("Experimental"))
     }
 }
 

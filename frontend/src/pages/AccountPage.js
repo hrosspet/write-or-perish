@@ -7,14 +7,16 @@ import api from "../api";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { emailState } from "../utils/emailState";
 import DeleteWritingDialog from "../components/DeleteWritingDialog";
-import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
 import DisconnectXDialog from "../components/DisconnectXDialog";
 import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
 import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
-import { showsTweetSeed, tweetSeedHelp } from "../utils/tweetSeed";
+import {
+  TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
+} from "../utils/tweetSeed";
 import StartingPointProgress from "../components/StartingPointProgress";
 import {
   formatDeletionDate, reloadUser, restoreWriting, writingRestorable,
@@ -986,11 +988,14 @@ export default function AccountPage() {
             Let Loore also search your saved external references (imported
             tweets, bookmarks and clipped web pages) during conversations,
             and quote what it finds. Your own archive is always searchable;
-            this switch only adds references. Import bookmarks or set up
+            this switch only adds references. When it is off, the Chrome
+            clipper does not save pages, and Loore does not index your
+            saved references or read them for its nightly digest; they stay
+            on your References page. Add bookmarks or set up
             the Chrome clipper on the{" "}
-            <Link to="/import" style={{ color: "var(--accent)" }}>
-              Import page
-            </Link>. Experimental.
+            <Link to="/references#sources" style={{ color: "var(--accent)" }}>
+              References page
+            </Link>.
           </div>
         </div>
       )}
@@ -1039,15 +1044,16 @@ export default function AccountPage() {
         </div>
       </div>
 
-      {/* Start from your tweets (#662): the card's question
-          (PrefillConsentCard), changed here both ways. Until the user
-          answers, no option is selected: no answer is not a no. Anchor
+      {/* Fill your account from your tweets (#662, A.202): the card's
+          question (PrefillConsentCard), changed here both ways. Until the
+          user answers, no option is selected: no answer is not a no. A
+          Yes that brought nothing in says why (prefill_refused). Anchor
           for deep links: /account#tweets */}
       {showsTweetSeed(user) && (
         <div id="tweets" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Start from your tweets</div>
+          <div style={labelStyle}>{TWEET_SEED_LABEL}</div>
           <select
-            aria-label="Start from your tweets"
+            aria-label={TWEET_SEED_LABEL}
             value={user.prefill_consent || ""}
             disabled={tweetSeedSaving}
             onChange={(e) => saveTweetSeed(e.target.value)}
@@ -1065,6 +1071,11 @@ export default function AccountPage() {
             </div>
           )}
           <div style={helperStyle}>{tweetSeedHelp(user)}</div>
+          {user.prefill_consent === "yes" && prefillRefusedText(user.prefill_refused) && (
+            <div role="status" style={{ ...helperStyle, color: "var(--text-primary)" }}>
+              {prefillRefusedText(user.prefill_refused)}
+            </div>
+          )}
           {user.starting_point && ["checking", "preparing"].includes(user.starting_point.status) && (
             // After a Yes the server looks for material Loore prepared for
             // this X account (#698): nothing shows while it looks; if it
@@ -1072,6 +1083,7 @@ export default function AccountPage() {
             <StartingPointProgress
               key={user.starting_point.status}
               initial={user.starting_point.status}
+              kind={user.starting_point.kind}
               style={{ marginTop: "0.8rem", maxWidth: "none" }}
             />
           )}
@@ -1197,9 +1209,7 @@ function DeleteAccountSection({ id, info, email, linkSent, onOpen, labelStyle, h
       ) : (
         <>
           <p style={bodyStyle}>
-            Deletes your account at once and signs you out everywhere. If you change{" "}
-            your mind, you can still restore it by signing in within {days}{" "}
-            days; after that it is deleted forever, with everything in it.
+            {deleteAccountSectionText(!!info?.confirm_by_email, days)}
           </p>
           {refusal ? (
             <p style={bodyStyle}>{refusal.message}</p>

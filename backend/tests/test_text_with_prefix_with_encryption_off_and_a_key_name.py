@@ -50,8 +50,7 @@ class _KeyService:
 
     def forget(self):
         """A process that has read nothing yet."""
-        encryption._dek_cache.clear()
-        del encryption._dek_cache_order[:]
+        encryption._clear_dek_cache()
         self.wraps = self.unwraps = self.refused = 0
 
 

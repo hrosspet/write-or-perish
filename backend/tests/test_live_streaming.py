@@ -213,10 +213,13 @@ class _Segment:
 
 
 class _FakeAudio:
+    """The audio side of a voice turn (utils/tts_stream.OpenAITTSAudio):
+    like the real one, it records each part's cost as it makes it (the
+    speech engine does, #848), when it was given the turn's user."""
     spoken = []
 
-    def __init__(self, api_key=None):
-        pass
+    def __init__(self, api_key=None, user_id=None):
+        self.user_id = user_id
 
     def synthesize(self, text, path, section_end, mark=None):
         _FakeAudio.spoken.append((text, section_end))
@@ -225,7 +228,11 @@ class _FakeAudio:
         path.write_bytes(b"mp3")
         if mark:
             mark("tts_last_byte")
-        return _Segment(text)
+        segment = _Segment(text)
+        if self.user_id is not None:
+            from backend.tasks.tts import log_tts_cost
+            log_tts_cost(self.user_id, self.duration(segment))
+        return segment
 
     @staticmethod
     def duration(segment):
@@ -496,7 +503,8 @@ def test_a_voice_chunk_stays_billed_when_the_node_never_finishes(
 
     _FakeAudio.spoken = []
     turn = tts_stream.VoiceTTSStream(
-        live, alice.id, tmp_path, audio=_Audio(), threaded=False)
+        live, alice.id, tmp_path, audio=_Audio(user_id=alice.id),
+        threaded=False)
     speech = turn.open_node(node)
     speech.feed("# Plan\nFirst do this. Then that.\n\n## Later\nThe rest.")
     speech.release()

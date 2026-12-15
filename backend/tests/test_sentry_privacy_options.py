@@ -174,6 +174,21 @@ def test_version_addresses_and_other_paths_stay():
     assert out["breadcrumbs"]["values"][0]["data"]["url"] == "https://loore.org/api/nodes/4"
 
 
+def test_a_request_to_an_address_keeps_only_its_origin():
+    """The careful reader (news glean, Save a link) connects to the checked
+    address: the path of such a request is the page a person saved, and
+    only the origin stays in a breadcrumb. A named host keeps its path."""
+    event = {"breadcrumbs": {"values": [
+        {"data": {"url": "https://93.184.216.34/2026/an-essay?utm=x"}},
+        {"data": {"url": "http://[2606:4700::1111]:80/private/path"}},
+        {"data": {"url": "https://api.example.com/v1/messages"}},
+    ]}}
+    crumbs = _drop_query_strings(event)["breadcrumbs"]["values"]
+    assert [c["data"]["url"] for c in crumbs] == [
+        "https://93.184.216.34", "http://[2606:4700::1111]:80",
+        "https://api.example.com/v1/messages"]
+
+
 class _Quiet(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)

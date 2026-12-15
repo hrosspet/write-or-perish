@@ -83,8 +83,11 @@ class TestTheMessage:
 
     def test_control_the_months_cap_keeps_its_text_and_has_no_key(self, app):  # noqa: F811
         payload = spend_cap_payload(_month_capped())
+        # The month's own text, with the day new AI requests are paused
+        # until (Peter, 2026-12-14).
         assert payload["message"].startswith(
-            "You've reached your monthly usage limit.")
+            "You've reached your monthly limit on AI use. New AI requests "
+            "are paused until ")
         assert "lifts_with_payment" not in payload
 
     def test_the_text_names_no_way_to_pay(self, app):  # noqa: F811

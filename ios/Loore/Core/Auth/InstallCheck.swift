@@ -22,10 +22,9 @@ enum InstallCheck {
     /// UserDefaults keys builds made before this check may have written.
     static let earlierKeys = [
         DefaultsKey.theme, DefaultsKey.craftMode, DefaultsKey.autoGenerate, DefaultsKey.agenticReply,
-        DefaultsKey.lastPrivacyLevel, DefaultsKey.lastAIUsage, DefaultsKey.publicReplyAck,
-        DefaultsKey.homeReflectMode, DefaultsKey.homeGleanMode,
+        DefaultsKey.publicReplyAck, DefaultsKey.homeReflectMode, DefaultsKey.homeGleanMode,
         "loore_recording_device_key", "loore_thinking_cue",
-    ]
+    ] + DeviceChoices.retiredKeys
 
     /// Whether the app's container shows a run before this launch. Read before
     /// anything in this launch creates the upload folder.

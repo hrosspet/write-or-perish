@@ -1,11 +1,14 @@
 name: iOS
 
 # Builds the native iPhone app and runs its unit tests on a simulator for pull
-# requests that touch ios/**. Independent of ci.yml and the deploy workflows.
+# requests that touch ios/** or extension/** (the clipper's reader, which the
+# share extension bundles). Independent of ci.yml and the deploy workflows.
 on:
   pull_request:
     paths:
       - "ios/**"
+      # The share extension's Safari reader is built from the clipper's (A.171).
+      - "extension/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 

@@ -13,11 +13,11 @@ same points (utils/llm_batch).
 Bookkeeping (``AnthropicBatchDeletion``, one row per batch):
 
 - **Registered with its owner.** The row is added in the same commit as
-  the record that owns the batch: the batch job row (profile, intentions,
-  poll draft, external digest, recent context), the Glean reply's
-  "_batch" entry, or a first letter's draft (its letter, or the windows
-  and merge of its intentions step). ``register`` does it; the caller
-  commits.
+  the record that owns the batch: the batch job row (profile, intentions
+  of the earlier one-call path, poll draft, external digest, recent
+  context), the Glean reply's "_batch" entry, a first letter's draft (its
+  letter), or an intentions run (its windows and its merge).
+  ``register`` does it; the caller commits.
 - **Deleted right after the save.** Once a collector has committed what
   it saved from an ended batch, it deletes the batch
   (``delete_collected_batches``, ``delete_now``) and marks the row.
@@ -66,9 +66,11 @@ SCRIPT_SOURCE = "backfill_intentions"
 # A first letter's draft (utils/letter_drafts): needed while a draft
 # still waits for the batch (LetterDraft.batch_id).
 LETTER_SOURCE = "letter_draft"
-# The letter screen's intentions read in windows (utils/intentions_windows,
-# #846): a window's or the merge's batch, needed while the draft's run is
-# under way and names it among the batches it has out.
+# An intentions run (utils/intentions_windows, A.167): a window's or the
+# merge's batch, needed while the run is under way and names it among the
+# batches it has out. LETTER_INTENTIONS_SOURCE is what the letter
+# screen's runs registered before A.167 (#846), read the same way.
+INTENTIONS_RUN_SOURCE = "intentions_run"
 LETTER_INTENTIONS_SOURCE = "letter_intentions"
 # The batch id a profile job records for a submission that never went
 # out (tasks/profile_batch): no batch.
@@ -176,7 +178,7 @@ def still_needed(row, now=None):
         from backend.models import LetterDraft
         return db.session.query(LetterDraft.id).filter(
             LetterDraft.batch_id == row.batch_id).first() is not None
-    if row.source == LETTER_INTENTIONS_SOURCE:
+    if row.source in (INTENTIONS_RUN_SOURCE, LETTER_INTENTIONS_SOURCE):
         from backend.utils.intentions_windows import batch_needed
         return batch_needed(row.batch_id)
     return False

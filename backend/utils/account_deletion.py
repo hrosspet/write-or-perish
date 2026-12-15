@@ -33,7 +33,8 @@ after the purge has verified that nothing of the user's is left):
 * other rows' references to the account are cleared (``node.pinned_by``,
   ``poll.created_by``);
 * the rows that exist only for the account are deleted
-  (``username_history``, ``api_token``, ``changelog_read_state``);
+  (``username_history``, ``api_token``, ``clipper_connect_code``,
+  ``changelog_read_state``);
 * the account's handles, current and former, are reserved for
   USERNAME_RESERVE_DAYS (``ReleasedUsername``);
 * every foreign key into ``user`` is counted and must be 0, then the
@@ -55,8 +56,8 @@ from sqlalchemy import func, null, or_
 
 from backend.extensions import db
 from backend.models import (
-    ApiToken, ChangelogReadState, CheckoutSession, DiscountCode,
-    DiscountCodeAttempt,
+    ApiToken, ChangelogReadState, CheckoutSession, ClipperConnectCode,
+    DiscountCode, DiscountCodeAttempt,
     DiscountRedemption, Invite, Node, Poll, Referral, ReleasedUsername, User,
     UserDataPurge, UsernameHistory,
 )
@@ -97,8 +98,9 @@ def _now():
 
 
 def format_day(value):
-    """5 November 2026 (UTC), for emails."""
-    return f"{value.day} {value.strftime('%B %Y')}" if value else ""
+    """November 5, 2026 (UTC), for emails: month first, as every date in
+    words (Peter, 2026-12-14)."""
+    return f"{value.strftime('%B')} {value.day}, {value.year}" if value else ""
 
 
 def session_user(user_id):
@@ -784,12 +786,18 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     counts["cohort.owner_user_id"] += Cohort.query.filter(
         Cohort.owner_user_id == U).update(
         {Cohort.owner_user_id: None}, synchronize_session=False)
+    # An uninvited person's first question's record (ids and times; its
+    # thread went with the account's nodes).
+    from backend.utils.signup_reflection import forget_for_purge
+    counts["signup_reflection"] += forget_for_purge(U)
 
     handles = {(user.username or "").lower()}
     handles.update(h for (h,) in db.session.query(
         UsernameHistory.old_username).filter(UsernameHistory.user_id == U))
     for model, key in ((UsernameHistory, "username_history"),
                        (ApiToken, "api_token"),
+                       # The clipper's Connect codes (A.175): minutes long.
+                       (ClipperConnectCode, "clipper_connect_code"),
                        (ChangelogReadState, "changelog_read_state")):
         counts[key] += model.query.filter(model.user_id == U).delete(
             synchronize_session=False)

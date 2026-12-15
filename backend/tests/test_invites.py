@@ -245,13 +245,32 @@ class TestMaking:
 
 
 class TestTheRoutes:
+    def test_the_page_says_whether_a_friend_waits(self, app):  # noqa: F811
+        """Peter, 2026-12-14: with COHORT_V1 and payments on and
+        UNINVITED_FREE_PERIOD off, a friend who signs up joins the waiting
+        list, and the Account page says so; with the switch on, or without
+        COHORT_V1, it does not."""
+        client = _client(app, _inviter())
+        app.config["COHORT_V1"] = True
+        app.config["UNINVITED_FREE_PERIOD"] = False
+        assert client.get("/api/referrals/invite").get_json()[
+            "friend_waits"] is True
+        app.config["UNINVITED_FREE_PERIOD"] = True
+        assert client.get("/api/referrals/invite").get_json()[
+            "friend_waits"] is False
+        app.config["UNINVITED_FREE_PERIOD"] = False
+        app.config["COHORT_V1"] = False
+        assert client.get("/api/referrals/invite").get_json()[
+            "friend_waits"] is False
+
     def test_make_show_withdraw(self, app):  # noqa: F811
         ana = _inviter()
         client = _client(app, ana)
         state = client.get("/api/referrals/invite").get_json()
         assert state == {"invite": None, "can_invite": True,
                          "next_invite_on": None,
-                         "credit": {"cents": 750, "currency": "usd"}}
+                         "credit": {"cents": 750, "currency": "usd"},
+                         "friend_waits": False}
         r = client.post("/api/referrals/invite", json={"to": "@Ben_X"})
         assert r.status_code == 201
         invite = r.get_json()["invite"]

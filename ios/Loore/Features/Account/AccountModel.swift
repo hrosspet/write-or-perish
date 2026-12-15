@@ -269,6 +269,117 @@ final class AccountModel {
         return parts.joined(separator: " ")
     }
 
+    // MARK: Sign out everywhere (A.153)
+
+    /// The row's helper (web `AccountPage`): the web's first sentence; the second
+    /// names the phone's Logout, which is in More, where the web's names the
+    /// browser's menu.
+    static let signOutEverywhereHelper = "Signs you out on every browser and phone, this one too. "
+        + "Logout in More signs out only this phone."
+
+    /// The web's line when the server gives no words.
+    static let signOutEverywhereFailed = "Could not sign out everywhere. Please try again."
+
+    /// The question before it (web `SignOutEverywhereDialog`): it ends every
+    /// sign-in of the account, this phone's too.
+    var signOutEverywhereAsked = false
+    private(set) var signOutEverywhereBusy = false
+    /// Why the server refused, shown in the question.
+    private(set) var signOutEverywhereError: String?
+
+    func askSignOutEverywhere() {
+        signOutEverywhereError = nil
+        signOutEverywhereAsked = true
+    }
+
+    /// Cancel, or a tap outside: nothing is sent and nothing changes.
+    func closeSignOutEverywhere() {
+        signOutEverywhereAsked = false
+        signOutEverywhereError = nil
+    }
+
+    /// `POST /auth/sign-out-everywhere` with `{}` as JSON, as the web sends it (the
+    /// server refuses any other body). Only a 2xx answer signs this phone out
+    /// (`AppState.signedOutEverywhere`): the server answers JSON, never a redirect,
+    /// so a redirect is a failure too. A failure keeps the question open with
+    /// the server's words, else the web's line, and the account as it was; a 401
+    /// signs out as anywhere in the app.
+    func signOutEverywhere() async {
+        guard !signOutEverywhereBusy else { return }
+        signOutEverywhereBusy = true
+        signOutEverywhereError = nil
+        do {
+            let (_, response) = try await app.api.data(
+                for: APIRequest.json(.post, APIPath.signOutEverywhere, .object([:])))
+            guard (200..<300).contains(response.statusCode) else {
+                throw APIError.server(status: response.statusCode, body: nil)
+            }
+            signOutEverywhereBusy = false
+            signOutEverywhereAsked = false
+            await app.signedOutEverywhere()
+            return
+        } catch let error as APIError {
+            signOutEverywhereError = error.userMessage(fallback: Self.signOutEverywhereFailed)
+        } catch {
+            signOutEverywhereError = Self.signOutEverywhereFailed
+        }
+        signOutEverywhereBusy = false
+    }
+
+    // MARK: Background tasks (#599, web AccountPage `#background-tasks`)
+
+    /// The web's `PROVIDER_NAMES`.
+    static let providerNames = ["anthropic": "Anthropic", "openai": "OpenAI"]
+
+    /// The provider of the user's default model (web `ownProviderName`).
+    static func ownProviderName(_ user: CurrentUser?) -> String {
+        user?.profileProvider.flatMap { providerNames[$0] } ?? "your default model's provider"
+    }
+
+    /// The select's value: "both", "one", or "" before an answer, when no option
+    /// is selected ("Not answered yet": no answer is not a no).
+    var backgroundTasksChoice: String {
+        switch user?.profileBothProviders {
+        case true?: return "both"
+        case false?: return "one"
+        case nil: return ""
+        }
+    }
+
+    /// The web's two options.
+    var backgroundTasksOptions: [(String, String)] {
+        [("both", "Anthropic and OpenAI"), ("one", "\(Self.ownProviderName(user)) only")]
+    }
+
+    /// The web's helper under the row.
+    static func backgroundTasksHelper(_ user: CurrentUser?) -> String {
+        let own = ownProviderName(user)
+        return "Loore does some work in the background, such as building your profile from your writing. "
+            + "In our tests, using both gave the best results. With both, your writing can be read by OpenAI's "
+            + "and Anthropic's models. With \(own) only, all of it stays with \(own)"
+            + (user?.profileBothProviders == nil ? ", as it does until you answer." : ".")
+    }
+
+    /// Set when a change did not save: a no that did not reach the server must
+    /// not look given (web `providersError`).
+    var backgroundTasksError: String?
+
+    static let answerSaveFailed = "Couldn't save your answer. Please try again."
+
+    /// `PUT /api/dashboard/user {profile_both_providers: true|false}`; the answer
+    /// replaces the user. A failure says so and the select keeps the saved answer.
+    func saveBackgroundTasks(both: Bool) async {
+        guard !isSaving("profile_both_providers") else { return }
+        savingFields.insert("profile_both_providers")
+        backgroundTasksError = nil
+        defer { savingFields.remove("profile_both_providers") }
+        do {
+            _ = try await app.updateUser(["profile_both_providers": .bool(both)])
+        } catch {
+            backgroundTasksError = Self.answerSaveFailed
+        }
+    }
+
     // MARK: Settings
 
     /// `PUT /api/dashboard/user {field: value}`; errors are silent (web).
@@ -282,6 +393,32 @@ final class AccountModel {
 
     /// The line under a switch whose change did not save, when the server gives no words.
     static let saveFailed = "Couldn't save your choice. Please try again."
+
+    /// External references' helper text up to its link to the References page (the
+    /// view adds the link and `externalReferencesHelperEnd`), the web's words.
+    static let externalReferencesHelperLead =
+        "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web "
+        + "pages) during conversations, and quote what it finds. Your own archive is always searchable; this "
+        + "switch only adds references. When it is off, the Chrome clipper does not save pages, and Loore does "
+        + "not index your saved references or read them for its nightly digest; they stay on your References "
+        + "page. Add bookmarks or set up the Chrome clipper on the "
+
+    /// The same on an iPhone with Loore in the share sheet (A.171), which is how
+    /// a phone saves a page; its References page shows that instead of the
+    /// clipper's install steps (the Beta walk of 2026-12-12).
+    static let externalReferencesHelperLeadShareSheet =
+        "Let Loore also search your saved external references (imported tweets, bookmarks and clipped web "
+        + "pages) during conversations, and quote what it finds. Your own archive is always searchable; this "
+        + "switch only adds references. When it is off, Loore in the share sheet and the Chrome clipper do not "
+        + "save pages, and Loore does not index your saved references or read them for its nightly digest; they "
+        + "stay on your References page. See how to save pages with the share sheet, or add bookmarks, on the "
+
+    static func externalReferencesHelperLead(shareSheet: Bool) -> String {
+        shareSheet ? externalReferencesHelperLeadShareSheet : externalReferencesHelperLead
+    }
+    /// What follows the link: the sentence's full stop. No "Experimental" since
+    /// 2026-12-11 (Peter: "It's no longer experimental, I've been using it for months").
+    static let externalReferencesHelperEnd = "."
 
     // MARK: On/off settings (Peter, 2026-12-04: one switch design for every on/off)
 
@@ -306,9 +443,9 @@ final class AccountModel {
         }
 
         /// The web's helper text under the row, unchanged. External references' has a
-        /// link to the Import page, so the view writes it (`AccountForm.externalHelper`).
-        /// "Experimental" stays in the helper, as the web has it; the select's
-        /// "On (experimental)" option has no place on a switch.
+        /// link to the References page, so the view writes it (`AccountForm.externalHelper`).
+        /// Public sharing's "Experimental" stays in the helper, as the web has it; the
+        /// select's "On (experimental)" option has no place on a switch.
         var helper: String? {
             switch self {
             case .externalReferences:
@@ -481,7 +618,7 @@ final class AccountModel {
         }
     }
 
-    // MARK: Start from your tweets (#662)
+    // MARK: Fill your account from your tweets (#662, A.202)
 
     /// Set when a change of the answer did not save: a no that did not reach the
     /// server must not look given (web `AccountPage` `tweetSeedError`).
@@ -515,24 +652,23 @@ final class AccountModel {
     /// both together). A no: no pre-fill runs, and every AI read of the writing as a
     /// whole leaves the pre-filled tweets out (backend `withheld_prefill_clauses`).
     static func tweetSeedHelp(_ user: CurrentUser) -> String {
-        let text = "With Yes, Loore brings in your public tweets as @\(tweetSeedHandle(user)), "
-            + "keeps them private in your Loore, and drafts your profile and intentions "
-            + "from them. With No, it brings in no more of them and leaves the ones it "
+        let text = "With Yes, Loore fills your account with your public tweets as @\(tweetSeedHandle(user)) "
+            + "from the Community Archive, as private entries that only you can read, and "
+            + "drafts your profile from them. With No, it brings in no more of them and leaves the ones it "
             + "brought in out whenever it reads through your writing. What it already "
             + "made stays: those tweets, which you can delete, and your profile and "
             + "intentions, which Loore keeps using in replies and Glean until you edit them."
         return user.prefillConsent == nil ? text + " Until you answer, Loore may still bring them in." : text
     }
 
-    /// The card's line after an answer (web `tweetSeedNoted`). A no on an account Loore
+    /// The card's line after "Not now" (web `tweetSeedNoted`); nil after a Yes, which
+    /// the card follows with "Preparing your starting point…". A no on an account Loore
     /// already pre-filled does not leave a blank page: what was made stays.
-    static func tweetSeedNoted(_ user: CurrentUser, answer: PrefillConsent) -> String {
-        if answer == .yes {
-            return "Noted. We'll seed your Loore from your public tweets and have first drafts of your artifacts — like your profile and intentions — waiting when you come in."
-        }
+    static func tweetSeedNoted(_ user: CurrentUser, answer: PrefillConsent) -> String? {
+        if answer == .yes { return nil }
         if user.prefilledHandle != nil {
-            return "Noted. Loore brings in no more of your tweets and leaves the ones it brought in out whenever it reads through your writing. Your profile and intentions stay, and Loore keeps using them until you edit them. You can change this in Settings."
+            return "Noted. Loore brings in no more of your tweets and leaves the ones it brought in out whenever it reads through your writing. Your profile and intentions stay, and Loore keeps using them until you edit them. You can change this on your Account page."
         }
-        return "Noted. You'll start from a blank page — you can always seed from your tweets later, from Settings."
+        return "Noted. You can fill your account from your tweets later, on your Account page."
     }
 }

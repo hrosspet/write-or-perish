@@ -589,6 +589,10 @@ def test_confirm_requires_whose_writing(client):
 
 
 def test_someone_elses_writing_saved_as_reference(client):
+    # With "External references" off (the column's default): the PDF
+    # upload, which the PDF part of References' "Save a reference" dialog
+    # makes, saves a reference whatever the switch says.
+    assert User.query.one().external_content_enabled is False
     f = _analyze(client, "2101.00001v2.pdf", _paper()).get_json()["files"][0]
     assert f["reference"] == {
         "title": "A Study of Things", "author": "Jane Doe",
@@ -977,6 +981,7 @@ def test_zip_of_many_pdfs_says_it_once(client):
 
 
 def test_other_extensions_still_rejected(client):
-    r = _analyze(client, "notes.txt", b"hello")
+    r = _analyze(client, "notes.rtf", b"hello")
     assert r.status_code == 400
-    assert r.get_json()["error"] == "File must be a .zip, .docx or .pdf file"
+    assert r.get_json()["error"] == \
+        "File must be a .zip, .md, .txt, .docx or .pdf file"

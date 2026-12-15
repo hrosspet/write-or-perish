@@ -10,9 +10,13 @@ on:
     # still deploys; the VM picks up skipped iOS commits on the next deploy.
     # The same holds for docs/: no server code reads it (the user changelog
     # lives in backend/), so a decision-log or runbook commit needs no deploy.
+    # And for android/: the Android app is built and installed from the
+    # repository (android/README.md), never from the VM.
     paths-ignore:
       - "ios/**"
       - ".github/workflows/ios.yml"
+      - "android/**"
+      - ".github/workflows/android.yml"
       - "docs/**"
   workflow_dispatch:  # Allows manual triggering from GitHub UI
 
@@ -91,7 +95,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 

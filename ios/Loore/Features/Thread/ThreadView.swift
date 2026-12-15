@@ -51,6 +51,8 @@ private struct ThreadContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledToFocal = false
     @State private var formToken = 0
+    /// The reply form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
 
     private var craftMode: Bool { app.capabilities.craftMode }
 
@@ -102,6 +104,9 @@ private struct ThreadContent: View {
                     .looreReadableWidth()
                 }
                 .scrollDismissesKeyboard(.interactively)
+                // The reply form sits 12 + 8 points in from the edge (content, focal section).
+                .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: 20,
+                                     readableWidth: LooreSpacing.maxContentWidth, background: LooreColor.bgDeep)
                 .task(id: node.id) {
                     // Once per focal node, after the first layout (web: scrollIntoView, block start).
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }
@@ -187,7 +192,7 @@ private struct ThreadContent: View {
                     } action: { model.startVoice() }
                     .disabled(model.voiceLoading)
                     .accessibilityHint("Continue this conversation by voice")
-                    if craftMode && node.aiUsage != .off {
+                    if craftMode && node.aiUsage != .off && !model.accountAIOff {
                         // A circles thread: off and locked; the stored choice is kept
                         // (public threads have no header controls at all).
                         let locked = model.isSharedThread
@@ -237,8 +242,8 @@ private struct ThreadContent: View {
             .padding(.bottom, 10)
             VStack(alignment: .leading, spacing: 0) {
                 NodeFooterView(username: node.authorUsername, createdAt: node.createdAt, childCount: node.childCount,
-                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, origin: node.origin,
-                               isPublic: node.privacyLevel == .public) {
+                               humanOwnerUsername: humanOwner(node), llmModel: node.llmModel, byLoore: node.byLoore,
+                               origin: node.origin, isPublic: node.privacyLevel == .public) {
                     Button(action: model.togglePin) {
                         Image(systemName: node.pinnedAt != nil ? "pin.fill" : "pin")
                             .font(.system(size: 11))
@@ -252,6 +257,7 @@ private struct ThreadContent: View {
                     .accessibilityLabel(model.pinTitle)
                     NodeAudioControls(nodeId: node.id, content: node.content, isPublic: node.privacyLevel == .public,
                                       aiUsage: node.aiUsage, hasTTS: node.hasTTS,
+                                      hasRecording: node.hasOriginalAudio,
                                       onTtsGenerated: { model.ttsGenerated() },
                                       ownRecording: app.user?.paymentsEnabled == true && node.hasOriginalAudio
                                           && node.user?.id == app.user?.id)
@@ -650,12 +656,16 @@ private struct FocalCard: View {
             let showProposal = model.showProposal
             let split = showProposal ? ProposalParser.splitProposalText(node.content, shareOnly: !model.isLLMNode) : nil
             let display = split?.before ?? node.content
+            // A tick above the card edits the whole entry, so it counts over it.
+            let displayOffset = split.flatMap { ProposalParser.beforeOffset($0.before, in: node.content) }
             if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
                     nodeId: node.id,
                     checklist: model.isOwner ? ChecklistActions(toggle: { model.toggleCheckbox($0, checked: $1) },
                                                                 add: { model.insertTask(after: $0, $1) }) : nil,
+                    checklistText: displayOffset == nil ? nil : node.content,
+                    checklistOffset: displayOffset ?? 0,
                     onExternalReadChange: { model.updateExternalRead($0, readAt: $1) },
                     onExternalFeedbackChange: { model.updateExternalFeedback($0, feedback: $1) },
                     onExternalIntroVerdictChange: { model.updateExternalIntroVerdict($0, verdict: $1) },

@@ -1,18 +1,27 @@
 """The admin's approval while payments are on (#697).
 
+"Payments on" here means that the Beta's rules apply (approval_waived:
+PAYMENTS_ENABLED, or FREE_PERIODS_ENABLED with COHORT_V1 before the
+payment provider is live; Peter, 2026-12-14).
+
 Peter, 2026-11-13: "waiting for my approval is a bad first UX". With
-payments on, the trial with a card is the filter and nobody waits for the
-admin. With payments off, nothing here changes anything for an account
-that could exist before this change: it waits for the admin's approval
-(``User.approved``) as it always did.
+payments on, the trial with a card was the filter and nobody waited for
+the admin. Since 2026-12-14 there is no card trial ("we decided against
+card before the free period"): with COHORT_V1 on, the free period with no
+card takes its place, and UNINVITED_FREE_PERIOD decides whether a person
+without a letter is let in at sign-up (below). With payments off,
+nothing here changes anything for an account that could exist before
+this change: it waits for the admin's approval (``User.approved``) as it
+always did.
 
 With payments on:
 
 * An account that was never approved is let in at its first request (the
-  app's before_request, ``let_in``). It is approved like any other account
-  (``let_in_at`` records that the gate did it) and goes on to the step
-  where it starts the trial: an account that never had a subscription sees
-  only the subscribe page (utils/subscriptions).
+  app's before_request, ``let_in``), unless the waiting list holds it
+  (below). It is approved like any other account (``let_in_at`` records
+  that the gate did it) and goes on to the free period's dialog
+  (utils/free_period), or, with COHORT_V1 off, to the subscribe page
+  (utils/subscriptions).
 * Whitelisting an X handle or starting a pre-fill approves the account
   ahead of its owner (``let_in`` from routes/admin, not automatic): it is
   ready at their first sign-in. No welcome email is sent by it.
@@ -22,7 +31,8 @@ With payments on:
   profile jobs already treat as the admin's pause. It is never let in by
   the rules above, gets no background job, and reaches only
   BLOCKED_OPEN: who it is, its subscription and Stripe's page to cancel it,
-  its data download, the terms, deleting itself. Nothing of its
+  its data download, the terms, deleting itself (and the public prices
+  and the public pages' status, which everyone reaches). Nothing of its
   subscription is cancelled or refunded.
 * An account the admin marked as spam (``User.spam``, the Users tab's
   toggle; #713) is never let in by the gate, and one the gate let in
@@ -37,7 +47,15 @@ With payments on:
   waits for the admin's approval as every account does while payments are
   off: the same 403 text, the same waiting page in both apps, the same
   "New signup" email asking for approval, and Activate in the Users tab.
-  An account prepared in advance and one already approved are never held.
+  An account prepared in advance and one already approved are never held
+  by that number.
+* With COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter, 2026-12-14),
+  every new account without a letter waits from its first request, a
+  prepared one too (utils/free_period.waits_without_letter; one the
+  pre-fill approved ahead joins the waiting list at its first sign-in,
+  free_period.hold_prepared_at_sign_in). Approved by the admin, an
+  account without a letter gets the free period's dialog, with no card
+  (free_period.offer_to_uninvited).
 
 With payments off again, an account the gate let in by itself, without the
 paid set and never paid, waits for approval like a new one
@@ -51,7 +69,7 @@ month) treats such an account as one the admin approved.
 """
 from datetime import datetime
 
-from backend.utils.subscriptions import payments_enabled
+from backend.utils.subscriptions import beta_rules_apply
 
 NOT_ACTIVE_CODE = "account_not_active"
 NOT_ACTIVE_MESSAGE = "This account is not active. Write to info@loore.org."
@@ -61,8 +79,12 @@ WAITING_MESSAGE = "Your account is not approved. Please wait for approval."
 
 
 def approval_waived(config=None):
-    """Whether nobody waits for the admin's approval: payments are on."""
-    return payments_enabled(config)
+    """Whether nobody waits for the admin's approval: the Beta's rules
+    apply (payments on, or FREE_PERIODS_ENABLED with COHORT_V1 before the
+    payment provider is live; subscriptions.beta_rules_apply). Everything
+    this module says of "payments on" holds then: who is let in, the
+    waiting list, Block and the spam mark."""
+    return beta_rules_apply(config)
 
 
 def is_blocked(user):
@@ -126,6 +148,15 @@ def counts_as_approved(user, config=None):
                 and not held_as_spam(user, config))
 
 
+def approved_now(user, config=None):
+    """*user* is let in at this moment: approved and counted so
+    (counts_as_approved: not waiting again, not held as spam), not blocked
+    or deactivated (not_active), and not being deleted."""
+    return bool(counts_as_approved(user, config)
+                and not not_active(user, config)
+                and getattr(user, "deleted_at", None) is None)
+
+
 def may_be_let_in(user, config=None, automatic=True):
     """Whether ``let_in`` would approve *user*: payments on, never
     approved, not marked as spam (for the gate), not being deleted, not a
@@ -182,13 +213,20 @@ def let_in(user, now=None, config=None, automatic=True):
     return True
 
 
-def approved_by_hand(user):
+def approved_by_hand(user, by_admin=True, now=None):
     """The admin approved *user* by hand (Activate, Activate & Welcome, a
     pre-fill while payments are on): no longer an account the gate let in
-    by itself, nor one waiting to be unblocked. Does not commit."""
+    by itself, nor one waiting to be unblocked. *by_admin*: the admin's own
+    Activate (or the founder's letter or Activate in Cohorts), recorded in
+    ``approved_by_hand_at``; False for a pre-fill's or a bundle load's
+    approval. Such a record lets a prepared account in at its owner's
+    first sign-in while UNINVITED_FREE_PERIOD is off (Peter, 2026-12-14;
+    free_period.hold_prepared_at_sign_in). Does not commit."""
     user.let_in_at = None
     user.approved_before_block = None
     user.approval_hold_at = None
+    if by_admin:
+        user.approved_by_hand_at = now or datetime.utcnow()
 
 
 def block(user, now=None):
@@ -253,6 +291,12 @@ BLOCKED_OPEN = {
     ("POST", "/api/account/restore"),
     ("POST", "/api/account/restore/decline"),
     ("GET", "/api/account/restore"),
+    # The public pricing page's numbers: the same for everyone, signed out
+    # too (routes/pricing).
+    ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server:
+    # the same for everyone (routes/public_status).
+    ("GET", "/api/public/status"),
 }
 _BLOCKED_OPEN_PREFIXES = ("/api/terms",)
 

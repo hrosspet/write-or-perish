@@ -200,7 +200,7 @@ struct FeedPicksReadAnswer: Decodable, Sendable {
     }
 }
 
-// MARK: - Import page: external sources and tokens
+// MARK: - References page: other sources and tokens
 
 /// `GET /api/external/twitter/status`.
 struct TwitterSyncStatus: Decodable, Equatable, Sendable {

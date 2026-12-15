@@ -13,14 +13,18 @@ logger = logging.getLogger(__name__)
 
 
 def _default_plan():
-    """A new account's plan: "alpha" as always, or "free" while payments
-    are on (PAYMENTS_ENABLED, #438), where a subscription gives what
-    alpha gave. Read when the row is inserted; no app context (a bare
-    script) keeps "alpha"."""
+    """A new account's plan: "alpha" as always, or "free" while the Beta's
+    rules apply (PAYMENTS_ENABLED, #438, or FREE_PERIODS_ENABLED with
+    COHORT_V1 before the payment provider is live:
+    utils/subscriptions.beta_rules_apply), where a free period or a
+    subscription gives what alpha gave. Read when the row is inserted; no
+    app context (a bare script) keeps "alpha"."""
     try:
         from flask import current_app, has_app_context
-        if has_app_context() and current_app.config.get("PAYMENTS_ENABLED"):
-            return "free"
+        if has_app_context():
+            from backend.utils.subscriptions import beta_rules_apply
+            if beta_rules_apply(current_app.config):
+                return "free"
     except Exception:  # noqa: BLE001 - never fail an insert over this
         pass
     return "alpha"
@@ -139,13 +143,24 @@ class User(db.Model, UserMixin):
     # (#208 quote-as-response): whether semantic_search also returns
     # imported tweets / bookmarks / clipped pages, the references guidance
     # paragraph, and the Chrome clipper. Own-archive search is on for
-    # everyone (#329) and is not gated here. Ships as an Account toggle,
-    # default OFF (same activation pattern as public_sharing_enabled).
-    # SEMANTIC_SEARCH_AGENTIC (env) remains only as an emergency
-    # killswitch, defaulting true.
+    # everyone (#329) and is not gated here. An Account toggle. The
+    # column's default stays off: a new account starts with it on only
+    # while EXTERNAL_REFERENCES_DEFAULT_ON (config) is on, set where the
+    # account is made (utils/new_accounts.person_account), and the
+    # accounts that existed then are switched on once by `flask
+    # external-references-on`. SEMANTIC_SEARCH_AGENTIC (env) remains only
+    # as an emergency killswitch, defaulting true.
     external_content_enabled = db.Column(
         db.Boolean, nullable=False, default=False,
         server_default=db.text("false"))
+    # When the person last set External references themselves: the
+    # Account switch (web or iPhone) or the clipper's "Turn on External
+    # references and connect". Never written by a job, an admin or the
+    # creation of an account. NULL: not since this column exists
+    # (2026-12-11); before it nothing recorded the person's own choice.
+    # `flask external-references-on` leaves an account with a time here
+    # as the person set it.
+    external_content_set_at = db.Column(db.DateTime, nullable=True)
     # When the Saved References Digest first left part of this account's
     # list out at its cap and said so to Sentry, once (Peter, 2026-11-24:
     # "I'd like to know when users start crossing that threshold");
@@ -453,6 +468,9 @@ class User(db.Model, UserMixin):
     # escapable, so "we don't know" is a real state distinct from "no".
     prefill_consent = db.Column(db.String(8), nullable=True)
     prefill_consent_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # When Home first showed the notice that the account is new and empty
+    # (A.202, utils/prefill_offer.empty_notice): it is shown once.
+    empty_notice_seen_at = db.Column(db.DateTime, nullable=True)
     # An admin's "Keep" on a pre-filled account nobody has claimed (#685,
     # backend/utils/unclaimed_accounts.py): it is not deleted before this
     # time (UTC), e.g. when someone was promised more time. KEEP_FOREVER
@@ -485,6 +503,15 @@ class User(db.Model, UserMixin):
     # after the day's count has fallen. Cleared when the account is
     # approved. NULL: never held that way.
     approval_hold_at = db.Column(db.DateTime, nullable=True)
+    # When the admin last approved this account by hand (Activate, Activate
+    # & Welcome, Activate in Cohorts: utils/approval.approved_by_hand).
+    # Not set by a pre-fill's or a bundle load's approval, nor by the gate.
+    # An account prepared in advance that the admin activated by hand is
+    # let in at its owner's first sign-in; one the pre-fill alone approved
+    # waits there while UNINVITED_FREE_PERIOD is off (Peter, 2026-12-14;
+    # utils/free_period.hold_prepared_at_sign_in). NULL: never, or before
+    # the column existed.
+    approved_by_hand_at = db.Column(db.DateTime, nullable=True)
     # First letters (experiment, COHORT_V1): this account signed in with X
     # from the page of an invitation made for someone else, and waits for
     # the founder (utils/cohort.note_link_sign_in). The invitation's id (no
@@ -495,6 +522,27 @@ class User(db.Model, UserMixin):
                                            index=True)
     came_through_at = db.Column(db.DateTime, nullable=True)
     came_through_in_archive = db.Column(db.Boolean, nullable=True)
+    # The free period that starts when the person starts it (#849; Peter,
+    # 2026-12-10; utils/free_period.py). Offered by a source, which gives
+    # its length: "cohort" (a first-letters invitation accepted since
+    # #849); the uninvited sign-up is meant as the next source. NULL
+    # source: none offered (an invitation accepted before #849 keeps its
+    # cohort's Free until, Cohort.free_until). One per account: a period
+    # offered once is not offered again.
+    free_period_source = db.Column(db.String(16), nullable=True)
+    # Its length in days, from the source when it was offered; until the
+    # start, a change of the cohort's length reaches it.
+    free_period_days = db.Column(db.Integer, nullable=True)
+    # When the person started it (the dialog's Start), and its end: the
+    # start plus the days, stored so that SQL compares one column.
+    free_period_started_at = db.Column(db.DateTime, nullable=True)
+    free_period_ends_at = db.Column(db.DateTime, nullable=True)
+    # Started while no payment could be taken (FREE_PERIODS_ENABLED with
+    # PAYMENTS_ENABLED off; utils/free_period.start). The day payments go
+    # on, such a period runs at least SWITCH_GRACE_DAYS after the switch,
+    # and the mark is cleared (free_period.settle_when_payments_open).
+    # NULL: started with payments on, or not started.
+    free_period_started_unpaid = db.Column(db.Boolean, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).
@@ -594,10 +642,16 @@ class User(db.Model, UserMixin):
 
     @property
     def has_voice_mode(self):
-        """Whether this user can access Voice-Mode features."""
+        """Whether this user can access Voice-Mode features. Also an
+        account whose free period has not started (#849): Voice is open in
+        its first reflection, and the request gate keeps it there
+        (utils/free_period.refuse_before_start)."""
         if self.is_admin:
             return True
-        return self.on_paid_plan
+        if self.on_paid_plan:
+            return True
+        from backend.utils.free_period import before_start
+        return before_start(self)
 
     # Plans that may run {user_export} with no token budget (the full
     # archive on every reply). Others must cap it — see
@@ -856,6 +910,45 @@ class ProfileBlockedRange(db.Model):
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     lifted_at = db.Column(db.DateTime, nullable=True)
+
+
+class IntentionsRun(db.Model):
+    """One run that makes an account's intentions list (A.167): its
+    writing read in windows, then one merge with the person's own
+    versions of the list (utils/intentions_windows.py). Started by the
+    admin's "Infer intentions" on a user's row or by the letter screen's
+    step 5 (``letter_draft_id``). ``details`` holds the run's work as
+    ids, dates, counts, model ids and sentences, never text. Deleted with
+    the account (user_purge._USER_TABLES)."""
+    __tablename__ = "intentions_run"
+    __table_args__ = (
+        # One run under way per account, held by the database too: an
+        # admin's click and the letter screen at the same moment start one
+        # run, and the second start gets the run in flight.
+        db.Index("uq_intentions_run_running_user", "user_id", unique=True,
+                 postgresql_where=db.text("state = 'running'"),
+                 sqlite_where=db.text("state = 'running'")),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # The letter draft whose step 5 started the run; None for the admin's
+    # button. No foreign key: a deleted draft withdraws its run first.
+    letter_draft_id = db.Column(db.Integer, nullable=True, index=True)
+    # "running" | "done" | "failed" | "kept" (a list the person saved
+    # while the run was out is kept, the run's is not saved) |
+    # "cancelled".
+    state = db.Column(db.String(16), nullable=False, default="running",
+                      index=True)
+    details = db.Column(db.JSON, nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # Set while batches of an ended run were cancelled and are still to be
+    # collected for their cost rows (``details["closing"]``), then
+    # deleted at the provider; the beat looks at these runs too.
+    closing_since = db.Column(db.DateTime, nullable=True, index=True)
 
 
 class Node(db.Model):
@@ -2435,12 +2528,45 @@ class ApiToken(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_used_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # Made by the clipper's Connect step (A.175), not on the token card.
+    # Connecting again replaces only such a token; one the person created
+    # and pasted is never revoked by it.
+    made_by_connect = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
+    # The iPhone share sheet's tokens (scope reference:save, A.171): the
+    # sha256 of the id of the sign-in that asked for it
+    # (utils/session_tokens.SIGN_IN_ID_KEY), so signing out there ends it.
+    # Null for the clipper's tokens.
+    session_hash = db.Column(db.String(64), nullable=True)
 
     user = db.relationship("User", backref="api_tokens")
 
     @property
     def active(self):
         return self.revoked_at is None
+
+
+class ClipperConnectCode(db.Model):
+    """A one-time code of the Chrome clipper's Connect step (A.175,
+    backend/utils/clipper_connect.py).
+
+    The signed-in person presses Connect on /clipper/connect; the page gets
+    the code and hands it to the extension's script in the same tab, and
+    the extension trades it for an ordinary clipper token together with
+    the secret whose S256 hash is ``challenge``. Only the code's sha256 is
+    stored. A code works once, until ``expires_at``, and only with that
+    secret; the first try uses it up, right or wrong.
+    """
+    __tablename__ = "clipper_connect_code"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False, unique=True)
+    challenge = db.Column(db.String(64), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+    used_at = db.Column(db.DateTime, nullable=True)
 
 
 class ExternalItemEmbedding(db.Model):
@@ -2611,7 +2737,9 @@ class Poll(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     question = db.Column(db.Text, nullable=False)
     # Model that drafts answers (chosen at creation; frozen per poll so
-    # consent shown to early responders can't drift).
+    # consent shown to early responders can't drift), for a person whose
+    # own provider is its provider; anyone else's draft runs on their own
+    # model, or is not made (llm_nodes.poll_draft_model).
     model_id = db.Column(db.String(64), nullable=True)
     # What the draft may read: 'derived' = profile + recent summary +
     # intentions; 'recent_window' = the most recent raw writing that fits
@@ -3872,8 +4000,13 @@ class Cohort(db.Model):
     # (account_deletion.delete_identity).
     owner_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                               nullable=True, index=True)
-    # Last day (UTC) of the free period; NULL: no free period.
+    # Last day (UTC) of the free period, for the invitations accepted
+    # before #849 only (they keep it, Peter 2026-12-10); NULL: none.
     free_until = db.Column(db.Date, nullable=True)
+    # The free period's length in days for every invitation accepted since
+    # #849: it starts per person, when they start it (User.free_period_*,
+    # utils/free_period.py). NULL: SUBSCRIPTION_TRIAL_DAYS.
+    free_days = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
 
@@ -3933,6 +4066,27 @@ class CohortInvitation(db.Model):
     reflection_node_id = db.Column(db.Integer, nullable=True)
     reflection_reply_node_id = db.Column(db.Integer, nullable=True)
     reflection_started_at = db.Column(db.DateTime, nullable=True)
+    # The first reflection before the free period starts has a limit
+    # (#849, utils/free_period.py): the AI reply that said the prepared
+    # question, from which the person's turns count (found by comparing
+    # the reply with the question in the person's own requests; no foreign
+    # key, an id that no longer resolves reads as none), and when the
+    # limit was reached (the reply that closes the reflection was asked
+    # for). Ids and times only: the founder's funnel reads the time.
+    reflection_question_node_id = db.Column(db.Integer, nullable=True)
+    reflection_limit_at = db.Column(db.DateTime, nullable=True)
+    # Whether nobody had signed in to the account when the founder added
+    # the invitation (utils/prepared_accounts.is_prepared): an account
+    # prepared ahead of its owner. At the acceptance, with payments on,
+    # such an account still on the "alpha" plan it was made with moves to
+    # "free", so the free period applies to it (#849, A.180). NULL: not
+    # known (an invitation from before, or one without an account yet).
+    account_prepared = db.Column(db.Boolean, nullable=True)
+    # The first message that was compared with the question, matched or
+    # not (so it is read once), and the nodes whose speech failed and was
+    # asked for again before the start (once a node). Ids only.
+    reflection_opening_checked_id = db.Column(db.Integer, nullable=True)
+    reflection_speech_retried = db.Column(db.JSON, nullable=True)
     # The banner about the prepared profile is done with: the person
     # opened their profile page or dismissed it.
     profile_banner_done_at = db.Column(db.DateTime, nullable=True)
@@ -3977,6 +4131,81 @@ class CohortInvitation(db.Model):
 
     def get_first_message(self):
         return self._get("first_message")
+
+
+class SignupReflection(db.Model):
+    """The first question of a person who signed up uninvited (Peter,
+    2026-12-11; utils/signup_reflection.py): after they start their free
+    period, a thread of their own that opens with the question Loore
+    prepares for everyone, made when they answer it, with no model call;
+    or their dismissal of it. Ids and times only, no foreign keys to nodes
+    (an id that no longer resolves reads as none); nothing anyone wrote."""
+    __tablename__ = "signup_reflection"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    # The thread's prompt node, and Loore's first message under it, which
+    # is the prepared question.
+    reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_question_node_id = db.Column(db.Integer, nullable=True,
+                                            index=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The person chose not to answer it now: the page is not shown again.
+    dismissed_at = db.Column(db.DateTime, nullable=True)
+
+
+class PrefillOffer(db.Model):
+    """What Loore found for a person who signed in with X, before it asks
+    them whether to fill their account from their public tweets (A.202,
+    backend/utils/prefill_offer.py; docs/PREFILL-BUNDLES.md), and the fill
+    from the Community Archive that a Yes starts when there is no bundle.
+
+    The check (``status``): "checking" while it runs, then "bundle" (the
+    lab prepared material for the X id: tweets and a profile, perhaps
+    intentions; ``bundle_profile`` / ``bundle_intentions``), "tweets" (no
+    bundle, but the Community Archive holds tweets of the X id; ``source``
+    "export" or "api"), "none", or "failed" (the lookup failed or ran out
+    of time; ``error`` a code). It reads only whether material exists: a
+    manifest, an exclusion, a row of the archive's export or one page of
+    one tweet of its API, of which nothing is kept.
+
+    The fill (``fill_status``, case "tweets" only; a bundle is loaded by
+    PrefillBundleLoad): None, "queued", "running", "done", "none" (the
+    archive had no own tweets after all), "stopped" (a no, AI usage None,
+    the account deactivated or deleted meanwhile) or "failed".
+    ``profile_expected``: the tweets reach the first profile build's
+    threshold, so the existing Batch seed drafts the profile.
+
+    Ids, codes, counts and times only; nothing anyone wrote."""
+    __tablename__ = "prefill_offer"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    x_id = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="checking")
+    source = db.Column(db.String(16), nullable=True)
+    bundle_profile = db.Column(db.Boolean, nullable=False, default=False,
+                               server_default=db.text("false"))
+    bundle_intentions = db.Column(db.Boolean, nullable=False, default=False,
+                                  server_default=db.text("false"))
+    error = db.Column(db.String(64), nullable=True)
+    checked_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    found_at = db.Column(db.DateTime, nullable=True)
+    # A Yes given before the check answered (the Account page's select):
+    # the check starts the fill when it finds material.
+    fill_when_found = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
+    fill_status = db.Column(db.String(16), nullable=True)
+    fill_error = db.Column(db.String(64), nullable=True)
+    fill_started_at = db.Column(db.DateTime, nullable=True)
+    fill_finished_at = db.Column(db.DateTime, nullable=True)
+    tweets_created = db.Column(db.Integer, nullable=True)
+    profile_expected = db.Column(db.Boolean, nullable=False, default=False,
+                                 server_default=db.text("false"))
 
 
 class FirstMessageDraft(db.Model):
@@ -4042,6 +4271,10 @@ HIDDEN_ROW_TABLES = (
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402
 
 _install_hidden_rows()
+
+from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
+
+_install_feedback_notice()
 
 
 class LetterEvent(db.Model):

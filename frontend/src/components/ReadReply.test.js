@@ -36,7 +36,7 @@ test('a read of a stale archive says how old its newest tweets are (#688)', () =
     window_start: '2026-11-02T12:00:00Z', window_end: '2026-11-03T12:00:00Z',
     tweets: 900, accounts: 120, excluded: 0, export_stale: true,
   }} />);
-  expect(container.textContent).toMatch(/ The newest tweets available are from 3 November; the archive's daily export has not updated since\.$/);
+  expect(container.textContent).toMatch(/ The newest tweets available are from November 3; the archive's daily export has not updated since\.$/);
   rerender(<ReadWindowLine window={{
     window_start: '2026-11-02T12:00:00Z', window_end: '2026-11-03T12:00:00Z',
     tweets: 900, accounts: 120, excluded: 0, export_stale: false,
@@ -50,7 +50,7 @@ test('a read of part of a stale day names the archive\'s newest tweet, not its o
     newest_at: '2026-11-03T12:00:00Z',
     tweets: 6000, accounts: 900, excluded: 0, export_stale: true,
   }} />);
-  expect(container.textContent).toMatch(/: 6,000 by 900 accounts\. The newest tweets available are from 3 November;/);
+  expect(container.textContent).toMatch(/: 6,000 by 900 accounts\. The newest tweets available are from November 3;/);
 });
 
 test('the tail marks the whole list read and reports back', async () => {

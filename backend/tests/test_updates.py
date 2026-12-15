@@ -33,21 +33,7 @@ from backend.utils.system_accounts import (  # noqa: E402
     get_poll_system_user, POLL_SYSTEM_USERNAME,
 )
 
-# ── Import the real poll_draft module against stub glue (same pattern as
-# test_share.py): backend.celery_app would boot the full app. ──
-_GLUE = ("backend.celery_app",)
-_saved_glue = {k: sys.modules.get(k) for k in _GLUE}
-sys.modules["backend.celery_app"] = MagicMock()
-sys.modules.pop("backend.tasks.poll_draft", None)
-import backend.tasks.poll_draft as poll_draft_mod  # noqa: E402
-for _k, _v in _saved_glue.items():
-    if _v is None:
-        sys.modules.pop(_k, None)
-    else:
-        sys.modules[_k] = _v
-# Route tests stub sys.modules["backend.tasks.poll_draft"]; keep the real
-# module reachable for the pipeline tests regardless of ordering.
-sys.modules["backend.tasks.poll_draft"] = poll_draft_mod
+from backend.tests.module_stubs import import_fresh, stub_module  # noqa: E402
 
 
 SAMPLE = textwrap.dedent("""\
@@ -420,6 +406,33 @@ class TestPolls:
         assert polls[0]["draft_terms"] == {
             "model": "Test Model", "data_source": "recent_window"}
 
+    def test_a_draft_names_the_model_that_wrote_it(self, app, client):
+        # "Drafted by" names the stored model (the first-visit stories,
+        # 2026-12-14), by the name the apps show, not the model a new
+        # draft would use now (draft_terms).
+        poll = Poll(question="?", model_id="test-model")
+        _db.session.add(poll)
+        _db.session.commit()
+        user = User.query.filter_by(username="tester").first()
+        resp = PollResponse(poll_id=poll.id, status="draft",
+                            generated_by="test-model", user_id=user.id)
+        resp.set_content("AI draft")
+        _db.session.add(resp)
+        _db.session.commit()
+        got = client.get("/api/updates").get_json()["polls"][0]
+        assert got["response"]["generated_by"] == "test-model"
+        assert got["response"]["generated_by_name"] == "Test Model"
+        # A model no longer offered: its id, as draft_terms would say it.
+        resp.generated_by = "retired-model"
+        _db.session.commit()
+        got = client.get(f"/api/updates/polls/{poll.id}").get_json()
+        assert got["response"]["generated_by_name"] == "retired-model"
+        # A hand-written answer: none.
+        client.put(f"/api/updates/polls/{poll.id}/response",
+                   json={"content": "my own words"})
+        got = client.get(f"/api/updates/polls/{poll.id}").get_json()
+        assert got["response"]["generated_by_name"] is None
+
     def test_send_requires_content(self, app, client):
         poll = self._poll()
         res = client.post(f"/api/updates/polls/{poll.id}/send")
@@ -614,14 +627,22 @@ TEST_MODELS_CONFIG = {
 def pipeline(app, monkeypatch):
     """Wire poll_draft's glue (stub flask_app config, no-op app_context,
     captured batch calls) inside the real test app context."""
-    prev_config = poll_draft_mod.flask_app.config
+    # The account checks (poll_draft._account_refuses) are profile_windows'
+    # own: imported here, before a test stubs backend.tasks.exports, which
+    # profile_windows imports.
+    import backend.tasks.profile_windows  # noqa: F401
+    # The real poll_draft module against stub glue (backend.celery_app
+    # would boot the full app), imported afresh for this test only: a
+    # copy loaded earlier in the process (any file that imports the real
+    # celery_app loads it) is left as it was (module_stubs).
+    stub_module(monkeypatch, "backend.celery_app", MagicMock())
+    poll_draft_mod = import_fresh(monkeypatch, "backend.tasks.poll_draft")
     poll_draft_mod.flask_app.config = dict(TEST_MODELS_CONFIG)
     monkeypatch.setattr(poll_draft_mod, "get_api_keys_for_usage",
                         lambda *a, **k: {"anthropic": "k", "openai": "k"})
     monkeypatch.setattr(poll_draft_mod, "apply_batch_key_override",
                         lambda keys, cfg: keys)
     yield poll_draft_mod
-    poll_draft_mod.flask_app.config = prev_config
 
 
 def _make_drafting_response(model_id="test-model", data_source="derived",
@@ -660,11 +681,14 @@ class TestDraftBatchPipeline:
         assert job.provider_key == "anthropic"
         assert job.batch_id == "batch-abc"
         assert job.status == "pending"
-        assert job.items == [{
+        [item] = job.items
+        read_at = datetime.fromisoformat(item.pop("read_at"))
+        assert read_at <= datetime.utcnow()
+        assert item == {
             "custom_id": f"poll-draft-{resp.id}",
             "response_id": resp.id, "poll_id": poll.id,
-            "model_id": "test-model",
-        }]
+            "model_id": "test-model", "provider": "anthropic",
+        }
         request = captured["anthropic"][0]
         body = request["messages"][1]["content"]
         assert "PROFILE: daily journaler" in body

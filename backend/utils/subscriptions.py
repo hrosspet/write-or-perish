@@ -1,7 +1,21 @@
 """What a subscription gives an account (#438), without calling Stripe.
 
-The switch is PAYMENTS_ENABLED. Off, nothing here changes what an account
-can do. On:
+Two questions, asked apart (Peter, 2026-12-14: "The free period dialog and
+the 14 day counter must work for Beta independent of Stripe"):
+
+* "Do the Beta's access rules apply?" (beta_rules_apply):
+  FREE_PERIODS_ENABLED with COHORT_V1, or PAYMENTS_ENABLED. Who is let in,
+  the plan a new account gets, the free period's dialog, its days and its
+  ceiling, the first reflection's limits, the waiting list and every rule
+  below ask this.
+* "Can a payment be taken now?" (payments_enabled): PAYMENTS_ENABLED
+  alone, in production only with a live key (check_payments_config).
+  Checkout, the billing portal, the payment provider's customers and
+  webhooks, the hourly re-read of periods, referrals' credit, the alpha
+  testers' month and the admin's subscription lists ask this.
+
+With both off, nothing here changes what an account can do. With the
+rules on:
 
 * an account gets AI replies when it is on a paid plan
   (User.on_paid_plan: a plan set by hand, alpha or pro, a trialing or
@@ -45,7 +59,11 @@ class SubscriptionRequired(Exception):
 
     def __init__(self, user=None):
         super().__init__("subscription_required")
-        self.message = subscription_required_message(user)
+        payload = subscription_required_payload(user)
+        # "subscription_required", or, for an account whose free period
+        # has not started (#849), "free_period_not_started".
+        self.code = payload["error"]
+        self.message = payload["message"]
         # Why, for a recording kept without its reply (access ended while
         # it was recorded): the text it carries, said aloud in Voice.
         self.reason = paused_reason(user)
@@ -61,7 +79,24 @@ def _config(config=None):
 
 
 def payments_enabled(config=None):
+    """Whether a payment can be taken now (the module's docstring):
+    PAYMENTS_ENABLED, which check_payments_config turns off in production
+    without a live key."""
     return bool(_config(config).get("PAYMENTS_ENABLED"))
+
+
+def beta_rules_apply(config=None):
+    """Whether the Beta's access rules apply (the module's docstring):
+    payments are on, or FREE_PERIODS_ENABLED is on with COHORT_V1 (the
+    Beta before the payment provider is live). FREE_PERIODS_ENABLED
+    without COHORT_V1 does nothing: there are no free periods then, and
+    every new account would meet a subscription it cannot take
+    (check_free_periods_config warns at start)."""
+    cfg = _config(config)
+    if cfg.get("PAYMENTS_ENABLED"):
+        return True
+    return bool(cfg.get("FREE_PERIODS_ENABLED")) and bool(
+        cfg.get("COHORT_V1"))
 
 
 def is_production(config=None):
@@ -94,6 +129,16 @@ def check_payments_config(config):
             "key; payments stay off in production.")
 
 
+def check_free_periods_config(config):
+    """At boot: FREE_PERIODS_ENABLED is on while COHORT_V1 is off, so it
+    does nothing (beta_rules_apply). Returns the warning, or None."""
+    if config.get("FREE_PERIODS_ENABLED") and not config.get("COHORT_V1") \
+            and not config.get("PAYMENTS_ENABLED"):
+        return ("FREE_PERIODS_ENABLED is set, but COHORT_V1 is off: there "
+                "are no free periods, and the Beta's rules stay off.")
+    return None
+
+
 def refuse_without_paid_features(user, config=None):
     """For a route that starts an optional model call (new speech for a
     profile or a reference): the 402 to answer while payments are on and
@@ -104,10 +149,11 @@ def refuse_without_paid_features(user, config=None):
 
 
 def access_state(user, config=None):
-    """Where the account stands: "full" while payments are off, for an
-    admin and for a plan set by hand; otherwise the subscription's
-    ACCESS_STATES ("active", "lapsed", "none")."""
-    if not payments_enabled(config) or user is None:
+    """Where the account stands: "full" while the Beta's rules are off,
+    for an admin and for a plan set by hand (a free period that runs, or
+    one kept open while no payment can be taken, counts as one); otherwise
+    the subscription's ACCESS_STATES ("active", "lapsed", "none")."""
+    if not beta_rules_apply(config) or user is None:
         return "full"
     if getattr(user, "is_admin", False) or user.plan_set_by_hand:
         return "full"
@@ -143,6 +189,12 @@ _OPEN_EXACT = {
     # is the web's check before the download, which builds nothing.
     ("GET", "/api/export/threads"),
     ("HEAD", "/api/export/threads"),
+    # The public pricing page's numbers (routes/pricing): the same for
+    # everyone, nothing of any account.
+    ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server
+    # (routes/public_status: the Beta's wording): the same for everyone.
+    ("GET", "/api/public/status"),
 }
 _OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                   "/api/health", "/api/ready", "/api/live")
@@ -179,7 +231,7 @@ def block_accounts_without_subscription():
     deleting itself, the download of its data, and the calls that finish
     a recording it had under way (finishes_recording_in_progress); every
     other /api and /media route answers 402 {"error": "no_subscription"}
-    before the view runs. No-op while payments are off."""
+    before the view runs. No-op while the Beta's rules are off."""
     from flask_login import current_user
     if not current_user.is_authenticated:
         return None
@@ -193,14 +245,45 @@ def refuse_not_let_in(user):
     every way a request is authenticated. The calls that finish a
     recording it had under way when it stopped being let in pass
     (finishes_recording_in_progress)."""
-    if not payments_enabled():
+    if not beta_rules_apply():
         return None
+    # The day payments go on: the periods that ran while no payment could
+    # be taken get their days after the switch (once per process; before
+    # anything of the gate reads a period).
+    from backend.utils.free_period import settle_when_payments_open
+    settle_when_payments_open()
+    # An account that came in by its invitation while the rules were off
+    # leaves "alpha", so its invitation's free period applies (review of
+    # PR 916; no query for any other account).
+    from backend.utils.cohort import leave_alpha_for_invitation
+    leave_alpha_for_invitation(user)
     from flask import request
     if user is None or not getattr(user, "approved", False):
         return None
+    # An approved account without a letter is offered the free period
+    # that starts in the dialog, with no card, never the subscribe page
+    # (Peter, 2026-12-11 and 2026-12-14; COHORT_V1 on, whatever
+    # UNINVITED_FREE_PERIOD says: that switch only decides whether such
+    # an account is let in at sign-up or waits for the admin first).
+    from backend.utils.free_period import offer_to_uninvited
+    offer_to_uninvited(user)
     if open_without_subscription(request.method, request.path):
         return None
     if access_state(user) != "none":
+        return None
+    # An account whose free period has not started (#849, D2): its letter
+    # and its first reflection, within its limit, and nothing else; the
+    # clients open the dialog that starts the period on this code.
+    # Its recordings are the first reflection's: the gate finishes them
+    # itself (their session calls are open, and their audio is taken while
+    # the reflection's recorded time lasts), so finishes_recording_in_
+    # progress is not asked.
+    from backend.utils import free_period
+    if free_period.before_start(user):
+        return free_period.refuse_before_start(user, request)
+    # Its period ended: the letter and the first reflection stay its own,
+    # to read (utils/free_period.reads_reflection_after_end).
+    if free_period.reads_reflection_after_end(user, request):
         return None
     if finishes_recording_in_progress(user, request):
         return None
@@ -369,16 +452,28 @@ def _own_recent_upload_node(db, node_model, user, node_id, since):
     return node
 
 
-def ai_replies_allowed(user, config=None):
-    """Whether *user* may get an AI reply. Always True while payments
-    are off, for admins, and on a paid plan (set by hand or subscribed)."""
-    if not payments_enabled(config):
+def ai_replies_allowed(user, config=None, parent_id=None, reply_id=None):
+    """Whether *user* may get an AI reply. Always True while the Beta's
+    rules are off, for admins, and on a paid plan (set by hand or
+    subscribed; a free period that runs or is kept open counts).
+    With *parent_id* (the node the reply answers; *reply_id*, the reply
+    itself once it exists): also in the first reflection of an account
+    whose free period has not started, within its limit (#849,
+    utils/free_period.reply_allowed)."""
+    if not beta_rules_apply(config):
         return True
     if user is None:
         return True
     if getattr(user, "is_admin", False):
         return True
-    return bool(user.on_paid_plan)
+    if user.on_paid_plan:
+        return True
+    if parent_id is not None:
+        from backend.utils import free_period
+        return (free_period.before_start(user)
+                and free_period.reply_allowed(user, parent_id,
+                                              reply_id=reply_id))
+    return False
 
 
 # What stops, per kind of refused call: (the clause after "so", the
@@ -456,6 +551,12 @@ def subscription_required_message(user=None, kind="reply"):
 
 
 def subscription_required_payload(user=None, kind="reply"):
+    # An account whose free period has not started (#849) hears what opens
+    # the rest: the clients open the dialog on this code.
+    from backend.utils import free_period
+    if user is not None and free_period.before_start(user):
+        return {"error": free_period.NOT_STARTED_CODE,
+                "message": free_period.not_started_message(user)}
     return {
         "error": "subscription_required",
         "message": subscription_required_message(user, kind),
@@ -467,26 +568,44 @@ def subscription_required_response(user=None, kind="reply"):
     return jsonify(subscription_required_payload(user, kind)), 402
 
 
-def refuse_billed_call(user, kind="ai", config=None):
+def in_first_reflection(user, thread_id):
+    """*thread_id* (a node) is in the first reflection of *user*, whose
+    free period has not started: its calls are billed there, within its
+    limit (#849, utils/free_period)."""
+    if thread_id in (None, ""):
+        return False
+    from backend.utils import free_period
+    return free_period.in_first_reflection(user, thread_id)
+
+
+def refuse_billed_call(user, kind="ai", config=None, thread_id=None):
     """402 subscription_required when *user* may make no billed call (no
-    paid set while payments are on); None otherwise."""
+    paid set while payments are on); None otherwise. With *thread_id*
+    (the node the call is about): also None in the first reflection of an
+    account whose free period has not started (#849)."""
     if ai_replies_allowed(user, config):
+        return None
+    if in_first_reflection(user, thread_id):
         return None
     return subscription_required_response(user, kind)
 
 
-def subscription_required_fields(user, config=None):
+def subscription_required_fields(user, config=None, thread_id=None):
     """For a 2xx that saved the writing: the fields that say the reply
-    was skipped and why, or None when the reply may go ahead."""
+    was skipped and why, or None when the reply may go ahead (with
+    *thread_id*, as refuse_billed_call)."""
     if ai_replies_allowed(user, config):
+        return None
+    if in_first_reflection(user, thread_id):
         return None
     return {"subscription_required": True,
             "subscription_message": subscription_required_message(user)}
 
 
-def check_ai_replies(user, config=None):
-    """Raise SubscriptionRequired when *user* may not get an AI reply."""
-    if not ai_replies_allowed(user, config):
+def check_ai_replies(user, config=None, parent_id=None):
+    """Raise SubscriptionRequired when *user* may not get an AI reply
+    (under *parent_id*, when given: ai_replies_allowed)."""
+    if not ai_replies_allowed(user, config, parent_id=parent_id):
         raise SubscriptionRequired(user)
 
 
@@ -575,10 +694,80 @@ def alpha_checkout_trial_end(user, config=None, now=None):
     return max(user.alpha_free_until, now + CHECKOUT_TRIAL_MIN)
 
 
+def alpha_paths(usernames=None):
+    """Every approved account on the hand-set "alpha" plan without the
+    month (not an admin, not being deleted), on exactly one path, so that
+    nobody keeps open-ended access silently and nobody loses an offer it
+    was given (review of PR 916):
+
+    * ``prepared``: prepared ahead of its owner and nobody has signed in
+      to it (utils/prepared_accounts.is_prepared): to "free" without the
+      month (#849, A.180);
+    * ``invited``: it came in by its live invitation (utils/cohort.
+      came_in_by_invitation: an account the founder prepared for it, or
+      one made at the person's sign-in from the letter), on "alpha" only
+      because it accepted while the Beta's rules were off: to "free",
+      where its invitation's free period applies (the start dialog), not
+      the month. The request gate makes the same move at its next request
+      while the rules apply (cohort.leave_alpha_for_invitation);
+    * ``month``: an alpha tester in use, also one that accepted an
+      invitation after it was in use: the alpha testers' month, and its
+      invitation gives no second period (the month is its free run,
+      free_period.free_run_used);
+    * ``left_out``: (account, why), changed by nobody, printed by the
+      command for the admin to decide: one that started a free period
+      already, and one that came in under the Beta's rules without an
+      invitation (a "signup" period offered), whose "alpha" was set by
+      hand later.
+
+    *usernames* narrows the lists. Returns a dict of the four lists."""
+    from backend.utils.cohort import came_in_by_invitation
+    from backend.utils.prepared_accounts import is_prepared
+    out = {"prepared": [], "invited": [], "month": [], "left_out": []}
+    for u in _approved_alpha(usernames):
+        if is_prepared(u):
+            out["prepared"].append(u)
+        elif came_in_by_invitation(u):
+            out["invited"].append(u)
+        elif u.free_period_started_at is not None:
+            out["left_out"].append((u, "it had a free period already; its "
+                                       "\"alpha\" was set by hand after it"))
+        elif u.free_period_source == "signup":
+            out["left_out"].append((u, "it came in under the Beta's rules "
+                                       "without an invitation; its "
+                                       "\"alpha\" was set by hand"))
+        else:
+            out["month"].append(u)
+    return out
+
+
 def alpha_free_month_candidates(usernames=None):
-    """Accounts the free month goes to: approved, not admins, on the
-    hand-set "alpha" plan, not being deleted, not given it already.
-    *usernames* narrows the list."""
+    """Accounts the free month goes to (alpha_paths' ``month``): approved,
+    not admins, on the hand-set "alpha" plan, not being deleted, not given
+    it already, and used by someone before any invitation. Never an
+    account that came in under the Beta's rules: a new account under the
+    rules starts on "free" (models._default_plan), one that came in by an
+    invitation while the rules were off gets its invitation's free period
+    (``invited``), and one offered a period without an invitation is left
+    out and printed (``left_out``). *usernames* narrows the list."""
+    return alpha_paths(usernames)["month"]
+
+
+def prepared_alpha_accounts(usernames=None):
+    """The approved accounts on "alpha" prepared ahead of their owner that
+    nobody has signed in to (utils/prepared_accounts.is_prepared): the
+    alpha-month command moves them to "free" without the month (#849,
+    A.180), so their owner's first sign-in is not full access for good."""
+    return alpha_paths(usernames)["prepared"]
+
+
+def invited_alpha_accounts(usernames=None):
+    """alpha_paths' ``invited``: the command moves them to "free", where
+    their invitation's free period applies."""
+    return alpha_paths(usernames)["invited"]
+
+
+def _approved_alpha(usernames=None):
     from backend.models import User
     q = User.query.filter(User.approved.is_(True),
                           User.is_admin.isnot(True),
@@ -604,19 +793,43 @@ def current_free_month():
     return (row.alpha_free_start, row.alpha_free_until) if row else None
 
 
-def convert_if_alpha(user, config=None, now=None):
+def convert_if_alpha(user, config=None, now=None, was_waiting=False):
     """Once the free month has been given, an account that comes in on
     the "alpha" plan later (approved after a wait, or restored from a
     deletion it was waiting on when the command ran) gets the same month,
     with the same dates, as the command would have given it. Does not
     commit: the caller's change and this go together. Returns True when
-    it converted the account."""
-    if user is None or not payments_enabled(config):
+    it converted the account.
+
+    *was_waiting*: the admin's Activate let in an account that was never
+    approved (utils/approval.never_approved, asked before the approval),
+    so it never used Loore. With COHORT_V1 on and the Beta's rules
+    applying it is no alpha tester (Peter, 2026-12-14: whoever the admin lets in from the waiting
+    list gets the free period without a card): it leaves "alpha" for
+    "free" without the month, as the gate's let_in does, and is offered
+    the free period (utils/free_period.offer_to_uninvited; its letter's
+    rule if it has one). This replaces the month of #438 for that case
+    only; an account approved before (an alpha tester, one deactivated
+    and activated again) keeps its rule. Asks whether the Beta's rules
+    apply (the month itself exists only once the alpha-month command gave
+    it, and that command needs payments)."""
+    if user is None or not beta_rules_apply(config):
         return False
     if (user.plan != "alpha" or not user.approved or user.is_admin
             or user.deleted_at is not None
             or user.alpha_free_granted_at is not None):
         return False
+    # An account prepared ahead of its owner that nobody has signed in to
+    # is no alpha tester: it leaves "alpha" without the month (#849,
+    # A.180; utils/prepared_accounts.leave_alpha).
+    from backend.utils.prepared_accounts import leave_alpha
+    if leave_alpha(user, config):
+        return False
+    if was_waiting:
+        from backend.utils.free_period import periods_without_letter
+        if periods_without_letter(config):
+            user.plan = "free"
+            return False
     month = current_free_month()
     if month is None:
         return False
@@ -701,6 +914,55 @@ def level_price_cents(level, config=None):
     return int(cfg.get(f"SUBSCRIPTION_PRICE_CENTS_{level.upper()}") or 0)
 
 
+# The public pricing page (/pricing on the web; Peter, 2026-12-11: "only
+# the public pricing page is needed and the link on the dialog"). Its one
+# route answers everyone, signed out or in, approved or not, with or
+# without access: the app's gates let it through (open_without_
+# subscription above, create_app's block_unapproved_users).
+PRICING_PATH = "/api/pricing"
+
+
+def is_pricing_request(method, path):
+    return method == "GET" and (path.rstrip("/") or "/") == PRICING_PATH
+
+
+def public_prices(config=None):
+    """What the public pricing page shows: the levels anyone may choose
+    without a code, their monthly amounts before tax and their currency,
+    the free days and the address to ask for a lower price. And which
+    kinds of free days this server gives, so the page says only what is
+    true here: ``letters`` (COHORT_V1: the free period, with no card, for
+    an invited person and, once let in, for a person without a letter)
+    and ``open_sign_up`` (UNINVITED_FREE_PERIOD: a person without a letter
+    is let in at sign-up and gets the free days then; off, they join the
+    waiting list first; utils/free_period.open_sign_up).
+    ``payments_open``: whether a payment can be taken now
+    (payments_enabled): before the payment provider is live the page says
+    that subscriptions are not open yet instead of where to pay.
+    ``free_days``: the free period's default length
+    (SUBSCRIPTION_TRIAL_DAYS) while there are free periods (COHORT_V1),
+    else 0: no checkout carries trial days (Peter, 2026-12-14), so a
+    server without letters gives no free days.
+    The same answer for everyone: nothing of any account. The discounted
+    level is left out: its price is opened by a code and shown nowhere
+    (Peter, 2026-11-12)."""
+    from backend.utils.free_period import open_sign_up
+    cfg = _config(config)
+    letters = bool(cfg.get("COHORT_V1"))
+    return {
+        "currency": (cfg.get("SUBSCRIPTION_CURRENCY") or "usd").lower(),
+        "levels": [{"level": level,
+                    "amount_cents": level_price_cents(level, cfg)}
+                   for level in OFFERED_LEVELS],
+        "free_days": (int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0)
+                      if letters else 0),
+        "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),
+        "letters": letters,
+        "open_sign_up": bool(open_sign_up(cfg)),
+        "payments_open": payments_enabled(cfg),
+    }
+
+
 def subscription_state(user, config=None):
     """The account's subscription as the clients show it (web Settings,
     iPhone Settings). Ids and payment details stay on the server."""
@@ -715,8 +977,12 @@ def subscription_state(user, config=None):
         "current_period_end": iso_utc(user.subscription_period_end),
         "trial_end": iso_utc(user.subscription_trial_end),
         "cancel_at_period_end": bool(user.subscription_cancel_at_period_end),
-        # An alpha tester's free month takes the trial's place.
-        "trial_available": not user.subscription_trial_used and not alpha,
+        # No checkout carries trial days (Peter, 2026-12-14: "we decided
+        # against card before the free period"; stripe_billing.
+        # checkout_session_params): always False, kept for clients that
+        # read it (the web and older iPhone builds show "The first N days
+        # are free" only when it is True).
+        "trial_available": False,
         "trial_days": int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0),
         # A trial was cancelled because its card had one on another
         # account (#697): the page says so, and that a subscription
@@ -740,13 +1006,20 @@ def subscription_state(user, config=None):
 
 
 def user_payload_fields(user, config=None):
-    """Extra fields of the signed-in user while payments are on; none
-    while they are off, so the payload is exactly what it was."""
-    if not payments_enabled(config):
+    """Extra fields of the signed-in user while the Beta's rules apply;
+    none while they are off, so the payload is exactly what it was.
+
+    ``payments_enabled`` keeps its name, which installed iPhone builds
+    read: it says that the Beta's rules apply (the subscription's state,
+    the gate, the subscribe screen). ``payments_open`` says whether a
+    payment can be taken now: false before the payment provider is live,
+    and then no client offers a way to pay."""
+    if not beta_rules_apply(config):
         return {}
     from backend.utils.referrals import referrals_enabled
     return {
         "payments_enabled": True,
+        "payments_open": payments_enabled(config),
         "subscription": subscription_state(user, config),
         # The invite link on the Account page (#439).
         "referrals_enabled": referrals_enabled(config),

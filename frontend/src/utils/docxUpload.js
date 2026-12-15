@@ -6,6 +6,16 @@ export const ANALYZE_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
 const isDocx = (file) => /\.docx$/i.test(file?.name || "");
 
+// What "Import Markdown, Word (.docx) or PDF" takes: a .zip of Markdown,
+// one Markdown or text file, a Word document, a PDF (and an old .doc,
+// refused here with its own sentence, localFileError). The server's
+// refusal names the same kinds.
+export const NOTES_IMPORT_ACCEPT = ".zip,.md,.txt,.docx,.doc,.pdf";
+
+// One Markdown or text file on its own (imported as one document, as a
+// zip holding only it).
+export const isSingleTextFile = (file) => /\.(md|txt)$/i.test(file?.name || "");
+
 // Heuristic: above this size a file is uploaded as picked, because an
 // in-memory copy peaks at about twice the file size and could crash a phone tab.
 export const IN_MEMORY_COPY_MAX_BYTES = 50 * 1024 * 1024;

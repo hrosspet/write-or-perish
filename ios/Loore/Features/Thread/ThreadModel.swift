@@ -24,6 +24,11 @@ final class ThreadModel {
     let nodeId: Int
     @ObservationIgnored private let initialAwaitLLM: Int?
     @ObservationIgnored private weak var app: AppState?
+
+    /// The account's Default AI usage is None: no control here starts a request
+    /// (LLM Response, Glean, Auto-generate), whatever an entry is marked (Peter,
+    /// 2026-12-14). Speech already made still plays.
+    var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail?
@@ -227,7 +232,7 @@ final class ThreadModel {
     func showCraftBar(craftMode: Bool, autoGenerate: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate)
-            && node.aiUsage != .off && !isLLMPending && !atThreadLimit
+            && node.aiUsage != .off && !accountAIOff && !isLLMPending && !atThreadLimit
     }
 
     // MARK: Long threads (#648)
@@ -711,7 +716,7 @@ final class ThreadModel {
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
                 "ai_usage": .string(submission.aiUsage.rawString),
             ]
-            if submission.aiUsage != .off {
+            if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
                 body["auto_generate"] = .bool(auto)
                 if let requestModel { body["model"] = .string(requestModel) }
@@ -719,11 +724,15 @@ final class ThreadModel {
             let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
-        if submission.aiUsage == .off {
+        // With the account at None a plain note too; it keeps the thread's
+        // setting, for when the account allows AI again (Peter, 2026-12-14).
+        if submission.aiUsage == .off || accountAIOff {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
@@ -738,7 +747,9 @@ final class ThreadModel {
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               promptNodeId: answer.promptNodeId, spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }
@@ -836,7 +847,7 @@ final class ThreadModel {
     func readActions(craftMode: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != .off
-            && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
+            && !accountAIOff && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
             && !atThreadLimit  // a glean reads the thread too (#648)
     }
 
@@ -856,6 +867,7 @@ final class ThreadModel {
                            pending: Bool = false) -> Bool {
         Self.offersGleanInMenu(gleanEnabled: gleanEnabled, gleanThread: gleanThread, owned: owned,
                                deleted: deleted, isSystemPrompt: isSystemPrompt, aiUsage: aiUsage, pending: pending)
+            && !accountAIOff
     }
 
     /// Where a glean asked for on this page's node starts (#435 review): a
@@ -1044,16 +1056,21 @@ final class ThreadModel {
         ), failure: failure)
     }
 
-    func toggleCheckbox(_ itemText: String, checked: Bool) {
+    /// A tick on the line `line` names: which of the lines with that text was
+    /// tapped, so equal lines are not ticked together (`MarkdownEdits.LineRef`).
+    func toggleCheckbox(_ line: MarkdownEdits.LineRef, checked: Bool) {
         guard let content = node?.content, !content.isEmpty else { return }
-        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, itemText: itemText, currentChecked: checked) }) {
+        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) }) {
             "Couldn't save change — reverted (\($0))"
         }
     }
 
-    func insertTask(after itemText: String, _ newText: String) {
+    func insertTask(after line: MarkdownEdits.LineRef, _ newText: String) {
         guard node?.content != nil else { return }
-        applyContentEdit({ MarkdownEdits.insertItemAfter($0, afterItemText: itemText, newText: newText) }) {
+        applyContentEdit({
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }) {
             "Couldn't add task — reverted (\($0))"
         }
     }

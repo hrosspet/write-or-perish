@@ -4,6 +4,10 @@ Loore/Info.plist
 LooreTests/Info.plist
 LooreUITests/Info.plist
 LooreLiveActivity/Info.plist
+LooreShare/Info.plist
+# Written from share-extension.yml's entitlements properties.
+Loore/Loore.entitlements
+LooreShare/LooreShare.entitlements
 
 # Build products
 build/

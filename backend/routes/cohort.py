@@ -289,6 +289,11 @@ def _viewer_json(inv):
     user = current_user._get_current_object()
     return {
         "invited": ch.invitation_is_for(inv, user),
+        # Under a declined invitation: whether the page's delete button
+        # deletes the account at once (cohort.may_delete_at_once: no email
+        # address, nothing of the person's own) or through the account's
+        # own deletion, with its days. The route asks again at the press.
+        "delete_at_once": ch.may_delete_at_once(inv, user),
         "founder": ch.is_founder_of(inv, user),
         "let_in": counts_as_approved(user),
         "on_waitlist": bool(user.came_through_invitation_id)
@@ -311,7 +316,7 @@ def decline_invitation(code):
         return _no_store(jsonify({"error": ch.DECLINE_SIGN_IN,
                                   "code": "cohort_sign_in_first"})), 401
     if inv.declined_at is not None:
-        return _no_store(jsonify({"state": "declined"})), 200
+        return _declined_answer(inv)
     if inv.closed_at is not None:
         return _no_store(jsonify({"error": ch.NOT_OPEN,
                                   "code": "cohort_not_open"})), 409
@@ -330,7 +335,94 @@ def decline_invitation(code):
     # The thread made ahead goes for good, unless it holds something of
     # theirs (Peter, 2026-12-07; utils/first_reflection.remove_thread).
     fr.prepare_quietly(inv, fr.remove_thread)
-    return _no_store(jsonify({"state": "declined"})), 200
+    return _declined_answer(inv)
+
+
+def _declined_answer(inv):
+    """The decline's answer, with what the page's delete button does (the
+    thread made ahead is gone by now): ``delete_at_once`` as the GET's
+    viewer has it."""
+    return _no_store(jsonify({
+        "state": "declined",
+        "delete_at_once": ch.may_delete_at_once(
+            inv, current_user._get_current_object())})), 200
+
+
+DELETE_NOT_AT_ONCE = ("This account holds something of your own, so it is "
+                      "deleted with days to undo it.")
+
+
+@invitation_bp.route("/<code>/delete-account", methods=["POST"])
+def delete_account_at_once(code):
+    """The delete button under a declined invitation, for an account that
+    holds nothing of the person's own (Peter, 2026-12-08: "the account
+    should be deleted right away after the second delete button press").
+    Body: {"confirm": "<username>"}, sent by the page after its warning
+    that this cannot be undone; a JSON body, as the waiting list's POST,
+    so that another site can't make a signed-in browser send it.
+
+    Only the signed-in account, and only when the rule holds at this
+    press (cohort.may_delete_at_once, asked again here, never taken from
+    the page): the invitation is declined and the account's own, the
+    account has no email address (an account with one confirms its
+    deletion from an emailed link, as on the Account page) and it holds
+    nothing of the person's own. Then the account's own deletion
+    (routes/account_deletion.schedule_and_sign_out: the same refusals,
+    the last admin among them, and the same end of the session), due now,
+    and started at once (if that fails, the beat starts it within a
+    minute). The account is hidden from this moment, so no session of it
+    works while the purge runs, and nothing can restore it.
+
+    401 signed out; 400 ``confirm_mismatch``; 409 ``cohort_not_declined``;
+    403 ``cohort_not_yours``; 409 ``cohort_delete_not_at_once`` when the
+    account has an email address or holds something of the person's own
+    (the page then offers the Account page's deletion, POST
+    /api/account/delete, with its days); a refusal of the deletion as the
+    Account page answers it. 202 ``{"status": "deleting"}``."""
+    from backend.routes.account_deletion import (
+        _refused, schedule_and_sign_out)
+    from backend.utils.account_deletion import AccountDeletionRefused
+    from backend.utils import user_purge
+    inv = ch.invitation_by_code(code)
+    if inv is None:
+        return _no_store(_not_found()[0]), 404
+    if not current_user.is_authenticated:
+        return _no_store(jsonify({"error": "Authentication required"})), 401
+    if not request.is_json:
+        return _no_store(jsonify({"error": "JSON body required"})), 400
+    user = current_user._get_current_object()
+    data = request.get_json(silent=True)
+    typed = data.get("confirm") if isinstance(data, dict) else None
+    if not isinstance(typed, str) or not typed.strip() or (
+            typed.strip().lower() != (user.username or "").lower()):
+        return _no_store(jsonify({"error": "Type your username to confirm.",
+                                  "code": "confirm_mismatch"})), 400
+    if inv.declined_at is None:
+        return _no_store(jsonify({"error": "This invitation was not declined.",
+                                  "code": "cohort_not_declined"})), 409
+    if not ch.declined_by(inv, user):
+        return _no_store(jsonify({"error": "This invitation is not yours.",
+                                  "code": "cohort_not_yours"})), 403
+    if not ch.may_delete_at_once(inv, user):
+        return _no_store(jsonify({"error": DELETE_NOT_AT_ONCE,
+                                  "code": "cohort_delete_not_at_once"})), 409
+    user_id = user.id
+    try:
+        job = schedule_and_sign_out(user, at=_now())
+    except AccountDeletionRefused as e:
+        response, status = _refused(e)
+        return _no_store(response), status
+    current_app.logger.warning(
+        "User %s deleted the account at once under declined invitation %s "
+        "(job %s)", user_id, inv.id, job.id)
+    try:
+        from backend.tasks.user_purge import dispatch
+        user_purge.start_job_now(job, dispatch)
+    except Exception:  # noqa: BLE001 - the beat starts a due job
+        current_app.logger.exception(
+            "Deletion of user %s (job %s) not started at once; the beat "
+            "starts it", user_id, job.id)
+    return _no_store(jsonify({"status": "deleting"})), 202
 
 
 @invitation_bp.route("/<code>/waitlist", methods=["POST"])
@@ -394,6 +486,25 @@ def claim():
         db.session.refresh(inv)
         if not bound and inv.user_id != current_user.id:
             raise ch.CohortError(ch.TAKEN, 409, code="cohort_taken")
+        if bound:
+            # The free period is the person's own since #849: offered now
+            # with the cohort's length, started when they choose to, in the
+            # dialog (utils/free_period).
+            from backend.utils import free_period
+            # An account prepared while payments were off is on "alpha":
+            # it moves to "free" first, so the period applies (A.180).
+            if ch.leave_alpha_if_prepared(
+                    inv, current_user._get_current_object()):
+                db.session.commit()
+            days = ch.cohort_free_days(db.session.get(Cohort, inv.cohort_id))
+            # Offered the uninvited sign-up's period and not started it:
+            # the letter's takes its place.
+            if free_period.take_over_for_invitation(
+                    current_user._get_current_object(), days):
+                db.session.commit()
+            if free_period.offer(current_user._get_current_object(),
+                                 free_period.SOURCE_COHORT, days):
+                db.session.commit()
         _reconcile_free_ceiling([current_user.id])
         if bound:
             _letter_event(inv, "accepted")
@@ -457,6 +568,8 @@ def start_reflection():
     if not account_allows_ai(user):
         return jsonify({"error": ch.AI_OFF_REFLECTION,
                         "code": "ai_usage_none"}), 403
+    # Before the free period starts, Voice is open in the first reflection
+    # (#849: User.has_voice_mode).
     if mode == "voice" and not user.has_voice_mode:
         return jsonify({"error": "Voice mode is not available on this "
                                  "account. Choose text.",
@@ -592,11 +705,54 @@ def _owned_cohort_or_404(cohort_id):
     return cohort
 
 
+def _signed_in_times(invitation_ids):
+    """{invitation id: the first time its invited reader came back from
+    X} (the reading record's ``signed_in``). Times only."""
+    if not invitation_ids:
+        return {}
+    from backend.models import LetterEvent
+    rows = db.session.query(
+        LetterEvent.invitation_id, db.func.min(LetterEvent.at)).filter(
+        LetterEvent.invitation_id.in_(list(invitation_ids)),
+        LetterEvent.kind == "signed_in",
+        LetterEvent.reader == "invited").group_by(
+        LetterEvent.invitation_id).all()
+    return {iid: at for iid, at in rows}
+
+
+def _funnel(invitations, users, signed_in):
+    """The founder's funnel (#849): how many letters were opened, how many
+    of their people signed in, started the first reflection, reached its
+    limit before the free period (Loore's reply closed it), and started
+    the free period. Counts only, from times on the rows."""
+    funnel = {"invitations": len(invitations), "opened": 0,
+              "signed_in": 0, "reflection_started": 0,
+              "reflection_finished": 0, "free_period_started": 0}
+    for inv in invitations:
+        user = users.get(inv.user_id)
+        if inv.first_opened_at:
+            funnel["opened"] += 1
+        if signed_in.get(inv.id) or inv.claimed_at:
+            funnel["signed_in"] += 1
+        if inv.reflection_started_at:
+            funnel["reflection_started"] += 1
+        if inv.reflection_limit_at:
+            funnel["reflection_finished"] += 1
+        if user is not None and user.free_period_started_at is not None \
+                and user.free_period_source:
+            funnel["free_period_started"] += 1
+    return funnel
+
+
 def _admin_cohort_json(cohort):
     counts = {}
-    for inv in CohortInvitation.query.filter_by(cohort_id=cohort.id):
+    invitations = CohortInvitation.query.filter_by(cohort_id=cohort.id).all()
+    for inv in invitations:
         state = ch.invitation_state(inv)
         counts[state] = counts.get(state, 0) + 1
+    user_ids = {i.user_id for i in invitations if i.user_id}
+    users = ({u.id: u for u in User.query.filter(User.id.in_(user_ids))}
+             if user_ids else {})
     return {
         "id": cohort.id,
         "name": cohort.name,
@@ -604,22 +760,54 @@ def _admin_cohort_json(cohort):
         "about": cohort.about,
         "founder_name": cohort.founder_name,
         "founder": ch.founder_name(cohort),
+        # The free period's length in days (#849): each person's starts
+        # when they start it.
+        "free_days": ch.cohort_free_days(cohort),
+        # The date of the invitations accepted before #849, which keep it.
         "free_until": (cohort.free_until.isoformat()
                        if cohort.free_until else None),
         "created_at": iso_utc(cohort.created_at),
         "state_counts": counts,
+        "funnel": _funnel(invitations, users,
+                          _signed_in_times([i.id for i in invitations])),
     }
 
 
 _TIMESTAMPS = ("created_at", "first_opened_at", "claimed_at",
-               "reflection_started_at", "declined_at", "closed_at")
+               "reflection_started_at", "reflection_limit_at",
+               "declined_at", "closed_at")
 
 
-def _admin_invitation_json(inv, cohort=None):
+def _free_period_json(inv, user, cohort):
+    """The person's free period, for the founder's row (#849): "by_date"
+    for an invitation accepted before #849 (its cohort's Free until),
+    else "not_started" / "running" / "ended" with its start and end;
+    null before acceptance. Times only."""
+    if user is None or not ch.is_claimed(inv):
+        return None
+    if not user.free_period_source:
+        until = cohort.free_until if cohort else None
+        return {"state": "by_date",
+                "until": until.isoformat() if until else None}
+    started = user.free_period_started_at
+    ends = user.free_period_ends_at
+    if started is None:
+        state = "not_started"
+    elif ends is not None and datetime.utcnow() < ends:
+        state = "running"
+    else:
+        state = "ended"
+    return {"state": state, "days": user.free_period_days,
+            "started_at": iso_utc(started), "ends_at": iso_utc(ends)}
+
+
+def _admin_invitation_json(inv, cohort=None, signed_in=None):
     """States, timestamps and the founder's own letter in its four parts
     (he wrote them; these routes are his alone). No node id, no node
     text, nothing the person wrote."""
     user = db.session.get(User, inv.user_id) if inv.user_id else None
+    if cohort is None:
+        cohort = db.session.get(Cohort, inv.cohort_id)
     claimed = ch.is_claimed(inv)
     out = {
         "id": inv.id,
@@ -639,9 +827,16 @@ def _admin_invitation_json(inv, cohort=None):
         "first_message": (None if claimed
                           else inv.get_first_message() or None),
         "first_message_audio": None if claimed else fr.audio_state(inv),
+        # The person's free period (#849): not started / started on /
+        # ends on.
+        "free_period": _free_period_json(inv, user, cohort),
     }
     for name in _TIMESTAMPS:
         out[name] = iso_utc(getattr(inv, name))
+    if signed_in is None:
+        signed_in = _signed_in_times([inv.id])
+    # The first time the invited person came back from X with the link.
+    out["signed_in_at"] = iso_utc(signed_in.get(inv.id))
     return out
 
 
@@ -673,7 +868,27 @@ def _day(data, key):
         raise _BadField(f"{key} must be a date (YYYY-MM-DD).")
 
 
-_COHORT_FIELDS = ("name", "about", "founder_name", "free_until")
+def _days(data, key):
+    """A free period's length: whole days, 1 to free_period.MAX_DAYS;
+    absent or empty: the trial's days."""
+    from backend.utils.free_period import MAX_DAYS, default_days
+    value = data.get(key)
+    if value in (None, ""):
+        return default_days()
+    if isinstance(value, bool):
+        raise _BadField(f"{key} must be a number of days.")
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        raise _BadField(f"{key} must be a number of days.")
+    if str(days) != str(value).strip() or not 1 <= days <= MAX_DAYS:
+        raise _BadField(f"{key} must be whole days, 1 to {MAX_DAYS}.")
+    return days
+
+
+# free_until stays for the invitations accepted before #849 (D7); the
+# founder's form sends free_days.
+_COHORT_FIELDS = ("name", "about", "founder_name", "free_until", "free_days")
 
 
 def _apply_cohort_fields(cohort, data, creating=False):
@@ -691,16 +906,18 @@ def _apply_cohort_fields(cohort, data, creating=False):
             cohort.founder_name = _text(data, key, MAX_FOUNDER_NAME_CHARS)
         elif key == "free_until":
             cohort.free_until = _day(data, key)
+        elif key == "free_days":
+            cohort.free_days = _days(data, key)
 
 
 @cohort_admin_bp.route("", methods=["GET"])
 def admin_list_cohorts():
+    from backend.utils.free_period import default_days
     return jsonify({"cohorts": [_admin_cohort_json(c) for c in
                                 ch.owned_cohorts(current_user.id)],
                     # The free period's length by default: the trial's
-                    # (Peter, 2026-11-30); the form fills Free until with it.
-                    "free_days": int(current_app.config.get(
-                        "SUBSCRIPTION_TRIAL_DAYS", 14) or 0)}), 200
+                    # (Peter, 2026-11-30; #849: a length, per person).
+                    "free_days": default_days()}), 200
 
 
 @cohort_admin_bp.route("", methods=["POST"])
@@ -731,20 +948,28 @@ def admin_update_cohort(cohort_id):
     cohort = _owned_cohort_or_404(cohort_id)
     data = request.get_json(silent=True) or {}
     old_free_until = cohort.free_until
+    old_free_days = cohort.free_days
     try:
         _apply_cohort_fields(cohort, data)
     except _BadField as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), 400
     db.session.commit()
+    live_users = [uid for (uid,) in db.session.query(
+        CohortInvitation.user_id).filter(
+        CohortInvitation.cohort_id == cohort.id,
+        CohortInvitation.user_id.isnot(None),
+        CohortInvitation.declined_at.is_(None),
+        CohortInvitation.closed_at.is_(None))]
+    if cohort.free_days != old_free_days:
+        # A new length reaches the people who have not started theirs; a
+        # period running keeps the length it started with.
+        from backend.utils.free_period import set_days_before_start
+        set_days_before_start(live_users, ch.cohort_free_days(cohort))
+        db.session.commit()
     if cohort.free_until != old_free_until:
         # The free period's ceiling follows its dates at once.
-        _reconcile_free_ceiling([uid for (uid,) in db.session.query(
-            CohortInvitation.user_id).filter(
-            CohortInvitation.cohort_id == cohort.id,
-            CohortInvitation.user_id.isnot(None),
-            CohortInvitation.declined_at.is_(None),
-            CohortInvitation.closed_at.is_(None))])
+        _reconcile_free_ceiling(live_users)
     return jsonify({"cohort": _admin_cohort_json(cohort)}), 200
 
 
@@ -757,9 +982,10 @@ def admin_list_invitations(cohort_id):
                       CohortInvitation.id.asc()).all())
     came = [dict(r, came_at=iso_utc(r["came_at"]))
             for r in ch.came_through_rows(cohort)]
-    return jsonify({"invitations": [_admin_invitation_json(i, cohort)
-                                    for i in rows],
-                    "came_through": came}), 200
+    signed_in = _signed_in_times([i.id for i in rows])
+    return jsonify({"invitations": [
+        _admin_invitation_json(i, cohort, signed_in) for i in rows],
+        "came_through": came}), 200
 
 
 def _letter_parts(data, partial=False):
@@ -850,7 +1076,7 @@ def create_invitation(cohort, data, payer_id):
                 cohort_id=cohort.id, x_handle=handle).first() is not None:
             return jsonify({"error": f"There is already an invitation for "
                                      f"@{handle} in this cohort."}), 409
-        _user, inv.x_id = ch.prepare_invited_account(
+        _user, inv.x_id, inv.account_prepared = ch.prepare_invited_account(
             handle, x_lookup=data.get("x_lookup") is True,
             payer_id=payer_id)
     db.session.add(inv)

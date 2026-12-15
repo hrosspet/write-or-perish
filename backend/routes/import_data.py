@@ -803,6 +803,133 @@ def _pdf_file_entry(filename, pdf):
     }
 
 
+# ── A zip entry's time ─────────────────────────────────────────────────
+# A zip entry's own time (ZipInfo.date_time) is the wall time of the
+# machine that made the zip, with no zone; read as UTC it put a note made
+# in Prague an hour late (the Beta walk, 2026-12-12). Two readings are
+# clear: the extended timestamp field many zips carry (Info-ZIP's "UT",
+# written by macOS and Info-ZIP's zip) holds the modification time in UTC;
+# without it the wall time is read in the person's zone (the request's
+# X-Timezone, which the web and the iPhone send on every request, else the
+# account's stored zone). With neither, it is read as UTC, as before.
+_EXTENDED_TIMESTAMP_ID = 0x5455
+
+
+def _extended_mtime(extra):
+    """The modification time (naive UTC) an entry's extended timestamp
+    field holds, or None."""
+    import struct
+    pos = 0
+    while pos + 4 <= len(extra or b""):
+        header_id, size = struct.unpack_from("<HH", extra, pos)
+        data = extra[pos + 4:pos + 4 + size]
+        pos += 4 + size
+        if header_id != _EXTENDED_TIMESTAMP_ID or len(data) < 5:
+            continue
+        if not data[0] & 1:     # no modification time in it
+            return None
+        (seconds,) = struct.unpack_from("<i", data, 1)
+        try:
+            return datetime.utcfromtimestamp(seconds)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _person_zone():
+    """The person's IANA zone for this request: X-Timezone, else the
+    account's, else None (or "UTC")."""
+    from backend.utils.timefmt import is_valid_timezone
+    for name in (request.headers.get("X-Timezone"),
+                 getattr(current_user, "timezone", None)):
+        if isinstance(name, str) and is_valid_timezone(name.strip()):
+            return name.strip()
+    return None
+
+
+def _zip_entry_time(zip_info, zone):
+    """*zip_info*'s time as naive UTC (the comment above)."""
+    exact = _extended_mtime(zip_info.extra)
+    if exact is not None:
+        return exact
+    wall = datetime(*zip_info.date_time)
+    if not zone or zone == "UTC":
+        return wall
+    from datetime import timezone as _tz
+    from zoneinfo import ZoneInfo
+    return wall.replace(tzinfo=ZoneInfo(zone)).astimezone(
+        _tz.utc).replace(tzinfo=None)
+
+
+# One Markdown or text file on its own (the Beta walk, 2026-12-12: the
+# button says "Import Markdown…" and refused a .md): imported as the same
+# entry a zip holding only that file gives, within the same limit on notes
+# text (MAX_NOTES_TEXT_BYTES).
+SINGLE_TEXT_EXTENSIONS = ('.md', '.txt')
+ACCEPTED_FILES_MESSAGE = "File must be a .zip, .md, .txt, .docx or .pdf file"
+MSG_TOO_MUCH_TEXT_IN_FILE = (
+    "This file holds more text than Loore imports at once ({limit} MB). "
+    "Split it into smaller files and import them one after the other.")
+MSG_NOT_UTF8 = "the file is not UTF-8 text"
+# A file's time from the client (File.lastModified on the web, the file's
+# modification date on the iPhone), in milliseconds since 1970 UTC: what a
+# zip entry's time is for a file in a zip. Later than this ahead of now is
+# taken as no time (the upload's own time is used).
+LAST_MODIFIED_FUTURE_SLACK = timedelta(days=1)
+
+
+def _client_file_time(raw, now=None):
+    """The naive UTC time *raw* (``last_modified``, milliseconds since 1970
+    UTC, as a string) names, or None when it names none Loore can use."""
+    try:
+        ms = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if ms <= 0:
+        return None
+    try:
+        at = datetime.utcfromtimestamp(ms / 1000.0)
+    except (OverflowError, OSError, ValueError):
+        return None
+    now = now or datetime.utcnow()
+    if at > now + LAST_MODIFIED_FUTURE_SLACK:
+        return None
+    return at
+
+
+def _analyze_text_file(upload):
+    """/import/analyze for one .md or .txt file: the entry a zip holding
+    only that file gives (its name, text and size), dated by the time the
+    client sends for it (``last_modified``) or, without one, now."""
+    filename = upload.filename.replace('\\', '/').split('/')[-1]
+    raw = upload.stream.read(MAX_NOTES_TEXT_BYTES + 1)
+    if len(raw) > MAX_NOTES_TEXT_BYTES:
+        return jsonify({"error": MSG_TOO_MUCH_TEXT_IN_FILE.format(
+            limit=MAX_NOTES_TEXT_BYTES // (1024 * 1024))}), 400
+    try:
+        content = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return jsonify({"error": f"{filename}: {MSG_NOT_UTF8}"}), 400
+    if not content.strip():
+        return jsonify({"error": f"{filename}: the document has no text"}), 400
+    modified = (_client_file_time(request.form.get('last_modified'))
+                or datetime.utcnow())
+    token_count = approximate_token_count(content)
+    entry = {
+        "name": filename,
+        "filename_without_ext": (filename.rsplit('.', 1)[0]
+                                 if '.' in filename else filename),
+        "content": content,
+        "size": len(raw),
+        "modified_at": modified.isoformat(),
+        "token_count": token_count,
+    }
+    return jsonify({
+        "files": [entry], "total_files": 1, "total_tokens": token_count,
+        "total_size": len(raw), "errors": [],
+    }), 200
+
+
 def _analyze_pdf(upload):
     """/import/analyze for a single .pdf upload."""
     try:
@@ -977,10 +1104,13 @@ def _import_file_nodes(file_data, parts, parent_id, source_key, created_at,
 @login_required
 def analyze_import():
     """
-    Analyze a zip file containing .md documents for import.
+    Analyze a zip file containing .md documents for import, or one .md,
+    .txt, .docx or .pdf file.
 
     Expects:
-        - multipart/form-data with 'zip_file' field
+        - multipart/form-data with 'zip_file' field (for a single .md or
+          .txt file, optionally 'last_modified': its time in milliseconds
+          since 1970 UTC)
 
     Returns:
         {
@@ -1071,9 +1201,13 @@ def _analyze_notes_upload():
             "total_size": entry["size"], "errors": [],
         }), 200
 
+    # One Markdown or text file: one document, as a zip holding only it.
+    if filename_lower.endswith(SINGLE_TEXT_EXTENSIONS):
+        return _analyze_text_file(zip_file)
+
     # Validate it's a zip file
     if not filename_lower.endswith('.zip'):
-        return jsonify({"error": "File must be a .zip, .docx or .pdf file"}), 400
+        return jsonify({"error": ACCEPTED_FILES_MESSAGE}), 400
 
     try:
         # Read zip file into memory
@@ -1090,6 +1224,8 @@ def _analyze_notes_upload():
         notes_text = 0
         text_message = MSG_TOO_MUCH_NOTES_TEXT.format(
             limit=MAX_NOTES_TEXT_BYTES // (1024 * 1024))
+        # The person's zone, for entry times without one of their own.
+        zone = _person_zone()
 
         with archive_limits.open_zip(zip_bytes) as zip_ref:
             # Get list of all .md / .docx files in the zip (.docm, .doc
@@ -1126,10 +1262,8 @@ def _analyze_notes_upload():
                 filename = file_path.split('/')[-1]
                 filename_without_ext = filename.rsplit('.', 1)[0] if '.' in filename else filename
 
-                # Get timestamps from zip metadata
-                # ZipInfo date_time is a tuple: (year, month, day, hour, minute, second)
-                dt_tuple = zip_info.date_time
-                file_datetime = datetime(*dt_tuple)
+                # The entry's time, as naive UTC (_zip_entry_time)
+                file_datetime = _zip_entry_time(zip_info, zone)
 
                 if filename.lower().endswith('.doc'):
                     errors.append({"name": filename,

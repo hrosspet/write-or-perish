@@ -20,6 +20,10 @@ psycopg2-binary>=2.9.3
 python-dotenv>=1.0.0
 # >=1.99.2 for prompt_cache_key (#189); 2.44 is what dev runs against
 openai>=2.44.0,<3
+# Speech by OpenAI's Realtime API (#848, backend/utils/realtime_speech.py):
+# its synchronous client (websockets.sync.client), whose recv(timeout=)
+# raises TimeoutError. Imported only when a realtime connection opens.
+websockets>=14,<18
 tiktoken>=0.8
 # <1: anthropic 1.0 (Python 3.10+) sends through httpx2, whose errors are
 # not httpx's, so llm_providers' retry of a dropped stream would stop

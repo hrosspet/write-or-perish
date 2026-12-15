@@ -572,7 +572,6 @@ def test_batch_chat_usage_without_the_write_field_is_plain_input(
 ONE_SHOT_FILES = [
     "tasks/external_digest.py",      # nightly batch + direct rebuild
     "tasks/recent_context.py",       # batch + direct
-    "tasks/intentions.py",           # batch + synchronous
     "tasks/profile_windows.py",      # windows, group and final merges
     "tasks/profile_batch.py",        # chained steps, merge, integration
     "tasks/exports.py",              # synchronous build, merge, integration

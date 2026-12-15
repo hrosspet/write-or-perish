@@ -3,30 +3,33 @@ import { useLocation, useNavigate } from "react-router-dom";
 import api from "../api";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import {
-  LEVEL_NAMES, formatDay, formatPrice, freeMonthLine, rememberSubscription,
-  subscriptionStatusLine,
+  freePeriodEnded, freePeriodEndedText, freePeriodKeptOpen,
+  freePeriodRunning, freePeriodRunningText, freePeriodRunsUntilText,
+} from "../utils/freePeriod";
+import {
+  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
+  LOWER_PRICE_BEFORE, SUBSCRIPTIONS_NOT_OPEN_TEXT, formatDay, formatPrice,
+  freeMonthLine, paymentsOpen, rememberSubscription, subscriptionStatusLine,
 } from "../utils/subscription";
 
 // The Subscription section of Settings (#438). Rendered only while the
-// server has payments on (user.payments_enabled). Checkout and the
+// server has the Beta's rules on (user.payments_enabled). Checkout and the
 // "manage or cancel" page are Stripe's: this section only sends the user
 // there and shows what comes back. The iPhone app has no such section
 // (it shows the state only, and nothing to buy).
+//
+// Before the payment provider is live (user.payments_open false; Peter,
+// 2026-12-14) the section shows the state and, where a way to pay would
+// be, "Subscriptions are not open yet.": no levels, no code field, no
+// Stripe page, and no call to the billing routes (they answer 404 then).
 
 const LIVE = ["trialing", "active", "past_due"];
 
-const LEVEL_NOTES = {
-  standard: "Loore with AI replies, Voice mode and your profile kept up to date.",
-  supporter: "The same Loore. What you pay above Standard keeps a lower price open for people who can't afford it.",
-  // Offered without a code only to alpha testers (#438).
-  discounted: "The same Loore, at the price for alpha testers.",
-};
-
-// One trial per card (#697): a trial whose card had one on another
-// account was cancelled before anything was charged.
-export const TRIAL_CARD_REFUSED_TEXT = "This card has already been used for a "
-  + "free trial, so there is no trial here. You can still subscribe "
-  + "without one: the first payment is due at checkout.";
+// No checkout carries trial days (Peter, 2026-12-14: "we decided against
+// card before the free period"): the free days are the free period, with
+// no card, so whoever sees the levels pays at checkout (an alpha tester
+// during their free month aside).
+export const FIRST_PAYMENT_AT_CHECKOUT_TEXT = "The first payment is due at checkout.";
 
 const RETURN_NOTICES = {
   success: { type: "success", text: "Thank you. Your subscription is starting; this page shows it in a moment." },
@@ -105,6 +108,47 @@ const noticeColor = {
 };
 
 export default function SubscriptionSection({ user, setUser }) {
+  if (!paymentsOpen(user)) return <SubscriptionsNotOpen user={user} />;
+  return <OpenSubscriptionSection user={user} setUser={setUser} />;
+}
+
+// Before the payment provider is live: the state, and no way to pay.
+export function SubscriptionsNotOpen({ user }) {
+  const sub = user.subscription || {};
+  const live = LIVE.includes(sub.status);
+  const statusLine = subscriptionStatusLine(sub);
+  let lead = null;
+  if (live) {
+    lead = statusLine;
+  } else if (sub.alpha_tester && sub.free_month_upcoming) {
+    lead = freeMonthLine(sub, null);
+  } else if (sub.plan_set_by_hand && freePeriodRunning(user)) {
+    lead = freePeriodRunsUntilText(user.free_period);
+  } else if (sub.plan_set_by_hand && !freePeriodKeptOpen(user)) {
+    // A plan set by hand: nothing to pay, as with payments on.
+    return (
+      <div id="subscription" style={{ marginBottom: "1.25rem", scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Subscription</div>
+        <div style={textStyle}>
+          Your account has the paid features already ({user.plan}). There is nothing to pay.
+        </div>
+      </div>
+    );
+  } else if (sub.alpha_tester) {
+    lead = freeMonthLine(sub, null);
+  } else if (!sub.plan_set_by_hand) {
+    lead = statusLine;
+  }
+  return (
+    <div id="subscription" style={{ marginBottom: "1.25rem", scrollMarginTop: "72px" }}>
+      <div style={labelStyle}>Subscription</div>
+      {lead && <div style={{ ...textStyle, marginBottom: "6px" }}>{lead}</div>}
+      <div style={textStyle}>{SUBSCRIPTIONS_NOT_OPEN_TEXT}</div>
+    </div>
+  );
+}
+
+function OpenSubscriptionSection({ user, setUser }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [state, setState] = useState(null);
@@ -222,13 +266,17 @@ export default function SubscriptionSection({ user, setUser }) {
             </button>
           </div>
           <div style={helperStyle}>
-            Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. Moving up is charged for the rest of the month at once; moving down takes effect when the month you paid for ends. A cancelled subscription runs to the end of the period you paid for.
+            {`Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. ${LEVEL_CHANGES_TEXT}`}
           </div>
         </>
       ) : alpha && sub.free_month_upcoming ? (
         // An alpha tester before the free month (#438): nothing changes
         // until it starts, and nothing can be bought before then.
         <div style={textStyle}>{freeLine}</div>
+      ) : sub.plan_set_by_hand && freePeriodRunning(user) ? (
+        // First letters (#849): the free days run; no card before or
+        // during them (D5).
+        <div style={textStyle}>{freePeriodRunningText(user.free_period)}</div>
       ) : sub.plan_set_by_hand ? (
         <div style={textStyle}>
           Your account has the paid features already ({user.plan}). There is nothing to pay.
@@ -250,12 +298,10 @@ export default function SubscriptionSection({ user, setUser }) {
             <>
               {statusLine && <div style={{ ...textStyle, marginBottom: "8px" }}>{statusLine}</div>}
               <div style={{ ...textStyle, color: "var(--text-secondary)", marginBottom: "10px" }}>
-                {sub.trial_available && sub.trial_days
-                  ? `The first ${sub.trial_days} days are free. Your card is charged when they end, unless you cancel before.`
-                  : sub.state === "none" && sub.trial_card_refused
-                    ? TRIAL_CARD_REFUSED_TEXT
+                {sub.state === "none" && freePeriodEnded(user)
+                  ? freePeriodEndedText(user.free_period)
                   : sub.state === "none"
-                    ? "This account's free trial was used, so the first payment is due at checkout."
+                    ? FIRST_PAYMENT_AT_CHECKOUT_TEXT
                     : "Subscribe to keep AI replies, Voice mode and profile updates."}
               </div>
             </>
@@ -284,7 +330,7 @@ export default function SubscriptionSection({ user, setUser }) {
           {!alpha && (
           <>
           <div style={helperStyle}>
-            Need a lower price? Write to {contact} for a code. No proof needed.
+            {`${LOWER_PRICE_BEFORE}${contact}${LOWER_PRICE_AFTER}`}
           </div>
           <form
             onSubmit={(e) => { e.preventDefault(); applyCode(); }}

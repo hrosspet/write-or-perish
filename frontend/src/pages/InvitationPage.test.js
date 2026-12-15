@@ -28,7 +28,9 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import InvitationPage, { INVITATION_TEXT, coverLine, deleteBody } from './InvitationPage';
+import InvitationPage, {
+  INVITATION_TEXT, coverLine, deleteBody, deleteNotAtOnce,
+} from './InvitationPage';
 import { setLetterTransport } from '../components/cohort/letterTracking';
 import {
   LETTER_MIN_MS, PRIVATE_MIN_MS, letterShown, markLetterShown, pendingCohortCode,
@@ -96,6 +98,7 @@ beforeEach(() => {
   window.location = {
     set href(v) { assigned = v; },
     get href() { return assigned || `http://localhost/invitation/${CODE}`; },
+    assign(v) { assigned = v; },
     search: '', pathname: `/invitation/${CODE}`, hash: '', origin: 'http://localhost',
   };
   window.matchMedia = undefined;
@@ -367,14 +370,169 @@ test('back from Sign in with X: the invitation is accepted and the private part 
   expect(mockSetUser).toHaveBeenCalled();
 });
 
-test('the terms first: nothing is accepted until they are', async () => {
+// ── The terms (the first-visit stories, 2026-12-14) ─────────────────────
+
+test('signed out: under Sign in with X, Loore\'s Terms and Privacy, in a new tab', async () => {
+  await renderPage();
+  const line = screen.getByTestId('letter-terms-links');
+  expect(line).toHaveTextContent(/^Loore's Terms and Privacy$/);
+  const terms = within(line).getByRole('link', { name: /^Terms/ });
+  const privacy = within(line).getByRole('link', { name: /^Privacy/ });
+  expect(terms).toHaveAttribute('href', '/terms');
+  expect(privacy).toHaveAttribute('href', '/privacy');
+  for (const link of [terms, privacy]) {
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+  }
+  // Under the button, in the panel over the covered part.
+  const button = screen.getByRole('button', { name: 'Sign in with X to read the rest' });
+  expect(button.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId('letter-cover').parentElement).toContainElement(line);
+});
+
+test('terms not accepted yet: no dialog on the letter; back from X the rest opens at once', async () => {
   window.localStorage.setItem('loore:cohortInvitation', JSON.stringify({ code: CODE, at: Date.now() }));
   mockUser = { id: 5, username: 'mara', approved: true, terms_up_to_date: false };
   routes.get[`/invitation/${CODE}`] = invitedOpen;
   routes.post['/cohort/claim'] = { invitation: MINE };
   await renderPage();
-  expect(screen.getByRole('dialog', { name: 'Terms' })).toBeInTheDocument();
-  expect(mockPost).not.toHaveBeenCalledWith('/cohort/claim', expect.anything());
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
+  expect(mockPost).not.toHaveBeenCalledWith('/terms/accept');
+  expect(screen.getByText(PRIVATE)).toBeInTheDocument();
+});
+
+test('terms not accepted yet, signed in without the kept code: Read the rest is not held back', async () => {
+  mockUser = { id: 5, username: 'mara', approved: true, terms_up_to_date: false };
+  routes.get[`/invitation/${CODE}`] = invitedOpen;
+  routes.post['/cohort/claim'] = { invitation: MINE };
+  await renderPage();
+  const read = screen.getByRole('button', { name: 'Read the rest' });
+  expect(read).not.toBeDisabled();
+  await act(async () => { fireEvent.click(read); });
+  expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+const AGREE_LINE = "By starting your reflection you agree to Loore's Terms and Privacy.";
+
+function acceptedWithTermsDue() {
+  mockUser = {
+    id: 5, username: 'mara', approved: true, terms_up_to_date: false, voice_mode_enabled: true,
+  };
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state: 'claimed',
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false },
+  };
+  routes.get['/cohort/me'] = { invitation: MINE, owner_of: [] };
+  routes.post['/cohort/reflection/start'] = {
+    created: true, reflection_node_id: 223, opening_node_id: 224,
+    open: { text: '/node/224?awaitLlm=224', voice: '/voice?resume=224' },
+  };
+}
+
+test('terms due: the line under the cards links them; terms up to date: no line', async () => {
+  acceptedWithTermsDue();
+  let view;
+  await act(async () => {
+    view = render(
+      <MemoryRouter initialEntries={[`/invitation/${CODE}`]}>
+        <Routes>
+          <Route path="/invitation/:code" element={<InvitationPage />} />
+          <Route path="*" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  });
+  const line = screen.getByTestId('reflection-terms-line');
+  expect(line).toHaveTextContent(AGREE_LINE);
+  expect(within(line).getByRole('link', { name: /^Terms/ })).toHaveAttribute('href', '/terms');
+  expect(within(line).getByRole('link', { name: /^Privacy/ })).toHaveAttribute('href', '/privacy');
+  // Under the cards.
+  expect(document.querySelector('.loore-choice-row')
+    .compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  view.unmount();
+  accepted();
+  await renderPage();
+  expect(screen.getByRole('button', { name: 'Reflect in text' })).toBeInTheDocument();
+  expect(screen.queryByTestId('reflection-terms-line')).toBeNull();
+  expect(screen.queryByText(AGREE_LINE)).toBeNull();
+});
+
+test('terms due: a card agrees to the terms first, then starts the reflection', async () => {
+  acceptedWithTermsDue();
+  routes.post['/terms/accept'] = { message: 'Terms accepted' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reflect in text' }));
+  });
+  const urls = mockPost.mock.calls.map(([url]) => url);
+  expect(urls).toEqual(['/terms/accept', '/cohort/reflection/start']);
+  // As the acceptance dialog sends it: no body.
+  expect(mockPost.mock.calls[0]).toEqual(['/terms/accept']);
+  // The app's user says the terms are accepted before the page opens.
+  const update = mockSetUser.mock.calls.map(([arg]) => arg).find((a) => typeof a === 'function');
+  expect(update({ id: 5, terms_up_to_date: false })).toEqual({ id: 5, terms_up_to_date: true });
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/224?awaitLlm=224');
+});
+
+test('terms due: Continue agrees to the terms, then opens the thread where it is', async () => {
+  acceptedWithTermsDue();
+  routes.get['/cohort/me'].invitation = {
+    ...MINE,
+    reflection: {
+      node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+      open: { text: '/node/44', voice: '/voice?parent=44' },
+    },
+  };
+  routes.post['/terms/accept'] = { message: 'Terms accepted' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Continue by voice' }));
+  });
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/terms/accept']);
+  expect(mockSetUser).toHaveBeenCalled();
+  expect(screen.getByTestId('where')).toHaveTextContent('/voice?parent=44');
+});
+
+test('terms due: when agreeing fails, the dialog\'s sentence shows and nothing starts', async () => {
+  acceptedWithTermsDue();
+  routes.post['/terms/accept'] = { response: { status: 500, data: {} } };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reflect by voice' }));
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Error accepting terms. Please try again.');
+  expect(mockPost).not.toHaveBeenCalledWith('/cohort/reflection/start', expect.anything());
+  expect(mockSetUser).not.toHaveBeenCalledWith(expect.any(Function));
+  expect(screen.queryByTestId('where')).toBeNull();
+  // The cards can be pressed again.
+  expect(screen.getByRole('button', { name: 'Reflect in text' })).not.toBeDisabled();
+});
+
+test('terms due: Not for me agrees to nothing', async () => {
+  acceptedWithTermsDue();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: false };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(`/invitation/${CODE}/decline`);
+  expect(mockPost).not.toHaveBeenCalledWith('/terms/accept');
+  expect(mockPost.mock.calls.map(([url]) => url)).not.toContain('/terms/accept');
+});
+
+test('terms up to date: a card starts the reflection without agreeing again', async () => {
+  accepted();
+  routes.post['/cohort/reflection/start'] = {
+    created: true, reflection_node_id: 223, opening_node_id: 224,
+    open: { text: '/node/224?awaitLlm=224', voice: '/voice?resume=224' },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reflect in text' }));
+  });
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/cohort/reflection/start']);
 });
 
 test('signed in already, without the kept code: Read the rest accepts it', async () => {
@@ -443,6 +601,103 @@ test('the reflection begun: Continue opens it where it is, without a new request
   expect(screen.getByTestId('where')).toHaveTextContent('/voice?parent=44');
 });
 
+// After the free days ended without a subscription: the thread is open
+// for reading only (the thread page says "Your free days have ended"
+// where the reply form was), and the card says so.
+const endedUser = (extra = {}) => ({
+  id: 5, username: 'mara', approved: true, terms_up_to_date: true, voice_mode_enabled: true,
+  payments_enabled: true, subscription: { state: 'none', ai_replies: false },
+  free_period: { state: 'ended', days: 14, started_at: '2026-11-20T10:00:00Z', ends_at: '2026-12-04T10:00:00Z' },
+  ...extra,
+});
+
+test('free days ended: Read your reflection opens the thread; no Continue, no Voice', async () => {
+  accepted();
+  mockUser = endedUser();
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  const row = document.querySelector('.loore-choice-row');
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([
+    'Read your reflection', 'Not for me',
+  ]);
+  expect(screen.queryByRole('button', { name: /Continue/ })).toBeNull();
+  expect(screen.getByText(
+    'Your private reflection, open for reading. Only you can read it.')).toBeInTheDocument();
+  expect(screen.queryByText('Your private reflection. Only you can read it.')).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(screen.getByTestId('where')).toHaveTextContent('/node/44');
+});
+
+test('free days ended, terms out of date: reading agrees to nothing and shows no terms line', async () => {
+  accepted();
+  mockUser = endedUser({ terms_up_to_date: false });
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  expect(screen.queryByTestId('reflection-terms-line')).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Read your reflection' }));
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+});
+
+test('free days ended, the reflection never begun: no cards, the ended notice with Subscribe, and Not for me', async () => {
+  accepted();
+  mockUser = endedUser({ terms_up_to_date: false });
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  await renderPage();
+  // No way to start a reflection the server would refuse.
+  expect(screen.queryByRole('button', { name: /^Reflect/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Read your reflection' })).toBeNull();
+  expect(screen.queryByText(/Loore has a question/)).toBeNull();
+  expect(screen.queryByTestId('reflection-terms-line')).toBeNull();
+  // The thread page's own notice and its way to subscribe.
+  const notice = screen.getByTestId('first-reflection-ended');
+  expect(notice).toHaveTextContent(
+    'Your free days have ended. Loore opens again as soon as a subscription starts.');
+  const subscribe = within(notice).getByRole('link', { name: 'Subscribe' });
+  expect(subscribe).toHaveAttribute('href', '/');
+  // Not for me still declines, and then offers to delete what was prepared.
+  const row = document.querySelector('.loore-choice-row');
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Not for me']);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  expect(mockPost.mock.calls.map(([url]) => url)).toEqual([`/invitation/${CODE}/decline`]);
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: INVITATION_TEXT.deleteButton })).toBeInTheDocument();
+});
+
+test('free days ended, the reflection never begun: Subscribe leads to the subscribe page\'s address', async () => {
+  accepted();
+  mockUser = endedUser();
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('link', { name: 'Subscribe' }));
+  });
+  expect(screen.getByTestId('where')).toHaveTextContent(/^\/$/);
+});
+
+test('subscribed since the free days ended: Continue as before', async () => {
+  accepted();
+  mockUser = endedUser({ subscription: { state: 'active', ai_replies: true } });
+  routes.get['/cohort/me'].invitation.reflection = {
+    node_id: 40, tip_node_id: 44, tip_is_ai: true, tip_status: 'completed',
+    open: { text: '/node/44', voice: '/voice?parent=44' },
+  };
+  await renderPage();
+  expect(screen.getByRole('button', { name: 'Continue in text' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Read your reflection' })).toBeNull();
+});
+
 test('a failed opening says so and asks for it again', async () => {
   accepted();
   routes.get['/cohort/me'].invitation.reflection = {
@@ -481,7 +736,8 @@ test('a refused start shows the server\'s sentence under the cards', async () =>
 test('Not for me declines, asks nothing more, and forgets a kept code', async () => {
   accepted();
   window.localStorage.setItem('loore:cohortInvitation', JSON.stringify({ code: CODE, at: Date.now() }));
-  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined' };
+  // An account with something of her own: the account's own deletion.
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: false };
   await renderPage();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
@@ -501,7 +757,127 @@ test('Not for me declines, asks nothing more, and forgets a kept code', async ()
     fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
   });
   expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith(`/invitation/${CODE}/delete-account`, expect.anything());
   expect(screen.getByText(INVITATION_TEXT.deleteLinkSent)).toBeInTheDocument();
+});
+
+// ── Deleting at once (Peter, 2026-12-08) ────────────────────────────────
+
+const AT_ONCE_URL = `/invitation/${CODE}/delete-account`;
+
+async function pressDelete() {
+  fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteButton }));
+}
+
+test('right after Not for me, an account holding nothing of her own is deleted at once, after the warning', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = { status: 'deleting' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  // The second press's warning: now, for good, cannot be undone.
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText(INVITATION_TEXT.deleteAtOnceBody)).toBeInTheDocument();
+  expect(INVITATION_TEXT.deleteAtOnceBody).toMatch(/This cannot be undone\./);
+  expect(within(dialog).queryByText(deleteBody(30))).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith(AT_ONCE_URL, expect.anything());
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
+  expect(assigned).toBe('/account-deleted?now=1');
+});
+
+test('a declined invitation opened again: the viewer says whether the button deletes at once', async () => {
+  accepted();
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state: 'declined',
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false, delete_at_once: true },
+  };
+  routes.post[AT_ONCE_URL] = { status: 'deleting' };
+  await renderPage();
+  expect(screen.getByText(INVITATION_TEXT.declined)).toBeInTheDocument();
+  await pressDelete();
+  expect(screen.getByText(INVITATION_TEXT.deleteAtOnceBody)).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(assigned).toBe('/account-deleted?now=1');
+});
+
+test('a declined invitation of an account with something of her own: the deletion with its days', async () => {
+  accepted();
+  routes.get[`/invitation/${CODE}`] = {
+    cohort: OPEN.cohort, founder: 'Peter', state: 'declined',
+    viewer: { invited: true, founder: false, let_in: true, on_waitlist: false, delete_at_once: false },
+  };
+  routes.post['/account/delete'] = { status: 'scheduled', delete_on: '2027-01-07T12:00:00Z' };
+  await renderPage();
+  await pressDelete();
+  expect(screen.getByText(deleteBody(30))).toBeInTheDocument();
+  expect(screen.queryByText(INVITATION_TEXT.deleteAtOnceBody)).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(mockPost).not.toHaveBeenCalledWith(AT_ONCE_URL, expect.anything());
+  expect(assigned).toBe(`/account-deleted?on=${encodeURIComponent('2027-01-07T12:00:00Z')}`);
+});
+
+test('when the server no longer deletes at once, nothing is deleted and the next press is the deletion with its days', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = {
+    response: { status: 409, data: { error: 'This account holds something of your own, so it is deleted with days to undo it.', code: 'cohort_delete_not_at_once' } },
+  };
+  routes.post['/account/delete'] = { status: 'confirm_email' };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith(AT_ONCE_URL, { confirm: 'mara' });
+  expect(assigned).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent(deleteNotAtOnce(30));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
+  // The next press: the dialog with the days, then the account's own
+  // deletion.
+  await pressDelete();
+  expect(screen.getByText(deleteBody(30))).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteConfirm }));
+  });
+  expect(mockPost).toHaveBeenCalledWith('/account/delete', { confirm: 'mara' });
+  expect(screen.getByText(INVITATION_TEXT.deleteLinkSent)).toBeInTheDocument();
+});
+
+test('a refused deletion at once says why and deletes nothing', async () => {
+  accepted();
+  routes.post[`/invitation/${CODE}/decline`] = { state: 'declined', delete_at_once: true };
+  routes.post[AT_ONCE_URL] = {
+    response: { status: 409, data: { error: 'This is the last admin account. Make another account an admin first.', code: 'last_admin' } },
+  };
+  await renderPage();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Not for me' }));
+  });
+  await pressDelete();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: INVITATION_TEXT.deleteAtOnceConfirm }));
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('This is the last admin account.');
+  expect(assigned).toBeNull();
+  expect(mockPost).not.toHaveBeenCalledWith('/account/delete', expect.anything());
 });
 
 test('a refused decline shows the server\'s sentence', async () => {
@@ -527,11 +903,16 @@ test.each([
   expect(screen.queryByText(/A letter from/)).toBeNull();
 });
 
-test('accepted, signed out: the way back is a sign-in that returns to this letter', async () => {
+test('accepted, signed out: the way back is Sign in with X, straight back to this letter', async () => {
   routes.get[`/invitation/${CODE}`] = { cohort: OPEN.cohort, founder: 'Peter', state: 'claimed', viewer: null };
   await renderPage();
-  const link = screen.getByRole('link', { name: INVITATION_TEXT.claimedSignedOut });
-  expect(link.getAttribute('href')).toContain(encodeURIComponent(`/invitation/${CODE}`));
+  expect(screen.getByText('This invitation has been accepted.')).toBeInTheDocument();
+  const link = screen.getByRole('link', { name: 'If it is yours, sign in with X to open it.' });
+  // To X itself, as the letter's own button goes, not to the sign-in card
+  // (whose email way would make a second account).
+  expect(link.getAttribute('href')).toMatch(new RegExp(
+    `/auth/login\\?next=%2Finvitation%2F${CODE}&cohort=${CODE}$`));
+  expect(link.getAttribute('href')).not.toMatch(/^\/login/);
   expect(document.body.textContent).not.toMatch(/cohort/i);
 });
 
@@ -542,7 +923,7 @@ test('accepted, the founder: its state is in Admin', async () => {
     viewer: { invited: false, founder: true, let_in: true, on_waitlist: false },
   };
   await renderPage();
-  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin');
+  expect(screen.getByRole('link', { name: INVITATION_TEXT.founderAdmin })).toHaveAttribute('href', '/admin/cohorts');
 });
 
 test('an unknown code says the link leads nowhere', async () => {

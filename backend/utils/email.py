@@ -444,6 +444,57 @@ def send_trials_started_email(to_email, trials, alert_above,
           "Failed to send trials-started email")
 
 
+def send_new_accounts_email(to_email, accounts, alert_above, hold_from=0,
+                            free_days=14, limit_usd=0, trials=0):
+    """While the uninvited sign-up's free period is on (utils/
+    trial_alerts._check_new_accounts): more accounts not prepared in
+    advance were let in (or started a trial) in the last 24 hours than
+    OUTSIDE_TRIALS_EMAIL_PER_DAY. Counts only: no account is named."""
+    lines_extra = [
+        f"Each is offered {int(free_days)} free days without a card, "
+        f"which start only when they press Start"
+        + (f", with up to ${limit_usd:,.2f} of model cost from their start."
+           if limit_usd else "."),
+        "Nothing is paid by Loore before they start.",
+    ]
+    if hold_from:
+        lines_extra.append(
+            f"From {int(hold_from)}, a new account that was not prepared in "
+            f"advance waits for your approval (Users tab, Activate).")
+    if trials:
+        lines_extra.append(f"Of them, trials started with a card: "
+                           f"{int(trials)}.")
+    closing = ("Nothing was stopped or cancelled by this email. It is sent "
+               "at most once a day.")
+    lines = [
+        "New accounts",
+        "",
+        f"Accounts not prepared in advance let in during the last 24 "
+        f"hours: {int(accounts)}",
+        f"This email is sent above: {int(alert_above)}",
+        *lines_extra,
+        "", closing,
+        "Review the new accounts in the admin dashboard: "
+        "https://loore.org/admin", "",
+    ]
+    text_body = "\n".join(lines)
+    paragraphs = [
+        f'<strong style="color: #c4956a;">{int(accounts)}</strong> accounts '
+        f'that were not prepared in advance were let in during the last 24 '
+        f'hours\n'
+        f'      (this email is sent above '
+        f'<strong style="color: #ede8dd;">{int(alert_above)}</strong>).']
+    paragraphs += lines_extra
+    paragraphs.append(closing)
+    html_body = _card("New accounts", paragraphs,
+                      "Open admin dashboard", "https://loore.org/admin")
+    _send(to_email,
+          f"Loore: {int(accounts)} new accounts in the last 24 hours",
+          text_body, html_body,
+          f"New-accounts email sent ({int(accounts)})",
+          "Failed to send new-accounts email")
+
+
 def send_trials_hold_email(to_email, places, hold_from, trials, waiting):
     """Tell the admin that the waiting list is in effect: a new account
     that was not prepared in advance was held for approval, the first
@@ -504,8 +555,9 @@ def send_disk_alert_email(to_email, percent, used_gb, total_gb, free_gb,
 
 def send_dependency_advisory_email(to_email, subject, heading, paragraphs,
                                    environment=None):
-    """Tell the admin which of the server's locked Python packages have
-    published advisories, or that the earlier ones are gone
+    """Tell the admin which of the server's locked Python packages and of
+    the web app's locked packages have published advisories, or that the
+    earlier ones are gone
     (backend/utils/dependency_check.py, which writes the text: each
     paragraph is plain text with lines separated by newlines). Package
     names, versions and advisory ids only; no user's data."""
@@ -746,3 +798,32 @@ def send_admin_prefill_complete_notification(username, handle, versions,
           f"Admin pre-fill-complete notification sent for user {username}",
           f"Failed to send admin pre-fill-complete notification for user {username}",
           best_effort=True)
+
+
+def send_admin_feedback_notice(created_at, category, waiting):
+    """One heads-up per private feedback entry (Peter, 2026-12-10). The text
+    never leaves Loore: only the time, the category (a fixed list) and the
+    number of entries waiting, with a link to the Feedback tab. Never the
+    text, an excerpt, a username, an id or the person's address."""
+    base = (current_app.config.get("PUBLIC_BASE_URL")
+            or current_app.config.get("FRONTEND_URL") or "https://loore.org")
+    admin_url = base.rstrip("/") + "/admin/feedback"
+    when = (created_at or datetime.utcnow()).strftime("%Y-%m-%d %H:%M UTC")
+    category = escape(str(category or "general"))
+    text_body = (
+        f"New private feedback in Loore\n\n"
+        f"Time: {when}\n"
+        f"Category: {category}\n"
+        f"Waiting (new): {waiting}\n\n"
+        f"The text stays in Loore. Read it in the admin panel, Feedback "
+        f"tab:\n{admin_url}\n"
+    )
+    html_body = _card(
+        "New private feedback",
+        [f"Time: {when}", f"Category: {category}",
+         f"Waiting (new): {waiting}",
+         "The text stays in Loore."],
+        "Open the Feedback tab", admin_url)
+    _send("signup@loore.org", "New private feedback in Loore", text_body,
+          html_body, "Admin feedback notice sent",
+          "Failed to send the admin feedback notice", best_effort=True)

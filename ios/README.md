@@ -10,7 +10,7 @@ the milestone log, the parity table, deviations from the web and known gaps are 
 Contents: [Requirements](#requirements) · [Simulator](#build-and-run-in-the-simulator) ·
 [Install on your iPhone](#install-on-your-iphone-free-apple-id) ·
 [TestFlight](#shipping-a-testflight-build) · [Signing in](#signing-in) ·
-[Backends](#backends) · [Debug launch arguments](#debug-launch-arguments) · [Tests](#tests) ·
+[The share sheet](#the-share-sheet) · [Backends](#backends) · [Debug launch arguments](#debug-launch-arguments) · [Tests](#tests) ·
 [Device checklist](#only-a-real-iphone-can-test) · [Staging checklist](#check-on-staging) · [Fonts](#fonts)
 
 ## Requirements
@@ -81,9 +81,10 @@ membership lifts the 7-day limit and adds TestFlight (see
    voice recording the lock screen asks **"Allow Live Activities from Loore?"**: tap
    Allow, or the recording controls fall back to the Now Playing ones.
 
-The app has a widget extension (`LooreLiveActivity`, the voice Live Activity) signed
-with the same team; its bundle id is the app's plus `.LiveActivity`, and Xcode creates
-it on the first Run.
+The app has two extensions signed with the same team: a widget extension
+(`LooreLiveActivity`, the voice Live Activity; bundle id the app's plus `.LiveActivity`)
+and a share extension (`LooreShare`, "Loore" in the share sheet; the app's plus
+`.Share`). Xcode creates both ids on the first Run.
 
 After 7 days the app stops opening: connect the phone and press Run again (nothing is
 lost; your writing lives on the server). After the first cable install Xcode can also
@@ -117,7 +118,8 @@ without a paid account.
    → Membership details → Team ID (10 characters).
 3. **Edit `ios/Config/Signing.local.xcconfig`**: set the paid team and delete the
    `LOORE_BUNDLE_ID = …` line, so the committed default from `Signing.xcconfig` applies
-   (`org.loore.app`, and `org.loore.app.LiveActivity` for the Live Activity extension):
+   (`org.loore.app`, `org.loore.app.LiveActivity` for the Live Activity extension and
+   `org.loore.app.Share` for the share extension):
    ```
    DEVELOPMENT_TEAM = <paid team id>
    ```
@@ -126,8 +128,8 @@ without a paid account.
    before uploading anything, choose the permanent id and commit it as
    `LOORE_BUNDLE_ID` in `Signing.xcconfig` rather than in the local file.
 4. **Regenerate the project**: `cd ios && xcodegen generate && open Loore.xcodeproj`.
-   Signing & Capabilities of both **Loore** and **LooreLiveActivity** should show the paid
-   team with "Automatically manage signing".
+   Signing & Capabilities of **Loore**, **LooreLiveActivity** and **LooreShare** should
+   show the paid team with "Automatically manage signing".
 5. **Accept the agreement**: sign in to [App Store Connect](https://appstoreconnect.apple.com)
    → **Business**, and accept any agreement waiting there. Apple: "You can't add an app to
    your account until the Account Holder signs the latest agreement in the Business
@@ -219,16 +221,18 @@ required reason APIs; the collected-data list feeds Xcode's privacy report, whic
 answer App Store Connect's "App Privacy" questions, and those are required only for App
 Store distribution. An empty list would say the app collects nothing, which is wrong
 (the email address, writing and voice recordings go to loore.org), so the list waits
-for those answers. The Live Activity extension has no manifest because its binary uses
-none of these APIs. ZIPFoundation ships its own manifest; swift-markdown and swift-cmark
-use none of these APIs.
+for those answers. The Live Activity and share extensions have no manifest because their
+binaries use none of these APIs (the share extension keeps nothing in user defaults:
+its only stored value is the token in the Keychain). ZIPFoundation ships its own
+manifest; swift-markdown and swift-cmark use none of these APIs.
 
 After adding code that uses user defaults, file timestamps (`stat`, `creationDate`,
 `modificationDate`, `.contentModificationDateKey`, …), `systemUptime` /
 `mach_absolute_time`, disk space (`volumeAvailableCapacity…`, `statfs`, …) or
 `activeInputModes`, update the manifest. To see what a Release build or an archive
-references (the app binary is `Loore.app/Loore`; the extension's is
-`Loore.app/PlugIns/LooreLiveActivity.appex/LooreLiveActivity`):
+references (the app binary is `Loore.app/Loore`; the extensions' are
+`Loore.app/PlugIns/LooreLiveActivity.appex/LooreLiveActivity` and
+`Loore.app/PlugIns/LooreShare.appex/LooreShare`):
 
 ```sh
 BIN=path/to/Loore.app/Loore
@@ -242,7 +246,8 @@ ZIPFoundation) and `_OBJC_CLASS_$_NSUserDefaults`; the extension listed nothing.
 
 ## Signing in
 
-The backend only knows cookies, and email sign-in links open the web. So:
+The app signs in with cookies, as the web does (the share sheet has a token of its own:
+[The share sheet](#the-share-sheet)), and email sign-in links open the web. So:
 
 1. In the app: **Sign in with Email**, enter your address, **Send Sign-in Link**.
 2. In Mail on the phone: touch and hold the sign-in button → **Copy Link**.
@@ -251,9 +256,65 @@ The backend only knows cookies, and email sign-in links open the web. So:
 A link that *creates* an account works once: if it was opened in Safari first,
 send a new one. Links last 15 minutes. A link minted for another page (the Activate
 & Welcome email's `/welcome`, an email confirmation) opens that page once you are
-in. **Sign in with X** runs X's login inside the app.
+in. **Sign in with X** runs X's login inside the app, on Loore's and X's own
+addresses; a link to any other site on those pages opens in Safari.
 
-The sign-in lasts 30 days, as on the web, then you sign in again.
+The sign-in lasts 30 days, as on the web, then you sign in again. After Logout the
+app accepts no sign-in cookie until you sign in again.
+
+## The share sheet
+
+"Loore" in the share sheet of Safari and of any app that shares a link (A.171): Share →
+Loore → a small sheet says "Saved to References" and closes by itself, or says in one
+sentence why not, with Close. Nothing to type.
+
+- **What it sends.** A link goes to `POST /api/external/save-link`, which opens the page
+  on the server, as the References field does. From Safari, the page as the person sees it
+  (signed in, past a paywall) goes to `POST /api/external/clip`, as the Chrome clipper
+  sends it: Safari runs `LoorePage.js` in the page, which the build writes from the
+  clipper's own reader in `extension/` and `LooreShare/SafariPage.js`. A page without text,
+  or one Loore would not take as it is, is saved as its link. What the page's script
+  returns is the page's word: the page is saved under the tab's own address (read from
+  `location`, which a page cannot replace; Safari attaches no URL to the reader's results),
+  the reader's own address only on the same site, and a tweet author's lock only on X.
+- **How it signs in.** An extension cannot use the app's cookies. While the app is signed
+  in and approved, it asks Loore for a token that can only save a reference
+  (`POST /api/external/share-token`, session only; `ShareSignIn`) and keeps it, with the
+  server and the account, in a Keychain group the app and the extension share,
+  `<team id>.org.loore.app.share` (`ShareCommon/ShareCredential.swift`). The token is
+  accepted by `/api/external/clip` and `/api/external/save-link` only; every other route
+  answers it as a request with no sign-in. It ends when the app signs out (the app asks
+  Loore to end it first, then forgets it; Loore also ends every token a sign-in asked for
+  when that sign-in signs out, also one made a moment before), with Sign out everywhere,
+  after 30 days, and when the account holds more than five. A sign-out while Loore is
+  still answering a request for a token keeps nothing of the answer. A token Loore
+  refuses is removed by the extension; the app asks for a new one the next time it is
+  opened signed in.
+- **Where it lives in the project.** Everything the extension adds is in
+  `share-extension.yml`, included by `project.yml`: the `LooreShare` target, and for the
+  app the extension embedded, the entitlements (`keychain-access-groups`: the app's own
+  group first, so its sign-in stays where it was, then the shared one) and the Info.plist
+  key `LooreShareKeychainGroup`.
+  `ShareCommon/` (credential, input, requests, sentences) is compiled into both, so the
+  unit tests reach it.
+- **Signing.** The Keychain group needs nothing registered at Apple: every profile of the
+  team allows the groups that start with the team id. The new bundle id
+  `org.loore.app.Share` needs an App Store profile, which automatic signing
+  (`-allowProvisioningUpdates`, as for builds 2–6) registers and makes on the first
+  export, as it did for `.LiveActivity`. Check `LooreShare.appex` with the same
+  `codesign --verify --strict` and designated-requirement check as the app before an
+  upload.
+- **Building without it.** Set `enable: false` on the `share-extension.yml` include in
+  `project.yml` and run `xcodegen` again: the project is then the one from before the
+  share sheet (no extension, no entitlements file), and the app never asks
+  for a token. Use this when the extension's signing blocks a TestFlight build.
+- **Simulator.** Debug builds signed in to a local backend get a token from it, so sharing
+  from the simulator's Safari saves to that backend. The token goes to the server that
+  issued it and nowhere else. In iOS 26's Safari, Share is under the "…" button; after
+  `simctl install` (not only `xcodebuild test`) the extension is listed in the share sheet
+  (`xcrun simctl spawn <udid> pluginkit -m -p com.apple.share-services` shows it). Running
+  the unit tests launches the app as their host, and an app with no sign-in for its
+  backend forgets the share sheet's token, so sign in again before sharing.
 
 ## Backends
 
@@ -310,9 +371,12 @@ Release build they are compiled out.
 ```sh
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 733 unit tests
-python3 ios/scripts/check_terms_text.py                          # Terms text == TermsModal.js
+  -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,495 unit tests (2026-12-14, train)
+python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
 ```
+
+With `TEST_RUNNER_LOORE_SNAPSHOT_DIR=<folder>` some tests draw their screens there (light and dark) for a
+look; `PlusButtonRenderingTests` (the Log's and References' "+") skips without it.
 
 CI (`.github/workflows/ios.yml`) runs both on pull requests that touch `ios/**`.
 
@@ -461,7 +525,25 @@ xcrun devicectl device copy from --device <device id> \
 
 **Everything else**
 - [ ] Sign in by pasting a link from Mail; quit and reopen: still signed in.
-- [ ] Sign in with X (needs a real X account).
+- [ ] Sign in with X (needs a real X account, with 2-step verification): X's login
+      page, its checks and its authorisation stay in the sheet, and the spinner stops;
+      Safari never opens. Connect X (Account) and the X bookmarks connect (References)
+      the same. A help or terms link on X's page opens in the browser and the sign-in
+      goes on in the sheet, with no notice.
+- [ ] Sign in with X, Logout, Sign in with X again without closing the app: X asks
+      for the login again and the second sign-in finishes.
+- [ ] Account: Disconnect X, Connect X, twice in one run (without closing the app):
+      each time X asks for the login again, the sheet closes and Account says
+      "Connected as @…". With another X account the second time: connected as that one.
+- [ ] References: connect X bookmarks twice in one run (Account → Disconnect X and
+      stop bookmark sync in between): each time X asks again, and the card shows the
+      connection.
+- [ ] Logout, quit and reopen at once: the sign-in screen.
+- [ ] **Send above the keyboard (A.190).** Craft mode on and off: Log → "+" → type many lines: Send and its row stay
+      just above the keyboard and the line being typed stays in view, also after a pause; the same in a thread's reply
+      form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
+      near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
+      text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
@@ -469,6 +551,13 @@ xcrun devicectl device copy from --device <device id> \
       size: Home, Voice, a thread, Log, Profile, Account have no clipped controls.
 - [ ] A Release build reaches production and has no "touch and hold" switcher on
       Account's version line.
+- [ ] **Share sheet (A.171).** Open Loore signed in once, then: Safari → "…" → Share →
+      Loore → "Saved to References", closes by itself, the page is in References with its
+      text; a page you read signed in or behind a paywall → the saved text is what you
+      saw; a link shared from another app (X, YouTube, Messages) → saved; the same link
+      again → "Already in your References"; text without a link → "There is no web
+      link…"; airplane mode → "could not be reached". Logout in Loore, share → "isn't
+      signed in for sharing", with Close only; open Loore, sign in, share → saved.
 
 ## Check on staging
 
@@ -500,6 +589,14 @@ run. Debug build → switch to Staging (see [Backends](#backends)).
 - [ ] **Updates sheet** with a real changelog entry (markdown body, internal links).
 - [ ] **Spend cap** with a capped test account: the "LIMIT REACHED" banner on a 402,
       and recording refused up front with the toast.
+- [ ] **Account's three parts (A.193)**, with a throwaway test account only:
+      Background tasks: change the answer, leave Account and come back: it stays.
+      Delete all my content: the dialog's Delete stays disabled until the username is
+      typed; after it, the section says "Your content is deleted." with the date, the
+      Log is empty, and every other page shows "CONTENT DELETED" with Restore; Restore
+      on Account brings the Log back. Sign out everywhere, signed in on the web as the
+      same account too: the phone shows the sign-in screen, and the web page is signed
+      out at its next request.
 
 ## Fonts
 

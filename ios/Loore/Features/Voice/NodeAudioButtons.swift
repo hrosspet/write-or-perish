@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// The speaker icon on nodes, profiles and saved references (web `SpeakerIcon`).
-/// Shown when the user has voice mode or the node is public; where AI usage does
-/// not let AI read (`speechOff`) it shows at 35 % and does nothing. The audio
-/// plays in the global player (the mini-player above the tab bar).
+/// Shown when the user has voice mode or the node is public; where no new speech
+/// may be made and nothing is stored (`speechOff`) it shows at 35 % and does
+/// nothing. The audio plays in the global player (the mini-player above the tab bar).
 struct SpeakerButton: View {
     let target: ListenTarget
     var content: String?
@@ -12,25 +12,33 @@ struct SpeakerButton: View {
     /// The user's own recording (#438): playable without voice mode, while
     /// payments are on, so a lapsed account keeps listening to what it said.
     var ownRecording = false
+    /// Speech of it is stored (`has_tts`): it plays whatever the AI usage, as
+    /// playing a file sends nothing to a provider (Peter, 2026-12-14).
+    var hasTTS = false
+    /// A recording of it is stored (`has_original_audio`, nodes): it plays too.
+    var hasRecording = false
     /// Called once new TTS finished generating (the edit dialog then knows the node has audio).
     var onTtsGenerated: (() -> Void)?
 
     @Environment(AppState.self) private var app
 
-    private var noAIAccess: Bool { Self.speechOff(target: target, aiUsage: aiUsage) }
+    private var refusal: String? {
+        ListenFailure.newSpeechRefusal(target, aiUsage: aiUsage, accountAIUsage: app.user?.defaultAIUsage)
+    }
 
-    /// Speech sends the text to a speech model, so the server generates it only
-    /// where AI may read (`speech_allowed`): nodes, model replies included, and
-    /// profile versions whose `ai_usage` is chat or train. Saved references have
-    /// no AI usage. An unknown `aiUsage` (nil) does not turn the icon off.
-    static func speechOff(target: ListenTarget, aiUsage: AIUsage?) -> Bool {
-        switch target {
-        case .node, .profile:
-            guard let aiUsage else { return false }
-            return !aiUsage.allowsAI
-        case .item:
-            return false
-        }
+    private var noAIAccess: Bool {
+        Self.speechOff(target: target, aiUsage: aiUsage, accountAIUsage: app.user?.defaultAIUsage,
+                       hasTTS: hasTTS, hasRecording: hasRecording)
+    }
+
+    /// Off only where no new speech may be made (`ListenFailure.newSpeechRefusal`,
+    /// the server's `speech_allowed`) and nothing is stored to play. Peter,
+    /// 2026-12-14: "account ai usage None means no AI requests go out. Already
+    /// created AI content should be able to be viewed / heard".
+    static func speechOff(target: ListenTarget, aiUsage: AIUsage?, accountAIUsage: AIUsage? = nil,
+                          hasTTS: Bool = false, hasRecording: Bool = false) -> Bool {
+        guard !hasTTS, !hasRecording else { return false }
+        return ListenFailure.newSpeechRefusal(target, aiUsage: aiUsage, accountAIUsage: accountAIUsage) != nil
     }
 
     var body: some View {
@@ -39,7 +47,7 @@ struct SpeakerButton: View {
             let playing = app.audio.isPlaying(target)
             Button {
                 guard !noAIAccess, !loading else { return }
-                app.audio.listen(to: target, content: content, onTtsGenerated: onTtsGenerated)
+                app.audio.listen(to: target, content: content, refusal: refusal, onTtsGenerated: onTtsGenerated)
             } label: {
                 Group {
                     if loading {
@@ -63,13 +71,21 @@ struct SpeakerButton: View {
 }
 
 /// Download a node's audio (web `DownloadAudioIcon`): recording, merged MP3, or
-/// TTS, handed to the share sheet (save to Files, AirDrop, …).
+/// TTS, handed to the share sheet (save to Files, AirDrop, …). It only fetches
+/// stored files, so with AI usage None it is off only where nothing is stored.
 struct DownloadAudioButton: View {
     let nodeId: Int
     var isPublic = false
     var aiUsage: AIUsage?
+    /// Speech or a recording of it is stored (`has_tts`, `has_original_audio`).
+    var hasTTS = false
+    var hasRecording = false
     /// The user's own recording (#438), as for SpeakerButton.
     var ownRecording = false
+
+    static func downloadOff(aiUsage: AIUsage?, hasTTS: Bool, hasRecording: Bool) -> Bool {
+        aiUsage == .off && !hasTTS && !hasRecording
+    }
 
     @Environment(AppState.self) private var app
     @State private var loading = false
@@ -79,7 +95,7 @@ struct DownloadAudioButton: View {
 
     var body: some View {
         if app.user?.voiceModeEnabled == true || isPublic || ownRecording {
-            let noAIAccess = aiUsage == .off
+            let noAIAccess = Self.downloadOff(aiUsage: aiUsage, hasTTS: hasTTS, hasRecording: hasRecording)
             Button {
                 guard !noAIAccess, !loading else { return }
                 loading = true

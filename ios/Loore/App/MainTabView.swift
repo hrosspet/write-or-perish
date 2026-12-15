@@ -17,7 +17,7 @@ struct MainTabView: View {
                 .tabItem { Label(AppTab.artifacts.title, systemImage: "doc.text").environment(\.symbolVariants, .none) }
                 .tag(AppTab.artifacts)
 
-            TabStack(tab: .log) { LogView() }
+            TabStack(tab: .log) { RecordsTabRoot() }
                 .tabItem { Label(AppTab.log.title, systemImage: "book.closed").environment(\.symbolVariants, .none) }
                 .tag(AppTab.log)
 
@@ -51,13 +51,31 @@ struct TabStack<Root: View>: View {
             get: { app.router.path(for: tab) },
             set: { app.router.setPath($0, for: tab) }
         )
+        // At the top of each page, under its navigation bar as the web's under
+        // its own: a deletion of the content that waits or runs (#268), on every
+        // page but Account; the free days end soon (#849), not on Voice or a thread.
         NavigationStack(path: path) {
             root()
+                .safeAreaInset(edge: .top, spacing: 0) { PageTopNotices(route: nil) }
                 .navigationDestination(for: AppRoute.self) { route in
                     RouteDestination(route: route)
+                        .safeAreaInset(edge: .top, spacing: 0) { PageTopNotices(route: route) }
                 }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayerView() }
+    }
+}
+
+/// The notices at the top of a page, in the web's order (`App.js`): the
+/// content deletion's status bar, then the free period's line.
+private struct PageTopNotices: View {
+    let route: AppRoute?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DataDeletionNoticeBar(route: route)
+            FreePeriodNoticeBar(route: route)
+        }
     }
 }
 
@@ -85,16 +103,16 @@ struct RouteDestination: View {
             TextModeView(glean: glean)
         case .profile, .todo, .artifacts, .newArtifact:
             WorkspaceView(pinned: route.workspaceDocument)
-        case .references:
-            ReferencesView()
+        case .references(let anchor):
+            ReferencesView(anchor: anchor)
         case .reference(let id, let fromNode):
             ReferenceDetailView(itemId: id, fromNode: fromNode)
         case .prompts:
             PromptsView()
         case .prompt(let key):
             PromptDetailView(promptKey: key)
-        case .importData(let anchor):
-            ImportView(anchor: anchor)
+        case .importData:
+            ImportView()
         case .share:
             ShareView()
         case .commons:

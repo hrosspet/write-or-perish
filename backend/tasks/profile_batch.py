@@ -548,6 +548,10 @@ def _build_next_profile_request(user, allow_chunk=True, chunk_num=1):
             cid = f"profile_{user.id}_{prev_id or 0}_chunk"
             return {
                 "provider": provider,
+                # The rows the chunk was rendered from, in memory only: the
+                # slice reads them again before it goes out
+                # (_still_sendable).
+                "node_ids": profile_windows.rows_read(chunk),
                 "request": {
                     "custom_id": cid, "model_id": model_id,
                     "api_model": api_model,
@@ -693,6 +697,19 @@ def _apply_result(user, item, result, submitted_at):
     deterministic chunk-1 cutoff), and matching those historic rows
     discarded every result and re-submitted chunk 1 forever."""
     response = _response_from_result(result)
+    if not account_allows_ai(user):
+        # Set to AI usage None while the step was in the batch: nothing of
+        # it is saved (no 'none' version) and nothing more is built; its
+        # cost is recorded. As the synchronous run and the window build's
+        # collector drop such a result. A rebuild's pending merge stays,
+        # so it runs once the account allows AI again.
+        _exports._add_profile_cost_log(user, item["model_id"], response,
+                                       batch=True)
+        user.profile_batch_attempts = 0
+        db.session.commit()
+        logger.info(f"User {user.id}: batch {item.get('kind', 'chunk')} "
+                    f"collected after AI usage was set to None; not saved")
+        return None
     # A cut-off result (empty or partial) saves nothing and raises (#368):
     # the poller counts a failed attempt, and the re-seed — after the
     # refusal backoff in _should_seed — builds on the last good version
@@ -1014,6 +1031,57 @@ def _hold_unsent(items):
     _hold_work(i["user_id"] for i in items if i.get("kind") != "intentions")
 
 
+def _still_sendable(built):
+    """The requests of a slice that may still go out, each account read
+    again just before the slice is sent: a request waits in the slice
+    while the pass builds and collects for others, minutes in a large
+    pass. Its account's writing must still be readable from the time the
+    request read it (profile_windows.reading_refused: no deletion of it
+    requested since, the account not deleted or on hold, AI usage not
+    None), its chat model's provider must still be the request's (a
+    user's model is theirs: their writing goes only to the provider they
+    chose), and no row of a rendered chunk may have changed so that it
+    may no longer be read (profile_windows.changed_windows: marked AI
+    usage None, deleted or made private since the render; one query per
+    account). The others are not sent; their work is held for a later
+    pass (_hold_unsent), which builds it again under the account's rules
+    as they are then."""
+    from backend.tasks import profile_windows
+    keep, dropped = [], []
+    chunks = {}
+    for b in built:
+        if b.get("node_ids"):
+            chunks.setdefault(b["meta"]["user_id"], []).append(b)
+    changed = set()
+    for user_id, reqs in chunks.items():
+        flags = profile_windows.changed_windows(user_id, [
+            (b["node_ids"], profile_windows._dt(b["meta"].get("rendered_at")))
+            for b in reqs])
+        changed.update(id(b) for b, c in zip(reqs, flags) if c)
+    for b in built:
+        meta = b["meta"]
+        user = db.session.get(User, meta["user_id"])
+        row = (profile_windows._account_now(user.id)
+               if user is not None else None)
+        why = profile_windows.reading_refused(user, item_read_at(meta),
+                                              row=row)
+        if why is None and "set" not in meta:
+            now = profile_windows.provider_now(user, row=row)
+            if now != b["provider"]:
+                why = f"the account's provider is now {now}"
+        if why is None and id(b) in changed:
+            why = "a row of its chunk changed after it was rendered"
+        if why is None:
+            keep.append(b)
+            continue
+        dropped.append(b)
+        logger.info(f"User {meta['user_id']}: profile step "
+                    f"{meta.get('custom_id')} not sent: {why}")
+    if dropped:
+        _hold_unsent([b["meta"] for b in dropped])
+    return keep
+
+
 class _RequestSlices:
     """Built requests of one seeder or poller pass, sent in slices of
     PROFILE_BATCH_MAX_BYTES (15 MB), as a window build sends its windows
@@ -1031,7 +1099,10 @@ class _RequestSlices:
     seeder). The slices sent before a failed one stay in flight and the
     ones after it go out as usual. The one-step-per-user rule
     (_keep_first_step) spans the slices, as it spanned the one
-    submission before.
+    submission before. Just before a slice goes out, each request's
+    account is read again (_still_sendable): a request whose account's
+    writing may no longer be read, or whose account now has another
+    provider's model, is not sent, and its work is held for a later pass.
 
     When a slice's submission raises (the task's soft time limit; the
     batches created before it are recorded and _submit_requests holds
@@ -1080,6 +1151,7 @@ class _RequestSlices:
         return self.sent
 
     def _submit(self, built):
+        built = _still_sendable(built)
         try:
             self.sent += _submit_requests(built, self.keys)
         except Exception:
@@ -1507,6 +1579,7 @@ def _poll_profile_batches():
     submission raised (the soft time limit), nothing more goes out, the
     rest is held for a later pass, and the jobs not reached wait for the
     next poll."""
+    from backend.utils import user_purge
     from backend.utils.spend import user_is_capped
     config = current_app.config
     keys = apply_batch_key_override(
@@ -1538,16 +1611,20 @@ def _poll_profile_batches():
                         drop_openai_batch(keys.get("openai"), job.batch_id)
                     continue
                 batch = listed.get(job.batch_id)
+                # A batch Loore asked to cancel ends with requests that
+                # never ran: expected, so not logged as an error.
+                ours = ({"cancelled": {job.batch_id}}
+                        if user_purge.cancel_requested(job) else {})
                 try:
                     if batch is None:
                         results, still_pending, _ = batch_check_and_collect(
-                            {job.provider_key: job.batch_id}, keys)
+                            {job.provider_key: job.batch_id}, keys, **ours)
                     elif not batch_ended(job.provider_key, batch):
                         continue  # not ended yet, and no call made for it
                     else:
                         results, still_pending, _ = batch_check_and_collect(
                             {job.provider_key: job.batch_id}, keys,
-                            known={job.batch_id: batch})
+                            known={job.batch_id: batch}, **ours)
                 except Exception as e:
                     logger.warning(f"Poll failed for batch {job.batch_id}: {e}")
                     # Unreadable, not merely unfinished: the age check above
@@ -1659,7 +1736,9 @@ def _poll_profile_batches():
                         continue
                     if result is None:
                         if item["custom_id"] in getattr(
-                                results, "transient_failures", ()):
+                                results, "transient_failures", ()) or item.get(
+                                user_purge.CANCEL_MARK):
+                            # (Also a step Loore cancelled before it ran.)
                             # The provider was down or overloaded, or the account
                             # could not pay: not billed, and nothing wrong with
                             # the request. Not an attempt, as an account-refused

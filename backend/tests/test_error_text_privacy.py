@@ -216,6 +216,13 @@ def test_the_engine_hides_sql_parameters(app):
     assert "hide_parameters=True" in str(caught.value)
 
 
+def test_a_kept_connection_is_tested_before_reuse(app):
+    """After the database restarts, a process reconnects instead of
+    failing its next query on the closed connection."""
+    assert app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_pre_ping"] is True
+    assert _db.engine.pool._pre_ping is True
+
+
 # --- The server log ---------------------------------------------------------
 
 def test_an_unhandled_exception_logs_type_and_frames_not_its_message(

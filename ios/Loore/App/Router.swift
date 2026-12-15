@@ -33,6 +33,9 @@ final class Router {
     /// The document the Artifacts tab's workspace shows (web `/profile`, `/todo`,
     /// `/artifacts/:kind`); bubbles and routes switch it in place.
     var workspace: WorkspaceDocument = .profile
+    /// The Log tab's page (web `RecordsHeader`): the Log or References; the
+    /// header of either switches it in place.
+    var records: RecordsPage = .log
 
     func path(for tab: AppTab) -> [AppRoute] {
         paths[tab] ?? []
@@ -115,6 +118,41 @@ final class Router {
         paths = [:]
         presentedWeb = nil
         workspace = .profile
+        records = .log
+    }
+
+    /// The Log / References header's other name (web `RecordsHeader`'s link).
+    /// In the Log tab the page switches in place. From References opened
+    /// elsewhere (More, a link), "Log" opens the Log tab at the Log.
+    func switchRecords(to page: RecordsPage, inLogTab: Bool) {
+        if inLogTab {
+            records = page
+        } else if page == .log {
+            records = .log
+            selectedTab = .log
+            paths[.log] = []
+        } else {
+            push(.references(anchor: nil))
+        }
+    }
+
+    /// The Log tab is the one shown and its page is References.
+    var logTabShowsReferences: Bool { selectedTab == .log && records == .references }
+
+    /// Back to the References list a reference page was opened from: the route
+    /// under it (a pushed References), else the Log tab's References page, the
+    /// tab's root. False when no list is in this tab's stack.
+    @discardableResult
+    func popToReferencesList() -> Bool {
+        if case .references? = previousRoute {
+            pop()
+            return true
+        }
+        if logTabShowsReferences {
+            popToRoot(.log)
+            return true
+        }
+        return false
     }
 
     /// Opens `route`: switches to its tab and pushes it, or presents it as a web page.
@@ -145,6 +183,10 @@ final class Router {
         let from = selectedTab
         var tab = route.preferredTab ?? selectedTab
         if tab == .commons && !commonsAvailable { tab = .reflect }
+        // A reference opened while the Log tab shows References (a card, the
+        // Save sheet, a search result) opens in the Log tab, and Back returns
+        // to that list; it does not jump to More (review of PR 912).
+        if case .reference = route, logTabShowsReferences { tab = .log }
         selectedTab = tab
         if route.carriesItsThreadToReflect && tab != from {
             // The other tab keeps its stack; Reflect's older screens are replaced.
@@ -154,6 +196,7 @@ final class Router {
             workspace = document
         } else if route.isTabRoot && route.preferredTab == tab {
             paths[tab] = []
+            if case .log = route { records = .log }
         } else {
             // Includes `.commons` without the flag: pushed on Reflect, where it
             // shows the web's "Not available." screen.

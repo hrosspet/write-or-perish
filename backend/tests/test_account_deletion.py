@@ -1055,6 +1055,11 @@ def test_after_the_grace_period_nothing_of_the_account_is_left(
     _add(TrialCard(card_hash="h" * 64, user_id=a_id))
     # The counts behind the checkout limit (#697): deleted with her.
     _add(BillingRequest(user_id=a_id, kind="checkout"))
+    # A Connect code of the Chrome clipper (A.175): deleted with her.
+    from backend.models import ClipperConnectCode
+    _add(ClipperConnectCode(user_id=a_id, code_hash="c" * 64,
+                            challenge="d" * 43,
+                            expires_at=datetime.utcnow() + timedelta(minutes=2)))
     B3 = _db.session.get(Node, world.ids["B3"])
     B3.pinned_by, B3.pinned_at = a_id, T0
     _db.session.commit()
@@ -1675,3 +1680,9 @@ def test_the_settings_reply_carries_the_same_user_as_the_dashboard(app, world):
     assert put["data_deletion"] == got["data_deletion"]
     assert put["default_ai_usage"] == "chat"
     assert set(put) == set(got)
+
+
+def test_the_emails_write_the_day_month_first():
+    # Dates in words are month first everywhere (Peter, 2026-12-14).
+    assert acc.format_day(datetime(2026, 11, 5, 9, 30)) == "November 5, 2026"
+    assert acc.format_day(None) == ""

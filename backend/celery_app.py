@@ -71,8 +71,9 @@ celery.conf.update(
             'task': 'backend.tasks.disk_monitor.check_disk_usage',
             'schedule': 3600.0,  # every hour
         },
-        # The server's locked Python packages looked up in the OSV
-        # advisory database (backend/utils/dependency_check.py): an email
+        # The server's locked Python packages and the web app's locked
+        # packages looked up in the OSV advisory database
+        # (backend/utils/dependency_check.py): an email
         # to the admin when the findings change, and once a week while
         # any remain; the results never go to GitHub. Production only;
         # DEPENDENCY_CHECK_ENABLED=false turns it off. A fixed time
@@ -281,6 +282,14 @@ celery.conf.update(
             'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
             'schedule': 60.0,  # every minute
         },
+        # Intentions runs (A.167: the admin's Infer intentions and the
+        # letter screen's step 5): collects their window batches, sends
+        # the merge, collects it and saves the list. Not behind COHORT_V1;
+        # one indexed query when no run is under way.
+        'poll-intentions-runs': {
+            'task': 'backend.tasks.intentions_windows.poll_intentions_runs',
+            'schedule': 60.0,  # every minute
+        },
     },
 )
 
@@ -349,3 +358,5 @@ from backend.tasks import cohort_notices  # noqa: F401
 from backend.tasks import letter_drafts  # noqa: F401
 from backend.tasks import first_reflection  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
+from backend.tasks import feedback_notices  # noqa: F401
+from backend.tasks import prefill_offer  # noqa: F401

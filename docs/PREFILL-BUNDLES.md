@@ -4,13 +4,35 @@ The lab holds accounts pre-filled from the Community Archive: each member's publ
 
 - **Lab:** `backend/scripts/prefill_bundles.py export` writes one bundle per account, keyed by the account's X id, plus a manifest (no content).
 - **Production, admin:** Admin → Users → "Make ready from prepared material" (handle or X id) fills the account with that X id, or opens one under the bundle's handle, so the person's X sign-in finds it. It lets nobody in: Activate the account as for any other.
-- **Production, automatic:** a signed-in person whose X id an X sign-in proved answers Yes to "Start from your tweets". The request only records the Yes; a background task looks for a bundle for that X id. When there is one it loads, the person sees "Preparing your starting point…" (web and iPhone), then their profile, and the account is let in. With no bundle nothing changes.
+- **Production, automatic:** a signed-in person whose X id an X sign-in proved answers Yes to "Your public tweets are in the Community Archive" (until A.202: "Start from your tweets"). Since A.202 the question is asked only when Loore already knows what exists for the X id (see "Before the question" below). The request only records the Yes; a background task loads the bundle, the person sees "Preparing your starting point…" (web and iPhone), then their profile, and the account is let in. With no bundle but the person's tweets in the Community Archive, the Yes fetches the tweets instead (below).
 
 A bundle is only ever loaded into the account whose X id is the bundle's. A "no" to the tweet seed and AI usage None are always refused. The admin's load also refuses an account someone signed in to or one with writing of its own, unless the admin ticks "Load anyway". A "no" given while a load runs stops it; what was loaded stays (linked), and a later Yes continues where it stopped.
 
 Nothing in a bundle is trusted beyond what a pre-fill makes. Entries must be public posts Loore fetched, by the bundle's account, with no model fields (an allow-list; other fields are dropped). They are stored private, with AI usage at most "chat", and encrypted with production's key. The same holds for the profile, recent contexts and intentions. Todos, other artifact kinds and versions a person saved are refused.
 
 Code: `backend/utils/bundle_storage.py` (storage), `backend/utils/prefill_bundles.py` (layout, manifest, exclusions), `backend/utils/prefill_bundle_load.py` (the load), `backend/tasks/prefill_bundles.py` (its runs), `backend/routes/prefill_bundles.py` (admin).
+
+## Before the question, and without an invitation (A.202)
+
+Peter, 2026-12-14: "do we have the pipeline ready when an uninvited person signs up via X, they opt in into the pre-fill, and they are in CA? In that case we'd like their account to be prefilled with their tweets, profile, and intentions if we have them"; "opting in to prefill shouldn't let the users in until the prefill is done"; "prefilled bundle implies profile (and possibly intentions?) - but we should be able to prefill just their tweets from CA daily parquet even if we don't have a profile for them". Code: `backend/utils/prefill_offer.py`, `backend/tasks/prefill_offer.py`, the table `prefill_offer`.
+
+**The check.** At an X sign-in, and at the next visit of an account that has none (`GET /api/dashboard`), while the person has not answered and the account allows AI, a background task (`check_prefill_material`) finds out what exists for the X id the sign-in proved:
+
+1. a bundle: one manifest read and one exclusion read in the bundle storage (needs `PREFILL_BUNDLES_ENABLED` and `PREFILL_BUNDLE_LOCATION`). The manifest's counts say whether it holds a profile and intentions;
+2. else the Community Archive: the cached daily export (`COMMUNITY_ARCHIVE_SNAPSHOT_DIR`, or the default folder beside the stored audio; the export Glean's beat keeps current): one row of `profiles.parquet` by the X id, then, only for a member, one row of `tweets.parquet` (a scan of its account column that stops at the first match). No network. When the export does not hold the account and `COMMUNITY_ARCHIVE_API_KEY` is set: one API v1 request for one tweet of the account (`/accounts/<id>/tweets?limit=1`), within 10 seconds, retries included;
+3. else nothing.
+
+It keeps whether material exists (a status, the source, two flags, a code, times), no tweet text, and calls no model. An X id on the exclusion list is offered nothing, and the archive is not asked about it. A check that fails, or that a lost task never answered, runs again at a visit an hour later; after a Yes too. A Yes after a check found nothing sends a new check at most once a day; meanwhile the person is told at once that nothing was found.
+
+**The question** ("Your public tweets are in the Community Archive", the who-am-I's `prefill_offer`) is asked only when the check found a bundle or the tweets, the person has not answered and the account allows AI; not for a bundle the load would refuse for the account's own writing. Where: in the flow of a person without an invitation, on the first question's page, after Start and before the question (it waits up to 20 seconds on "Looking for your public tweets…" when the check has not answered yet; after that it counts as nothing found); on the waiting list, the subscribe page and Welcome, as the old card was; the Account page's select ("Fill your account from your tweets") works whatever the check found.
+
+**The Yes.** A bundle loads as above. Tweets without a bundle are fetched by the existing Community Archive pre-fill (`tasks/imports._prefill_export_then_newer`: the account's tweets from the daily export, then the newer ones through API v1, newest first, until a page of known tweets; the export alone without the key), stored private with AI usage "chat" and the archive's provenance. It queues the existing Batch profile seed, which drafts the profile when the tweets reach its first threshold (5,000 stored units). No intentions are drafted for tweets alone. The fetch lets nobody in (the approval rules stay as they are), and a person's own fetch or load does not mark their account as prepared in advance: the day's limit also holds for a person whose prepared material loads. A no, AI usage None, and an account deactivated, deleted or held as spam stop it before it reads anything. A Yes that brought nothing in says why: the account's own writing (a bundle refused) or nothing found.
+
+**The wait.** In the flow the person stays on "Preparing your starting point…" until the material is in: for a bundle, its entries, profile, intentions and the final merge (whose own 3-minute wait is unchanged); for tweets, until they are stored. Then the first question follows, so its thread pins the loaded profile and intentions. A wait longer than 5 minutes (also a Yes waiting for a check that has not answered) ends with "Your starting point is still being prepared. It will appear when it is ready." and the load continues. For tweets alone: "Your profile is being drafted from your tweets. It will be ready later today." (Peter: "yes, this").
+
+**The first question's thread** no longer counts as the account's own writing for the load's own-writing rule: Loore asked for it (`signup_reflection.thread_node_ids`). Writing anywhere else still refuses a bundle.
+
+**An empty account.** An account let in with no entries at all (nothing written, nothing imported, nothing being brought in, nothing to ask first) is told once, on Home (web and iPhone): "Your Loore is new and empty. You can bring what you have already written: an export of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF." with a link to Import.
 
 ## Layout
 
@@ -36,6 +58,7 @@ The bundles hold members' public tweets and the profiles drafted from them. They
 - **Object versioning off**, for the same reason.
 - **The lab** writes: its service account gets `roles/storage.objectAdmin` **on this bucket only** (create, overwrite, delete). The lab never holds production credentials.
 - **Production** reads: its service account gets `roles/storage.objectViewer` **on this bucket only** (read and list). Check that this account has no project-wide storage role (the default compute account has a broad project role; if production runs as it, the bucket grant does not limit it, and a dedicated account or narrower scopes do).
+- **Staging** reads with a key of its own: a dedicated service account with `roles/storage.objectViewer` **on this bucket only** and no other role, its key in staging's env file as `PREFILL_BUNDLE_KEY_B64` (see below). With the key set, staging reads the bucket without the machine's credentials.
 - The VMs' access scopes must allow it: storage read-write on the lab, at least storage read-only on production. Scopes change only while a VM is stopped.
 - Google encrypts the objects at rest by default; nothing else reads them.
 
@@ -61,7 +84,8 @@ gcloud storage buckets get-iam-policy gs://<BUCKET> --format=json > bucket-polic
 # member; drop a binding that is left with no members.
 gcloud storage buckets set-iam-policy gs://<BUCKET> bucket-policy.json
 # Check: no public access, uniform access on, soft delete off, and only the
-# lab's grant, production's grant and the project owners' legacy roles.
+# lab's grant, production's grant, staging's grant (once it is set up) and
+# the project owners' legacy roles.
 gcloud storage buckets describe gs://<BUCKET> \
   --format="yaml(public_access_prevention,uniform_bucket_level_access,soft_delete_policy)"
 gcloud storage buckets get-iam-policy gs://<BUCKET>
@@ -73,8 +97,58 @@ gcloud storage buckets get-iam-policy gs://<BUCKET>
 |---|---|---|
 | `PREFILL_BUNDLE_LOCATION` | `gs://<BUCKET>` | `gs://<BUCKET>` |
 | `PREFILL_BUNDLES_ENABLED` | not needed | `true` once the export is checked |
+| `PREFILL_BUNDLE_KEY_B64` | not set | not set (the VM's service account) |
 
 Both unset or off: nothing reads the storage and nothing loads. Switching `PREFILL_BUNDLES_ENABLED` off pauses loads under way; they continue when it is on again.
+
+`PREFILL_BUNDLE_KEY_B64`, when set, is a service-account key that the web app, both Celery workers and `prefill_bundles.py` use for the bucket instead of the machine's default credentials. The value is the base64 of the key file on one line. A value that is not such a key makes every storage call fail with an error that names the setting (the admin's Check shows it); the value itself is never logged or shown.
+
+**Staging** reads the bucket with a read-only key of its own. None of the steps below shows the key: it goes from `gcloud` into staging's env file without being printed, and the key file lives only in a private temporary folder. Placeholders: `<STAGING_SA_NAME>` and `<STAGING_SA>` (the new service account's name and email), `<VM>` (the staging VM, as `ssh` reaches it) and `<STAGING_DIR>` (staging's checkout on it).
+
+The service account, with the read role on this bucket only:
+
+```bash
+gcloud iam service-accounts create <STAGING_SA_NAME> --project=<PROJECT> \
+  --display-name="Staging: read pre-fill bundles"
+gcloud storage buckets add-iam-policy-binding gs://<BUCKET> \
+  --member=serviceAccount:<STAGING_SA> --role=roles/storage.objectViewer
+# Must print nothing: the account has no role on the whole project.
+gcloud projects get-iam-policy <PROJECT> --flatten="bindings[].members" \
+  --filter="bindings.members:serviceAccount:<STAGING_SA>" --format="value(bindings.role)"
+```
+
+The key, straight into `.env.staging` (first setup and every replacement):
+
+```bash
+# Any line already there goes first (the example file has an empty one).
+ssh <VM> "sed -i '/^PREFILL_BUNDLE_KEY_B64=/d' <STAGING_DIR>/.env.staging"
+umask 077; KEYDIR=$(mktemp -d)
+gcloud iam service-accounts keys create "$KEYDIR/key.json" --iam-account=<STAGING_SA>
+{ echo; printf 'PREFILL_BUNDLE_KEY_B64='; base64 < "$KEYDIR/key.json" | tr -d '\n'; echo; } \
+  | ssh <VM> 'cat >> <STAGING_DIR>/.env.staging && chmod 600 <STAGING_DIR>/.env.staging'
+rm -rf "$KEYDIR"
+```
+
+The leading `echo` starts a new line, in case the file's last line has no newline at its end (the key would otherwise be glued onto that line). The line must be the only `PREFILL_BUNDLE_KEY_B64=` line in the file: a later one, even an empty `PREFILL_BUNDLE_KEY_B64=`, would win. Set `PREFILL_BUNDLE_LOCATION=gs://<BUCKET>` beside it (and `PREFILL_BUNDLES_ENABLED=true` to try loads), then deploy staging again: the Compose file passes all three to the backend and both workers.
+
+Checks that print counts, never the key. On the VM, in `<STAGING_DIR>`:
+
+```bash
+grep -c '^PREFILL_BUNDLE_KEY_B64=' .env.staging          # 1
+grep '^PREFILL_BUNDLE_KEY_B64=' .env.staging | wc -c     # a few thousand; 24 means empty
+for s in backend celery celery-background; do            # after the deploy: the same number three times
+  docker compose -p wop-staging exec -T "$s" sh -c 'printenv PREFILL_BUNDLE_KEY_B64 | wc -c' < /dev/null
+done
+```
+
+To replace the key: note the old key's id, run the key step above again (it removes the old line first), deploy staging, run the checks, then delete the old key:
+
+```bash
+gcloud iam service-accounts keys list --iam-account=<STAGING_SA> --managed-by=user
+gcloud iam service-accounts keys delete <OLD_KEY_ID> --iam-account=<STAGING_SA>
+```
+
+Commands that print the key (avoid them on staging, and never paste their output): `cat` (or `less`, or `grep` without `-c`) of `.env.staging`; `docker compose ... --env-file .env.staging config`; `docker inspect` of a staging container; `printenv PREFILL_BUNDLE_KEY_B64` (or `env`) in a container without `| wc -c`. Never commit the key.
 
 **Code on the lab:** check out the branch with this code and install the requirements (`google-cloud-storage` is new). Do not run `deploy.sh` there (it generates and pushes migrations). The export reads no new tables, but the models of the newer code read every column they map: when the lab's schema is older than the code, add the missing columns first (additively, as the lab's schema sync does; never `flask db migrate`). An `export --dry-run` stops at once with "column … does not exist" when one is missing.
 
@@ -148,7 +222,7 @@ gcloud storage rm gs://<BUCKET>/handles/<handle in lower case>.json
 
 A deletion request also covers the lab's own copy (the lab account); remove it there as well.
 
-**An unclaimed loaded account** falls under the deletion of pre-filled accounts nobody signed in to (#685): every load sets `User.prefilled_handle`, and nothing a person's own action sets (sign-in, terms, X handle, the tweet-seed answer, settings, defaults, time zone). The entries' `updated_at` is when production stored them, so the 90 days count from the load, not from the lab's import. That job removes the account, not the bundle.
+**An unclaimed loaded account** falls under the deletion of pre-filled accounts nobody signed in to (#685): every load the admin starts sets `User.prefilled_handle` (a person's own load only into an account prepared in advance), and nothing a person's own action sets (sign-in, terms, X handle, the tweet-seed answer, settings, defaults, time zone). The entries' `updated_at` is when production stored them, so the 90 days count from the load, not from the lab's import. That job removes the account, not the bundle.
 
 ## After a load: the final merge again
 

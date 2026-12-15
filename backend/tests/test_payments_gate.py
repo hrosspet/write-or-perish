@@ -52,6 +52,12 @@ EXPECTED_OPEN = {
     # Its own data as a file (Peter, 2026-11-13: "yes, Ben should be able
     # to export"): test_not_let_in_recording_and_export.
     ("GET", "/api/export/threads"),
+    # The public pricing page's numbers: the same for everyone
+    # (test_public_pricing).
+    ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording): the same for everyone (test_public_status).
+    ("GET", "/api/public/status"),
 }
 OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                  "/api/health", "/api/ready", "/api/live")
@@ -314,16 +320,22 @@ EXPECTED_OTHER_RULES = {
     # Sign out everywhere (A.153): open to every account, as Logout.
     ("POST", "/auth/sign-out-everywhere"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
+    # A letter's page, its head for messengers (first letters): the web
+    # app's page, no account needed.
+    ("GET", "/invitation/<code>"),
+    # The prices' title for a shared link (the web app's page).
+    ("GET", "/pricing"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),
 }
 
 # Routes that take a personal API token (utils/api_tokens) as well as the
-# session: the clipper's.
+# session: the clipper's, and Save a link (for the iPhone's share sheet).
 EXPECTED_TOKEN_ROUTES = {
     ("POST", "/api/external/clip"),
     ("GET", "/api/external/clip/status"),
+    ("POST", "/api/external/save-link"),
 }
 
 

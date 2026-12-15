@@ -7,15 +7,16 @@ import CraftIcon from "./CraftIcon";
 import CraftModeDialog from "./CraftModeDialog";
 import { useToast } from "../contexts/ToastContext";
 import api from "../api";
-import { here, signInPath, signInPathFrom } from "../utils/destination";
+import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
+import { freePeriodNotStarted } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
 const aboutPaths = ["/why-loore", "/vision", "/how-to"];
 
-function NavBar({ onNewEntryClick }) {
+function NavBar() {
   const { user, loading: userLoading, setUser } = useUser();
   const { theme, toggleTheme } = useTheme();
   const { addToast } = useToast();
@@ -73,22 +74,11 @@ function NavBar({ onNewEntryClick }) {
   const confirmCraftMode = () => {
     setCraftDialogOpen(false);
     setCraftModeValue(true);
-    // Reopen the menu the user came from: the three new items and the
-    // flipped toggle are the immediate, visible result of the choice.
+    // Reopen the menu the user came from: the new items and the flipped
+    // toggle are the immediate, visible result of the choice.
     setOverflowOpen(true);
     setCraftGlow(true);
     addToast('Craft mode on. Its controls carry the sliders icon.', 5000);
-  };
-
-  // When "Write" is clicked:
-  const handleWriteClick = (e) => {
-    e.preventDefault();
-    setOverflowOpen(false);
-    if (!user) {
-      window.location.href = signInPath(here(location));
-    } else {
-      onNewEntryClick();
-    }
   };
 
   // Export data: the browser's own download of the file (utils/dataExport).
@@ -100,7 +90,15 @@ function NavBar({ onNewEntryClick }) {
   };
 
   const currentPath = location.pathname;
+  // First letters (#849): before the free period starts, the bar shows
+  // only what is open: the first reflection, Account, the theme, the
+  // about pages and signing out.
+  const held = freePeriodNotStarted(user);
+  const reflectionPath = held
+    ? ((user.free_period.paths || {}).reflection || null) : null;
   const isAboutPage = aboutPaths.includes(currentPath);
+  // The References list or one reference's page.
+  const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
 
   // Close dropdowns on click outside
   useEffect(() => {
@@ -192,7 +190,7 @@ function NavBar({ onNewEntryClick }) {
           link gap up to 412px so the kebab (logged in) and Login (logged
           out) stay on 360–400px phones (#284). */}
       <Link
-        to="/"
+        to={reflectionPath || "/"}
         className="nav-brand"
         style={{
           color: "var(--text-secondary)",
@@ -282,7 +280,7 @@ function NavBar({ onNewEntryClick }) {
             alone wasn't reading as a link, so the way back gets a named
             button too. Named "Home", not "Reflect" (#436, Peter
             2026-10-09): the home page now has a Reflect card of its own. */}
-        {(!user || user.approved) && (
+        {(!user || (user.approved && !held)) && (
           <Link
             to="/"
             style={{
@@ -301,7 +299,7 @@ function NavBar({ onNewEntryClick }) {
             Profile, where the ArtifactsNav bubble row cross-links Todo and
             every other artifact (one click each). Logged-out visitors see
             it too; it routes to login. */}
-        {(!user || user.approved) && (
+        {(!user || (user.approved && !held)) && (
           <Link
             to="/profile"
             style={{
@@ -318,7 +316,7 @@ function NavBar({ onNewEntryClick }) {
           </Link>
         )}
 
-        {(!user || user.approved) && (
+        {(!user || (user.approved && !held)) && (
           <Link to="/log" style={linkStyle("/log")}>
             Log
           </Link>
@@ -329,9 +327,24 @@ function NavBar({ onNewEntryClick }) {
             two records: Log (private) and Commons (public). Dark behind
             SHARE_V1 via the dashboard payload flag. Shipped dark, so
             logged-out visitors (who can't read the flag) don't see it. */}
-        {user && user.approved && user.share_v1_enabled && (
+        {user && user.approved && !held && user.share_v1_enabled && (
           <Link to="/commons" style={linkStyle("/commons")}>
             Commons
+          </Link>
+        )}
+
+        {/* Before the free period starts (#849): the first reflection,
+            once it was opened from the letter. */}
+        {reflectionPath && (
+          <Link
+            to={reflectionPath}
+            style={{
+              ...linkStyle(reflectionPath),
+              color: currentPath.startsWith("/node/") || currentPath === "/voice"
+                ? "var(--accent)" : "var(--text-muted)",
+            }}
+          >
+            First reflection
           </Link>
         )}
 
@@ -378,12 +391,31 @@ function NavBar({ onNewEntryClick }) {
               <div style={dropdownStyle}>
                 {user.approved && (
                   <>
+                    {!held && (
+                    <>
+                    {/* References first: what the person saved that
+                        someone else wrote (Peter, 2026-12-09: "make
+                        references more accessible for beta"; the bar has
+                        no room). Import data takes their own writing. */}
+                    <Link
+                      to="/references"
+                      onClick={() => setOverflowOpen(false)}
+                      aria-current={currentPath === "/references" ? "page" : (onReferences ? "true" : undefined)}
+                      style={{
+                        ...dropdownItemStyle,
+                        color: onReferences ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    >
+                      References
+                    </Link>
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
+                    </>
+                    )}
 
                     {user.is_admin && (
                       <Link to="/admin" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
@@ -397,7 +429,7 @@ function NavBar({ onNewEntryClick }) {
 
                     {/* The user's own public page (#228) — what visitors
                         see at /@<username>. */}
-                    {user.share_v1_enabled && user.username && (
+                    {!held && user.share_v1_enabled && user.username && (
                       <Link
                         to={`/@${user.username}`}
                         onClick={() => setOverflowOpen(false)}
@@ -447,7 +479,11 @@ function NavBar({ onNewEntryClick }) {
                     </button>
 
                     {/* Craft mode toggle. With the mode on, a divider above it
-                        groups the toggle with the craft-only items below. */}
+                        groups the toggle with the craft-only items below.
+                        Not before the free period starts (#849): what it
+                        opens is outside the first reflection. */}
+                    {!held && (
+                    <>
                     {craftMode && (
                       <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                     )}
@@ -481,7 +517,9 @@ function NavBar({ onNewEntryClick }) {
                     {/* Craft-only items, right under the toggle so switching
                         off only collapses what sits below it. Each carries the
                         toggle's icon, so a user who turned craft mode on and
-                        forgot can tie them back to the switch (alpha feedback 2026-09-05). */}
+                        forgot can tie them back to the switch (alpha feedback 2026-09-05).
+                        "Write new entry" left the menu on 2026-12-11: the
+                        Log's plus opens it now, for everyone (Peter). */}
                     {craftMode && (
                       <>
                         <div
@@ -489,9 +527,6 @@ function NavBar({ onNewEntryClick }) {
                           onAnimationEnd={() => setCraftGlow(false)}
                           style={{ margin: "0 4px" }}
                         >
-                        <button onClick={handleWriteClick} style={craftItemStyle}>
-                          <span style={craftItemLabelStyle}><CraftIcon />Write new entry</span>
-                        </button>
                         <button onClick={handleExportData} style={craftItemStyle}>
                           <span style={craftItemLabelStyle}><CraftIcon />Export data</span>
                         </button>
@@ -500,6 +535,8 @@ function NavBar({ onNewEntryClick }) {
                         </Link>
                         </div>
                       </>
+                    )}
+                    </>
                     )}
                   </>
                 )}

@@ -327,7 +327,14 @@ private struct TodoItemRow: View {
     @State private var addText = ""
     @FocusState private var addFocused: Bool
 
-    private var adding: Bool { addingKey == item.text }
+    /// Which "+" input is open: a checkbox item's line (which of the items
+    /// with that text it is), so of equal items only the tapped one opens it.
+    private var rowKey: String {
+        guard let line = item.line, let occurrence = line.occurrence else { return ":\(item.text)" }
+        return "\(occurrence):\(line.key)"
+    }
+
+    private var adding: Bool { addingKey == rowKey }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -383,7 +390,7 @@ private struct TodoItemRow: View {
                 if item.checked != nil {
                     Button {
                         addText = ""
-                        addingKey = item.text
+                        addingKey = rowKey
                         addFocused = true
                     } label: {
                         Text("+")
@@ -442,7 +449,7 @@ private struct TodoItemRow: View {
     }
 
     private func close() {
-        if addingKey == item.text { addingKey = nil }
+        if addingKey == rowKey { addingKey = nil }
         addText = ""
     }
 }

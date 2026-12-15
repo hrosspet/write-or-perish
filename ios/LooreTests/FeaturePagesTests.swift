@@ -215,7 +215,7 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertEqual(model.xMessage?.kind, .success)
         XCTAssertEqual(app.user?.dataDeletion?.xConnected, false, "the deletion dialogs' X note")
         XCTAssertEqual(app.user?.accountDeletion?.xSignIn, false)
-        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "Import's X Bookmarks card reads its status again")
+        XCTAssertEqual(app.signals.xBookmarksChanged, importRefreshes + 1, "References' X Bookmarks card reads its status again")
     }
 
     func testKeepingTheBookmarkSyncSendsNoFlag() async throws {
@@ -264,7 +264,7 @@ final class AccountModelTests: StubbedAppTestCase {
         XCTAssertEqual(app.user?.dataDeletion?.xConnected, true)
     }
 
-    // #662: "Start from your tweets" (AccountPage.tweetSeed.test.js).
+    // #662, A.202: "Fill your account from your tweets" (AccountPage.tweetSeed.test.js).
 
     func testTweetSeedRowShowsWhereTheQuestionApplies() throws {
         try signIn(["email": "a@example.com"])
@@ -280,15 +280,16 @@ final class AccountModelTests: StubbedAppTestCase {
     func testTweetSeedTextIsTheWebsText() throws {
         try signIn(["twitter_login": true, "twitter_handle": "sw", "prefilled_handle": "sw_tw"])
         XCTAssertEqual(AccountModel.tweetSeedHelp(app.user!),
-                       "With Yes, Loore brings in your public tweets as @sw_tw, keeps them private in your Loore, "
-                       + "and drafts your profile and intentions from them. With No, it brings in no more of them "
+                       "With Yes, Loore fills your account with your public tweets as @sw_tw from the Community "
+                       + "Archive, as private entries that only you can read, and drafts your profile from them. "
+                       + "With No, it brings in no more of them "
                        + "and leaves the ones it brought in out whenever it reads through your writing. What it "
                        + "already made stays: those tweets, which you can delete, and your profile and intentions, "
                        + "which Loore keeps using in replies and Glean until you edit them. Until you answer, Loore "
                        + "may still bring them in.")
         try signIn(["twitter_login": true, "twitter_handle": "sw", "prefill_consent": "yes"])
         let answered = AccountModel.tweetSeedHelp(app.user!)
-        XCTAssertTrue(answered.hasPrefix("With Yes, Loore brings in your public tweets as @sw, "))
+        XCTAssertTrue(answered.hasPrefix("With Yes, Loore fills your account with your public tweets as @sw "))
         XCTAssertFalse(answered.contains("Until you answer"))
     }
 
@@ -311,12 +312,58 @@ final class AccountModelTests: StubbedAppTestCase {
 
     func testTheCardsNoOnAPrefilledAccountPromisesNoBlankPage() throws {
         try signIn(["twitter_login": true, "prefilled_handle": "sw_tw"])
-        let noted = AccountModel.tweetSeedNoted(app.user!, answer: .no)
+        let noted = AccountModel.tweetSeedNoted(app.user!, answer: .no) ?? ""
         XCTAssertFalse(noted.contains("blank page"))
         XCTAssertTrue(noted.contains("Your profile and intentions stay, and Loore keeps using them until you edit them."))
+        XCTAssertTrue(noted.hasSuffix("You can change this on your Account page."))
         try signIn(["twitter_login": true])
         XCTAssertEqual(AccountModel.tweetSeedNoted(app.user!, answer: .no),
-                       "Noted. You'll start from a blank page — you can always seed from your tweets later, from Settings.")
+                       "Noted. You can fill your account from your tweets later, on your Account page.")
+        XCTAssertNil(AccountModel.tweetSeedNoted(app.user!, answer: .yes), "no promise after a Yes (A.202)")
+    }
+
+    // A.202: the question's words (PrefillConsentCard.test.js), asked only when
+    // Loore found the tweets.
+
+    func testThePrefillQuestionIsTheWebsText() throws {
+        XCTAssertEqual(PrefillText.heading, "Your public tweets are in the Community Archive")
+        XCTAssertEqual(PrefillText.yes, "Yes, fill my account")
+        XCTAssertEqual(PrefillText.notNow, "Not now")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true, intentions: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, together with a profile and a list of intentions Loore has drafted from them. "
+                       + "Should Loore fill your account with them?")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "bundle", profile: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, together with a profile Loore has drafted from them. Should Loore fill your "
+                       + "account with them?")
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets")),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read, and Loore drafts your profile from them. Should Loore fill your account with "
+                       + "them?")
+        XCTAssertEqual(PrefillText.accountLabel, "Fill your account from your tweets")
+        XCTAssertEqual(PrefillText.refused("nothing_found"),
+                       "Loore did not find your tweets in the Community Archive. To bring them in, upload your X "
+                       + "archive on the Import page.")
+        XCTAssertNil(PrefillText.refused(nil))
+        XCTAssertEqual(PrefillText.emptyNotice,
+                       "Your Loore is new and empty. You can bring what you have already written: an export of your "
+                       + "ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF.")
+    }
+
+    func testTheUserCarriesTheOfferTheRefusalAndTheNotice() throws {
+        try signIn(["twitter_login": true, "prefill_offer": ["state": "ask", "kind": "bundle", "profile": true,
+                                                             "intentions": false],
+                    "prefill_refused": "own_writing", "empty_account_notice": true])
+        XCTAssertEqual(app.user?.prefillOffer, PrefillOffer(state: "ask", kind: "bundle", profile: true))
+        XCTAssertTrue(app.user?.prefillOffer?.asks == true)
+        XCTAssertEqual(app.user?.prefillRefused, "own_writing")
+        XCTAssertTrue(app.user?.emptyAccountNotice == true)
+        try signIn(["twitter_login": true, "prefill_offer": ["state": "checking"]])
+        XCTAssertTrue(app.user?.prefillOffer?.checking == true)
+        XCTAssertFalse(app.user?.emptyAccountNotice == true)
+        try signIn(["twitter_login": true])
+        XCTAssertNil(app.user?.prefillOffer)
     }
 
     func testXLoginOutcomeMessages() async throws {
@@ -458,6 +505,150 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertFalse(more2)
         XCTAssertEqual(StartingPointModel.title(failed.status), "Your starting point isn't ready yet.")
         XCTAssertFalse(app.isApproved)
+    }
+
+    /// A.202: the tweets alone (no bundle): no profile to open yet; the card says
+    /// when it comes.
+    func testTheTweetsAloneOpenNoProfile() async throws {
+        try signIn(["starting_point": ["status": "preparing", "kind": "tweets"]])
+        StubURLProtocol.install { _ in
+            .json(200, #"{"starting_point":{"status":"ready","kind":"tweets","profile_later":true},"approved":true}"#)
+        }
+        app.router.workspace = .todo
+        let model = StartingPointModel(app: app, initial: "preparing", kind: "tweets")
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertEqual(model.status, "ready")
+        XCTAssertTrue(model.profileLater)
+        XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
+        XCTAssertEqual(StartingPointModel.text("ready", kind: "tweets", profileLater: true),
+                       "Your public tweets are in your Loore. Your profile is being drafted from your tweets. "
+                       + "It will be ready later today.")
+    }
+
+    /// A.202: in the no-invitation flow the wait ends at ready, at the server's
+    /// limit, or at nothing; the user is read again and nothing opens.
+    func testInTheFlowTheWaitEndsAndTheUserIsReadAgain() async throws {
+        try signIn(["starting_point": ["status": "preparing", "kind": "bundle"]])
+        StubURLProtocol.install { request in
+            switch request.url?.path ?? "" {
+            case "/api/dashboard/starting-point":
+                return .json(200, #"{"starting_point":{"status":"preparing","kind":"bundle","waited_out":true},"approved":true}"#)
+            default:
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"twitter_login":true,"starting_point":{"status":"preparing","kind":"bundle","waited_out":true}}}"#)
+            }
+        }
+        app.router.workspace = .todo
+        let model = StartingPointModel(app: app, initial: "preparing", kind: "bundle", endsWait: true)
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertTrue(model.waitEnded)
+        XCTAssertTrue(calls.contains("GET /api/dashboard/"))
+        XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint),
+                       "Your starting point is still being prepared. It will appear when it is ready.")
+        XCTAssertEqual(StartingPointModel.text("preparing", kind: "bundle", inFlow: true),
+                       "Your public tweets and the profile drafted from them are on their way into your Loore. "
+                       + "This can take a few minutes.")
+    }
+
+    func testANothingFoundSaysSo() async throws {
+        try signIn(["starting_point": ["status": "checking"]])
+        StubURLProtocol.install { _ in .json(200, #"{"starting_point":null,"approved":true,"prefill_refused":"nothing_found"}"#) }
+        let model = StartingPointModel(app: app, initial: "checking")
+        let more = await model.checkOnce()
+        XCTAssertFalse(more)
+        XCTAssertEqual(model.refused, "nothing_found")
+    }
+
+    /// A.202 review: a check that has not answered within the limit lets the
+    /// person on; a Yes that found nothing says so above the question.
+    func testAfterTheWaitTheLineThatFits() throws {
+        try signIn(["prefill_consent": "yes",
+                    "starting_point": ["status": "checking", "waited_out": true]])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Your starting point is still being prepared. It will appear when it is ready.")
+        XCTAssertFalse(app.user?.startingPoint?.keepsWaiting == true)
+        try signIn(["prefill_consent": "yes", "prefill_refused": "nothing_found"])
+        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+                       "Loore did not find your tweets in the Community Archive. To bring them in, upload your "
+                       + "X archive on the Import page.")
+        try signIn(["prefill_consent": "no", "prefill_refused": "nothing_found"])
+        XCTAssertNil(PrefillText.afterWait(app.user?.startingPoint, user: app.user))
+    }
+
+    /// A.202 review: the notice is shown once on this phone too.
+    func testTheEmptyNoticeIsMarkedSeenPerAccount() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "EmptyNoticeTests"))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        EmptyAccountNotice.markSeen(7, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(7, defaults: defaults))
+        XCTAssertFalse(EmptyAccountNotice.seenHere(8, defaults: defaults))
+        defaults.removePersistentDomain(forName: "EmptyNoticeTests")
+    }
+
+    /// Review of PR 920: a truly empty account meets the notice once; the user
+    /// is read again before it shows.
+    func testATrulyEmptyAccountMeetsTheNoticeOnce() async throws {
+        try signIn(["approved": true, "empty_account_notice": true])
+        StubURLProtocol.install { _ in
+            .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":true}}"#)
+        }
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertTrue(shown)
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        let again = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(again, "once")
+        XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")
+        try signIn(["approved": true])
+        let none = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(none, "the server does not say so")
+    }
+
+    /// Review of PR 920: the person answers the first question, writes a reply
+    /// and goes to Home. The user the app held still said the account was
+    /// empty; Home reads it again and shows nothing.
+    func testAfterTheFirstAnswerAndAReplyHomeSaysNothing() async throws {
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true,
+                    "free_period": ["state": "running", "days": 14, "source": "signup",
+                                    "question": ["text": "Q?", "pending": true]]])
+        StubURLProtocol.install { request in
+            let wrote = StubURLProtocol.requests.contains {
+                $0.httpMethod == "POST" && $0.url?.path(percentEncoded: true) == "/api/nodes/"
+            }
+            switch (request.httpMethod ?? "", request.url?.path(percentEncoded: true) ?? "") {
+            case ("POST", "/api/free-period/reflection"):
+                return .json(201, #"{"created":true,"question_node_id":12,"free_period":{"state":"running","days":14,"source":"signup","question":{"text":"Q?","node_id":12,"pending":false}}}"#)
+            case ("POST", "/api/nodes/"):
+                return .json(201, #"{"id":13,"privacy_level":"private"}"#)
+            case ("GET", "/api/dashboard/"):
+                return .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"empty_account_notice":\#(!wrote)}}"#)
+            default:
+                return .json(404, #"{"error":"No draft"}"#)
+            }
+        }
+        try await app.answerFirstQuestion(byVoice: false)
+        XCTAssertTrue(app.user?.emptyAccountNotice == true, "the app still holds the old answer")
+        let reply = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
+        await reply.start()
+        reply.content = "My first answer."
+        await reply.submit()
+        XCTAssertTrue(calls.contains("POST /api/nodes/"))
+        let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
+        XCTAssertFalse(shown, "Home: no notice")
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        XCTAssertFalse(app.user?.emptyAccountNotice == true)
+    }
+
+    /// A.202: the empty-account notice tells the server once.
+    func testTheEmptyNoticeTellsTheServer() async throws {
+        StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }
+        EmptyAccountNotice.tellServer(app)
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/empty-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
     }
 
     func testTheTextIsTheWebsText() {
@@ -697,7 +888,7 @@ final class ReadReplyTests: StubbedAppTestCase {
         """)
         XCTAssertEqual(stale.exportStale, true)
         XCTAssertTrue(ReadWindowLine.text(stale, timeZone: utc)!.hasSuffix(
-            " The newest tweets available are from 3 November; the archive's daily export has not updated since."))
+            " The newest tweets available are from November 3; the archive's daily export has not updated since."))
         let fresh = try decode(ReadWindow.self, """
         {"window_start":"2026-11-02T12:00:00Z","window_end":"2026-11-03T12:00:00Z","tweets":900,"accounts":120,"excluded":0,"export_stale":false}
         """)
@@ -713,7 +904,7 @@ final class ReadReplyTests: StubbedAppTestCase {
         "tweets":6000,"accounts":900,"excluded":0,"export_stale":true}
         """)
         XCTAssertTrue(ReadWindowLine.text(part, timeZone: utc)!.hasSuffix(
-            ": 6,000 by 900 accounts. The newest tweets available are from 3 November; the archive's daily export has not updated since."))
+            ": 6,000 by 900 accounts. The newest tweets available are from November 3; the archive's daily export has not updated since."))
     }
 
     func testCancelledLineSaysWhyToTheOwnerOnly() throws {

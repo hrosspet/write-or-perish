@@ -13,11 +13,15 @@ An intentions version has one of three kinds of writer:
 * a conversation, through the update_artifact tool (generated_by the
   reply's model or "agentic_session", tokens_used 0).
 
-The user's edit wins (Peter, 2026-10-02): an inference run does not
-replace a version the user or a conversation wrote. The admin button asks
-first and replaces only the version the admin confirmed, in the state it
-had then; the paths with no dialog (the batch poller, the backfill script,
-load_user.py) skip.
+The user's edit wins (Peter, 2026-10-02). Since A.167 every new list is
+made by one run (utils/intentions_windows) that merges the person's own
+versions into it (``is_own``, at the dates they were saved), so nothing
+of theirs is replaced and nobody is asked. A version they save while the
+run's merge is out is kept, and the run's list is not saved
+(``own_base``, ``own_moved``). The confirmation below (``may_replace``)
+still guards what the earlier one-call path left: a batch submitted
+before A.167 that the poller collects, and the backfill script, which
+skips such an account.
 
 Reads metadata and stored ciphertext only; nothing is decrypted.
 """
@@ -83,10 +87,57 @@ def may_replace(user_id, confirmed=None):
 
 
 def changed_by(version):
-    """How the user's version came about, for the admin dialog: "user" (an
-    edit), "revert" (an earlier version restored) or "conversation"."""
+    """How the user's version came about: "user" (an edit), "revert" (an
+    earlier version restored) or "conversation"."""
     if version.generated_by in ("user", "manual"):
         return "user"
     if version.generated_by == "revert":
         return "revert"
     return "conversation"
+
+
+# ── The person's own versions (A.167) ───────────────────────────────────
+
+def own_versions_possible(user):
+    """Whether a person or a conversation with one can have written a
+    version of this account's list: someone signed in to it once
+    (profile_providers.never_signed_in). An account nobody ever signed in
+    to (a prepared one) has none of its own: a list there without its
+    token count was loaded with the account (a bundle), not written by a
+    person."""
+    from backend.utils.profile_providers import never_signed_in
+    return user is not None and not never_signed_in(user)
+
+
+def is_own(version):
+    """Whether a version of an account where a person can write
+    (``own_versions_possible``) is the person's own: written, edited or
+    restored by them, or written in a conversation with them. Every
+    version without the tokens an inference run records."""
+    return not is_inferred(version)
+
+
+def own_versions(user):
+    """The account's live versions of the list that are the person's
+    own, oldest first. Metadata only."""
+    if not own_versions_possible(user):
+        return []
+    return [v for v in UserArtifact.live().filter_by(
+        user_id=user.id, kind=KIND).order_by(
+        UserArtifact.created_at.asc(), UserArtifact.id.asc()).all()
+        if is_own(v)]
+
+
+def own_base(user):
+    """What the person's own versions are now, for a run's merge to keep:
+    the newest one's id and the digest of its stored text
+    (``confirmation``), or None when there is none. A version saved
+    since, or an in-place edit of this one, changes it."""
+    mine = own_versions(user)
+    return confirmation(mine[-1]) if mine else None
+
+
+def own_moved(user, base):
+    """Whether the person saved a version of their list (or edited theirs
+    in place) since ``base`` (``own_base``) was read."""
+    return own_base(user) != base

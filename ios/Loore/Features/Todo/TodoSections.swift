@@ -13,6 +13,10 @@ enum TodoSections {
         /// floor(indent / 2), indent counted in whitespace characters.
         var depth: Int
         var children: [Item]
+        /// A checkbox item's line: its key and which of the lines with that
+        /// key it is (`MarkdownEdits.checklistLines`), so a tick or "+" changes
+        /// only this item when others have the same text. nil for a plain item.
+        var line: MarkdownEdits.LineRef? = nil
     }
 
     struct Section: Equatable, Sendable {
@@ -28,8 +32,10 @@ enum TodoSections {
     static func parse(_ content: String?) -> [Section] {
         guard let content, !content.isEmpty else { return [] }
         var sections: [Section] = []
+        let checklist = Dictionary(MarkdownEdits.checklistLines(content).map { ($0.index, $0) },
+                                   uniquingKeysWith: { first, _ in first })
 
-        for line in content.jsLines {
+        for (lineIndex, line) in content.jsLines.enumerated() {
             if let heading = JSRegex.firstMatch(line, Pattern.heading), let title = heading[1] {
                 sections.append(Section(title: title.jsTrimmed, items: []))
                 continue
@@ -42,8 +48,13 @@ enum TodoSections {
             let depth = (match[1] ?? "").jsLength / 2
             let item: Item
             if let checkbox {
-                item = Item(checked: checkbox[2] != " ", text: (checkbox[3] ?? "").jsTrimmed, raw: line,
-                            depth: depth, children: [])
+                let text = (checkbox[3] ?? "").jsTrimmed
+                // The same pattern as `checklistLines`, so the line is there.
+                let ref = checklist[lineIndex].map {
+                    MarkdownEdits.LineRef(key: $0.key, occurrence: $0.occurrence, count: $0.count)
+                } ?? MarkdownEdits.LineRef(key: MarkdownEdits.stripInlineMarkdown(text).jsTrimmed)
+                item = Item(checked: checkbox[2] != " ", text: text, raw: line,
+                            depth: depth, children: [], line: ref)
             } else {
                 item = Item(checked: nil, text: (match[2] ?? "").jsTrimmed, raw: line, depth: depth, children: [])
             }

@@ -365,6 +365,12 @@ def _load_shell():
     return _shell_cache["html"]
 
 
+def app_shell():
+    """The web app's page as nginx serves it for any app route: the built
+    index.html unchanged, its generic title and tags included."""
+    return _load_shell()
+
+
 # Default tags in the shell that per-route metadata replaces. CRA's build
 # minifies index.html (comments are stripped), so surgery targets the tags
 # themselves rather than marker comments.

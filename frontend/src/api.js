@@ -61,6 +61,21 @@ api.interceptors.response.use(
         // Ignore — CustomEvent unavailable.
       }
     }
+    // First letters (#849): the account's free period has not started, and
+    // the call was outside its letter and its first reflection (or a write
+    // after the reflection's limit, `reason: first_reflection_limit`). The
+    // dialog that starts the period opens (App, FreePeriodGate): the
+    // backstop to the pages App keeps from such an account.
+    if (error.response && error.response.status === 402 &&
+        data && data.error === "free_period_not_started") {
+      try {
+        window.dispatchEvent(new CustomEvent("loore:free-period-not-started", {
+          detail: { reason: data.reason || null, message: data.message },
+        }));
+      } catch (e) {
+        // Ignore — CustomEvent unavailable.
+      }
+    }
     // Payments on (#438): a reply refused for an account without AI
     // replies raises SubscriptionBanner, which links to Settings.
     if (error.response && error.response.status === 402 &&

@@ -9,7 +9,8 @@ placeholder. At LLM-call time it renders as up to two parts:
   SEMANTIC_SEARCH_AGENTIC env killswitch (defaulting on);
 * the saved-references paragraph — appended only when the node owner has
   the "External references" toggle on (Account page,
-  User.external_content_enabled, default off), so the model never reasons
+  User.external_content_enabled; on for new accounts while
+  EXTERNAL_REFERENCES_DEFAULT_ON is on), so the model never reasons
   about a corpus the search will not return.
 
 Both prompt-render paths (render_system_message and the generation loop)
@@ -20,6 +21,16 @@ display routes can import it without pulling in the Celery task module.
 """
 
 EXTERNAL_GUIDANCE_PLACEHOLDER = "{external_content_guidance}"
+
+# The Saved References Digest's artifact kind (tasks/external_digest
+# DIGEST_KIND, kept here so the prompt code need not import that task
+# module). The chat model sees it in the artifacts index, and reads or
+# writes it, only while external_references_switch_on (the user's switch
+# alone: the SEMANTIC_SEARCH_AGENTIC killswitch does not hide it).
+REFERENCES_DIGEST_KIND = "external_digest"
+REFERENCES_DIGEST_OFF_ERROR = (
+    "The user has switched External references off, so the Saved "
+    "References Digest is not available.")
 
 ARCHIVE_GUIDANCE_TEXT = """## Archive search
 
@@ -74,15 +85,21 @@ def archive_search_enabled(config):
     return bool(config.get("SEMANTIC_SEARCH_AGENTIC", True))
 
 
+def external_references_switch_on(user_id):
+    """The user's own "External references" switch (Account page), without
+    the env killswitch."""
+    from backend.models import User
+    owner = User.query.get(user_id)
+    return bool(owner and owner.external_content_enabled)
+
+
 def external_references_enabled_for_user(config, user_id):
     """Env killswitch AND the user's own "External references" opt-in.
     Constant per user per environment, so both prompt-render paths stay
     byte-identical between the pre-warm and generation."""
-    from backend.models import User
     if not archive_search_enabled(config):
         return False
-    owner = User.query.get(user_id)
-    return bool(owner and owner.external_content_enabled)
+    return external_references_switch_on(user_id)
 
 
 def render_external_guidance(config, user_id):

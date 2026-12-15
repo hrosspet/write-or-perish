@@ -40,28 +40,44 @@ def _updates_enabled():
     return current_app.config.get("DEV_UPDATES_V1", True)
 
 
+def _model_display_name(model_id):
+    """The name the apps show for *model_id* (SUPPORTED_MODELS'
+    display_name, else the id itself), or None without one."""
+    if not model_id:
+        return None
+    model_cfg = current_app.config["SUPPORTED_MODELS"].get(model_id) or {}
+    return model_cfg.get("display_name", model_id)
+
+
 def _serialize_response(resp):
     """The user's own view of their poll response (drafts included —
-    they're private to the user)."""
+    they're private to the user). ``generated_by_name``: the model that
+    wrote the draft in the form, by the name the apps show; the "Drafted
+    by" line names it (the first-visit stories, 2026-12-14), not the model
+    a new draft would use now."""
     if resp is None:
         return None
     return {
         "status": resp.status,
         "content": resp.get_content(),
         "generated_by": resp.generated_by,
+        "generated_by_name": _model_display_name(resp.generated_by),
         "draft_requested_at": iso_utc(resp.draft_requested_at),
         "sent_at": iso_utc(resp.sent_at),
     }
 
 
-def _poll_draft_terms(poll):
+def _poll_draft_terms(poll, user):
     """What the user is consenting to in opt-in 1 — shown BEFORE they
-    ask for a draft."""
-    model_id = (poll.model_id
-                or current_app.config.get("DEFAULT_LLM_MODEL"))
-    model_cfg = current_app.config["SUPPORTED_MODELS"].get(model_id, {})
+    ask for a draft. The model is the one that would draft for this user
+    (llm_nodes.poll_draft_model: the poll's model on the user's own
+    provider, else the user's own model); None when no draft would be
+    made for them (the apps then say "the AI", and a draft asked for ends
+    as 'draft_failed')."""
+    from backend.utils.llm_nodes import poll_draft_model
+    model_id = poll_draft_model(poll.model_id, user)
     return {
-        "model": model_cfg.get("display_name", model_id),
+        "model": _model_display_name(model_id),
         "data_source": poll.data_source,
     }
 
@@ -106,7 +122,7 @@ def _pending_polls_for(user):
             "id": poll.id,
             "question": poll.question,
             "created_at": iso_utc(poll.created_at),
-            "draft_terms": _poll_draft_terms(poll),
+            "draft_terms": _poll_draft_terms(poll, user),
             "response": _serialize_response(resp),
         })
     return pending
@@ -253,7 +269,7 @@ def get_poll(poll_id):
         "id": poll.id,
         "question": poll.question,
         "active": poll.active,
-        "draft_terms": _poll_draft_terms(poll),
+        "draft_terms": _poll_draft_terms(poll, current_user),
         "response": _serialize_response(resp),
     }), 200
 

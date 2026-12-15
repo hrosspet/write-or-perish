@@ -1,5 +1,9 @@
 """The signed-in user's subscription (#438): what it is, Checkout, the
-customer portal. Every route answers 404 while PAYMENTS_ENABLED is off.
+customer portal. Every route answers 404 while PAYMENTS_ENABLED is off,
+also while the Beta's rules apply before the payment provider is live
+(FREE_PERIODS_ENABLED): each one asks whether a payment can be taken now
+(utils/subscriptions.payments_enabled), and the clients then show no way
+to pay.
 
 Only the web's Settings page calls these. The iPhone app shows the state
 from the user object and offers no way to buy (Peter, 2026-11-12).

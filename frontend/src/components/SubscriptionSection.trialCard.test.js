@@ -1,6 +1,8 @@
-// One trial per card (#697): a trial whose card had one on another account
-// was cancelled before anything was charged. The page says so plainly, and
-// that subscribing without a trial is possible.
+// No card trial (Peter, 2026-12-14: "we decided against card before the
+// free period"). An account in state "none" that sees the levels (a
+// trial's card refused before, its own trial used, a letter declined) is
+// told that the first payment is due at checkout, and nothing about a
+// trial: the server never offers one (trial_available is always false).
 let mockUserCtx;
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => mockUserCtx,
@@ -19,7 +21,7 @@ jest.mock('../api', () => ({
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import SubscriptionSection, { TRIAL_CARD_REFUSED_TEXT } from './SubscriptionSection';
+import SubscriptionSection, { FIRST_PAYMENT_AT_CHECKOUT_TEXT } from './SubscriptionSection';
 
 const LEVELS = [
   { level: 'standard', amount_cents: 3000, currency: 'usd' },
@@ -40,17 +42,23 @@ const renderWith = async (s) => {
   await screen.findByText('Standard');
 };
 
-test('the card had a trial elsewhere: said plainly, the levels still offered', async () => {
+test('the card had a trial elsewhere before: the first payment at checkout, no trial named', async () => {
   await renderWith(sub());
-  expect(screen.getByText(TRIAL_CARD_REFUSED_TEXT)).toBeInTheDocument();
-  expect(TRIAL_CARD_REFUSED_TEXT).toMatch(/already been used for a free trial/);
-  expect(TRIAL_CARD_REFUSED_TEXT).toMatch(/subscribe without one/);
+  expect(screen.getByText(FIRST_PAYMENT_AT_CHECKOUT_TEXT)).toBeInTheDocument();
+  expect(FIRST_PAYMENT_AT_CHECKOUT_TEXT).toBe('The first payment is due at checkout.');
   expect(screen.getByText('Supporter')).toBeInTheDocument();
-  expect(screen.queryByText(/This account's free trial was used/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/trial/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/card is charged/)).not.toBeInTheDocument();
 });
 
-test("control: the account's own trial used, the old text", async () => {
+test("the account's own trial used: the same sentence", async () => {
   await renderWith(sub({ trial_card_refused: false }));
-  expect(screen.getByText(/This account's free trial was used/)).toBeInTheDocument();
-  expect(screen.queryByText(TRIAL_CARD_REFUSED_TEXT)).not.toBeInTheDocument();
+  expect(screen.getByText(FIRST_PAYMENT_AT_CHECKOUT_TEXT)).toBeInTheDocument();
+  expect(screen.queryByText(/free trial was used/)).not.toBeInTheDocument();
+});
+
+test('trial_available from an older server is not read: no free days are promised', async () => {
+  await renderWith(sub({ trial_card_refused: false, trial_available: true }));
+  expect(screen.getByText(FIRST_PAYMENT_AT_CHECKOUT_TEXT)).toBeInTheDocument();
+  expect(screen.queryByText(/days are free/)).not.toBeInTheDocument();
 });

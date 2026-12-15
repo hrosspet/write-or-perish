@@ -21,14 +21,12 @@ struct ReadWindowLine: View {
 
     /// Web `staleExportNote` (#688): the archive had nothing newer than the window's end
     /// when the read was made (`export_stale`, set by the server past 36 hours). The
-    /// newest tweet is `newestAt`: a read of part of the day (#717) ends earlier.
+    /// newest tweet is `newestAt`: a read of part of the day (#717) ends earlier. The day
+    /// month first, "November 3" (the web's `formatMonthDay`).
     static func staleExportNote(_ w: ReadWindow, timeZone: TimeZone = .current) -> String? {
         guard w.exportStale == true, let end = w.newestAt ?? w.windowEnd else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "d MMMM"
-        return "The newest tweets available are from \(formatter.string(from: end)); the archive's daily export has not updated since."
+        let day = LooreDateFormat.monthDay(end, timeZone: timeZone)
+        return "The newest tweets available are from \(day); the archive's daily export has not updated since."
     }
 
     /// `Number(n || 0).toLocaleString('en-US')`.
