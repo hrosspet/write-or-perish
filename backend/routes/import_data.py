@@ -2123,7 +2123,8 @@ def _parse_tweet_ts(raw_ts):
 
 def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                          privacy_level, ai_usage, on_deleted, *, provenance,
-                         batch_size=500, on_progress=None):
+                         batch_size=500, on_progress=None,
+                         settings_to_matched=True):
     """Create nodes for analyzed tweets. Runs inside the Celery import
     task (backend/tasks/imports.py); ``rows`` is any iterable of compact
     tweet rows sorted by created_at (the analyze step sorts the stash).
@@ -2137,6 +2138,12 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     never holds one giant transaction, and reports ``done`` rows through
     ``on_progress`` after each batch. Dedup/restore/skip semantics are the
     same as the other importers (see _load_source_key_index).
+
+    ``settings_to_matched=False`` (a pre-fill, Loore's own fetch): tweets
+    the account already holds keep their settings. Re-importing is how a
+    person changes their mind about AI usage (_apply_settings_to_skipped),
+    but a fetch nobody chose settings for must not set a tweet the person
+    marked None to Chat, nor one at Train to Chat.
 
     Returns the dict the frontend renders as the import result.
     """
@@ -2276,7 +2283,8 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                            if i not in withheld_claimed]
         claimed_updated = _apply_settings_to_skipped(
             sorted(withheld_claimed), ai_usage)
-    nodes_updated = claimed_updated + matched.apply(ai_usage, changes=changes)
+    nodes_updated = claimed_updated + (
+        matched.apply(ai_usage, changes=changes) if settings_to_matched else 0)
     nodes_skipped -= nodes_updated
     db.session.commit()
     if on_progress:

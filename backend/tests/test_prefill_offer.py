@@ -8,10 +8,12 @@ Archive side (the export, its API) is in test_prefill_offer_archive.py.
 """
 from datetime import datetime, timedelta
 
+import pytest
+
 from backend.tests.test_prefill_bundles import (  # noqa: F401
     Node, User, _bundle, _login, _put_bundle, _entry, _run_until_done,
     _x_user, _yes, db, pb, pbl, world)
-from backend.models import PrefillOffer
+from backend.models import PrefillBundleLoad, PrefillOffer, UserProfile
 from backend.tests.test_first_question_thread_prefill import (
     answer_the_first_question as _answer_the_first_question)
 from backend.utils import community_archive as ca
@@ -48,10 +50,11 @@ def _no_archive(monkeypatch):
 
 def test_real_writing_still_refuses_the_bundle_and_the_person_is_told(world, monkeypatch):
     """Writing the person brought to the account outside that thread
-    keeps the protection: the Yes is refused, nothing is loaded, and the
-    who-am-I and the progress poll say why ("own_writing"), so the
-    screens tell the person instead of saying nothing. The question is
-    not asked to such an account at all."""
+    keeps the protection: the Yes is refused, nothing is loaded. Where the
+    Community Archive cannot be asked (no export, no key), the tweets
+    alone do not come either: the who-am-I and the progress poll say why
+    ("own_writing"), so the screens tell the person instead of saying
+    nothing, and the question is not asked to such an account at all."""
     _bundle(world, monkeypatch)
     _no_archive(monkeypatch)
     prod = world.prod()
@@ -82,6 +85,132 @@ def test_real_writing_still_refuses_the_bundle_and_the_person_is_told(world, mon
         _login(client, user_id)
         client.put("/api/dashboard/user", json={"prefill_consent": "no"})
         assert _me(client, user_id)["prefill_refused"] is None
+
+
+# ── The tweets alone instead of a refused bundle ─────────────────────────
+# Peter, 2026-12-15: "when a bundle is refused for own writing, fetch the
+# tweets alone. It gives the person what they said yes to, and their own
+# profile stays untouched." The fetch itself is in
+# test_prefill_offer_archive.py.
+
+def _archive_holds(monkeypatch, held=True):
+    """The cached export answers for the X id; no key, no network."""
+    monkeypatch.setattr(po, "archive_reachable", lambda: True)
+    monkeypatch.setattr(ca, "v1_enabled", lambda: False)
+    monkeypatch.setattr(ca, "snapshot_holds_account", lambda *a, **k: held)
+
+
+def test_own_writing_gets_the_tweets_alone_instead_of_the_bundle(world, monkeypatch):
+    """The check finds the bundle and asks the archive too; the account
+    holds writing of its own, so the question is the tweets alone's, and
+    the Yes sends their fetch and nothing of the bundle: no load, no
+    profile or intentions, no merge, no model. Nobody is told about a
+    refusal."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        _own_entry(user_id)
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "bundle"
+        offer = PrefillOffer.query.one()
+        assert (offer.status, offer.archive_source) == ("bundle", "export")
+        assert _me(client, user_id)["prefill_offer"] == {
+            "state": "ask", "kind": "tweets", "profile": False,
+            "intentions": False, "has_profile": False}
+        _login(client, user_id)
+        me = _yes(client).get_json()["user"]
+        assert world.fills == [offer.id]
+        assert world.dispatched == [] and world.merges == []
+        assert world.calls == []
+        assert PrefillBundleLoad.query.count() == 0
+        assert UserProfile.query.filter_by(user_id=user_id).count() == 0
+        assert (me["starting_point"]["status"],
+                me["starting_point"]["kind"]) == ("preparing", "tweets")
+        assert me["prefill_refused"] is None
+
+
+@pytest.mark.parametrize("check_first", [False, True])
+def test_a_yes_before_the_check_answered_gets_the_tweets_alone_too(
+        world, monkeypatch, check_first):
+    """The Account page's Yes while the check still runs: the bundle path
+    starts as it always did and is refused for the own writing; the
+    person is not told so while the check may still bring the tweets,
+    and the check's answer sends their fetch, whichever ends first."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        _own_entry(user_id)
+        client = prod.test_client()
+        _me(client, user_id)               # the check is sent
+        _login(client, user_id)
+        _yes(client)
+        (load_id,) = world.dispatched
+        if check_first:
+            assert po.run_check(world.checks[0]) == "bundle"
+        assert _run_until_done(load_id) == "refused"
+        if not check_first:
+            me = _me(client, user_id)
+            assert me["prefill_refused"] is None
+            assert me["starting_point"]["status"] == "checking"
+            assert po.run_check(world.checks[0]) == "bundle"
+        offer = PrefillOffer.query.one()
+        assert world.fills == [offer.id]
+        me = _me(client, user_id)
+        assert me["prefill_refused"] is None
+        assert (me["starting_point"]["status"],
+                me["starting_point"]["kind"]) == ("preparing", "tweets")
+        assert world.merges == [] and world.calls == []
+        assert Node.query.filter_by(human_owner_id=user_id,
+                                    provenance="prefill_ca").count() == 0
+
+
+def test_without_own_writing_the_bundle_loads_though_the_archive_has_the_tweets(
+        world, monkeypatch):
+    """Nothing changes for an account without writing of its own: the
+    bundle is asked about and loads, and no fetch is sent."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "bundle"
+        assert _me(client, user_id)["prefill_offer"]["kind"] == "bundle"
+        _login(client, user_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "done"
+        assert world.fills == []
+        assert Node.query.filter_by(human_owner_id=user_id,
+                                    provenance="prefill_ca").count() == 7
+        assert UserProfile.query.filter_by(user_id=user_id).count() > 0
+
+
+def test_own_writing_and_no_tweets_in_the_archive_keep_the_sentence(world, monkeypatch):
+    """The archive is asked and does not hold the tweets: nothing is
+    asked, and a Yes from the Account page is refused for the own writing
+    and the person told so, as before; nothing is fetched."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch, held=False)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        _own_entry(user_id)
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "bundle"
+        assert PrefillOffer.query.one().archive_source == "none"
+        assert _me(client, user_id)["prefill_offer"] is None
+        _login(client, user_id)
+        _yes(client)
+        assert _run_until_done(world.dispatched[-1]) == "refused"
+        assert world.fills == []
+        assert _me(client, user_id)["prefill_refused"] == "own_writing"
 
 
 # ── The check before the question ────────────────────────────────────────

@@ -4160,7 +4160,8 @@ class PrefillOffer(db.Model):
     """What Loore found for a person who signed in with X, before it asks
     them whether to fill their account from their public tweets (A.202,
     backend/utils/prefill_offer.py; docs/PREFILL-BUNDLES.md), and the fill
-    from the Community Archive that a Yes starts when there is no bundle.
+    from the Community Archive that a Yes starts when there is no bundle,
+    or when the account's own writing refuses the bundle.
 
     The check (``status``): "checking" while it runs, then "bundle" (the
     lab prepared material for the X id: tweets and a profile, perhaps
@@ -4171,7 +4172,14 @@ class PrefillOffer(db.Model):
     manifest, an exclusion, a row of the archive's export or one page of
     one tweet of its API, of which nothing is kept.
 
-    The fill (``fill_status``, case "tweets" only; a bundle is loaded by
+    ``archive_source``, for a bundle: whether the Community Archive holds
+    the X id's tweets too ("export" or "api"), does not ("none"), or could
+    not be asked (None; also a check made before this column). An account
+    with writing of its own gets the tweets alone from there instead of
+    the bundle (Peter, 2026-12-15).
+
+    The fill (``fill_status``; case "tweets", and the tweets alone for a
+    bundle refused for the account's own writing; a bundle is loaded by
     PrefillBundleLoad): None, "queued", "running", "done", "none" (the
     archive had no own tweets after all), "stopped" (a no, AI usage None,
     the account deactivated or deleted meanwhile) or "failed".
@@ -4192,6 +4200,7 @@ class PrefillOffer(db.Model):
     bundle_intentions = db.Column(db.Boolean, nullable=False, default=False,
                                   server_default=db.text("false"))
     error = db.Column(db.String(64), nullable=True)
+    archive_source = db.Column(db.String(16), nullable=True)
     checked_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     found_at = db.Column(db.DateTime, nullable=True)
