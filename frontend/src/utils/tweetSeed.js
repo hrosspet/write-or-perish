@@ -46,7 +46,8 @@ export const PREFILL_LATER = "You can change your answer later on your Account p
 
 // The server's `prefill_offer` when the question is to be asked: kind
 // "bundle" (the lab drafted a profile, perhaps intentions) or "tweets"
-// (the archive has the tweets; the profile is drafted from them here).
+// (the archive has the tweets; the profile is drafted from them here, or,
+// with `has_profile`, the account's profile is updated with them).
 export function prefillAsks(user) {
   const offer = user && user.prefill_offer;
   return !!(offer && offer.state === "ask");
@@ -67,6 +68,13 @@ export function prefillQuestionBody(offer) {
   if (offer && offer.kind === "bundle" && offer.profile) {
     return `${START}, together with a profile Loore has drafted from them. ${ASK}`;
   }
+  // The tweets alone into an account that has a profile already (it holds
+  // writing of its own, so a bundle gave way to the tweets alone; Peter,
+  // 2026-12-15): the profile's normal update after an import reads them
+  // with the rest of the writing. A draft of the words, to be reworded.
+  if (offer && offer.has_profile) {
+    return `${START}, and Loore updates your profile with them. ${ASK}`;
+  }
   return `${START}, and Loore drafts your profile from them. ${ASK}`;
 }
 
@@ -84,7 +92,9 @@ export function tweetSeedNoted(user, answer) {
 }
 
 // A Yes that brought nothing in, said where the person gave it (the
-// server's `prefill_refused`).
+// server's `prefill_refused`). "own_writing": a bundle refused for the
+// account's own writing, and the tweets alone could not come instead
+// either (the Community Archive does not hold them, or cannot be asked).
 export function prefillRefusedText(code) {
   if (code === "own_writing") {
     return "Your account already holds your own writing, so Loore did not fill it from the Community Archive. To bring in your tweets, upload your X archive on the Import page.";

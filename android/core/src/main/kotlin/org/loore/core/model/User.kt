@@ -309,13 +309,15 @@ data class StartingPoint(
  * `prefill_offer` in the user (A.202): asked only when Loore found the
  * person's tweets. `state` "checking" (still looking, a few seconds) or
  * "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
- * intentions) or "tweets".
+ * intentions) or "tweets" ([hasProfile]: the account has a profile already,
+ * which the tweets update rather than draft).
  */
 data class PrefillOffer(
     val state: String,
     val kind: String? = null,
     val profile: Boolean = false,
     val intentions: Boolean = false,
+    val hasProfile: Boolean = false,
 ) {
     val asks: Boolean get() = state == "ask"
     val checking: Boolean get() = state == "checking"
@@ -323,7 +325,10 @@ data class PrefillOffer(
     companion object {
         fun from(o: JsonObject): PrefillOffer? {
             val state = o.string("state") ?: return null
-            return PrefillOffer(state, o.string("kind"), o.bool("profile", false), o.bool("intentions", false))
+            return PrefillOffer(
+                state, o.string("kind"), o.bool("profile", false), o.bool("intentions", false),
+                o.bool("has_profile", false),
+            )
         }
     }
 }
