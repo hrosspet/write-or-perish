@@ -7,7 +7,10 @@ import {
   FileReadError,
   FILE_READ_MESSAGE,
   NOTES_IMPORT_ACCEPT,
+  DOCUMENTS_OWN_WRITING_LEAD,
+  DOCUMENTS_OWN_WRITING_TAIL,
   describeAnalyzeError,
+  isSingleDocument,
   isSingleTextFile,
   localFileError,
 } from "../utils/docxUpload";
@@ -335,12 +338,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   // page so the new nodes appear.
   const [importResult, setImportResult] = useState(null);
 
-  // An analyzed PDF (always a single upload). Everything imported here is
-  // the person's own writing (Peter, 2026-12-10), so a PDF goes in as
-  // "mine"; a PDF by someone else is saved on the References page.
-  const pdfFile = importFiles?.files?.find((f) => f.source_format === "pdf") || null;
-  const hasPdf = !!pdfFile;
-
   // Backdrop/Escape dismiss for the confirm-dialog modals: ignored while
   // a request is in flight or while a prompt modal is stacked on top
   // (Escape would otherwise close both layers at once).
@@ -424,12 +421,17 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       },
     })
       .then((response) => {
+        setUploadPercent(null);
+        // One document (not an archive): imported at once, no dialog.
+        if (isSingleDocument(picked)) {
+          confirmNotesImport(response.data.files, null);
+          return;
+        }
         setImportFiles(response.data);
         setImportAiUsage(accountAiUsage);
         setShowImportDialog(true);
         setImporting(false);
         setImportStage(null);
-        setUploadPercent(null);
       })
       .catch((err) => {
         console.error("Error analyzing import file:", err);
@@ -440,8 +442,13 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       });
   };
 
-  const handleConfirmImport = (onDeleted) => {
-    if (!importFiles) return;
+  // The Markdown, Word or PDF confirm. `choices` are the dialog's (an
+  // archive): Import Type, Date Ordering and the AI usage shown. Without
+  // them (one document, no dialog) none is sent: the entry is private and
+  // the server gives it the account's AI usage, so an account at None
+  // sends nothing to a model. The restore-or-skip question still comes
+  // up when the file matches an entry the person deleted.
+  const confirmNotesImport = (files, choices, onDeleted) => {
     if (confirmInFlight.current) return;
     confirmInFlight.current = true;
 
@@ -449,14 +456,17 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
     setImportStage("importing");
     setError("");
     api.post("/import/confirm", {
-      files: importFiles.files,
-      import_type: importType,
-      date_ordering: dateOrdering,
+      files,
+      ...(choices ? {
+        import_type: choices.importType,
+        date_ordering: choices.dateOrdering,
+        ai_usage: choices.aiUsage,
+      } : {}),
       privacy_level: "private",
-      ai_usage: importAiUsage,
-      // The server asks every PDF whose writing it is; here it is the
-      // person's own.
-      ...(hasPdf ? { whose_writing: "mine" } : {}),
+      // The server asks every PDF whose writing it is; everything imported
+      // here is the person's own (Peter, 2026-12-10). A PDF by someone
+      // else is saved on the References page.
+      ...(files.some((f) => f.source_format === "pdf") ? { whose_writing: "mine" } : {}),
       ...(onDeleted ? { on_deleted: onDeleted } : {})
     })
       .then((response) => {
@@ -473,12 +483,19 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       })
       .catch((err) => {
         confirmInFlight.current = false;
-        if (handleDeletedConflict(err, handleConfirmImport)) return;
+        if (handleDeletedConflict(err, (choice) => confirmNotesImport(files, choices, choice))) return;
         console.error("Error importing data:", err);
         setError(err.response?.data?.error || "Error importing data. Please try again.");
         setImporting(false);
         setImportStage(null);
       });
+  };
+
+  const handleConfirmImport = (onDeleted) => {
+    if (!importFiles) return;
+    confirmNotesImport(importFiles.files, {
+      importType, dateOrdering, aiUsage: importAiUsage,
+    }, onDeleted);
   };
 
   const handleCancelImport = () => {
@@ -923,12 +940,26 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               )}
             </>
           )}
-          <button
-            onClick={closeImportResult}
-            style={primaryBtnStyle}
-          >
-            OK
-          </button>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+            {/* One file: the way to its entry (a full load, as OK's reload). */}
+            {importResult.entry_id && (
+              <a
+                href={`/node/${importResult.entry_id}`}
+                onClick={() => {
+                  if (importResult.ask_both_providers) noteBothProvidersLater();
+                }}
+                style={{ ...primaryBtnStyle, textDecoration: "none", display: "inline-block" }}
+              >
+                Open the entry
+              </a>
+            )}
+            <button
+              onClick={closeImportResult}
+              style={importResult.entry_id ? cancelBtnStyle : primaryBtnStyle}
+            >
+              OK
+            </button>
+          </div>
         </ModalShell>
       )}
 
@@ -1018,6 +1049,20 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                   Import Markdown, Word (.docx) or PDF
                   <input type="file" accept={NOTES_IMPORT_ACCEPT} onChange={handleImportFile} style={{ display: "none" }} />
                 </label>
+                {/* One document is imported as soon as it is picked, so
+                    whose writing it is gets said before the pick. The
+                    Import page's intro says it there (inline). */}
+                {!inline && (
+                  <p data-testid="documents-own-writing" style={{
+                    fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
+                    lineHeight: 1.5, color: "var(--text-muted)", margin: "0 0 0.2rem",
+                    textAlign: "center",
+                  }}>
+                    {DOCUMENTS_OWN_WRITING_LEAD}
+                    <a href="/references" style={{ color: "var(--accent)" }}>References</a>
+                    {DOCUMENTS_OWN_WRITING_TAIL}
+                  </p>
+                )}
                 <label style={importLabelStyle}>
                   Import Tweets
                   <input type="file" accept=".zip" onChange={handleTwitterImportFile} style={{ display: "none" }} />
@@ -1129,24 +1174,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                 ))}
               </ul>
             </div>
-          )}
-
-          {hasPdf && (
-            <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              {pdfFile.pages} page{pdfFile.pages !== 1 ? "s" : ""}
-              {pdfFile.chapters > 0 ? `, ${pdfFile.chapters} chapters from its bookmarks` : ""}
-            </p>
-          )}
-
-          {/* Said where the person confirms: the PDF goes in as their own
-              writing, and the page for one written by someone else. */}
-          {hasPdf && (
-            <p data-testid="pdf-own-writing" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              Loore imports this PDF as your own writing. If someone else
-              wrote it, save it on{" "}
-              <a href="/references#pdf" style={{ color: "var(--accent)" }}>References</a>{" "}
-              instead.
-            </p>
           )}
 
           <div style={{ marginTop: "15px", marginBottom: "15px" }}>
