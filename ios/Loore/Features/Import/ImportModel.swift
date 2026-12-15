@@ -446,9 +446,9 @@ final class ImportModel {
         direct = false
     }
 
-    /// The PDF sentence's "References": nothing is imported, the dialog closes,
-    /// and so does a sheet that holds the importer (Welcome's, `close`), then
-    /// References opens once the dialog's cover has gone.
+    /// The documents sentence's "References" (Welcome's sheet): nothing is
+    /// imported, the sheet that holds the importer closes (`close`), then
+    /// References opens once its cover has gone.
     func leaveForReferences(close: (() -> Void)?, open: @escaping @MainActor () -> Void) {
         cancel()
         close?()
