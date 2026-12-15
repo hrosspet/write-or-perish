@@ -104,3 +104,25 @@ export const STILL_PREPARING = "Your starting point is still being prepared. It 
 // The empty account (Home, once).
 export const EMPTY_NOTICE = "Your Loore is new and empty. You can bring what you have already written: an export of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF.";
 export const EMPTY_NOTICE_LINK = "Import";
+
+// ── A prepared account whose owner got no letter (Peter, 15 December
+// 2026: "yes pls" to "one sentence shown once to such a person, saying that
+// Loore started their account from their public tweets and that they can
+// remove them on the Account page"). Home, once (PreparedAccountNotice);
+// the server's `prepared_account_notice` says what Loore drafted, which
+// picks the sentence. An invited person is not told: their letter did.
+const PREPARED_START = "Loore started your account from your public tweets";
+const PREPARED_REST = 'so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+
+export function preparedNoticeText(notice) {
+  if (notice && notice.profile && notice.intentions) {
+    return `${PREPARED_START} and drafted a profile and a list of intentions from them, ${PREPARED_REST}`;
+  }
+  if (notice && notice.profile) {
+    return `${PREPARED_START} and drafted a profile from them, ${PREPARED_REST}`;
+  }
+  return `${PREPARED_START}, ${PREPARED_REST}`;
+}
+
+export const PREPARED_NOTICE_LINK = "Account";
+export const PREPARED_NOTICE_DISMISS = "Got it";

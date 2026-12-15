@@ -681,3 +681,95 @@ def mark_empty_notice_seen(user):
     if user.empty_notice_seen_at is None:
         user.empty_notice_seen_at = _now()
         db.session.commit()
+
+
+# ── The prepared account without a letter (Peter, 15 December 2026) ───────
+
+def had_letter(user):
+    """Whether a letter of the first letters told the person that Loore
+    prepared their account (Peter, 2026-12-15: "she was already told in
+    the invitation letter"): an invitation bound to the account (accepted
+    by it, in any state since: declined or closed afterwards included), or
+    one for its X account (its X id, else the handle of its last X
+    sign-in, as cohort.invitation_is_for matches it) that is still open,
+    that the person declined ("Not for me" needs the invited X account
+    signed in, so they read it), or that was opened before the founder
+    closed it. Not a letter: an invitation the founder closed before
+    anyone opened its link (first_opened_at, which the founder's own
+    visits do not set). Ids, handles and times only."""
+    from sqlalchemy import and_, or_
+    from backend.models import CohortInvitation as Inv
+    whose = [Inv.user_id == user.id]
+    if user.twitter_id:
+        whose.append(Inv.x_id == str(user.twitter_id))
+    handle = (user.twitter_handle or "").strip().lower()
+    if handle:
+        whose.append(and_(Inv.x_id.is_(None), Inv.x_handle == handle))
+    read_or_open = or_(Inv.user_id == user.id, Inv.closed_at.is_(None),
+                       Inv.first_opened_at.isnot(None))
+    return db.session.query(Inv.id).filter(
+        or_(*whose), read_or_open).first() is not None
+
+
+def prepared_notice(user):
+    """The who-am-I's ``prepared_account_notice``: whether Home tells the
+    person, once, that Loore started their account from their public
+    tweets and that "Delete all my content" removes them (Peter,
+    2026-12-15: "yes pls" to "one sentence shown once to such a person,
+    saying that Loore started their account from their public tweets and
+    that they can remove them on the Account page"). An invited person is
+    neither told nor asked: "she was already told in the invitation
+    letter. And shouldn't be asked either."
+
+    None, or {"profile": bool, "intentions": bool}: what Loore drafted
+    from the tweets is there now, which picks the sentence. Shown while
+    all of these hold:
+
+    - the account was prepared ahead of its owner (``prefilled_handle``:
+      an admin's pre-fill, a bundle load or load_user.py set it; a
+      person's own Yes does not, and "Delete all my content" clears it);
+    - its owner has not answered the tweets question (prefill_consent);
+    - it is let in as the empty-account notice requires (approved, with
+      access, its free period not waiting to start), and not deleted,
+      waiting for its deletion, deactivated or held as spam;
+    - no letter told the person (``had_letter``);
+    - it holds a tweet a pre-fill brought in that is not deleted (so
+      never together with the empty-account notice, which needs no
+      entries at all);
+    - Home has not shown it before (prepared_notice_seen_at).
+
+    The tests on the user row come first: no query for an account that
+    was not prepared. Metadata only; nothing is decrypted."""
+    from backend.models import Node, UserArtifact
+    from backend.utils import free_period as fp
+    from backend.utils.approval import counts_as_approved
+    from backend.utils.intentions_versions import KIND as INTENTIONS
+    from backend.utils.prefill_bundle_load import (
+        account_node_exists, account_stop)
+    from backend.utils.privacy import PREFILL_PROVENANCES
+    from backend.utils.profile_versions import current_profile_query
+    from backend.utils.subscriptions import access_state
+    if user is None or user.prepared_notice_seen_at is not None:
+        return None
+    if not user.prefilled_handle or user.prefill_consent is not None:
+        return None
+    if not counts_as_approved(user) or access_state(user) == "none":
+        return None
+    if fp.state(user) == "not_started" or account_stop(user) is not None:
+        return None
+    if had_letter(user):
+        return None
+    if not account_node_exists(
+            user.id, Node.provenance.in_(PREFILL_PROVENANCES),
+            Node.deleted_at.is_(None)):
+        return None
+    profile = current_profile_query(user.id).first() is not None
+    intentions = UserArtifact.latest_for(user.id, INTENTIONS) is not None
+    return {"profile": profile, "intentions": profile and intentions}
+
+
+def mark_prepared_notice_seen(user):
+    """Home showed the notice: it is not shown again. Commits."""
+    if user.prepared_notice_seen_at is None:
+        user.prepared_notice_seen_at = _now()
+        db.session.commit()
