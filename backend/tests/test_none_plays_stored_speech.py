@@ -412,8 +412,9 @@ class TestOwnersSettingStaysPrivate:
 
     def test_the_quote_route_says_nothing_of_the_owners_account(
             self, app, data):
-        """What a reader gets for a quoted entry of someone else is the
-        same whether that person's account is set to None or not."""
+        """What a reader gets for a quoted entry of someone else carries no
+        account field: with that person's account at None the entry reads
+        as one marked None (its mark is the only difference)."""
         import json
         theirs = _node(data.alice, "ALICE PUBLIC WORDS",
                        privacy_level="public")
@@ -427,7 +428,13 @@ class TestOwnersSettingStaysPrivate:
             body = resp.get_json()
             assert "owner_ai_off" not in json.dumps(body)
             answers.append(body)
-        assert answers[0] == answers[1]
+        quote = {k: v for k, v in answers[1]["quotes"][str(theirs.id)].items()
+                 if k != "ai_usage"}
+        earlier = {k: v for k, v in answers[0]["quotes"][str(theirs.id)].items()
+                   if k != "ai_usage"}
+        assert quote == earlier
+        assert answers[0]["quotes"][str(theirs.id)]["ai_usage"] == "chat"
+        assert answers[1]["quotes"][str(theirs.id)]["ai_usage"] == "none"
         assert "ALICE PUBLIC WORDS" in json.dumps(answers[1])
 
     def _two_entries(self, data):
@@ -485,6 +492,57 @@ class TestOwnersSettingStaysPrivate:
         vb = voice_turn_refusal(data.bob, by_account)
         assert (a.code, a.scope, a.message) == (b.code, b.scope, b.message)
         assert (va.code, va.scope, va.message) == (vb.code, vb.scope, vb.message)
+
+    def test_the_mark_a_reader_sees_is_the_same(self, app, data):
+        """Every payload that carries an entry's AI usage shows a reader
+        the same for an entry marked None and for one marked Chat whose
+        owner's account is None: the focal node, its reply default, a
+        child in a thread, an ancestor, a quote. The owner sees their own
+        mark; nothing stored changes."""
+        root = _node(data.bob, "BOB ROOT", privacy_level="public")
+        marked = _node(data.alice, "ALICE MARKED NONE", parent=root,
+                       privacy_level="public", ai_usage="none")
+        by_account = _node(data.alice, "ALICE CHAT, ACCOUNT NONE",
+                           parent=root, privacy_level="public",
+                           ai_usage="chat")
+        below = {n.id: _node(data.bob, "BOB BELOW", parent=n,
+                             privacy_level="public")
+                 for n in (marked, by_account)}
+        quoting = {n.id: _node(data.bob, f"Bob quotes {{quote:{n.id}}}")
+                   for n in (marked, by_account)}
+
+        def seen(entry, account):
+            _set_account(data.alice, account)
+            focal = _call(app, data.bob, "GET",
+                          f"/api/nodes/{entry.id}").get_json()
+            thread = _call(app, data.bob, "GET",
+                           f"/api/nodes/{root.id}").get_json()
+            child = next(c for c in thread["children"] if c["id"] == entry.id)
+            under = _call(app, data.bob, "GET",
+                          f"/api/nodes/{below[entry.id]}").get_json()
+            ancestor = next(a for a in under["ancestors"]
+                            if a["id"] == entry.id)
+            quotes = _call(app, data.bob, "GET",
+                           f"/api/nodes/{quoting[entry.id]}/resolve-quotes"
+                           ).get_json()["quotes"]
+            quote = quotes.get(str(entry.id)) or quotes.get(entry.id)
+            return (focal["ai_usage"], focal.get("reply_ai_usage"),
+                    child["ai_usage"], ancestor["ai_usage"],
+                    quote["ai_usage"])
+
+        below = {k: v.id for k, v in below.items()}
+        quoting = {k: v.id for k, v in quoting.items()}
+        assert seen(marked, "chat") == seen(by_account, "none")
+        assert seen(by_account, "none")[0] == "none"
+        # The owner sees her own mark; the row is unchanged.
+        _set_account(data.alice, "none")
+        own = _call(app, data.alice, "GET",
+                    f"/api/nodes/{by_account.id}").get_json()
+        assert own["ai_usage"] == "chat"
+        _db.session.refresh(by_account)
+        assert by_account.ai_usage == "chat"
+        # With her account at Chat a reader sees Chat, as before.
+        assert seen(by_account, "chat")[0] == "chat"
 
     def test_a_quote_reads_the_same_to_a_model(self, app, data):
         from backend.utils.quotes import resolve_quotes

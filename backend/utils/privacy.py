@@ -625,6 +625,50 @@ def owners_without_ai(owner_ids):
         User.deleted_at.is_(None), ~User.username.in_(SYSTEM_USERNAMES))}
 
 
+def _request_viewer_id():
+    """The signed-in user of the current request, or None (no request,
+    or signed out)."""
+    from flask import has_request_context
+    if not has_request_context():
+        return None
+    try:
+        if current_user and current_user.is_authenticated:
+            return current_user.id
+    except Exception:  # noqa: BLE001 - no login manager in this context
+        return None
+    return None
+
+
+def _owner_ai_off_for_request(owner_id):
+    """owners_without_ai for one owner, remembered for the request (a
+    thread view asks once per author)."""
+    from flask import has_request_context, request
+    if not has_request_context():
+        return bool(owners_without_ai({owner_id}))
+    memo = request.environ.setdefault("loore.owner_ai_off", {})
+    if owner_id not in memo:
+        memo[owner_id] = bool(owners_without_ai({owner_id}))
+    return memo[owner_id]
+
+
+def shown_ai_usage_to(row, viewer_id=None, use_request_viewer=True):
+    """The AI usage a reader is shown for *row* (a node): its own mark
+    (shown_ai_usage) to its owner; to anyone else, None while the owner's
+    account is set to None (Peter, 2026-12-14). A refusal for such an
+    entry is the one for an entry marked None, so the mark a reader sees
+    must not tell the two apart. Nothing stored changes. *viewer_id*: the
+    reader; by default the signed-in user of the request."""
+    shown = shown_ai_usage(row)
+    if viewer_id is None and use_request_viewer:
+        viewer_id = _request_viewer_id()
+    owner = node_owner_id(row)
+    if owner is None or owner == viewer_id or shown not in AI_ALLOWED:
+        return shown
+    if _owner_ai_off_for_request(owner):
+        return AIUsage.NONE.value
+    return shown
+
+
 PREFILL_REFUSAL_CODES = ("ai_opt_out", "prefill_declined")
 
 # Node.provenance of the tweets a pre-fill brought in: Loore fetched them

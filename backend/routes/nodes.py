@@ -419,8 +419,10 @@ def _ai_usage_fields(node):
     entry fetched through the X API or a reply written from such posts,
     even if Train was stored before #689, plus ``train_refused`` on
     those, so the web and the iPhone don't offer Train for them."""
-    from backend.utils.privacy import shown_ai_usage, train_refused
-    fields = {"ai_usage": shown_ai_usage(node)}
+    from backend.utils.privacy import shown_ai_usage_to, train_refused
+    # To a reader who is not the owner, None while the owner's account is
+    # None (privacy.shown_ai_usage_to); the owner sees their own mark.
+    fields = {"ai_usage": shown_ai_usage_to(node)}
     if train_refused(node):
         fields["train_refused"] = True
     return fields
@@ -1591,10 +1593,11 @@ def get_node(node_id):
                 _system_prompt_fields(current, current_user.id))
             ancestors.insert(0, ancestor_data)
         elif status.get("deleted"):
+            from backend.utils.privacy import shown_ai_usage_to
             ancestor_data = {
                 **status,
                 "child_count": child_count,
-                "ai_usage": current.ai_usage,
+                "ai_usage": shown_ai_usage_to(current),
                 "privacy_level": current.privacy_level,
             }
             ancestor_data.update(
@@ -1656,7 +1659,8 @@ def get_node(node_id):
     # pre-selects it. The node's own ai_usage, except in the owner's read
     # thread, where the walk looks through the read (reply_ai_usage; only
     # there, so other threads pay no chain queries).
-    reply_usage = node.ai_usage or current_user.default_ai_usage
+    from backend.utils.privacy import shown_ai_usage_to
+    reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
     # An AI reply written from posts fetched from X is Chat by construction
     # (#689): the walk looks through it too.
     x_capped_reply = (node.node_type == "llm"
