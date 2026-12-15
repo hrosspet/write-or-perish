@@ -1497,6 +1497,19 @@ the iPhone's (and the web's); no price anywhere.
   start dialog and screen), `PinnedSendTest` +1 (the status bar and the
   pinned row).
 
+## Sign-in help card (2026-12-15)
+
+Under Sign in with X the two notes (the new-account note and `X_PROVIDERS_NOTE`)
+are now behind one line, `SignInModel.HELP_LINE` "Trouble signing in?" (Peter:
+the notes were a wall of text). A tap opens them in a Compose `Popup` drawn as
+the web letter's note card (`.loore-link-preview`: card surface, hairline
+border, radius 8, shadow, the reading serif at 16 sp, placed below the line
+or above it as `LinkPreviews` places it); a tap outside or Back closes it.
+The same sentences as before, in the same order (`HELP_NOTES`). Tests:
+`ScreensTest` (the line, then both notes after the tap, Back closes),
+`WebFlowShellTest`, `SignInHelpRenderTest` (draws closed and open under
+native graphics; images to `LOORE_SNAPSHOT_DIR` when set).
+
 ## First-visit fixes (2026-12-14)
 
 The texts the web's draft PR 910 and the iPhone's draft PR 912 fixed

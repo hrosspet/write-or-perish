@@ -1880,3 +1880,16 @@ The app follows it in Keyword mode only; search by meaning is unchanged.
   cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
   `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
   backend and not on a phone.
+
+## Sign-in help card (2026-12-15, A.204)
+
+Under Sign in with X the two notes are now behind one line, `SignInView.helpLine`
+"Trouble signing in?" (Peter: the notes were a wall of text). A tap opens them in a
+card drawn as the web letter's note card (`.loore-link-preview`: card surface,
+hairline border, radius 8, shadow, the reading serif at 1rem, placed below the line or
+above it as `LinkPreviews` places it), over the whole screen so a tap anywhere else
+closes it. VoiceOver reads the card first, then a Close element; the escape gesture
+closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
+`SignInHelpTests` (draws closed and open, light and dark, to
+`TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
+`M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).
