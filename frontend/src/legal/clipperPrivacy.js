@@ -39,8 +39,9 @@ const clipperPrivacy = {
         'Only when you press its keyboard shortcut (Alt+Shift+L or '
         + 'Alt+Shift+K) or a button in its toolbar popup. It then reads the '
         + 'tab in front of you, and no other.',
-        'It runs no script on the pages you visit, does not record which '
-        + 'pages you open, and keeps no history of them.',
+        'On a press it runs its page reader once, in that tab. Between '
+        + 'presses it runs nothing on the pages you visit: it does not '
+        + 'record which pages you open and keeps no history of them.',
         'It loads no code from the internet. All its code is in the '
         + 'extension, including the two libraries it uses to read a page '
         + '(Mozilla Readability and Turndown).',
@@ -111,11 +112,13 @@ const clipperPrivacy = {
         + 'time. Loore stores only a hash of the token.',
         'The token can add a page to your references, replace a saved '
         + 'page\'s text with a longer copy of the same page, and ask for your '
-        + 'username and the number of pages you have clipped. It cannot read '
-        + 'your entries or the text of your references.',
+        + 'username and the number of pages you have clipped. It can also '
+        + 'ask Loore to save the page at a link, in which case Loore\'s '
+        + 'server opens that public link itself; the extension does not use '
+        + 'this. The token cannot read your entries or the text of your '
+        + 'references.',
         'If External references are off in your account, the connect page '
-        + 'offers a button that turns them on and connects. Nothing turns '
-        + 'them on without that button.',
+        + 'offers a button that turns them on and connects.',
       ],
     },
     {
@@ -126,10 +129,11 @@ const clipperPrivacy = {
         + 'unencrypted, so your list of references can be shown. Loore stores '
         + 'the address without its #fragment and without common tracking '
         + 'parameters.',
-        'Only you can see your references. If a Loore reply quotes one, the '
-        + 'quote is part of that reply: if you share that conversation or '
-        + 'make it public, people who can open it can read the quoted '
-        + 'reference.',
+        'Only you can see your list of references. A saved page can be '
+        + 'quoted in an entry, by you or in a Loore reply. Everyone who can '
+        + 'open that entry can then read the quoted page: its whole saved '
+        + 'text, its title and its address. So if you share such an entry or '
+        + 'make it public, the page you quoted in it is shared with it.',
         'With External references off in your Account, Loore refuses every '
         + 'request from the extension and stores nothing. The pages you '
         + 'saved before stay on your References page.',
@@ -156,9 +160,12 @@ const clipperPrivacy = {
           + '(Anthropic or OpenAI) can search your saved pages, read the ones '
           + 'it finds in full, and quote them in its reply.',
         ],
-        'A page already quoted in a conversation stays part of it: later '
-        + 'replies in that conversation read it too, also after you turn '
-        + 'External references off.',
+        'A saved page you quoted in an entry is read with that entry, in '
+        + 'full: by later replies in that conversation, and by the '
+        + 'background work that reads your entries to keep your profile and '
+        + 'your recent context up to date. In Voice and Text mode the AI '
+        + 'can also open a saved page that your recent writing names. All '
+        + 'of this holds whether External references are on or off.',
         'Read aloud: if you press the speaker on a saved page, its text goes '
         + 'to OpenAI\'s speech model. This follows your Default AI usage '
         + 'only.',
@@ -166,15 +173,22 @@ const clipperPrivacy = {
         + 'saved pages.',
         'With Default AI usage set to None, Loore sends nothing of your '
         + 'saved pages to any AI provider. Speech made before still plays.',
-        'Loore never sends a saved page to an AI provider for training.',
+        'Loore does not mark a saved page for AI training, and its text '
+        + 'is not sent as training content. If you set your account\'s '
+        + 'Default AI usage to Train, the texts Loore writes about your '
+        + 'writing (the topic map, your profile, your recent context) are '
+        + 'marked Train like your other content, and they can draw on your '
+        + 'saved pages.',
       ],
     },
     {
       heading: 'Other services',
       body: [
-        'When you save a page, Loore\'s server does not open the page\'s '
-        + 'address and contacts no other site. Saved pages are not sold and '
-        + 'not used for advertising.',
+        'When you save a page with the extension, Loore\'s server does not '
+        + 'open the page\'s address and contacts no other site. Saved pages '
+        + 'are not sold and not used for advertising.',
+        'When you open a saved YouTube video in Loore, YouTube\'s player '
+        + 'loads in your browser, as on any page that shows a video.',
       ],
     },
     {
@@ -182,7 +196,10 @@ const clipperPrivacy = {
       body: [
         [
           'One reference: delete it on its page. It is deleted at once, with '
-          + 'its search index entry and any speech made from it.',
+          + 'its search index entry and any speech made from it. Two '
+          + 'exceptions: a page that Glean had also picked for you stays as '
+          + 'that pick, and the topic map can name a deleted page until it '
+          + 'is next rewritten.',
           'All your content: "Delete all my content" in Account hides your '
           + 'references at once and deletes them after 30 days, unless you '
           + 'cancel.',
