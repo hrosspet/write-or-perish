@@ -153,6 +153,16 @@ final class VoiceTurnController {
 
     /// A node of the conversation's thread, to ask the server with.
     var approvalsNodeId: Int? { threadParentId ?? lastReplyNodeId ?? approvalsListedNode }
+
+    /// Where the Voice screen's "Text Mode" continues this conversation, on its
+    /// thread page (web VoicePage): the turn's reply from the moment the server
+    /// names it, also while it is still written and already spoken (#367: its
+    /// audio starts before its text is done, and `lastReplyNodeId` waits for the
+    /// text; the page shows it as it is written); else the last finished reply;
+    /// else the thread the screen opened on. Nil only while nothing of the
+    /// conversation is saved: Text mode starts afresh then. (2026-12-15: Text Mode
+    /// right after a reply was heard opened a fresh Text mode.)
+    var textModeNodeId: Int? { currentNodeId ?? lastReplyNodeId ?? threadParentId }
     /// The node the last list was asked with.
     @ObservationIgnored private var approvalsListedNode: Int?
 
@@ -337,6 +347,9 @@ final class VoiceTurnController {
         }
         threadParentId = parentId
         lastReplyNodeId = nil
+        // A turn that ended in an error leaves its reply named: it belongs to
+        // the last conversation, not to this one's Text Mode.
+        currentNodeId = nil
         // The screen's availability says how long the thread is (#648).
         lengthNotice = false
         resetGlean(session: glean)
