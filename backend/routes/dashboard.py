@@ -652,6 +652,13 @@ def disconnect_x():
 @login_required
 def update_user():
     data = request.get_json()
+    # A review account keeps its username, a private default, no public
+    # page and Default AI usage None (utils/review_account).
+    from backend.utils.review_account import (
+        refused_response, settings_refusal)
+    refused = settings_refusal(current_user, data)
+    if refused is not None:
+        return refused_response(refused)
     new_username = data.get("username")
     # `email` is deliberately NOT accepted here any more (#260): binding an
     # address to a logged-in session without proving control of it would

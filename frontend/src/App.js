@@ -15,6 +15,7 @@ import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
 import SwitchAccountPage from "./pages/SwitchAccountPage";
+import ReviewSignInPage from "./pages/ReviewSignInPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
@@ -374,6 +375,9 @@ function App() {
           <Route path="/" element={<RootRoute />} />
           <Route path="/landing" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
+          {/* A store's reviewer signs in to the review account (linked
+              from nowhere; shown only while the server's switch is on). */}
+          <Route path="/review-sign-in" element={<ReviewSignInPage />} />
           {/* An invite link (#439): keeps the code for the sign-in. */}
           <Route path="/invite/:code" element={<InvitePage />} />
           {/* A sign-in as someone the invite was not made for (#439). */}

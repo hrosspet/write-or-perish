@@ -979,6 +979,12 @@ def update_node(node_id):
         privacy_level = data["privacy_level"]
         if not validate_privacy_level(privacy_level):
             return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
+        # A review account's entries stay private (utils/review_account;
+        # every flush keeps them so whatever route set it).
+        from backend.utils.review_account import (
+            is_test_account, refused_response)
+        if privacy_level != "private" and is_test_account(current_user):
+            return refused_response("public")
         # An AI reply is shared by its owner once it is written, after
         # they have read it (Peter, 2026-11-12): not while it is.
         if (shared_with_others(privacy_level=privacy_level)

@@ -11,6 +11,8 @@ from typing import Optional
 from flask_login import current_user
 from sqlalchemy import and_, func, or_, select
 
+from backend.utils.review_account import is_test_account
+
 
 class PrivacyLevel(str, Enum):
     """Privacy level controlling who can access a node."""
@@ -588,8 +590,14 @@ def account_allows_ai(user) -> bool:
     only when they are queued, because the setting can change in between.
 
     Switching the account does not change existing rows, so jobs also
-    check each row's own ``ai_usage``."""
-    return user is not None and user.default_ai_usage in AI_ALLOWED
+    check each row's own ``ai_usage``.
+
+    A review account (the level "test", utils/review_account) never
+    allows AI, whatever ``default_ai_usage`` holds (Peter, 2026-12-15:
+    "has no AI usage and can't turn it on")."""
+    if user is None or is_test_account(user):
+        return False
+    return user.default_ai_usage in AI_ALLOWED
 
 
 def node_owner_id(node):

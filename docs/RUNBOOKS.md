@@ -1247,6 +1247,71 @@ To go back, remove the line and restart.
 
 ---
 
+## The review account (A.204)
+
+A store's reviewer (the Chrome Web Store now; Apple's and Google Play's
+later) signs in to one review account at `/review-sign-in` with its
+username and a code, without a mailbox. The account is at the level
+`test` (`backend/utils/review_account.py`): it uses no AI and cannot turn
+AI on, everything in it stays private, and it cannot change its username
+or email, connect X, delete itself or its content, invite anyone, make
+API tokens other than the clipper's one-click connect, send reports or
+ideas, subscribe, take a letter, fetch from the Community Archive, or
+import more than 5 MB at once. It saves references with the clipper, Save
+a link and the share routes, as any account with External references on.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REVIEW_SIGNIN_ENABLED` | off | Off: `POST /auth/review-sign-in` answers 404 and `/review-sign-in` goes to the home page. On: the page shows the username and code fields |
+
+Only `flask review-account` sets or removes the level; the admin's plan
+editor refuses it, and an admin account can never hold it.
+
+### Setting it up
+
+On the server, in the app's directory with its environment loaded, as
+for the other `flask` commands:
+
+1. `flask review-account create --username <name> --email <address>`:
+   a new account at the level `test`, approved, External references on,
+   Default AI usage None, terms not accepted (the reviewer accepts them,
+   as anyone does). Use an address you can read: it also signs in by
+   email link. An existing account with that username or email is
+   turned into one only when it has no content, is not an admin, has no
+   subscription and is not being deleted.
+2. `flask review-account set-code --username <name>` prints the code
+   once. Loore keeps only a salted hash of it; a lost code is replaced by
+   running the command again, which also ends the sign-ins made with the
+   old one.
+3. Add `REVIEW_SIGNIN_ENABLED=true` to the server's environment file and
+   restart the web service (or deploy).
+4. Check: `flask review-account show --username <name>` says `level: test
+   (review account)` and `code: set`; in a private window,
+   `/review-sign-in` signs in with the username and the code and shows
+   the terms dialog; Account says "This is a review account."
+5. In the store's review notes: the address of `/review-sign-in`, the
+   username and the code.
+
+### During and after the review
+
+- `flask review-account show --username <name>` gives the last review
+  sign-in; never the code.
+- Every attempt is logged by the web service ("Review sign-in refused
+  from …", "Review sign-in of user …", "over the limit"), with the
+  network address and never the code.
+- Attempts are limited to 10 in 15 minutes and 30 a day per network
+  address, and the same per username from all addresses together. Over
+  either limit the page asks the person to wait; the counts end with
+  their window.
+- After the review: `flask review-account clear-code --username <name>`
+  ends every sign-in of the account (browsers, apps and the clipper's
+  tokens), and `REVIEW_SIGNIN_ENABLED` can go off again.
+- `flask review-account remove --username <name>` ends the level: the
+  account is on the "free" plan and waits for approval like a new
+  account, with no code, no sign-ins and Default AI usage None.
+
+---
+
 ## The Beta's opening: free periods first, payments later (A.201)
 
 The Beta can start before the payment provider is live (Peter,

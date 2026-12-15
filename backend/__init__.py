@@ -743,6 +743,10 @@ def create_app():
     # payments are off.
     from backend.utils.subscriptions import block_accounts_without_subscription
     app.before_request(block_accounts_without_subscription)
+    # A review account (the level "test"): what it may not do, refused
+    # before the view runs (utils/review_account.REFUSED).
+    from backend.utils.review_account import refuse_review_account_actions
+    app.before_request(refuse_review_account_actions)
     # --------------------------------------------------------------------
 
     # Initialize Twitter blueprint.
@@ -1032,6 +1036,8 @@ def create_app():
     app.cli.add_command(news_sentinel_fetch_command)
     from backend.dependency_check_cli import dependency_check_command
     app.cli.add_command(dependency_check_command)
+    from backend.review_account_cli import review_account_command
+    app.cli.add_command(review_account_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

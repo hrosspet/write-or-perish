@@ -704,6 +704,14 @@ class Config:
     # changes anything else.
     COHORT_V1 = os.environ.get(
         "COHORT_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- The review sign-in (backend/utils/review_account.py) ---
+    # Default off. Off: POST /auth/review-sign-in answers 404 and the web
+    # shows no /review-sign-in page. On: an account at the level "test"
+    # (`flask review-account`) signs in with its username and the code the
+    # command printed, for a store's reviewer, without a mailbox.
+    REVIEW_SIGNIN_ENABLED = os.environ.get(
+        "REVIEW_SIGNIN_ENABLED", "false").lower() in ("1", "true", "yes")
     # For trying it locally only: an invitation without an X handle, which
     # any signed-in account holding the link may accept (local accounts
     # sign in by email). Off, the founder's route requires a handle: such
