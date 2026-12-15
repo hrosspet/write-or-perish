@@ -48,9 +48,8 @@ account's username and the code `flask review-account set-code` printed
 once. Only a salted slow hash of the code is stored (werkzeug's
 generate_password_hash). Every failure gets one answer, and the hash
 check runs against a dummy hash when there is nothing to check
-(check_code). Attempts are counted per client and per typed username
-(SIGN_IN_CLIENT_LIMITS, SIGN_IN_NAME_LIMITS), in the counters
-utils/send_limits keeps. The route answers 404 while
+(check_code). Attempts are counted per client (SIGN_IN_CLIENT_LIMITS),
+in the counters utils/send_limits keeps. The route answers 404 while
 REVIEW_SIGNIN_ENABLED is off.
 """
 import logging
@@ -73,12 +72,10 @@ CODE_BYTES = 24
 # Review sign-in attempts one client (an IPv4 address, or an IPv6 /64)
 # may make: 10 in 15 minutes, 30 a day. A reviewer signs in once or twice
 # per review, from one network; a second reviewer on the same network
-# still has room.
+# still has room. There is no limit per username: the code's 192 random
+# bits are the protection, and a reviewer's sign-in never depends on what
+# other clients did.
 SIGN_IN_CLIENT_LIMITS = ((15 * 60, 10), (24 * 3600, 30))
-# Attempts against one typed username, from all clients together: the
-# same numbers, so an account's code gets at most 30 guesses a day
-# however many networks they come from.
-SIGN_IN_NAME_LIMITS = ((15 * 60, 10), (24 * 3600, 30))
 # The largest request body an import route takes from a review account:
 # 5 MB. A reviewer tries the clipper; a small export to try an import
 # fits, a whole archive does not.
@@ -110,6 +107,9 @@ _SENTENCES = {
                 "ideas from Loore."),
     "billing": "This is a review account. It can't subscribe.",
     "letter": "This is a review account. It can't take an invitation.",
+    "free_period": "This is a review account. It has no free period.",
+    "restore": ("This is a review account. Content removed from it can't "
+                "be brought back from here."),
     "fetch": ("This is a review account. It can't fetch posts from the "
               "Community Archive."),
     "import": ("This is a review account. It imports files of up to "
@@ -142,7 +142,10 @@ def refused_response(reason, status=403):
 # Flask endpoints refused to a review account, with the methods (None:
 # every method) and the sentence. Asked before the view runs
 # (refuse_review_account_actions, the app's before_request). The tests
-# check that every endpoint named here exists.
+# check that every endpoint named here exists, and that every route that
+# writes is either here, in IMPORT_ENDPOINTS, or in the test's list of
+# routes left open with the reason (test_review_account.ALLOWED): a new
+# route fails that test until it is decided for a review account.
 REFUSED = {
     # Its username and email (the username: settings_refusal).
     "dashboard_bp.request_email_change": (None, "identity"),
@@ -159,6 +162,9 @@ REFUSED = {
     "account_deletion_bp.confirm_account_deletion": (None, "delete"),
     "account_data_bp.request_data_deletion": (None, "delete"),
     "cohort_invitation_bp.delete_account_at_once": (None, "delete"),
+    # The admin's "Purge data" empties it between reviews: the next
+    # reviewer does not bring the content back.
+    "account_data_bp.restore_data": (None, "restore"),
     # Sharing: a share link, its changes, publishing, a proposal saved as
     # one. Listing, revoking and deleting shares stay open.
     "share.create_share": (None, "public"),
@@ -178,8 +184,13 @@ REFUSED = {
     "billing_bp.start_checkout": (None, "billing"),
     "billing_bp.open_portal": (None, "billing"),
     "billing_bp.sync": (None, "billing"),
-    # First letters: a claim would give it a free period.
+    # First letters: a claim would give it a free period; its first
+    # reflection is a letter's.
     "cohort_bp.claim": (None, "letter"),
+    "cohort_bp.start_reflection": (None, "letter"),
+    # A free period, and the uninvited sign-up's first reflection.
+    "free_period_bp.start_free_period": (None, "free_period"),
+    "free_period_bp.open_signup_reflection": (None, "free_period"),
     # Another account's posts, fetched into this one.
     "external_bp.fetch_community_archive_route": (None, "fetch"),
 }
@@ -383,18 +394,13 @@ def check_code(user, code):
     return bool(stored) and matched
 
 
-def attempt_allowed(remote_addr, username):
-    """Count this attempt for its client and its typed username (every
-    attempt counts, success or not); False when either is over its
-    limit."""
+def attempt_allowed(remote_addr):
+    """Count this attempt for its client (every attempt counts, success
+    or not); False when the client is over its limit."""
     from backend.utils import send_limits
-    client = send_limits.attempt_within(
+    return send_limits.attempt_within(
         LIMIT_SCOPE, "client", send_limits.client_bucket(remote_addr),
         SIGN_IN_CLIENT_LIMITS)
-    name = send_limits.attempt_within(
-        LIMIT_SCOPE, "name", send_limits.address_key(username),
-        SIGN_IN_NAME_LIMITS)
-    return client and name
 
 
 # ── The command's work ────────────────────────────────────────────────────

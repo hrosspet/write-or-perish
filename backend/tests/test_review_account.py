@@ -333,6 +333,130 @@ def test_every_refused_endpoint_exists(app):
     assert not missing, missing
 
 
+# Every route that writes (POST, PUT, PATCH, DELETE) left open to a review
+# account, by reason. With REFUSED and IMPORT_ENDPOINTS this is the
+# decision for every such route: a new one fails
+# test_every_writing_route_is_decided until it is added to one of them.
+ALLOWED = {
+    # Its own writing: kept private by every flush; a reply or speech it
+    # would ask for is refused by account_allows_ai.
+    "own writing": {
+        "nodes_bp.create_node", "nodes_bp.update_node",
+        "nodes_bp.delete_node", "nodes_bp.add_linked_node",
+        "nodes_bp.pin_node", "nodes_bp.unpin_node",
+        "nodes_bp.set_thread_name", "drafts_bp.save_draft",
+        "drafts_bp.delete_draft", "profile.create_profile",
+        "profile.update_profile", "profile.revert_profile",
+        "todo.patch_todo", "todo.update_todo", "todo.revert_todo",
+        "artifacts.update_artifact", "artifacts.patch_artifact",
+        "artifacts.revert_artifact", "artifacts.delete_artifact",
+        "artifacts.artifact_viewed", "prompts.update_prompt",
+        "prompts.revert_prompt", "prompts.revert_to_default",
+        "prompts.acknowledge_default", "textmode.start_conversation",
+        "textmode.add_message", "textmode.continue_from_node",
+    },
+    # AI, recording and speech: refused by account_allows_ai (and Voice
+    # mode, which a review account never has).
+    "AI, refused by the account's rule": {
+        "nodes_bp.request_llm_response", "nodes_bp.generate_tts",
+        "nodes_bp.init_streaming_transcription",
+        "nodes_bp.finalize_streaming_transcription",
+        "nodes_bp.upload_audio_chunk", "nodes_bp.init_chunked_upload",
+        "nodes_bp.upload_chunk", "nodes_bp.finalize_chunked_upload",
+        "nodes_bp.cleanup_chunked_upload", "drafts_bp.init_streaming",
+        "drafts_bp.upload_streaming_chunk", "drafts_bp.finalize_streaming",
+        "drafts_bp.claim_streaming", "drafts_bp.release_streaming",
+        "drafts_bp.discard_streaming_draft",
+        "drafts_bp.save_streaming_as_node", "drafts_bp.transcribe_remaining",
+        "profile.generate_tts", "external_bp.generate_item_tts",
+        "voice.create_voice_session", "voice.create_voice_from_node",
+        "read.start_read", "read.start_read_from_node", "read.rerun_read",
+        "read.start_news_from_node", "read.start_world_risks_from_node",
+        "todo.apply_todo_draft", "tool_approvals.approve",
+        "tool_approvals.reject", "updates_bp.request_draft",
+        "import_bp.rebuild_profile_after_import",
+    },
+    # Saving references, the reason the account exists, and the
+    # clipper's one-click connect.
+    "references": {
+        "external_bp.clip", "external_bp.save_link",
+        "external_bp.clipper_connect", "external_bp.clipper_exchange",
+        "external_bp.update_item", "external_bp.delete_item",
+        "external_bp.mark_item_read", "external_bp.save_glean_pick",
+        "external_bp.set_item_feedback", "nodes_bp.set_pick_verdict",
+        "nodes_bp.mark_feed_picks_read",
+    },
+    # Undoing or ending something: nothing goes out.
+    "undo": {
+        "external_bp.revoke_token", "external_bp.end_share_token",
+        "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
+        "dashboard_bp.cancel_email_change",
+        "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
+    },
+    # Its own settings and state (the settings are checked value by value,
+    # settings_refusal), answers to Loore's own updates and polls, reading
+    # records.
+    "own state": {
+        "dashboard_bp.update_user", "dashboard_bp.update_timezone",
+        "dashboard_bp.empty_notice_seen", "terms_bp.accept_terms",
+        "updates_bp.mark_changelog", "updates_bp.mark_notification",
+        "updates_bp.save_response", "updates_bp.send_response",
+        "updates_bp.decline_poll", "free_period_bp.dismiss_question",
+        "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
+        "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
+    },
+    # Signing in and out, as for anyone.
+    "sign-in": {
+        "auth_bp.magic_link_send", "auth_bp.magic_link_switch_confirm",
+        "auth_bp.magic_link_switch_cancel", "auth_bp.invite_choice_continue",
+        "auth_bp.invite_choice_cancel", "auth_bp.open_prepared_account",
+        "auth_bp.stay_in_this_account", "auth_bp.review_sign_in",
+        "auth_bp.sign_out_everywhere",
+    },
+    # A letter's page acts on the invitation whose link it holds, as for
+    # any account.
+    "a letter's page": {
+        "cohort_invitation_bp.decline_invitation",
+        "cohort_invitation_bp.join_waitlist",
+    },
+    # No account: the payment provider's and GitHub's calls.
+    "webhooks": {"webhooks.github_webhook", "webhooks.stripe_webhook"},
+}
+# Admin only: a review account is never an admin.
+ADMIN_ONLY = ("admin_bp.", "cohort_admin_bp.", "letter_drafts_bp.",
+              "prefill_bundles.")
+
+
+def _writing_endpoints(app):
+    return {rule.endpoint for rule in app.url_map.iter_rules()
+            if rule.methods & {"POST", "PUT", "PATCH", "DELETE"}}
+
+
+def test_every_writing_route_is_decided(app):
+    writing = _writing_endpoints(app)
+    allowed = set().union(*ALLOWED.values())
+    undecided = sorted(
+        ep for ep in writing
+        if ep not in review_account.REFUSED
+        and ep not in review_account.IMPORT_ENDPOINTS
+        and ep not in allowed and not ep.startswith(ADMIN_ONLY))
+    assert not undecided, (
+        "Decide for a review account (utils/review_account.REFUSED, or "
+        f"ALLOWED here with the reason): {undecided}")
+    assert not allowed & set(review_account.REFUSED)
+    assert allowed <= writing, sorted(allowed - writing)
+
+
+def test_admin_routes_refuse_a_review_account(app):
+    user = _reviewer()
+    c = _client(app, user)
+    for ep in sorted(e for e in _writing_endpoints(app)
+                     if e.startswith(ADMIN_ONLY)):
+        url, methods = _url_for(app, ep)
+        res = _call(c, methods[0], url, json={})
+        assert res.status_code in (403, 404), (ep, res.status_code)
+
+
 def _url_for(app, endpoint):
     adapter = app.url_map.bind("localhost")
     for rule in app.url_map.iter_rules(endpoint):
@@ -604,15 +728,18 @@ def test_the_client_limit(app):
                     code).status_code == 200
 
 
-def test_the_name_limit_across_clients(app):
+def test_other_clients_attempts_never_hold_the_right_code(app):
+    """Failed attempts at the account's username from one address, past
+    that address's limits, leave the right code from another address
+    working: there is no limit per username."""
     _, code = _with_code()
-    most = review_account.SIGN_IN_NAME_LIMITS[0][1]
-    for i in range(most):
-        c = _client(app, ip=f"192.0.2.{100 + i}")
-        assert _sign_in(c, "REVIEWER", "wrong").status_code == 401
-    # The right code is over the limit too: the limit comes first.
-    res = _sign_in(_client(app, ip="192.0.2.250"), "reviewer", code)
-    assert res.status_code == 429
+    c = _client(app, ip="192.0.2.20")
+    most = review_account.SIGN_IN_CLIENT_LIMITS[-1][1]
+    for _ in range(most + 5):
+        assert _sign_in(c, "REVIEWER", "wrong").status_code in (401, 429)
+    assert _sign_in(c, "reviewer", "wrong").status_code == 429
+    res = _sign_in(_client(app, ip="198.51.100.200"), "reviewer", code)
+    assert res.status_code == 200, res.get_json()
 
 
 def test_attempts_are_logged_without_the_code(app, caplog):
@@ -674,12 +801,18 @@ def test_create_turns_an_empty_account_into_one(app):
     ("content", "it has content"),
     ("admin", "it is an admin account"),
     ("x", "it signs in with X"),
+    ("bookmarks", "it has an X bookmarks connection"),
 ])
 def test_create_refuses_an_account_with_content_or_admin(app, setup, why):
+    from backend.models import ExternalAccount
     user = _make("taken", is_admin=(setup == "admin"),
                  twitter_id=("123" if setup == "x" else None))
     if setup == "content":
         _entry(user)
+    if setup == "bookmarks":
+        _db.session.add(ExternalAccount(user_id=user.id, provider="twitter",
+                                        external_user_id="456"))
+        _db.session.commit()
     res = _cli(app, "create", "--username", "taken",
                "--email", "taken@example.com")
     assert res.exit_code != 0

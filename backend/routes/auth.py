@@ -826,7 +826,7 @@ def review_sign_in():
     client = send_limits.client_bucket(request.remote_addr)
     if not username or not code:
         return jsonify({"error": review_account.SIGN_IN_MISSING}), 400
-    if not review_account.attempt_allowed(request.remote_addr, username):
+    if not review_account.attempt_allowed(request.remote_addr):
         logger.info("Review sign-in over the limit from %s", client)
         return jsonify({"error": review_account.SIGN_IN_WAIT}), 429
     user = review_account.find_account(username)

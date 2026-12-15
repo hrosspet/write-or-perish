@@ -1256,8 +1256,9 @@ username and a code, without a mailbox. The account is at the level
 AI on, everything in it stays private, and it cannot change its username
 or email, connect X, delete itself or its content, invite anyone, make
 API tokens other than the clipper's one-click connect, send reports or
-ideas, subscribe, take a letter, fetch from the Community Archive, or
-import more than 5 MB at once. It saves references with the clipper, Save
+ideas, subscribe, take a letter or a free period, fetch from the
+Community Archive, bring back content the admin purged, or import more
+than 5 MB at once. It saves references with the clipper, Save
 a link and the share routes, as any account with External references on.
 
 | Setting | Default | What it does |
@@ -1289,8 +1290,10 @@ for the other `flask` commands:
    (review account)` and `code: set`; in a private window,
    `/review-sign-in` signs in with the username and the code and shows
    the terms dialog; Account says "This is a review account."
-5. In the store's review notes: the address of `/review-sign-in`, the
-   username and the code.
+5. Give the address of `/review-sign-in`, the username and the code only
+   in the store's private field for test instructions (the Chrome Web
+   Store's test instructions; App Store Connect's and Play Console's
+   review notes later), never on the store listing or anywhere public.
 
 ### During and after the review
 
@@ -1300,12 +1303,18 @@ for the other `flask` commands:
   from …", "Review sign-in of user …", "over the limit"), with the
   network address and never the code.
 - Attempts are limited to 10 in 15 minutes and 30 a day per network
-  address, and the same per username from all addresses together. Over
-  either limit the page asks the person to wait; the counts end with
-  their window.
+  address. Over the limit the page asks the person to wait; the counts
+  end with their window. Attempts from other addresses never hold a
+  reviewer's sign-in.
 - After the review: `flask review-account clear-code --username <name>`
   ends every sign-in of the account (browsers, apps and the clipper's
   tokens), and `REVIEW_SIGNIN_ENABLED` can go off again.
+- Between reviews, empty the account so the next reviewer meets nothing
+  from the last: the admin panel's "Purge data" on its row (a review
+  account cannot bring the content back; the purge completes after its
+  grace period), or `remove` it and `create` a new review account under
+  another username and email, then delete the old one from the admin
+  panel.
 - `flask review-account remove --username <name>` ends the level: the
   account is on the "free" plan and waits for approval like a new
   account, with no code, no sign-ins and Default AI usage None.

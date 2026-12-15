@@ -7,8 +7,9 @@ or removed.
         on, Default AI usage None, everything private, terms not accepted
         (the reviewer accepts them, as anyone does). An existing account
         with that username or email becomes one only when it has no
-        content, is not an admin, does not sign in with X, has no
-        subscription or payment customer and is not being deleted.
+        content, is not an admin, has no X login or X bookmarks
+        connection, has no subscription or payment customer and is not
+        being deleted.
     flask review-account set-code --username U
         a new sign-in code, printed once; only its hash is kept. Sign-ins
         made with an earlier code end.
@@ -72,6 +73,9 @@ def _refusal_for_existing(user, username, email):
         return "its email is another one"
     if user.twitter_id:
         return "it signs in with X"
+    from backend.models import ExternalAccount
+    if ExternalAccount.query.filter_by(user_id=user.id).first() is not None:
+        return "it has an X bookmarks connection"
     if (user.stripe_customer_id
             or user.subscription_status in SUBSCRIPTION_GRANTING_STATUSES):
         return "it has a subscription or a payment customer"
