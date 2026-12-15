@@ -115,7 +115,8 @@ const NONE = {};
  * server's `links`) get the card, and notes with an entry in `notes` (its
  * `notes`) get theirs. Without a table nothing shows a card. `onShow(el)`
  * is told each time a card shows, with the link or note it is for (the
- * reading record, letterTracking.js).
+ * reading record, letterTracking.js). The login card's "Trouble signing
+ * in?" line is a note too (LoginPage, scope '.loore-login-help').
  */
 export function LinkPreviews({
   children, scope = '.loore-invitation-letter', table = NONE, notes = NONE, onShow = null,
