@@ -25,7 +25,7 @@ struct ImportDataSection: View {
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model, close: close)
+                ImportOptions(model: model, compact: compact, close: close)
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -49,7 +49,10 @@ extension ImportKind {
 
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
+    /// Welcome's sheet: no Import page intro above, so the documents line shows.
+    var compact = false
     var close: (() -> Void)?
+    @Environment(AppState.self) private var app
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
@@ -60,7 +63,8 @@ private struct ImportOptions: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("import.error")
             }
-            if model.busy && model.analysis == nil {
+            // A direct import (one document) shows its progress here: it has no dialog.
+            if model.busy && (model.analysis == nil || model.direct) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(LooreColor.textSecondary)
                     Text(model.stage.flatMap { ImportModel.stageLabels[$0] } ?? "Working…")
@@ -96,6 +100,9 @@ private struct ImportOptions: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("import.\(kind.rawValue)")
+                    if kind == .markdown && compact {
+                        documentsOwnWriting
+                    }
                 }
             }
         }
@@ -105,7 +112,12 @@ private struct ImportOptions: View {
             Task { await model.picked(pick.url, kind: pick.kind) }
         }
         // One presenter whose content switches (chained dialogs, PROGRESS.md M2 note).
-        .looreDialog(isPresented: Binding(get: { model.analysis != nil || model.result != nil },
+        // A direct import (one document) has no confirm dialog; its
+        // deleted-content question and its result still come up.
+        .looreDialog(isPresented: Binding(get: {
+                                              (model.analysis != nil && (!model.direct || model.deletedMatches != nil))
+                                                  || model.result != nil
+                                          },
                                           set: { shown in
                                               guard !shown else { return }
                                               if model.result != nil { Task { await model.acknowledgeResult() } }
@@ -113,17 +125,44 @@ private struct ImportOptions: View {
                      dismissOnBackdropTap: model.result != nil) {
             if let result = model.result {
                 ImportFinishedDialog(result: result, rebuildAnswer: model.rebuildAnswer,
-                                     onRebuild: { yes in Task { await model.answerRebuild(yes) } }) {
+                                     onRebuild: { yes in Task { await model.answerRebuild(yes) } },
+                                     onOpenEntry: { id in
+                                         let app = app
+                                         Task {
+                                             await model.openEntry(id, close: close) { app.open(.thread(id: $0, awaitLLM: nil)) }
+                                         }
+                                     }) {
                     Task { await model.acknowledgeResult() }
                 }
             } else if let count = model.deletedMatches {
                 DeletedContentDialog(count: count) { choice in
                     Task { await model.resolveDeleted(choice) }
                 }
-            } else if let analysis = model.analysis {
-                ConfirmImportDialog(model: model, analysis: analysis, close: close)
+            } else if let analysis = model.analysis, !model.direct {
+                ConfirmImportDialog(model: model, analysis: analysis)
             }
         }
+    }
+
+    /// Under the documents button in Welcome's sheet (web: the Welcome picker's
+    /// line): one document is imported as soon as it is picked, so whose writing
+    /// it is is said before the pick. "References" closes the sheet, then opens
+    /// References.
+    private var documentsOwnWriting: some View {
+        (Text(ImportModel.documentsOwnWritingLead)
+         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
+         + Text(ImportModel.documentsOwnWritingTail))
+            .font(LooreFont.sans(13, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                let app = app
+                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
+                return .handled
+            })
+            .accessibilityIdentifier("import.documentsOwnWriting")
     }
 }
 
@@ -145,8 +184,6 @@ private struct ImportDialogTitle: View {
 private struct ConfirmImportDialog: View {
     @Bindable var model: ImportModel
     let analysis: ImportAnalysis
-    var close: (() -> Void)?
-    @Environment(AppState.self) private var app
 
     var body: some View {
         LooreDialogCard {
@@ -252,11 +289,6 @@ private struct ConfirmImportDialog: View {
                     line(Text("These files could not be imported and are left out:"))
                     ForEach(analysis.errorLines, id: \.self) { line(Text("•  \($0)")) }
                 }
-                if analysis.pdfFile != nil {
-                    line(Text("\(analysis.pdfPages) page\(analysis.pdfPages == 1 ? "" : "s")"
-                              + (analysis.pdfChapters > 0 ? ", \(analysis.pdfChapters) chapters from its bookmarks" : "")))
-                    pdfOwnWriting
-                }
             case .claude, .chatgpt:
                 line(Text("Found ") + bold(analysis.totalConversations) + Text(" conversation(s) with ")
                      + bold(analysis.totalMessages) + Text(" messages"))
@@ -276,24 +308,6 @@ private struct ConfirmImportDialog: View {
         }
         .accessibilityElement(children: .contain)
             .accessibilityIdentifier("import.summary")
-    }
-
-    /// Said where the person confirms (web): the PDF goes in as their own
-    /// writing; one by someone else is saved on References, which the link
-    /// opens after closing this dialog (nothing is imported).
-    private var pdfOwnWriting: some View {
-        (Text(ImportModel.pdfOwnWritingLead)
-         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
-         + Text(ImportModel.pdfOwnWritingTail))
-            .font(LooreFont.sans(14.4, .light))
-            .foregroundStyle(LooreColor.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .environment(\.openURL, OpenURLAction { _ in
-                let app = app
-                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
-                return .handled
-            })
-            .accessibilityIdentifier("import.pdfOwnWriting")
     }
 
     private func bold(_ n: Int) -> Text {
@@ -360,6 +374,8 @@ private struct ImportFinishedDialog: View {
     let result: ImportResult
     var rebuildAnswer: ImportModel.RebuildAnswer?
     var onRebuild: (Bool) -> Void = { _ in }
+    /// One file's import: "Open the entry" (web: the result's link to it).
+    var onOpenEntry: (Int) -> Void = { _ in }
     let onOK: () -> Void
 
     var body: some View {
@@ -389,9 +405,20 @@ private struct ImportFinishedDialog: View {
             if let question = result.rebuildQuestion {
                 rebuildQuestion(question)
             }
-            Button("OK", action: onOK)
-                .buttonStyle(.loorePrimary)
-                .accessibilityIdentifier("import.ok")
+            HStack(spacing: 10) {
+                if let entryId = result.entryId {
+                    Button("Open the entry") { onOpenEntry(entryId) }
+                        .buttonStyle(.loorePrimary)
+                        .accessibilityIdentifier("import.openEntry")
+                    Button("OK", action: onOK)
+                        .buttonStyle(.looreOutline)
+                        .accessibilityIdentifier("import.ok")
+                } else {
+                    Button("OK", action: onOK)
+                        .buttonStyle(.loorePrimary)
+                        .accessibilityIdentifier("import.ok")
+                }
+            }
         }
     }
 

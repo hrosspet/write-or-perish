@@ -80,8 +80,6 @@ struct ImportAnalysis {
     var pdfFile: [String: Any]? {
         (raw["files"] as? [[String: Any]])?.first { $0["source_format"] as? String == "pdf" }
     }
-    var pdfPages: Int { (pdfFile?["pages"] as? NSNumber)?.intValue ?? 0 }
-    var pdfChapters: Int { (pdfFile?["chapters"] as? NSNumber)?.intValue ?? 0 }
     /// Files the server left out, one line per message ("a.pdf, b.pdf: …"),
     /// in the order the messages first appear (web: grouped the same way).
     var errorLines: [String] {
@@ -161,9 +159,12 @@ struct ImportResult: Equatable {
     /// Tweets Loore fetched through the X API that stay at Chat although the
     /// import asked for Train (`kept_from_train`, #689).
     var keptFromTrain = 0
+    /// A one-file import's entry (`entry_id`): "Open the entry" opens it.
+    var entryId: Int?
 
     init(_ object: [String: Any]) {
         func int(_ key: String) -> Int { (object[key] as? NSNumber)?.intValue ?? 0 }
+        entryId = (object["entry_id"] as? NSNumber)?.intValue
         created = int("created")
         skipped = int("skipped")
         restored = int("restored")
@@ -228,7 +229,8 @@ struct ImportResult: Equatable {
 
 /// The import flow: pick → (extract) → analyze → confirm dialog → confirm
 /// (→ task polling for Twitter, Claude and ChatGPT) → 409 restore-or-skip →
-/// "Import Finished".
+/// "Import Finished". One document that is not an archive skips the confirm
+/// dialog (`direct`).
 @MainActor
 @Observable
 final class ImportModel {
@@ -259,10 +261,16 @@ final class ImportModel {
     var importType = "separate_nodes"
     var dateOrdering = "modified"
     var includeReplies = false
-    /// Under an analyzed PDF (web): "Loore imports this PDF as your own writing.
-    /// If someone else wrote it, save it on References instead."
-    static let pdfOwnWritingLead = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
-    static let pdfOwnWritingTail = " instead."
+    /// One document (Markdown, text, Word, PDF) imported as soon as it was
+    /// analyzed, with no confirm dialog (Peter, 2026-12-15): private, at the
+    /// account's AI usage, which the server applies (no choice is sent). The
+    /// analysis stays for the deleted-content question's retry.
+    private(set) var direct = false
+    /// Under the documents button where the Import page's intro is not above it
+    /// (Welcome's sheet; web `DOCUMENTS_OWN_WRITING_*`): one document is imported
+    /// as soon as it is picked, so whose writing it is is said before the pick.
+    static let documentsOwnWritingLead = "Loore imports documents as your own writing. If someone else wrote it, save it on "
+    static let documentsOwnWritingTail = " instead."
     /// Imports are always private (#677): no choice, this line in its place. Same wording as the web.
     static let privacyNote = "Imported entries are private. You can share or publish the ones you choose afterwards."
     /// Starts at the account's AI usage setting (#593, as the web), again each
@@ -399,6 +407,12 @@ final class ImportModel {
             importType = "separate_nodes"
             aiUsage = accountAIUsage
             stage = nil
+            // One document, not an archive: imported now, no dialog.
+            if kind == .markdown,
+               ImportFiles.isSingleDocument(extension: (url.lastPathComponent as NSString).pathExtension) {
+                direct = true
+                await confirm()
+            }
         } catch let failure as APIError {
             fail(kind == .markdown ? ImportFiles.documentAnalyzeMessage(failure, pdf: isPDF)
                  : analyzeMessage(failure, kind: kind))
@@ -429,6 +443,7 @@ final class ImportModel {
     func cancel() {
         guard !busy else { return }
         analysis = nil
+        direct = false
     }
 
     /// The PDF sentence's "References": nothing is imported, the dialog closes,
@@ -443,16 +458,21 @@ final class ImportModel {
         }
     }
 
-    /// The confirm body the web sends for this importer.
+    /// The confirm body the web sends for this importer. A `direct` import (one
+    /// document, no dialog) sends no choices: the server gives the entry the
+    /// account's AI usage, so an account at None sends nothing to a model.
     func confirmBody(_ analysis: ImportAnalysis, onDeleted: String?) -> [String: Any] {
-        var body: [String: Any] = ["privacy_level": "private", "ai_usage": aiUsage.rawString]
+        var body: [String: Any] = ["privacy_level": "private"]
+        if !direct { body["ai_usage"] = aiUsage.rawString }
         switch analysis.kind {
         case .claude, .chatgpt:
             body["import_token"] = analysis.importToken ?? ""
         case .markdown:
             body["files"] = analysis.raw["files"] ?? []
-            body["import_type"] = importType
-            body["date_ordering"] = dateOrdering
+            if !direct {
+                body["import_type"] = importType
+                body["date_ordering"] = dateOrdering
+            }
             // The server asks every PDF whose writing it is; here it is the
             // person's own (a PDF someone else wrote is saved on References).
             if analysis.pdfFile != nil { body["whose_writing"] = "mine" }
@@ -575,9 +595,16 @@ final class ImportModel {
     }
 
     /// "Restore deleted content" / "Keep it deleted": retry with `on_deleted`.
+    /// "Cancel import" of a direct import drops it (there is no dialog to go back to).
     func resolveDeleted(_ choice: String?) async {
         deletedMatches = nil
-        guard let choice else { return }
+        guard let choice else {
+            if direct {
+                analysis = nil
+                direct = false
+            }
+            return
+        }
         await confirm(onDeleted: choice)
     }
 
@@ -614,6 +641,7 @@ final class ImportModel {
                 + (analysis.totalMessages > 0 ? " with \(jsLocaleNumber(analysis.totalMessages)) messages." : ".")
         }
         analysis = nil
+        direct = false
         stage = nil
         progress = nil
         error = nil
@@ -626,6 +654,21 @@ final class ImportModel {
         error = message
         stage = nil
         progress = nil
+        // A direct import has no dialog to show the message in: the page shows it.
+        if direct {
+            analysis = nil
+            direct = false
+        }
+    }
+
+    /// "Open the entry" on "Import Finished" (one file): the result closes as OK
+    /// closes it, then the sheet that holds the importer (Welcome's, `close`), and
+    /// the entry opens once the cover has gone.
+    func openEntry(_ id: Int, close: (() -> Void)?, open: @escaping @MainActor (Int) -> Void) async {
+        await acknowledgeResult()
+        close?()
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        open(id)
     }
 
     /// OK on "Import Finished": the web reloads the page; the app refetches the

@@ -53,6 +53,13 @@ enum ImportFiles {
         ["md", "txt"].contains(ext.lowercased())
     }
 
+    /// One document that is not an archive (Markdown, text, Word or PDF): it is
+    /// imported at once, with no confirm dialog (web `isSingleDocument`; Peter,
+    /// 2026-12-15: the dialog is for archives and folders of several files).
+    static func isSingleDocument(extension ext: String) -> Bool {
+        ["md", "txt", "docx", "pdf"].contains(ext.lowercased())
+    }
+
     /// The `last_modified` field sent with one Markdown or text file: its
     /// modification time in milliseconds since 1970 UTC, as the web sends
     /// `File.lastModified` (the server dates the entry by it, as a zip entry's
