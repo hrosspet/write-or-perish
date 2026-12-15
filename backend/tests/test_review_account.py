@@ -398,7 +398,8 @@ ALLOWED = {
     # records.
     "own state": {
         "dashboard_bp.update_user", "dashboard_bp.update_timezone",
-        "dashboard_bp.empty_notice_seen", "terms_bp.accept_terms",
+        "dashboard_bp.empty_notice_seen",
+        "dashboard_bp.prepared_notice_seen", "terms_bp.accept_terms",
         "updates_bp.mark_changelog", "updates_bp.mark_notification",
         "updates_bp.save_response", "updates_bp.send_response",
         "updates_bp.decline_poll", "free_period_bp.dismiss_question",
