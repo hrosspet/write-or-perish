@@ -546,7 +546,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 28a | `/confirm-account-deletion` | `ConfirmAccountDeletionView` (paste sheet on Account) | deviation | the link is pasted, as for `/confirm-email` (#269) |
 | 28b | `/account-restore`, `/account-deleted` | `AccountRestoreView`, `AccountDeletedView` (root screens) | parity | the restore question follows a sign-in by link or X (#269) |
 | 29 | `/node/:id` (member) | `ThreadView` | deviation | iOS menus, narrower indents (Deviations, M2); visitors sign in first |
-| 29a | `/node/:id` admin extras | — | **gap** | `SemanticNeighbors` rail and read rerun controls not built (admin only) |
+| 29a | `/node/:id` admin extras | — | **gap** | read rerun controls not built (admin only); the web's `SemanticNeighbors` rail was removed 2026-12-15 (A.209) |
 | 30 | `/admin` | authenticated web view (More, admins) | parity | opened M5 as a non-admin (signed in, data refused); unseen as an admin |
 | 31 | `/@username` | Safari view (More → My public page) | parity | the page is public; Safari has no session |
 | 32 | `/@user/:slug` | member: `ThreadView` (M5); else Safari view | parity | checked M5 |
@@ -766,7 +766,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   intentions (fixture render only), `{quote_ext:N}` bubbles in a thread.
 - Real X OAuth (Connect X; only the immediate local landing was seen), X bookmarks connect and sync.
 - Admin: the web view is built but unseen as an admin (user 5 is not one; admin pages show other users'
-  data). Not built: the admin rerun controls and the `SemanticNeighbors` rail.
+  data). Not built: the admin rerun controls.
 - Glean (#475): built against #473/#474's API and seen in the simulator against canned answers only (the
   local backend runs `main`); the Voice glean, the Live Activity's Glean button and the ⋯ menu entry need
   the device and staging checklists.
@@ -1880,3 +1880,16 @@ The app follows it in Keyword mode only; search by meaning is unchanged.
   cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
   `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
   backend and not on a phone.
+
+## Sign-in help card (2026-12-15, A.204)
+
+Under Sign in with X the two notes are now behind one line, `SignInView.helpLine`
+"Trouble signing in?" (Peter: the notes were a wall of text). A tap opens them in a
+card drawn as the web letter's note card (`.loore-link-preview`: card surface,
+hairline border, radius 8, shadow, the reading serif at 1rem, placed below the line or
+above it as `LinkPreviews` places it), over the whole screen so a tap anywhere else
+closes it. VoiceOver reads the card first, then a Close element; the escape gesture
+closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
+`SignInHelpTests` (draws closed and open, light and dark, to
+`TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
+`M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).

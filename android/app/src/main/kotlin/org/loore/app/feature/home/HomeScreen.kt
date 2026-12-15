@@ -42,6 +42,8 @@ import org.loore.app.designsystem.LooreType
 import org.loore.core.feature.EmptyAccountNotice
 import org.loore.core.feature.HomePurpose
 import org.loore.core.feature.PrefillText
+import org.loore.core.feature.PreparedAccountNotice
+import org.loore.core.model.PreparedNotice
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
 import org.loore.core.text.LooreDateFormat
@@ -67,6 +69,10 @@ fun HomeScreen(app: AppState) {
         ) {
             // A new account with no entries at all, once (A.202).
             EmptyAccountNoticeCard(app)
+            // An account Loore prepared ahead of its owner, whose owner got no
+            // letter: Loore started it from their tweets, once (Peter,
+            // 2026-12-15). Never together with the one above.
+            PreparedAccountNoticeCard(app)
             Text(greeting, style = LooreType.serif(20f), color = c.textMuted)
             Text(
                 HomePurpose.HEADING, style = LooreType.hero, color = c.textPrimary, textAlign = TextAlign.Center,
@@ -128,6 +134,57 @@ private fun EmptyAccountNoticeCard(app: AppState) {
             contentAlignment = Alignment.Center,
         ) {
             Text("×", style = LooreType.sans(18f), color = c.textMuted)
+        }
+    }
+}
+
+/**
+ * "Loore started your account from your public tweets…" (port of the
+ * iPhone's `PreparedAccountNotice`, web `PreparedAccountNotice`; Peter, 15
+ * December 2026): shown to an account Loore prepared ahead of its owner,
+ * whose owner got no letter, once (the server is told, and this phone keeps
+ * the mark), with "Account" (where "Delete all my content" is) and "Got it".
+ */
+@Composable
+private fun PreparedAccountNoticeCard(app: AppState) {
+    val c = Loore.colors
+    // Decided when Home first shows: the server stops saying so once it is shown.
+    var decided by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var profile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var intentions by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!decided) {
+            decided = true
+            val shown = PreparedAccountNotice.decide(app)
+            if (shown != null) {
+                profile = shown.profile
+                intentions = shown.intentions
+                PreparedAccountNotice.tellServer(app)
+            }
+        }
+    }
+    val drafted = profile ?: return
+    val shape = RoundedCornerShape(LooreRadius.card)
+    Column(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().background(c.bgCard, shape).border(1.dp, c.border, shape)
+            .padding(16.dp).testTag("home.preparedNotice"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            PrefillText.preparedNotice(PreparedNotice(drafted, intentions)), style = LooreType.body, color = c.textSecondary,
+            modifier = Modifier.testTag("home.preparedNotice.text"),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Text(
+                PrefillText.PREPARED_LINK, style = LooreType.sans(14.4f), color = c.accent,
+                modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.Account()) }
+                    .padding(vertical = 6.dp).testTag("home.preparedNotice.account"),
+            )
+            Text(
+                PrefillText.PREPARED_DISMISS, style = LooreType.sans(14.4f), color = c.textMuted,
+                modifier = Modifier.clickable(role = Role.Button) { profile = null }
+                    .padding(vertical = 6.dp).testTag("home.preparedNotice.dismiss"),
+            )
         }
     }
 }

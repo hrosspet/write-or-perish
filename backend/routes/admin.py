@@ -1048,6 +1048,12 @@ def update_user_plan(user_id):
     if plan not in User.ALLOWED_PLANS:
         return jsonify({"error": f"Invalid plan. Allowed: {sorted(User.ALLOWED_PLANS)}"}), 400
     user = User.query.get_or_404(user_id)
+    # The review level is set and removed only by `flask review-account`
+    # (utils/review_account).
+    if user.plan == User.TEST_PLAN:
+        return jsonify({"error": "This is a review account. Its level is "
+                                 "changed only with the flask "
+                                 "review-account command."}), 409
     # The usage block follows the ceiling the new plan gives, as after a
     # limit edit.
     from backend.utils.spend import set_user_plan

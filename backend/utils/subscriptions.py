@@ -157,6 +157,11 @@ def access_state(user, config=None):
         return "full"
     if getattr(user, "is_admin", False) or user.plan_set_by_hand:
         return "full"
+    # A review account is let in without a subscription, a free period or
+    # a letter; it has no AI (utils/review_account).
+    from backend.utils.review_account import is_test_account
+    if is_test_account(user):
+        return "full"
     return user.subscription_access_state
 
 
@@ -252,6 +257,11 @@ def refuse_not_let_in(user):
     # anything of the gate reads a period).
     from backend.utils.free_period import settle_when_payments_open
     settle_when_payments_open()
+    # A review account is let in as it is: no invitation's period, no
+    # free period offered, nothing written to it (utils/review_account).
+    from backend.utils.review_account import is_test_account
+    if is_test_account(user):
+        return None
     # An account that came in by its invitation while the rules were off
     # leaves "alpha", so its invitation's free period applies (review of
     # PR 916; no query for any other account).

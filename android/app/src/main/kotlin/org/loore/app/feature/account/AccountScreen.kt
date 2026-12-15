@@ -218,6 +218,8 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     ) { choice -> if (choice != current) session.launch { model.saveBackgroundTasks(both = choice == "both") } }
                 }
             }
+            // The two defaults of a new entry stand together, Glean right after them (Peter, 2026-12-15;
+            // web AccountPage); the other rows keep their order.
             AccountRow("Default privacy", helper = "Default visibility for new entries.") {
                 Choices(
                     options = listOf("private" to "Private", "public" to "Public"),
@@ -225,18 +227,21 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     enabled = "default_privacy_level" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_privacy_level", JsonPrimitive(it)) } }
             }
-            listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
-                // External references' "References page" opens References with its sources (web `/references#sources`).
-                SettingSwitch(model, state, setting, onHelperLink = { app.open(AppRoute.References("sources")) }) { on ->
-                    scope.launch { model.saveSwitch(setting, on) }
-                }
-            }
             AccountRow("Default AI usage", helper = "Controls how AI can use your new entries by default.") {
                 Choices(
                     options = listOf("none" to "None", "chat" to "Chat", "train" to "Train"),
                     selected = u.defaultAIUsage.raw,
                     enabled = "default_ai_usage" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_ai_usage", JsonPrimitive(it)) } }
+            }
+            if (model.shows(AccountModel.Switch.GLEAN)) {
+                SettingSwitch(model, state, AccountModel.Switch.GLEAN) { on -> scope.launch { model.saveSwitch(AccountModel.Switch.GLEAN, on) } }
+            }
+            listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
+                // External references' "References page" opens References with its sources (web `/references#sources`).
+                SettingSwitch(model, state, setting, onHelperLink = { app.open(AppRoute.References("sources")) }) { on ->
+                    scope.launch { model.saveSwitch(setting, on) }
+                }
             }
             if (model.showsTweetSeed) {
                 // A.202: a Yes that brought nothing in says why (`prefill_refused`).
@@ -276,9 +281,6 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     Text(if (craft) "On" else "Off", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
                     PillSwitch(craft)
                 }
-            }
-            if (model.shows(AccountModel.Switch.GLEAN)) {
-                SettingSwitch(model, state, AccountModel.Switch.GLEAN) { on -> scope.launch { model.saveSwitch(AccountModel.Switch.GLEAN, on) } }
             }
             state.fieldError?.let { Text(it.text, style = helperStyle(), color = c.error, modifier = Modifier.padding(bottom = 12.dp)) }
             AccountRow("AI Preferences", helper = "Tone, style, boundaries. Updated automatically during Voice sessions.") {

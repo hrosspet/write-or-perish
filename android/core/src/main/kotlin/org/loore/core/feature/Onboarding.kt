@@ -13,6 +13,7 @@ import org.loore.core.json.string
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.PrefillConsent
 import org.loore.core.model.PrefillOffer
+import org.loore.core.model.PreparedNotice
 import org.loore.core.model.StartingPoint
 import org.loore.core.nav.AppRoute
 import org.loore.core.net.ApiError
@@ -52,6 +53,27 @@ object PrefillText {
         "of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF."
     const val EMPTY_NOTICE_LINK = "Import"
 
+    /**
+     * A prepared account whose owner got no letter (Peter, 15 December 2026:
+     * "yes pls" to "one sentence shown once to such a person, saying that
+     * Loore started their account from their public tweets and that they can
+     * remove them on the Account page"), on Home, once (web
+     * `PreparedAccountNotice`, the iPhone's `PrefillText.preparedNotice`).
+     */
+    private const val PREPARED_START = "Loore started your account from your public tweets"
+    private const val PREPARED_REST = "so that you begin with your own words. Only you can read them. If you do " +
+        "not want them, \"Delete all my content\" on the Account page removes them."
+    const val PREPARED_LINK = "Account"
+    const val PREPARED_DISMISS = "Got it"
+
+    /** The sentence for what Loore drafted (web `preparedNoticeText`). */
+    fun preparedNotice(notice: PreparedNotice?): String = when {
+        notice != null && notice.profile && notice.intentions ->
+            "$PREPARED_START and drafted a profile and a list of intentions from them, $PREPARED_REST"
+        notice != null && notice.profile -> "$PREPARED_START and drafted a profile from them, $PREPARED_REST"
+        else -> "$PREPARED_START, $PREPARED_REST"
+    }
+
     private const val START = "Loore can start from them. Your tweets come into your account as private " +
         "entries that only you can read"
     private const val ASK = "Should Loore fill your account with them?"
@@ -62,6 +84,10 @@ object PrefillText {
             "$START, together with a profile and a list of intentions Loore has drafted from them. $ASK"
         offer != null && offer.kind == "bundle" && offer.profile ->
             "$START, together with a profile Loore has drafted from them. $ASK"
+        // The tweets alone into an account that has a profile already (it holds writing of its own;
+        // Peter, 2026-12-15): the import's hand-off rebuilds the profile, reading them with the rest.
+        offer != null && offer.hasProfile ->
+            "$START. Loore takes them into account when it next updates your profile. $ASK"
         else -> "$START, and Loore drafts your profile from them. $ASK"
     }
 
@@ -303,6 +329,41 @@ object EmptyAccountNotice {
             app.api.post(ApiPath.EMPTY_NOTICE) { }
         } catch (_: ApiError) {
             // Not recorded: the server says so again at the next visit.
+        }
+    }
+}
+
+/**
+ * "Loore started your account from your public tweets…" (port of the web's
+ * `PreparedAccountNotice` and the iPhone's; Peter, 15 December 2026). Home
+ * shows it to an account Loore prepared ahead of its owner, whose owner got
+ * no letter, once (`prepared_account_notice`), as it shows the empty-account
+ * notice: the server is told when it is shown
+ * (`POST /api/dashboard/prepared-notice`), this phone keeps the same mark,
+ * and "Got it" closes it.
+ */
+object PreparedAccountNotice {
+    fun seenKey(account: Int?) = "preparedNoticeSeen.${account ?: 0}"
+
+    fun seenHere(account: Int?, prefs: org.loore.core.state.DevicePrefs): Boolean = prefs.bool(seenKey(account)) == true
+
+    fun markSeen(account: Int?, prefs: org.loore.core.state.DevicePrefs) = prefs.setBool(seenKey(account), true)
+
+    /** What Home shows now (decided when Home first shows), or null; when it shows, it is marked seen here. */
+    fun decide(app: AppState): PreparedNotice? {
+        val user = app.user.value ?: return null
+        val notice = user.preparedAccountNotice ?: return null
+        if (seenHere(user.id, app.prefs)) return null
+        markSeen(user.id, app.prefs)
+        return notice
+    }
+
+    /** Shown once: `POST /api/dashboard/prepared-notice`. Not recorded (offline): this phone's mark holds. */
+    suspend fun tellServer(app: AppState) {
+        try {
+            app.api.post(ApiPath.PREPARED_NOTICE) { }
+        } catch (_: ApiError) {
+            // Not recorded: this phone's mark holds.
         }
     }
 }

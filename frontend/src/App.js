@@ -9,12 +9,15 @@ import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
 import TermsPage from "./pages/TermsPage";
+import ClipperPrivacyPage from "./pages/ClipperPrivacyPage";
+import { CLIPPER_PRIVACY_PATH } from "./utils/clipperConnect";
 import PricingPage from "./pages/PricingPage";
 import { PRICING_PATH } from "./utils/pricing";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
 import SwitchAccountPage from "./pages/SwitchAccountPage";
+import ReviewSignInPage from "./pages/ReviewSignInPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
@@ -163,8 +166,8 @@ function App() {
   // not set by an effect after it changes: the letter's reflection cards
   // agree to the terms and then open the thread or Voice at once, and
   // the dialog must not show there for a moment (the first-visit stories,
-  // 2026-12-14). A letter's page and the public terms, privacy and
-  // pricing pages show no dialog (below).
+  // 2026-12-14). A letter's page and the public terms, privacy, pricing
+  // and clipper privacy pages show no dialog (below).
   const showTerms = !!(user && !user.terms_up_to_date && !user.account_blocked);
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
@@ -239,6 +242,12 @@ function App() {
   // navigation bar and no acceptance dialog over it.
   if (pathname === '/terms' || pathname === '/privacy') {
     return <TermsPage />;
+  }
+
+  // The Loore Clipper's privacy page (its Chrome Web Store listing links
+  // here): public as the terms are, in their frame.
+  if (pathname === CLIPPER_PRIVACY_PATH || pathname === `${CLIPPER_PRIVACY_PATH}/`) {
+    return <ClipperPrivacyPage />;
   }
 
   // The prices: a public page for everyone, as the terms are (the free
@@ -374,6 +383,9 @@ function App() {
           <Route path="/" element={<RootRoute />} />
           <Route path="/landing" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
+          {/* A store's reviewer signs in to the review account (linked
+              from nowhere; shown only while the server's switch is on). */}
+          <Route path="/review-sign-in" element={<ReviewSignInPage />} />
           {/* An invite link (#439): keeps the code for the sign-in. */}
           <Route path="/invite/:code" element={<InvitePage />} />
           {/* A sign-in as someone the invite was not made for (#439). */}

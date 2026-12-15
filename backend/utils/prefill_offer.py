@@ -32,21 +32,35 @@ starts:
 It stores no tweet text and sends nothing to a model: only whether
 material exists. An X id on the bundles' exclusion list (a deletion
 request, a no, a protected account) is "none", and the archive is not
-asked about it.
+asked about it. For a bundle the archive is asked too
+(``archive_source``): an account with writing of its own gets the
+tweets alone from there.
 
 **The question** (``offer_payload``, the who-am-I's ``prefill_offer``):
-asked only when the check found material, the account allows AI, the
-person has not answered, and (for a bundle) the account holds no writing
-of its own that the bundle load would refuse.
+asked only when the check found material, the account allows AI and the
+person has not answered. A bundle the load would refuse for the
+account's own writing is asked as the tweets alone, when the archive
+holds them (``tweets_alone``; Peter, 2026-12-15: "when a bundle is
+refused for own writing, fetch the tweets alone"), else not asked.
 
 **The Yes** (``on_yes``, from PUT /api/dashboard/user): a bundle loads as
 it always did (prefill_bundle_load.maybe_start_self_load, its merge
-included); tweets without a bundle are fetched by the existing
+included); tweets without a bundle, and the tweets alone instead of a
+bundle the account's own writing refuses, are fetched by the existing
 Community Archive pre-fill (tasks/imports._prefill_export_then_newer: the
 daily export first, then the newer tweets through API v1 when the key is
-set), as private entries with AI usage "chat", and the existing Batch
-seed drafts the profile from them when they reach its first threshold.
-Nothing is fetched or loaded before a Yes. A no, AI usage None, and an
+set), as private entries with AI usage "chat". Tweets the account holds
+already (an earlier pre-fill, the person's own X archive) are matched on
+the tweet id and keep their settings. For the tweets alone the
+bundle's drafted profile and intentions are not loaded and no bundle
+merge runs. The profile follows the fetch as it follows any import of
+older writing (import_data._profile_after_import): the Batch seed drafts
+a first one when the writing reaches its first threshold, and an
+existing profile is rebuilt by the import hand-off (revert_profile_for_
+import, then the rebuild), which reads all the writing, the tweets
+included; a profile the person edited is handled as for any import (the
+rebuild merges their version back in, #183). Nothing is fetched or
+loaded before a Yes. A no, AI usage None, and an
 account deactivated, deleted or held as spam stop the fetch.
 
 **The wait** (``starting_point``): the person's screen follows the load
@@ -100,6 +114,9 @@ FILL_STALE = timedelta(hours=2)
 
 FOUND = ("bundle", "tweets")
 FILL_ACTIVE = ("queued", "running")
+# Where the Community Archive holds an X id's tweets (``source`` of
+# "tweets", ``archive_source`` of a bundle).
+ARCHIVE_SOURCES = ("export", "api")
 
 
 def _now():
@@ -239,6 +256,7 @@ def _queue_check(user, dispatch, fill=False):
         PrefillOffer.id == offer.id,
         PrefillOffer.checked_at == offer.checked_at,
     ).values(x_id=x_id, status="checking", source=None, error=None,
+             archive_source=None,
              bundle_profile=False, bundle_intentions=False, checked_at=now,
              found_at=None, fill_when_found=fill or offer.fill_when_found
              )).rowcount
@@ -273,23 +291,54 @@ def _look(x_id):
     if not archive_reachable():
         return ("failed" if errors else "none"), None, False, False, (
             ";".join(errors)[:64] or None)
+    answer, archive_errors = _ask_archive(x_id)
+    if answer in ARCHIVE_SOURCES:
+        return "tweets", answer, False, False, None
+    errors += archive_errors
+    # The API's no is an answer; without the key, the export's no is one
+    # only when nothing else failed.
+    if answer == "none" and (ca.v1_enabled() or not errors):
+        return "none", None, False, False, None
+    return "failed", None, False, False, ";".join(errors)[:64]
+
+
+def _ask_archive(x_id):
+    """Whether the Community Archive holds tweets of *x_id*, when it can be
+    asked here (archive_reachable): ("export" | "api" | "none" | None,
+    errors). The cached export first (no network), then, when it does not
+    hold the account and the key is set, one API request for one tweet,
+    within CHECK_API_SECONDS. None: a lookup failed and nothing answered."""
+    from backend.utils import community_archive as ca
+    errors = []
     in_export = None
     try:
         in_export = ca.snapshot_holds_account(x_id, _snapshot_dir())
     except Exception as e:  # noqa: BLE001 - the API may still answer
         errors.append(f"export:{type(e).__name__}")
     if in_export:
-        return "tweets", "export", False, False, None
+        return "export", errors
     if ca.v1_enabled():
         try:
-            if ca.v1_holds_account(x_id, timeout=CHECK_API_SECONDS):
-                return "tweets", "api", False, False, None
-            return "none", None, False, False, None
+            held = ca.v1_holds_account(x_id, timeout=CHECK_API_SECONDS)
+            return ("api" if held else "none"), errors
         except Exception as e:  # noqa: BLE001 - counts as nothing for now
             errors.append(f"api:{type(e).__name__}")
-    if errors:
-        return "failed", None, False, False, ";".join(errors)[:64]
-    return "none", None, False, False, None
+            return None, errors
+    return (None if errors else "none"), errors
+
+
+def _archive_for_bundle(x_id):
+    """For a bundle the check found: (archive_source, error). Whether the
+    archive holds the X id's tweets too, so that an account whose own
+    writing refuses the bundle can be offered the tweets alone. Asked for
+    every bundle, not only an account that has writing now: a person who
+    says "Not now" and writes may say Yes later on the Account page."""
+    if not archive_reachable():
+        return None, None
+    answer, errors = _ask_archive(x_id)
+    if answer is None:
+        return None, ";".join(errors)[:64] or None
+    return answer, None
 
 
 def run_check(offer_id):
@@ -304,12 +353,16 @@ def run_check(offer_id):
             "none", None, False, False, "x_id_changed")
     else:
         status, source, profile, intentions, error = _look(offer.x_id)
+    archive = None
+    if status == "bundle":
+        archive, error = _archive_for_bundle(offer.x_id)
     # Only the check this run was sent for: a newer one keeps its own.
     db.session.execute(update(PrefillOffer).where(
         PrefillOffer.id == offer_id, PrefillOffer.checked_at == started,
         PrefillOffer.status == "checking",
     ).values(status=status, source=source, bundle_profile=profile,
-             bundle_intentions=intentions, error=error, found_at=_now()))
+             bundle_intentions=intentions, error=error,
+             archive_source=archive, found_at=_now()))
     db.session.commit()
     (logger.warning if status == "failed" else logger.info)(
         "Pre-fill check for user %s: %s%s", offer.user_id, status,
@@ -330,7 +383,8 @@ def offer_payload(user):
     {"state": "checking"} while the check runs within CHECK_WAIT, or
     {"state": "ask", "kind": "bundle" | "tweets", "profile": bool,
     "intentions": bool}: what a Yes brings in, which picks the question's
-    words."""
+    words. For the tweets alone also "has_profile": the account has a
+    profile already, which takes the tweets in when it is next updated."""
     from backend.utils.privacy import account_allows_ai
     if user is None or user.prefill_consent is not None:
         return None
@@ -350,35 +404,53 @@ def offer_payload(user):
         return None
     if offer.status == "bundle":
         from backend.utils.prefill_bundle_load import own_writing_reason
-        # A Yes would be refused (the person's writing wins over a
-        # snapshot): not asked. The Account page says so after a Yes.
         if own_writing_reason(user.id):
+            # The bundle would be refused (the person's writing wins over
+            # a snapshot): the tweets alone are asked about when the
+            # archive is known to hold them, else nothing is asked (the
+            # Account page says why after a Yes).
+            if offer.archive_source in ARCHIVE_SOURCES:
+                return _tweets_question(user)
             return None
         return {"state": "ask", "kind": "bundle",
                 "profile": bool(offer.bundle_profile),
                 "intentions": bool(offer.bundle_intentions)}
     if offer.status == "tweets":
-        return {"state": "ask", "kind": "tweets", "profile": False,
-                "intentions": False}
+        return _tweets_question(user)
     return None
+
+
+def _tweets_question(user):
+    """The question for the tweets alone. ``has_profile``: the account has
+    a profile already; the tweets then reach it through the import
+    hand-off's rebuild, which reads all the writing, not through a
+    profile drafted from them alone."""
+    from backend.models import UserProfile
+    from backend.utils.profile_versions import current_profile_query
+    has_profile = current_profile_query(user.id).with_entities(
+        UserProfile.id).first() is not None
+    return {"state": "ask", "kind": "tweets", "profile": False,
+            "intentions": False, "has_profile": has_profile}
 
 
 # ── The Yes and the fetch ─────────────────────────────────────────────────
 
 def on_yes(user, dispatch_check=None):
-    """After a Yes is saved (PUT /api/dashboard/user). Tweets found without
-    a bundle: their fetch starts. Otherwise the bundle path runs as it
-    always did (maybe_start_self_load, which looks for a bundle in the
-    background); and when the check has not found anything yet (none,
-    failed, still running, or never made), the check runs and starts the
-    fetch if the archive has the tweets. Never raises: the Yes is saved
-    either way."""
+    """After a Yes is saved (PUT /api/dashboard/user). What the check found
+    is brought in (``start_fill``): tweets found without a bundle are
+    fetched; a bundle loads, or, when the account's own writing refuses
+    it, the tweets alone are fetched (``tweets_alone``). When the check has
+    not found anything yet (none, failed, still running, or never made),
+    the bundle path runs as it always did (maybe_start_self_load, which
+    looks for a bundle in the background), and the check runs and starts
+    the fetch if the archive has the tweets. Never raises: the Yes is
+    saved either way."""
     try:
         from backend.utils.prefill_bundle_load import maybe_start_self_load
         offer = offer_of(user.id)
         x_id = proven_x_id(user)
         if (offer is not None and offer.x_id == x_id
-                and offer.status == "tweets"):
+                and offer.status in FOUND):
             return start_fill(user, offer)
         load = maybe_start_self_load(user)
         if x_id is not None and archive_reachable() and (
@@ -393,14 +465,38 @@ def on_yes(user, dispatch_check=None):
         return None
 
 
-def _bundle_load_taken(user_id):
+def _bundle_load_taken(user_id, checks=True):
     """A bundle load under way or done for the account: its material is
-    the bundle's, never the archive's too."""
+    the bundle's, never the archive's too. ``checks=False`` leaves out a
+    load still checking whether it may load (stage "check"): for the
+    tweets alone, the account's own writing refuses it."""
     from backend.utils.prefill_bundle_load import ACTIVE
-    return db.session.query(PrefillBundleLoad.id).filter(
+    q = db.session.query(PrefillBundleLoad.id).filter(
         PrefillBundleLoad.user_id == user_id,
-        PrefillBundleLoad.status.in_(ACTIVE + ("done",)),
-    ).first() is not None
+        PrefillBundleLoad.status.in_(ACTIVE + ("done",)))
+    if not checks:
+        q = q.filter(PrefillBundleLoad.stage != "check")
+    return q.first() is not None
+
+
+def tweets_alone(user, offer):
+    """Whether a Yes brings in the person's tweets alone although Loore
+    holds a bundle for their X id (Peter, 2026-12-15: "when a bundle is
+    refused for own writing, fetch the tweets alone. It gives the person
+    what they said yes to"): the bundle load would be refused for the
+    account's own writing (their writing wins over a snapshot), and the
+    Community Archive holds the tweets, or could not be asked at the
+    check and can be now (the fetch then finds out). The bundle's drafted
+    profile and intentions are not loaded and no bundle merge runs; the
+    person's profile is rebuilt by the import hand-off, as after any
+    import of older writing."""
+    if offer is None or offer.status != "bundle" \
+            or offer.archive_source == "none":
+        return False
+    if offer.archive_source is None and not archive_reachable():
+        return False
+    from backend.utils.prefill_bundle_load import own_writing_reason
+    return own_writing_reason(user.id) is not None
 
 
 def _already_filled(user_id):
@@ -422,15 +518,17 @@ def _fill_lost(offer, now=None):
 
 def start_fill(user, offer, dispatch=None):
     """Bring in what the check found, after the person's Yes. A bundle:
-    its load (maybe_start_self_load). Tweets: their fetch, once; a fetch
-    under way or done is not started again (a lost one, or one stopped or
-    failed, is)."""
+    its load (maybe_start_self_load), unless the account's own writing
+    refuses it (``tweets_alone``). Tweets, or the tweets alone: their
+    fetch, once; a fetch under way or done is not started again (a lost
+    one, or one stopped or failed, is)."""
     from backend.utils.prefill_bundle_load import maybe_start_self_load
-    if offer.status == "bundle":
+    alone = tweets_alone(user, offer)
+    if offer.status == "bundle" and not alone:
         return maybe_start_self_load(user)
-    if offer.status != "tweets" or user.prefill_consent != "yes":
+    if offer.status not in FOUND or user.prefill_consent != "yes":
         return None
-    if _bundle_load_taken(user.id):
+    if _bundle_load_taken(user.id, checks=not alone):
         return None
     if offer.fill_status == "done" or (
             offer.fill_status in FILL_ACTIVE and not _fill_lost(offer)):
@@ -446,8 +544,9 @@ def start_fill(user, offer, dispatch=None):
     db.session.commit()
     if taken:
         (dispatch or _dispatch_fill)(offer.id)
-        logger.info("Pre-fill from the Community Archive queued for user %s",
-                    user.id)
+        logger.info("Pre-fill from the Community Archive queued for user %s%s",
+                    user.id, " (the tweets alone: the account's own writing "
+                    "refuses the bundle)" if alone else "")
     return db.session.get(PrefillOffer, offer.id)
 
 
@@ -467,8 +566,19 @@ def _fill_stop(user, offer):
         return "no_answer"
     if proven_x_id(user) != offer.x_id:
         return "x_id_changed"
-    if _bundle_load_taken(user.id):
+    # The tweets alone (a bundle the account's own writing refuses): a
+    # load still at its check is refused by it and does not stop them.
+    if _bundle_load_taken(user.id, checks=offer.status != "bundle"):
         return "bundle"
+    # The exclusion list again, as a bundle load reads it after the Yes
+    # (prefill_bundle_load._check_self_load): an X id excluded since the
+    # check (a deletion request, a no, an account gone protected) is not
+    # fetched from the archive either. A storage error goes up: the fetch
+    # fails rather than run unchecked.
+    from backend.utils import prefill_bundles as pb
+    if pb.bundles_enabled() and pb.exclusion(
+            pb.configured_storage(), offer.x_id) is not None:
+        return "excluded"
     return None
 
 
@@ -506,7 +616,15 @@ def run_fill(offer_id, update_state=None):
     if offer is None or offer.fill_status not in FILL_ACTIVE:
         return offer.fill_status if offer is not None else None
     user = db.session.get(User, offer.user_id)
-    stop = _fill_stop(user, offer)
+    try:
+        stop = _fill_stop(user, offer)
+    except Exception as e:  # noqa: BLE001 - problems show
+        db.session.rollback()
+        _end_fill(offer_id, "failed", f"stop:{type(e).__name__}")
+        logger.error("Pre-fill from the Community Archive for user %s not "
+                     "run: its checks failed (%s)", offer.user_id,
+                     type(e).__name__)
+        return "failed"
     if stop is not None:
         _end_fill(offer_id, "stopped", stop)
         logger.info("Pre-fill from the Community Archive for user %s not "
@@ -623,22 +741,27 @@ def prefill_refused(user):
     """Why the person's Yes brought nothing in, when they must be told
     (problems show): "own_writing" (a bundle was found, but the account
     holds writing of its own, and the person's writing wins over a
-    snapshot) or "nothing_found" (the check found neither a bundle nor the
-    tweets in the Community Archive, or the archive had no own tweets);
-    else None. Only while the answer is Yes and nothing was brought in."""
+    snapshot; the Community Archive does not hold the tweets, or cannot be
+    asked here, so the tweets alone do not come either) or "nothing_found"
+    (the check found neither a bundle nor the tweets in the Community
+    Archive, or the archive had no own tweets); else None. Only while the
+    answer is Yes and nothing was brought in."""
     from backend.utils.prefill_bundles import bundles_enabled
     if user is None or user.prefill_consent != "yes":
         return None
+    offer = offer_of(user.id)
+    if offer is not None and offer.x_id != proven_x_id(user):
+        offer = None
     if bundles_enabled():
         newest = PrefillBundleLoad.query.filter(
             PrefillBundleLoad.user_id == user.id,
             PrefillBundleLoad.origin == "self",
         ).order_by(PrefillBundleLoad.id.desc()).first()
         if newest is not None and newest.status == "refused" \
-                and newest.error in ("own_writing", "unlabelled_tweets"):
+                and newest.error in ("own_writing", "unlabelled_tweets") \
+                and not _tweets_come_instead(user, offer):
             return "own_writing"
-    offer = offer_of(user.id)
-    if offer is None or offer.x_id != proven_x_id(user):
+    if offer is None:
         return None
     if (offer.status == "none" and offer.error != "excluded") \
             or (offer.status == "failed" and offer.fill_when_found) \
@@ -646,6 +769,19 @@ def prefill_refused(user):
         if offer.fill_status != "done" and not _bundle_load_taken(user.id):
             return "nothing_found"
     return None
+
+
+def _tweets_come_instead(user, offer):
+    """A bundle load the account's own writing refused, but the tweets
+    alone come instead, or may: their fetch started (whatever its end, said
+    by the fetch's own state), or the check a Yes sent is still running or
+    has just found what starts the fetch (``tweets_alone``)."""
+    if offer is None:
+        return False
+    if offer.fill_status is not None:
+        return True
+    return offer.fill_when_found and (
+        offer.status == "checking" or tweets_alone(user, offer))
 
 
 def empty_notice(user):
@@ -680,4 +816,124 @@ def mark_empty_notice_seen(user):
     """Home showed the notice: it is not shown again. Commits."""
     if user.empty_notice_seen_at is None:
         user.empty_notice_seen_at = _now()
+        db.session.commit()
+
+
+# ── The prepared account without a letter (Peter, 15 December 2026) ───────
+
+def had_letter(user):
+    """Whether a letter of the first letters told the person that Loore
+    prepared their account (Peter, 2026-12-15: "she was already told in
+    the invitation letter"): an invitation bound to the account (accepted
+    by it, in any state since: declined or closed afterwards included), or
+    one for its X account (its X id, else the handle of its last X
+    sign-in, as cohort.invitation_is_for matches it) that is still open,
+    that the person declined ("Not for me" needs the invited X account
+    signed in, so they read it), or that was opened before the founder
+    closed it. Not a letter: an invitation the founder closed before
+    anyone opened its link (first_opened_at, which the founder's own
+    visits do not set). Ids, handles and times only."""
+    from sqlalchemy import and_, or_
+    from backend.models import CohortInvitation as Inv
+    whose = [Inv.user_id == user.id]
+    if user.twitter_id:
+        whose.append(Inv.x_id == str(user.twitter_id))
+    handle = (user.twitter_handle or "").strip().lower()
+    if handle:
+        whose.append(and_(Inv.x_id.is_(None), Inv.x_handle == handle))
+    read_or_open = or_(Inv.user_id == user.id, Inv.closed_at.is_(None),
+                       Inv.first_opened_at.isnot(None))
+    return db.session.query(Inv.id).filter(
+        or_(*whose), read_or_open).first() is not None
+
+
+def prepared_notice(user):
+    """The who-am-I's ``prepared_account_notice``: whether Home tells the
+    person, once, that Loore started their account from their public
+    tweets and that "Delete all my content" removes them (Peter,
+    2026-12-15: "yes pls" to "one sentence shown once to such a person,
+    saying that Loore started their account from their public tweets and
+    that they can remove them on the Account page"). An invited person is
+    neither told nor asked: "she was already told in the invitation
+    letter. And shouldn't be asked either."
+
+    None, or {"profile": bool, "intentions": bool}: what Loore drafted
+    from the tweets is there now, which picks the sentence. Shown while
+    all of these hold:
+
+    - the account was prepared ahead of its owner (``prefilled_handle``:
+      an admin's pre-fill, a bundle load or load_user.py set it; a
+      person's own Yes does not, and "Delete all my content" clears it),
+      and its owner first signed in to it after A.210 shipped, while it
+      was still unclaimed (``prepared_claimed_at``, mark_prepared_claimed):
+      an account its owner used before is never told ("started your
+      account" would be false, and "Delete all my content" would take
+      their own writing);
+    - its owner has not answered the tweets question (prefill_consent);
+    - it is let in as the empty-account notice requires (approved, with
+      access, its free period not waiting to start), and not deleted,
+      waiting for its deletion, deactivated or held as spam;
+    - no letter told the person (``had_letter``);
+    - it holds no writing of the person's own (prefill_bundle_load.
+      own_writing_reason: an entry or upload no pre-fill brought in, a
+      profile version they wrote, or tweets without a provenance label;
+      the first question's thread and a letter's reflection made ahead
+      left out), so the sentence about "Delete all my content" stays true
+      when Home shows it days after the sign-in;
+    - it holds a tweet a pre-fill brought in that is not deleted (so
+      never together with the empty-account notice, which needs no
+      entries at all);
+    - Home has not shown it before (prepared_notice_seen_at).
+
+    The tests on the user row come first: no query for an account that
+    was not prepared. Metadata only; nothing is decrypted."""
+    from backend.models import Node, UserArtifact
+    from backend.utils import free_period as fp
+    from backend.utils.approval import counts_as_approved
+    from backend.utils.intentions_versions import KIND as INTENTIONS
+    from backend.utils.prefill_bundle_load import (
+        account_node_exists, account_stop, own_writing_reason)
+    from backend.utils.privacy import PREFILL_PROVENANCES
+    from backend.utils.profile_versions import current_profile_query
+    from backend.utils.subscriptions import access_state
+    if user is None or user.prepared_notice_seen_at is not None:
+        return None
+    if user.prepared_claimed_at is None or not user.prefilled_handle \
+            or user.prefill_consent is not None:
+        return None
+    if not counts_as_approved(user) or access_state(user) == "none":
+        return None
+    if fp.state(user) == "not_started" or account_stop(user) is not None:
+        return None
+    if had_letter(user) or own_writing_reason(user.id) is not None:
+        return None
+    if not account_node_exists(
+            user.id, Node.provenance.in_(PREFILL_PROVENANCES),
+            Node.deleted_at.is_(None)):
+        return None
+    profile = current_profile_query(user.id).first() is not None
+    intentions = UserArtifact.latest_for(user.id, INTENTIONS) is not None
+    return {"profile": profile, "intentions": profile and intentions}
+
+
+def mark_prepared_claimed(user):
+    """At every sign-in finisher, before the sign-in is recorded
+    (prepared_accounts.leave_alpha_at_sign_in): the owner's first sign-in
+    to an account prepared ahead of them (``prefilled_handle`` set, and
+    prepared_accounts.is_prepared: an X id, nobody signed in before, not
+    deleted or blocked) is recorded in ``prepared_claimed_at``, which
+    prepared_notice requires. Returns whether it recorded it; the caller
+    commits."""
+    from backend.utils.prepared_accounts import is_prepared
+    if user is None or user.prepared_claimed_at is not None \
+            or not user.prefilled_handle or not is_prepared(user):
+        return False
+    user.prepared_claimed_at = _now()
+    return True
+
+
+def mark_prepared_notice_seen(user):
+    """Home showed the notice: it is not shown again. Commits."""
+    if user.prepared_notice_seen_at is None:
+        user.prepared_notice_seen_at = _now()
         db.session.commit()

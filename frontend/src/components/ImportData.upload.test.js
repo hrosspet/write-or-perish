@@ -74,7 +74,8 @@ test('the confirm dialog says how many documents and bytes, with a space between
       size: 214, modified_at: '2026-12-11T10:00:00', token_count: 50 }],
     total_files: 1, total_tokens: 50, total_size: 214, errors: [],
   } });
-  pick(new File(['# Walk notes'], 'walk-notes.md', { type: 'text/markdown' }));
+  // A zip of notes: one document is imported without the dialog.
+  pick(new File(['zip'], 'walk-notes.zip', { type: 'application/zip' }));
   const found = await screen.findByText(/^Found/, { selector: 'p' });
   expect(found.textContent.replace(/\s+/g, ' ').trim()).toBe('Found 1 document (214 bytes)');
 });

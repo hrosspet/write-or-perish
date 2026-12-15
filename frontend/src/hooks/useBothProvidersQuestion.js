@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { WELCOME_PATH, QUIET_PATHS, isLetterPath } from './useSessionUpdates';
 import { isRecordingActive, subscribeRecording } from '../utils/recordingActivity';
 import { PRICING_PATH } from '../utils/pricing';
+import { CLIPPER_PRIVACY_PATH } from '../utils/clipperConnect';
 
 // Set for the tab when the user closes the both-providers question
 // without answering (#599): no page asks again on opening Loore until the
@@ -14,13 +15,15 @@ export const LATER_FLAG = 'loore.bothProvidersLater';
 // its own question after a preferred-model change), the Import page (its
 // result asks), and the signed-out and account-deletion pages. Nor on the
 // public pages App shows without itself around them (the terms, the
-// privacy text, the prices): the question could not show there, and
-// leaving the page would count as "later" for the rest of the visit.
+// privacy text, the prices, the clipper's privacy page): the question
+// could not show there, and leaving the page would count as "later" for
+// the rest of the visit.
 export const NO_ASK_PATHS = [
   '/voice', '/textmode', WELCOME_PATH, '/account', '/import',
   '/beta-thank-you', '/alpha-thank-you', '/landing', '/login', '/confirm-email',
   '/account-deleted', ...QUIET_PATHS,
   '/terms', '/privacy', PRICING_PATH, `${PRICING_PATH}/`,
+  CLIPPER_PRIVACY_PATH, `${CLIPPER_PRIVACY_PATH}/`,
 ];
 
 const storage = (fn) => { try { return fn(window.sessionStorage); } catch (e) { return null; } };

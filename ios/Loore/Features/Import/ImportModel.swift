@@ -80,8 +80,6 @@ struct ImportAnalysis {
     var pdfFile: [String: Any]? {
         (raw["files"] as? [[String: Any]])?.first { $0["source_format"] as? String == "pdf" }
     }
-    var pdfPages: Int { (pdfFile?["pages"] as? NSNumber)?.intValue ?? 0 }
-    var pdfChapters: Int { (pdfFile?["chapters"] as? NSNumber)?.intValue ?? 0 }
     /// Files the server left out, one line per message ("a.pdf, b.pdf: …"),
     /// in the order the messages first appear (web: grouped the same way).
     var errorLines: [String] {
@@ -161,9 +159,12 @@ struct ImportResult: Equatable {
     /// Tweets Loore fetched through the X API that stay at Chat although the
     /// import asked for Train (`kept_from_train`, #689).
     var keptFromTrain = 0
+    /// A one-file import's entry (`entry_id`): "Open the entry" opens it.
+    var entryId: Int?
 
     init(_ object: [String: Any]) {
         func int(_ key: String) -> Int { (object[key] as? NSNumber)?.intValue ?? 0 }
+        entryId = (object["entry_id"] as? NSNumber)?.intValue
         created = int("created")
         skipped = int("skipped")
         restored = int("restored")
@@ -228,7 +229,8 @@ struct ImportResult: Equatable {
 
 /// The import flow: pick → (extract) → analyze → confirm dialog → confirm
 /// (→ task polling for Twitter, Claude and ChatGPT) → 409 restore-or-skip →
-/// "Import Finished".
+/// "Import Finished". One document that is not an archive gets the short
+/// confirm dialog (`singleDocument`).
 @MainActor
 @Observable
 final class ImportModel {
@@ -259,10 +261,16 @@ final class ImportModel {
     var importType = "separate_nodes"
     var dateOrdering = "modified"
     var includeReplies = false
-    /// Under an analyzed PDF (web): "Loore imports this PDF as your own writing.
-    /// If someone else wrote it, save it on References instead."
-    static let pdfOwnWritingLead = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
-    static let pdfOwnWritingTail = " instead."
+    /// One document that is not an archive (Markdown, text, Word, PDF): its
+    /// confirm dialog shows only the number of tokens, privacy and AI usage
+    /// (Peter, 2026-12-15: "yes, number of tokens, privacy and AI usage"). It is
+    /// one entry, so no Import Type or Date Ordering is shown or sent.
+    private(set) var singleDocument = false
+    /// Under the documents button where the Import page's intro is not above it
+    /// (Welcome's sheet; web `DOCUMENTS_OWN_WRITING_*`): a single document's
+    /// dialog does not say whose writing it is, so it is said where it is picked.
+    static let documentsOwnWritingLead = "Loore imports documents as your own writing. If someone else wrote it, save it on "
+    static let documentsOwnWritingTail = " instead."
     /// Imports are always private (#677): no choice, this line in its place. Same wording as the web.
     static let privacyNote = "Imported entries are private. You can share or publish the ones you choose afterwards."
     /// Starts at the account's AI usage setting (#593, as the web), again each
@@ -395,6 +403,8 @@ final class ImportModel {
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw APIError.decoding("import analyze")
             }
+            singleDocument = kind == .markdown
+                && ImportFiles.isSingleDocument(extension: (url.lastPathComponent as NSString).pathExtension)
             analysis = ImportAnalysis(kind: kind, raw: object)
             importType = "separate_nodes"
             aiUsage = accountAIUsage
@@ -429,11 +439,12 @@ final class ImportModel {
     func cancel() {
         guard !busy else { return }
         analysis = nil
+        singleDocument = false
     }
 
-    /// The PDF sentence's "References": nothing is imported, the dialog closes,
-    /// and so does a sheet that holds the importer (Welcome's, `close`), then
-    /// References opens once the dialog's cover has gone.
+    /// The documents sentence's "References" (Welcome's sheet): nothing is
+    /// imported, the sheet that holds the importer closes (`close`), then
+    /// References opens once its cover has gone.
     func leaveForReferences(close: (() -> Void)?, open: @escaping @MainActor () -> Void) {
         cancel()
         close?()
@@ -443,7 +454,8 @@ final class ImportModel {
         }
     }
 
-    /// The confirm body the web sends for this importer.
+    /// The confirm body the web sends for this importer. One document sends no
+    /// Import Type or Date Ordering (it is one entry).
     func confirmBody(_ analysis: ImportAnalysis, onDeleted: String?) -> [String: Any] {
         var body: [String: Any] = ["privacy_level": "private", "ai_usage": aiUsage.rawString]
         switch analysis.kind {
@@ -451,8 +463,10 @@ final class ImportModel {
             body["import_token"] = analysis.importToken ?? ""
         case .markdown:
             body["files"] = analysis.raw["files"] ?? []
-            body["import_type"] = importType
-            body["date_ordering"] = dateOrdering
+            if !singleDocument {
+                body["import_type"] = importType
+                body["date_ordering"] = dateOrdering
+            }
             // The server asks every PDF whose writing it is; here it is the
             // person's own (a PDF someone else wrote is saved on References).
             if analysis.pdfFile != nil { body["whose_writing"] = "mine" }
@@ -614,6 +628,7 @@ final class ImportModel {
                 + (analysis.totalMessages > 0 ? " with \(jsLocaleNumber(analysis.totalMessages)) messages." : ".")
         }
         analysis = nil
+        singleDocument = false
         stage = nil
         progress = nil
         error = nil
@@ -626,6 +641,16 @@ final class ImportModel {
         error = message
         stage = nil
         progress = nil
+    }
+
+    /// "Open the entry" on "Import Finished" (one file): the result closes as OK
+    /// closes it, then the sheet that holds the importer (Welcome's, `close`), and
+    /// the entry opens once the cover has gone.
+    func openEntry(_ id: Int, close: (() -> Void)?, open: @escaping @MainActor (Int) -> Void) async {
+        await acknowledgeResult()
+        close?()
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        open(id)
     }
 
     /// OK on "Import Finished": the web reloads the page; the app refetches the

@@ -25,6 +25,28 @@ enum PrefillText {
         + "of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF."
     static let emptyNoticeLink = "Import"
 
+    /// A prepared account whose owner got no letter (Peter, 15 December 2026:
+    /// "yes pls" to "one sentence shown once to such a person, saying that Loore
+    /// started their account from their public tweets and that they can remove
+    /// them on the Account page"), on Home, once (web `PreparedAccountNotice`,
+    /// `utils/tweetSeed.js`).
+    private static let preparedStart = "Loore started your account from your public tweets"
+    private static let preparedRest = "so that you begin with your own words. Only you can read them. If you do "
+        + "not want them, \"Delete all my content\" on the Account page removes them."
+    static let preparedLink = "Account"
+    static let preparedDismiss = "Got it"
+
+    /// The sentence for what Loore drafted (web `preparedNoticeText`).
+    static func preparedNotice(_ notice: PreparedNotice?) -> String {
+        if let notice, notice.profile, notice.intentions {
+            return "\(preparedStart) and drafted a profile and a list of intentions from them, \(preparedRest)"
+        }
+        if let notice, notice.profile {
+            return "\(preparedStart) and drafted a profile from them, \(preparedRest)"
+        }
+        return "\(preparedStart), \(preparedRest)"
+    }
+
     private static let start = "Loore can start from them. Your tweets come into your account as private "
         + "entries that only you can read"
     private static let ask = "Should Loore fill your account with them?"
@@ -36,6 +58,11 @@ enum PrefillText {
         }
         if let offer, offer.kind == "bundle", offer.profile {
             return "\(start), together with a profile Loore has drafted from them. \(ask)"
+        }
+        // The tweets alone into an account that has a profile already (it holds writing of its own;
+        // Peter, 2026-12-15): the import's hand-off rebuilds the profile, reading them with the rest.
+        if let offer, offer.hasProfile {
+            return "\(start). Loore takes them into account when it next updates your profile. \(ask)"
         }
         return "\(start), and Loore drafts your profile from them. \(ask)"
     }

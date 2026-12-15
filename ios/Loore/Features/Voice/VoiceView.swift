@@ -445,9 +445,11 @@ struct VoiceView: View {
         }
     }
 
+    /// The conversation's place on its thread page (`textModeNodeId`: the reply
+    /// being written or heard, the last reply, the thread), else a fresh Text mode.
     private var textModeButton: some View {
         Button {
-            if let id = voice.lastReplyNodeId {
+            if let id = voice.textModeNodeId {
                 NodePrefetch.shared.openThread(id, app: app)  // opens once the node is in
             } else {
                 app.open(.textMode())

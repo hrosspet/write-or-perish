@@ -208,10 +208,8 @@ fun ImportDataSection(app: AppState) {
             }
         }
     }
-    // The PDF sentence's "References": nothing imported, the dialog closed, Save a reference at its PDF part.
-    ImportDialogs(model, s, onReferencesPdf = {
-        if (model.leaveForReferences()) app.open(AppRoute.References("pdf"))
-    })
+    // "Open the entry" on a one-file import's result.
+    ImportDialogs(model, s, onOpenEntry = { id -> app.open(AppRoute.Thread(id)) })
 }
 
 /** The cards' frame (the iPhone's `card`): card background, border, radius 10. */

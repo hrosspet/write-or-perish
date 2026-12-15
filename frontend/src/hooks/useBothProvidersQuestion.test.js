@@ -92,8 +92,8 @@ test('leaving the page closes it without an answer', () => {
   expect(window.sessionStorage.getItem(LATER_FLAG)).toBe('1');
 });
 
-test('not on the public pages shown without the app (terms, privacy, prices): the question waits for the next page', () => {
-  for (const page of ['/terms', '/privacy', '/pricing', '/pricing/']) {
+test('not on the public pages shown without the app (terms, privacy, prices, the clipper\'s privacy page): the question waits for the next page', () => {
+  for (const page of ['/terms', '/privacy', '/pricing', '/pricing/', '/clipper-privacy']) {
     window.sessionStorage.clear();
     const { result, rerender, unmount } = renderAt(page);
     expect(result.current[0]).toBe(false);

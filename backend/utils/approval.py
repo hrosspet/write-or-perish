@@ -382,6 +382,10 @@ def signup_notice_due(user, config=None):
     accepted terms before (a terms update is not a signup)."""
     if user.accepted_terms_at is not None:
         return None
+    # A review account is no signup (utils/review_account).
+    from backend.utils.review_account import is_test_account
+    if is_test_account(user):
+        return None
     if not signup_notice_wanted():
         return None
     if approval_waived(config):

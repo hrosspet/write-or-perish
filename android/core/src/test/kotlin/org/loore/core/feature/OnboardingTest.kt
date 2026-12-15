@@ -156,6 +156,17 @@ class OnboardingTest : StubbedAppTest() {
                 "them?",
             PrefillText.body(org.loore.core.model.PrefillOffer("ask", "tweets")),
         )
+        // The tweets alone into an account with a profile (Peter, 2026-12-15), as the server says it.
+        assertEquals(
+            "Loore can start from them. Your tweets come into your account as private entries that only " +
+                "you can read. Loore takes them into account when it next updates your profile. Should " +
+                "Loore fill your account with them?",
+            PrefillText.body(
+                org.loore.core.model.PrefillOffer.from(
+                    buildJsonObject { put("state", "ask"); put("kind", "tweets"); put("has_profile", true) },
+                ),
+            ),
+        )
         assertEquals("Fill your account from your tweets", PrefillText.ACCOUNT_LABEL)
         assertEquals(
             "Loore did not find your tweets in the Community Archive. To bring them in, upload your X " +
@@ -330,6 +341,47 @@ class OnboardingTest : StubbedAppTest() {
         signIn()
         assertFalse(FirstQuestionModel.prefillFirst(app.user.value))
         assertFalse(FirstQuestionModel.looking(app.user.value))
+    }
+
+    /** Peter, 2026-12-15: the prepared account's sentence is the web's (`PreparedAccountNotice.test.js`). */
+    @Test
+    fun thePreparedNoticeIsTheWebsText() {
+        val rest = "so that you begin with your own words. Only you can read them. If you do not want them, " +
+            "\"Delete all my content\" on the Account page removes them."
+        assertEquals(
+            "Loore started your account from your public tweets and drafted a profile and a list of intentions " +
+                "from them, $rest",
+            PrefillText.preparedNotice(org.loore.core.model.PreparedNotice(profile = true, intentions = true)),
+        )
+        assertEquals(
+            "Loore started your account from your public tweets and drafted a profile from them, $rest",
+            PrefillText.preparedNotice(org.loore.core.model.PreparedNotice(profile = true)),
+        )
+        assertEquals(
+            "Loore started your account from your public tweets, $rest",
+            PrefillText.preparedNotice(org.loore.core.model.PreparedNotice()),
+        )
+        assertEquals("Account", PrefillText.PREPARED_LINK)
+        assertEquals("Got it", PrefillText.PREPARED_DISMISS)
+    }
+
+    /** The user carries the notice; Home shows it once on this phone, per account, and tells the server. */
+    @Test
+    fun thePreparedNoticeIsShownOnceAndTellsTheServer() = test {
+        backend.stub { json(200, """{"user":{"id":5,"username":"seowriter","approved":true}}""") }
+        signIn(mapOf("prepared_account_notice" to buildJsonObject { put("profile", true); put("intentions", false) }))
+        assertEquals(org.loore.core.model.PreparedNotice(profile = true), app.user.value?.preparedAccountNotice)
+        assertFalse(PreparedAccountNotice.seenHere(5, prefs))
+        assertEquals(org.loore.core.model.PreparedNotice(profile = true), PreparedAccountNotice.decide(app))
+        assertTrue(PreparedAccountNotice.seenHere(5, prefs))
+        assertFalse(PreparedAccountNotice.seenHere(8, prefs))
+        assertNull("once", PreparedAccountNotice.decide(app))
+        PreparedAccountNotice.tellServer(app)
+        assertEquals("POST /api/dashboard/prepared-notice", calls.last())
+        signIn()
+        assertNull(app.user.value?.preparedAccountNotice)
+        backend.stub { json(500, "{}") }
+        PreparedAccountNotice.tellServer(app) // offline or refused: nothing thrown
     }
 
     /** A.202: the empty-account notice is shown once on this phone, per account, and tells the server. */

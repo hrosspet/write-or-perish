@@ -365,10 +365,12 @@ class WebFlowShellTest {
         val model = SignInModel(app, scope)
         compose.setContent { LooreTheme(ThemeChoice.DARK) { SignInScreen(model, openRoute = {}) } }
         compose.onNodeWithText("Sign in with X").assertIsDisplayed()
+        // The new-account note is in the card "Trouble signing in?" opens (2026-12-15; ScreensTest opens it).
+        compose.onNodeWithText("Trouble signing in?").assertIsDisplayed()
         compose.onNodeWithText(
             "Sign in with X makes a new account unless your X is already connected to one. To add X to an email " +
                 "account, sign in with email, then use Connect X under Account.",
-        ).assertIsDisplayed()
+        ).assertDoesNotExist()
         compose.onNodeWithTag("signin.x").performClick()
         assertTrue(model.state.value.xSignInOpen)
         compose.onNodeWithTag("webflow").assertIsDisplayed()
