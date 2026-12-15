@@ -803,6 +803,11 @@ final class AppState {
 
     // MARK: API events
 
+    /// The sign-out the last 401 started (`handle(.unauthorized)`), so tests
+    /// can wait for it to finish. It empties the web views' data stores before
+    /// the phase changes, and a CI simulator has taken over 100 s to do that.
+    @ObservationIgnored private(set) var unauthorizedSignOut: Task<Void, Never>?
+
     private func installEventHandler() {
         api.setEventHandler { [weak self] event in
             Task { @MainActor in self?.handle(event) }
@@ -818,7 +823,7 @@ final class AppState {
                 if let deleted { audio.uploader.accountDeleted(deleted) }
                 return
             }
-            Task { await signOutLocally(deleted: deleted) }
+            unauthorizedSignOut = Task { await signOutLocally(deleted: deleted) }
         case .spendCapped(let message):
             spendCapped = true
             spendCapBannerMessage = message
