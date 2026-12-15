@@ -47,7 +47,8 @@ export const PREFILL_LATER = "You can change your answer later on your Account p
 // The server's `prefill_offer` when the question is to be asked: kind
 // "bundle" (the lab drafted a profile, perhaps intentions) or "tweets"
 // (the archive has the tweets; the profile is drafted from them here, or,
-// with `has_profile`, the account's profile is updated with them).
+// with `has_profile`, the account's profile takes them in when it is next
+// updated).
 export function prefillAsks(user) {
   const offer = user && user.prefill_offer;
   return !!(offer && offer.state === "ask");
@@ -70,10 +71,10 @@ export function prefillQuestionBody(offer) {
   }
   // The tweets alone into an account that has a profile already (it holds
   // writing of its own, so a bundle gave way to the tweets alone; Peter,
-  // 2026-12-15): the profile's normal update after an import reads them
-  // with the rest of the writing. A draft of the words, to be reworded.
+  // 2026-12-15): the import's hand-off rebuilds the profile, reading them
+  // with the rest of the writing.
   if (offer && offer.has_profile) {
-    return `${START}, and Loore updates your profile with them. ${ASK}`;
+    return `${START}. Loore takes them into account when it next updates your profile. ${ASK}`;
   }
   return `${START}, and Loore drafts your profile from them. ${ASK}`;
 }

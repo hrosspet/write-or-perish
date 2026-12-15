@@ -310,7 +310,7 @@ data class StartingPoint(
  * person's tweets. `state` "checking" (still looking, a few seconds) or
  * "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
  * intentions) or "tweets" ([hasProfile]: the account has a profile already,
- * which the tweets update rather than draft).
+ * which takes the tweets in when it is next updated).
  */
 data class PrefillOffer(
     val state: String,

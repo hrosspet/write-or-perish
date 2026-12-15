@@ -38,11 +38,11 @@ test.each([
    { state: 'ask', kind: 'tweets', profile: false, intentions: false },
    'Loore can start from them. Your tweets come into your account as private entries that only you can read, and Loore drafts your profile from them. Should Loore fill your account with them?'],
   // An account that has a profile already (it holds writing of its own;
-  // Peter, 2026-12-15): the tweets reach that profile through its normal
-  // update, which reads all the writing.
+  // Peter, 2026-12-15): the import's hand-off rebuilds that profile,
+  // reading all the writing.
   ['the tweets alone, for an account with a profile',
    { state: 'ask', kind: 'tweets', profile: false, intentions: false, has_profile: true },
-   'Loore can start from them. Your tweets come into your account as private entries that only you can read, and Loore updates your profile with them. Should Loore fill your account with them?'],
+   'Loore can start from them. Your tweets come into your account as private entries that only you can read. Loore takes them into account when it next updates your profile. Should Loore fill your account with them?'],
 ])('%s', (_label, offer, body) => {
   show(user(offer));
   expect(screen.getByRole('heading', { name: 'Your public tweets are in the Community Archive' }))
