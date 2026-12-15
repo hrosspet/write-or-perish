@@ -95,8 +95,8 @@ class ScreensTest {
         compose.setContent {
             LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.gates.TermsScreen(modelApp(model), onLink = {}) }
         }
-        compose.onNodeWithText("Terms & Conditions").assertIsDisplayed()
-        compose.onNodeWithText("TL;DR — The 5 Things You Need to Know").assertExists()
+        compose.onNodeWithText("Terms of Service").assertIsDisplayed()
+        compose.onNodeWithText("The short version").assertExists()
         compose.onNodeWithTag("terms.agree").assertExists()
     }
 
