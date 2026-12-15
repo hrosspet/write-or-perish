@@ -359,7 +359,7 @@ data class ImportResult(
  * The import flow (port of `ImportModel.swift`): pick → copy to the cache →
  * (extract) → analyze → confirm dialog → confirm (→ task polling for Twitter,
  * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". One document
- * that is not an archive skips the confirm dialog ([State.direct]). Kept for the
+ * that is not an archive gets the short confirm dialog ([State.singleDocument]). Kept for the
  * sign-in session, so a rotation or a tab switch keeps the dialog and its
  * choices, and an upload on its way runs in the session's [scope]. Calls are
  * expected on one thread. [workRoot] is `cacheDir/import`: every import's
@@ -403,20 +403,17 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         /** A queued background import is being polled: the dialog can be closed meanwhile. */
         val pollingTask: Boolean = false,
         /**
-         * One document (Markdown, text, Word, PDF) imported as soon as it was analyzed, with no confirm
-         * dialog (Peter, 2026-12-15): private, at the account's AI usage, which the server applies (no
-         * choice is sent). The analysis stays for the deleted-content question's retry.
+         * One document that is not an archive (Markdown, text, Word, PDF): its confirm dialog shows only
+         * the number of tokens, privacy and AI usage (Peter, 2026-12-15: "yes, number of tokens, privacy
+         * and AI usage"). It is one entry, so no Import Type or Date Ordering is shown or sent.
          */
-        val direct: Boolean = false,
+        val singleDocument: Boolean = false,
         /** "Fetch my tweets" (A.184): under way, the tweets read so far, and the card's sentence when it fails. */
         val fetchingOwnTweets: Boolean = false,
         val ownTweetsRead: Int = 0,
         val ownTweetsMessage: String? = null,
     ) {
         val busy: Boolean get() = stage != null
-
-        /** The confirm dialog shows: an analysis waits for Confirm Import (not a direct import's). */
-        val confirmDialogOpen: Boolean get() = analysis != null && !direct
 
         /**
          * The file importers wait while "Fetch my tweets" runs (as on the web):
@@ -560,13 +557,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             fail(if (kind == ImportKind.MARKDOWN) ImportFiles.documentAnalyzeMessage(e, ImportFiles.isPdf(name)) else analyzeMessage(e, kind))
             return
         }
-        // One document, not an archive: imported now, no dialog.
-        if (kind == ImportKind.MARKDOWN && ImportFiles.isSingleDocument(name)) {
-            _state.update { it.copy(analysis = analysis, direct = true, stage = null) }
-            confirm()
-        } else {
-            opened(analysis)
-        }
+        opened(analysis, singleDocument = kind == ImportKind.MARKDOWN && ImportFiles.isSingleDocument(name))
     }
 
     // Own tweets from the Community Archive (A.184)
@@ -641,9 +632,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         }
     }
 
-    /** The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593). */
-    internal fun opened(analysis: ImportAnalysis) =
-        _state.update { it.copy(analysis = analysis, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null) }
+    /**
+     * The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593);
+     * [singleDocument]: the short dialog of one document.
+     */
+    internal fun opened(analysis: ImportAnalysis, singleDocument: Boolean = false) = _state.update {
+        it.copy(analysis = analysis, singleDocument = singleDocument, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null)
+    }
 
     /** ChatGPT's richer analyze errors; the others use the server text or a fallback. */
     fun analyzeMessage(error: ApiError, kind: ImportKind): String {
@@ -670,23 +665,22 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
     fun setIncludeReplies(value: Boolean) = _state.update { if (it.busy) it else it.copy(includeReplies = value) }
     fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
 
-    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null, direct = false) }
+    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null, singleDocument = false) }
 
     /**
-     * The confirm body the web sends for this importer. Privacy is always private (#677). A direct import
-     * (one document, no dialog) sends no choices: the server gives the entry the account's AI usage, so an
-     * account at None sends nothing to a model.
+     * The confirm body the web sends for this importer. Privacy is always private (#677). One document
+     * sends no Import Type or Date Ordering (it is one entry).
      */
     fun confirmBody(analysis: ImportAnalysis, onDeleted: String?): JsonObject {
         val s = _state.value
         return buildJsonObject {
             put("privacy_level", "private")
-            if (!s.direct) put("ai_usage", s.aiUsage.raw)
+            put("ai_usage", s.aiUsage.raw)
             when (analysis.kind) {
                 ImportKind.CLAUDE, ImportKind.CHATGPT -> put("import_token", analysis.importToken ?: "")
                 ImportKind.MARKDOWN -> {
                     put("files", analysis.raw["files"] ?: JsonArray(emptyList()))
-                    if (!s.direct) {
+                    if (!s.singleDocument) {
                         put("import_type", s.importType)
                         put("date_ordering", s.dateOrdering)
                     }
@@ -825,18 +819,9 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         app.toasts.show(CONTINUES_MESSAGE)
     }
 
-    /**
-     * "Restore deleted content" / "Keep it deleted": retry with `on_deleted`; null cancels (a direct
-     * import is dropped then: there is no dialog to go back to).
-     */
+    /** "Restore deleted content" / "Keep it deleted": retry with `on_deleted`; null cancels. */
     suspend fun resolveDeleted(choice: String?) {
-        _state.update {
-            if (choice == null && it.direct) {
-                it.copy(deletedMatches = null, analysis = null, direct = false)
-            } else {
-                it.copy(deletedMatches = null)
-            }
-        }
+        _state.update { it.copy(deletedMatches = null) }
         if (choice == null) return
         confirm(onDeleted = choice)
     }
@@ -871,17 +856,10 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                     if (analysis.totalMessages > 0) " with ${JsText.localeNumber(analysis.totalMessages)} messages." else ".",
             )
         }
-        _state.update { it.copy(analysis = null, direct = false, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
+        _state.update { it.copy(analysis = null, singleDocument = false, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
     }
 
-    /** A direct import has no dialog to show the message in: the page shows it, with the importers back. */
-    private fun fail(message: String) = _state.update {
-        if (it.direct) {
-            it.copy(error = message, stage = null, progress = null, analysis = null, direct = false)
-        } else {
-            it.copy(error = message, stage = null, progress = null)
-        }
-    }
+    private fun fail(message: String) = _state.update { it.copy(error = message, stage = null, progress = null) }
 
     /**
      * OK on "Import Finished": the web reloads the page; the app reads the

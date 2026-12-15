@@ -64,9 +64,8 @@ import org.loore.core.text.JsText
 /**
  * One dialog at a time, chosen as the iPhone's single presenter chooses:
  * "Import Finished" first, then the deleted-content question, then the
- * confirm dialog. A direct import (one document) has no confirm dialog; its
- * deleted-content question and its result still come up. [onOpenEntry]
- * opens a one-file import's entry once the result has closed.
+ * confirm dialog. [onOpenEntry] opens a one-file import's entry once the
+ * result has closed.
  */
 @Composable
 internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onOpenEntry: (Int) -> Unit = {}) {
@@ -86,7 +85,7 @@ internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onOpenEntry
             onOK = { model.launch { acknowledgeResult() } },
         )
         deleted != null && analysis != null -> DeletedContentDialog(deleted) { choice -> model.launch { resolveDeleted(choice) } }
-        analysis != null && s.confirmDialogOpen -> ConfirmImportDialog(model, s, analysis)
+        analysis != null -> ConfirmImportDialog(model, s, analysis)
     }
 }
 
@@ -99,8 +98,11 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
     val c = Loore.colors
     // Not closed by Back or a tap outside: the analysis would be lost with it (the iPhone's dialog has no backdrop close either).
     LooreDialog(analysis.kind.confirmTitle, onDismiss = {}, dismissible = false, tag = "import.confirmDialog") {
-        Summary(analysis, s.includeReplies)
-        if (analysis.kind == ImportKind.MARKDOWN) DocumentLines(analysis)
+        // One document: the number of tokens, privacy and AI usage only (Peter, 2026-12-15); it is one
+        // entry, so no Import Type or Date Ordering.
+        val single = s.singleDocument
+        Summary(analysis, s.includeReplies, single)
+        if (analysis.kind == ImportKind.MARKDOWN && !single) DocumentLines(analysis)
         if (analysis.kind.isTweets) {
             Row(
                 Modifier.fillMaxWidth()
@@ -114,7 +116,7 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
                 Text("Include replies (${analysis.replyCount})", style = LooreType.sans(14.4f), color = c.textSecondary)
             }
         }
-        if (analysis.kind == ImportKind.MARKDOWN || analysis.kind.isTweets) {
+        if ((analysis.kind == ImportKind.MARKDOWN && !single) || analysis.kind.isTweets) {
             val twitter = analysis.kind.isTweets
             RadioGroup(
                 "Import Type", s.importType, !s.busy, model::setImportType,
@@ -210,15 +212,19 @@ private fun DocumentLines(analysis: ImportAnalysis) {
 
 /** The counts the analyze found, with the numbers in medium weight. */
 @Composable
-private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean) {
+private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean, singleDocument: Boolean = false) {
     val c = Loore.colors
     fun line(build: AnnotatedString.Builder.() -> Unit) = buildAnnotatedString(build)
     fun AnnotatedString.Builder.bold(n: Int) = withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = c.textPrimary)) { append(JsText.localeNumber(n)) }
     val lines: List<AnnotatedString> = when (analysis.kind) {
-        ImportKind.MARKDOWN -> listOf(
-            line {
-                append("Found "); bold(analysis.totalFiles)
-                append(" document${if (analysis.totalFiles == 1) "" else "s"} (${JsText.localeNumber(analysis.totalSize)} bytes)")
+        ImportKind.MARKDOWN -> listOfNotNull(
+            if (singleDocument) {
+                null
+            } else {
+                line {
+                    append("Found "); bold(analysis.totalFiles)
+                    append(" document${if (analysis.totalFiles == 1) "" else "s"} (${JsText.localeNumber(analysis.totalSize)} bytes)")
+                }
             },
             line { append("Estimated tokens: "); bold(analysis.totalTokens) },
         )

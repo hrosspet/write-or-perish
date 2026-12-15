@@ -264,9 +264,8 @@ object ImportFiles {
     fun isSingleTextFile(name: String): Boolean = extension(name) in setOf("md", "txt")
 
     /**
-     * One document that is not an archive (Markdown, text, Word or PDF): it is imported at once, with no
-     * confirm dialog (web `isSingleDocument`; Peter, 2026-12-15: the dialog is for archives and folders of
-     * several files).
+     * One document that is not an archive (Markdown, text, Word or PDF): its confirm dialog shows only the
+     * number of tokens, privacy and AI usage (web `isSingleDocument`; Peter, 2026-12-15).
      */
     fun isSingleDocument(name: String): Boolean = extension(name) in setOf("md", "txt", "docx", "pdf")
 

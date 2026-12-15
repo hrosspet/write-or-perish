@@ -8,9 +8,9 @@ import UniformTypeIdentifiers
 // the web has it (Peter, 2026-12-11: "we want the phone apps to mirror the web
 // apps"): one file (.zip, .md, .txt, .docx or .pdf) to /import/analyze, then
 // /import/confirm with whose_writing "mine" for a PDF, against a stub that
-// refuses what the real routes refuse. One document that is not an archive is
-// imported at once, with no confirm dialog and no choices sent (Peter,
-// 2026-12-15); a zip keeps the dialog.
+// refuses what the real routes refuse. One document that is not an archive gets
+// the short dialog: the number of tokens, privacy and AI usage (Peter,
+// 2026-12-15); a zip keeps the full dialog.
 
 private let pdfAnalyze = """
 {"files":[{"name":"essay.pdf","filename_without_ext":"essay","content":"My essay.","size":9,"modified_at":"2026-12-01T10:00:00",
@@ -97,7 +97,7 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         XCTAssertEqual(ImportKind.twitter.pickerTypes, [.zip])
     }
 
-    func testAPDFIsImportedAtOnceAsTheirOwnWriting() async throws {
+    func testAPDFOpensTheShortDialogAndGoesInAsTheirOwnWriting() async throws {
         installRoutes(confirm: .json(201, #"{"created":1,"skipped":0,"restored":0,"updated":0,"entry_id":41}"#))
         let model = ImportModel(app: app)
         await model.picked(try file("essay.pdf"), kind: .markdown)
@@ -108,20 +108,38 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         XCTAssertTrue(sent.contains("Content-Type: application/pdf"))
         XCTAssertTrue(sent.contains("%PDF-1.7"))
 
-        // No dialog: the confirm went straight after the analyze, with no choices.
-        XCTAssertEqual(calls, ["POST /api/import/analyze", "POST /api/import/confirm"])
+        // The short dialog waits for Confirm Import, at the account's AI usage.
+        XCTAssertEqual(calls, ["POST /api/import/analyze"])
+        XCTAssertNotNil(model.analysis)
+        XCTAssertTrue(model.singleDocument)
+        XCTAssertEqual(model.aiUsage, .chat, "the account's default AI usage, as the web")
+
+        await model.confirm()
         let body = try XCTUnwrap(body(of: "POST /api/import/confirm"))
         XCTAssertEqual(body["whose_writing"] as? String, "mine")
         XCTAssertEqual(body["privacy_level"] as? String, "private")
-        XCTAssertNil(body["ai_usage"], "the server applies the account's AI usage")
-        XCTAssertNil(body["import_type"])
+        XCTAssertEqual(body["ai_usage"] as? String, "chat")
+        XCTAssertNil(body["import_type"], "one document is one entry")
         XCTAssertNil(body["date_ordering"])
         XCTAssertEqual((body["files"] as? [[String: Any]])?.first?["content"] as? String, "My essay.")
         XCTAssertEqual(model.result?.created, 1, "Import Finished")
         XCTAssertEqual(model.result?.entryId, 41)
         XCTAssertNil(model.analysis)
-        XCTAssertFalse(model.direct)
+        XCTAssertFalse(model.singleDocument)
         XCTAssertNil(model.error)
+    }
+
+    /// A re-import of a document already in Loore applies the AI usage picked in
+    /// the dialog, not the account's.
+    func testTheAIUsagePickedIsSent() async throws {
+        installRoutes(analyze: .json(200, docxAnalyze),
+                      confirm: .json(201, #"{"created":0,"skipped":0,"restored":0,"updated":1,"entry_id":3}"#))
+        let model = ImportModel(app: app)
+        await model.picked(try file("letter.docx", "not a zip"), kind: .markdown)
+        model.aiUsage = .train
+        await model.confirm()
+        XCTAssertEqual(body(of: "POST /api/import/confirm")?["ai_usage"] as? String, "train")
+        XCTAssertEqual(model.result?.updated, 1)
     }
 
     func testAZipKeepsTheDialogAndItsChoices() async throws {
@@ -130,14 +148,14 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         await model.picked(try zip("notes.zip", ["a.md": Data("# a".utf8)]), kind: .markdown)
         XCTAssertEqual(calls, ["POST /api/import/analyze"], "the dialog waits for Confirm Import")
         XCTAssertNotNil(model.analysis)
-        XCTAssertFalse(model.direct)
+        XCTAssertFalse(model.singleDocument)
         let body = model.confirmBody(try XCTUnwrap(model.analysis), onDeleted: nil)
         XCTAssertEqual(body["ai_usage"] as? String, "chat")
         XCTAssertEqual(body["import_type"] as? String, "separate_nodes")
         XCTAssertEqual(body["date_ordering"] as? String, "modified")
     }
 
-    func testADirectImportMatchingADeletedEntryAsksThenImports() async throws {
+    func testASingleDocumentMatchingADeletedEntryAsksThenImports() async throws {
         var confirms = 0
         StubURLProtocol.install { request in
             if request.url?.path == "/api/import/analyze" { return .json(200, docxAnalyze) }
@@ -148,17 +166,19 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         }
         let model = ImportModel(app: app)
         await model.picked(try file("walk-notes.md", "# Walk"), kind: .markdown)
+        await model.confirm()
         XCTAssertEqual(model.deletedMatches, 1, "the question still comes up")
-        XCTAssertTrue(model.direct, "no confirm dialog behind it")
+        XCTAssertNotNil(model.analysis, "the short dialog stays behind it")
         await model.resolveDeleted("restore")
         let body = try XCTUnwrap(body(of: "POST /api/import/confirm"))
         XCTAssertEqual(body["on_deleted"] as? String, "restore")
-        XCTAssertNil(body["ai_usage"])
+        XCTAssertEqual(body["ai_usage"] as? String, "chat")
+        XCTAssertNil(body["import_type"])
         XCTAssertEqual(model.result?.restored, 1)
         XCTAssertEqual(model.result?.entryId, 9)
     }
 
-    func testCancellingTheDeletedQuestionOfADirectImportDropsIt() async throws {
+    func testCancellingTheDeletedQuestionReturnsToTheShortDialog() async throws {
         StubURLProtocol.install { request in
             request.url?.path == "/api/import/analyze"
                 ? .json(200, docxAnalyze)
@@ -166,19 +186,23 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         }
         let model = ImportModel(app: app)
         await model.picked(try file("walk-notes.md", "# Walk"), kind: .markdown)
+        await model.confirm()
         await model.resolveDeleted(nil)
-        XCTAssertNil(model.analysis)
-        XCTAssertFalse(model.direct)
+        XCTAssertNotNil(model.analysis)
+        XCTAssertTrue(model.singleDocument)
         XCTAssertNil(model.result)
+        model.cancel()
+        XCTAssertNil(model.analysis)
+        XCTAssertFalse(model.singleDocument)
     }
 
-    func testAFailedDirectImportSaysWhyOnThePage() async throws {
+    func testAFailedSingleDocumentImportSaysWhyInItsDialog() async throws {
         installRoutes(confirm: .json(409, #"{"error":"Another import is still running. Wait until it finishes, then try again.","code":"import_running"}"#))
         let model = ImportModel(app: app)
         await model.picked(try file("walk-notes.md", "# Walk"), kind: .markdown)
+        await model.confirm()
         XCTAssertEqual(model.error, "Another import is still running. Wait until it finishes, then try again.")
-        XCTAssertNil(model.analysis, "no dialog holds it: the importers are back")
-        XCTAssertFalse(model.direct)
+        XCTAssertNotNil(model.analysis, "the dialog stays open with the message")
         XCTAssertFalse(model.busy)
     }
 
@@ -186,28 +210,11 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         installRoutes(confirm: .json(201, #"{"created":1,"skipped":0,"restored":0,"updated":0,"entry_id":41}"#))
         let model = ImportModel(app: app)
         await model.picked(try file("walk-notes.md", "# Walk"), kind: .markdown)
+        await model.confirm()
         var steps: [String] = []
         await model.openEntry(41, close: { steps.append("sheet closed") }, open: { steps.append("opened \($0)") })
         XCTAssertNil(model.result)
         XCTAssertEqual(steps, ["sheet closed", "opened 41"])
-    }
-
-    func testTheStubRefusesAPDFWithoutWhoseWritingAsTheServerDoes() async throws {
-        installRoutes()
-        let model = ImportModel(app: app)
-        model.analysis = ImportAnalysis(kind: .markdown, raw: try JSONSerialization.jsonObject(with: Data(pdfAnalyze.utf8)) as? [String: Any] ?? [:])
-        var body = model.confirmBody(try XCTUnwrap(model.analysis), onDeleted: nil)
-        XCTAssertEqual(body["whose_writing"] as? String, "mine")
-        body["whose_writing"] = nil
-        var request = APIRequest(.post, APIPath.importMarkdownConfirm)
-        request.contentType = "application/json"
-        request.body = try JSONSerialization.data(withJSONObject: body)
-        do {
-            _ = try await app.api.data(for: request)
-            XCTFail("refused")
-        } catch let error as APIError {
-            XCTAssertEqual(error.serverMessage, "Choose whose writing this is: yours, or someone else's.")
-        }
     }
 
     /// The Beta walk of 2026-12-12: one Markdown file goes up on its own, with
@@ -226,9 +233,12 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         XCTAssertTrue(sent.contains("Content-Type: text/markdown"))
         XCTAssertTrue(sent.contains("The river was high."))
         XCTAssertTrue(sent.contains("Content-Disposition: form-data; name=\"last_modified\"\r\n\r\n1765450800000\r\n"))
-        let body = try XCTUnwrap(body(of: "POST /api/import/confirm"), "imported at once")
+        XCTAssertTrue(model.singleDocument, "the short dialog")
+        await model.confirm()
+        let body = try XCTUnwrap(body(of: "POST /api/import/confirm"))
         XCTAssertNil(body["whose_writing"])
-        XCTAssertNil(body["ai_usage"])
+        XCTAssertEqual(body["ai_usage"] as? String, "chat")
+        XCTAssertNil(body["import_type"])
     }
 
     func testATextFileIsPlainTextAndAPDFSendsNoTime() throws {
@@ -263,8 +273,9 @@ final class ImportDocumentsTests: StubbedAppTestCase {
         XCTAssertTrue(text.contains("Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
         XCTAssertTrue(text.contains("word/document.xml"))
         XCTAssertFalse(text.contains("word/media/image1.png"), "the picture is left out")
-        XCTAssertNotNil(model.result, "imported at once")
-        XCTAssertNil(try XCTUnwrap(body(of: "POST /api/import/confirm"))["whose_writing"])
+        XCTAssertNotNil(model.analysis, "the short dialog")
+        XCTAssertTrue(model.singleDocument)
+        XCTAssertNil(model.confirmBody(try XCTUnwrap(model.analysis), onDeleted: nil)["whose_writing"])
     }
 
     func testADocxWithoutPicturesOrNotAZipGoesAsItIs() throws {
@@ -345,7 +356,7 @@ final class ImportDocumentsTests: StubbedAppTestCase {
                        "Loore imports documents as your own writing. If someone else wrote it, save it on References instead.")
     }
 
-    func testWhichFilesAreImportedWithoutTheDialog() {
+    func testWhichFilesGetTheShortDialog() {
         for ext in ["md", "TXT", "docx", "pdf"] { XCTAssertTrue(ImportFiles.isSingleDocument(extension: ext), ext) }
         for ext in ["zip", "doc", "json"] { XCTAssertFalse(ImportFiles.isSingleDocument(extension: ext), ext) }
     }

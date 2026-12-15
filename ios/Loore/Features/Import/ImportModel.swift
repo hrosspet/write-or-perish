@@ -229,8 +229,8 @@ struct ImportResult: Equatable {
 
 /// The import flow: pick → (extract) → analyze → confirm dialog → confirm
 /// (→ task polling for Twitter, Claude and ChatGPT) → 409 restore-or-skip →
-/// "Import Finished". One document that is not an archive skips the confirm
-/// dialog (`direct`).
+/// "Import Finished". One document that is not an archive gets the short
+/// confirm dialog (`singleDocument`).
 @MainActor
 @Observable
 final class ImportModel {
@@ -261,14 +261,14 @@ final class ImportModel {
     var importType = "separate_nodes"
     var dateOrdering = "modified"
     var includeReplies = false
-    /// One document (Markdown, text, Word, PDF) imported as soon as it was
-    /// analyzed, with no confirm dialog (Peter, 2026-12-15): private, at the
-    /// account's AI usage, which the server applies (no choice is sent). The
-    /// analysis stays for the deleted-content question's retry.
-    private(set) var direct = false
+    /// One document that is not an archive (Markdown, text, Word, PDF): its
+    /// confirm dialog shows only the number of tokens, privacy and AI usage
+    /// (Peter, 2026-12-15: "yes, number of tokens, privacy and AI usage"). It is
+    /// one entry, so no Import Type or Date Ordering is shown or sent.
+    private(set) var singleDocument = false
     /// Under the documents button where the Import page's intro is not above it
-    /// (Welcome's sheet; web `DOCUMENTS_OWN_WRITING_*`): one document is imported
-    /// as soon as it is picked, so whose writing it is is said before the pick.
+    /// (Welcome's sheet; web `DOCUMENTS_OWN_WRITING_*`): a single document's
+    /// dialog does not say whose writing it is, so it is said where it is picked.
     static let documentsOwnWritingLead = "Loore imports documents as your own writing. If someone else wrote it, save it on "
     static let documentsOwnWritingTail = " instead."
     /// Imports are always private (#677): no choice, this line in its place. Same wording as the web.
@@ -403,16 +403,12 @@ final class ImportModel {
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw APIError.decoding("import analyze")
             }
+            singleDocument = kind == .markdown
+                && ImportFiles.isSingleDocument(extension: (url.lastPathComponent as NSString).pathExtension)
             analysis = ImportAnalysis(kind: kind, raw: object)
             importType = "separate_nodes"
             aiUsage = accountAIUsage
             stage = nil
-            // One document, not an archive: imported now, no dialog.
-            if kind == .markdown,
-               ImportFiles.isSingleDocument(extension: (url.lastPathComponent as NSString).pathExtension) {
-                direct = true
-                await confirm()
-            }
         } catch let failure as APIError {
             fail(kind == .markdown ? ImportFiles.documentAnalyzeMessage(failure, pdf: isPDF)
                  : analyzeMessage(failure, kind: kind))
@@ -443,7 +439,7 @@ final class ImportModel {
     func cancel() {
         guard !busy else { return }
         analysis = nil
-        direct = false
+        singleDocument = false
     }
 
     /// The documents sentence's "References" (Welcome's sheet): nothing is
@@ -458,18 +454,16 @@ final class ImportModel {
         }
     }
 
-    /// The confirm body the web sends for this importer. A `direct` import (one
-    /// document, no dialog) sends no choices: the server gives the entry the
-    /// account's AI usage, so an account at None sends nothing to a model.
+    /// The confirm body the web sends for this importer. One document sends no
+    /// Import Type or Date Ordering (it is one entry).
     func confirmBody(_ analysis: ImportAnalysis, onDeleted: String?) -> [String: Any] {
-        var body: [String: Any] = ["privacy_level": "private"]
-        if !direct { body["ai_usage"] = aiUsage.rawString }
+        var body: [String: Any] = ["privacy_level": "private", "ai_usage": aiUsage.rawString]
         switch analysis.kind {
         case .claude, .chatgpt:
             body["import_token"] = analysis.importToken ?? ""
         case .markdown:
             body["files"] = analysis.raw["files"] ?? []
-            if !direct {
+            if !singleDocument {
                 body["import_type"] = importType
                 body["date_ordering"] = dateOrdering
             }
@@ -595,16 +589,9 @@ final class ImportModel {
     }
 
     /// "Restore deleted content" / "Keep it deleted": retry with `on_deleted`.
-    /// "Cancel import" of a direct import drops it (there is no dialog to go back to).
     func resolveDeleted(_ choice: String?) async {
         deletedMatches = nil
-        guard let choice else {
-            if direct {
-                analysis = nil
-                direct = false
-            }
-            return
-        }
+        guard let choice else { return }
         await confirm(onDeleted: choice)
     }
 
@@ -641,7 +628,7 @@ final class ImportModel {
                 + (analysis.totalMessages > 0 ? " with \(jsLocaleNumber(analysis.totalMessages)) messages." : ".")
         }
         analysis = nil
-        direct = false
+        singleDocument = false
         stage = nil
         progress = nil
         error = nil
@@ -654,11 +641,6 @@ final class ImportModel {
         error = message
         stage = nil
         progress = nil
-        // A direct import has no dialog to show the message in: the page shows it.
-        if direct {
-            analysis = nil
-            direct = false
-        }
     }
 
     /// "Open the entry" on "Import Finished" (one file): the result closes as OK

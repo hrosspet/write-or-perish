@@ -1,8 +1,8 @@
 // PDF import. Everything imported on the Import page is the person's own
 // writing (Peter, 2026-12-10), so a PDF goes in as theirs ("mine" is sent,
-// as the server asks of every PDF). A PDF is always one file, so it is
-// imported as soon as it is picked, with no confirm dialog (Peter,
-// 2026-12-15); the Import page's intro, and on the Welcome page the line
+// as the server asks of every PDF). A PDF is always one file, so its dialog
+// is the short one: the number of tokens, privacy and AI usage (Peter,
+// 2026-12-15). The Import page's intro, and on the Welcome page the line
 // under the picker, say that someone else's writing goes on References.
 // An old .doc gets its message without being uploaded.
 const mockPost = jest.fn();
@@ -38,7 +38,7 @@ const analyzed = {
 
 beforeEach(() => mockPost.mockReset());
 
-test('a PDF is imported at once as the person\'s own writing', async () => {
+test('a PDF is imported as the person\'s own writing from the short dialog', async () => {
   mockPost.mockImplementation((url) => {
     if (url === '/import/analyze') return Promise.resolve({ data: analyzed });
     return Promise.resolve({ data: { created: 1, skipped: 0, entry_id: 41 } });
@@ -49,9 +49,11 @@ test('a PDF is imported at once as the person\'s own writing', async () => {
   const file = new File(['%PDF-1.4'], 'Paper.pdf', { type: 'application/pdf' });
   fireEvent.change(input, { target: { files: [file] } });
 
-  await waitFor(() => expect(screen.getByText('Import Finished')).toBeTruthy());
-  expect(screen.queryByText('Confirm Import', { selector: 'h3' })).toBeNull();
+  await screen.findByText('Confirm Import', { selector: 'h3' });
   expect(screen.queryByText('Whose writing is this?')).toBeNull();
+  expect(screen.queryByText('Import Type')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));
+  await waitFor(() => expect(screen.getByText('Import Finished')).toBeTruthy());
   expect(mockPost.mock.calls.map(([url]) => url)).toEqual(['/import/analyze', '/import/confirm']);
   const body = mockPost.mock.calls[1][1];
   expect(body.whose_writing).toBe('mine');

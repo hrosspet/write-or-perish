@@ -295,6 +295,10 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   const [hovered, setHovered] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [importFiles, setImportFiles] = useState(null);
+  // One document that is not an archive (Markdown, text, Word, PDF): its
+  // dialog is the short one (Peter, 2026-12-15: "number of tokens, privacy
+  // and AI usage"), without Import Type and Date Ordering.
+  const [singleDocument, setSingleDocument] = useState(false);
   const [importType, setImportType] = useState("separate_nodes");
   const [dateOrdering, setDateOrdering] = useState("modified");
   const [importing, setImporting] = useState(false);
@@ -421,17 +425,13 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       },
     })
       .then((response) => {
-        setUploadPercent(null);
-        // One document (not an archive): imported at once, no dialog.
-        if (isSingleDocument(picked)) {
-          confirmNotesImport(response.data.files, null);
-          return;
-        }
         setImportFiles(response.data);
+        setSingleDocument(isSingleDocument(picked));
         setImportAiUsage(accountAiUsage);
         setShowImportDialog(true);
         setImporting(false);
         setImportStage(null);
+        setUploadPercent(null);
       })
       .catch((err) => {
         console.error("Error analyzing import file:", err);
@@ -442,12 +442,9 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       });
   };
 
-  // The Markdown, Word or PDF confirm. `choices` are the dialog's (an
-  // archive): Import Type, Date Ordering and the AI usage shown. Without
-  // them (one document, no dialog) none is sent: the entry is private and
-  // the server gives it the account's AI usage, so an account at None
-  // sends nothing to a model. The restore-or-skip question still comes
-  // up when the file matches an entry the person deleted.
+  // The Markdown, Word or PDF confirm with the dialog's choices: the AI
+  // usage shown, and for an archive Import Type and Date Ordering (one
+  // document has neither: it is one entry).
   const confirmNotesImport = (files, choices, onDeleted) => {
     if (confirmInFlight.current) return;
     confirmInFlight.current = true;
@@ -457,11 +454,11 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
     setError("");
     api.post("/import/confirm", {
       files,
-      ...(choices ? {
+      ...(choices.importType ? {
         import_type: choices.importType,
         date_ordering: choices.dateOrdering,
-        ai_usage: choices.aiUsage,
       } : {}),
+      ai_usage: choices.aiUsage,
       privacy_level: "private",
       // The server asks every PDF whose writing it is; everything imported
       // here is the person's own (Peter, 2026-12-10). A PDF by someone
@@ -473,6 +470,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
         confirmInFlight.current = false;
         setShowImportDialog(false);
         setImportFiles(null);
+        setSingleDocument(false);
         setImporting(false);
         setImportStage(null);
         setError("");
@@ -493,14 +491,15 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
 
   const handleConfirmImport = (onDeleted) => {
     if (!importFiles) return;
-    confirmNotesImport(importFiles.files, {
-      importType, dateOrdering, aiUsage: importAiUsage,
-    }, onDeleted);
+    confirmNotesImport(importFiles.files, singleDocument
+      ? { aiUsage: importAiUsage }
+      : { importType, dateOrdering, aiUsage: importAiUsage }, onDeleted);
   };
 
   const handleCancelImport = () => {
     setShowImportDialog(false);
     setImportFiles(null);
+    setSingleDocument(false);
     setError("");
   };
 
@@ -1049,8 +1048,8 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                   Import Markdown, Word (.docx) or PDF
                   <input type="file" accept={NOTES_IMPORT_ACCEPT} onChange={handleImportFile} style={{ display: "none" }} />
                 </label>
-                {/* One document is imported as soon as it is picked, so
-                    whose writing it is gets said before the pick. The
+                {/* A single document's dialog does not say whose writing
+                    it is, so it is said where the document is picked. The
                     Import page's intro says it there (inline). */}
                 {!inline && (
                   <p data-testid="documents-own-writing" style={{
@@ -1153,14 +1152,19 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       {showImportDialog && importFiles && (
         <ModalShell onDismiss={dismissGuard(handleCancelImport)} maxWidth="520px">
           <ModalTitle>Confirm Import</ModalTitle>
+          {/* One document: the number of tokens, privacy and AI usage only
+              (Peter, 2026-12-15); it is one entry, so no Import Type or
+              Date Ordering. */}
+          {!singleDocument && (
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
             Found <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_files}</strong> document{importFiles.total_files !== 1 ? 's' : ''}{" "}
             ({importFiles.total_size.toLocaleString()} bytes)
           </p>
+          )}
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
             Estimated tokens: <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_tokens.toLocaleString()}</strong>
           </p>
-          {importFiles.errors && importFiles.errors.length > 0 && (
+          {!singleDocument && importFiles.errors && importFiles.errors.length > 0 && (
             <div style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
               <p>These files could not be imported and are left out:</p>
               <ul>
@@ -1176,6 +1180,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
             </div>
           )}
 
+          {!singleDocument && (<>
           <div style={{ marginTop: "15px", marginBottom: "15px" }}>
             <label style={{
               display: "block",
@@ -1245,6 +1250,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               Order by creation date
             </label>
           </div>
+          </>)}
 
           <PrivacySelector
             aiUsage={importAiUsage}

@@ -63,8 +63,7 @@ private struct ImportOptions: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("import.error")
             }
-            // A direct import (one document) shows its progress here: it has no dialog.
-            if model.busy && (model.analysis == nil || model.direct) {
+            if model.busy && model.analysis == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(LooreColor.textSecondary)
                     Text(model.stage.flatMap { ImportModel.stageLabels[$0] } ?? "Working…")
@@ -112,12 +111,7 @@ private struct ImportOptions: View {
             Task { await model.picked(pick.url, kind: pick.kind) }
         }
         // One presenter whose content switches (chained dialogs, PROGRESS.md M2 note).
-        // A direct import (one document) has no confirm dialog; its
-        // deleted-content question and its result still come up.
-        .looreDialog(isPresented: Binding(get: {
-                                              (model.analysis != nil && (!model.direct || model.deletedMatches != nil))
-                                                  || model.result != nil
-                                          },
+        .looreDialog(isPresented: Binding(get: { model.analysis != nil || model.result != nil },
                                           set: { shown in
                                               guard !shown else { return }
                                               if model.result != nil { Task { await model.acknowledgeResult() } }
@@ -138,15 +132,15 @@ private struct ImportOptions: View {
                 DeletedContentDialog(count: count) { choice in
                     Task { await model.resolveDeleted(choice) }
                 }
-            } else if let analysis = model.analysis, !model.direct {
+            } else if let analysis = model.analysis {
                 ConfirmImportDialog(model: model, analysis: analysis)
             }
         }
     }
 
     /// Under the documents button in Welcome's sheet (web: the Welcome picker's
-    /// line): one document is imported as soon as it is picked, so whose writing
-    /// it is is said before the pick. "References" closes the sheet, then opens
+    /// line): a single document's dialog does not say whose writing it is, so it
+    /// is said where it is picked. "References" closes the sheet, then opens
     /// References.
     private var documentsOwnWriting: some View {
         (Text(ImportModel.documentsOwnWritingLead)
@@ -189,7 +183,9 @@ private struct ConfirmImportDialog: View {
         LooreDialogCard {
             ImportDialogTitle(text: title)
             summary
-            if analysis.kind == .markdown || analysis.kind == .twitter {
+            // One document: the number of tokens, privacy and AI usage only
+            // (Peter, 2026-12-15); it is one entry, so no Import Type or Date Ordering.
+            if (analysis.kind == .markdown && !model.singleDocument) || analysis.kind == .twitter {
                 if analysis.kind == .twitter {
                     Button { model.includeReplies.toggle() } label: {
                         HStack(spacing: 8) {
@@ -282,8 +278,10 @@ private struct ConfirmImportDialog: View {
         VStack(alignment: .leading, spacing: 6) {
             switch analysis.kind {
             case .markdown:
-                line(Text("Found ") + bold(analysis.totalFiles)
-                     + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                if !model.singleDocument {
+                    line(Text("Found ") + bold(analysis.totalFiles)
+                         + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                }
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
                 if !analysis.errorLines.isEmpty {
                     line(Text("These files could not be imported and are left out:"))

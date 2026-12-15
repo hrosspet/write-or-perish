@@ -171,8 +171,7 @@ fun ImportDataSection(app: AppState) {
         s.error?.let {
             Text(it, style = LooreType.sans(13.6f), color = c.accent, modifier = Modifier.testTag("import.error"))
         }
-        // A direct import (one document) shows its progress here: it has no dialog.
-        if (s.busy && (s.analysis == null || s.direct)) {
+        if (s.busy && s.analysis == null) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 14.dp).testTag("import.stage"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

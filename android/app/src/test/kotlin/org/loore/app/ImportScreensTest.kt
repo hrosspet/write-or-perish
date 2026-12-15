@@ -160,25 +160,30 @@ class ImportScreensTest {
         compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
     }
 
-    /**
-     * One document (Peter, 2026-12-15): no confirm dialog while it is imported; the page shows
-     * its progress. The deleted-content question still comes up for it.
-     */
+    /** One document (Peter, 2026-12-15: "yes, number of tokens, privacy and AI usage"): the short dialog. */
     @Test
-    fun aDirectImportHasNoConfirmDialogButStillAsksAboutDeletedEntries() {
+    fun aSingleDocumentsDialogShowsTokensPrivacyAndAIUsageOnly() {
         val app = app()
         val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
-        val one = analysis(ImportKind.MARKDOWN, """{"files":[{"name":"walk.md"}],"total_files":1,"total_size":5,"total_tokens":1}""")
-        var state by mutableStateOf(
-            ImportModel.State(analysis = one, direct = true, stage = ImportModel.Stage.IMPORTING),
+        val one = analysis(
+            ImportKind.MARKDOWN,
+            """{"files":[{"name":"essay.pdf","source_format":"pdf","pages":6,"chapters":2}],"total_files":1,"total_size":16800,"total_tokens":4200}""",
         )
-        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
-        compose.onNodeWithTag("import.confirmDialog").assertDoesNotExist()
-        compose.onNodeWithText("Confirm Import").assertDoesNotExist()
-        state = ImportModel.State(analysis = one, direct = true, deletedMatches = 1)
-        compose.waitForIdle()
-        compose.onNodeWithTag("import.deletedDialog").assertExists()
-        compose.onNodeWithTag("import.restoreDeleted").assertExists()
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, ImportModel.State(analysis = one, singleDocument = true, aiUsage = AIUsage.CHAT)) }
+        }
+        compose.onNodeWithTag("import.confirmDialog").assertExists()
+        compose.onNodeWithText("Estimated tokens: 4,200").assertExists()
+        compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+        compose.onNodeWithTag("import.confirm").assertTextContains("Confirm Import")
+        compose.onNodeWithTag("import.cancel").assertExists()
+        // Gone for one document.
+        compose.onNodeWithText("Found 1 document (16,800 bytes)").assertDoesNotExist()
+        compose.onNodeWithText("IMPORT TYPE").assertDoesNotExist()
+        compose.onNodeWithText("DATE ORDERING").assertDoesNotExist()
+        compose.onNodeWithText("Order by creation date").assertDoesNotExist()
+        compose.onNodeWithTag("import.pdfOwnWriting").assertDoesNotExist()
     }
 
     /** One file's result: "Open the entry" (web: the result's link to it), and OK. */

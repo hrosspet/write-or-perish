@@ -178,7 +178,7 @@ test('a pick holds for its dialog; the next dialog opens at the account setting 
   expect(confirmBody('/import/confirm').ai_usage).toBe('train');
 });
 
-test('a PDF is imported without the dialog, at the account setting the server applies', async () => {
+test('a PDF opens the short dialog at the account setting and sends it', async () => {
   mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
   const pdf = { ...mdAnalyzed.files[0], name: 'P.pdf', source_format: 'pdf', pages: 1, chapters: 1,
     reference: { title: 'P', author: null, date: null, truncated: false, char_cap: 100000 } };
@@ -189,10 +189,12 @@ test('a PDF is imported without the dialog, at the account setting the server ap
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
     target: { files: [new File(['%PDF-1.4'], 'P.pdf', { type: 'application/pdf' })] },
   });
+  await screen.findByText('Confirm Import', { selector: 'h3' });
+  expect(aiSelect().value).toBe('chat');
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));
   await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
-  expect(screen.queryByText('Confirm Import', { selector: 'h3' })).toBeNull();
   const body = confirmBody('/import/confirm');
   expect(body.whose_writing).toBe('mine');
-  // No value sent: the server gives the entry the account's AI usage.
-  expect(body).not.toHaveProperty('ai_usage');
+  expect(body.ai_usage).toBe('chat');
+  expect(body).not.toHaveProperty('import_type');
 });
