@@ -26,7 +26,8 @@ TERMS_VERSION_MISMATCH = "terms_version_mismatch"
 @login_required
 def accept_terms():
     # The client says which version it showed (web: terms.json's
-    # "version", iPhone: TermsText.version). Only the current one is
+    # "version", iPhone: TermsText.version, Android: TermsText.VERSION,
+    # both generated from terms.json). Only the current one is
     # recorded: an older page or app build that showed older Terms, or
     # sends no version at all, records nothing and is told to load the
     # current text.

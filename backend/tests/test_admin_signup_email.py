@@ -10,7 +10,7 @@ from datetime import datetime
 
 from backend.extensions import db as _db
 from backend.tests.test_let_in_without_approval import (  # noqa: F401
-    _add, _admin, _client, payments_off, real_app)
+    _accept, _add, _admin, _client, payments_off, real_app)
 
 
 def _mails(monkeypatch):
@@ -37,7 +37,7 @@ def test_payments_on_one_info_email(real_app, monkeypatch):
     sent = _mails(monkeypatch)
     _admin(real_app)
     c = _client(real_app, _add(username="newcomer"))
-    c.post("/api/terms/accept")
+    _accept(c)
     assert sent == [("info", "newcomer")]
 
 
@@ -45,17 +45,17 @@ def test_payments_on_checkbox_off_sends_nothing(real_app, monkeypatch):
     sent = _mails(monkeypatch)
     _a, admin = _admin(real_app)
     _setting(admin, False)
-    _client(real_app, _add(username="newcomer")).post("/api/terms/accept")
+    _accept(_client(real_app, _add(username="newcomer")))
     assert sent == []
 
 
 def test_payments_off_control_and_checkbox_off(payments_off, monkeypatch):
     sent = _mails(monkeypatch)
     _a, admin = _admin(payments_off)
-    _client(payments_off, _add(username="one")).post("/api/terms/accept")
+    _accept(_client(payments_off, _add(username="one")))
     assert sent == [("approval", "one")]
     _setting(admin, False)
-    _client(payments_off, _add(username="two")).post("/api/terms/accept")
+    _accept(_client(payments_off, _add(username="two")))
     assert sent == [("approval", "one")]
 
 
@@ -71,7 +71,7 @@ def test_default_is_on_and_setting_is_per_admin(real_app, monkeypatch):
     c2 = _client(real_app, a2)
     assert c2.get("/api/admin/signup_email").get_json() == {"enabled": True}
     # One admin still has it on: the mailbox gets the email.
-    _client(real_app, _add(username="newcomer")).post("/api/terms/accept")
+    _accept(_client(real_app, _add(username="newcomer")))
     assert sent == [("info", "newcomer")]
 
 
@@ -91,8 +91,8 @@ def test_one_email_across_terms_update_and_retry(real_app, monkeypatch):
     _admin(real_app)
     u = _add(username="newcomer")
     c = _client(real_app, u)
-    c.post("/api/terms/accept")
-    c.post("/api/terms/accept")   # retry or terms update
+    _accept(c)
+    _accept(c)   # retry or terms update
     assert sent == [("info", "newcomer")]
     # Two requests that both saw no timestamp: only one claims.
     from backend.utils.approval import claim_signup_notice
@@ -101,15 +101,14 @@ def test_one_email_across_terms_update_and_retry(real_app, monkeypatch):
     assert claim_signup_notice(racer) is False
     # An account that accepted before this feature existed is no signup.
     old = _add(username="old", accepted_terms_at=datetime(2026, 1, 1))
-    _client(real_app, old).post("/api/terms/accept")
+    _accept(_client(real_app, old))
     assert sent == [("info", "newcomer")]
 
 
 def test_spam_account_sends_nothing(real_app, monkeypatch):
     sent = _mails(monkeypatch)
     _admin(real_app)
-    _client(real_app, _add(username="junk", spam=True)).post(
-        "/api/terms/accept")
+    _accept(_client(real_app, _add(username="junk", spam=True)))
     assert sent == []
 
 

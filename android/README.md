@@ -50,7 +50,8 @@ cd android
 ./gradlew :app:testDebugUnitTest     # Android-bound tests under Robolectric
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:lintDebug
-python3 scripts/check_terms_text.py  # from the repo root: Terms text == TermsText.js
+python3 scripts/check_terms_text.py  # from the repo root: TermsText.kt == frontend/src/legal/terms.json
+python3 scripts/check_terms_text.py --write  # regenerate TermsText.kt after editing terms.json
 ```
 
 The JSON fixtures are the iPhone app's, read in place from

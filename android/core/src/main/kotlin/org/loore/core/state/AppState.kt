@@ -31,6 +31,7 @@ import org.loore.core.net.ApiError
 import org.loore.core.net.ApiEvent
 import org.loore.core.net.ApiPath
 import org.loore.core.text.SpendCap
+import org.loore.core.text.TermsText
 import java.time.Instant
 import java.time.ZoneId
 
@@ -459,14 +460,17 @@ class AppState(
     // Terms
 
     /**
-     * `POST /api/terms/accept`; then the terms are current. The user is then
+     * `POST /api/terms/accept {"version": <the version shown>}` (#440); then
+     * the terms are current. When the server's Terms are newer than the ones
+     * this build bundles, it records nothing and answers 409
+     * `terms_version_mismatch` ([org.loore.core.text.TermsAcceptance.isOutdated]). The user is then
      * read again (PR 883, the iPhone's): the server offers what it could not
      * before the terms (an account without an invitation is offered its free
      * period only once they are accepted, so the first who-am-I had none and
      * the not-let-in screen would stay until the next launch).
      */
     suspend fun acceptTerms() {
-        api.post(ApiPath.TERMS_ACCEPT) { it }
+        api.post(ApiPath.TERMS_ACCEPT, buildJsonObject { put("version", TermsText.VERSION) }) { it }
         _user.value = _user.value?.copy(termsUpToDate = true)
         fetchUpdatesIfNeeded()
         openLandingIfReady()

@@ -25,9 +25,12 @@ import org.loore.core.model.PendingPoll
 import org.loore.core.model.UpdatesPayload
 import org.loore.core.nav.AppTab
 import org.loore.core.nav.Router
+import org.loore.core.net.ApiError
+import org.loore.core.net.ServerErrorBody
 import org.loore.core.state.AppState
 import org.loore.core.state.InMemoryPrefs
 import org.loore.core.state.Phase
+import org.loore.core.text.TermsAcceptance
 import org.loore.core.text.TermsBlock
 import org.loore.core.text.TermsText
 
@@ -285,15 +288,26 @@ class UpdatesTest {
     }
 }
 
-/** The Terms text (`TermsText.swift`), checked word for word against the web by android/scripts/check_terms_text.py. */
+/** The Terms text, generated from frontend/src/legal/terms.json by android/scripts/check_terms_text.py (#440). */
 class TermsTextTest {
     @Test
     fun versionAndShape() {
-        assertEquals("2.0", TermsText.VERSION)
-        assertEquals(TermsBlock.Title("Terms & Conditions"), TermsText.blocks.first())
-        val last = TermsText.blocks.last() as TermsBlock.Paragraph
-        assertTrue(last.text.startsWith("By clicking \"I Agree\""))
-        assertTrue(TermsText.blocks.any { it is TermsBlock.Table })
-        assertTrue(TermsText.blocks.filterIsInstance<TermsBlock.Footnote>().single().text.contains("Terms Version: 2.0"))
+        assertEquals("3.0", TermsText.VERSION)
+        assertEquals(TermsBlock.Title("Terms of Service"), TermsText.blocks.first())
+        val sections = TermsText.blocks.filterIsInstance<TermsBlock.SectionTitle>().map { it.text }
+        // "What Loore is for" comes before section 1, unnumbered.
+        assertEquals("What Loore is for", sections.first())
+        assertEquals("1. Who runs Loore", sections[1])
+        assertTrue(TermsText.blocks.filterIsInstance<TermsBlock.Footnote>().single().text.contains("Terms version 3.0"))
+        assertTrue(TermsText.ACCEPT_NOTE.contains("I Agree"))
+        assertTrue(TermsText.ACCEPT_NOTE.contains("[Privacy Policy](https://loore.org/privacy)"))
+    }
+
+    @Test
+    fun aBuildWithOlderTermsIsToldToUpdate() {
+        val outdated = ApiError.Server(409, ServerErrorBody(error = "terms_version_mismatch"))
+        assertTrue(TermsAcceptance.isOutdated(outdated))
+        assertFalse(TermsAcceptance.isOutdated(ApiError.Server(500, ServerErrorBody(error = "boom"))))
+        assertFalse(TermsAcceptance.isOutdated(ApiError.Server(409, ServerErrorBody(error = "conflict"))))
     }
 }
