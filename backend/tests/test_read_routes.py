@@ -1262,7 +1262,9 @@ class TestReplyAiUsage:
     def test_get_node_walks_only_in_the_owners_read_thread(self, app355, monkeypatch):
         import backend.utils.llm_nodes as llm_nodes
         client = app355.test_client()
-        alice = _make_user("alice", is_admin=True, default_ai_usage="none")
+        # Chat, so Train can only come from the walk; an account set to
+        # None would read as None to Bob (privacy.shown_ai_usage_to).
+        alice = _make_user("alice", is_admin=True, default_ai_usage="chat")
         bob = _make_user("bob", default_ai_usage="train")
         t = _thread_with_read(alice)
         plain = _make_node(alice, content="no read here", ai_usage="train")

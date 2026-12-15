@@ -475,7 +475,7 @@ def get_quote_data(node_ids: List[int], user_id: int,
     from backend.models import Node
     from backend.utils.privacy import (
         author_gone, can_user_access_node, can_user_view_tombstone,
-        node_owner_id, owner_hidden, owners_without_ai, shown_ai_usage,
+        node_owner_id, owner_hidden, owners_without_ai, shown_ai_usage_to,
     )
 
     result = {}
@@ -500,7 +500,8 @@ def get_quote_data(node_ids: List[int], user_id: int,
                     "user_id": None if gone else node.user_id,
                     "created_at": iso_utc(node.created_at),
                     "node_type": node.node_type,
-                    "ai_usage": shown_ai_usage(node),
+                    "ai_usage": shown_ai_usage_to(
+                        node, user_id, use_request_viewer=False),
                 }
             else:
                 result[node_id] = None
@@ -514,8 +515,10 @@ def get_quote_data(node_ids: List[int], user_id: int,
                 "user_id": node.user_id,
                 "created_at": iso_utc(node.created_at),
                 "node_type": node.node_type,
-                # Chat at most where Train is refused (#689).
-                "ai_usage": shown_ai_usage(node),
+                # Chat at most where Train is refused (#689); None to a
+                # reader while the owner's account is None.
+                "ai_usage": shown_ai_usage_to(
+                    node, user_id, use_request_viewer=False),
             }
             if for_model:
                 result[node_id]["owner_ai_off"] = bool(
