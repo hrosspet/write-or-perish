@@ -330,7 +330,14 @@ class VoiceTurnController(
      * conversation is saved: Text mode starts afresh then. (2026-12-15: Text
      * Mode right after a reply was heard opened a fresh Text mode.)
      */
-    val textModeNodeId: Int? get() = currentNodeId ?: lastReplyNodeId ?: threadParentId
+    val textModeNodeId: Int? get() = textModeReplyId ?: lastReplyNodeId ?: threadParentId
+
+    /**
+     * The turn's reply for Text Mode: named with [currentNodeId], but dropped when
+     * the reply fails or is refused and when the next recording starts, so a
+     * failed reply is never what Text Mode opens (review of PR 931).
+     */
+    private var textModeReplyId: Int? = null
 
     /** The Glean button shows ([userGleans] read live: Glean turned off in Account takes it away at once). */
     val showsGleanButton: Boolean get() = _snapshot.value.showsGleanButton(userGleans())
@@ -534,7 +541,7 @@ class VoiceTurnController(
         lastReplyNodeId = null
         // A turn that ended in an error leaves its reply named: it belongs to
         // the last conversation, not to this one's Text Mode.
-        currentNodeId = null
+        textModeReplyId = null
         // The screen's availability says how long the thread is (#648).
         lengthNotice = false
         resetGlean(session = glean)
@@ -607,6 +614,8 @@ class VoiceTurnController(
         // A refusal's sentence still being said stops first: the new recording
         // must not hear it (#648).
         stopSpeech()
+        // The last turn's reply (a failed one too) is not this turn's.
+        textModeReplyId = null
         generation += 1
         val gen = generation
         state = State.STARTING
@@ -1159,6 +1168,7 @@ class VoiceTurnController(
     private fun beginReply(nodeId: Int, gen: Int) {
         state = State.AWAITING_AUDIO
         currentNodeId = nodeId
+        textModeReplyId = nodeId
         nodes[nodeId] = NodeTrack()
         audio.refreshNowPlaying()
         pollReply(nodeId, gen)
@@ -1280,6 +1290,7 @@ class VoiceTurnController(
                 // Terminal (the web ignores it and stays on "Thinking…", C §10.13).
                 // No error sound: nobody on this phone is waiting for a cancelled reply.
                 closeStream()
+                textModeReplyId = null
                 if (turnHasAudio) finishGenerating() else endTurnWithError(null, sound = false)
                 return true
             }
@@ -1514,6 +1525,7 @@ class VoiceTurnController(
         awaitingNextNode = true
         audio.queue.generatingTTS = true
         currentNodeId = next
+        textModeReplyId = next
         nodes[next] = NodeTrack()
         pollReply(next, gen)
         if (state == State.AWAITING_AUDIO || state == State.DRAINING) cueOn()
@@ -1560,6 +1572,7 @@ class VoiceTurnController(
             return
         }
         track.failureHandled = true
+        textModeReplyId = null
         closeStream()
         if (turnHasAudio) {
             if (message != null) notices.toast(message, 8.0)
@@ -2109,6 +2122,7 @@ class VoiceTurnController(
         endInterruption()
         sessionId = null
         currentNodeId = null
+        textModeReplyId = null
         nodes = mutableMapOf()
         receivedChunks = mutableSetOf()
         turnHasAudio = false
@@ -2135,6 +2149,7 @@ class VoiceTurnController(
      */
     private fun threadTooLong(block: VoiceAIBlock) {
         listOf(llmJob, sseJob, reconcileJob, tickJob).forEach { it?.cancel() }
+        textModeReplyId = null
         cueOff()
         audio.queue.generatingTTS = false
         aiBlock = block
@@ -2150,6 +2165,7 @@ class VoiceTurnController(
      */
     private fun refused(refusal: SpokenRefusal) {
         listOf(llmJob, sseJob, reconcileJob, tickJob).forEach { it?.cancel() }
+        textModeReplyId = null
         cueOff()
         audio.queue.generatingTTS = false
         state = State.IDLE
@@ -2274,6 +2290,7 @@ class VoiceTurnController(
     private fun endTurnWithError(message: String?, sound: Boolean) {
         if (message != null) notices.toast(message, 8.0)
         listOf(llmJob, sseJob, reconcileJob, tickJob).forEach { it?.cancel() }
+        textModeReplyId = null
         cueOff()
         audio.queue.generatingTTS = false
         state = State.IDLE

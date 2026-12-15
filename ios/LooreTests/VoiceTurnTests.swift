@@ -902,16 +902,44 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertNil(turn.textModeNodeId, "the recording is not a message yet")
     }
 
-    func testTextModeAfterAFailedReplyOpensItAndANewConversationForgetsIt() async throws {
+    // Review of PR 931: a failed reply stayed named, and Record did not clear it,
+    // so Text Mode opened the failed reply during the next turn.
+    func testAFailedReplyIsNeverWhatTextModeOpensAlsoAfterRecord() async throws {
+        turn.startNewConversation(parentId: nil)
+        try await runToDone()
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 103, user: 102)]
+        backend.llmStatuses[103] = [try llm(103, "failed", tts: nil, error: "boom")]
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertEqual(notices.toasts, ["boom"])
+        XCTAssertEqual(turn.textModeNodeId, 101, "the last finished reply, not the failed one")
+
+        // Record again, then Text Mode while recording and while the next reply is named.
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-3", draftId: 9, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 105, user: 104)]
+        backend.llmStatuses[105] = [try llm(105, "processing", tts: "processing", streaming: true)]
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 101, "while recording after the failure")
+        turn.stop()
+        await wait("attached 105") { backend.streams[105] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 105, "the next reply once it is named")
+    }
+
+    func testAFailedFirstReplyLeavesAFreshTextModeAlsoAfterRecord() async throws {
         turn.startNewConversation(parentId: nil)
         backend.statuses = [try status("completed", llm: 101, user: 100)]
         backend.llmStatuses[101] = [try llm(101, "failed", tts: nil, error: "boom")]
         await recordAndStop()
         await wait("failed") { turn.state == .idle }
-        XCTAssertEqual(notices.toasts, ["boom"])
-        XCTAssertEqual(turn.textModeNodeId, 101, "the failed reply's page shows the message and why")
-        turn.startNewConversation(parentId: nil)
-        XCTAssertNil(turn.textModeNodeId, "a new conversation has nothing saved yet")
+        XCTAssertNil(turn.textModeNodeId, "no finished reply and no thread: a fresh Text mode")
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertNil(turn.textModeNodeId)
     }
 
     // Device test: after a cancel, the lock screen offered the previous reply and played it.

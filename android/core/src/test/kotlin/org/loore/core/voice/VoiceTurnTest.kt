@@ -542,17 +542,46 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         assertNull("the recording is not a message yet", turn.textModeNodeId)
     }
 
+    // Review of PR 931: a failed reply stayed named, and Record did not clear it,
+    // so Text Mode opened the failed reply during the next turn.
     @Test
-    fun textModeAfterAFailedReplyOpensItAndANewConversationForgetsIt() = test {
+    fun aFailedReplyIsNeverWhatTextModeOpensAlsoAfterRecord() = test {
+        turn.startNewConversation(null)
+        runToDone()
+        assertEquals(101, turn.textModeNodeId)
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        backend.statuses = mutableListOf(status("completed", llm = 103, user = 102))
+        backend.llmStatuses[103] = listOf(llm(103, "failed", tts = null, error = "boom"))
+        turn.continueConversation()
+        wait("recording") { turn.state == State.RECORDING }
+        turn.stop()
+        wait("failed") { turn.state == State.IDLE }
+        assertEquals(listOf("boom"), notices.toasts)
+        assertEquals("the last finished reply, not the failed one", 101, turn.textModeNodeId)
+
+        // Record again, then Text Mode while recording and once the next reply is named.
+        backend.startResult = Result.success(StreamingInitResponse("sid-3", 9, null))
+        backend.statuses = mutableListOf(status("completed", llm = 105, user = 104))
+        backend.llmStatuses[105] = listOf(llm(105, "processing", tts = "processing", streaming = true))
+        turn.start()
+        wait("recording again") { turn.state == State.RECORDING }
+        assertEquals("while recording after the failure", 101, turn.textModeNodeId)
+        turn.stop()
+        wait("attached 105") { backend.streams[105] != null }
+        assertEquals("the next reply once it is named", 105, turn.textModeNodeId)
+    }
+
+    @Test
+    fun aFailedFirstReplyLeavesAFreshTextModeAlsoAfterRecord() = test {
         turn.startNewConversation(null)
         backend.statuses = mutableListOf(status("completed", llm = 101, user = 100))
         backend.llmStatuses[101] = listOf(llm(101, "failed", tts = null, error = "boom"))
         recordAndStop()
         wait("failed") { turn.state == State.IDLE }
-        assertEquals(listOf("boom"), notices.toasts)
-        assertEquals("the failed reply's page shows the message and why", 101, turn.textModeNodeId)
-        turn.startNewConversation(null)
-        assertNull("a new conversation has nothing saved yet", turn.textModeNodeId)
+        assertNull("no finished reply and no thread: a fresh Text mode", turn.textModeNodeId)
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+        assertNull(turn.textModeNodeId)
     }
 
     // Device test: after a cancel, the lock screen offered the previous reply and played it.
