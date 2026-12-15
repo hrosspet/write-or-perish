@@ -3,11 +3,13 @@ from flask_login import UserMixin
 import logging
 from sqlalchemy import and_, event, or_
 from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import validates
 from backend.extensions import db
 from backend.utils.encryption import (
     encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
     is_encryption_enabled)
 from backend.utils import tool_record
+from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
 logger = logging.getLogger(__name__)
 
@@ -554,11 +556,40 @@ class User(db.Model, UserMixin):
     last_seen_at = db.Column(db.DateTime, nullable=True)
     last_seen_path = db.Column(db.String(128), nullable=True)
 
-    # All valid subscription plans (single source of truth).
+    # The review account (plan TEST_PLAN, backend/utils/review_account.py):
+    # the salted slow hash of its review sign-in code (werkzeug's
+    # generate_password_hash, never the code itself), when the code was
+    # set, and the account's last review sign-in. Written only by `flask
+    # review-account` and by the review sign-in. NULL: no code; never.
+    review_code_hash = db.Column(db.String(255), nullable=True)
+    review_code_set_at = db.Column(db.DateTime, nullable=True)
+    review_signed_in_at = db.Column(db.DateTime, nullable=True)
+
+    # Plans the admin's plan editor may set (single source of truth). The
+    # review level TEST_PLAN is not among them: only `flask
+    # review-account` sets or removes it.
     ALLOWED_PLANS = {"free", "alpha", "pro"}
+
+    # The level of a review account (a store's reviewer signs in to it):
+    # no AI, never public, nothing destructive (utils/review_account.py).
+    TEST_PLAN = _REVIEW_LEVEL
 
     # Plans that grant Voice-Mode access (any non-free plan).
     VOICE_MODE_PLANS = {"alpha", "pro"}
+
+    @validates("plan")
+    def _review_level_never_admin(self, key, value):
+        """The review level is never given to an admin."""
+        if value == self.TEST_PLAN and self.is_admin:
+            raise ValueError("An admin account can't be a review account.")
+        return value
+
+    @validates("is_admin")
+    def _admin_never_review_level(self, key, value):
+        """A review account is never made an admin."""
+        if value and self.plan == self.TEST_PLAN:
+            raise ValueError("A review account can't be an admin.")
+        return value
 
     @property
     def plan_set_by_hand(self):
@@ -4275,6 +4306,12 @@ _install_hidden_rows()
 from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
 
 _install_feedback_notice()
+
+# A review account's rows stay private and its AI usage None, whatever a
+# route sets (utils/review_account._keep_closed).
+from backend.utils.review_account import install as _install_review_account  # noqa: E402
+
+_install_review_account()
 
 
 class LetterEvent(db.Model):

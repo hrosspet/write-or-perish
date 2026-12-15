@@ -875,6 +875,13 @@ def user_is_capped(user, now=None):
         user = db.session.get(User, user)
         if user is None:
             return False
+    # A review account's ceiling is zero (utils/review_account): it makes
+    # no AI request at all, and if a cost is ever recorded for it, every
+    # check of the cap refuses from then on.
+    from backend.utils.review_account import (
+        is_test_account, review_account_spent)
+    if is_test_account(user) and review_account_spent(user):
+        return True
     if _ceiling_blocked(user, now):
         return True
     # The trial's own ceiling (#438), an alpha tester's free month's, and a
