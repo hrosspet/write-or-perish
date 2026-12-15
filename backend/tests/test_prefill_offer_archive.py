@@ -8,7 +8,7 @@ No test reaches the network or a model: the export is a small parquet
 written here, every API v1 request goes to FakeV1, and a model call fails
 the test. Every text is synthetic.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -240,8 +240,9 @@ def test_the_fetch_keeps_the_account_in_the_day_s_count(v1, hooks, imports_mod, 
 
 # ── A bundle the account's own writing refuses: the tweets alone ─────────
 # Peter, 2026-12-15: "when a bundle is refused for own writing, fetch the
-# tweets alone. It gives the person what they said yes to, and their own
-# profile stays untouched."
+# tweets alone. It gives the person what they said yes to". The bundle's
+# drafted profile and intentions are not loaded; the person's profile is
+# rebuilt by the import hand-off as after any import of older writing.
 
 @pytest.fixture
 def no_bundle_path(monkeypatch):
@@ -340,8 +341,11 @@ def test_a_yes_fetches_the_tweets_alone_and_nothing_of_the_bundle(
     """The Yes starts the fetch of the tweets (the existing pre-fill: the
     export, then the newer ones through the API), stored private with AI
     usage "chat" and the archive's provenance. No bundle load, no bundle
-    profile or intentions, no merge, no model; the person's writing and
-    their current profile stay as they were. Nobody is let in."""
+    profile or intentions, no merge, no model; the person's writing stays.
+    The profile follows the import hand-off: this one has no cutoff, so
+    the fetch leaves its rows as they are and flags a rebuild from
+    scratch (the hand-off on an edited profile with a cutoff is pinned
+    below). Nobody is let in."""
     from backend.models import PrefillBundleLoad, UserArtifact
     from backend.utils.profile_versions import current_profile_query
     _write_export(v1.snap, [(101, ACCOUNT, "first"), (102, ACCOUNT, "second")])
@@ -369,6 +373,7 @@ def test_a_yes_fetches_the_tweets_alone_and_nothing_of_the_bundle(
     assert [p.id for p in profiles] == [profile_id]
     assert profiles[0].get_content() == "the person's own profile"
     user = _db.session.get(User, user.id)
+    assert user.on_paid_plan and user.profile_needs_full_regen is True
     assert user.approved is False
     point = po.starting_point(user)
     assert (point["status"], point["kind"], point["profile_later"]) == (
@@ -377,6 +382,90 @@ def test_a_yes_fetches_the_tweets_alone_and_nothing_of_the_bundle(
     # A second Yes fetches nothing again.
     po.on_yes(user)
     assert hooks["fills"] == [offer.id]
+
+
+def test_the_import_hand_off_rebuilds_an_edited_profile_as_for_any_import(
+        v1, hooks, imports_mod, no_model, no_bundle_path, monkeypatch):
+    """Pinned as it is today (review of PR 927, finding 1; Peter's
+    coordinator: the behaviour stays, the claims change). The fetch hands
+    off like any import of older writing, as an upload of the person's
+    own X archive does. On a plan that gets profile updates, a profile
+    chain that covers writing after the oldest fetched tweet is re-tipped
+    at once (exports.revert_profile_for_import): the current profile
+    becomes a "revert" copy of the last machine version before that
+    tweet, and the person's edit waits as the version the rebuild merges
+    back in through the model (#183), when the Batch seed runs after
+    the quiet period. No model is called by the fetch, and nothing of
+    the bundle is used."""
+    from backend.models import UserProfile
+    from backend.tasks import profile_batch
+    from backend.utils.prefill_bundle_load import own_writing_reason
+    from backend.utils.profile_versions import coverage_of, current_profile_query
+    seeds = []
+    monkeypatch.setattr(profile_batch.seed_profile_batch_for_user, "delay",
+                        lambda *a, **k: seeds.append(("now", a, k)))
+    monkeypatch.setattr(profile_batch.seed_profile_batch_for_user,
+                        "apply_async",
+                        lambda *a, **k: seeds.append(("later", a, k)))
+    # Tweets 101 and 102 are from 2026-11-01, 103 from 2026-11-20.
+    _write_export(v1.snap, [(101, ACCOUNT, "first"), (102, ACCOUNT, "second")])
+    v1.routes[TIMELINE] = [_timeline([103, 102])]
+    user = _person(consent="yes", plan="alpha")
+    assert user.on_paid_plan
+    oct_, nov = datetime(2026, 10, 1), datetime(2026, 11, 10)
+    first = UserProfile(user_id=user.id, generated_by="gpt-5.5", tokens_used=0,
+                        generation_type="iterative", source_tokens_used=90_000,
+                        source_data_cutoff=oct_, source_rendered_at=oct_,
+                        created_at=oct_)
+    first.set_content("OCTOBER, BY A MODEL")
+    _db.session.add(first)
+    _db.session.flush()
+    second = UserProfile(user_id=user.id, generated_by="gpt-5.5",
+                         tokens_used=0, generation_type="update",
+                         source_tokens_used=180_000, source_data_cutoff=nov,
+                         source_rendered_at=nov, parent_profile_id=first.id,
+                         created_at=nov)
+    second.set_content("NOVEMBER, BY A MODEL")
+    _db.session.add(second)
+    _db.session.commit()
+    # The person's edit of the November version (routes/profile.py).
+    edit = UserProfile(user_id=user.id, generated_by="user", tokens_used=0,
+                       ai_usage="chat", parent_profile_id=second.id,
+                       created_at=nov + timedelta(days=1),
+                       **coverage_of(user, second))
+    edit.set_content("NOVEMBER, CORRECTED BY ME")
+    _db.session.add(edit)
+    _db.session.commit()
+    first_id, edit_id = first.id, edit.id
+    assert own_writing_reason(user.id) == "own_writing"
+    assert current_profile_query(user.id).first().id == edit_id
+    offer = _bundle_offer(user)
+    po.on_yes(user)
+    assert po.run_fill(offer.id) == "done"
+
+    user = _db.session.get(User, user.id)
+    current = current_profile_query(user.id).first()
+    # The current profile is now a copy of the October version, the last
+    # one before the oldest fetched tweet; replies and the Profile page
+    # read it until the rebuild.
+    assert (current.generation_type, current.parent_profile_id,
+            current.generated_by) == ("revert", first_id, "gpt-5.5")
+    assert current.get_content() == "OCTOBER, BY A MODEL"
+    # The edit is kept, and the rebuild merges it back in.
+    assert _db.session.get(UserProfile, edit_id).get_content() == (
+        "NOVEMBER, CORRECTED BY ME")
+    assert user.profile_pending_merge_id == edit_id
+    assert not user.profile_needs_full_regen
+    assert UserProfile.query.filter_by(user_id=user.id).count() == 4
+    # The account is pinned to the Batch path (as by every pre-fill), and
+    # two seeds are sent: the import hand-off's after the 30-minute quiet
+    # period, and the pre-fill's own at once.
+    assert user.profile_force_batch is True
+    assert seeds == [
+        ("later", ((user.id,), {"ignore_backoff": True, "after_import": True}),
+         {"countdown": 1800}),
+        ("now", (user.id,), {"ignore_backoff": True}),
+    ]
 
 
 @pytest.mark.parametrize("provenance, ai_usage, reason", [

@@ -51,12 +51,16 @@ Community Archive pre-fill (tasks/imports._prefill_export_then_newer: the
 daily export first, then the newer tweets through API v1 when the key is
 set), as private entries with AI usage "chat". Tweets the account holds
 already (an earlier pre-fill, the person's own X archive) are matched on
-the tweet id and keep their settings. No bundle profile or intentions
-are loaded for the tweets alone and no merge runs: the profile follows
-the import as after any import (the existing Batch seed drafts a first
-one when the writing reaches its first threshold; an existing profile is
-updated by the normal profile update, which reads all the writing).
-Nothing is fetched or loaded before a Yes. A no, AI usage None, and an
+the tweet id and keep their settings. For the tweets alone the
+bundle's drafted profile and intentions are not loaded and no bundle
+merge runs. The profile follows the fetch as it follows any import of
+older writing (import_data._profile_after_import): the Batch seed drafts
+a first one when the writing reaches its first threshold, and an
+existing profile is rebuilt by the import hand-off (revert_profile_for_
+import, then the rebuild), which reads all the writing, the tweets
+included; a profile the person edited is handled as for any import (the
+rebuild merges their version back in, #183). Nothing is fetched or
+loaded before a Yes. A no, AI usage None, and an
 account deactivated, deleted or held as spam stop the fetch.
 
 **The wait** (``starting_point``): the person's screen follows the load
@@ -380,7 +384,7 @@ def offer_payload(user):
     {"state": "ask", "kind": "bundle" | "tweets", "profile": bool,
     "intentions": bool}: what a Yes brings in, which picks the question's
     words. For the tweets alone also "has_profile": the account has a
-    profile already, which the tweets update rather than draft."""
+    profile already, which takes the tweets in when it is next updated."""
     from backend.utils.privacy import account_allows_ai
     if user is None or user.prefill_consent is not None:
         return None
@@ -418,9 +422,9 @@ def offer_payload(user):
 
 def _tweets_question(user):
     """The question for the tweets alone. ``has_profile``: the account has
-    a profile already; the tweets then reach it through the normal profile
-    update after an import, which reads all the writing, not through a
-    profile drafted from them."""
+    a profile already; the tweets then reach it through the import
+    hand-off's rebuild, which reads all the writing, not through a
+    profile drafted from them alone."""
     from backend.models import UserProfile
     from backend.utils.profile_versions import current_profile_query
     has_profile = current_profile_query(user.id).with_entities(
@@ -479,12 +483,13 @@ def tweets_alone(user, offer):
     """Whether a Yes brings in the person's tweets alone although Loore
     holds a bundle for their X id (Peter, 2026-12-15: "when a bundle is
     refused for own writing, fetch the tweets alone. It gives the person
-    what they said yes to, and their own profile stays untouched"): the
-    bundle load would be refused for the account's own writing (their
-    writing wins over a snapshot), and the Community Archive holds the
-    tweets, or could not be asked at the check and can be now (the fetch
-    then finds out). The bundle's profile and intentions are not loaded
-    and no merge runs."""
+    what they said yes to"): the bundle load would be refused for the
+    account's own writing (their writing wins over a snapshot), and the
+    Community Archive holds the tweets, or could not be asked at the
+    check and can be now (the fetch then finds out). The bundle's drafted
+    profile and intentions are not loaded and no bundle merge runs; the
+    person's profile is rebuilt by the import hand-off, as after any
+    import of older writing."""
     if offer is None or offer.status != "bundle" \
             or offer.archive_source == "none":
         return False
@@ -565,6 +570,15 @@ def _fill_stop(user, offer):
     # load still at its check is refused by it and does not stop them.
     if _bundle_load_taken(user.id, checks=offer.status != "bundle"):
         return "bundle"
+    # The exclusion list again, as a bundle load reads it after the Yes
+    # (prefill_bundle_load._check_self_load): an X id excluded since the
+    # check (a deletion request, a no, an account gone protected) is not
+    # fetched from the archive either. A storage error goes up: the fetch
+    # fails rather than run unchecked.
+    from backend.utils import prefill_bundles as pb
+    if pb.bundles_enabled() and pb.exclusion(
+            pb.configured_storage(), offer.x_id) is not None:
+        return "excluded"
     return None
 
 
@@ -602,7 +616,15 @@ def run_fill(offer_id, update_state=None):
     if offer is None or offer.fill_status not in FILL_ACTIVE:
         return offer.fill_status if offer is not None else None
     user = db.session.get(User, offer.user_id)
-    stop = _fill_stop(user, offer)
+    try:
+        stop = _fill_stop(user, offer)
+    except Exception as e:  # noqa: BLE001 - problems show
+        db.session.rollback()
+        _end_fill(offer_id, "failed", f"stop:{type(e).__name__}")
+        logger.error("Pre-fill from the Community Archive for user %s not "
+                     "run: its checks failed (%s)", offer.user_id,
+                     type(e).__name__)
+        return "failed"
     if stop is not None:
         _end_fill(offer_id, "stopped", stop)
         logger.info("Pre-fill from the Community Archive for user %s not "

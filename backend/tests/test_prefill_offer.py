@@ -89,9 +89,10 @@ def test_real_writing_still_refuses_the_bundle_and_the_person_is_told(world, mon
 
 # ── The tweets alone instead of a refused bundle ─────────────────────────
 # Peter, 2026-12-15: "when a bundle is refused for own writing, fetch the
-# tweets alone. It gives the person what they said yes to, and their own
-# profile stays untouched." The fetch itself is in
-# test_prefill_offer_archive.py.
+# tweets alone. It gives the person what they said yes to". The bundle's
+# drafted profile and intentions are not loaded; the person's profile is
+# rebuilt by the import hand-off as after any import. The fetch itself is
+# in test_prefill_offer_archive.py.
 
 def _archive_holds(monkeypatch, held=True):
     """The cached export answers for the X id; no key, no network."""
@@ -130,6 +131,141 @@ def test_own_writing_gets_the_tweets_alone_instead_of_the_bundle(world, monkeypa
         assert (me["starting_point"]["status"],
                 me["starting_point"]["kind"]) == ("preparing", "tweets")
         assert me["prefill_refused"] is None
+
+
+def _fetch_stand_in(monkeypatch, fetched):
+    """The archive fetch run_fill calls, replaced: it stores one tweet as
+    the pre-fill would (the real fetch is in test_prefill_offer_archive)
+    and records the call."""
+    from backend.tasks import imports as im
+
+    def fetch(user, account, options, state, seed_now, started):
+        fetched.append(account["account_id"])
+        node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                    privacy_level="private", ai_usage="chat", origin="twitter",
+                    provenance="prefill_ca", source_key="twitter:5")
+        node.set_content("a fetched tweet")
+        db.session.add(node)
+        db.session.commit()
+        return {"created": 1}
+    monkeypatch.setattr(im, "_prefill_export_then_newer", fetch)
+
+
+def _record_reads(monkeypatch):
+    read = []
+    storage_type = type(pb.configured_storage())
+    for name in ("read_bytes", "read_range", "list"):
+        real = getattr(storage_type, name)
+        monkeypatch.setattr(storage_type, name,
+                            lambda self, *a, _r=real, _n=name:
+                            read.append((_n, a[0])) or _r(self, *a))
+    return read
+
+
+def test_the_tweets_alone_load_nothing_of_the_bundle(world, monkeypatch):
+    """After the Yes and the fetch the account holds its own writing and
+    the fetched tweets, and nothing of the bundle: none of its entries,
+    not its drafted profile, recent context or intentions. Its object is
+    never read; only its manifest (the check) and the exclusion list (the
+    check and the fetch)."""
+    from backend.models import UserArtifact, UserRecentContext
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    fetched = []
+    _fetch_stand_in(monkeypatch, fetched)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        _own_entry(user_id)
+        read = _record_reads(monkeypatch)
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == "bundle"
+        _login(client, user_id)
+        _yes(client)
+        (offer_id,) = world.fills
+        assert po.run_fill(offer_id) == "done"
+        assert fetched == ["1001"]
+        assert sorted(n.get_content() for n in
+                      Node.query.filter_by(human_owner_id=user_id)) == [
+            "A note I wrote myself.", "a fetched tweet"]
+        assert UserProfile.query.filter_by(user_id=user_id).count() == 0
+        assert UserArtifact.query.filter_by(user_id=user_id).count() == 0
+        assert UserRecentContext.query.filter_by(user_id=user_id).count() == 0
+        assert PrefillBundleLoad.query.count() == 0
+        assert world.dispatched == [] and world.merges == []
+        assert world.calls == []
+        assert sorted(set(read)) == [("read_bytes", "bundles/1001/manifest.json"),
+                                     ("read_bytes", "excluded/1001.json")]
+
+
+@pytest.mark.parametrize("x_id, handle, found", [
+    ("1001", "alice", "bundle"),     # the tweets alone instead of a bundle
+    ("3003", "bo", "tweets"),        # no bundle: the tweets
+])
+def test_an_x_id_excluded_after_the_check_is_not_fetched(world, monkeypatch,
+                                                         x_id, handle, found):
+    """Review of PR 927, finding 4: the exclusion list is read again when
+    the Yes's fetch runs, as a bundle load reads it after the Yes. An X id
+    put on it since the check (a deletion request, a no, an account gone
+    protected) is not fetched from the archive: the fetch stops before it
+    reads anything, and the person is not shown a wait."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    fetched = []
+    _fetch_stand_in(monkeypatch, fetched)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(username=handle, twitter_id=x_id,
+                          twitter_handle=handle, approved=True).id
+        _own_entry(user_id)
+        client = prod.test_client()
+        _me(client, user_id)
+        assert po.run_check(world.checks[0]) == found
+        _login(client, user_id)
+        _yes(client)
+        (offer_id,) = world.fills
+        pb.write_exclusion(world.storage, x_id, "deletion_request")
+        assert po.run_fill(offer_id) == "stopped"
+        offer = db.session.get(PrefillOffer, offer_id)
+        assert (offer.fill_status, offer.fill_error) == ("stopped", "excluded")
+        assert fetched == []
+        assert Node.query.filter_by(human_owner_id=user_id,
+                                    origin="twitter").count() == 0
+        me = _me(client, user_id)
+        assert me["starting_point"] is None
+        assert world.dispatched == []
+
+
+def test_a_fetch_whose_exclusion_read_fails_fails(world, monkeypatch):
+    """The exclusion list cannot be read when the fetch runs: the fetch
+    fails (the person sees that it went wrong) instead of running
+    unchecked."""
+    _bundle(world, monkeypatch)
+    _archive_holds(monkeypatch)
+    fetched = []
+    _fetch_stand_in(monkeypatch, fetched)
+    prod = world.prod()
+    with prod.app_context():
+        user_id = _x_user(approved=True).id
+        _own_entry(user_id)
+        client = prod.test_client()
+        _me(client, user_id)
+        po.run_check(world.checks[0])
+        _login(client, user_id)
+        _yes(client)
+        (offer_id,) = world.fills
+
+        from backend.utils.bundle_storage import StorageError
+
+        def broken(*a, **k):
+            raise StorageError("unreachable")
+        monkeypatch.setattr(pb, "exclusion", broken)
+        assert po.run_fill(offer_id) == "failed"
+        assert db.session.get(PrefillOffer, offer_id).fill_error == (
+            "stop:StorageError")
+        assert fetched == []
+        assert _me(client, user_id)["starting_point"]["status"] == "failed"
 
 
 @pytest.mark.parametrize("check_first", [False, True])
