@@ -1247,7 +1247,7 @@ To go back, remove the line and restart.
 
 ---
 
-## The review account (A.204)
+## The review account (A.207)
 
 A store's reviewer (the Chrome Web Store now; Apple's and Google Play's
 later) signs in to one review account at `/review-sign-in` with its
