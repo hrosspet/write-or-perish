@@ -651,6 +651,46 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
     }
 
+    /// Peter, 2026-12-15: a prepared account whose owner got no letter is told
+    /// once on Home; the words are the web's (PreparedAccountNotice.test.js).
+    func testThePreparedNoticeHasTheWebsWords() {
+        let rest = "so that you begin with your own words. Only you can read them. If you do not want them, "
+            + "\"Delete all my content\" on the Account page removes them."
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice(profile: true, intentions: true)),
+                       "Loore started your account from your public tweets and drafted a profile and a list of "
+                       + "intentions from them, " + rest)
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice(profile: true)),
+                       "Loore started your account from your public tweets and drafted a profile from them, " + rest)
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice()),
+                       "Loore started your account from your public tweets, " + rest)
+        XCTAssertEqual(PrefillText.preparedLink, "Account")
+        XCTAssertEqual(PrefillText.preparedDismiss, "Got it")
+    }
+
+    /// The user carries the notice; Home shows it once on this phone, and the
+    /// server is told.
+    func testThePreparedNoticeShowsOnceAndTellsTheServer() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PreparedNoticeTests"))
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
+        try signIn(["approved": true, "prepared_account_notice": ["profile": true, "intentions": false]])
+        XCTAssertEqual(app.user?.preparedAccountNotice, PreparedNotice(profile: true, intentions: false))
+        XCTAssertEqual(PreparedAccountNotice.shows(app, defaults: defaults), PreparedNotice(profile: true))
+        XCTAssertTrue(PreparedAccountNotice.seenHere(5, defaults: defaults))
+        XCTAssertFalse(PreparedAccountNotice.seenHere(8, defaults: defaults))
+        XCTAssertNil(PreparedAccountNotice.shows(app, defaults: defaults), "once")
+        try signIn(["approved": true])
+        XCTAssertNil(app.user?.preparedAccountNotice)
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
+        XCTAssertNil(PreparedAccountNotice.shows(app, defaults: defaults), "the server does not say so")
+        StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }
+        PreparedAccountNotice.tellServer(app)
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/prepared-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(calls.contains("POST /api/dashboard/prepared-notice"))
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
+    }
+
     func testTheTextIsTheWebsText() {
         XCTAssertEqual(StartingPointModel.title("preparing"), "Preparing your starting point…")
         XCTAssertEqual(StartingPointModel.text("preparing"),
