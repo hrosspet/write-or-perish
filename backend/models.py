@@ -473,6 +473,18 @@ class User(db.Model, UserMixin):
     # When Home first showed the notice that the account is new and empty
     # (A.202, utils/prefill_offer.empty_notice): it is shown once.
     empty_notice_seen_at = db.Column(db.DateTime, nullable=True)
+    # When Home first told an account prepared ahead of its owner, whose
+    # owner got no letter, that Loore started it from their public tweets
+    # (Peter, 2026-12-15; utils/prefill_offer.prepared_notice): it is
+    # shown once.
+    prepared_notice_seen_at = db.Column(db.DateTime, nullable=True)
+    # The owner's first sign-in to an account prepared ahead of them
+    # (prefilled_handle set, nobody signed in before: prepared_accounts.
+    # is_prepared), recorded by every sign-in finisher since A.209
+    # (prefill_offer.mark_prepared_claimed). Only such an account is owed
+    # that notice: one its owner used before the column existed is never
+    # marked, so it is never told.
+    prepared_claimed_at = db.Column(db.DateTime, nullable=True)
     # An admin's "Keep" on a pre-filled account nobody has claimed (#685,
     # backend/utils/unclaimed_accounts.py): it is not deleted before this
     # time (UTC), e.g. when someone was promised more time. KEEP_FOREVER

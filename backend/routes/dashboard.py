@@ -42,8 +42,8 @@ from backend.utils.profile_providers import (
     search_kept_to_provider, set_both_providers)
 from backend.utils.prefill_offer import (
     empty_notice, ensure_check, mark_empty_notice_seen,
-    offer_payload as prefill_offer_payload, on_yes as on_prefill_yes,
-    prefill_refused)
+    mark_prepared_notice_seen, offer_payload as prefill_offer_payload,
+    on_yes as on_prefill_yes, prefill_refused, prepared_notice)
 
 logger = logging.getLogger(__name__)
 dashboard_bp = Blueprint("dashboard_bp", __name__)
@@ -226,6 +226,11 @@ def _serialize_current_user():
         # Home tells an account with no entries, once, that it is new and
         # empty and where to import what the person already wrote.
         "empty_account_notice": empty_notice(current_user),
+        # Home tells an account Loore prepared ahead of its owner, whose
+        # owner got no letter, once, that Loore started it from their
+        # public tweets and how to remove them (Peter, 2026-12-15): null,
+        # or {"profile", "intentions"}, which pick the sentence.
+        "prepared_account_notice": prepared_notice(current_user),
         # The Beta's wording (BETA_WORDING): the Welcome page says Beta
         # instead of alpha. The same for every account; pages shown
         # before sign-in read it from GET /api/public/status.
@@ -275,6 +280,15 @@ def empty_notice_seen():
     """Home showed "Your Loore is new and empty." (A.202): it is not shown
     again. Answers with the user."""
     mark_empty_notice_seen(current_user)
+    return jsonify({"user": _serialize_current_user()}), 200
+
+
+@dashboard_bp.route("/prepared-notice", methods=["POST"])
+@login_required
+def prepared_notice_seen():
+    """Home showed "Loore started your account from your public tweets…"
+    (Peter, 2026-12-15): it is not shown again. Answers with the user."""
+    mark_prepared_notice_seen(current_user)
     return jsonify({"user": _serialize_current_user()}), 200
 
 

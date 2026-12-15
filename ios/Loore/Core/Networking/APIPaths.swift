@@ -25,6 +25,7 @@ enum APIPath {
     static let startingPoint = "/api/dashboard/starting-point"
     /// Home showed "Your Loore is new and empty." (A.202): not again.
     static let emptyNotice = "/api/dashboard/empty-notice"
+    static let preparedNotice = "/api/dashboard/prepared-notice"
     static let timezone = "/api/dashboard/timezone"
     static let email = "/api/dashboard/email"
     static let emailConfirm = "/api/dashboard/email/confirm"

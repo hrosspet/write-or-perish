@@ -96,6 +96,12 @@ data class CurrentUser(
     /** Home tells an account with no entries at all, once, that it is new and empty and where to import (A.202). */
     val emptyAccountNotice: Boolean = false,
     /**
+     * Home tells an account Loore prepared ahead of its owner, whose owner got
+     * no letter, once, that Loore started it from their public tweets (Peter,
+     * 2026-12-15): null, or what Loore drafted from them, which picks the words.
+     */
+    val preparedAccountNotice: PreparedNotice? = null,
+    /**
      * Payments (#438): true while the server has the Beta's rules on (payments
      * on, or the Beta before the payment provider is live: the server keeps
      * the key's name); `subscription` is sent with it.
@@ -183,6 +189,7 @@ data class CurrentUser(
             prefillOffer = o.obj("prefill_offer")?.let(PrefillOffer::from),
             prefillRefused = o.string("prefill_refused"),
             emptyAccountNotice = o.bool("empty_account_notice", false),
+            preparedAccountNotice = o.obj("prepared_account_notice")?.let(PreparedNotice::from),
             paymentsEnabled = paymentsEnabled,
             paymentsOpen = o.bool("payments_open", paymentsEnabled),
             subscription = o.obj("subscription")?.let(SubscriptionState::from),
@@ -302,6 +309,16 @@ data class StartingPoint(
                 waitedOut = o.bool("waited_out", false), profileLater = o.bool("profile_later", false),
             )
         }
+    }
+}
+
+/** `prepared_account_notice` (Peter, 2026-12-15): what Loore drafted from the tweets of an account it prepared. */
+data class PreparedNotice(
+    val profile: Boolean = false,
+    val intentions: Boolean = false,
+) {
+    companion object {
+        fun from(o: JsonObject): PreparedNotice = PreparedNotice(o.bool("profile", false), o.bool("intentions", false))
     }
 }
 
