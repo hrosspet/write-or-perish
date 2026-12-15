@@ -151,7 +151,14 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
         const val HEADING = "Sign in to Loore"
         const val SUBLINE = "With X, or with a link sent to your email."
 
-        /** Under the X button: the new-account note. */
+        /**
+         * Under the X button (Peter, 2026-12-15): one line, which opens a
+         * small card with the notes below, as the web's login card does with
+         * the letter's note card (`LinkPreviews`).
+         */
+        const val HELP_LINE = "Trouble signing in?"
+
+        /** The card's first note: the new-account note. */
         const val X_NEW_ACCOUNT_NOTE = "Sign in with X makes a new account unless your X is already connected to one. " +
             "To add X to an email account, sign in with email, then use Connect X under Account."
 
@@ -160,5 +167,8 @@ class SignInModel(private val app: AppState, private val scope: CoroutineScope) 
          * finish inside the app's web view (2026-12-14, as the iPhone's).
          */
         const val X_PROVIDERS_NOTE = "Signing in to X with Apple or Google does not work inside the app yet."
+
+        /** The help card's notes, in order. */
+        val HELP_NOTES = listOf(X_NEW_ACCOUNT_NOTE, X_PROVIDERS_NOTE)
     }
 }
