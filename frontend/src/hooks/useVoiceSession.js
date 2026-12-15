@@ -1416,6 +1416,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     isPaused: streaming.isPaused,
     hasError,
     isOnline,
+    // The turn's reply node once the server has named it: while it is
+    // still written and spoken too (#367), when onLLMComplete hasn't run.
+    replyNodeId: llmNodeId,
     llmData,
     streaming,
     audio,
