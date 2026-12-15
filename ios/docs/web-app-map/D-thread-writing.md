@@ -70,7 +70,7 @@ Not included on ancestors/children: `human_owner_username`, `pinned_at`, `has_or
 ### 1.3 Layout (top to bottom), `components/NodeDetail.js`
 
 1. Header row: `<h2>Thread</h2>` (serif, 1.8rem) on the left; **top-right controls** column on the right (see §1.6).
-2. `SemanticNeighbors` — admin-only fixed right rail (≥1200 px wide): `GET /search/neighbors?node_id=&limit=5` → "Semantically near [admin]" cards with `username · date` and `NN%` score, 3-line preview. Skip or admin-only for iOS.
+2. (The admin-only `SemanticNeighbors` right rail and `GET /search/neighbors` were removed on 2026-12-15, A.209.)
 3. **Ancestors**: vertical list of `Bubble`s (collapsed previews, left-aligned), each tappable → navigate to that node.
 4. `<hr>` then the **focal card** ("highlighted node"): card with 3 px accent left border, padding 1.8rem 2rem, full content rendered (see §2.2). Scrolled into view (smooth, block start) once per focal id after load.
 5. Below the card: **focal footer** (`NodeFooter` + pin/speaker/download), then the **action row** (craft bar and/or Read row), then an in-progress line.
@@ -614,7 +614,6 @@ No tests exist for NodeDetail, NodeForm, useDraft, useAsyncTaskPolling, QuotedCo
 | GET `/nodes/<id>/audio`, `/audio-chunks`, `/tts-chapters`; POST `/nodes/<id>/tts`; SSE `/api/sse/nodes/<id>/tts-stream` | Speaker/download |
 | PUT `/dashboard/user {craft_mode}` | Craft mode |
 | GET `/commons/permalink/<user>/<slug>` | Permalink resolution |
-| GET `/search/neighbors?node_id&limit` | Admin neighbors rail |
 
 Client-side persisted keys (use `UserDefaults`): `loore_auto_generate` (default true), `loore_agentic_reply` (default true), `loore_public_reply_ack`, `loore_craft_mode` (mirror of server field). Retired on 2026-12-14 and removed at launch: `loore_last_privacy_level`, `loore_last_ai_usage`.
 

@@ -1620,13 +1620,6 @@ LogCard = {
 - Errors: 400 `"Provide a query (q)."`, bad dates; 503 `{"error": "Semantic search is not configured."}`; 502 `{"error": "Embedding the query failed."}`.
 - Notes: costs an embedding call (logged to the user). Only AI-readable (`ai_usage != "none"`) nodes are embedded, so such nodes are only findable by keyword. No pagination (single ranked set).
 
-##### `GET /api/search/neighbors`
-- Backend: routes/search.py:semantic_neighbors
-- Called from: components/SemanticNeighbors.js (related entries under a node) with `{node_id, limit: 5}`.
-- Request (query): `node_id` (int, required), `limit` (default 5, max 20).
-- Response 200: `{"results": [{"id", "preview" (160 chars), "node_type", "created_at", "username", "score"}], "total": int, "mode": "neighbors"}`; empty results when the node has no embedding yet.
-- Errors: 400 `"Provide a node_id."`; 404 `"Node not found."`; 403 `"Not authorized."` (only own nodes / AI replies the user owns).
-
 ---
 
 #### 2.4.9 Proposal actions: feedback and GitHub issue
@@ -2292,7 +2285,7 @@ The single bootstrap call is `GET /api/dashboard/` (UserContext). `401` → sign
 4. `user.spend_blocked == true` → mark spend-capped for the session (block starting recordings up front).
 5. If the device time zone differs from `user.timezone` → `PATCH /api/dashboard/timezone {"timezone": "<IANA>"}`. (This route is not in the approval exemption list, so it returns 403 for a waitlisted user; only send it when `approved`.)
 
-Admin detection: `user.is_admin` (boolean DB column, from the dashboard payload). The web app shows the Admin nav item, admin-only search options, semantic neighbours and "re-run read" when it is true. Every `/api/admin/*` route checks `current_user.is_admin` server-side (not the username). Plan gating: `user.plan` in `{"free","alpha","pro"}`; voice mode requires `alpha`/`pro` or admin (`User.has_voice_mode`).
+Admin detection: `user.is_admin` (boolean DB column, from the dashboard payload). The web app shows the Admin nav item, admin-only search options and "re-run read" when it is true. Every `/api/admin/*` route checks `current_user.is_admin` server-side (not the username). Plan gating: `user.plan` in `{"free","alpha","pro"}`; voice mode requires `alpha`/`pro` or admin (`User.has_voice_mode`).
 
 ### 3.7 Email confirmation / email change (#260)
 
@@ -2523,7 +2516,7 @@ All under `backend/tests/`. Run with `cd backend && python -m pytest`. One line 
 - ★ `test_profile_progress.py` — `GET /export/profile-progress` in every state (idle/sync/batch/stalled/completed/failed, `task_id` query).
 - `test_profile_ai_usage_api.py` — profile `ai_usage` follows the account setting (#346).
 - `test_updates.py` — `/api/updates` changelog/notifications/polls and their actions.
-- `test_search.py`, `test_semantic_search.py` — `/api/search`, `/api/search/semantic`, neighbors.
+- `test_search.py`, `test_semantic_search.py` — `/api/search`, `/api/search/semantic`.
 - ★ `test_user_spend_cap.py`, `test_spend_monitor.py` — the 402 body and which actions are capped.
 - `test_share.py`, `test_forum.py`, `test_public_pages.py` — Share, Commons and public pages behind `SHARE_V1` / `public_sharing_enabled`.
 - `test_external_content.py`, `test_recommendations.py` — references (`/api/external/items*`), clipper tokens.

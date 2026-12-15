@@ -50,7 +50,6 @@ jest.mock('./Bubble', () => () => null);
 jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
-jest.mock('./SemanticNeighbors', () => () => null);
 jest.mock('./FeedPicks', () => () => null);
 jest.mock('./NodeFooter', () => ({ children }) => <div>{children}</div>);
 jest.mock('./QuotedContent', () => ({ content }) => <div>{content}</div>);
