@@ -441,6 +441,118 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         turn.tearDown()
         assertNull(turn.threadParentId)
         assertNull(turn.lastReplyNodeId)
+        assertNull("the next Voice screen's Text Mode starts afresh", turn.textModeNodeId)
+    }
+
+    // MARK: Text Mode (2026-12-15)
+
+    // The owner's report (on the iPhone, same code here): a Voice turn, the reply
+    // heard, Text Mode at once, and a fresh Text mode screen instead of the reply.
+    // A reply spoken while it is written (#367) plays before its text is done, and
+    // Text Mode waited for the finished text (lastReplyNodeId).
+
+    /** A new conversation's first reply, spoken while it is written: named, its text still coming. */
+    private suspend fun streamFirstReply() {
+        turn.startNewConversation(null)
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100))
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true))
+        recordAndStop()
+        wait("attached") { backend.streams[101] != null }
+    }
+
+    @Test
+    fun textModeWhileTheReplyIsWrittenOpensIt() = test {
+        streamFirstReply()
+        assertEquals(Phase.PROCESSING, turn.phase)
+        assertNull("its text is still being written", turn.lastReplyNodeId)
+        assertEquals("the reply's page, not a fresh Text mode", 101, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeWhileTheReplyIsSpokenOpensIt() = test {
+        streamFirstReply()
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}""")
+        wait("playing") { turn.state == State.PLAYING }
+        assertEquals(Phase.PLAYBACK, turn.phase)
+        assertNull("heard before its text is done", turn.lastReplyNodeId)
+        assertEquals(101, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeOnceTheReplyIsWrittenAndHeardOpensIt() = test {
+        streamFirstReply()
+        backend.push(101, "chunk_ready", """{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}""")
+        wait("playing") { turn.state == State.PLAYING }
+        backend.llmStatuses[101] = listOf(llm(101, "completed", tts = "processing", streaming = true, content = "Short."))
+        wait("written") { turn.lastReplyNodeId == 101 }
+        assertEquals("written, still spoken", 101, turn.textModeNodeId)
+        backend.push(101, "all_complete", """{"continuation_node_id":null}""")
+        wait("all audio in") { !audio.fakeQueue.generatingTTS }
+        turn.queueFinished()
+        assertEquals(State.DONE, turn.state)
+        assertEquals("heard to its end", 101, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeInAThreadOpensItBeforeTheFirstReply() = test {
+        // Voice from a thread's page (`?parent=50`).
+        VoiceRouteParameters(50, null).applyOnce(turn)
+        assertEquals("nothing recorded yet: the thread the screen opened on", 50, turn.textModeNodeId)
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100))
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true))
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+        assertEquals("while recording", 50, turn.textModeNodeId)
+        turn.stop()
+        wait("attached") { backend.streams[101] != null }
+        assertEquals("the reply being written", 101, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeInALaterTurnOpensThatTurnsReply() = test {
+        turn.startNewConversation(null)
+        runToDone()
+        assertEquals(101, turn.textModeNodeId)
+        backend.startResult = Result.success(StreamingInitResponse("sid-2", 8, null))
+        backend.statuses = mutableListOf(status("completed", llm = 103, user = 102))
+        backend.llmStatuses[103] = listOf(llm(103, "processing", tts = "processing", streaming = true))
+        turn.continueConversation()
+        wait("recording") { turn.state == State.RECORDING }
+        assertEquals("the new message is not saved yet: the last reply", 101, turn.textModeNodeId)
+        turn.stop()
+        wait("attached 103") { backend.streams[103] != null }
+        assertEquals("this turn's reply, not the last one", 103, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeOnAResumedReplyOpensIt() = test {
+        // `/voice?resume=300&parent=9`: a reply still being written when Voice opened.
+        backend.llmStatuses[300] = listOf(llm(300, "processing", tts = "processing", streaming = true))
+        VoiceRouteParameters(9, 300).applyOnce(turn)
+        wait("attached") { backend.streams[300] != null }
+        assertEquals(300, turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeWithNothingSavedYetIsAFreshTextMode() = test {
+        turn.startNewConversation(null)
+        assertNull(turn.textModeNodeId)
+        turn.start()
+        wait("recording") { turn.state == State.RECORDING }
+        assertNull("the recording is not a message yet", turn.textModeNodeId)
+    }
+
+    @Test
+    fun textModeAfterAFailedReplyOpensItAndANewConversationForgetsIt() = test {
+        turn.startNewConversation(null)
+        backend.statuses = mutableListOf(status("completed", llm = 101, user = 100))
+        backend.llmStatuses[101] = listOf(llm(101, "failed", tts = null, error = "boom"))
+        recordAndStop()
+        wait("failed") { turn.state == State.IDLE }
+        assertEquals(listOf("boom"), notices.toasts)
+        assertEquals("the failed reply's page shows the message and why", 101, turn.textModeNodeId)
+        turn.startNewConversation(null)
+        assertNull("a new conversation has nothing saved yet", turn.textModeNodeId)
     }
 
     // Device test: after a cancel, the lock screen offered the previous reply and played it.

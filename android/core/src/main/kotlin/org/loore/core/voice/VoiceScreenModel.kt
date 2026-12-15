@@ -312,9 +312,12 @@ class VoiceScreenModel(
         }
     }
 
-    /** "Text Mode": the last reply's thread (once its node is in), else Text mode. */
+    /**
+     * "Text Mode": the conversation's place on its thread page (once its node is
+     * in; [VoiceTurnController.textModeNodeId]), else a fresh Text mode.
+     */
     fun openTextMode() {
-        val id = voice.lastReplyNodeId
+        val id = voice.textModeNodeId
         if (id != null) prefetch.openThread(id, app.router, app::open) else app.open(AppRoute.TextMode())
     }
 

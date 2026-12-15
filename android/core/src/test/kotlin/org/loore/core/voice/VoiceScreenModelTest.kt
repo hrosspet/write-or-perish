@@ -11,7 +11,9 @@ import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.QueueEngine
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.ThreadModel
+import org.loore.core.json.LooreJson
 import org.loore.core.model.AIUsage
+import org.loore.core.model.LLMStatus
 import org.loore.core.model.ThreadLength
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
@@ -204,6 +206,41 @@ class VoiceScreenModelTest : StubbedAppTest() {
         app.router.setPath(AppTab.REFLECT, emptyList())
         screen.disappear()
         assertNull("popped: the next Voice screen is a new conversation", voice.threadParentId)
+    }
+
+    /**
+     * The owner's report (2026-12-15): Text Mode right after a reply was heard
+     * opened a fresh Text mode. A reply spoken while it is written (#367) has
+     * no finished text yet; its own page shows it as it is written.
+     */
+    @Test
+    fun textModeOpensTheReplyBeingWrittenNotAFreshTextMode() = test {
+        voiceBackend.llmStatuses[300] = listOf(
+            LLMStatus.from(
+                LooreJson.parseObject(
+                    """{"node_id":300,"status":"processing","tts_streaming":true,"tts_task_status":"processing","warnings":[]}""",
+                ),
+            ),
+        )
+        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(9, 300)))
+        app.router.select(AppTab.REFLECT)
+        val screen = model(parentId = 9, resume = 300)
+        voice.startNewConversation(9)
+        voice.resumeReply(300, 9)
+        assertNull("its text is still being written", voice.lastReplyNodeId)
+        screen.openTextMode()
+        assertTrue(eventually { app.router.path(AppTab.REFLECT).lastOrNull() == AppRoute.Thread(300) })
+        assertFalse(app.router.path(AppTab.REFLECT).any { it is AppRoute.TextMode })
+    }
+
+    @Test
+    fun textModeWithNothingSavedYetOpensAFreshTextMode() = test {
+        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice()))
+        app.router.select(AppTab.REFLECT)
+        val screen = model()
+        voice.startNewConversation(null)
+        screen.openTextMode()
+        assertEquals(listOf(AppRoute.Voice(), AppRoute.TextMode()), app.router.path(AppTab.REFLECT))
     }
 
     @Test

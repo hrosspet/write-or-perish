@@ -320,6 +320,18 @@ class VoiceTurnController(
     /** A node of the conversation's thread, to ask the server with. */
     val approvalsNodeId: Int? get() = threadParentId ?: lastReplyNodeId ?: approvalsListedNode
 
+    /**
+     * Where the Voice screen's "Text Mode" continues this conversation, on its
+     * thread page (web VoicePage): the turn's reply from the moment the server
+     * names it, also while it is still written and already spoken (#367: its
+     * audio starts before its text is done, and [lastReplyNodeId] waits for the
+     * text; the page shows it as it is written); else the last finished reply;
+     * else the thread the screen opened on. Null only while nothing of the
+     * conversation is saved: Text mode starts afresh then. (2026-12-15: Text
+     * Mode right after a reply was heard opened a fresh Text mode.)
+     */
+    val textModeNodeId: Int? get() = currentNodeId ?: lastReplyNodeId ?: threadParentId
+
     /** The Glean button shows ([userGleans] read live: Glean turned off in Account takes it away at once). */
     val showsGleanButton: Boolean get() = _snapshot.value.showsGleanButton(userGleans())
 
@@ -520,6 +532,9 @@ class VoiceTurnController(
         }
         threadParentId = parentId
         lastReplyNodeId = null
+        // A turn that ended in an error leaves its reply named: it belongs to
+        // the last conversation, not to this one's Text Mode.
+        currentNodeId = null
         // The screen's availability says how long the thread is (#648).
         lengthNotice = false
         resetGlean(session = glean)
