@@ -727,12 +727,23 @@ def prepared_notice(user):
 
     - the account was prepared ahead of its owner (``prefilled_handle``:
       an admin's pre-fill, a bundle load or load_user.py set it; a
-      person's own Yes does not, and "Delete all my content" clears it);
+      person's own Yes does not, and "Delete all my content" clears it),
+      and its owner first signed in to it after A.209 shipped, while it
+      was still unclaimed (``prepared_claimed_at``, mark_prepared_claimed):
+      an account its owner used before is never told ("started your
+      account" would be false, and "Delete all my content" would take
+      their own writing);
     - its owner has not answered the tweets question (prefill_consent);
     - it is let in as the empty-account notice requires (approved, with
       access, its free period not waiting to start), and not deleted,
       waiting for its deletion, deactivated or held as spam;
     - no letter told the person (``had_letter``);
+    - it holds no writing of the person's own (prefill_bundle_load.
+      own_writing_reason: an entry or upload no pre-fill brought in, a
+      profile version they wrote, or tweets without a provenance label;
+      the first question's thread and a letter's reflection made ahead
+      left out), so the sentence about "Delete all my content" stays true
+      when Home shows it days after the sign-in;
     - it holds a tweet a pre-fill brought in that is not deleted (so
       never together with the empty-account notice, which needs no
       entries at all);
@@ -745,19 +756,20 @@ def prepared_notice(user):
     from backend.utils.approval import counts_as_approved
     from backend.utils.intentions_versions import KIND as INTENTIONS
     from backend.utils.prefill_bundle_load import (
-        account_node_exists, account_stop)
+        account_node_exists, account_stop, own_writing_reason)
     from backend.utils.privacy import PREFILL_PROVENANCES
     from backend.utils.profile_versions import current_profile_query
     from backend.utils.subscriptions import access_state
     if user is None or user.prepared_notice_seen_at is not None:
         return None
-    if not user.prefilled_handle or user.prefill_consent is not None:
+    if user.prepared_claimed_at is None or not user.prefilled_handle \
+            or user.prefill_consent is not None:
         return None
     if not counts_as_approved(user) or access_state(user) == "none":
         return None
     if fp.state(user) == "not_started" or account_stop(user) is not None:
         return None
-    if had_letter(user):
+    if had_letter(user) or own_writing_reason(user.id) is not None:
         return None
     if not account_node_exists(
             user.id, Node.provenance.in_(PREFILL_PROVENANCES),
@@ -766,6 +778,22 @@ def prepared_notice(user):
     profile = current_profile_query(user.id).first() is not None
     intentions = UserArtifact.latest_for(user.id, INTENTIONS) is not None
     return {"profile": profile, "intentions": profile and intentions}
+
+
+def mark_prepared_claimed(user):
+    """At every sign-in finisher, before the sign-in is recorded
+    (prepared_accounts.leave_alpha_at_sign_in): the owner's first sign-in
+    to an account prepared ahead of them (``prefilled_handle`` set, and
+    prepared_accounts.is_prepared: an X id, nobody signed in before, not
+    deleted or blocked) is recorded in ``prepared_claimed_at``, which
+    prepared_notice requires. Returns whether it recorded it; the caller
+    commits."""
+    from backend.utils.prepared_accounts import is_prepared
+    if user is None or user.prepared_claimed_at is not None \
+            or not user.prefilled_handle or not is_prepared(user):
+        return False
+    user.prepared_claimed_at = _now()
+    return True
 
 
 def mark_prepared_notice_seen(user):

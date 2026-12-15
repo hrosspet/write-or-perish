@@ -16,21 +16,34 @@ from backend.models import Cohort, CohortInvitation, UserArtifact, UserProfile
 from backend.tests.test_prefill_bundles import (  # noqa: F401
     Node, User, _bundle, _login, _run_until_done, _start, _x_user, db, pb,
     pbl, world)
-from backend.tests.test_prefill_offer import _me, _no_archive
+from backend.tests.test_first_question_thread_prefill import (
+    answer_the_first_question)
+from backend.tests.test_prefill_offer import _me, _no_archive, _own_entry
 from backend.utils import prefill_offer as po
+from backend.utils.prepared_accounts import leave_alpha_at_sign_in
 
 BOTH = {"profile": True, "intentions": True}
 
 
+def _first_sign_in(user):
+    """The sign-in finishers' step before the sign-in is recorded
+    (prepared_accounts.leave_alpha_at_sign_in), then the record."""
+    leave_alpha_at_sign_in(user)
+    user.last_seen_at = datetime.utcnow()
+    user.twitter_handle = user.twitter_handle or user.username
+    db.session.commit()
+
+
 def _prepared(username="pia", twitter_id="2002", tweets=3, profile=True,
-              intentions=True, **kw):
+              intentions=True, claimed_now=True, **kw):
     """An account the admin's pre-fill made ready (its marks, its tweets,
     the profile and intentions drafted from them), whose owner has now
-    signed in with X and was let in."""
+    signed in with X for the first time (``claimed_now``: after A.209
+    shipped) and was let in."""
     fields = dict(username=username, twitter_id=twitter_id,
-                  twitter_handle=username, prefilled_handle=username,
+                  twitter_handle=None, prefilled_handle=username,
                   prefilled_at=datetime.utcnow() - timedelta(days=3),
-                  approved=True)
+                  approved=True, last_seen_at=None)
     fields.update(kw)
     user = _x_user(**fields)
     for i in range(tweets):
@@ -54,6 +67,8 @@ def _prepared(username="pia", twitter_id="2002", tweets=3, profile=True,
         row.set_content("drafted intentions")
         db.session.add(row)
     db.session.commit()
+    if claimed_now:
+        _first_sign_in(user)
     return user.id
 
 
@@ -124,9 +139,10 @@ def test_an_account_the_admin_loaded_from_its_bundle_is_told(world, monkeypatch)
         load, _ = _start("alice")
         assert _run_until_done(load.id) == "done"
         user = db.session.get(User, load.user_id)
-        user.twitter_handle = "alice"
         user.approved = True
-        db.session.commit()
+        user.twitter_handle = "alice"
+        _first_sign_in(user)
+        assert db.session.get(User, load.user_id).prepared_claimed_at
         client = prod.test_client()
         assert _me(client, load.user_id)["prepared_account_notice"] == BOTH
         # The tweets question is not asked of it (PR 918).
@@ -165,6 +181,57 @@ def test_who_is_not_told(world, monkeypatch):
             assert _me(client, user_id)["prepared_account_notice"] is None, \
                 db.session.get(User, user_id).username
         assert world.calls == []
+
+
+def test_an_account_its_owner_used_before_is_never_told(world, monkeypatch):
+    """Review of PR 929: an account pre-filled months ago that its owner
+    has used since (signed in before A.209 shipped, so never marked) is
+    not told, with writing of its own or without; a later sign-in does
+    not mark it either. On deploy day nobody is told."""
+    _no_archive(monkeypatch)
+    prod = world.prod(enabled=False)
+    with prod.app_context():
+        client = prod.test_client()
+        months = datetime.utcnow() - timedelta(days=90)
+        used = _prepared(username="old", twitter_id="6001", claimed_now=False,
+                         prefilled_at=months, approved_at=months,
+                         accepted_terms_at=months,
+                         last_seen_at=datetime.utcnow() - timedelta(days=1),
+                         twitter_handle="old")
+        for i in range(5):
+            _own_entry(used, f"my own note {i}")
+        quiet = _prepared(username="qui", twitter_id="6002", claimed_now=False,
+                          last_seen_at=months, twitter_handle="qui")
+        for user_id in (used, quiet):
+            user = db.session.get(User, user_id)
+            leave_alpha_at_sign_in(user)   # a sign-in today
+            db.session.commit()
+            assert db.session.get(User, user_id).prepared_claimed_at is None
+            assert _me(client, user_id)["prepared_account_notice"] is None
+        assert world.calls == []
+
+
+def test_writing_of_their_own_ends_it_the_first_answer_does_not(world, monkeypatch):
+    """A prepared account first signed in after the change is told; once
+    the person writes an entry of their own it is not (the sentence about
+    "Delete all my content" would take that writing too). The answer to
+    the first question is Loore's thread and does not count, as for the
+    bundle load's own-writing rule."""
+    _no_archive(monkeypatch)
+    prod = world.prod(enabled=False)
+    with prod.app_context():
+        client = prod.test_client()
+        answered = _prepared(username="ans", twitter_id="7001")
+        answer_the_first_question(db.session.get(User, answered))
+        assert _me(client, answered)["prepared_account_notice"] == BOTH
+        wrote = _prepared(username="wro", twitter_id="7002")
+        assert _me(client, wrote)["prepared_account_notice"] == BOTH
+        _own_entry(wrote)
+        assert _me(client, wrote)["prepared_account_notice"] is None
+        # The mark is the first sign-in's: a second one keeps it.
+        first = db.session.get(User, answered).prepared_claimed_at
+        leave_alpha_at_sign_in(db.session.get(User, answered))
+        assert db.session.get(User, answered).prepared_claimed_at == first
 
 
 def test_an_invited_person_is_not_told(world, monkeypatch):
