@@ -153,7 +153,7 @@ def _apply(owner):
 @click.command("pgvector-compare")
 @click.option("--username", required=True,
               help="Whose archive to rank (their newest embedding is the"
-                   " query, as on the node page's neighbours).")
+                   " query).")
 @click.option("--k", default=10, show_default=True)
 @click.option("--repeat", default=2, show_default=True,
               help="Runs per path; the first one reads from disk.")

@@ -546,7 +546,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 28a | `/confirm-account-deletion` | `ConfirmAccountDeletionView` (paste sheet on Account) | deviation | the link is pasted, as for `/confirm-email` (#269) |
 | 28b | `/account-restore`, `/account-deleted` | `AccountRestoreView`, `AccountDeletedView` (root screens) | parity | the restore question follows a sign-in by link or X (#269) |
 | 29 | `/node/:id` (member) | `ThreadView` | deviation | iOS menus, narrower indents (Deviations, M2); visitors sign in first |
-| 29a | `/node/:id` admin extras | — | **gap** | `SemanticNeighbors` rail and read rerun controls not built (admin only) |
+| 29a | `/node/:id` admin extras | — | **gap** | read rerun controls not built (admin only); the web's `SemanticNeighbors` rail was removed 2026-12-15 (A.209) |
 | 30 | `/admin` | authenticated web view (More, admins) | parity | opened M5 as a non-admin (signed in, data refused); unseen as an admin |
 | 31 | `/@username` | Safari view (More → My public page) | parity | the page is public; Safari has no session |
 | 32 | `/@user/:slug` | member: `ThreadView` (M5); else Safari view | parity | checked M5 |
@@ -766,7 +766,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   intentions (fixture render only), `{quote_ext:N}` bubbles in a thread.
 - Real X OAuth (Connect X; only the immediate local landing was seen), X bookmarks connect and sync.
 - Admin: the web view is built but unseen as an admin (user 5 is not one; admin pages show other users'
-  data). Not built: the admin rerun controls and the `SemanticNeighbors` rail.
+  data). Not built: the admin rerun controls.
 - Glean (#475): built against #473/#474's API and seen in the simulator against canned answers only (the
   local backend runs `main`); the Voice glean, the Live Activity's Glean button and the ⋯ menu entry need
   the device and staging checklists.

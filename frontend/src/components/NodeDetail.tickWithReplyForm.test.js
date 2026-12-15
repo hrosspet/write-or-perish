@@ -39,7 +39,6 @@ jest.mock('./NodeFormModal', () => () => null);
 jest.mock('./ModelSelector', () => () => null);
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
-jest.mock('./SemanticNeighbors', () => () => null);
 jest.mock('./FeedPicks', () => () => null);
 jest.mock('./NodeFooter', () => ({ children }) => <div>{children}</div>);
 // The entry's body stands in as its checklist: a checkbox per task line,
