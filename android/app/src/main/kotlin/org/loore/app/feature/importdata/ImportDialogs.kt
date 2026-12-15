@@ -37,7 +37,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -65,10 +64,12 @@ import org.loore.core.text.JsText
 /**
  * One dialog at a time, chosen as the iPhone's single presenter chooses:
  * "Import Finished" first, then the deleted-content question, then the
- * confirm dialog.
+ * confirm dialog. A direct import (one document) has no confirm dialog; its
+ * deleted-content question and its result still come up. [onOpenEntry]
+ * opens a one-file import's entry once the result has closed.
  */
 @Composable
-internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onReferencesPdf: () -> Unit = {}) {
+internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onOpenEntry: (Int) -> Unit = {}) {
     val result = s.result
     val deleted = s.deletedMatches
     val analysis = s.analysis
@@ -76,10 +77,16 @@ internal fun ImportDialogs(model: ImportModel, s: ImportModel.State, onReference
         result != null -> ImportFinishedDialog(
             result, s.rebuildAnswer,
             onRebuild = { yes -> model.launch { answerRebuild(yes) } },
+            onOpenEntry = { id ->
+                model.launch {
+                    acknowledgeResult()
+                    onOpenEntry(id)
+                }
+            },
             onOK = { model.launch { acknowledgeResult() } },
         )
         deleted != null && analysis != null -> DeletedContentDialog(deleted) { choice -> model.launch { resolveDeleted(choice) } }
-        analysis != null -> ConfirmImportDialog(model, s, analysis, onReferencesPdf)
+        analysis != null && s.confirmDialogOpen -> ConfirmImportDialog(model, s, analysis)
     }
 }
 
@@ -88,12 +95,12 @@ private fun FieldLabel(text: String) = Text(text.uppercase(), style = LooreType.
 
 /** "Confirm Import" / "Confirm Claude Import" / "Confirm ChatGPT Import" / "Confirm Twitter Import". */
 @Composable
-private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analysis: ImportAnalysis, onReferencesPdf: () -> Unit) {
+private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analysis: ImportAnalysis) {
     val c = Loore.colors
     // Not closed by Back or a tap outside: the analysis would be lost with it (the iPhone's dialog has no backdrop close either).
     LooreDialog(analysis.kind.confirmTitle, onDismiss = {}, dismissible = false, tag = "import.confirmDialog") {
         Summary(analysis, s.includeReplies)
-        if (analysis.kind == ImportKind.MARKDOWN) DocumentLines(analysis, enabled = !s.busy, onReferencesPdf)
+        if (analysis.kind == ImportKind.MARKDOWN) DocumentLines(analysis)
         if (analysis.kind.isTweets) {
             Row(
                 Modifier.fillMaxWidth()
@@ -186,37 +193,18 @@ private fun ownTweetsLines(analysis: ImportAnalysis, includeReplies: Boolean): L
 }
 
 /**
- * A Markdown, Word or PDF import's lines after the counts (web `ImportData`):
- * the files the server left out, one line per message, and for a PDF its
- * pages and chapters and the sentence that it goes in as the person's own
- * writing, whose "References" leads to saving it as a reference instead.
+ * A zip of Markdown and Word files' lines after the counts (web `ImportData`):
+ * the files the server left out, one line per message. (A PDF is always one
+ * file, imported without this dialog.)
  */
 @Composable
-private fun DocumentLines(analysis: ImportAnalysis, enabled: Boolean, onReferencesPdf: () -> Unit) {
+private fun DocumentLines(analysis: ImportAnalysis) {
     val c = Loore.colors
     val leftOut = analysis.leftOutLines
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (leftOut.isNotEmpty()) {
-            Column(Modifier.testTag("import.leftOut"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(ImportModel.LEFT_OUT, style = LooreType.sans(14.4f), color = c.textSecondary)
-                leftOut.forEach { Text("• $it", style = LooreType.sans(14.4f), color = c.textSecondary) }
-            }
-        }
-        analysis.pdfLine?.let { Text(it, style = LooreType.sans(14.4f), color = c.textSecondary, modifier = Modifier.testTag("import.pdfPages")) }
-        if (analysis.pdfFile != null) {
-            Text(
-                buildAnnotatedString {
-                    append(ImportModel.PDF_OWN_WRITING_LEAD)
-                    withLink(
-                        androidx.compose.ui.text.LinkAnnotation.Clickable(
-                            "references", androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = c.accent)),
-                        ) { if (enabled) onReferencesPdf() },
-                    ) { append(ImportModel.PDF_OWN_WRITING_LINK) }
-                    append(ImportModel.PDF_OWN_WRITING_TAIL)
-                },
-                style = LooreType.sans(14.4f), color = c.textSecondary, modifier = Modifier.testTag("import.pdfOwnWriting"),
-            )
-        }
+    if (leftOut.isEmpty()) return
+    Column(Modifier.testTag("import.leftOut"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(ImportModel.LEFT_OUT, style = LooreType.sans(14.4f), color = c.textSecondary)
+        leftOut.forEach { Text("• $it", style = LooreType.sans(14.4f), color = c.textSecondary) }
     }
 }
 
@@ -302,9 +290,18 @@ private fun DeletedContentDialog(count: Int, onChoice: (String?) -> Unit) {
     }
 }
 
-/** "Import Finished" with the big serif numbers and the notes, and the rebuild question when the server asks it (#625). */
+/**
+ * "Import Finished" with the big serif numbers and the notes, the rebuild question when the server asks it
+ * (#625), and for one file's import "Open the entry" (web: the result's link to it).
+ */
 @Composable
-private fun ImportFinishedDialog(result: ImportResult, answer: ImportModel.RebuildAnswer?, onRebuild: (Boolean) -> Unit, onOK: () -> Unit) {
+private fun ImportFinishedDialog(
+    result: ImportResult,
+    answer: ImportModel.RebuildAnswer?,
+    onRebuild: (Boolean) -> Unit,
+    onOpenEntry: (Int) -> Unit,
+    onOK: () -> Unit,
+) {
     val c = Loore.colors
     // A tap outside is OK, as on the iPhone.
     LooreDialog("Import Finished", onDismiss = onOK, tag = "import.finishedDialog") {
@@ -319,7 +316,15 @@ private fun ImportFinishedDialog(result: ImportResult, answer: ImportModel.Rebui
         }
         result.notes.forEach { Text(it, style = LooreType.sans(13.6f), color = c.textMuted) }
         result.rebuildQuestion?.let { RebuildQuestion(it, answer, onRebuild) }
-        LooreButton("OK", onOK, kind = ButtonKind.PRIMARY, modifier = Modifier.testTag("import.ok"))
+        val entryId = result.entryId
+        if (entryId != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LooreButton("Open the entry", { onOpenEntry(entryId) }, kind = ButtonKind.PRIMARY, modifier = Modifier.testTag("import.openEntry"))
+                LooreButton("OK", onOK, modifier = Modifier.testTag("import.ok"))
+            }
+        } else {
+            LooreButton("OK", onOK, kind = ButtonKind.PRIMARY, modifier = Modifier.testTag("import.ok"))
+        }
     }
 }
 

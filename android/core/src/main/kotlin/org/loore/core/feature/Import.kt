@@ -161,14 +161,6 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
 
     /** The analyzed PDF (always a single upload): everything imported here is the person's own writing. */
     val pdfFile: JsonObject? get() = raw.objects("files").firstOrNull { it.string("source_format") == "pdf" }
-    val pdfPages: Int get() = pdfFile?.int("pages") ?: 0
-    val pdfChapters: Int get() = pdfFile?.int("chapters") ?: 0
-
-    /** "N pages, M chapters from its bookmarks" (web `ImportData`). */
-    val pdfLine: String?
-        get() = pdfFile?.let {
-            "$pdfPages page${if (pdfPages == 1) "" else "s"}" + if (pdfChapters > 0) ", $pdfChapters chapters from its bookmarks" else ""
-        }
 
     /** The files the server left out, one line per message ("a.pdf, c.pdf: …"), as the web groups them. */
     val leftOutLines: List<String>
@@ -306,6 +298,8 @@ data class ImportResult(
     val rebuildQuestion: ProfileRebuildQuestion? = null,
     /** Tweets Loore fetched through the X API that stay at Chat although the import asked for Train (#689). */
     val keptFromTrain: Int = 0,
+    /** A one-file import's entry (`entry_id`): "Open the entry" opens it. */
+    val entryId: Int? = null,
 ) {
     data class Stat(val label: String, val value: Int, val highlight: Boolean)
 
@@ -349,6 +343,7 @@ data class ImportResult(
             privateNote = o.string("private_note"),
             profileUpdateTaskId = o.string("profile_update_task_id"),
             rebuildQuestion = ProfileRebuildQuestion.from(o["ask_profile_rebuild"]),
+            entryId = o.int("entry_id"),
         )
 
         /** The line for the X posts kept at Chat (web `keptFromTrainNote`). */
@@ -363,7 +358,8 @@ data class ImportResult(
 /**
  * The import flow (port of `ImportModel.swift`): pick → copy to the cache →
  * (extract) → analyze → confirm dialog → confirm (→ task polling for Twitter,
- * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". Kept for the
+ * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". One document
+ * that is not an archive skips the confirm dialog ([State.direct]). Kept for the
  * sign-in session, so a rotation or a tab switch keeps the dialog and its
  * choices, and an upload on its way runs in the session's [scope]. Calls are
  * expected on one thread. [workRoot] is `cacheDir/import`: every import's
@@ -406,12 +402,21 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         val rebuildAnswer: RebuildAnswer? = null,
         /** A queued background import is being polled: the dialog can be closed meanwhile. */
         val pollingTask: Boolean = false,
+        /**
+         * One document (Markdown, text, Word, PDF) imported as soon as it was analyzed, with no confirm
+         * dialog (Peter, 2026-12-15): private, at the account's AI usage, which the server applies (no
+         * choice is sent). The analysis stays for the deleted-content question's retry.
+         */
+        val direct: Boolean = false,
         /** "Fetch my tweets" (A.184): under way, the tweets read so far, and the card's sentence when it fails. */
         val fetchingOwnTweets: Boolean = false,
         val ownTweetsRead: Int = 0,
         val ownTweetsMessage: String? = null,
     ) {
         val busy: Boolean get() = stage != null
+
+        /** The confirm dialog shows: an analysis waits for Confirm Import (not a direct import's). */
+        val confirmDialogOpen: Boolean get() = analysis != null && !direct
 
         /**
          * The file importers wait while "Fetch my tweets" runs (as on the web):
@@ -546,13 +551,21 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             return
         }
         _state.update { it.copy(stage = Stage.ANALYZING) }
-        try {
+        val analysis = try {
             val body = ImportFiles.multipartBody(field, mime, parts, fields)
             val response = app.api.upload(ApiRequest("POST", kind.analyzePath, timeoutSeconds = ANALYZE_TIMEOUT), body)
             val raw = app.api.decode(response.body, kind.analyzePath) { it }
-            opened(ImportAnalysis(kind, raw))
+            ImportAnalysis(kind, raw)
         } catch (e: ApiError) {
             fail(if (kind == ImportKind.MARKDOWN) ImportFiles.documentAnalyzeMessage(e, ImportFiles.isPdf(name)) else analyzeMessage(e, kind))
+            return
+        }
+        // One document, not an archive: imported now, no dialog.
+        if (kind == ImportKind.MARKDOWN && ImportFiles.isSingleDocument(name)) {
+            _state.update { it.copy(analysis = analysis, direct = true, stage = null) }
+            confirm()
+        } else {
+            opened(analysis)
         }
     }
 
@@ -657,31 +670,26 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
     fun setIncludeReplies(value: Boolean) = _state.update { if (it.busy) it else it.copy(includeReplies = value) }
     fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
 
-    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null) }
+    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null, direct = false) }
 
     /**
-     * The PDF sentence's "References": nothing is imported, the dialog
-     * closes, and the caller opens References at Save a reference's PDF part.
-     * False while the confirm runs.
+     * The confirm body the web sends for this importer. Privacy is always private (#677). A direct import
+     * (one document, no dialog) sends no choices: the server gives the entry the account's AI usage, so an
+     * account at None sends nothing to a model.
      */
-    fun leaveForReferences(): Boolean {
-        if (_state.value.busy) return false
-        _state.update { it.copy(analysis = null, error = null) }
-        return true
-    }
-
-    /** The confirm body the web sends for this importer. Privacy is always private (#677). */
     fun confirmBody(analysis: ImportAnalysis, onDeleted: String?): JsonObject {
         val s = _state.value
         return buildJsonObject {
             put("privacy_level", "private")
-            put("ai_usage", s.aiUsage.raw)
+            if (!s.direct) put("ai_usage", s.aiUsage.raw)
             when (analysis.kind) {
                 ImportKind.CLAUDE, ImportKind.CHATGPT -> put("import_token", analysis.importToken ?: "")
                 ImportKind.MARKDOWN -> {
                     put("files", analysis.raw["files"] ?: JsonArray(emptyList()))
-                    put("import_type", s.importType)
-                    put("date_ordering", s.dateOrdering)
+                    if (!s.direct) {
+                        put("import_type", s.importType)
+                        put("date_ordering", s.dateOrdering)
+                    }
                     // The server asks every PDF whose writing it is; here it is the person's own (also on a 409 retry).
                     if (analysis.pdfFile != null) put("whose_writing", "mine")
                 }
@@ -817,9 +825,12 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         app.toasts.show(CONTINUES_MESSAGE)
     }
 
-    /** "Restore deleted content" / "Keep it deleted": retry with `on_deleted`; null cancels. */
+    /**
+     * "Restore deleted content" / "Keep it deleted": retry with `on_deleted`; null cancels (a direct
+     * import is dropped then: there is no dialog to go back to).
+     */
     suspend fun resolveDeleted(choice: String?) {
-        _state.update { it.copy(deletedMatches = null) }
+        _state.update { if (choice == null && it.direct) it.copy(deletedMatches = null, analysis = null, direct = false) else it.copy(deletedMatches = null) }
         if (choice == null) return
         confirm(onDeleted = choice)
     }
@@ -854,10 +865,17 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                     if (analysis.totalMessages > 0) " with ${JsText.localeNumber(analysis.totalMessages)} messages." else ".",
             )
         }
-        _state.update { it.copy(analysis = null, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
+        _state.update { it.copy(analysis = null, direct = false, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
     }
 
-    private fun fail(message: String) = _state.update { it.copy(error = message, stage = null, progress = null) }
+    /** A direct import has no dialog to show the message in: the page shows it, with the importers back. */
+    private fun fail(message: String) = _state.update {
+        if (it.direct) {
+            it.copy(error = message, stage = null, progress = null, analysis = null, direct = false)
+        } else {
+            it.copy(error = message, stage = null, progress = null)
+        }
+    }
 
     /**
      * OK on "Import Finished": the web reloads the page; the app reads the
@@ -883,11 +901,6 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
 
         /** The files the server left out of a Markdown, Word or PDF import (web `ImportData`). */
         const val LEFT_OUT = "These files could not be imported and are left out:"
-
-        /** Said where the person confirms a PDF (web `pdf-own-writing`): it goes in as their own writing. */
-        const val PDF_OWN_WRITING_LEAD = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
-        const val PDF_OWN_WRITING_LINK = "References"
-        const val PDF_OWN_WRITING_TAIL = " instead."
 
         /** Imports are always private (#677): no choice, this line in its place. Same wording as the web. */
         const val PRIVACY_NOTE = "Imported entries are private. You can share or publish the ones you choose afterwards."

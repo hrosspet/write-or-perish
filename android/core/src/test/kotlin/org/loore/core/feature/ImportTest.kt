@@ -256,7 +256,8 @@ class ImportTest : StubbedAppTest() {
         assertEquals("the test account is set to Chat", AIUsage.CHAT, model.state.value.aiUsage)
         model.setAIUsage(AIUsage.TRAIN) // picked in an earlier dialog
         backend.stub { json(200, """{"files":[{"name":"a.md"}],"total_files":1,"total_tokens":2,"total_size":6,"errors":[]}""") }
-        model.picked({ ByteArrayInputStream("# a".toByteArray()) }, "a.md", ImportKind.MARKDOWN)
+        // A zip of notes: one document is imported without the dialog.
+        model.picked({ ByteArrayInputStream("# a".toByteArray()) }, "a.zip", ImportKind.MARKDOWN)
         val analysis = model.state.value.analysis!!
         assertEquals(AIUsage.CHAT, model.state.value.aiUsage)
         assertEquals("chat", model.confirmBody(analysis, null)["ai_usage"]?.jsonPrimitive?.content)

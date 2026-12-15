@@ -171,7 +171,8 @@ fun ImportDataSection(app: AppState) {
         s.error?.let {
             Text(it, style = LooreType.sans(13.6f), color = c.accent, modifier = Modifier.testTag("import.error"))
         }
-        if (s.busy && s.analysis == null) {
+        // A direct import (one document) shows its progress here: it has no dialog.
+        if (s.busy && (s.analysis == null || s.direct)) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 14.dp).testTag("import.stage"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -208,10 +209,8 @@ fun ImportDataSection(app: AppState) {
             }
         }
     }
-    // The PDF sentence's "References": nothing imported, the dialog closed, Save a reference at its PDF part.
-    ImportDialogs(model, s, onReferencesPdf = {
-        if (model.leaveForReferences()) app.open(AppRoute.References("pdf"))
-    })
+    // "Open the entry" on a one-file import's result.
+    ImportDialogs(model, s, onOpenEntry = { id -> app.open(AppRoute.Thread(id)) })
 }
 
 /** The cards' frame (the iPhone's `card`): card background, border, radius 10. */

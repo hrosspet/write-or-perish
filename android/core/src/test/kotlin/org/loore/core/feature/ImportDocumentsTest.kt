@@ -21,7 +21,9 @@ import java.util.zip.ZipOutputStream
  * Import's fourth way, "Import Markdown, Word (.docx) or PDF" (the web's
  * `ImportData` and `utils/docxUpload.js`; the iPhone's #889). The stub
  * refuses what `/api/import/analyze` and `/api/import/confirm` refuse: no
- * `zip_file`, a .doc, and a PDF confirmed without `whose_writing`.
+ * `zip_file`, a .doc, and a PDF confirmed without `whose_writing`. One
+ * document that is not an archive is imported at once, with no confirm
+ * dialog and no choices sent (Peter, 2026-12-15); a zip keeps the dialog.
  */
 class ImportDocumentsTest : StubbedAppTest() {
     @get:Rule
@@ -64,7 +66,7 @@ class ImportDocumentsTest : StubbedAppTest() {
                         json(400, """{"error":"Choose whose writing this is: yours, or someone else's."}""")
                     body?.containsKey("on_deleted") != true && r.body.contains("deleted-again") ->
                         json(409, """{"error":"deleted_content_matches","deleted_matches":1}""")
-                    else -> json(201, """{"created":1,"skipped":0,"restored":0,"updated":0}""")
+                    else -> json(201, """{"created":1,"skipped":0,"restored":0,"updated":0,"entry_id":41}""")
                 }
             }
             else -> json(404, """{"error":"not found"}""")
@@ -107,8 +109,10 @@ class ImportDocumentsTest : StubbedAppTest() {
         assertTrue(sent.body.contains("Content-Type: text/markdown"))
         assertTrue(sent.body.contains("The river was high."))
         assertEquals("1765450800000", formField(sent.body, "last_modified"))
-        model.confirm()
-        assertNull(body("POST /api/import/confirm")?.get("whose_writing"))
+        // Imported at once: no dialog, no choices.
+        val confirm = body("POST /api/import/confirm")!!
+        assertNull(confirm["whose_writing"])
+        assertNull(confirm["ai_usage"])
         assertEquals(1, model.state.value.result?.created)
     }
 
@@ -150,7 +154,7 @@ class ImportDocumentsTest : StubbedAppTest() {
     }
 
     @Test
-    fun aPdfIsUploadedAloneAndConfirmedAsTheirOwnWriting() = test {
+    fun aPdfIsImportedAtOnceAsTheirOwnWriting() = test {
         stub()
         val model = model()
         model.picked({ ByteArrayInputStream("%PDF-1.7 test".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
@@ -158,12 +162,20 @@ class ImportDocumentsTest : StubbedAppTest() {
         assertTrue(sent.body.contains("name=\"zip_file\"; filename=\"essay.pdf\""))
         assertTrue(sent.body.contains("Content-Type: application/pdf"))
         assertTrue(sent.body.contains("%PDF-1.7 test"))
-        val analysis = model.state.value.analysis!!
-        assertEquals("12 pages, 3 chapters from its bookmarks", analysis.pdfLine)
-        model.confirm()
-        assertEquals("mine", body("POST /api/import/confirm")?.get("whose_writing")?.jsonPrimitive?.content)
-        assertEquals("private", body("POST /api/import/confirm")?.get("privacy_level")?.jsonPrimitive?.content)
-        assertEquals(1, model.state.value.result?.created)
+        // No dialog: the confirm went straight after the analyze, with no choices.
+        assertEquals(listOf("POST /api/import/analyze", "POST /api/import/confirm"), calls)
+        val confirm = body("POST /api/import/confirm")!!
+        assertEquals("mine", confirm["whose_writing"]?.jsonPrimitive?.content)
+        assertEquals("private", confirm["privacy_level"]?.jsonPrimitive?.content)
+        assertNull("the server applies the account's AI usage", confirm["ai_usage"])
+        assertNull(confirm["import_type"])
+        assertNull(confirm["date_ordering"])
+        val s = model.state.value
+        assertEquals(1, s.result?.created)
+        assertEquals(41, s.result?.entryId)
+        assertNull(s.analysis)
+        assertFalse(s.direct)
+        assertFalse(s.confirmDialogOpen)
     }
 
     @Test
@@ -171,13 +183,51 @@ class ImportDocumentsTest : StubbedAppTest() {
         stub(analyze = { 200 to pdfAnalysis.replace("# Essay", "deleted-again") })
         val model = model()
         model.picked({ ByteArrayInputStream("%PDF-1.7".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
-        model.confirm()
-        assertEquals(1, model.state.value.deletedMatches)
+        assertEquals("the question still comes up", 1, model.state.value.deletedMatches)
+        assertTrue(model.state.value.direct)
+        assertFalse("no confirm dialog behind it", model.state.value.confirmDialogOpen)
         model.resolveDeleted("restore")
         val retry = body("POST /api/import/confirm")!!
         assertEquals("restore", retry["on_deleted"]?.jsonPrimitive?.content)
         assertEquals("mine", retry["whose_writing"]?.jsonPrimitive?.content)
+        assertNull(retry["ai_usage"])
         assertEquals(1, model.state.value.result?.created)
+    }
+
+    @Test
+    fun cancellingTheDeletedQuestionOfADirectImportDropsIt() = test {
+        stub(analyze = { 200 to pdfAnalysis.replace("# Essay", "deleted-again") })
+        val model = model()
+        model.picked({ ByteArrayInputStream("%PDF-1.7".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
+        model.resolveDeleted(null)
+        val s = model.state.value
+        assertNull(s.analysis)
+        assertFalse(s.direct)
+        assertNull(s.deletedMatches)
+        assertNull(s.result)
+    }
+
+    @Test
+    fun aFailedDirectImportSaysWhyOnThePage() = test {
+        backend.stub { r ->
+            when (r.call) {
+                "POST /api/import/analyze" -> json(200, textAnalysis)
+                else -> json(409, """{"error":"Another import is still running. Wait until it finishes, then try again.","code":"import_running"}""")
+            }
+        }
+        val model = model()
+        model.picked({ ByteArrayInputStream("# Walk".toByteArray()) }, "walk-notes.md", ImportKind.MARKDOWN)
+        val s = model.state.value
+        assertEquals("Another import is still running. Wait until it finishes, then try again.", s.error)
+        assertNull("no dialog holds it: the importers are back", s.analysis)
+        assertFalse(s.direct)
+        assertFalse(s.busy)
+    }
+
+    @Test
+    fun whichFilesAreImportedWithoutTheDialog() {
+        listOf("a.md", "B.TXT", "c.docx", "d.pdf").forEach { assertTrue(it, ImportFiles.isSingleDocument(it)) }
+        listOf("notes.zip", "old.doc", "x.json").forEach { assertFalse(it, ImportFiles.isSingleDocument(it)) }
     }
 
     @Test
@@ -186,8 +236,15 @@ class ImportDocumentsTest : StubbedAppTest() {
         val model = model()
         model.picked({ ByteArrayInputStream(zipBytes(mapOf("a.md" to "# a"))) }, "notes.zip", ImportKind.MARKDOWN)
         assertTrue(backend.seen.single().body.contains("Content-Type: application/zip"))
+        // A zip keeps the dialog: nothing is confirmed until Confirm Import.
+        assertTrue(model.state.value.confirmDialogOpen)
+        assertFalse(calls.contains("POST /api/import/confirm"))
         model.confirm()
-        assertNull(body("POST /api/import/confirm")?.get("whose_writing"))
+        val confirm = body("POST /api/import/confirm")!!
+        assertNull(confirm["whose_writing"])
+        assertEquals("chat", confirm["ai_usage"]?.jsonPrimitive?.content)
+        assertEquals("separate_nodes", confirm["import_type"]?.jsonPrimitive?.content)
+        assertEquals("modified", confirm["date_ordering"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -196,7 +253,7 @@ class ImportDocumentsTest : StubbedAppTest() {
         val docx = zipBytes(mapOf("[Content_Types].xml" to "<Types/>", "word/document.xml" to "<w:document/>", "word/media/image1.png" to "PNGDATA"))
         val model = model()
         model.picked({ ByteArrayInputStream(docx) }, "d.docx", ImportKind.MARKDOWN)
-        val sent = backend.seen.single().body
+        val sent = backend.seen.first { it.call == "POST /api/import/analyze" }.body
         assertTrue(sent.contains("filename=\"d.docx\""))
         assertTrue(sent.contains("Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
         assertTrue(sent.contains("word/document.xml"))
@@ -253,22 +310,5 @@ class ImportDocumentsTest : StubbedAppTest() {
             ),
         )
         assertEquals(listOf("a.pdf, c.pdf: PDFs inside a zip are not imported.", "b.doc: Old Word."), analysis.leftOutLines)
-        assertNull(analysis.pdfLine)
-        val onePage = ImportAnalysis(ImportKind.MARKDOWN, LooreJson.parseObject("""{"files":[{"source_format":"pdf","pages":1,"chapters":0}]}"""))
-        assertEquals("1 page", onePage.pdfLine)
-        assertEquals(
-            "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.",
-            ImportModel.PDF_OWN_WRITING_LEAD + ImportModel.PDF_OWN_WRITING_LINK + ImportModel.PDF_OWN_WRITING_TAIL,
-        )
-    }
-
-    @Test
-    fun referencesClosesTheDialogAndImportsNothing() = test {
-        stub()
-        val model = model()
-        model.picked({ ByteArrayInputStream("%PDF".toByteArray()) }, "essay.pdf", ImportKind.MARKDOWN)
-        assertTrue(model.leaveForReferences())
-        assertNull(model.state.value.analysis)
-        assertFalse(calls.contains("POST /api/import/confirm"))
     }
 }
