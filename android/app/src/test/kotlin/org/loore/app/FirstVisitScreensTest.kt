@@ -32,6 +32,7 @@ import org.loore.core.model.FirstQuestionText
 import org.loore.core.model.FreePeriodState
 import org.loore.core.model.FreePeriodText
 import org.loore.core.model.PrefillOffer
+import org.loore.core.model.PreparedNotice
 import org.loore.core.model.SubscriptionState
 import org.loore.core.nav.AppRoute
 import org.loore.core.net.ApiClient
@@ -155,5 +156,31 @@ class FirstVisitScreensTest {
         compose.onNodeWithContentDescription("Close").performClick()
         compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
         assertTrue(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
+    }
+
+    /**
+     * Peter, 15 December 2026: a prepared account whose owner got no letter is
+     * told once on Home: the sentence, Account, and "Got it".
+     */
+    @Test
+    fun aPreparedAccountMeetsTheNoticeOnHomeOnce() {
+        val notice = PreparedNotice(profile = true, intentions = true)
+        val app = app(base.copy(preparedAccountNotice = notice))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.preparedNotice.text").assertTextContains(PrefillText.preparedNotice(notice))
+        compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        compose.onNodeWithTag("home.preparedNotice.account").performClick()
+        assertTrue(app.router.paths.value.values.flatten().any { it is AppRoute.Account })
+        compose.onNodeWithText(PrefillText.PREPARED_DISMISS).performClick()
+        compose.onNodeWithTag("home.preparedNotice").assertDoesNotExist()
+        assertTrue(org.loore.core.feature.PreparedAccountNotice.seenHere(5, prefs))
+    }
+
+    /** No notice from the server: nothing on Home. */
+    @Test
+    fun noPreparedNoticeWithoutTheServersWord() {
+        val app = app(base)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.preparedNotice").assertDoesNotExist()
     }
 }
