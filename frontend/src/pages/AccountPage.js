@@ -888,6 +888,29 @@ export default function AccountPage() {
         </div>
       </div>
 
+      {/* Right under Default privacy: the two defaults of a new entry
+          stand together, Glean after them (Peter, 2026-12-15). Anchor for
+          deep links: /account#ai-usage (the Voice screen links here when
+          AI usage keeps Voice mode from recording). */}
+      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Default AI usage</div>
+        <select
+          value={user.default_ai_usage || "chat"}
+          disabled={aiUsageSaving}
+          onChange={(e) =>
+            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
+          }
+          style={selectStyle}
+        >
+          <option value="none">None</option>
+          <option value="chat">Chat</option>
+          <option value="train">Train</option>
+        </select>
+        <div style={helperStyle}>
+          Controls how AI can use your new entries by default.
+        </div>
+      </div>
+
       {/* Glean (#435): the user's own switch, shown inside the rollout
           gate. Without a choice it is on for accounts with Community
           Archive or X data; the server says which (glean_enabled). */}
@@ -1022,27 +1045,6 @@ export default function AccountPage() {
           </div>
         </div>
       )}
-
-      {/* Anchor for deep links: /account#ai-usage (the Voice screen links
-          here when AI usage keeps Voice mode from recording). */}
-      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-        <div style={labelStyle}>Default AI usage</div>
-        <select
-          value={user.default_ai_usage || "chat"}
-          disabled={aiUsageSaving}
-          onChange={(e) =>
-            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
-          }
-          style={selectStyle}
-        >
-          <option value="none">None</option>
-          <option value="chat">Chat</option>
-          <option value="train">Train</option>
-        </select>
-        <div style={helperStyle}>
-          Controls how AI can use your new entries by default.
-        </div>
-      </div>
 
       {/* Fill your account from your tweets (#662, A.202): the card's
           question (PrefillConsentCard), changed here both ways. Until the

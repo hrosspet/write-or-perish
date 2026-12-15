@@ -16,6 +16,18 @@ export const NOTES_IMPORT_ACCEPT = ".zip,.md,.txt,.docx,.doc,.pdf";
 // zip holding only it).
 export const isSingleTextFile = (file) => /\.(md|txt)$/i.test(file?.name || "");
 
+// One document that is not an archive (Markdown, text, Word or PDF): its
+// confirm dialog shows only the number of tokens, privacy and AI usage
+// (Peter, 2026-12-15); a .zip keeps the full dialog.
+export const isSingleDocument = (file) => /\.(md|txt|docx|pdf)$/i.test(file?.name || "");
+
+// Shown where a single document can be picked without the Import page's
+// intro above it (the Welcome page's picker); the intro says the same. A
+// single document's dialog has no such line.
+export const DOCUMENTS_OWN_WRITING_LEAD =
+  "Loore imports documents as your own writing. If someone else wrote it, save it on ";
+export const DOCUMENTS_OWN_WRITING_TAIL = " instead.";
+
 // Heuristic: above this size a file is uploaded as picked, because an
 // in-memory copy peaks at about twice the file size and could crash a phone tab.
 export const IN_MEMORY_COPY_MAX_BYTES = 50 * 1024 * 1024;

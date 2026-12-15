@@ -188,22 +188,84 @@ def test_single_docx_analyze_converts_headings_and_date(client):
     assert "**Body of chapter 1**" in f["content"]
 
 
-def test_docx_with_headings_becomes_chapter_thread(client):
-    f = _analyze(client, "Thesis.docx", _thesis(3)).get_json()["files"][0]
-    r = _confirm(client, [f])
+PAGE_BREAK = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+
+
+def _twelve_pages():
+    """A 12-page Word document: each page a Heading 1 and its text, then a
+    page break (the layout that made 12 entries before 2026-12-15)."""
+    ps = []
+    for i in range(1, 13):
+        ps += [_p(f"Page {i} heading", "Heading1"), f"Text of page {i}.",
+               PAGE_BREAK]
+    return _docx(ps)
+
+
+@pytest.mark.parametrize("import_type", ["single_thread", "separate_nodes"])
+def test_twelve_page_docx_is_one_entry(client, import_type):
+    """One file = one entry (Peter, 2026-12-15): the headings stay
+    headings inside it, in order, and the page breaks leave no mark."""
+    f = _analyze(client, "Diary.docx", _twelve_pages()).get_json()["files"][0]
+    r = _confirm(client, [f], import_type=import_type)
     assert r.status_code == 201
+    body = r.get_json()
+    assert body["created"] == 1 and body["thread_count"] == 1
+    node = Node.query.one()
+    assert body["entry_id"] == node.id
+    assert node.parent_id is None and node.split_item is None
+    assert node.origin == "docx" and node.user_id == node.human_owner_id
+    assert node.created_at.year == 2021
+    text = node.get_content()
+    assert text.startswith("# Page 1 heading\n\nText of page 1.\n\n"
+                           "# Page 2 heading")
+    assert [text.index(f"# Page {i} heading") for i in range(1, 13)] == sorted(
+        text.index(f"# Page {i} heading") for i in range(1, 13))
+    assert text.endswith("Text of page 12.")
+    assert "---" not in text and "\n\n\n" not in text
+
+
+def test_docx_with_headings_is_one_entry(client):
+    f = _analyze(client, "Thesis.docx", _thesis(3)).get_json()["files"][0]
+    assert _confirm(client, [f]).status_code == 201
+    node = Node.query.one()
+    text = node.get_content()
+    assert text.startswith("# Thesis\n\nPreface text\n\n# Chapter 1")
+    assert text.index("# Chapter 2") < text.index("# Chapter 3")
+    assert "## Sub" in text
+
+
+def test_page_break_inside_a_paragraph_keeps_the_words_apart():
+    inline = ('<w:p><w:r><w:t>End of page one.</w:t></w:r><w:r>'
+              '<w:br w:type="page"/></w:r><w:r><w:t>Start of page two.'
+              '</w:t></w:r></w:p>')
+    md, _ = docx_import.convert_docx(io.BytesIO(_docx(
+        ["Before", PAGE_BREAK, "After", inline])))
+    assert md == ("Before\n\nAfter\n\n"
+                  "End of page one.  \nStart of page two.")
+
+
+def test_docx_over_the_cap_splits_by_the_entry_cap(client):
+    """Above the 100,000-character cap one file is split as every entry
+    is (split_text_at_cap): at line ends, losslessly, a chain of parts
+    sharing one token."""
+    from backend.utils.node_split import NODE_CHAR_CAP, split_text_at_cap
+    ps = []
+    for i in range(1, 4):
+        ps.append(_p(f"Chapter {i}", "Heading1"))
+        ps += ["synthetic words of a long chapter " * 6 + str(j)
+               for j in range(300)]
+    f = _analyze(client, "Long.docx", _docx(ps)).get_json()["files"][0]
+    assert len(f["content"]) > NODE_CHAR_CAP
+    body = _confirm(client, [f]).get_json()
     nodes = Node.query.order_by(Node.id).all()
-    assert len(nodes) == 4  # preface (with filename H1) + 3 chapters
-    assert nodes[0].parent_id is None
-    for a, b in zip(nodes, nodes[1:]):
-        assert b.parent_id == a.id
-    assert nodes[0].get_content().startswith("# Thesis\n\nPreface text")
-    assert nodes[2].get_content().startswith("# Chapter 2")
-    assert "## Sub" in nodes[2].get_content()
-    assert all(n.origin == "docx" for n in nodes)
-    assert all(n.user_id == n.human_owner_id for n in nodes)
-    assert nodes[1].created_at < nodes[2].created_at < nodes[3].created_at
-    assert nodes[1].created_at.year == 2021
+    expected = split_text_at_cap(f"# Long\n\n{f['content']}"
+                                 if not f["content"].startswith("# ")
+                                 else f["content"])
+    assert body["created"] == len(nodes) == len(expected) == 2
+    assert [n.get_content() for n in nodes] == expected
+    assert nodes[1].parent_id == nodes[0].id
+    assert nodes[0].split_item and nodes[0].split_item == nodes[1].split_item
+    assert body["entry_id"] == nodes[0].id
 
 
 def test_docx_content_encrypted_at_rest(client):
@@ -261,6 +323,26 @@ def test_docx_inside_zip_mixed_with_md(client):
     assert kinds == {"a.md": None, "Thesis.docx": "docx"}
     _confirm(client, body["files"], import_type="separate_nodes")
     assert {n.origin for n in Node.query.all()} == {"markdown", "docx"}
+
+
+@pytest.mark.parametrize("import_type,roots", [("separate_nodes", 3),
+                                               ("single_thread", 1)])
+def test_archive_of_three_files_is_three_entries(client, import_type, roots):
+    """Each file in an archive is one entry, a Word document with many
+    headings too; the dialog's Import Type makes them three threads or
+    one. With several files the result names no single entry."""
+    z = _zip({"a.md": "# A\n\nfirst note", "b.md": "second note",
+              "Thesis.docx": _thesis(3)})
+    files = _analyze(client, "notes.zip", z).get_json()["files"]
+    assert len(files) == 3
+    body = _confirm(client, files, import_type=import_type).get_json()
+    assert body["created"] == 3 and body["thread_count"] == roots
+    assert body["entry_id"] is None
+    nodes = Node.query.order_by(Node.id).all()
+    assert len(nodes) == 3
+    assert sum(n.parent_id is None for n in nodes) == roots
+    texts = sorted(n.get_content().split("\n")[0] for n in nodes)
+    assert texts == ["# A", "# Thesis", "# b"]
 
 
 def test_bad_docx_in_zip_named_and_rest_imports(client):
@@ -402,11 +484,9 @@ def test_reimport_of_deleted_docx_restores_whole_document(client):
     r = _confirm(client, [f], on_deleted="restore")
     assert r.status_code == 201
     live = Node.query.filter(Node.deleted_at.is_(None)).order_by(Node.id).all()
-    assert len(live) == 4
-    assert live[1].get_content().startswith("# Chapter 1")
-    assert live[3].get_content().startswith("# Chapter 3")
-    for a, b in zip(live, live[1:]):
-        assert b.parent_id == a.id
+    assert len(live) == 1
+    assert live[0].get_content() == "# Thesis\n\n" + f["content"]
+    assert r.get_json()["entry_id"] == live[0].id
 
 
 def test_converter_opens_only_checked_parts(monkeypatch):

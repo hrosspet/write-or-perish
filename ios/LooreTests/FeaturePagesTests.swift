@@ -1391,7 +1391,8 @@ final class ImportTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in
             .json(200, #"{"files":[{"name":"a.md"}],"total_files":1,"total_tokens":2,"total_size":6,"errors":[]}"#)
         }
-        let file = dir.appendingPathComponent("a.md")
+        // A zip of notes: one document is imported without the dialog.
+        let file = dir.appendingPathComponent("a.zip")
         try Data("# a".utf8).write(to: file)
         await model.picked(file, kind: .markdown)
         XCTAssertNotNil(model.analysis)
