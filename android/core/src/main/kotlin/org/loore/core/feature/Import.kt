@@ -830,7 +830,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
      * import is dropped then: there is no dialog to go back to).
      */
     suspend fun resolveDeleted(choice: String?) {
-        _state.update { if (choice == null && it.direct) it.copy(deletedMatches = null, analysis = null, direct = false) else it.copy(deletedMatches = null) }
+        _state.update {
+            if (choice == null && it.direct) {
+                it.copy(deletedMatches = null, analysis = null, direct = false)
+            } else {
+                it.copy(deletedMatches = null)
+            }
+        }
         if (choice == null) return
         confirm(onDeleted = choice)
     }
