@@ -35,8 +35,9 @@ enum AppRoute: Hashable, Sendable {
     case artifacts(kind: String?)
     /// `/artifacts?create=1`: the new-artifact form.
     case newArtifact
-    /// `anchor` is the web hash of the "Add from other sources" part:
-    /// `sources`, `x-bookmarks` or `clipper`; it opens that part.
+    /// `anchor` is the web hash of a part of the "+" sheet's "Add from other
+    /// sources": `sources`, `x-bookmarks`, `clipper` or `pdf`; it opens the
+    /// sheet with the disclosure expanded at that part (`SaveSheetTarget`).
     case references(anchor: String?)
     /// `fromNode`: the reply whose quote card opened it; the page logs its
     /// open mark against that reply (#352). nil from the list or search.

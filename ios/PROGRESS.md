@@ -561,7 +561,8 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | Updates modal | `UpdatesSheet` | deviation | bottom sheet; poll "Draft with AI" not exercised (billed) |
 | Search modal | `SearchView` sheet | deviation | from the Log and References magnifiers (⌘K there); no app-wide ⌘K |
 | NodeFormModal (Write New Entry, Edit, Reply, Edit Reference) | sheets | deviation | swipe down closes; the draft keeps the text; Write New Entry from the Log's "+" (2026-12-11) |
-| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link and a PDF someone else wrote; no upload percentage ("Reading the PDF…" throughout) |
+| References "+" modal (2026-12-11) | `SaveReferenceSheet` | deviation | the link, then "Add from other sources" collapsed (a PDF someone else wrote and the source cards, 2026-12-16); no upload percentage ("Reading the PDF…" throughout) |
+| References' "?" help (2026-12-16) | `RecordsHeader.titleInfo`, `ReferencesInfoText` | parity | a popover on the iPhone too |
 | Craft mode dialog | `CraftModeDialog` | deviation | copy says "in More" |
 | New token dialog | `NewTokenDialog` | deviation | "Tap" for "Click" |
 | Delete, Rename, Regenerate audio, Apply to replies, Public reply, Split content, Unsaved changes, Not public yet (2026-11-12) dialogs | `.looreDialog` cards | parity | one presenter per dialog chain |
@@ -1893,3 +1894,65 @@ closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
 `SignInHelpTests` (draws closed and open, light and dark, to
 `TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
 `M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).
+
+## "Add from other sources" in the "+" sheet; References' intro behind a "?" (Peter, 2026-12-16)
+
+Peter, about References' "Add from other sources" and the "Save a reference" sheet: "Pls move this menu into the
+dialog that opens after clicking the plus icon. The dialog should open with the menu collapsed. The choose a pdf
+should be part of the collapsed menu". About the intro paragraph: "move this text into a popup displayed by clicking
+on the References title … Do it as it's done usually", then "the explanation should show only when References are
+open. When Log is open, References should behave as it behaves now, without the question mark info". The web,
+Android and the iPhone in one PR; no server change.
+
+- **The sheet** (`SaveReferenceSheet`): the title bar with × stays at the top while the rest scrolls. The link field,
+  its refusal, the X bookmarks note and the references-off line as before; then a hairline and one row "Add from
+  other sources" with the chevron (the look of the screen's old row; VoiceOver value Expanded / Collapsed,
+  identifier `references.sources`). Expanded: the PDF part (its own hairline gone), then the Community Archive,
+  X Bookmarks and share-sheet (or clipper) cards.
+- **How it opens** (`SaveLinkModel.openSheet()` / `openSheet(at:)`, `SaveSheetTarget`): the "+" opens it collapsed,
+  at medium height, every time. A link to a part opens it expanded at full height and scrolls that part to the top
+  0.5 s after the sheet is up: `#sources` (the row; VoiceOver moves to it), `#x-bookmarks` and X's connect return
+  `?x_connect=…` (also the old `/import` addresses), `#clipper`, `#pdf` (the PDF part; the iPhone ignored `#pdf`
+  before). The anchor is used once per arrival: coming back to the screen from a reference does not open the sheet
+  again. Expanding the row by hand also lifts the sheet to full height (at medium height the cards started below
+  the visible part).
+- **The screen**: the section and the intro paragraph are gone. An empty list says "Nothing saved yet. Save a link
+  or a PDF, or add references from other sources." (was "…, or add references from the sources below."); both
+  links open the sheet expanded, the first at the field (no keyboard, as from the "+"), the second at the row.
+- **The "?" beside "References"** (`RecordsHeader.titleInfo`; only References passes one, the Log's header is
+  unchanged): `questionmark.circle` on the title's baseline, a 44 pt tap area, VoiceOver "What is a reference?",
+  identifier `references.info`. A tap opens a popover (`.presentationCompactAdaptation(.popover)`, 300 pt wide,
+  scrolling past 420 pt at large text sizes) with the intro word for word (`ReferencesInfoText`, identifier
+  `references.intro`); "Import page" closes it, then opens Import; a tap outside closes it.
+- **The cards' state belongs to the screen** (`ReferenceSourcesModel`, owned by `ReferencesView` as `SaveLinkModel`
+  and `PdfReferenceModel` are): the @username, the status lines, "Syncing…", the Community Archive poll (5 s, 12
+  times), the X sync poll (3 s, up to 20 times), the bookmarks JSON import, the tokens and a new token. Closing the
+  sheet cancels nothing. The polls hold the model weakly, so they end with the screen, as the archive poll ended
+  with the section before. New references reach the list through `referencesChanged`, as before; Disconnect X on
+  Account refreshes the model (`xBookmarksChanged`).
+- **Results while the cards are not on screen** (sheet closed or row collapsed; `cardsShown` follows
+  `sheetShown && sourcesExpanded`): each card line set then is also a toast for 6 s, and stays in its card. The one
+  line that says "below" keeps it in the card ("X access was revoked — reconnect below.") and as a toast reads "X
+  access was revoked. To reconnect, press the plus and open Add from other sources." The archive line lost "below":
+  "Fetching in the background. The tweets appear in your references as they arrive."
+- **Presented from the sheet**: the X connect web view (a sheet over the sheet) and one file importer for both the
+  PDF and the bookmarks JSON (two importers in one view tree are unreliable in SwiftUI; the sheet remembers which
+  button opened it). Closing the sheet resets both (`ReferenceSourcesModel.sheetClosed`). A new clipper token's
+  dialog shows over the sheet, and the sheet cannot be swiped away under it (`interactiveDismissDisabled`); if the
+  sheet closes anyway (a link save answering then), References shows the same dialog until "Done, I've saved it".
+  The Community Archive card's "Import page" closes the sheet first, as the PDF part's does.
+- **Texts that stay true**: Account's "… on the References page" (opens `#sources`), "You can revoke it on the
+  References page." (the clipper token), Delete all my content's "connect X again on the References page", Import's
+  "References" links (open References without the sheet, as the web's `/references`).
+- Tests: `ReferenceSourcesTests.swift`. `ReferenceSourcesSheetTests`: the "+" opens collapsed every time, also after
+  an anchor; each anchor opens expanded at its part, once; every link into the cards parses to its part; the empty
+  note's words and its links' parts; the intro word for word and the "?" label; the cards' words.
+  `ReferenceSourcesModelTests`, against stubs and with no view: an archive fetch with the cards shown (card only)
+  and not shown (a toast too; the poll runs to its end and the list refetches); a failed fetch; a sync that finishes
+  with the sheet closed ("Syncing…" meanwhile, a toast, a refetch) and with the cards shown (card only); revoked
+  access (the card's line and the toast's); a failed sync; a bookmarks file; a new token waits for its dialog and a
+  failed one is a toast; closing the sheet keeps the cards' state. `PlusButtonTests` and `PdfReferenceTests`: the
+  empty note's new words; the PDF renders open the sheet at the PDF part.
+  `PlusButtonRenderingTests.testTheSheetsOtherSourcesAndTheInfoPopover` draws the sheet collapsed, expanded, at the
+  X card, at accessibility size 3 and with a new token's dialog, and the "?" popover (light and dark, into
+  `TEST_RUNNER_LOORE_SNAPSHOT_DIR`).

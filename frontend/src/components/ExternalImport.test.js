@@ -1,8 +1,11 @@
-// "Add from other sources" on the References page (on the Import page until
-// 2026-12-10, Peter: the Import page takes the person's own writing only).
-// Each card says what it saves is a reference and points own writing to the
-// Import page; the Chrome clipper keeps its gate (External references on);
-// new references from a background fetch reach the list on the page.
+// The cards of "Add from other sources" (on the Import page until
+// 2026-12-10, Peter: the Import page takes the person's own writing only;
+// a section of the References page until 2026-12-16, since then inside its
+// Save a reference dialog). Each card says what it saves is a reference
+// and points own writing to the Import page; the Chrome clipper keeps its
+// gate (External references on); new references from a background fetch
+// reach the list on the page. The cards' state is the page's
+// (useReferenceSources), so the harness here holds it as the page does.
 jest.mock('../api', () => ({
   __esModule: true,
   default: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
@@ -16,6 +19,12 @@ import { render, screen, within, fireEvent, waitFor, act } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import api from '../api';
 import ExternalImport from './ExternalImport';
+import useReferenceSources from '../hooks/useReferenceSources';
+
+function Harness({ onItemsChanged, scrollTo }) {
+  const sources = useReferenceSources({ onItemsChanged });
+  return <ExternalImport sources={sources} scrollTo={scrollTo} />;
+}
 
 let total = 0;
 beforeEach(() => {
@@ -36,7 +45,7 @@ beforeEach(() => {
 function renderSources(entry = '/references', props = {}) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <ExternalImport {...props} />
+      <Harness {...props} />
     </MemoryRouter>,
   );
 }
@@ -143,27 +152,29 @@ describe('the clipper in the Chrome Web Store', () => {
   });
 });
 
-test('a link to a card scrolls to it', async () => {
+// The page turns a link's anchor (#x-bookmarks, #clipper, X's
+// ?x_connect=…) into the card the dialog shows (ReferencesPage.test.js).
+test('the card a link named is scrolled to', async () => {
+  renderSources('/references', { scrollTo: 'x-bookmarks' });
+  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
+});
+
+test('no card named, no scrolling', async () => {
   renderSources('/references#x-bookmarks');
-  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
-  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
+  await screen.findByRole('button', { name: 'Connect X' });
+  expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
 });
 
-test('X connect coming back scrolls to the X card', async () => {
-  renderSources('/references?x_connect=ok');
-  await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
-  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'x-bookmarks');
-});
-
-// The polls of a fetch replace the X status every few seconds; the page
-// must not jump back to the card each time (the person may be reading
-// the list below by then).
-test.each(['/references#x-bookmarks', '/references?x_connect=ok', '/references#clipper'])(
-  '%s scrolls to its card once, not on every poll of a fetch', async (entry) => {
+// The polls of a fetch replace the X status every few seconds; the dialog
+// must not jump back to the card each time (the person may have scrolled
+// by then).
+test.each(['x-bookmarks', 'clipper'])(
+  'the %s card is scrolled to once, not on every poll of a fetch', async (scrollTo) => {
     jest.useFakeTimers();
     mockUser = { id: 1, external_content_enabled: true };
     api.post.mockResolvedValue({ data: { task_id: 't', status: 'pending' } });
-    renderSources(entry);
+    renderSources('/references', { scrollTo });
     await act(async () => { await Promise.resolve(); });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Connect X' })).toBeInTheDocument());
     const afterLoad = Element.prototype.scrollIntoView.mock.calls.length;
@@ -194,7 +205,9 @@ test('tweets from a Community Archive fetch reach the list as they arrive', asyn
   await act(async () => { await Promise.resolve(); });
   fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: '@someone' } });
   fireEvent.click(screen.getByRole('button', { name: 'Fetch tweets' }));
-  expect(await screen.findByText(/The tweets appear in your references below/)).toBeInTheDocument();
+  // "below" left on 2026-12-16: the list is not under the cards any more.
+  expect(await screen.findByText(
+    'Fetching in the background. The tweets appear in your references as they arrive.')).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith('/external/community-archive/fetch', { username: '@someone' });
 
   // No new tweets yet: nothing to show

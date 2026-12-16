@@ -546,7 +546,7 @@ Max width 600 px. H2 "Account", a section "Settings" (h3). Deep-link anchors `#e
 
 ## 7. Import (`pages/ImportPage.js` = intro + `ImportData inline`) — `/import`
 
-Since 2026-12-10 (A.172) the Import page takes the person's own writing only; §7.2 is on the References page under "Add from other sources", with the texts noted there.
+Since 2026-12-10 (A.172) the Import page takes the person's own writing only; §7.2 is under "Add from other sources" in References' Save a reference dialog (the plus; on the References page itself from 2026-12-10 to 2026-12-16), with the texts noted there.
 
 H2 "Import Data". Max width 600 px. **This is the most browser-dependent page.**
 
@@ -610,7 +610,7 @@ There are four entry points. `ImportPage` renders them inline as labelled file p
 - Round trip: the Claude, ChatGPT, and Markdown analyze responses **echo back all the content**, and confirm **posts it all again** as JSON. Large archives mean two very large bodies, and the confirm runs synchronously inside nginx's **60 s** window. A long confirm may 504 while the server keeps working. On a timeout, iOS should say so and suggest checking the Log rather than retrying blindly; dedup keys make a retry mostly harmless (skipped).
 - A Twitter archive is uploaded whole, including media, within the 200 MB limit.
 
-### 7.2 ExternalImport — "Add from other sources" on References (third-party content → references, never profile)
+### 7.2 ExternalImport — "Add from other sources" in References' Save a reference dialog (third-party content → references, never profile)
 Until 2026-12-10: header "Import References" on the Import page. Help text: "Content you've saved elsewhere, made searchable next to your own writing (Cmd+K → Semantic)." When counts > 0 it adds " Imported so far: {n} archive tweets · {n} bookmarks · {n} clipped pages." and a **View references** button → `/references`.
 
 **Load:** `GET /api/external/items?per_page=1` (only for `counts`) and `GET /api/external/twitter/status` → `{configured, connected, revoked, handle, last_synced_at, last_sync_created}`. `GET /api/external/tokens` → `{tokens:[{id, name, prefix, scope, created_at, last_used_at}]}`.
@@ -619,7 +619,7 @@ Until 2026-12-10: header "Import References" on the Import page. Help text: "Con
 - Help (since 2026-12-10) "Save someone's tweets from the open Community Archive, which holds the tweets of every account that donated its archive. They are saved as references. To bring in your own tweets as your writing, use Import Tweets on the [Import page]."
 - Input placeholder "@username", button **Fetch tweets**.
 - `POST /api/external/community-archive/fetch {username[, max_items≤10000, default 2000]}` → 202 `{task_id}`.
-- Status "Fetching in the background — counts update below." Then counts are polled every 5 s, 12 times. Error: the server error or "Fetch failed.".
+- Status "Fetching in the background. The tweets appear in your references as they arrive." ("… in your references below …" until 2026-12-16, when the cards moved into the dialog). Then counts are polled every 5 s, 12 times; the polls belong to the page, so they go on when the dialog closes, and a line set while the cards are not shown is also a toast (6 s). The revoked line's toast reads "X access was revoked. To reconnect, press the plus and open Add from other sources." Error: the server error or "Fetch failed.".
 
 **Card "X Bookmarks"** (anchor `#x-bookmarks`; the "X disconnected" notice links here):
 - Revoked: "X disconnected (@h) — access was revoked or expired. Reconnect to resume nightly bookmark sync." plus **Reconnect X**.

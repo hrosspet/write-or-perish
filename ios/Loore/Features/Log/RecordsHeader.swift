@@ -44,6 +44,21 @@ struct RecordsHeader: View {
     let onAdd: () -> Void
     /// The plus's accessibility identifier (`log.writeNew`, `references.add`).
     let addIdentifier: String
+    /// A small "?" beside the current page's title that opens a short text in a
+    /// popover. Only References passes one ("What is a reference?", Peter,
+    /// 2026-12-16); the Log's header has none and stays as it was.
+    var titleInfo: TitleInfo? = nil
+
+    /// The "?" button's label and identifier, whether its popover shows, and the
+    /// popover's content.
+    struct TitleInfo {
+        let label: String
+        let identifier: String
+        let isPresented: Binding<Bool>
+        let content: AnyView
+    }
+
+    @ScaledMetric(relativeTo: .title3) private var infoGlyph: CGFloat = 16
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -78,7 +93,18 @@ struct RecordsHeader: View {
         .accessibilityLabel("Your records")
     }
 
-    private func currentName(_ page: RecordsPage) -> some View {
+    @ViewBuilder private func currentName(_ page: RecordsPage) -> some View {
+        if let titleInfo {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                currentTitle(page)
+                infoButton(titleInfo)
+            }
+        } else {
+            currentTitle(page)
+        }
+    }
+
+    private func currentTitle(_ page: RecordsPage) -> some View {
         VStack(alignment: .leading, spacing: 12.8) {
             Text(page.name)
                 .font(LooreFont.pageTitle)
@@ -90,6 +116,30 @@ struct RecordsHeader: View {
                 .accessibilityHidden(true)
         }
         .accessibilityIdentifier("records.current.\(page.rawValue)")
+    }
+
+    /// Opens on a tap (never on hover); a tap outside, or the escape gesture,
+    /// closes it. A popover on the iPhone too: three sentences do not need a
+    /// sheet. The rule under the title keeps the title's width.
+    private func infoButton(_ info: TitleInfo) -> some View {
+        Button { info.isPresented.wrappedValue = true } label: {
+            // A Text, so the glyph sits on the title's baseline.
+            Text(Image(systemName: "questionmark.circle"))
+                .font(.system(size: infoGlyph, weight: .light))
+                .foregroundStyle(LooreColor.textMuted)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Close to the title; the tap area stays 44 pt.
+        .padding(.horizontal, -10)
+        .accessibilityLabel(info.label)
+        .accessibilityIdentifier(info.identifier)
+        .popover(isPresented: info.isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            info.content
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(LooreColor.bgCard)
+        }
     }
 
     private func otherName(_ page: RecordsPage) -> some View {

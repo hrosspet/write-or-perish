@@ -86,3 +86,29 @@ test('the backdrop closes it, a click inside does not', () => {
   fireEvent.click(screen.getByRole('dialog').parentElement);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+// Save a reference unfolded can be taller than a small window
+// (2026-12-16): with `scrollBody` only what is under the title scrolls,
+// so the title and the close button stay in view.
+test('scrollBody: the title and the close button outside the scrolling part', () => {
+  render(
+    <NodeFormModal title="Save a reference" onClose={() => {}} width="520px" scrollBody>
+      <p>Long content</p>
+    </NodeFormModal>,
+  );
+  const dialog = screen.getByRole('dialog', { name: 'Save a reference' });
+  expect(dialog.style.overflow).toBe('hidden');
+  expect(dialog.style.maxHeight).toBe('90vh');
+  const body = screen.getByText('Long content').parentElement;
+  expect(body).toHaveClass('loore-modal-body');
+  expect(body.style.overflowY).toBe('auto');
+  expect(body).not.toContainElement(screen.getByRole('button', { name: 'Close' }));
+  expect(body).not.toContainElement(screen.getByRole('heading', { name: 'Save a reference' }));
+});
+
+test('without scrollBody the whole card scrolls, as before', () => {
+  render(<NodeFormModal title="Edit" onClose={() => {}}><p>Text</p></NodeFormModal>);
+  const dialog = screen.getByRole('dialog', { name: 'Edit' });
+  expect(dialog.style.overflowY).toBe('auto');
+  expect(dialog.querySelector('.loore-modal-body')).toBeNull();
+});

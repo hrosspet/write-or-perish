@@ -271,7 +271,7 @@ final class PdfReferenceTests: StubbedAppTestCase {
 
     func testTheEmptyScreenAndTheSheetSayAPDFAsTheWebDoes() {
         XCTAssertEqual(ReferencesView.emptyNoteText,
-                       "Nothing saved yet. Save a link or a PDF, or add references from the sources below.")
+                       "Nothing saved yet. Save a link or a PDF, or add references from other sources.")
         XCTAssertEqual(PdfReferenceCopy.introLead + PdfReferenceCopy.introLink + ".",
                        "Or save a PDF someone else wrote, such as a paper or a book. A PDF you wrote belongs on the Import page.")
     }

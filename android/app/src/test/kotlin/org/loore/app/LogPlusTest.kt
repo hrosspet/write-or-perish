@@ -10,6 +10,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -94,9 +95,11 @@ class LogPlusTest {
             compose.onNodeWithTag("records.log").fetchSemanticsNode().boundsInRoot.left <
                 compose.onNodeWithTag("records.references").fetchSemanticsNode().boundsInRoot.left,
         )
-        // Search and the plus stay at the right end of the row.
+        // Search and the plus stay at the right end of the row; References' "?" is not on the Log (2026-12-16).
         compose.onNodeWithTag("log.search").assertExists()
         compose.onNodeWithTag("log.write").assertExists()
+        compose.onNodeWithTag("references.info").assertDoesNotExist()
+        compose.onNodeWithContentDescription("What is a reference?").assertDoesNotExist()
         compose.onNodeWithTag("records.references").performClick()
         compose.waitForIdle()
         assertEquals(AppTab.LOG, app.router.selectedTab.value)
