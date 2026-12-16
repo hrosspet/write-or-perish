@@ -132,7 +132,7 @@ final class SubscriptionTests: XCTestCase {
         """#)
         let sub = try XCTUnwrap(user.subscription)
         let running = sub.statusText(plan: "free", freePeriod: user.freePeriod, timeZone: utc)
-        XCTAssertEqual(running, "Your free period runs until 24 December. When it ends, Loore offers "
+        XCTAssertEqual(running, "Your free period runs until December 24. When it ends, Loore offers "
                        + "a subscription. Nothing is charged unless you choose it then.")
         XCTAssertEqual(sub.statusText(plan: "free"), "Included with your plan (Free).", "without the free period, as before")
         // Before the start (the web's FreePeriodAccount).
@@ -145,7 +145,7 @@ final class SubscriptionTests: XCTestCase {
         let ended = FreePeriodState(state: "ended", days: 14, endsAt: user.freePeriod?.endsAt)
         let after = SubscriptionState(status: "none", state: "none", aiReplies: false)
             .statusText(plan: "free", freePeriod: ended, timeZone: utc)
-        XCTAssertEqual(after, "Your 14 free days ended on 24 December.")
+        XCTAssertEqual(after, "Your 14 free days ended on December 24.")
         XCTAssertEqual(SubscriptionState(status: "none", state: "none")
                         .statusText(plan: "free", freePeriod: FreePeriodState(state: "ended", days: 14)),
                        "Your 14 free days ended.")
@@ -164,6 +164,31 @@ final class SubscriptionTests: XCTestCase {
                 XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
             }
         }
+    }
+
+    /// Before the payment provider is live (`payments_open` false): Account's
+    /// row says that subscriptions are not open yet where the web's section
+    /// would offer one; the days' end while they run; nothing to buy.
+    func testTheSubscriptionRowBeforePaymentsOpen() throws {
+        let utc = TimeZone(identifier: "UTC")!
+        let byHand = SubscriptionState(status: "none", state: "set_by_hand", planSetByHand: true, aiReplies: true)
+        let end = ISO8601DateFormatter().date(from: "2026-12-24T10:00:00Z")
+        let running = FreePeriodState(state: "running", days: 14, endsAt: end)
+        XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: running, paymentsOpen: false, timeZone: utc),
+                       "Your free period runs until December 24. Subscriptions are not open yet.")
+        let kept = FreePeriodState(state: "ended", days: 14, endsAt: end, keptOpen: true)
+        XCTAssertEqual(byHand.statusText(plan: "free", freePeriod: kept, paymentsOpen: false, timeZone: utc),
+                       "Subscriptions are not open yet.")
+        let none = SubscriptionState(status: "none", state: "none", aiReplies: false)
+        XCTAssertEqual(none.statusText(plan: "free", paymentsOpen: false), "Subscriptions are not open yet.")
+        // Before the start: the days, as with payments on.
+        XCTAssertTrue(none.statusText(plan: "free", freePeriod: FreePeriodState(state: "not_started", days: 14),
+                                      paymentsOpen: false).hasPrefix("Your 14 free days have not started."))
+        // A plan set by hand: as before.
+        XCTAssertEqual(byHand.statusText(plan: "alpha", paymentsOpen: false), "Included with your plan (Alpha).")
+        // Payments on (the switch day): the ordinary texts.
+        XCTAssertTrue(byHand.statusText(plan: "free", freePeriod: running, timeZone: utc)
+            .hasPrefix("Your free period runs until December 24. When it ends"))
     }
 
     func testA402SubscriptionRequired() {

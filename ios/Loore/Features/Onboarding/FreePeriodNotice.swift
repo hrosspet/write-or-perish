@@ -6,22 +6,41 @@ import SwiftUI
 /// Subscription row. Dismissed, it stays away for that end date on this
 /// phone. Never over a conversation (Voice, a thread), as on the web. No
 /// price and no way to buy: the link opens Account, which shows the state.
+///
+/// Before the payment provider is live (the server's `payments_open` false):
+/// the line says that subscriptions are not open yet and that Loore stays
+/// open, in the last three days and after the end (`kept_open`), without the
+/// link, as on the web.
 enum FreePeriodNotice {
     /// The line, or nil when nothing shows: the period runs with a few days
-    /// left, this end date's notice was not dismissed, and the page (`route`;
-    /// nil for a tab's first page) is not a conversation.
+    /// left (or, while no payment can be taken, ended and kept open), this end
+    /// date's notice was not dismissed, and the page (`route`; nil for a tab's
+    /// first page) is not a conversation.
     static func text(_ freePeriod: FreePeriodState?, dismissedFor: String?, route: AppRoute?,
-                     timeZone: TimeZone = .current) -> String? {
-        guard let freePeriod, freePeriod.state == "running", freePeriod.endingSoon else { return nil }
+                     paymentsOpen: Bool = true, timeZone: TimeZone = .current) -> String? {
+        guard let freePeriod else { return nil }
+        let line: String
+        if freePeriod.state == "running", freePeriod.endingSoon {
+            line = paymentsOpen
+                ? FreePeriodText.endingNotice(endsAt: freePeriod.endsAt, timeZone: timeZone)
+                : FreePeriodText.endingNoticeNotOpen(endsAt: freePeriod.endsAt, timeZone: timeZone)
+        } else if freePeriod.state == "ended", freePeriod.keptOpen, !paymentsOpen {
+            line = FreePeriodText.keptOpenNotice
+        } else {
+            return nil
+        }
         if let token = dismissToken(freePeriod), token == dismissedFor { return nil }
         if isConversation(route) { return nil }
-        return FreePeriodText.endingNotice(endsAt: freePeriod.endsAt, timeZone: timeZone)
+        return line
     }
 
-    /// What a dismissal stores: the end it was for (a later period's end shows again).
+    /// What a dismissal stores: the end it was for (a later period's end shows
+    /// again), and for the line after the end its own token, so dismissing the
+    /// last days' line does not hide it.
     static func dismissToken(_ freePeriod: FreePeriodState?) -> String? {
-        guard let end = freePeriod?.endsAt else { return nil }
-        return String(Int(end.timeIntervalSince1970))
+        guard let freePeriod, let end = freePeriod.endsAt else { return nil }
+        let token = String(Int(end.timeIntervalSince1970))
+        return freePeriod.state == "ended" ? token + ":ended" : token
     }
 
     /// The web's `isConversationPage`: Voice and a thread.
@@ -42,7 +61,9 @@ struct FreePeriodNoticeBar: View {
 
     var body: some View {
         let freePeriod = app.user?.freePeriod
-        if let text = FreePeriodNotice.text(freePeriod, dismissedFor: dismissedFor, route: route) {
+        let paymentsOpen = app.user?.paymentsOpen ?? true
+        if let text = FreePeriodNotice.text(freePeriod, dismissedFor: dismissedFor, route: route,
+                                            paymentsOpen: paymentsOpen) {
             HStack(alignment: .firstTextBaseline, spacing: 14) {
                 Text(text)
                     .font(LooreFont.sans(14, .light))
@@ -50,12 +71,16 @@ struct FreePeriodNoticeBar: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 // The link and × keep their size; the sentence wraps beside them.
-                Button(FreePeriodText.noticeLink) { app.open(.account(anchor: "subscription")) }
-                    .buttonStyle(.plain)
-                    .font(LooreFont.sans(14, .light))
-                    .foregroundStyle(LooreColor.accent)
-                    .fixedSize()
-                    .accessibilityIdentifier("freePeriod.notice.subscription")
+                // No link while no payment can be taken: Account has nothing to
+                // choose then.
+                if paymentsOpen {
+                    Button(FreePeriodText.noticeLink) { app.open(.account(anchor: "subscription")) }
+                        .buttonStyle(.plain)
+                        .font(LooreFont.sans(14, .light))
+                        .foregroundStyle(LooreColor.accent)
+                        .fixedSize()
+                        .accessibilityIdentifier("freePeriod.notice.subscription")
+                }
                 Button {
                     dismissedFor = FreePeriodNotice.dismissToken(freePeriod) ?? ""
                 } label: {

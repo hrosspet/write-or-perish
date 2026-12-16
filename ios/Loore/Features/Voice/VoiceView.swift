@@ -124,10 +124,20 @@ struct VoiceView: View {
         }
     }
 
+    /// The question over the record button: "What's on your mind?", or, opened
+    /// under the node that holds an uninvited person's first question (the web's
+    /// `questionAt`), that question.
+    static func prompt(question: FirstQuestion?, threadId: Int?) -> String {
+        if let question, let node = question.nodeId, node == threadId, !question.text.isEmpty {
+            return question.text
+        }
+        return "What's on your mind?"
+    }
+
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text("What's on your mind?")
+            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.bottom, 40)
@@ -435,9 +445,11 @@ struct VoiceView: View {
         }
     }
 
+    /// The conversation's place on its thread page (`textModeNodeId`: the reply
+    /// being written or heard, the last reply, the thread), else a fresh Text mode.
     private var textModeButton: some View {
         Button {
-            if let id = voice.lastReplyNodeId {
+            if let id = voice.textModeNodeId {
                 NodePrefetch.shared.openThread(id, app: app)  // opens once the node is in
             } else {
                 app.open(.textMode())

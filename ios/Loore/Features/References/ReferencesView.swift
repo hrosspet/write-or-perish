@@ -21,10 +21,15 @@ extension ExternalItem {
 /// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
 /// the intro, "Add from other sources" and the list. Save a link is in the sheet
 /// of the "+" right of the search (Peter, 2026-12-11), the Log's "+" in the same place.
+/// The header names the Log and References side by side (`RecordsHeader`).
 struct ReferencesView: View {
     /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
     /// other sources" and scrolls to that part once the list has loaded.
     var anchor: String? = nil
+    /// The Log tab's page (`RecordsTabRoot`), switched to from the Log's header:
+    /// no navigation bar, as the Log, and "Log" switches back in place. Pushed
+    /// (from More or a link) it keeps its bar and Back.
+    var inLogTab = false
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var items: [ExternalItem] = []
@@ -44,6 +49,8 @@ struct ReferencesView: View {
     @State private var pdf = PdfReferenceModel()
     /// The sheet's "Import page" link: the page opens once the sheet has closed.
     @State private var importAfterSheet = false
+    /// "Account" in the sheet's references-off line: the switch, after the sheet closes.
+    @State private var accountAfterSheet = false
     @State private var xConnected = false
     /// A card to scroll to after a save: a new one just far enough to show it,
     /// one saved before (listed) to the centre.
@@ -124,6 +131,7 @@ struct ReferencesView: View {
         .scrollDismissesKeyboard(.interactively)
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(inLogTab ? .hidden : .automatic, for: .navigationBar)
         .refreshable { await fetch(1) }
         .task { await fetchXStatus() }
         .onChange(of: app.signals.referencesChanged) { _, _ in Task { await fetch(1) } }
@@ -139,6 +147,10 @@ struct ReferencesView: View {
                 importAfterSheet = false
                 app.open(.importData)
             }
+            if accountAfterSheet {
+                accountAfterSheet = false
+                app.open(.account(anchor: "references"))
+            }
         }) {
             SaveReferenceSheet(model: saveLink, xConnected: xConnected, onSave: {
                 Task {
@@ -153,53 +165,21 @@ struct ReferencesView: View {
             }, onOpenImport: {
                 importAfterSheet = true
                 saveLink.sheetOpen = false
+            }, referencesOff: SaveLinkCopy.referencesOff(app.user), onOpenAccount: {
+                accountAfterSheet = true
+                saveLink.sheetOpen = false
             })
         }
     }
 
-    /// H2 "References" with a rule the title's width, then search and "+" (Save
-    /// a reference, in the accent colour), where the Log has them. When the
-    /// row is wider than the page (the largest text sizes on a 375 pt phone),
-    /// the icons go under the title, at the right, instead of pushing the page
-    /// past its margins.
+    /// "Log" and "References" side by side, then search and "+" (Save a
+    /// reference, in the accent colour), where the Log has them.
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center) {
-                headerTitle
-                Spacer()
-                headerIcons
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                headerTitle
-                HStack {
-                    Spacer()
-                    headerIcons
-                }
-            }
-        }
-    }
-
-    private var headerTitle: some View {
-        VStack(alignment: .leading, spacing: 12.8) {
-            Text("References")
-                .font(LooreFont.pageTitle)
-                .foregroundStyle(LooreColor.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            Rectangle().fill(LooreColor.accent.opacity(0.5)).frame(height: 1)
-        }
-        .fixedSize()
-    }
-
-    private var headerIcons: some View {
-        HStack(spacing: 0) {
-            PageHeaderIconButton(systemName: "magnifyingglass", label: "Search your references") { searching = true }
-                .keyboardShortcut("k", modifiers: .command)
-            PageHeaderIconButton(systemName: "plus", label: SaveReferenceSheet.title, color: LooreColor.accent) {
-                saveLink.openSheet()
-            }
-            .accessibilityIdentifier("references.add")
-        }
-        .padding(-8)
+        RecordsHeader(current: .references,
+                      onSwitch: { app.router.switchRecords(to: $0, inLogTab: inLogTab) },
+                      onSearch: { searching = true },
+                      onAdd: { saveLink.openSheet() },
+                      addIdentifier: "references.add")
     }
 
     /// No references yet: where adding one starts, since the field is no

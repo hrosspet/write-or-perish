@@ -150,6 +150,21 @@ def validate_tts_settings(config):
             f"TTS_READ_CHECK_RETRIES={retries!r} must be 0 or more.")
 
 
+def validate_clipper_settings(config):
+    """Refuse to boot on a CLIPPER_WEB_STORE_URL that is not an https
+    address with a host (the check SENTINEL_SITE gets): the References
+    page links to it as the place to install the clipper. Empty is fine:
+    the card then says the clipper is not in the Chrome Web Store yet."""
+    raw = (config.get("CLIPPER_WEB_STORE_URL") or "").strip()
+    if not raw:
+        return
+    from urllib.parse import urlsplit
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError(
+            "CLIPPER_WEB_STORE_URL must be an https address, or empty.")
+
+
 _encryption_off_noted = False
 
 
@@ -544,11 +559,18 @@ def create_app():
     note_encryption_off()
     validate_default_model(app.config, warn=_warn_once(app.logger))
     validate_tts_settings(app.config)
+    validate_clipper_settings(app.config)
     # Payments (#438): never on in production with a sandbox key.
-    from backend.utils.subscriptions import check_payments_config
+    from backend.utils.subscriptions import (
+        check_free_periods_config, check_payments_config)
     _payments_off = check_payments_config(app.config)
     if _payments_off:
         app.logger.error(_payments_off)
+    # The Beta's rules before the payment provider is live: they need
+    # COHORT_V1 (utils/subscriptions.beta_rules_apply).
+    _free_periods_off = check_free_periods_config(app.config)
+    if _free_periods_off:
+        app.logger.warning(_free_periods_off)
 
     # Behind nginx: the client address and scheme come from the
     # X-Forwarded-For and X-Forwarded-Proto nginx sets. The host is the Host
@@ -721,6 +743,10 @@ def create_app():
     # payments are off.
     from backend.utils.subscriptions import block_accounts_without_subscription
     app.before_request(block_accounts_without_subscription)
+    # A review account (the level "test"): what it may not do, refused
+    # before the view runs (utils/review_account.REFUSED).
+    from backend.utils.review_account import refuse_review_account_actions
+    app.before_request(refuse_review_account_actions)
     # --------------------------------------------------------------------
 
     # Initialize Twitter blueprint.
@@ -819,8 +845,9 @@ def create_app():
     from backend.routes.billing import billing_bp
     app.register_blueprint(billing_bp, url_prefix="/api/billing")
 
-    # The public pricing page's numbers: 404 unless PAYMENTS_ENABLED; open
-    # to everyone, signed out or in.
+    # The public pricing page's numbers: 404 unless the Beta's rules apply
+    # (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED); open to everyone, signed
+    # out or in.
     from backend.routes.pricing import pricing_bp
     app.register_blueprint(pricing_bp, url_prefix="/api/pricing")
 
@@ -1010,6 +1037,8 @@ def create_app():
     app.cli.add_command(news_sentinel_fetch_command)
     from backend.dependency_check_cli import dependency_check_command
     app.cli.add_command(dependency_check_command)
+    from backend.review_account_cli import review_account_command
+    app.cli.add_command(review_account_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

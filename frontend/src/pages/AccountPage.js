@@ -14,7 +14,9 @@ import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
 import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
-import { showsTweetSeed, tweetSeedHelp } from "../utils/tweetSeed";
+import {
+  TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
+} from "../utils/tweetSeed";
 import StartingPointProgress from "../components/StartingPointProgress";
 import {
   formatDeletionDate, reloadUser, restoreWriting, writingRestorable,
@@ -23,6 +25,7 @@ import {
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
 import Switch from "../components/Switch";
+import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -495,6 +498,9 @@ export default function AccountPage() {
   };
 
   if (!user) return null;
+  // A review account (the level "test"): the server refuses what it may
+  // not change; its controls are disabled or hidden here.
+  const review = isReviewAccount(user);
   // The Glean sources list is shown (NEWS_GLEAN_V1, Glean on).
   const gleanGrouped = !!user.glean_enabled
     && Array.isArray(user.glean_source_choices);
@@ -519,6 +525,12 @@ export default function AccountPage() {
         Account
       </h2>
 
+      {review && (
+        <div role="note" style={{ ...helperStyle, fontSize: "0.85rem", marginTop: 0, marginBottom: "1.25rem" }}>
+          {REVIEW_ACCOUNT_TEXT.notice}
+        </div>
+      )}
+
       {/* ─── Account info ─── */}
 
       <div style={rowStyle}>
@@ -532,13 +544,15 @@ export default function AccountPage() {
               setUsernameMsg(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") saveUsername();
+              if (e.key === "Enter" && !review) saveUsername();
             }}
+            disabled={review}
+            aria-label="Username"
             style={{ ...inputStyle, flex: 1 }}
           />
           <button
             onClick={saveUsername}
-            disabled={usernameSaving || username.trim() === user.username}
+            disabled={review || usernameSaving || username.trim() === user.username}
             style={{
               padding: "8px 16px",
               borderRadius: "6px",
@@ -589,13 +603,14 @@ export default function AccountPage() {
               setEmailMsg(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) sendEmailLink(emailInput);
+              if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !review) sendEmailLink(emailInput);
             }}
+            disabled={review}
             style={{ ...inputStyle, flex: 1 }}
           />
           <button
             onClick={() => sendEmailLink(emailInput)}
-            disabled={emailSaving || !emailInput.trim()}
+            disabled={review || emailSaving || !emailInput.trim()}
             style={{
               padding: "8px 16px",
               borderRadius: "6px",
@@ -654,7 +669,7 @@ export default function AccountPage() {
           {user.email
             ? "The new address becomes yours once you confirm it from the link we send to it."
             : "You currently sign in with X only."}
-          {user.email && user.twitter_login && (
+          {user.email && user.twitter_login && !review && (
             <>
               {" "}
               <button
@@ -689,6 +704,8 @@ export default function AccountPage() {
           >
             {user.twitter_handle ? `Connected as @${user.twitter_handle}` : "Connected"}
           </div>
+        ) : review ? (
+          <div style={{ ...helperStyle, marginTop: 0 }}>{REVIEW_ACCOUNT_TEXT.x}</div>
         ) : (
           <a
             href={`${backendUrl}/auth/x/connect`}
@@ -794,7 +811,7 @@ export default function AccountPage() {
 
       {/* Referrals (#439): one personal invite a month, only while the
           server has them on. No counts, no reminders. */}
-      {user.referrals_enabled && <InviteSection />}
+      {user.referrals_enabled && !review && <InviteSection />}
 
       {/* ─── Settings ─── */}
 
@@ -868,8 +885,9 @@ export default function AccountPage() {
       <div style={rowStyle}>
         <div style={labelStyle}>Default privacy</div>
         <select
+          aria-label="Default privacy"
           value={user.default_privacy_level || "private"}
-          disabled={privacySaving}
+          disabled={privacySaving || review}
           onChange={(e) =>
             saveField("default_privacy_level", e.target.value, setPrivacySaving)
           }
@@ -883,6 +901,31 @@ export default function AccountPage() {
         </select>
         <div style={helperStyle}>
           Default visibility for new entries.
+        </div>
+      </div>
+
+      {/* Right under Default privacy: the two defaults of a new entry
+          stand together, Glean after them (Peter, 2026-12-15). Anchor for
+          deep links: /account#ai-usage (the Voice screen links here when
+          AI usage keeps Voice mode from recording). */}
+      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Default AI usage</div>
+        <select
+          aria-label="Default AI usage"
+          value={user.default_ai_usage || "chat"}
+          disabled={aiUsageSaving || review}
+          onChange={(e) =>
+            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
+          }
+          style={selectStyle}
+        >
+          <option value="none">None</option>
+          <option value="chat">Chat</option>
+          <option value="train">Train</option>
+        </select>
+        <div style={helperStyle}>
+          {review ? REVIEW_ACCOUNT_TEXT.aiUsage
+            : "Controls how AI can use your new entries by default."}
         </div>
       </div>
 
@@ -1002,7 +1045,7 @@ export default function AccountPage() {
         <div style={rowStyle}>
           <Switch
             checked={!!user.public_sharing_enabled}
-            disabled={publicSideSaving}
+            disabled={publicSideSaving || review}
             labelFirst
             width={SWITCH_ROW_WIDTH}
             onChange={(on) =>
@@ -1021,36 +1064,16 @@ export default function AccountPage() {
         </div>
       )}
 
-      {/* Anchor for deep links: /account#ai-usage (the Voice screen links
-          here when AI usage keeps Voice mode from recording). */}
-      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-        <div style={labelStyle}>Default AI usage</div>
-        <select
-          value={user.default_ai_usage || "chat"}
-          disabled={aiUsageSaving}
-          onChange={(e) =>
-            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
-          }
-          style={selectStyle}
-        >
-          <option value="none">None</option>
-          <option value="chat">Chat</option>
-          <option value="train">Train</option>
-        </select>
-        <div style={helperStyle}>
-          Controls how AI can use your new entries by default.
-        </div>
-      </div>
-
-      {/* Start from your tweets (#662): the card's question
-          (PrefillConsentCard), changed here both ways. Until the user
-          answers, no option is selected: no answer is not a no. Anchor
+      {/* Fill your account from your tweets (#662, A.202): the card's
+          question (PrefillConsentCard), changed here both ways. Until the
+          user answers, no option is selected: no answer is not a no. A
+          Yes that brought nothing in says why (prefill_refused). Anchor
           for deep links: /account#tweets */}
       {showsTweetSeed(user) && (
         <div id="tweets" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Start from your tweets</div>
+          <div style={labelStyle}>{TWEET_SEED_LABEL}</div>
           <select
-            aria-label="Start from your tweets"
+            aria-label={TWEET_SEED_LABEL}
             value={user.prefill_consent || ""}
             disabled={tweetSeedSaving}
             onChange={(e) => saveTweetSeed(e.target.value)}
@@ -1068,6 +1091,11 @@ export default function AccountPage() {
             </div>
           )}
           <div style={helperStyle}>{tweetSeedHelp(user)}</div>
+          {user.prefill_consent === "yes" && prefillRefusedText(user.prefill_refused) && (
+            <div role="status" style={{ ...helperStyle, color: "var(--text-primary)" }}>
+              {prefillRefusedText(user.prefill_refused)}
+            </div>
+          )}
           {user.starting_point && ["checking", "preparing"].includes(user.starting_point.status) && (
             // After a Yes the server looks for material Loore prepared for
             // this X account (#698): nothing shows while it looks; if it
@@ -1075,6 +1103,7 @@ export default function AccountPage() {
             <StartingPointProgress
               key={user.starting_point.status}
               initial={user.starting_point.status}
+              kind={user.starting_point.kind}
               style={{ marginTop: "0.8rem", maxWidth: "none" }}
             />
           )}
@@ -1139,6 +1168,11 @@ export default function AccountPage() {
         }} />
       )}
 
+      {review ? (
+        <div style={{ ...rowStyle, marginTop: "2rem" }}>
+          <div style={helperStyle}>{REVIEW_ACCOUNT_TEXT.deletion}</div>
+        </div>
+      ) : (<>
       <DeleteWritingSection
         id="delete-data"
         deletion={user.data_deletion}
@@ -1179,6 +1213,7 @@ export default function AccountPage() {
         onConfirm={requestAccountDeletion}
         onClose={closeAccountDialog}
       />
+      </>)}
     </div>
   );
 }

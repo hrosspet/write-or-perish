@@ -103,8 +103,7 @@ test('what the page says about the account the person is in', () => {
     + 'It holds no writing, so opening the prepared account deletes it. '
     + 'After 30 days it is deleted forever. '
     + 'From then on, anna@example.com signs in to the prepared account. '
-    + 'The trial you started here ends now, with nothing charged, and the prepared account '
-    + 'can start its own trial with the same card.');
+    + 'The trial you started here ends now, with nothing charged.');
   expect(thisAccountText({ ...QUESTION, deleted: false, stays_because: 'writing', email_moves: false }))
     .toBe('You are signed in to another account, made when you signed in with anna@example.com. '
       + 'It holds writing, so it stays as it is. Sign in with anna@example.com to come back to it.');

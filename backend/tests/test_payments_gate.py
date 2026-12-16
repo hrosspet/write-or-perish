@@ -319,10 +319,15 @@ EXPECTED_OTHER_RULES = {
     ("POST", "/auth/magic-link/switch/cancel"),
     # Sign out everywhere (A.153): open to every account, as Logout.
     ("POST", "/auth/sign-out-everywhere"),
+    # The review sign-in (A.204): a sign-in, before any session; 404
+    # while REVIEW_SIGNIN_ENABLED is off.
+    ("GET", "/auth/review-sign-in"), ("POST", "/auth/review-sign-in"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
     # A letter's page, its head for messengers (first letters): the web
     # app's page, no account needed.
     ("GET", "/invitation/<code>"),
+    # The prices' title for a shared link (the web app's page).
+    ("GET", "/pricing"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),

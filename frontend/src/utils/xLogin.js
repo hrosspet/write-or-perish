@@ -15,14 +15,17 @@ export const X_LOGIN_MESSAGES = {
   // An account set up for that X account and never signed in to, which is
   // being deleted or was blocked by the admin. One that is neither is
   // offered at /prepared-account instead (#714).
+  // A review account connects no X account (backend/utils/review_account.py).
+  review_account: { type: "error", text: "A review account can't connect an X account." },
   taken_placeholder: {
     type: "error",
     text: "An account was set up for that X account, but it can't be opened now. Write to info@loore.org.",
   },
 };
 
-// The subscribe page starts Connect X from "Did someone prepare a Loore
-// account for you?" (#714), so two outcomes answer that question.
+// Connect X from the Account page comes back to the subscribe page for an
+// account without a subscription (#714): two outcomes say whether a
+// prepared account was found.
 export const SUBSCRIBE_X_LOGIN_MESSAGES = {
   ...X_LOGIN_MESSAGES,
   linked: {

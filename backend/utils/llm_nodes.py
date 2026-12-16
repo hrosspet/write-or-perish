@@ -30,6 +30,12 @@ AI_USAGE_NONE_CODE = "ai_usage_none"
 REPLY_REFUSED_MESSAGE = (
     "AI usage is set to None here, so Loore keeps this thread away from AI "
     "and doesn't reply.")
+# The account's Default AI usage is None (Peter, 2026-12-14: "account ai
+# usage None means no AI requests go out"): no reply, no transcription,
+# whatever an entry or a thread is set to. Scope "account".
+ACCOUNT_REFUSED_MESSAGE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
 VOICE_REFUSED_ACCOUNT_MESSAGE = (
     "Voice mode needs AI to listen and reply. Your Default AI usage is set "
     "to None, so Loore keeps your entries away from AI. You can change it "
@@ -403,6 +409,22 @@ class _Chain:
             if (not shown_as_deleted(n, user_id)
                     and n.ai_usage not in AI_ALLOWED):
                 return n
+            # The account's None also holds for its entries when someone
+            # else asks in the same thread: the entry being answered is
+            # refused exactly as one marked 'none' (same answer, so a
+            # reader learns nothing of the account); further up, the
+            # context builder leaves such entries out quietly
+            # (tasks/llm_completion._load_node_chain).
+            if i == 0 and not shown_as_deleted(n, user_id):
+                from backend.utils.privacy import (
+                    node_owner_id, owners_without_ai,
+                )
+                owner = node_owner_id(n)
+                # The asker's own account is the account check's
+                # (reply_refusal, voice_turn_refusal).
+                if (owner is not None and owner != user_id
+                        and owners_without_ai({owner})):
+                    return n
         return None
 
     def llm_replies(self):
@@ -713,13 +735,30 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
     return default
 
 
+def account_allows_requests(user_or_id):
+    """Whether the account (a User or its id) allows AI requests:
+    privacy.account_allows_ai, read now. A missing account does not."""
+    from backend.utils.privacy import account_allows_ai
+    user = user_or_id
+    if user_or_id is None or isinstance(user_or_id, int):
+        user = db.session.get(User, user_or_id) if user_or_id else None
+    return account_allows_ai(user)
+
+
 def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
     """Why no reply may be generated under *parent_node* for *user_id*
     (an AIUsageRefused), or None when it may: a node the reply would send
     to the model is not AI-readable, or *ai_usage*, the setting the reply
     (or the entry a turn adds above it) would carry, is not. Every path
     that starts a reply asks here or goes through create_llm_placeholder,
-    which does."""
+    which does.
+
+    An account whose Default AI usage is None gets no reply at all, also
+    under entries it marked Chat or Train (Peter, 2026-12-14): scope
+    "account", ACCOUNT_REFUSED_MESSAGE. The marks stay and apply again
+    once the account allows AI."""
+    if not account_allows_requests(user_id):
+        return AIUsageRefused(ACCOUNT_REFUSED_MESSAGE, "account")
     if ai_usage is not None and ai_usage not in AI_ALLOWED:
         return AIUsageRefused()
     if parent_node is None:
@@ -820,7 +859,9 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
       ai_usage the turn's entry takes there (reply_ai_usage): "thread"
       when a node above is not AI-readable, "account" when only the new
       entry would not be (a thread whose only nodes are a read takes the
-      account's default)."""
+      account's default), or when the account's Default AI usage is None
+      (its reply could not be spoken: no new speech for such an
+      account)."""
     if parent_node is None:
         if (getattr(user, "default_ai_usage", None) not in AI_ALLOWED
                 or (ai_usage is not None and ai_usage not in AI_ALLOWED)):
@@ -830,6 +871,12 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
     if chain.unreadable(user.id) is not None:
         return AIUsageRefused(VOICE_REFUSED_THREAD_MESSAGE, "thread")
     if reply_ai_usage(parent_node, user, chain=chain) not in AI_ALLOWED:
+        return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
+    # A Voice turn's reply is spoken, and an account set to None gets no
+    # new speech (privacy.speech_allowed; Peter, 2026-12-14: "account ai
+    # usage None means no AI requests go out"): no Voice turn either, also
+    # in a thread whose entries are Chat.
+    if getattr(user, "default_ai_usage", None) not in AI_ALLOWED:
         return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
     return None
 
@@ -1080,11 +1127,12 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     from backend.utils.spend import SpendCapExceeded, user_is_capped
     if user_is_capped(human_owner_id):
         raise SpendCapExceeded()
-    # Payments on (#438): no reply for an account without AI replies (no
+    # The Beta's rules on (#438; payments on, or before the payment
+    # provider is live): no reply for an account without AI replies (no
     # subscription, or one that ended), also before any write. Off: a
     # no-op without a query.
-    from backend.utils.subscriptions import check_ai_replies, payments_enabled
-    if payments_enabled():
+    from backend.utils.subscriptions import beta_rules_apply, check_ai_replies
+    if beta_rules_apply():
         # With the parent: the first reflection of an account whose free
         # period has not started gets its replies, within its limit (#849),
         # on the model the thread's own rule gives it, never another one

@@ -1,5 +1,6 @@
 """After the free period ends (#849, the Beta walk of 2026-12-12): the
-dialog said "Your letter and your first reflection are yours either way".
+dialog says "You can read your letter and your first reflection either
+way".
 
 An account whose period ended without a subscription is in the
 subscription gate's state "none". Its letter stays open (the cohort's

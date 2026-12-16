@@ -139,8 +139,11 @@ TTS_VOICE = "alloy"
 
 # OpenAI's TTS MP3 is 128 kbps CBR: bytes received = seconds of audio
 # received (measured on prod and local chunk files). The realtime
-# engine's PCM is encoded at the same rate, so every MP3 Loore stores
-# keeps 16,000 bytes a second.
+# engine's PCM is encoded at the same rate, and so are a part re-encoded
+# with a chapter's closing silence and the joined file of a reply (every
+# pydub export names TTS_MP3_BITRATE: without it the encoder falls to
+# 32 kbps for 24 kHz mono), so every MP3 Loore stores keeps 16,000 bytes
+# a second.
 TTS_MP3_BYTES_PER_SEC = 16000
 TTS_MP3_BITRATE = "128k"
 
@@ -311,7 +314,7 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None):
     if section_end:
         segment = segment + AudioSegment.silent(
             duration=CHAPTER_END_SILENCE_MS)
-        segment.export(str(path), format="mp3")
+        segment.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
     return segment
 
 
@@ -724,6 +727,16 @@ def _hidden_for_deletion(kind, row_id):
         UserDataPurgeHidden.row_id == row_id).first() is not None
 
 
+def _speech_allowed_now(entity, requesting_user_id):
+    """privacy.speech_allowed for a job: the row, its owner's account and
+    the account that asked (when known), read now."""
+    from backend.models import User
+    from backend.utils.privacy import speech_allowed
+    requester = (db.session.get(User, requesting_user_id)
+                 if requesting_user_id else None)
+    return speech_allowed(entity, requester)
+
+
 def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
                     chunk_fk_attr, label, audio_storage_root,
                     requesting_user_id):
@@ -761,10 +774,11 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             return
 
         # Checked when the job runs, as for nodes: the setting can change
-        # after the job was queued. A saved reference has no ai_usage of
-        # its own; its account's Default AI usage decides.
-        from backend.utils.privacy import speech_allowed
-        if not entity.audio_tts_url and not speech_allowed(entity):
+        # after the job was queued. The row's own ai_usage (a saved
+        # reference has none), its account's Default AI usage and the
+        # asking account's decide (privacy.speech_allowed).
+        if not entity.audio_tts_url and not _speech_allowed_now(
+                entity, requesting_user_id):
             logger.info("%s %s: AI usage is none; no speech", label, entity_id)
             entity.tts_task_status = 'failed'
             db.session.commit()
@@ -985,7 +999,10 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
             db.session.commit()
 
             combined = sum(segments)
-            combined.export(final_path, format="mp3")
+            # At the parts' rate: the encoder's default for 24 kHz mono
+            # is 32 kbps, and a replay would sound worse than the parts.
+            combined.export(final_path, format="mp3",
+                            bitrate=TTS_MP3_BITRATE)
             encrypt_file(str(final_path))
     finally:
         if engine is not None:
@@ -1039,10 +1056,11 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
             db.session.commit()
             return
 
-        # Checked when the job runs: the node's ai_usage may have changed
-        # since it was queued, and not every caller goes through the route.
-        from backend.utils.privacy import speech_allowed
-        if not node.audio_tts_url and not speech_allowed(node):
+        # Checked when the job runs: the node's ai_usage or an account's
+        # setting may have changed since it was queued, and not every
+        # caller goes through the route.
+        if not node.audio_tts_url and not _speech_allowed_now(
+                node, requesting_user_id):
             logger.info("Node %s: ai_usage is none; no speech", node_id)
             node.tts_task_status = 'failed'
             db.session.commit()

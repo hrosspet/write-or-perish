@@ -1369,9 +1369,11 @@ class TestTextmodeContinueFromNode:
 
     def test_under_a_read_the_message_takes_the_thread_not_the_read(self, app):
         # #362: the read reply is 'chat' for the tweets it quotes; the
-        # user's message under it takes their node above the read.
+        # user's message under it takes their node above the read. The
+        # account is Chat, so Train can only come from the thread (an
+        # account set to None gets no reply at all: Peter, 2026-12-14).
         client = app.test_client()
-        alice = _make_user("alice", default_ai_usage="none")
+        alice = _make_user("alice", default_ai_usage="chat")
         read = self._read_thread(alice)
         _db.session.commit()
         _login(client, alice.id)
@@ -1389,9 +1391,9 @@ class TestTextmodeContinueFromNode:
     def test_a_message_under_the_chat_turn_still_takes_the_thread(self, app):
         # One level down (#362): the AI answer about the picks carries the
         # thread's 'train', and so does the next message under it and its
-        # own answer.
+        # own answer. The account is Chat (see above).
         client = app.test_client()
-        alice = _make_user("alice", default_ai_usage="none")
+        alice = _make_user("alice", default_ai_usage="chat")
         read = self._read_thread(alice)
         _db.session.commit()
         _login(client, alice.id)

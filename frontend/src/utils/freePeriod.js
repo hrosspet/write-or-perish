@@ -1,12 +1,16 @@
 // The free period that starts per person, in a dialog (first letters,
 // #849; the server's backend/utils/free_period.py). The current user's
 // `free_period`: null, or { state: 'not_started' | 'running' | 'ended',
-// days, started_at, ends_at, ending_soon, price: {cents, currency} | null,
-// paths?: {letter, reflection} } (paths only before the start). The key is
-// there only while COHORT_V1 is on, and the value only while payments are
-// on, for an account without access of its own.
+// days, started_at, ends_at, ending_soon, kept_open, price: {cents,
+// currency} | null, paths?: {letter, reflection} } (paths only before the
+// start). The key is there only while COHORT_V1 is on, and the value only
+// while the Beta's rules apply (payments on, or before the payment
+// provider is live), for an account without access of its own.
+// `kept_open`: the period ended while no payment can be taken, so the
+// account stays open until subscriptions open.
 import api from '../api';
 import { formatPrice } from './subscription';
+import { formatMonthDay } from './date';
 
 // The window event api.js raises on a 402 `free_period_not_started`: the
 // backstop that opens the dialog wherever a call outside the letter and
@@ -35,6 +39,43 @@ export function freePeriodEnded(user) {
   return !!(fp && fp.state === 'ended');
 }
 
+// Before the payment provider is live (the server's FREE_PERIODS_ENABLED
+// with payments off): a period that ended keeps the account open until
+// subscriptions open, and the person is told so.
+export function freePeriodKeptOpen(user) {
+  const fp = freePeriodOf(user);
+  return !!(fp && fp.state === 'ended' && fp.kept_open);
+}
+
+// A person who signed up uninvited (Peter, 2026-12-11; the server's
+// backend/utils/signup_reflection.py): no letter and no first reflection
+// before the start ("the decision to start free period right after they
+// sign up"); once the period runs, the question Loore prepares for
+// everyone, which the server sends (`question: {text, audio, pending}`).
+export function isUninvited(fp) {
+  return !!(fp && fp.source === 'signup');
+}
+
+// The question's page.
+export const QUESTION_PATH = '/first-reflection';
+
+// The uninvited person's question is still to be shown: their period
+// runs, they have neither answered it nor skipped it, and the account
+// allows AI (the server's `question.pending`).
+export function questionPending(fp) {
+  return !!(isUninvited(fp) && fp.state === 'running'
+    && fp.question && fp.question.pending);
+}
+
+// While the question is pending, every page but its own and the
+// account's and about pages (OPEN_PAGES) shows the question first, until
+// it is answered or skipped.
+export function questionFirst(fp, pathname) {
+  if (!questionPending(fp) || !pathname) return false;
+  if (pathname === QUESTION_PATH) return false;
+  return !OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
 // Pages a person before the start opens without the dialog: the account's
 // own (Account: the free period's line, the data download, deleting it;
 // the deletion and restore steps), the public about pages, and the
@@ -61,8 +102,9 @@ export function opensBeforeStart(pathname, search = '') {
   return OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
-// The period's last day as the dialog shows it ("24 December"): today, in
-// the person's own time, plus the days. With *iso*, that moment's day.
+// The period's last day as the dialog shows it ("December 24", month
+// first as every date in words on the web): today, in the person's own
+// time, plus the days. With *iso*, that moment's day.
 export function endDayText(days, now = new Date()) {
   const end = new Date(now.getTime());
   end.setDate(end.getDate() + (Number(days) || 0));
@@ -70,12 +112,7 @@ export function endDayText(days, now = new Date()) {
 }
 
 export function dayMonth(date) {
-  try {
-    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
-      .format(date);
-  } catch (e) {
-    return date.toDateString();
-  }
+  return formatMonthDay(date) || date.toDateString();
 }
 
 // The end of a period that runs or ran, in the person's own time.
@@ -102,8 +139,19 @@ export function dialogTitle(days) {
   return `Start your ${days} free days`;
 }
 
-export const DIALOG_INTRO = 'Your letter and your first reflection are yours '
-  + 'either way. The rest of Loore opens when you start your free period: ';
+// "You can read" (the first-visit stories, 2026-12-14): after the free
+// days end, the first reflection is open for reading, not for writing.
+export const DIALOG_INTRO = 'You can read your letter and your first '
+  + 'reflection either way. The rest of Loore opens when you start your '
+  + 'free period: ';
+// An uninvited person has no letter and no first reflection before the
+// start.
+export const DIALOG_INTRO_UNINVITED = 'Your account is ready. Loore opens '
+  + 'when you start your free period: ';
+
+export function dialogIntro(fp) {
+  return isUninvited(fp) ? DIALOG_INTRO_UNINVITED : DIALOG_INTRO;
+}
 
 export function dialogIntroStrong(days) {
   return `${days} days of everything, with no card.`;
@@ -143,7 +191,9 @@ export const NOT_NOW_NOTE_LETTER = '"Not now" takes you back to your letter. '
 // 2026-12-12): "Not now" leaves the person where they are.
 export const NOT_NOW_NOTE_HERE = '"Not now" keeps you here. Loore asks '
   + 'again the next time you open another part.';
-// Without a letter to go back to (an account with no letter's link).
+// With no letter to go back to (an account with no letter's link, and an
+// uninvited person, who has no letter and no first reflection before the
+// start): "Not now" leads to Account.
 export const NOT_NOW_NOTE_ACCOUNT = '"Not now" takes you to your Account '
   + 'page. Loore asks again the next time you open another part.';
 
@@ -159,13 +209,39 @@ export function notNowNote(target) {
 export const START_FAILED = "Couldn't start your free period. Please try again.";
 
 // The Account page's subscription section and the subscribe page, for the
-// free days (#849; no card before or during them, D5).
+// free days (#849; no card before or during them, D5). While they run the
+// section offers nothing to choose (the account counts as a plan set by
+// hand, and Checkout refuses it): the subscription is offered when they
+// end (D5: "when it ends the person is told and offered the
+// subscription"), so the sentence says when, also under the notice's
+// "Subscription" link in their last days.
 export function freePeriodRunningText(fp) {
   const day = endsOnText(fp);
   return `Your free period runs until ${day || 'its last day'}. When it `
-    + 'ends, Loore offers a subscription. Nothing is '
-    + 'charged unless you choose it then.';
+    + 'ends, Loore offers a subscription. Nothing is charged unless you '
+    + 'choose it then.';
 }
+
+// Before the payment provider is live: the first sentence of the running
+// text, then SUBSCRIPTIONS_NOT_OPEN_TEXT (utils/subscription) instead of
+// the offer at the end.
+export function freePeriodRunsUntilText(fp) {
+  const day = endsOnText(fp);
+  return `Your free period runs until ${day || 'its last day'}.`;
+}
+
+// The notice under the bar while no payment can be taken (Peter's
+// wording, 2026-12-14): in the last three days, and after the end.
+export function endingNotOpenText(fp) {
+  const day = endsOnText(fp);
+  return `Your free days end ${day ? `on ${day}` : 'soon'}. Subscriptions `
+    + 'are not open yet, so Loore stays open for you after that until they '
+    + 'are.';
+}
+
+export const KEPT_OPEN_TEXT = 'Your free days have ended. Subscriptions are '
+  + 'not open yet, so Loore stays open for you until they are. We will tell '
+  + 'you before anything changes.';
 
 export function freePeriodEndedText(fp) {
   const day = endsOnText(fp);
@@ -178,8 +254,8 @@ export const ENDED_TITLE = 'Your free days have ended';
 const ENDED_OPENS = 'Loore opens again as soon as a subscription starts.';
 export const ENDED_LINE = `${ENDED_OPENS} What you wrote is kept, and you `
   + 'can download it below.';
-// After the end, the first reflection stays readable (the dialog: "Your
-// letter and your first reflection are yours either way"); where the reply
+// After the end, the first reflection stays readable (the dialog: "You can
+// read your letter and your first reflection either way"); where the reply
 // form was, the subscribe page's own words and the way to it.
 export const ENDED_REFLECTION_LINE = `${ENDED_TITLE}. ${ENDED_OPENS}`;
 export const ENDED_REFLECTION_BUTTON = 'Subscribe';
@@ -188,9 +264,29 @@ export const ENDED_REFLECTION_BUTTON = 'Subscribe';
 // the dialog.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
+  if (isUninvited(fp)) {
+    return `Your ${days} free days have not started. Loore opens when you `
+      + 'start them.';
+  }
   return `Your ${days} free days have not started. Your letter and your `
     + 'first reflection are open; the rest of Loore opens when you start '
     + 'them.';
+}
+
+// The question's page of an uninvited person, once their period runs
+// (FirstReflectionPage).
+export const FIRST_REFLECTION_EYEBROW = 'Your first reflection';
+export const LISTEN_LABEL = 'Listen to the question';
+export const FIRST_REFLECTION_NOTE = 'It is private unless you share it.';
+export const SKIP_LABEL = 'Not now';
+export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
+
+export function openFirstReflection(mode) {
+  return api.post('/free-period/reflection', { mode });
+}
+
+export function skipFirstQuestion() {
+  return api.post('/free-period/question/dismiss', {});
 }
 
 // After the first reflection's limit (D4): where the reply or the record

@@ -624,7 +624,8 @@ def request_audio(reply, user_id, again=False):
     whether a run was queued. Commits."""
     from backend.utils.audio_storage import TTS_RUNNING, claim_tts_start
     from backend.utils.privacy import speech_allowed
-    if reply is None or reply.audio_tts_url or not speech_allowed(reply):
+    if (reply is None or reply.audio_tts_url
+            or not speech_allowed(reply, db.session.get(User, user_id))):
         return False
     if again and reply.tts_task_status in TTS_RUNNING:
         reply.tts_task_status = "failed"

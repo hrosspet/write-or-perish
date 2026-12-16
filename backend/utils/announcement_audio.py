@@ -123,9 +123,12 @@ def clip_key(variant, kind=ANNOUNCEMENT):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def ensure_clip(variant, user_id, kind=ANNOUNCEMENT):
+def ensure_clip(variant, user_id, kind=ANNOUNCEMENT, make=True):
     """The cached clip of *variant*, made now if there is none yet; None
-    when it can't be made (logged)."""
+    when it can't be made (logged). *make* False: only a clip already on
+    disk, never a speech request (an account whose Default AI usage is
+    None sends nothing to a provider; serving a stored file is not a
+    request)."""
     texts = _texts(kind)
     if variant not in texts:
         return None
@@ -145,6 +148,8 @@ def ensure_clip(variant, user_id, kind=ANNOUNCEMENT):
         except (ValueError, KeyError, TypeError, OSError):
             logger.warning("Spoken clip %s: unreadable duration; making it "
                            "again", path.name)
+    if not make:
+        return None
     folder.mkdir(parents=True, exist_ok=True)
     # Written aside and moved in place: two first requests at once each
     # make a whole file, and a reader never sees half of one.
@@ -161,8 +166,9 @@ def ensure_clip(variant, user_id, kind=ANNOUNCEMENT):
     return Clip(variant, key, path, duration, kind)
 
 
-def ensure_refusal_clip(code, user_id):
+def ensure_refusal_clip(code, user_id, make=True):
     """The cached clip of the refusal *code* (utils/voice_refusals), made
-    now if there is none yet; None for an unknown code or when it can't be
-    made (the clients then say the sentence with the device's speech)."""
-    return ensure_clip(code, user_id, kind=REFUSAL)
+    now if there is none yet (unless *make* is False); None for an unknown
+    code or when it can't be had (the clients then say the sentence with
+    the device's speech)."""
+    return ensure_clip(code, user_id, kind=REFUSAL, make=make)

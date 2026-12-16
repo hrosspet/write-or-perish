@@ -370,10 +370,16 @@ def _alert_cap(scope, per_client, everyone):
 def client_may_ask(scope, remote_addr):
     """Count a request from *remote_addr* (every request counts, sent or
     not); False when its client is over the limits."""
+    return attempt_within(scope, "client", client_bucket(remote_addr),
+                          client_limits())
+
+
+def attempt_within(scope, kind, key, limits):
+    """Count one attempt under *key* in every window of *limits*: every
+    attempt counts, and nothing is given back. False when it is over any
+    of them (the review sign-in, utils/review_account.py)."""
     allowed = True
-    for name, window, most in _names(scope, "client",
-                                     client_bucket(remote_addr),
-                                     client_limits()):
+    for name, window, most in _names(scope, kind, key, limits):
         if _incr(name, window) > most:
             allowed = False
     return allowed

@@ -120,6 +120,13 @@ def world(tmp_path, monkeypatch):
     merges = []
     monkeypatch.setattr(pbm, "_dispatch",
                         lambda load_id, countdown=0: merges.append(load_id))
+    # The check before the question and the fetch of tweets (A.202):
+    # recorded, run by the tests that want them (test_prefill_offer.py).
+    from backend.utils import prefill_offer as po
+    checks, fills = [], []
+    monkeypatch.setattr(po, "_dispatch_check", checks.append)
+    monkeypatch.setattr(po, "_dispatch_fill",
+                        lambda offer_id, countdown=0: fills.append(offer_id))
     # Model calls: a stand-in that records each call and answers with a
     # profile; no test reaches a provider.
     import backend.llm_providers as lp
@@ -154,6 +161,8 @@ def world(tmp_path, monkeypatch):
     w.storage = LocalDirStorage(str(bucket))
     w.dispatched = dispatched
     w.merges = merges
+    w.checks = checks
+    w.fills = fills
     w.calls = calls
     w.state = world_state
     w.lab = _make_app(tmp_path / "lab.db", bucket)
@@ -1866,7 +1875,10 @@ def test_a_yes_loads_the_prepared_material_and_lets_the_person_in(world, monkeyp
         state = client.get("/api/dashboard/starting-point").get_json()
         assert state["starting_point"]["status"] == "ready" and state["approved"] is True
         user = db.session.get(User, user_id)
-        assert user.prefilled_handle == "alice" and user.plan == "alpha"
+        # The person's own account is not marked as prepared in advance
+        # (A.202): it stays in the day's count of new accounts.
+        assert user.prefilled_handle is None and user.prefilled_at is None
+        assert user.plan == "alpha"
         # The loaded window and final, and the final merged again (#698).
         assert UserProfile.query.filter_by(user_id=user_id).count() == 3
         assert len(world.calls) == 1
@@ -2304,6 +2316,72 @@ def test_an_openai_merge_sends_its_batch_requests_reasoning_effort(world, monkey
         assert call["model"] == "gpt-6.1-sol"
         assert call["kw"]["reasoning_effort"] == "high"
         assert call["kw"]["max_tokens"] == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_a_first_sign_in_before_the_merge_call_keeps_it_on_the_own_provider(
+        world, monkeypatch):
+    """Peter, 2026-12-14: an account the admin made ready that nobody has
+    used is merged by Opus 5.5, his choice, also on a server whose default
+    model is another provider's. When its first sign-in comes between the
+    choice of the model and the call, nothing goes to Anthropic: the
+    attempt is retried with the models of the person's own provider."""
+    from backend.tasks import profile_windows as pw
+    with world.lab.app_context():
+        u = _seed_lab_member()
+        final = UserProfile.query.filter_by(user_id=u.id, generation_type="integration").one()
+        final.generated_by = "gpt-6-luna"       # a small model's final
+        db.session.commit()
+    _export(world, monkeypatch)
+    _prod_mode(monkeypatch)
+    monkeypatch.setattr(pw, "pass_models",
+                        lambda user, state, base, cross: pw.profile_models_for(user, cross=cross))
+    prod = world.prod()
+    prod.config["DEFAULT_LLM_MODEL"] = "gpt-6.2-astra"
+    with prod.app_context():
+        load, _ = _start("alice", merge=True)
+        _to_the_merge(load.id)
+        user = db.session.get(User, load.user_id)
+        assert user.profile_private_read is True        # the load's mark
+        assert pw.prepared_and_unused(user) is True
+        real = pw.merge_over_cap
+
+        def sign_in_then_count(*a, **k):
+            db.session.execute(User.__table__.update().where(
+                User.__table__.c.id == load.user_id).values(
+                last_seen_at=datetime.utcnow()))
+            db.session.commit()
+            return real(*a, **k)
+        monkeypatch.setattr(pw, "merge_over_cap", sign_in_then_count)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "retry"
+        assert world.calls == []
+        monkeypatch.setattr(pw, "merge_over_cap", real)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "done"
+        (call,) = world.calls
+        assert call["model"] == "gpt-6.1-sol"
+
+
+def test_an_unused_account_is_merged_by_opus_whatever_the_default_model(
+        world, monkeypatch):
+    """The same account with nobody signing in: Opus 5.5 merges it, not
+    the merge model of the default model's provider."""
+    from backend.tasks import profile_windows as pw
+    with world.lab.app_context():
+        u = _seed_lab_member()
+        final = UserProfile.query.filter_by(user_id=u.id, generation_type="integration").one()
+        final.generated_by = "gpt-6-luna"
+        db.session.commit()
+    _export(world, monkeypatch)
+    _prod_mode(monkeypatch)
+    monkeypatch.setattr(pw, "pass_models",
+                        lambda user, state, base, cross: pw.profile_models_for(user, cross=cross))
+    prod = world.prod()
+    prod.config["DEFAULT_LLM_MODEL"] = "gpt-6.2-astra"
+    with prod.app_context():
+        load, _ = _start("alice", merge=True)
+        _to_the_merge(load.id)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "done"
+        (call,) = world.calls
+        assert call["model"] == "claude-opus-5.5"
 
 
 def _stop_account(user_id, how):

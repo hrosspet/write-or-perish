@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws everything; the window theme only colours the frame
+         before the first one and the system splash. -->
+    <style name="Theme.Loore" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bg_deep</item>
+        <item name="android:windowSplashScreenBackground">@color/bg_deep</item>
+    </style>
+</resources>

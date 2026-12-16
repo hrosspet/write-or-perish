@@ -805,6 +805,141 @@ final class VoiceTurnTests: XCTestCase {
         turn.tearDown()
         XCTAssertNil(turn.threadParentId)
         XCTAssertNil(turn.lastReplyNodeId)
+        XCTAssertNil(turn.textModeNodeId, "the next Voice screen's Text Mode starts afresh")
+    }
+
+    // MARK: Text Mode (2026-12-15)
+
+    // The owner's report: a Voice turn, the reply heard, Text Mode at once, and
+    // a fresh Text mode screen instead of the reply. A reply spoken while it is
+    // written (#367) plays before its text is done, and Text Mode waited for the
+    // finished text (`lastReplyNodeId`).
+
+    /// A new conversation's first reply, spoken while it is written: the server
+    /// has named it, its text is still coming.
+    private func streamFirstReply() async throws {
+        turn.startNewConversation(parentId: nil)
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "processing", tts: "processing", streaming: true)]
+        await recordAndStop()
+        await wait("attached") { backend.streams[101] != nil }
+    }
+
+    func testTextModeWhileTheReplyIsWrittenOpensIt() async throws {
+        try await streamFirstReply()
+        XCTAssertEqual(turn.phase, .processing)
+        XCTAssertNil(turn.lastReplyNodeId, "its text is still being written")
+        XCTAssertEqual(turn.textModeNodeId, 101, "the reply's page, not a fresh Text mode")
+    }
+
+    func testTextModeWhileTheReplyIsSpokenOpensIt() async throws {
+        try await streamFirstReply()
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}"#)
+        await wait("playing") { turn.state == .playing }
+        XCTAssertEqual(turn.phase, .playback)
+        XCTAssertNil(turn.lastReplyNodeId, "heard before its text is done")
+        XCTAssertEqual(turn.textModeNodeId, 101)
+    }
+
+    func testTextModeOnceTheReplyIsWrittenAndHeardOpensIt() async throws {
+        try await streamFirstReply()
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}"#)
+        await wait("playing") { turn.state == .playing }
+        backend.llmStatuses[101] = [try llm(101, "completed", tts: "processing", streaming: true, content: "Short.")]
+        await wait("written") { turn.lastReplyNodeId == 101 }
+        XCTAssertEqual(turn.textModeNodeId, 101, "written, still spoken")
+        backend.push(101, "all_complete", #"{"continuation_node_id":null}"#)
+        await wait("all audio in") { !audio.fakeQueue.generatingTTS }
+        turn.queueFinished()
+        XCTAssertEqual(turn.state, .done)
+        XCTAssertEqual(turn.textModeNodeId, 101, "heard to its end")
+    }
+
+    func testTextModeInAThreadOpensItBeforeTheFirstReply() async throws {
+        // Voice from a thread's page (`?parent=50`).
+        var route = VoiceRouteParameters(parentId: 50, resumeLLMId: nil)
+        route.applyOnce(to: turn)
+        XCTAssertEqual(turn.textModeNodeId, 50, "nothing recorded yet: the thread the screen opened on")
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "processing", tts: "processing", streaming: true)]
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 50, "while recording")
+        turn.stop()
+        await wait("attached") { backend.streams[101] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 101, "the reply being written")
+    }
+
+    func testTextModeInALaterTurnOpensThatTurnsReply() async throws {
+        turn.startNewConversation(parentId: nil)
+        try await runToDone()
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 103, user: 102)]
+        backend.llmStatuses[103] = [try llm(103, "processing", tts: "processing", streaming: true)]
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 101, "the new message is not saved yet: the last reply")
+        turn.stop()
+        await wait("attached 103") { backend.streams[103] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 103, "this turn's reply, not the last one")
+    }
+
+    func testTextModeOnAResumedReplyOpensIt() async throws {
+        // `/voice?resume=300&parent=9`: a reply still being written when Voice opened.
+        backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing", streaming: true)]
+        var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
+        route.applyOnce(to: turn)
+        await wait("attached") { backend.streams[300] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 300)
+    }
+
+    func testTextModeWithNothingSavedYetIsAFreshTextMode() async throws {
+        turn.startNewConversation(parentId: nil)
+        XCTAssertNil(turn.textModeNodeId)
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertNil(turn.textModeNodeId, "the recording is not a message yet")
+    }
+
+    // Review of PR 931: a failed reply stayed named, and Record did not clear it,
+    // so Text Mode opened the failed reply during the next turn.
+    func testAFailedReplyIsNeverWhatTextModeOpensAlsoAfterRecord() async throws {
+        turn.startNewConversation(parentId: nil)
+        try await runToDone()
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 103, user: 102)]
+        backend.llmStatuses[103] = [try llm(103, "failed", tts: nil, error: "boom")]
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertEqual(notices.toasts, ["boom"])
+        XCTAssertEqual(turn.textModeNodeId, 101, "the last finished reply, not the failed one")
+
+        // Record again, then Text Mode while recording and while the next reply is named.
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-3", draftId: 9, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 105, user: 104)]
+        backend.llmStatuses[105] = [try llm(105, "processing", tts: "processing", streaming: true)]
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 101, "while recording after the failure")
+        turn.stop()
+        await wait("attached 105") { backend.streams[105] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 105, "the next reply once it is named")
+    }
+
+    func testAFailedFirstReplyLeavesAFreshTextModeAlsoAfterRecord() async throws {
+        turn.startNewConversation(parentId: nil)
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "failed", tts: nil, error: "boom")]
+        await recordAndStop()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertNil(turn.textModeNodeId, "no finished reply and no thread: a fresh Text mode")
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertNil(turn.textModeNodeId)
     }
 
     // Device test: after a cancel, the lock screen offered the previous reply and played it.
@@ -874,7 +1009,7 @@ final class VoiceTurnTests: XCTestCase {
         await wait("idle") { turn.state == .idle }
         XCTAssertTrue(recorder.calls.isEmpty)
         XCTAssertEqual(notices.capped, 1)
-        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly usage limit") == true)
+        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly limit on AI use") == true)
     }
 
     // AI usage `none` (server code ai_usage_none): the screen explains, nothing records.

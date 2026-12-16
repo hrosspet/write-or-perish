@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import api from '../../api';
 import { errorStyle } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
+import { freePeriodEnded } from '../../utils/freePeriod';
+import { notLetIn } from '../../utils/subscription';
 import { ChoiceCard, ChoiceRow } from './ChoiceCards';
 
 // The private reflection an invited person starts from their letter: it
@@ -15,7 +17,27 @@ export const SESSION_TEXT = {
   // The thread ends in an AI reply that will not come (tip_status).
   openingFailed: 'Loore could not write its first message.',
   replyFailed: 'Loore\'s last reply did not come through.',
+  // The terms could not be agreed to on a card's press (the acceptance
+  // dialog's own words, TermsModal).
+  termsFailed: 'Error accepting terms. Please try again.',
 };
+
+// The account's terms are not up to date (App's condition for the
+// acceptance dialog): on the letter's cards, starting the reflection
+// agrees to them.
+export function termsDue(user) {
+  return !!(user && !user.terms_up_to_date && !user.account_blocked);
+}
+
+// The free days ended without a subscription (#849): the first reflection
+// stays the person's to read, and its thread page shows "Your free days
+// have ended" where the reply form was. The same condition as the thread
+// page's (NodeDetail's reflectionEnded): the account is not let in and
+// its free period ended. One that subscribed since, or whose
+// subscription then ended ("lapsed"), writes as before.
+export function reflectionReadOnly(user) {
+  return notLetIn(user) && freePeriodEnded(user);
+}
 
 // The thread's last AI reply failed (the opening, or a later one): the
 // page says so and asks for it again, so nobody has to find a retry
@@ -28,14 +50,31 @@ export function replyFailed(thread) {
 /**
  * Start (or continue) the reflection in the existing Voice or Text page.
  * `knownPath` (the server's `open` path of a thread already going) opens
- * it without a request.
+ * it without a request. With `terms.due` (the account's terms are not up
+ * to date), the press first agrees to them (POST /terms/accept, as the
+ * acceptance dialog sends it) and calls `terms.onAccepted`, so that the
+ * app's user says so before the thread or Voice page shows (no dialog
+ * there); when that fails, `termsError` says so and nothing starts.
  */
-export function useOpenReflection(onChanged) {
+export function useOpenReflection(onChanged, terms = {}) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
+  const [termsError, setTermsError] = useState('');
   const open = async (mode, knownPath) => {
     setError('');
+    setTermsError('');
+    if (terms.due) {
+      setBusy(mode);
+      try {
+        await api.post('/terms/accept');
+      } catch (err) {
+        setTermsError(SESSION_TEXT.termsFailed);
+        setBusy(null);
+        return;
+      }
+      if (terms.onAccepted) terms.onAccepted();
+    }
     if (knownPath) {
       navigate(knownPath);
       return;
@@ -55,7 +94,7 @@ export function useOpenReflection(onChanged) {
     }
     setBusy(null);
   };
-  return { open, busy, error };
+  return { open, busy, error, termsError };
 }
 
 export function OpenError({ text }) {
@@ -66,11 +105,12 @@ export function OpenError({ text }) {
 /**
  * Voice and Text for the reflection, as the small cards at the end of the
  * letter (ChoiceCards), with `trailing` (the letter's Not for me) as the
- * last card of the row.
+ * last card of the row. `fit`: the row has as many columns as cards (a
+ * page without a third card keeps them centred).
  */
-export function ModeCards({ verb, voice, busy, onOpen, trailing = null }) {
+export function ModeCards({ verb, voice, busy, onOpen, trailing = null, fit = false }) {
   return (
-    <ChoiceRow>
+    <ChoiceRow fit={fit}>
       {voice && (
         <ChoiceCard kind="voice" disabled={!!busy} onClick={() => onOpen('voice')}
           label={busy === 'voice' ? 'Opening…' : `${verb} by voice`} />

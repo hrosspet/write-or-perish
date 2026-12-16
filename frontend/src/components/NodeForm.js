@@ -27,12 +27,12 @@ import { noteSkippedReply } from "../utils/subscription";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
+import { accountAiOff } from "../utils/aiUsage";
 
-// The remembered choices a new entry may start from: what both /nodes/
-// and /textmode/start take (Circles is not offered; /textmode/start
-// refuses it).
-const REMEMBERED_PRIVACY = ["private", "public"];
-const REMEMBERED_AI_USAGE = ["none", "chat", "train"];
+// The privacy levels a new entry may start from: what both /nodes/ and
+// /textmode/start take (Circles is not offered; /textmode/start refuses
+// it).
+const NEW_ENTRY_PRIVACY = ["private", "public"];
 
 // Why Record and Upload are off with AI usage None, in a form that hides
 // the AI usage control (no craft mode): the place the person can change it.
@@ -51,12 +51,9 @@ const privacyLineStyle = {
   margin: "8px 0 0",
 };
 
-export const AUDIO_NEEDS_AI_CRAFT =
-  "AI usage None was chosen with craft mode on. Turn craft mode on to change it and record or upload audio — transcription needs AI access.";
-
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, aiUsageFromGlobalDefault = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -106,60 +103,48 @@ const NodeForm = forwardRef(
     const [pendingPaste, setPendingPaste] = useState(null);
     const [splitAcknowledged, setSplitAcknowledged] = useState(false);
 
-    // Remember the user's last privacy / AI-usage choices for fresh
-    // top-level entries (#63), so they don't have to re-pick every time.
-    // Only consulted when there's no more-specific source: edit-mode
-    // (initialPrivacyLevel/initialAiUsage), parent inheritance (parentId),
-    // and explicit props all take precedence over these remembered
-    // values. Mirrors the localStorage pattern used by loore_auto_generate.
-    const remembersChoices = !editMode && !parentId
+    // A new top-level entry (a new thread) starts from the account's
+    // defaults, with or without craft mode: the simplified form sends
+    // them, and the full form's selectors start at them (Peter,
+    // 2026-12-14: "the account defaults are always taken in this
+    // simplified view"; "in the craft mode the visible settings should
+    // also be populated from account defaults, not from last setting
+    // used"). Nothing is remembered from an earlier entry. An edit shows
+    // the entry's own settings (initialPrivacyLevel / initialAiUsage) and a
+    // reply follows the thread it replies to (parentId, below).
+    const newEntry = !editMode && !parentId
       && !initialPrivacyLevel && !initialAiUsage;
-    // A stored value the server would refuse (a Circles picked before the
-    // option was disabled: /textmode/start takes no "circles") is ignored,
-    // so a form without the controls cannot be stuck on it.
-    const readRemembered = (key, fallback, allowed) => {
-      if (!remembersChoices) return fallback;
-      const stored = localStorage.getItem(key);
-      return stored !== null && allowed.includes(stored) ? stored : fallback;
-    };
-    // A form that hides the controls (hidePowerFeatures: no craft mode)
-    // stores nothing: the person chose nothing there, and a stored copy of
-    // the account's defaults would outlive a later change of them in
-    // Account (Peter, 2026-12-11, review of the Log's plus). Choices made
-    // in the full form are still read.
-    const storesChoices = remembersChoices && !hidePowerFeatures;
-    // Did the AI usage come from a choice stored by the full form? (For
-    // the reason shown on the audio buttons when it is None.)
-    const [aiUsageWasRemembered] = useState(() => !initialAiUsage
-      && !aiUsageFromGlobalDefault
-      && readRemembered('loore_last_ai_usage', null, REMEMBERED_AI_USAGE) !== null);
 
-    // Privacy settings state - use initial values if provided (edit mode),
-    // then remembered choice (fresh top-level entry), then user defaults
-    // from context, then hardcoded fallback.
-    // For new nodes with a parent, we'll update these after fetching the parent.
+    // Privacy: the entry's own (edit), else the parent's as the page holds
+    // it (a reply; the form's request for the parent updates it), else the
+    // account's default, else Private. An account default the Account page
+    // cannot set (Circles, only through the API) is not used: a new entry
+    // starts Private or Public, nothing else (/textmode/start refuses
+    // Circles).
     const [privacyLevel, setPrivacyLevel] = useState(
       initialPrivacyLevel
       || (!editMode && parentId && parentPrivacyLevel)
-      || readRemembered('loore_last_privacy_level',
-        // An account default the Account page cannot set (Circles, only
-        // through the API) is not used either: a new entry starts Private
-        // or Public, nothing else.
-        REMEMBERED_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null,
-        REMEMBERED_PRIVACY)
+      || (NEW_ENTRY_PRIVACY.includes(user?.default_privacy_level) ? user.default_privacy_level : null)
       || "private"
     );
-    // Fresh agentic sessions (Voice/Text) take ai_usage from the user's
-    // global default rather than the last-used value — the global setting
-    // is the user's standing AI-interaction consent. Plain journaling
-    // entries still remember the last choice.
+    // AI usage: the entry's own (edit), else the account's default, the
+    // person's standing AI-interaction consent (a reply then takes the
+    // parent's from the form's request for it), else None.
+    // While the account's Default AI usage is None a new thread starts at
+    // None (Peter, 2026-12-14: "account ai usage None means no AI requests
+    // go out"). A reply keeps its thread's setting and an edit the entry's
+    // own mark, as before: the account's None alone stops every request,
+    // and the thread works again once the account allows AI.
+    const accountOff = accountAiOff(user);
     const [aiUsage, setAiUsage] = useState(
-      initialAiUsage
-      || (aiUsageFromGlobalDefault
-            ? user?.default_ai_usage
-            : readRemembered('loore_last_ai_usage', user?.default_ai_usage, REMEMBERED_AI_USAGE))
+      (accountOff && !editMode && !parentId ? 'none' : null)
+      || initialAiUsage
+      || user?.default_ai_usage
       || "none"
     );
+    // Whether this entry's text may go to a model: its own AI usage and the
+    // account's. Every control that would start a request follows it.
+    const aiOn = aiUsage !== 'none' && !accountOff;
 
     // Has the user changed the privacy / AI usage selector themselves? From
     // then on the parent's settings arriving later (the form's request for
@@ -175,18 +160,6 @@ const NodeForm = forwardRef(
       setAiUsage(usage);
     };
 
-    // Persist choices whenever the user changes them on a fresh top-level
-    // entry, so the next Write dialog opens with the same selections.
-    useEffect(() => {
-      if (storesChoices) {
-        localStorage.setItem('loore_last_privacy_level', privacyLevel);
-      }
-    }, [privacyLevel, storesChoices]);
-    useEffect(() => {
-      if (storesChoices && !aiUsageFromGlobalDefault) {
-        localStorage.setItem('loore_last_ai_usage', aiUsage);
-      }
-    }, [aiUsage, storesChoices, aiUsageFromGlobalDefault]);
     // "Agentic Reply" — attaches the textmode system prompt (profile +
     // recent + todo + prefs as context). ON by default wherever it is
     // offered (#261: a first message without it is the weakest possible
@@ -313,8 +286,8 @@ const NodeForm = forwardRef(
     }, [parentPrivacyLevel, parentId, editMode]);
 
     // Replies under someone else's public node are public (#228): pin the
-    // STATE, not just the display — a remembered 'private' from
-    // loore_last_privacy_level must never reach the submit path. Under a
+    // STATE, not just the display — a 'private' from the account's
+    // default must never reach the submit path. Under a
     // public node of the user's own the reply starts at Public (the
     // parent's level) and the selector stays free.
     const publicParentLock = !editMode && parentPrivacy === "public"
@@ -703,7 +676,7 @@ const NodeForm = forwardRef(
         // the cap goes here too: the server splits it into parts and puts
         // the reply under the last one.
         if (useAgenticPrompt && !editMode && !uploadedFile
-            && !streamingSessionId && !parentId && aiUsage !== 'none') {
+            && !streamingSessionId && !parentId && aiOn) {
           const res = await api.post('/textmode/start', {
             content,
             privacy_level: privacyLevel,
@@ -749,7 +722,7 @@ const NodeForm = forwardRef(
           // /textmode/start), Auto-generate → LLM reply (like the
           // /nodes/<id>/llm follow-up). Replies (parentId) send neither —
           // NodeDetail fires auto-generate for those itself.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const response = await api.post(`/drafts/streaming/${streamingSessionId}/save-as-node`, {
             content,
             // The settings the form shows now, which can differ from the
@@ -811,7 +784,7 @@ const NodeForm = forwardRef(
           // creates it). A page with its own submit policy (Text mode)
           // supplies them; otherwise the form's toggles do, for top-level
           // entries only, as in the recorded branch above.
-          const topLevelWithAi = !parentId && aiUsage !== 'none';
+          const topLevelWithAi = !parentId && aiOn;
           const replyOptions = uploadReplyOptions
             ? (uploadReplyOptions({ ai_usage: aiUsage, privacy_level: privacyLevel }) || {})
             : {
@@ -909,7 +882,7 @@ const NodeForm = forwardRef(
           && !uploadedFile
           && !streamingSessionId
           && !parentId
-          && aiUsage !== 'none'
+          && aiOn
           && !useAgenticPrompt  // agentic path already fires via /textmode/start
           && response?.data?.id;
         if (shouldAutoGenerate) {
@@ -982,10 +955,13 @@ const NodeForm = forwardRef(
     // common cause is "No AI Access" — audio needs transcription, which
     // requires AI access. Surfaced as a tooltip on both buttons.
     // A new entry without the AI usage control takes it from the
-    // account's default or from a choice made with craft mode on.
-    const audioDisabledReason =
-      aiUsage === 'none' && hidePowerFeatures && remembersChoices
-        ? (aiUsageWasRemembered ? AUDIO_NEEDS_AI_CRAFT : AUDIO_NEEDS_AI_ACCOUNT)
+    // account's default, so the reason names the Account page. With the
+    // account set to None the Account page's setting is the one that
+    // matters, also in the full form (choosing Chat here would not help).
+    const audioDisabledReason = accountOff
+      ? AUDIO_NEEDS_AI_ACCOUNT
+      : aiUsage === 'none' && hidePowerFeatures && newEntry
+        ? AUDIO_NEEDS_AI_ACCOUNT
         : aiUsage === 'none'
         ? "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
         : !isOnline
@@ -1100,6 +1076,7 @@ const NodeForm = forwardRef(
             disabled={loading}
             lockPrivacy={publicParentLock}
             trainRefused={trainRefused}
+            accountAiOff={accountOff}
           />
         )}
 
@@ -1107,7 +1084,7 @@ const NodeForm = forwardRef(
             where AI is allowed. Mirrors the Craft-mode toggle visual
             from the NavBar. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -1178,7 +1155,7 @@ const NodeForm = forwardRef(
             NodeDetail's inline toggle so there's one "auto-generate
             after submit" preference across the app. */}
         {allowAgenticPrompt && !editMode && !parentId && !hidePowerFeatures
-            && aiUsage !== 'none' && (
+            && aiOn && (
           <div style={{ marginTop: '12px', marginBottom: '12px' }}>
             <button
               type="button"
@@ -1425,7 +1402,7 @@ const NodeForm = forwardRef(
                     setLoading(false);
                     setIsStreamingRecording(false);
                   }}
-                  disabled={loading || uploadedFile || aiUsage === 'none'}
+                  disabled={loading || uploadedFile || !aiOn}
                 />
                 {!hideAudioUpload && (
                   <>
@@ -1440,8 +1417,8 @@ const NodeForm = forwardRef(
                         disabled elements don't fire hover, so a title on the
                         button itself never shows (#62). */}
                     <span
-                      title={(isStreamingRecording || aiUsage === 'none' || !isOnline) ? (audioDisabledReason || undefined) : undefined}
-                      style={{ display: 'inline-flex', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'default' }}
+                      title={(isStreamingRecording || !aiOn || !isOnline) ? (audioDisabledReason || undefined) : undefined}
+                      style={{ display: 'inline-flex', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'default' }}
                     >
                       <button
                         type="button"
@@ -1456,8 +1433,8 @@ const NodeForm = forwardRef(
                           }
                           fileInputRef.current?.click();
                         }}
-                        disabled={isStreamingRecording || aiUsage === 'none' || !isOnline}
-                        style={{ padding: '8px 16px', cursor: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || aiUsage === 'none' || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || aiUsage === 'none' || !isOnline ? 'none' : 'auto' }}
+                        disabled={isStreamingRecording || !aiOn || !isOnline}
+                        style={{ padding: '8px 16px', cursor: isStreamingRecording || !aiOn || !isOnline ? 'not-allowed' : 'pointer', opacity: isStreamingRecording || !aiOn || !isOnline ? 0.35 : 1, pointerEvents: isStreamingRecording || !aiOn || !isOnline ? 'none' : 'auto' }}
                       >
                         Upload
                       </button>

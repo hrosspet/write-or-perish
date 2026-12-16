@@ -48,7 +48,7 @@ test('a blocked account: not active, the address, its data, sign out, deletion',
   expect(screen.getByText('Sign out').closest('a').getAttribute('href'))
     .toMatch(/\/auth\/logout$/);
   expect(screen.getByRole('button', { name: 'Delete my account…' })).toBeInTheDocument();
-  expect(screen.queryByText(/letting people in/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/waiting list/)).not.toBeInTheDocument();
   expect(screen.queryByText('consent card')).not.toBeInTheDocument();
   // No subscription running: nothing about it.
   expect(screen.queryByText(/subscri/i)).not.toBeInTheDocument();
@@ -80,7 +80,7 @@ test('a subscription that still runs: Stripe\'s page to cancel it', async () => 
 
 test('control: a waiting account still gets the waitlist', () => {
   renderPage({});
-  expect(screen.getByText(/letting people in/)).toBeInTheDocument();
+  expect(screen.getByText('You are on the waiting list')).toBeInTheDocument();
   expect(screen.getByText('consent card')).toBeInTheDocument();
   expect(screen.queryByText(/not active/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Download your data' })).not.toBeInTheDocument();

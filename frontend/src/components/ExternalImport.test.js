@@ -100,6 +100,47 @@ test('the clipper\'s install steps sit in a closed "For developers" disclosure',
   expect(within(clipper).getByText(/Save any open tab into your references/).closest('details')).toBeNull();
   expect(within(details).getByText(/press Connect/)).toBeInTheDocument();
   expect(within(clipper).getByRole('button', { name: 'Create token' })).toBeInTheDocument();
+  // Before the disclosure, outside it: no store install yet (the
+  // first-visit stories, 2026-12-14).
+  const store = within(clipper).getByText('The clipper is not in the Chrome Web Store yet.');
+  expect(store.closest('details')).toBeNull();
+  expect(store.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(clipper).queryByRole('link', { name: /Chrome Web Store/ })).toBeNull();
+});
+
+// The server's CLIPPER_WEB_STORE_URL (Peter, 2026-12-14), "" by default:
+// set, the card links to the store instead of saying the clipper is not
+// there, and the connect step follows the link; the developer steps stay
+// in the closed disclosure.
+describe('the clipper in the Chrome Web Store', () => {
+  const STORE = 'https://chromewebstore.google.com/detail/example';
+
+  test('an empty setting: the sentence, no link', () => {
+    mockUser = { id: 1, external_content_enabled: true, clipper_web_store_url: '' };
+    renderSources();
+    const clipper = card('Chrome clipper');
+    expect(within(clipper).getByText('The clipper is not in the Chrome Web Store yet.')).toBeInTheDocument();
+    expect(within(clipper).queryByRole('link', { name: /Chrome Web Store/ })).toBeNull();
+  });
+
+  test('set: the link to it, then the connect step; the developer steps stay folded', () => {
+    mockUser = { id: 1, external_content_enabled: true, clipper_web_store_url: STORE };
+    renderSources();
+    const clipper = card('Chrome clipper');
+    expect(within(clipper).queryByText('The clipper is not in the Chrome Web Store yet.')).toBeNull();
+    const link = within(clipper).getByRole('link', { name: 'Install the clipper from the Chrome Web Store' });
+    expect(link).toHaveAttribute('href', STORE);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.closest('details')).toBeNull();
+    const connect = within(clipper).getByText(/press Connect/);
+    expect(connect.closest('details')).toBeNull();
+    expect(link.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(clipper).getAllByText(/press Connect/)).toHaveLength(1);
+    const details = within(clipper).getByText('For developers').closest('details');
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText(/turn on Developer mode/)).toBeInTheDocument();
+    expect(connect.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
 
 test('a link to a card scrolls to it', async () => {

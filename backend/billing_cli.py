@@ -126,7 +126,7 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
     from datetime import datetime
 
     from backend.utils.subscriptions import (
-        alpha_free_month_candidates, alpha_testers, current_free_month,
+        alpha_testers, current_free_month,
         free_month_dates, grant_alpha_free_month, move_alpha_free_month,
         parse_start_date, payments_enabled, undo_alpha_free_month)
     if undo:
@@ -139,6 +139,11 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         for name, why in skipped:
             click.echo(f"  left as it is: {name} ({why})")
         return
+    # Asks whether a payment can be taken now, not whether the Beta's rules
+    # apply: the month ends in the discounted price, which needs payments
+    # (FREE_PERIODS_ENABLED alone is not enough). Its list never holds an
+    # account that came in under the Beta's rules
+    # (subscriptions.alpha_paths).
     if not payments_enabled():
         raise click.ClickException(
             "Payments are off: set PAYMENTS_ENABLED=true and restart "
@@ -201,16 +206,35 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         click.echo(f"Done: the free month of {n} account(s) moved.")
         return
 
-    users = alpha_free_month_candidates(usernames or None)
+    # Every account on "alpha" is on exactly one path (alpha_paths), and
+    # every one the month leaves out is named with why.
+    from backend.utils.subscriptions import alpha_paths
+    paths = alpha_paths(usernames or None)
+    users = paths["month"]
     click.echo(f"{len(users)} account(s) on the alpha plan get it:")
     for u in users:
         click.echo(f"  {u.username}")
     # Accounts prepared ahead of their owner that nobody has signed in to
     # are no alpha testers (#849, A.180): to the free plan, no month.
-    from backend.utils.subscriptions import prepared_alpha_accounts
-    prepared = prepared_alpha_accounts(usernames or None)
+    prepared = paths["prepared"]
     click.echo(f"{len(prepared)} prepared account(s) nobody has signed in "
-               "to move to the free plan without the month.")
+               "to move to the free plan without the month:")
+    for u in prepared:
+        click.echo(f"  {u.username}")
+    # Accounts that came in by their invitation while the Beta's rules were
+    # off: to the free plan, where their invitation's free period applies.
+    invited = paths["invited"]
+    click.echo(f"{len(invited)} account(s) that came in by their "
+               "invitation move to the free plan for their invitation's "
+               "free period, without the month:")
+    for u in invited:
+        click.echo(f"  {u.username}")
+    left_out = paths["left_out"]
+    if left_out:
+        click.echo(f"{len(left_out)} account(s) on the alpha plan are left "
+                   "as they are (set their plan by hand):")
+        for u, why in left_out:
+            click.echo(f"  {u.username}: {why}")
     already = alpha_testers(usernames or None)
     if already:
         click.echo(f"{len(already)} account(s) have this free month "
@@ -220,12 +244,13 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         return
     n = grant_alpha_free_month(users, start)
     from backend.extensions import db
-    for u in prepared:
+    for u in prepared + invited:
         u.plan = "free"
     db.session.commit()
     click.echo(f"Done: {n} account(s) moved to the free plan with this "
-               f"free month, {len(prepared)} prepared account(s) to the "
-               "free plan without it.")
+               f"free month, {len(prepared)} prepared account(s) and "
+               f"{len(invited)} invited account(s) to the free plan "
+               "without it.")
 
 
 def _ask_stripe(user):

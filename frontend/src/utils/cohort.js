@@ -53,6 +53,24 @@ export function letterPath(code) {
   return `/invitation/${encodeURIComponent(code)}`;
 }
 
+// The invitation's code when *destination* (a sign-in's return address)
+// is a letter's page, else null. The code's alphabet is the one the
+// server's letter route and the web server's location take.
+export function letterCodeOf(destination) {
+  const m = /^\/invitation\/([A-Za-z0-9_-]+)\/?(?:[?#]|$)/.exec(destination || '');
+  return m ? m[1] : null;
+}
+
+// Sign in with X for a letter: the code rides along, so that an account
+// that is not the invited one waits for the founder from its first step,
+// and the sign-in comes back to the letter. The letter's own button and
+// the sign-in card, when it was opened on the way back to a letter, both
+// go here (after rememberCohortCode, so the letter claims it on return).
+export function xSignInUrl(next, code) {
+  const backendUrl = process.env.REACT_APP_BACKEND_URL || '';
+  return `${backendUrl}/auth/login?next=${encodeURIComponent(next)}&cohort=${encodeURIComponent(code)}`;
+}
+
 // The error sentence of a refused request, as the server wrote it.
 export function errorSentence(err, fallback = 'That did not work. Try again.') {
   const data = err && err.response && err.response.data;

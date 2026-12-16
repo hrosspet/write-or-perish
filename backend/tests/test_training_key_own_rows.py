@@ -561,37 +561,23 @@ def test_a_train_owners_memory_written_in_a_chat_thread_stays_chat(app, keys):  
     assert _keys_used() == ["sk-chat"]
 
 
-def test_a_none_default_user_in_a_chat_thread_can_read_their_memory_next_turn(app, keys):  # noqa: F811
-    """Finding 3: a 'none' default must not make the memory written in a
-    thread the user set to Chat unreadable on the next turn."""
+def test_a_none_default_user_in_a_chat_thread_gets_no_reply(app, keys):  # noqa: F811
+    """Peter, 2026-12-14: "account ai usage None means no AI requests go
+    out". A thread the user set to Chat gets no reply while the account is
+    None, so nothing reaches either key. (Finding 3 checked that memory
+    written in such a thread stayed readable on the next turn; no turn
+    runs there now.)"""
     alice, system, user_node, llm_node = _train_chain("textmode")
     alice.default_ai_usage = "none"
     user_node.ai_usage = "chat"
     system.ai_usage = "chat"
     _db.session.commit()
     _set_prompt(system, "system prompt body\n{user_memory}")
-    _ScriptedProvider.reset([
-        _resp("Noting that.", tool_calls=[{
-            "id": "t1", "name": "update_artifact",
-            "input": {"kind": "memory",
-                      "updated_content": "REMEMBER THIS"}}]),
-        _resp("Noted."),
-    ])
-    generate_llm_response(_FakeSelf(), user_node.id, llm_node.id, "gpt-5",
-                          alice.id, source_mode="textmode")
-    memory = UserArtifact.latest_for(alice.id, "memory")
-    assert memory.ai_usage == "chat"
-
-    continuation = _fresh(_fresh(llm_node.id).continuation_node_id)
-    follow, reply2 = _next_turn(alice, continuation.id)
-    follow.ai_usage = "chat"
-    _db.session.commit()
-    _ScriptedProvider.reset([_resp("I remember.")])
-    generate_llm_response(_FakeSelf(), follow.id, reply2.id, "gpt-5",
-                          alice.id, source_mode="textmode")
-
-    assert "REMEMBER THIS" in _payload(0)
-    assert _keys_used() == ["sk-chat"]
+    _ScriptedProvider.reset([_resp("Noted.")])
+    result = generate_llm_response(_FakeSelf(), user_node.id, llm_node.id,
+                                   "gpt-5", alice.id, source_mode="textmode")
+    assert result["status"] == "refused"
+    assert _keys_used() == []
 
 
 def test_an_artifact_whose_placeholder_is_absent_does_not_report(app, keys, monkeypatch):  # noqa: F811

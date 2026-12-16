@@ -37,7 +37,7 @@ from backend.utils.error_privacy import (
     REPLY_NOT_STARTED_TEXT, TRANSCRIPTION_FAILED_TEXT, describe_exception,
 )
 from backend.utils.recording_ai_usage import (
-    mark_not_transcribed, may_transcribe, voice_note_content,
+    mark_not_transcribed, node_may_transcribe, voice_note_content,
 )
 
 logger = get_task_logger(__name__)
@@ -104,10 +104,11 @@ def _start_upload_reply(node, tip, model_id):
             text = UPLOAD_REPLY_SKIPPED_SPEND_CAP
         record_task_warning(node, text)
         return None
-    # Payments on and no AI replies for this account (#438).
+    # The Beta's rules on (payments on, or before the payment provider is
+    # live) and no AI replies for this account (#438).
     from backend.utils.subscriptions import (
-        ai_replies_allowed, payments_enabled, subscription_required_message)
-    if payments_enabled():
+        ai_replies_allowed, beta_rules_apply, subscription_required_message)
+    if beta_rules_apply():
         from backend.models import User
         owner = db.session.get(User, node.user_id)
         if not ai_replies_allowed(owner):
@@ -190,7 +191,7 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
         # No AI means no AI (#665): the entry may have been set to None
         # since this was queued. Asked here, right before the audio would
         # go to the provider; the audio stays with the entry.
-        if not may_transcribe(node.ai_usage):
+        if not node_may_transcribe(node):
             mark_not_transcribed(node, filename)
             db.session.commit()
             logger.info("Node %s: not transcribed, AI usage is None", node_id)

@@ -11,19 +11,19 @@ jest.mock('../api', () => ({
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { UserProvider, useUser } from './UserContext';
-import { CHOICE_KEYS, OWNER_KEY } from '../utils/deviceChoices';
+import { CHOICE_KEYS, OWNER_KEY, RETIRED_KEYS } from '../utils/deviceChoices';
 
-// Choices a browser remembers (last privacy level and AI usage, "don't show
-// again" answers, the reply switches) stay with the account that made them.
+// Choices a browser remembers ("don't show again" answers, the reply
+// switches) stay with the account that made them.
 
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function Probe() {
   const { user, loading } = useUser();
   // What a form would read on its first render with this user.
-  const privacy = localStorage.getItem('loore_last_privacy_level') || 'none';
+  const agentic = localStorage.getItem('loore_agentic_reply') || 'none';
   if (loading) return <span>loading</span>;
-  return <span>{user ? `${user.username}:${privacy}` : `nobody:${privacy}`}</span>;
+  return <span>{user ? `${user.username}:${agentic}` : `nobody:${agentic}`}</span>;
 }
 
 const loadAs = async (user) => {
@@ -41,8 +41,6 @@ const loadSignedOut = async (status = 401) => {
 };
 
 const makeChoices = () => {
-  localStorage.setItem('loore_last_privacy_level', 'public');
-  localStorage.setItem('loore_last_ai_usage', 'train');
   localStorage.setItem('loore_public_reply_ack', 'true');
   localStorage.setItem('loore_agentic_reply', 'false');
   localStorage.setItem('loore_auto_generate', 'false');
@@ -85,7 +83,7 @@ test('the same account keeps its choices over a sign-out and a new sign-in', asy
   signedOut.unmount();
 
   await loadAs({ id: 5, username: 'ann' });
-  expect(screen.getByText('ann:public')).toBeInTheDocument();
+  expect(screen.getByText('ann:false')).toBeInTheDocument();
   expect(choicesLeft()).toEqual(CHOICE_KEYS);
 });
 
@@ -105,7 +103,7 @@ describe('choices stored before their owner was recorded', () => {
   test('stay with the account that is signed in', async () => {
     makeChoices();
     await loadAs({ id: 5, username: 'ann' });
-    expect(screen.getByText('ann:public')).toBeInTheDocument();
+    expect(screen.getByText('ann:false')).toBeInTheDocument();
     expect(choicesLeft()).toEqual(CHOICE_KEYS);
     expect(localStorage.getItem(OWNER_KEY)).toBe('5');
   });
@@ -119,6 +117,36 @@ describe('choices stored before their owner was recorded', () => {
   test('are left alone when the server could not be reached', async () => {
     makeChoices();
     await loadSignedOut(503);
+    expect(choicesLeft()).toEqual(CHOICE_KEYS);
+  });
+});
+
+// A new entry's last privacy level and AI usage are no longer kept (Peter,
+// 2026-12-14: a new entry starts from the account's defaults); what an
+// earlier version left in this browser goes at the next load, signed in or
+// not, and other choices stay.
+describe('the retired last privacy level and AI usage', () => {
+  const retire = () => {
+    localStorage.setItem('loore_last_privacy_level', 'public');
+    localStorage.setItem('loore_last_ai_usage', 'train');
+  };
+  const retiredLeft = () => RETIRED_KEYS.filter((key) => localStorage.getItem(key) !== null);
+
+  test('are removed when the same account loads', async () => {
+    localStorage.setItem(OWNER_KEY, '5');
+    makeChoices();
+    retire();
+    await loadAs({ id: 5, username: 'ann' });
+    expect(retiredLeft()).toEqual([]);
+    expect(choicesLeft()).toEqual(CHOICE_KEYS);
+  });
+
+  test('are removed when nobody is signed in', async () => {
+    localStorage.setItem(OWNER_KEY, '5');
+    makeChoices();
+    retire();
+    await loadSignedOut();
+    expect(retiredLeft()).toEqual([]);
     expect(choicesLeft()).toEqual(CHOICE_KEYS);
   });
 });

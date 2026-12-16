@@ -218,6 +218,10 @@ final class AppState {
         if UIApplication.shared.isProtectedDataAvailable {
             InstallCheck.run(defaults: defaults, store: secureStore, hasEarlierData: earlierInstallData)
         }
+        // A new entry's last privacy level and AI usage, kept by earlier builds,
+        // are read no more (Peter, 2026-12-14): removed, whoever is signed in.
+        // After `InstallCheck`, which read them in `init`.
+        DeviceChoices.removeRetired(defaults: defaults)
         auth.startObservingCookies()
         #if DEBUG
         if let cookie = launch.sessionCookie {
@@ -279,6 +283,10 @@ final class AppState {
         // Which cap it is (#438): the trial's or the free month's lifts with
         // the first payment, and the texts say so.
         SpendCap.liftsWithPayment = newUser.spendBlocked && newUser.spendCapLiftsWithPayment
+        // The day it resets, for the texts the app writes itself.
+        SpendCap.liftsOn = newUser.spendBlocked ? newUser.spendCapLiftsOn : nil
+        // A free period's ceiling: the server's sentence (web `markSpendBlocked`).
+        SpendCap.freePeriodMessage = newUser.spendBlocked ? newUser.freePeriodCapMessage : nil
         applyPayments(newUser)
         syncTimezoneIfNeeded()
         fetchUpdatesIfNeeded()
@@ -358,6 +366,75 @@ final class AppState {
         user?.dataDeletion = status
     }
 
+    /// `GET /api/account/data` (#268): the deletion's state as the server has it
+    /// now. Read when Account opens, when a page's status bar shows a deletion that
+    /// is due or running, when the app comes back while one waits or runs, and
+    /// after a refused restore. One request at a time; a failure keeps the state.
+    func refreshDataDeletion() async {
+        if let running = dataDeletionRefresh {
+            await running.value
+            return
+        }
+        guard phase == .signedIn, let account = user?.id else { return }
+        let api = api
+        let task = Task { [weak self] in
+            let status: DataDeletionStatus? = try? await api.get(APIPath.accountData)
+            guard let self, let status, self.phase == .signedIn, self.user?.id == account else { return }
+            self.applyDataDeletion(status)
+        }
+        dataDeletionRefresh = task
+        await task.value
+        dataDeletionRefresh = nil
+    }
+
+    /// The app came back to the foreground: a deletion that waits or runs may
+    /// have moved on meanwhile (its date came, it finished).
+    func refreshDataDeletionIfPending() async {
+        guard user?.dataDeletion?.isPending == true else { return }
+        await refreshDataDeletion()
+    }
+
+    /// The web's `reloadUser` (`utils/dataDeletion.js`): after the content was
+    /// hidden or restored, fields of the user that describe it change too, so
+    /// the user is read again. A failure keeps the user as it is (the deletion
+    /// state is set already); a 401 signs out as anywhere.
+    func reloadUser() async {
+        guard phase == .signedIn,
+              let dashboard: DashboardResponse = try? await api.get(
+                APIPath.dashboard, query: [URLQueryItem(name: "profile", value: "0")]),
+              phase == .signedIn, dashboard.user.id == user?.id else { return }
+        replaceUser(dashboard.user)
+    }
+
+    /// The account's content was hidden or came back ("Delete all my content",
+    /// "Restore my content"): the screens that keep a list read it again, as
+    /// every page of the web does when it opens (the web's status bar reloads
+    /// the page after a restore).
+    func contentChanged() {
+        signals.post(.logChanged)
+        signals.post(.artifactsChanged)
+        signals.post(.todoChanged)
+        signals.post(.referencesChanged)
+        closeContentPages()
+    }
+
+    /// Thread and saved-reference pages open in the tabs' stacks still show what
+    /// they loaded, and no signal reloads them: they close (a web page loads anew
+    /// when it opens), so a deleted entry is not left on screen in another tab.
+    /// The page in front stays (Account after a deletion; the page whose status
+    /// bar restored). Nothing closes while a recording runs.
+    private func closeContentPages() {
+        guard !audio.recordingInProgress else { return }
+        for tab in AppTab.allCases {
+            let path = router.path(for: tab)
+            let front = tab == router.selectedTab ? path.count - 1 : -1
+            let kept = path.enumerated()
+                .filter { $0.offset == front || !$0.element.showsSavedContent }
+                .map { $0.element }
+            if kept.count != path.count { router.setPath(kept, for: tab) }
+        }
+    }
+
     /// After `DELETE /api/dashboard/x` (the web's `setUser({twitter_login:false, twitter_handle:null})`
     /// and its `reloadUser`, for the fields the Account page reads): the account no longer signs
     /// in with X, and it has an X bookmarks connection only when that was kept (#494). The
@@ -417,12 +494,41 @@ final class AppState {
     // MARK: Terms and account
 
     /// `POST /api/terms/accept`. On success the user's terms are current; an
-    /// unapproved user then sees the waitlist screen.
+    /// unapproved user then sees the waitlist screen. The user is then read
+    /// again: the server offers what it could not before the terms (an
+    /// uninvited account's free period, Peter 2026-12-11, is offered only once
+    /// they are accepted, so the first who-am-I had none and the no-subscription
+    /// screen would stay until the next launch).
     func acceptTerms() async throws {
         let _: TermsAcceptResponse = try await api.post(APIPath.termsAccept)
         user?.termsUpToDate = true
         fetchUpdatesIfNeeded()
         openLaunchRouteIfReady()
+        await loadUser()
+    }
+
+    /// An uninvited person answers the question Loore prepares for them, once
+    /// their period runs (the web's `/first-reflection`): `POST
+    /// /api/free-period/reflection` with `{mode}` makes the thread, with the
+    /// question as Loore's first message and no model call, and the app opens
+    /// it on its own screens: Voice at the record button under the question,
+    /// or the thread with its reply form. Throws a refusal (No AI, the period
+    /// not running) for the screen to say.
+    func answerFirstQuestion(byVoice: Bool) async throws {
+        let mode = byVoice ? "voice" : "text"
+        let answer: FirstQuestionAnswer = try await api.post(
+            APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
+        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+        guard let node = answer.questionNodeId else { return }
+        open(byVoice ? .voice(parentId: node, resumeLLMId: nil) : .thread(id: node, awaitLLM: nil))
+    }
+
+    /// The question's "Not now": `POST /api/free-period/question/dismiss`; it
+    /// is not shown again, and the app opens.
+    func skipFirstQuestion() async throws {
+        let answer: FirstQuestionAnswer = try await api.post(
+            APIPath.freePeriodQuestionDismiss, json: .object([:]))
+        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
     }
 
     /// First letters (#849): the dialog's "Start the N days",
@@ -475,6 +581,8 @@ final class AppState {
     /// `lastWaiting`). Nil until the first answer; a list never waits for it.
     private(set) var gleanWaiting: [String: String]?
     @ObservationIgnored private var gleanWaitingTask: Task<Void, Never>?
+    /// The `GET /api/account/data` under way (`refreshDataDeletion`).
+    @ObservationIgnored private var dataDeletionRefresh: Task<Void, Never>?
 
     /// Asks for the lines again (when a Glean control with a choice appears, and
     /// when its list opens). One request at a time; a failed one keeps the last answer.
@@ -592,6 +700,20 @@ final class AppState {
         resetSessionState(unsentAudio: .delete(account: account))
     }
 
+    /// Sign out everywhere (A.153) was answered: the server ended every sign-in
+    /// of the account, this phone's too, and the share sheet's tokens with them.
+    /// The app forgets its session as a Logout does and shows the sign-in
+    /// screen. The phase changes before anything waits, so answers still in
+    /// flight (401s) do not start a second sign-out. Recorded audio not yet on
+    /// the server stays on the phone and is sent when the same account signs in
+    /// again, as after any sign-in the server ended (`signOutLocally`): the
+    /// question was about other devices, not about that audio.
+    func signedOutEverywhere() async {
+        resetSessionState(unsentAudio: .keep)
+        shareSignIn.forget()
+        await auth.clearLocalSession()
+    }
+
     /// Forget everything local without calling the server: the server refused
     /// the sign-in (a 401), or the person left the restore question. Recorded
     /// audio not yet on the server stays on the phone and is sent when the same
@@ -631,6 +753,8 @@ final class AppState {
         subscriptionBannerMessage = nil
         APIError.paymentsEnabled = false
         SpendCap.liftsWithPayment = false
+        SpendCap.liftsOn = nil
+        SpendCap.freePeriodMessage = nil
         pendingUpdates = nil
         updatesFetched = false
         gleanWaitingTask?.cancel()
@@ -713,11 +837,16 @@ final class AppState {
 
     /// Marks the session as capped and shows the banner (web `notifySpendBlocked`),
     /// for cost actions refused before they start. An answer that saved the
-    /// writing but skipped the reply passes which cap it is (#438); a press
-    /// refused here passes nothing and keeps what is known.
-    func notifySpendBlocked(liftsWithPayment: Bool? = nil) {
+    /// writing but skipped the reply passes which cap it is (#438, a free
+    /// period's with its sentence) and the day it resets; a press refused
+    /// here passes nothing and keeps what is known.
+    func notifySpendBlocked(liftsWithPayment: Bool? = nil, liftsOn: Date? = nil, freePeriodMessage: String? = nil) {
         spendCapped = true
-        if let liftsWithPayment { SpendCap.liftsWithPayment = liftsWithPayment }
+        if let liftsWithPayment {
+            SpendCap.liftsWithPayment = liftsWithPayment
+            SpendCap.freePeriodMessage = freePeriodMessage
+        }
+        if let liftsOn { SpendCap.liftsOn = liftsOn }
         if spendCapBannerMessage == nil { spendCapBannerMessage = APIError.spendCapFallbackMessage }
     }
 
@@ -726,5 +855,16 @@ final class AppState {
     func notifySubscriptionRequired(_ message: String? = nil) {
         subscriptionRequired = true
         subscriptionBannerMessage = message ?? subscriptionBannerMessage ?? APIError.defaultSubscriptionMessage
+    }
+}
+
+extension AppRoute {
+    /// A page that shows the account's entries or saved references as it loaded
+    /// them (a thread, a reference): closed after the content is deleted or restored.
+    var showsSavedContent: Bool {
+        switch self {
+        case .thread, .reference: return true
+        default: return false
+        }
     }
 }

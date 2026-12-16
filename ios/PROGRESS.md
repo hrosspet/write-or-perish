@@ -113,7 +113,7 @@ ios/Loore/Features/Write/       NodeFormView/NodeFormModel, DraftAutosaver, Priv
                                 FieldLabel, LabeledPillToggle), WritingDialogs, TextModeView (+WriteNewEntrySheet)
 ios/Loore/Features/Proposals/   ProposalParser (ProposalInline.js port), ProposalCard (compact in threads, roomy on Voice)
 ios/Loore/Features/Log/         LogView
-ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult)
+ios/Loore/Features/Search/      SearchView (+SearchSnippet, SearchResult, SearchResponse), KeywordSearchModel
 ios/Loore/Features/Voice/       M3: VoiceView (+VoiceVisuals), MiniPlayerView, VoiceSettingsSection,
                                 NodeAudioButtons (SpeakerButton, DownloadAudioButton), StreamingMicButton
 ios/Loore/Features/Workspace/   WorkspaceView (Artifacts tab root; document switched in place), ArtifactsNavRow,
@@ -546,7 +546,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 28a | `/confirm-account-deletion` | `ConfirmAccountDeletionView` (paste sheet on Account) | deviation | the link is pasted, as for `/confirm-email` (#269) |
 | 28b | `/account-restore`, `/account-deleted` | `AccountRestoreView`, `AccountDeletedView` (root screens) | parity | the restore question follows a sign-in by link or X (#269) |
 | 29 | `/node/:id` (member) | `ThreadView` | deviation | iOS menus, narrower indents (Deviations, M2); visitors sign in first |
-| 29a | `/node/:id` admin extras | — | **gap** | `SemanticNeighbors` rail and read rerun controls not built (admin only) |
+| 29a | `/node/:id` admin extras | — | **gap** | read rerun controls not built (admin only); the web's `SemanticNeighbors` rail was removed 2026-12-15 (A.209) |
 | 30 | `/admin` | authenticated web view (More, admins) | parity | opened M5 as a non-admin (signed in, data refused); unseen as an admin |
 | 31 | `/@username` | Safari view (More → My public page) | parity | the page is public; Safari has no session |
 | 32 | `/@user/:slug` | member: `ThreadView` (M5); else Safari view | parity | checked M5 |
@@ -728,7 +728,10 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   landing; then the user reloads (Account) or the card refreshes (Import). "Paste the link" for an email
   confirmation is added to the pending-email notice and the waitlist (design §4.6); the confirmation shows in a
   sheet. "Sign out and use the other account" signs out (the link is pasted again after signing in). The default
-  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control.
+  privacy menu has no disabled "Circles (coming soon)" row. The model picker is M2's full-width control. Sign out
+  everywhere's row says "Logout in More signs out only this phone." (web: "…in the menu… only this browser."), and
+  it keeps the phone's unsent recorded audio for the account's next sign-in (A.193). "Delete all my content"'s
+  dialog is a sheet, as "Delete my account"'s is.
 - **Import**: native file picker; a JSON candidate counts as an array when its first non-blank byte is `[`
   and its last `]` (not parsed whole); files above 200 MB are refused before upload ("This file is larger than
   200 MB, the most Loore accepts in one upload."; ChatGPT keeps the web's 413 text); a confirm that hits nginx's
@@ -763,7 +766,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   intentions (fixture render only), `{quote_ext:N}` bubbles in a thread.
 - Real X OAuth (Connect X; only the immediate local landing was seen), X bookmarks connect and sync.
 - Admin: the web view is built but unseen as an admin (user 5 is not one; admin pages show other users'
-  data). Not built: the admin rerun controls and the `SemanticNeighbors` rail.
+  data). Not built: the admin rerun controls.
 - Glean (#475): built against #473/#474's API and seen in the simulator against canned answers only (the
   local backend runs `main`); the Voice glean, the Live Activity's Glean button and the ⋯ menu entry need
   the device and staging checklists.
@@ -1761,3 +1764,132 @@ already.
 - Unit tests 1,365 (19 new; 5 skip without their inputs): `PinnedFormActionsTests`, `SubscriptionTests.testTheFreePeriodInTheSubscriptionRow`, `FreePeriodTests` (the
   notice, the ended screen, the letter, the complete reflection), `AccountSwitchesTests.testOnTheIPhoneSavingPagesMeansTheShareSheet`,
   `AccountDeletionTests` (the date, the section sentence), `AppRouteTests` (the terms link).
+
+## Three parts of the web's Account page: Sign out everywhere, Delete all my content, Background tasks (2026-12-13, A.193)
+
+The web's Account page had three parts the iPhone's lacked. The rule: the phone apps mirror the web, with the web's
+sentences. Branch `feat/ios-account-parts`, on `fix/free-period-offer-wording`. No server change: every route was
+there (`POST /auth/sign-out-everywhere`, `GET`/`DELETE /api/account/data`, `POST /api/account/data/restore`,
+`PUT /api/dashboard/user {profile_both_providers}`), and the user already carried `data_deletion`,
+`profile_both_providers` and `profile_provider`. No price anywhere.
+
+- **Sign out everywhere** (A.153; `AccountModel` "Sign out everywhere", `SignOutEverywhereDialog`). A "Signed-in
+  devices" row after X, as on the web: "Sign out everywhere…" asks first with the web dialog's title, two paragraphs,
+  "Sign out everywhere" (accent) and Cancel; Cancel or a tap outside sends nothing. Confirmed, the app posts `{}` as
+  JSON (the server refuses any other body), and only a 2xx answer signs this phone out
+  (`AppState.signedOutEverywhere`): the session state is reset first (answers still in flight cannot start a second
+  sign-out), the share sheet's token is forgotten (the server revoked it with the sign-ins, A.171), and the stored
+  session is cleared as at Logout (`AuthService.clearLocalSession`); the sign-in screen shows. A refusal stays in the
+  dialog with the server's words, else the web's "Could not sign out everywhere. Please try again."; a redirect counts
+  as a failure (the route answers JSON); a 401 signs out the app's usual way. Recorded audio that has not reached Loore
+  stays on the phone and is sent when the same account signs in again, as after any sign-in the server ended
+  (`UnsentAudio.keep`); Logout deletes it after asking (#763), but this question is about other devices.
+  Deviation: the row's second sentence names the phone's Logout, "Logout in More signs out only this phone." (web:
+  "Logout in the menu signs out only this browser.").
+- **Delete all my content** (#268; `DeleteContent.swift`). The web's section above "Delete my account" (anchor
+  `delete-data`) with its states and sentences: nothing waiting (the description, and after a finished deletion its date
+  and, when it removed the X connection, the X steps), the content hidden and restorable ("Your content is deleted.",
+  the date, "Restore my content"; when something was written since, the web's paragraph and the button again), waiting
+  but not restorable, running, failed. The state is read again when the page opens (`GET /api/account/data`).
+  "Delete all my content…" opens the web dialog as a sheet, as "Delete my account" is: every paragraph of the web's
+  (the "since your content was deleted" variant with the one new date and ", instead of <old date>" when the day
+  differs; the X note when X is connected), "To confirm, type your username, **name**.", the field, and "Delete all my
+  content" with the web's subline, in the error colour with the destructive role, disabled until the username matches
+  (case and surrounding spaces aside; an empty username never matches); the keyboard's Done is the web's Enter, under
+  the same gate. "Keep my content" and a swipe down send nothing; the sheet cannot be swiped away while the request
+  runs. The request is `DELETE /api/account/data {"confirm": "<typed, trimmed>"}`; nothing is sent before the username
+  matches. Success: the sheet closes, the section shows the server's state, asked again it says the web's "What you
+  wrote since is deleted too. You can restore all of it until …", the user is read again (the web's `reloadUser`,
+  `AppState.reloadUser`), and the Log, artifacts, todo and References read their lists again
+  (`AppState.contentChanged`). A failure keeps the sheet with the server's words, else "Could not delete your content.
+  Please try again."; when the earlier deletion started meanwhile (`already_running`) the user is read again so the
+  section says so. Restore: `POST /api/account/data/restore`, then "Your content is restored." or the server's words,
+  else "Could not restore your content. Please try again.".
+- **The status bar on every other page** (web `DataDeletionBanner`): while a deletion waits or runs, every page of a
+  tab but Account shows "CONTENT DELETED" (or "DELETING YOUR CONTENT"), the web's sentence and, while it can be
+  restored, "Restore my content", with a failed restore's words under it. It stands at the top of each page, in the
+  same inset as the free period's line (`PageTopNotices` in `TabStack`), above it as on the web; on the web's
+  `--accent-subtle`.
+- **Background tasks** (#599; `AccountModel` "Background tasks"). After Default model, as on the web: a select with
+  "Anthropic and OpenAI" and "<provider> only" (`profile_provider`; "your default model's provider" without one), "Not
+  answered yet" shown and not offered until the user answers (no answer is not a no), the web's helper with ", as it
+  does until you answer." before an answer. A change sends `PUT /api/dashboard/user {profile_both_providers}` and the
+  answer replaces the user; a failure says "Couldn't save your answer. Please try again." and the select keeps the saved
+  answer. Not here: the web's both-providers question itself (on opening Loore, after a model change, after an import).
+- `ChoiceButton` takes a `role`. Anchors: `sign-out-everywhere`, `background-tasks`, `delete-data`. Test identifiers:
+  `account.signOutEverywhere`, `signOutEverywhere.confirm` / `.cancel` / `.error`, `account.backgroundTasks`,
+  `deleteContent.open` / `.confirmField` / `.confirm` / `.keep` / `.restore` / `.error` / `.message`,
+  `dataDeletion.notice` / `.restore` / `.error`.
+- Review of PR 904: an app kept in memory past the deletion's date offered a restore that no longer exists. Now
+  neither the bar nor the section offers "Restore my content" from the server's `purge_at` on
+  (`DataDeletionStatus.restorable(at:)`, `isDue(at:)`); past it both say the web's "being deleted forever now". The
+  state is read again (`AppState.refreshDataDeletion`, one request at a time) when Account opens, when a bar shows a
+  deletion that is due or running, when the app returns to the foreground while one waits or runs, and after any
+  refused restore, whose line is the server's words ("There is nothing to restore." for `not_scheduled`); when that
+  read ends the bar, the words come as a toast. After a deletion or a restore, thread and saved-reference pages left
+  open in the tabs close (`AppState.contentChanged`; no signal reloads a thread page), except the page in front, and
+  nothing closes while a recording runs. Four tests more in `DeleteContentTests` (22), run alone.
+- Tests: `AccountPartsTests.swift`, 29 new (`SignOutEverywhereTests` 6, `BackgroundTasksTests` 5,
+  `DeleteContentTests` 18: every state and sentence, the confirmation gate, the requests, success, failures, 401),
+  against stubbed answers. Unit tests 1,399 (5 skip without their inputs), all passing on an iPhone 17 simulator
+  (iOS 26.3). Not run against a backend (the deletion is never sent to a server), not drawn, not on a phone.
+
+## Keyword search: Search further (Peter, 2026-12-04, A.150)
+
+Keyword search (admins only) read every entry of the account on each request and each keystroke; on a large archive
+a request took longer than the server allows, and the sheet then said "No results found". The server now scans newest first and stops
+when the page is full, after a time budget, or at the end, and says how far it looked (the backend half of this PR).
+The app follows it in Keyword mode only; search by meaning is unchanged.
+
+- Starting: a keyword search starts from the keyboard's Search key (`.onSubmit` of `search.field`), never while
+  typing and not when a date changes. No words and no dates: back to the empty state, which reads "Tap Search to
+  search your entries" ("... your references" on the References page). Search by meaning keeps its 300 ms debounce
+  and "Type to search ...".
+- `KeywordSearchModel` (`Features/Search/KeywordSearchModel.swift`) holds the keyword state; `SearchView` draws it.
+  A search captures its words, dates and scope (`Request`); "Search further" sends them again with
+  `cursor=<next_cursor>` and no `page`. A newer search, a mode switch and closing the sheet cancel the request in
+  flight (task cancellation, which cancels the `URLSession` call), and an older search's answer, first page or
+  continuation, is ignored (a generation number). A cancelled request shows nothing. A mode switch clears both
+  modes' results.
+- Nothing loads by itself: the old "Show more" auto-load on appear is gone. Under the results:
+  - "Searched back to Mar 12, 2026" (`LooreDateFormat.date`, absolute form) and the button "Search further", which
+    appends; while it runs it reads "Searching..." and is disabled. An answer without `searched_back_to` keeps the
+    previous date; with none at all the line reads "Searched some of your entries" ("references").
+  - No results yet and not at the end: "Nothing yet. Searched back to Mar 12, 2026." and "Search further".
+  - At the end: "Searched everything" and no button; with no results at all only "No results found", the one place
+    a keyword scan says it.
+  - Rows the server could not read (`unreadable`, summed over the answers): one quiet line "N entries could not be
+    read." ("1 entry", "references").
+  - A failed request: "Search failed. Try again." in place of the results for the first request; under the kept
+    results for a continuation, with "Search further" enabled to try again.
+- A search by dates only (no words) is not a scan on the server (no `exhausted`; it still has a total): it keeps
+  "Show more (x of y)", now on a tap only. A scan answer never shows "Show more".
+- `SearchResponse` decodes `exhausted` (optional; its presence marks a scan answer), `next_cursor`,
+  `searched_back_to` and `unreadable` (0 when absent), each tolerantly, so the old answer shape still decodes.
+- What an older build shows: it reads `total`, which the server now sets to the number of results in the answer,
+  so its "Show more" never appears and it never auto-loads: it shows the first answer only (the results the first
+  20 s found, or "No results found" if they found none even though older entries were not searched). It still
+  searches 300 ms after typing stops.
+- `SearchView(scope:keyword:)`: a test can draw a given keyword model.
+- Test identifiers: `search.status`, `search.further`, `search.unreadable`, `search.failed`.
+- Tests: `KeywordSearchTests.swift` (`KeywordSearchDecodingTests`: a scan answer, an exhausted one with nulls, the
+  old shape, odd values, a semantic answer; `KeywordSearchModelTests`: nothing searched before Submit, the first
+  answer, "Search further" with the cursor and the captured parameters, the button while it runs, the end, "No
+  results found" only at the end, "Nothing yet", the line without a date, failures of the first request and of a
+  continuation, `unreadable` summed, a newer search ignoring an older answer and a continuation in flight, a
+  cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
+  `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
+  backend and not on a phone.
+
+## Sign-in help card (2026-12-15, A.204)
+
+Under Sign in with X the two notes are now behind one line, `SignInView.helpLine`
+"Trouble signing in?" (Peter: the notes were a wall of text). A tap opens them in a
+card drawn as the web letter's note card (`.loore-link-preview`: card surface,
+hairline border, radius 8, shadow, the reading serif at 1rem, placed below the line or
+above it as `LinkPreviews` places it), over the whole screen so a tap anywhere else
+closes it. VoiceOver reads the card first, then a Close element; the escape gesture
+closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
+`SignInHelpTests` (draws closed and open, light and dark, to
+`TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
+`M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).

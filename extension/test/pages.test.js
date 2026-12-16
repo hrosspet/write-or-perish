@@ -76,6 +76,17 @@ test('Options: another instance moves the References link with it', async () => 
   assert.strictEqual($('referencesLink').href, 'https://loore.org/references#clipper');
 });
 
+test("Options links the clipper's privacy page on loore.org, the page the store listing names", async () => {
+  const { window, errors } = await openPage('options.html', 'options.js');
+  assert.deepStrictEqual(errors, []);
+  const privacy = [...window.document.querySelectorAll('a')]
+    .find((a) => a.textContent === 'Privacy');
+  assert.ok(privacy, 'a Privacy link');
+  assert.strictEqual(privacy.href, 'https://loore.org/clipper-privacy');
+  assert.strictEqual(privacy.target, '_blank');
+  assert.match(read('store/listing.md'), /https:\/\/loore\.org\/clipper-privacy/);
+});
+
 test('Options: Save keeps the stored token', async () => {
   const { window, writes, errors } = await openPage('options.html', 'options.js');
   window.document.getElementById('save').click();

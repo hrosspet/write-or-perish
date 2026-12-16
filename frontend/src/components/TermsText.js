@@ -271,4 +271,8 @@ function TermsText({ agreeSentence = true }) {
   );
 }
 
+// The section title's and the body text's styles, for the other public
+// text pages (pages/ClipperPrivacyPage), so they read like this one.
+export { sectionTitle as termsSectionTitleStyle, text as termsTextStyle };
+
 export default TermsText;

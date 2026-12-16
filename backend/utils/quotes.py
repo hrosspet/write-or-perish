@@ -449,7 +449,8 @@ def reference_markers_kept(user_id):
     return kept
 
 
-def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict]]:
+def get_quote_data(node_ids: List[int], user_id: int,
+                   for_model: bool = False) -> Dict[int, Optional[dict]]:
     """
     Fetch node data for the given IDs, checking access permissions.
 
@@ -463,11 +464,18 @@ def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict
         returned with `"deleted": True` and no content; the resolver
         renders these as `[Quoted node deleted]` rather than the privacy
         "not accessible" string.
+
+        *for_model*: the text is being built for a model (resolve_quotes'
+        block_ai_none). Only then does an entry carry ``owner_ai_off``:
+        its owner's account is set to None (Peter, 2026-12-14: the
+        account's None also holds for its entries when someone else asks
+        in the same thread). A route's answer never carries it: another
+        person's account setting is theirs.
     """
     from backend.models import Node
     from backend.utils.privacy import (
         author_gone, can_user_access_node, can_user_view_tombstone,
-        owner_hidden, shown_ai_usage,
+        node_owner_id, owner_hidden, owners_without_ai, shown_ai_usage_to,
     )
 
     result = {}
@@ -492,7 +500,8 @@ def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict
                     "user_id": None if gone else node.user_id,
                     "created_at": iso_utc(node.created_at),
                     "node_type": node.node_type,
-                    "ai_usage": shown_ai_usage(node),
+                    "ai_usage": shown_ai_usage_to(
+                        node, user_id, use_request_viewer=False),
                 }
             else:
                 result[node_id] = None
@@ -506,9 +515,14 @@ def get_quote_data(node_ids: List[int], user_id: int) -> Dict[int, Optional[dict
                 "user_id": node.user_id,
                 "created_at": iso_utc(node.created_at),
                 "node_type": node.node_type,
-                # Chat at most where Train is refused (#689).
-                "ai_usage": shown_ai_usage(node),
+                # Chat at most where Train is refused (#689); None to a
+                # reader while the owner's account is None.
+                "ai_usage": shown_ai_usage_to(
+                    node, user_id, use_request_viewer=False),
             }
+            if for_model:
+                result[node_id]["owner_ai_off"] = bool(
+                    owners_without_ai({node_owner_id(node)}))
         else:
             result[node_id] = None
 
@@ -580,7 +594,7 @@ def resolve_quotes(
         return content, []
 
     # Fetch all quoted nodes
-    quote_data = get_quote_data(quote_ids, user_id)
+    quote_data = get_quote_data(quote_ids, user_id, for_model=bool(block_ai_none))
     resolved_ids = []
 
     def replace_quote(match):
@@ -608,7 +622,8 @@ def resolve_quotes(
                 return f"[Quoted node deleted: node {node_id}]"
 
         # AI usage check: block content from nodes that don't permit AI usage
-        if block_ai_none and data.get("ai_usage") == "none":
+        if block_ai_none and (data.get("ai_usage") == "none"
+                              or data.get("owner_ai_off")):
             return f"[Quote #{node_id}: AI usage not permitted by author]"
 
         # Cycle detection

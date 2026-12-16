@@ -7,7 +7,9 @@ an account without (no subscription yet, a free period not started), one
 waiting for approval, one the admin blocked. It says the levels' monthly
 amounts and currency from the server's settings, the free days and the
 address to ask for a lower price, and nothing about any account. While
-PAYMENTS_ENABLED is off it answers as an address the app does not have.
+the Beta's rules are off (PAYMENTS_ENABLED and FREE_PERIODS_ENABLED both
+off) it answers as an address the app does not have; the page before the
+payment provider is live is tested in test_free_period_without_payments.py.
 
 Built on the real app (its before_request gates decide who reaches the
 route), as test_free_period_gate.py does.
@@ -29,7 +31,11 @@ EXPECTED = {
     "contact_email": "info@loore.org",
     # The fixture has COHORT_V1 on: letters exist on this server.
     "letters": True,
-    "uninvited_without_card": False,
+    # UNINVITED_FREE_PERIOD off (the default): a person without a letter
+    # joins the waiting list first.
+    "open_sign_up": False,
+    # The fixture has payments on: a payment can be taken.
+    "payments_open": True,
 }
 
 
@@ -84,29 +90,42 @@ def test_the_numbers_follow_the_settings(app):
         "free_days": 10,
         "contact_email": "prices@example.org",
         "letters": True,
-        "uninvited_without_card": False,
+        "open_sign_up": False,
+        "payments_open": True,
     }
 
 
-def test_the_kinds_of_free_days_follow_the_switches(app, monkeypatch):
-    # Letters off on this server: the page says nothing about them.
+def test_the_kinds_of_free_days_follow_the_switches(app):
+    """Peter, 2026-12-14: no card trial. Free days exist only with letters
+    (COHORT_V1): without them the page has none to name (free_days 0).
+    ``open_sign_up`` is UNINVITED_FREE_PERIOD with COHORT_V1 and payments
+    on: a person without a letter is let in at sign-up; off, they join the
+    waiting list first. The same free days either way."""
+    from backend.utils.free_period import open_sign_up
+    c = _signed_out(app)
+    # Letters off on this server: no free days, nothing about letters.
     app.config["COHORT_V1"] = False
-    body = _signed_out(app).get("/api/pricing").get_json()
-    assert body["letters"] is False
-    assert body["uninvited_without_card"] is False
-    # The uninvited sign-up's free period (#883) sets its hook.
+    body = c.get("/api/pricing").get_json()
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (False, False, 0)
+    app.config["UNINVITED_FREE_PERIOD"] = True
+    assert c.get("/api/pricing").get_json()["open_sign_up"] is False
+    # Letters on, the switch off: the waiting list.
     app.config["COHORT_V1"] = True
-    monkeypatch.setattr(
-        "backend.utils.free_period.uninvited_free_days_without_card",
-        lambda config=None: True)
-    body = _signed_out(app).get("/api/pricing").get_json()
-    assert body["letters"] is True
-    assert body["uninvited_without_card"] is True
-
-
-def test_no_source_offers_uninvited_free_days_yet(app):
-    from backend.utils.free_period import uninvited_free_days_without_card
-    assert uninvited_free_days_without_card(app.config) is False
+    app.config["UNINVITED_FREE_PERIOD"] = False
+    assert open_sign_up(app.config) is False
+    body = c.get("/api/pricing").get_json()
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (True, False, 14)
+    # The switch on: let in at sign-up.
+    app.config["UNINVITED_FREE_PERIOD"] = True
+    assert open_sign_up(app.config) is True
+    body = c.get("/api/pricing").get_json()
+    assert (body["letters"], body["open_sign_up"], body["free_days"]) == \
+        (True, True, 14)
+    # Payments off: never (and the route answers 404 then).
+    app.config["PAYMENTS_ENABLED"] = False
+    assert open_sign_up(app.config) is False
 
 
 def test_the_discounted_price_is_not_in_it(app):

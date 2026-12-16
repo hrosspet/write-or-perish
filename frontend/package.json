@@ -17,7 +17,7 @@
     "react-dom": "^19.2.1",
     "react-icons": "^5.5.0",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^6.28.0",
+    "react-router-dom": "^7.18.7",
     "react-scripts": "5.0.1",
     "remark-gfm": "^4.0.1",
     "web-vitals": "^2.1.4"
@@ -54,7 +54,8 @@
       "^unist-util-visit-parents/do-not-use-color$": "<rootDir>/node_modules/unist-util-visit-parents/lib/color.node.js",
       "^#minpath$": "<rootDir>/node_modules/vfile/lib/minpath.browser.js",
       "^#minproc$": "<rootDir>/node_modules/vfile/lib/minproc.browser.js",
-      "^#minurl$": "<rootDir>/node_modules/vfile/lib/minurl.browser.js"
+      "^#minurl$": "<rootDir>/node_modules/vfile/lib/minurl.browser.js",
+      "^react-router/dom$": "<rootDir>/node_modules/react-router/dist/development/dom-export.js"
     }
   }
 }

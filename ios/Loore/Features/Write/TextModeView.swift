@@ -53,7 +53,6 @@ struct TextModeView: View {
         let craft = app.capabilities.craftMode
         var config = NodeFormConfig(parentId: nil, hidePowerFeatures: !craft, hideAudioUpload: !craft,
                                     placeholder: "Type what's on your mind…")
-        config.aiUsageFromGlobalDefault = true
         let fromGleanCard = glean
         config.submitOverride = { [app] submission in
             try await Self.submit(submission, app: app, glean: fromGleanCard)
@@ -71,8 +70,9 @@ struct TextModeView: View {
     static func submit(_ s: NodeFormSubmission, app: AppState, glean: Bool = false,
                        defaults: UserDefaults = .standard) async throws -> NodeFormResult {
         let glean = glean && app.capabilities.gleanEnabled
-        if !s.aiUsage.allowsAI {
-            app.toasts.show("Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
+        if !s.aiUsage.allowsAI || AccountAI.off(app.user?.defaultAIUsage) {
+            app.toasts.show(AccountAI.off(app.user?.defaultAIUsage) ? AccountAI.offMessage
+                            : "Turning off auto-generate. AI usage on some nodes is turned off.", duration: 8)
             if let sid = s.streamingSessionId {
                 let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object([
                     "content": .string(s.content), "privacy_level": .string(s.privacy.rawString),
@@ -100,7 +100,9 @@ struct TextModeView: View {
                                                                     json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
@@ -113,7 +115,9 @@ struct TextModeView: View {
         app.signals.post(.nodeCreated(answer.userNodeId))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }
@@ -143,7 +147,9 @@ struct TextModeView: View {
 /// simplified view without the privacy, ai usage, agentic reply, and
 /// auto-generate … The choices should be prefilled as they are prefilled now")
 /// those four controls are hidden and the entry is sent with the values they
-/// would show: the same `NodeFormModel` fills them in either way.
+/// would show: the same `NodeFormModel` fills them in either way. Privacy and
+/// AI usage are the account's defaults in both (Peter, 2026-12-14), never the
+/// last values used.
 struct WriteNewEntrySheet: View {
     var craftMode = true
     @Environment(AppState.self) private var app

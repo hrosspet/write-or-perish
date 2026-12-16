@@ -11,6 +11,8 @@ from typing import Optional
 from flask_login import current_user
 from sqlalchemy import and_, func, or_, select
 
+from backend.utils.review_account import is_test_account
+
 
 class PrivacyLevel(str, Enum):
     """Privacy level controlling who can access a node."""
@@ -506,42 +508,77 @@ def node_train_licence_clause(node_model):
     )
 
 
-def speech_allowed(entity) -> bool:
-    """Whether text-to-speech may send *entity*'s text to the speech model.
+def speech_owner(entity):
+    """The account *entity* belongs to, for its speech: the person a
+    model's reply was written for (``human_owner_id``), else the row's
+    user."""
+    owner_id = (getattr(entity, "human_owner_id", None)
+                or getattr(entity, "user_id", None))
+    if owner_id is None:
+        return getattr(entity, "user", None)
+    from backend.extensions import db
+    from backend.models import User
+    return db.session.get(User, owner_id)
+
+
+def _speech_refusal(entity, requester=None):
+    """Why new speech of *entity* may not be made: "row" (its own
+    ai_usage), "account" (the account of whoever asks, or of the owner
+    when the owner asks), "owner" (the owner's account, someone else
+    asking), or None when it may."""
+    if hasattr(entity, "ai_usage") and entity.ai_usage not in AI_ALLOWED:
+        return "row"
+    if requester is not None and not account_allows_ai(requester):
+        return "account"
+    owner = speech_owner(entity)
+    if not account_allows_ai(owner):
+        if requester is None or owner is None or owner.id == requester.id:
+            return "account"
+        return "owner"
+    return None
+
+
+def speech_allowed(entity, requester=None) -> bool:
+    """Whether text-to-speech may send *entity*'s text to the speech model
+    now, i.e. whether NEW speech may be made (Peter, 2026-12-14: "account
+    ai usage None means no AI requests go out. Already created AI content
+    should be able to be viewed / heard").
 
     - A row that has an ai_usage (entries, a model's replies, profile
-      versions) is spoken only when its ai_usage lets AI read it, the rule
-      the speaker icon applies on the web and in the app. A reply is never
-      generated where AI may not read (llm_nodes.reply_refusal), so a
-      reply marked 'none' was imported that way or set by its owner, and
-      is not spoken either.
-    - Rows without an ai_usage (saved references) have no setting of
-      their own: the owner's account decides (``account_allows_ai``), so
-      a reference of an account whose Default AI usage is None is not
-      spoken. ``speech_refused_message`` gives the matching sentence.
+      versions) is spoken only when its ai_usage lets AI read it. A reply
+      is never generated where AI may not read (llm_nodes.reply_refusal),
+      so a reply marked 'none' was imported that way or set by its owner.
+    - The account the row belongs to must allow AI (``account_allows_ai``;
+      for a model's reply the person it was written for). A saved
+      reference has no setting of its own, so this alone decides for it.
+    - *requester*, the account asking for the speech (it is billed to
+      them), must allow AI too: an account set to None sends nothing.
 
     Speech that already exists is not affected: callers check this only
-    before generating new speech."""
-    if not hasattr(entity, "ai_usage"):
-        return account_allows_ai(getattr(entity, "user", None))
-    return entity.ai_usage in AI_ALLOWED
+    before generating new speech, and serving a stored file sends nothing
+    to a provider. ``speech_refused_message`` gives the matching
+    sentence."""
+    return _speech_refusal(entity, requester) is None
 
 
 SPEECH_REFUSED_MESSAGE = (
     "AI usage is set to none here, so no speech can be generated.")
-# A saved reference has no AI usage of its own: the account's Default AI
-# usage refused it. The clients turn the speaker off as for an entry set
-# to None, and show their own copy of this text where a tap would still
-# ask for new speech (web SpeakerIcon, iOS ListenFailure).
+# The account's Default AI usage refused it (the account asking, or the
+# owner's own). The clients turn the speaker off where nothing is stored,
+# and show their own copy of this text where a tap would still ask for new
+# speech (web SpeakerIcon, iOS ListenFailure).
 SPEECH_REFUSED_ACCOUNT_MESSAGE = (
     "Your Default AI usage is set to None, so no speech can be generated. "
     "You can change it in Account settings.")
 
 
-def speech_refused_message(entity) -> str:
-    """The sentence for a refused ``speech_allowed(entity)``: the row's
-    own setting, or for a saved reference the account's."""
-    if not hasattr(entity, "ai_usage"):
+def speech_refused_message(entity, requester=None) -> str:
+    """The sentence for a refused ``speech_allowed(entity, requester)``:
+    the account's when the asking account's setting refused it, else the
+    row's. Another person's account refusing it gives the row's sentence
+    too, the answer for an entry marked None, so a reader learns nothing
+    of that account."""
+    if _speech_refusal(entity, requester) == "account":
         return SPEECH_REFUSED_ACCOUNT_MESSAGE
     return SPEECH_REFUSED_MESSAGE
 
@@ -553,8 +590,91 @@ def account_allows_ai(user) -> bool:
     only when they are queued, because the setting can change in between.
 
     Switching the account does not change existing rows, so jobs also
-    check each row's own ``ai_usage``."""
-    return user is not None and user.default_ai_usage in AI_ALLOWED
+    check each row's own ``ai_usage``.
+
+    A review account (the level "test", utils/review_account) never
+    allows AI, whatever ``default_ai_usage`` holds (Peter, 2026-12-15:
+    "has no AI usage and can't turn it on")."""
+    if user is None or is_test_account(user):
+        return False
+    return user.default_ai_usage in AI_ALLOWED
+
+
+def node_owner_id(node):
+    """The account a node's AI usage answers to: its human owner (for a
+    model's reply, the person it was written for), else its author,
+    except a model's reply without a human owner (no person's setting)."""
+    owner = getattr(node, "human_owner_id", None)
+    if owner:
+        return owner
+    if getattr(node, "node_type", None) == "llm":
+        return None
+    return getattr(node, "user_id", None)
+
+
+def owners_without_ai(owner_ids):
+    """The ids among *owner_ids* whose account's Default AI usage is None
+    (one query). The account's None also holds for its entries when
+    someone else asks in the same thread (Peter, 2026-12-14)."""
+    ids = {i for i in owner_ids if i}
+    if not ids:
+        return set()
+    from backend.extensions import db
+    from backend.models import User
+    from backend.utils.system_accounts import SYSTEM_USERNAMES
+    # Not counted here: an account in its deletion grace period, whose
+    # nodes a thread already holds as "deleted" notices without their text
+    # (#269; shown_as_deleted, and a continuation refuses an owner who
+    # started deleting after the thread was read: llm_completion
+    # ._turn_still_readable), and the system accounts (Loore's polls; the
+    # placeholders a purge leaves).
+    return {uid for (uid,) in db.session.query(User.id).filter(
+        User.id.in_(ids), ~User.default_ai_usage.in_(AI_ALLOWED),
+        User.deleted_at.is_(None), ~User.username.in_(SYSTEM_USERNAMES))}
+
+
+def _request_viewer_id():
+    """The signed-in user of the current request, or None (no request,
+    or signed out)."""
+    from flask import has_request_context
+    if not has_request_context():
+        return None
+    try:
+        if current_user and current_user.is_authenticated:
+            return current_user.id
+    except Exception:  # noqa: BLE001 - no login manager in this context
+        return None
+    return None
+
+
+def _owner_ai_off_for_request(owner_id):
+    """owners_without_ai for one owner, remembered for the request (a
+    thread view asks once per author)."""
+    from flask import has_request_context, request
+    if not has_request_context():
+        return bool(owners_without_ai({owner_id}))
+    memo = request.environ.setdefault("loore.owner_ai_off", {})
+    if owner_id not in memo:
+        memo[owner_id] = bool(owners_without_ai({owner_id}))
+    return memo[owner_id]
+
+
+def shown_ai_usage_to(row, viewer_id=None, use_request_viewer=True):
+    """The AI usage a reader is shown for *row* (a node): its own mark
+    (shown_ai_usage) to its owner; to anyone else, None while the owner's
+    account is set to None (Peter, 2026-12-14). A refusal for such an
+    entry is the one for an entry marked None, so the mark a reader sees
+    must not tell the two apart. Nothing stored changes. *viewer_id*: the
+    reader; by default the signed-in user of the request."""
+    shown = shown_ai_usage(row)
+    if viewer_id is None and use_request_viewer:
+        viewer_id = _request_viewer_id()
+    owner = node_owner_id(row)
+    if owner is None or owner == viewer_id or shown not in AI_ALLOWED:
+        return shown
+    if _owner_ai_off_for_request(owner):
+        return AIUsage.NONE.value
+    return shown
 
 
 PREFILL_REFUSAL_CODES = ("ai_opt_out", "prefill_declined")

@@ -129,7 +129,6 @@ final class ShareOutcomeTests: XCTestCase {
         let saved = outcome(201, #"{"created":true,"source":"web_clip","truncated":false,"text_missing":false}"#)
         XCTAssertEqual(saved, .saved(textMissing: false, tweet: false))
         XCTAssertTrue(saved.isSaved)
-        XCTAssertFalse(saved.offersOpenLoore)
         XCTAssertEqual(saved.headline, "Saved to References")
         XCTAssertNil(saved.sentence)
     }
@@ -155,11 +154,12 @@ final class ShareOutcomeTests: XCTestCase {
         XCTAssertEqual(filled.sentence, "The text is in now.")
     }
 
-    func testSignedOutOffersLoore() {
+    /// The sentence says what to do in Loore; the sheet has no button that opens
+    /// the app (Peter, 2026-12-14), only Close.
+    func testSignedOutSaysWhatToDoInLoore() {
         for answer in [outcome(401, #"{"error":"invalid_token"}"#), outcome(401, ""), outcome(403, "{}")] {
             XCTAssertEqual(answer, .signedOut)
             XCTAssertFalse(answer.isSaved)
-            XCTAssertTrue(answer.offersOpenLoore)
             XCTAssertEqual(answer.headline, "Not saved")
             XCTAssertEqual(answer.sentence,
                            "Loore on this iPhone isn't signed in for sharing. Open Loore, sign in if it asks, then share again.")
@@ -180,7 +180,6 @@ final class ShareOutcomeTests: XCTestCase {
     func testNoSubscription() {
         let answer = outcome(402, #"{"error":"no_subscription","message":"This account has no active subscription yet."}"#)
         XCTAssertEqual(answer, .noSubscription)
-        XCTAssertTrue(answer.offersOpenLoore)
         XCTAssertEqual(answer.sentence,
                        "Loore can't save this while the account has no subscription. Open Loore to see why.")
     }
@@ -188,7 +187,6 @@ final class ShareOutcomeTests: XCTestCase {
     func testLooresOwnWordsForARefusal() {
         let notALink = outcome(400, #"{"error":"That is not a link Loore can open","code":"not_a_link"}"#)
         XCTAssertEqual(notALink, .refused("That is not a link Loore can open."))
-        XCTAssertFalse(notALink.offersOpenLoore)
         let limit = outcome(429, #"{"error":"You saved many links in the last hour. Try again later.","code":"too_many_saves"}"#)
         XCTAssertEqual(limit.sentence, "You saved many links in the last hour. Try again later.")
         XCTAssertEqual(outcome(400, #"{"error":"content is required"}"#), .refused("content is required."))
@@ -208,7 +206,6 @@ final class ShareOutcomeTests: XCTestCase {
         XCTAssertEqual(ShareOutcome.of(error: URLError(.cancelled)), .failed)
         XCTAssertEqual(ShareOutcome.nothingToSave.sentence,
                        "There is no web link in what you shared. Loore saves pages and links.")
-        XCTAssertFalse(ShareOutcome.nothingToSave.offersOpenLoore)
     }
 }
 

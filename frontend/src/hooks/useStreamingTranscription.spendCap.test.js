@@ -57,7 +57,7 @@ test('a 402 from init never opens the mic and returns to idle with a toast', asy
   expect(mockStartRecording).not.toHaveBeenCalled();
   expect(result.current.sessionState).toBe('idle');
   expect(mockAddToast).toHaveBeenCalledTimes(1);
-  expect(mockAddToast.mock.calls[0][0]).toMatch(/monthly usage limit/);
+  expect(mockAddToast.mock.calls[0][0]).toMatch(/monthly limit on AI use/);
   expect(onError).toHaveBeenCalledTimes(1);
   expect(onError.mock.calls[0][0].spendCapped).toBe(true);
 });

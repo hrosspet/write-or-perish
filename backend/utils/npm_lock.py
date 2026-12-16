@@ -5,14 +5,16 @@ dependency check (backend/utils/dependency_check.py).
 - Ships to browsers: every package reachable from the app's own
   dependencies (``dependencies`` and ``optionalDependencies`` of
   frontend/package.json) through the lock's dependency graph, except the
-  build tool (BUILD_TOOL_ROOTS) and what is reachable only through it. A
+  build tool (BUILD_TOOL_ROOTS), the test libraries (TEST_TOOL_ROOTS) and
+  what is reachable only through them. A
   dependency is resolved the way Node resolves it: from the folder of the
   package that needs it, through each enclosing ``node_modules`` folder up
   to the top one. A package reachable both from an app dependency and from
-  the build tool ships. So does every installed copy of a package the
+  the build tool or a test library ships. So does every installed copy of
+  a package the
   build tool writes into every bundle (ALWAYS_SHIPPED), wherever it is.
 - Build tooling: every other package of the lock (the build tool's tree,
-  devDependencies, entries marked ``dev``).
+  the test libraries' trees, devDependencies, entries marked ``dev``).
 - Left out: entries that are not registry packages: the root (the app
   itself), links (a folder of this repository), entries without a version
   (bundled inside another package) and entries resolved from git or a
@@ -35,6 +37,15 @@ WEB_LOCK = REPO_DIR / "frontend" / "package-lock.json"
 # server; none of its own code ships to browsers. A package it shares
 # with an app dependency still counts as shipping.
 BUILD_TOOL_ROOTS = ("react-scripts",)
+# HEURISTIC: the test libraries, by name. Create React App lists them in
+# ``dependencies``, but only the tests import them; none of their code
+# ships to browsers (the first-visit stories, 2026-12-14). Counted as the
+# build tool is, without editing frontend/package.json. A package one of
+# them shares with an app dependency still counts as shipping.
+TEST_TOOL_ROOTS = ("@testing-library/dom", "@testing-library/jest-dom",
+                   "@testing-library/react", "@testing-library/user-event")
+# What never starts what ships, and is never entered on the way.
+NOT_SHIPPED_ROOTS = BUILD_TOOL_ROOTS + TEST_TOOL_ROOTS
 # HEURISTIC: packages always counted as shipping, by name, although only
 # the build tool brings them in: it writes their code into every bundle
 # (the bundler's module loader and runtime, the compiler's helpers and
@@ -127,7 +138,7 @@ def _dependency_names(entry, fields):
 def _shipped_paths(packages, app):
     """{lock path: the app dependency it is reached from} of every
     package reachable from the app dependencies *app*, breadth first, the
-    build tool never entered."""
+    build tool and the test libraries never entered."""
     shipped = {}
     queue = deque((_resolve(packages, [], name), name) for name in app)
     while queue:
@@ -136,7 +147,7 @@ def _shipped_paths(packages, app):
             continue
         entry = packages[path]
         if not isinstance(entry, dict) or entry.get("link") \
-                or _registry_name(path, entry) in BUILD_TOOL_ROOTS:
+                or _registry_name(path, entry) in NOT_SHIPPED_ROOTS:
             continue
         shipped[path] = via
         segments = _segments(path)
@@ -155,7 +166,7 @@ def parse(package, lock):
         raise UnreadableLock("frontend/package-lock.json has no packages "
                              "map (lockfileVersion 2 or 3 is needed)")
     app = [n for n in _dependency_names(package, APP_DEPENDENCY_FIELDS)
-           if n not in BUILD_TOOL_ROOTS]
+           if n not in NOT_SHIPPED_ROOTS]
     shipped_paths = _shipped_paths(packages, app)
 
     shipped, everything, via = set(), set(), {}

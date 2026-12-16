@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../api";
 import { formatDay } from "../utils/subscription";
+import { formatMonthDay } from "../utils/date";
 
 // The invite on the Account page (#439). It sits here and nowhere else: no
 // reminders, no counts, no names (Peter, 2026-10-02/09). One personal
@@ -74,11 +75,14 @@ const WEEK_EFFECTS = {
   kept: " Your week is kept and added when you subscribe.",
 };
 
-// "1 December": the day the next month's invite comes (UTC).
+// While the server lets nobody without a letter in at sign-up
+// (UNINVITED_FREE_PERIOD off; Peter, 2026-12-14), the invite's friend
+// waits too; the server says so (friend_waits).
+export const FRIEND_WAITS_TEXT = "For now, a friend who signs up joins the waiting list.";
+
+// "December 1": the day the next month's invite comes (UTC).
 function dayAndMonth(isoDay) {
-  const d = new Date(`${isoDay}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDay;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" });
+  return formatMonthDay(`${isoDay}T00:00:00Z`, { fallback: isoDay, timeZone: "UTC" });
 }
 
 export default function InviteSection() {
@@ -152,8 +156,11 @@ export default function InviteSection() {
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
         {weekly ? ` When they make their first payment, you both get a free week.${weekEffect}` : ""}
-        {hasCredit ? " When they make their first payment, you both get a discount on your next payment." : ""}
+        {hasCredit ? " When they make their first payment, you both get a free week." : ""}
       </div>
+      {state && state.friend_waits && (
+        <div style={textStyle}>{FRIEND_WAITS_TEXT}</div>
+      )}
       {invite ? (
         <>
           <div style={{ ...textStyle, marginTop: "10px" }}>
@@ -203,9 +210,7 @@ export default function InviteSection() {
       ) : null}
       {error && <div role="status" style={{ ...helperStyle, color: "var(--error, #c0392b)" }}>{error}</div>}
       <div style={helperStyle}>
-        {weekly
-          ? "Your friend signs up as anyone does. You'll get a note when the free week arrives."
-          : "Your friend signs up as anyone does. You'll get a note when the credit arrives."}
+        Your friend signs up as anyone does. You'll get a note when the free week arrives.
       </div>
     </div>
   );

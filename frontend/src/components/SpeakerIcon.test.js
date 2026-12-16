@@ -40,6 +40,10 @@ let mockResolveChapters;
 // Stored speech the /audio route answers with (null: none), and every
 // POST made.
 let mockStoredTtsUrl = null;
+// A stored recording the /audio route answers with (null: none).
+let mockStoredOriginalUrl = null;
+// The server's refusal of the next POST (null: it is accepted).
+let mockPostRefusal = null;
 const mockPosts = [];
 jest.mock('../api', () => ({
   get: (url) => {
@@ -47,20 +51,30 @@ jest.mock('../api', () => ({
       // The chapters request is still in flight while the chunks arrive.
       return new Promise((resolve) => { mockResolveChapters = resolve; });
     }
-    if (url.endsWith('/audio') && mockStoredTtsUrl) {
-      return Promise.resolve({ status: 200, data: { tts_url: mockStoredTtsUrl } });
+    if (url.endsWith('/audio') && (mockStoredTtsUrl || mockStoredOriginalUrl)) {
+      return Promise.resolve({
+        status: 200,
+        data: { tts_url: mockStoredTtsUrl, original_url: mockStoredOriginalUrl },
+      });
     }
     return Promise.resolve({ status: 404, data: {} });
   },
   post: (url) => {
     mockPosts.push(url);
+    if (mockPostRefusal) {
+      const err = new Error('Request failed with status code 403');
+      err.response = { status: 403, data: { error: mockPostRefusal } };
+      return Promise.reject(err);
+    }
     return Promise.resolve({ status: 202, data: {} });
   },
 }));
 
 import React from 'react';
 import { render, fireEvent, act } from '@testing-library/react';
-import SpeakerIcon, { REFERENCE_SPEECH_REFUSED_TEXT } from './SpeakerIcon';
+import SpeakerIcon, {
+  ACCOUNT_SPEECH_REFUSED_TEXT, REFERENCE_SPEECH_REFUSED_TEXT, ROW_SPEECH_REFUSED_TEXT,
+} from './SpeakerIcon';
 import { playErrorSound } from '../utils/errorSound';
 
 const chunk = (i) => ({
@@ -103,12 +117,13 @@ test('a profile streams with chapters from its own route', async () => {
   expect(mockAudio.updateChapters).toHaveBeenCalledWith(9, 'profile', chapters);
 });
 
-// AI usage 'none': no new speech for an entry, a model's reply or a profile
-// version (the server refuses it as well, speech_allowed).
+// AI usage 'none' and nothing stored: no new speech for an entry, a
+// model's reply or a profile version (the server refuses it as well,
+// speech_allowed).
 test.each([
   [{ nodeId: 5 }],
   [{ profileId: 9 }],
-])('the icon is off where AI usage is none (%o)', (ids) => {
+])('the icon is off where AI usage is none and nothing is stored (%o)', (ids) => {
   const { getByRole } = render(
     <SpeakerIcon {...ids} content="text" aiUsage="none" />);
   expect(getByRole('button')).toBeDisabled();
@@ -175,6 +190,103 @@ describe('a saved reference follows the account', () => {
     await act(async () => { fireEvent.click(getByRole('button')); });
     expect(mockPosts).toEqual([]);
     expect(mockAddToast).toHaveBeenCalledWith(REFERENCE_SPEECH_REFUSED_TEXT, 6000);
+  });
+});
+
+// Peter, 2026-12-14: "account ai usage None means no AI requests go out.
+// Already created AI content should be able to be viewed / heard". Speech
+// or a recording already stored plays with the entry or the account set to
+// None; new speech is never asked for there.
+describe('stored audio plays where no new speech may be made', () => {
+  beforeEach(() => { mockPosts.length = 0; });
+  afterEach(() => {
+    mockUser = mockDefaultUser;
+    mockStoredTtsUrl = null;
+    mockStoredOriginalUrl = null;
+    mockPostRefusal = null;
+    mockPosts.length = 0;
+    mockAudio.loadAudio.mockClear();
+    mockAddToast.mockClear();
+  });
+
+  test.each([
+    ['an entry', { nodeId: 5 }, 'node'],
+    ['a profile version', { profileId: 9 }, 'profile'],
+  ])('%s set to none with stored speech plays it', async (_what, ids, type) => {
+    mockStoredTtsUrl = 'https://loore.test/media/n/tts.mp3';
+    const { getByRole } = render(
+      <SpeakerIcon {...ids} content="# Kept" aiUsage="none" hasTts />);
+    expect(getByRole('button')).not.toBeDisabled();
+    expect(getByRole('button')).toHaveAttribute('title', 'Play audio');
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    await act(async () => { mockResolveChapters({ status: 200, data: { chapters: [] } }); });
+    expect(mockAudio.loadAudio).toHaveBeenCalledWith(
+      expect.objectContaining({ url: mockStoredTtsUrl, type }));
+    expect(mockPosts).toEqual([]);
+  });
+
+  test('an entry set to none with a stored recording plays it', async () => {
+    mockStoredOriginalUrl = 'https://loore.test/media/n/original.mp4';
+    const { getByRole } = render(
+      <SpeakerIcon nodeId={5} content="note" aiUsage="none" hasRecording />);
+    expect(getByRole('button')).not.toBeDisabled();
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockAudio.loadAudio).toHaveBeenCalledWith(
+      expect.objectContaining({ url: mockStoredOriginalUrl, type: 'node' }));
+    expect(mockPosts).toEqual([]);
+  });
+
+  test('an account set to None plays the stored speech of a Chat entry', async () => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    mockStoredTtsUrl = 'https://loore.test/media/n/tts.mp3';
+    const { getByRole } = render(
+      <SpeakerIcon nodeId={5} content="# Kept" aiUsage="chat" hasTts />);
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    await act(async () => { mockResolveChapters({ status: 200, data: { chapters: [] } }); });
+    expect(mockAudio.loadAudio).toHaveBeenCalledWith(
+      expect.objectContaining({ url: mockStoredTtsUrl }));
+    expect(mockPosts).toEqual([]);
+  });
+
+  test.each([
+    ['an entry', { nodeId: 5 }],
+    ['a profile version', { profileId: 9 }],
+  ])('an account set to None: %s with nothing stored is off, nothing is sent', async (_what, ids) => {
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    const { getByRole } = render(<SpeakerIcon {...ids} content="text" aiUsage="chat" />);
+    expect(getByRole('button')).toBeDisabled();
+    expect(getByRole('button')).toHaveAttribute('title', 'TTS disabled — No AI access');
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual([]);
+  });
+
+  test('the stored speech is gone (or only part was made): the reason is said, nothing is sent', async () => {
+    const { getByRole, unmount } = render(
+      <SpeakerIcon nodeId={5} content="text" aiUsage="none" hasTts />);
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual([]);
+    expect(mockAddToast).toHaveBeenCalledWith(ROW_SPEECH_REFUSED_TEXT, 6000);
+    unmount();
+
+    mockAddToast.mockClear();
+    mockUser = { voice_mode_enabled: true, default_ai_usage: 'none' };
+    const again = render(<SpeakerIcon nodeId={6} content="text" aiUsage="chat" hasTts />);
+    await act(async () => { fireEvent.click(again.getByRole('button')); });
+    expect(mockPosts).toEqual([]);
+    expect(mockAddToast).toHaveBeenCalledWith(ACCOUNT_SPEECH_REFUSED_TEXT, 6000);
+  });
+
+  test("a refusal the page could not foresee shows the server's words", async () => {
+    mockPostRefusal = 'AI usage is set to none here, so no speech can be generated.';
+    const { getByRole } = render(
+      <SpeakerIcon nodeId={5} content="text" aiUsage="chat" isPublic />);
+    await act(async () => { fireEvent.click(getByRole('button')); });
+    expect(mockPosts).toEqual(['/nodes/5/tts']);
+    expect(mockAddToast).toHaveBeenCalledWith(mockPostRefusal, 6000);
+  });
+
+  test('the reference text is the account text', () => {
+    expect(REFERENCE_SPEECH_REFUSED_TEXT).toBe(ACCOUNT_SPEECH_REFUSED_TEXT);
   });
 });
 

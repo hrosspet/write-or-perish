@@ -21,7 +21,7 @@ struct StreamingMicButton: View {
         let state = controller?.state ?? .idle
         let interrupted = controller?.isInterrupted == true
         let idleOffline = !online && state == .idle
-        let disabled = model.loading || model.uploadedFile != nil || model.aiUsage == .off
+        let disabled = model.loading || model.uploadedFile != nil || !model.aiOn
         let blocked = disabled || idleOffline || state == .initializing || state == .finalizing
 
         VStack(alignment: .leading, spacing: 4) {

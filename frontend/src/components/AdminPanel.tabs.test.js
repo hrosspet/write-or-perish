@@ -108,6 +108,17 @@ test('Subscriptions has its address while payments are on', async () => {
   expect(screen.getByText('subscriptions-content')).toBeInTheDocument();
 });
 
+test('before the payment provider is live there is no Subscriptions tab', async () => {
+  // The Beta's rules apply (payments_enabled) but no payment can be taken
+  // (payments_open false): the subscriptions, discount codes and
+  // referrals live at the payment provider, and their routes answer 404.
+  mockUser = { ...mockUser, payments_enabled: true, payments_open: false };
+  await renderAt('/admin/subscriptions');
+  expect(shownTab()).toBe('Users');
+  expect(screen.queryByRole('button', { name: 'Subscriptions' })).toBeNull();
+  expect(mockGet).not.toHaveBeenCalledWith('/admin/subscriptions');
+});
+
 test('a press on a tab changes the address, and Back returns', async () => {
   await renderAt('/admin');
   await press('Cohorts');

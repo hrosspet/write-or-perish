@@ -8,6 +8,17 @@ struct WelcomeView: View {
     @State private var writing = false
     @State private var importing = false
 
+    static let welcomeQuestion = "What brought you to Loore — and what are you hoping to find here?"
+
+    /// The first-entry card's question: for a person who signed up uninvited
+    /// (Peter, 2026-12-11), the question Loore asks them first once their free
+    /// period runs, the server's words; else the welcome question.
+    static func firstEntryPrompt(_ freePeriod: FreePeriodState?) -> String {
+        guard let freePeriod, freePeriod.uninvited else { return welcomeQuestion }
+        let text = (freePeriod.question?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? welcomeQuestion : text
+    }
+
     /// The greeting's sentence (web `welcomeIntro`); with the Beta's wording
     /// (the user's `beta_wording`) it says Beta instead of alpha.
     static func introText(betaWording: Bool) -> String {
@@ -21,7 +32,7 @@ struct WelcomeView: View {
             VStack(spacing: 0) {
                 hero
                 card(eyebrow: "Your first entry",
-                     prompt: "What brought you to Loore — and what are you hoping to find here?") {
+                     prompt: Self.firstEntryPrompt(app.user?.freePeriod)) {
                     CTAButton(title: "Start writing") { writing = true }
                         .accessibilityIdentifier("welcome.startWriting")
                     Text("You can type or record a voice note — whatever feels natural.")

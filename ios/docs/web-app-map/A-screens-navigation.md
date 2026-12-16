@@ -253,7 +253,7 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - Fetch: `GET /nodes/{id}`; 404/403 → "This entry isn't shared with you. It may be private, or it may have been deleted."; other → "Error fetching node details."; `GET /nodes/{id}/resolve-quotes` when content has `{quote:ID}`/`{quote_ext:ID}`. Scrolls to the focal node once.
 - Layout top→bottom:
   1. Row: H2 **"Thread"** + top-right controls column (owner, `ai_usage ≠ none`, not a public thread): **Voice Mode** (mic icon; `POST /voice/from-node/{id} {model}` → `/voice?resume=…&parent=…` or `/voice?parent=…`), **Relevant tweets / Read / Read further** (admin; `POST /read/from-node/{id}`), **Auto-generate** pill (craft only; `localStorage.loore_auto_generate`).
-  2. `SemanticNeighbors` (admin-only, fixed right panel on ≥1200px).
+  2. (The admin-only `SemanticNeighbors` right panel was removed on 2026-12-15, A.209.)
   3. Ancestors as `Bubble`s (left-aligned).
   4. Focal node card: `bg-card`, 1px border + **3px `accent` left border**, radius 10, padding 1.8rem 2rem; kebab (owner): Edit / Delete; system-prompt nodes show "{prompt_title} v{n} · Profile v{n} · TODO v{n}"; content via `MarkdownBody`/`QuotedContent`; `ProposalInline` for proposals; read-reply extras (`ReadWindowLine`, `FeedPicks`, `ReadReplyTail`); "▸ Actions taken (n)" expander listing tool calls with links (`/todo`, `/artifacts/{kind}`, `/share`, `/node/{ref}`).
   5. Footer: `NodeFooter` + pin (`POST|DELETE /nodes/{id}/pin`; tooltips "Pin to the top of your public page" etc.), `SpeakerIcon` (TTS), `DownloadAudioIcon`.
@@ -341,16 +341,16 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 
 #### Login `/login` — `components/LoginPage.js`
 - Card (max 400, radius 12, `bg-card`, shadow `0 16px 60px rgba(0,0,0,.3)`), wordmark above, grain + gradient backdrop, fade-in 1s.
-- "Welcome back" / "Sign in to continue your lore". Error line in `accent`. **Sign in with X** (X logo). Note: "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account." Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
+- "Sign in to Loore" / "With X, or with a link sent to your email." (PR 910, 2026-12-14; before: "Welcome back" / "Sign in to continue your lore"). Error line in `accent`. **Sign in with X** (X logo). Line "Trouble signing in?" (2026-12-15; before: the note itself), a button drawn as the letter's notes; hover, keyboard focus, a click or a tap opens the letter's note card (`LinkPreviews`) with "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account."; Escape or a press elsewhere closes it. Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
 
 #### Vision / Why Loore / How To — `pages/VisionPage.js`, `WhyLoorePage.js`, `HowToPage.js`
 - Static long-form content with `Fade` reveals and `CtaButton`s ("Join the Alpha →" to `/login?returnUrl=%2F`, "Read the full vision →"). Vision sections: Effortless *journaling*, AI that helps you *see yourself*, Your lore becomes an *offering*, Find your *people* (Intention Market). How To: "The Basics" tips (◇◈✦⬡◆▣ glyphs) + workflow cards (Daily prioritization, Walk-and-reflect, Chat with your archive, Import and discover) with step chips joined by →. No API calls.
 
 #### Alpha thank-you `/alpha-thank-you` — `pages/AlphaThankYouPage.js`
-- Logged out → `/landing`. "You're part of this now." + thank-you paragraph.
+- Logged out → `/landing`. "You are on the waiting list" + "Loore is open by invitation for now. We will write to you when a place opens." (no email address: "… Sign in again later to see whether a place has opened."; PR 883, 2026-12-14; before: "You're part of this now." + a thank-you paragraph).
 - Email card: form "GET NOTIFIED" (no email & nothing pending, or editing) → `POST /dashboard/email {email}` (one request at a time); pending card ("We sent a confirmation link to {pending}. Open it to finish — until then we have no way to reach you." / expired variant) with **Send it again** / **Send a new link** and **Use a different address** (+ "Keep {pending}"), hint "Nothing after a few minutes? Check the spelling. An address that already signs in to Loore can't be added here."
 - `PrefillConsentCard` ("WHILE YOU WAIT"): only X-login users with no answer; "Start from what you've already written?" + **Yes, seed from my tweets** / **Not now** → `PUT /dashboard/user {prefill_consent:'yes'|'no'}`.
-- "WHAT HAPPENS NEXT" 01/02/03 list; italic closing line; "Read the vision →".
+- "WHAT HAPPENS NEXT" 01/02 list (the step "We'll send you an email when your spot opens up. It shouldn't be long." removed by PR 883); italic closing line; "Read the vision →".
 
 #### Public page `/@username` — `pages/PublicSharePage.js`
 - `GET /share/public/{username}` → `{username, shares[] {id, public_node_id, permalink, share_type, content, published_at, pinned}, canonical}`. Shell max 640px. H1 username; cards (type eyebrow, markdown, date, pin icon); tap → thread. Empty "{username}'s public entries will appear here as they share thoughts with Loore." Not found "Nothing here."
@@ -405,7 +405,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 - **UserContext** `{user, loading, error, setUser}`. One `GET /dashboard?profile=0` on mount (the user without the profile); no refetch on focus, interval or after actions (pages merge server responses with `setUser`). After load: `markSpendBlocked()` if `spend_blocked`; `PATCH /dashboard/timezone {timezone}` when the browser tz differs, then patches `user.timezone`. No login/logout methods (both are full-page navigations).
   User fields (from `GET /dashboard` → `user`, same shape from `PUT /dashboard/user` → `user`): `id, username, accepted_terms_at, terms_up_to_date, approved, email, is_admin, plan, voice_mode_enabled, craft_mode, preferred_model, profile_generation_task_id, profile_batch_pending, default_privacy_level, default_ai_usage, twitter_login, twitter_handle, pending_email, pending_email_expired, prefill_consent, prefilled_handle, timezone, spend_blocked, share_v1_enabled, share_v1_available, public_sharing_enabled, external_content_available, external_content_enabled`. Without `profile=0` the response also carries `latest_profile` (ProfilePage requests it that way); since #481 it carries no thread cards. Email endpoints return `{email, pending_email, pending_email_expired}` merged via `utils/emailState`.
-  Feature gates keyed on user fields: `approved` (everything), `terms_up_to_date` (TermsModal), `is_admin` (Admin, Read card, Relevant tweets, SemanticNeighbors, keyword search, read rerun), `share_v1_enabled` (Commons, Share card, My public page, public-reply/sharing UI), `craft_mode` (power features), `voice_mode_enabled` (TTS speaker/download on private content), `external_content_enabled` (clipper card), `twitter_login` (PrefillConsentCard, Remove email).
+  Feature gates keyed on user fields: `approved` (everything), `terms_up_to_date` (TermsModal), `is_admin` (Admin, Read card, Relevant tweets, keyword search, read rerun), `share_v1_enabled` (Commons, Share card, My public page, public-reply/sharing UI), `craft_mode` (power features), `voice_mode_enabled` (TTS speaker/download on private content), `external_content_enabled` (clipper card), `twitter_login` (PrefillConsentCard, Remove email).
 - **ThemeContext** `{theme, setTheme, toggleTheme}`, `'dark'` default. Initial value from `<html data-theme>` set by a pre-paint script in `public/index.html`: `localStorage.loore_theme` if `light|dark`, else `prefers-color-scheme: light` → light. `setTheme` writes `localStorage` and the attribute. Tokens switch via `[data-theme="light"]`. No "system" option once the user toggles.
 - **ToastContext** — §4.2.
 - **AudioContext** — global playback (voice map covers it).
@@ -423,7 +423,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 ### 4.5 Client-side persisted preferences (per device, not synced)
 
-`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_last_privacy_level`, `loore_last_ai_usage`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`).
+`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`). `loore_last_privacy_level` and `loore_last_ai_usage` are retired (2026-12-14: a new entry starts from the account's defaults) and removed at each load.
 
 ---
 
@@ -477,7 +477,7 @@ Literal colours outside the tokens: overlays `rgba(0,0,0,0.7)` (dialogs), `rgba(
 - CTA (`CtaButton`): outline `accent`, square corners, padding 14px 36px, .95rem 400, tracking .06em, trailing "→" that shifts 3px on hover; hover `accent-subtle` + `0 0 30px accent-glow`, lift 1px.
 - Shadows: dropdown `0 8px 32px rgba(0,0,0,.4)`; toast/player `0 4px 20px rgba(0,0,0,.3)`; search `0 24px 80px rgba(0,0,0,.5)`; login card `0 16px 60px rgba(0,0,0,.3)`; hovered Home card `0 12px 48px rgba(0,0,0,.35), 0 0 40px accent-glow`; hovered Bubble `0 4px 24px rgba(0,0,0,.3)`.
 - Z-order: nav 1000, nav dropdown 1001, dialogs 1000–1100, search 1100, drawer 1100/1101, floating player 9998, toasts & spend banner 9999, Terms 10000.
-- Breakpoints: 640 (`useIsMobile`, Landing), 480 (login card padding, feed picks), 412 and 340 (NavBar squeeze), 1200 (SemanticNeighbors panel).
+- Breakpoints: 640 (`useIsMobile`, Landing), 480 (login card padding, feed picks), 412 and 340 (NavBar squeeze).
 - Brand assets in `public/`: `loore-logo-transparent.svg` (nav, Voice card), `loore-logo.svg/png`, `apple-touch-icon.png`, `android-chrome-192/512`, `og-image.png`.
 
 ### 5.4 Motion
@@ -537,7 +537,7 @@ Screens with no tests: Home, NodeDetail, Voice, Write, Profile, Todo, Artifacts,
 8. Unapproved users get a ⋮ menu with only About + Logout, and cannot switch theme.
 9. Vestigial bits: `loore_profile_started` has listeners but no dispatcher; `?fresh=1` on `/voice` is ignored, and `?x_connect=` on `/references` only opens the X card; the PermalinkRoute comment still says `/u/:username/:slug`.
 10. The Commons nav link and Share card are gated on `share_v1_enabled` (env flag AND user opt-in); Share and Commons render "Not available." for users without it.
-11. Read / "Relevant tweets" / SemanticNeighbors / keyword search are admin-only surfaces inside core screens.
+11. Read / "Relevant tweets" / keyword search are admin-only surfaces inside core screens.
 
 ## 8. Main risks for a native port (this area)
 

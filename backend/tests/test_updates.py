@@ -406,6 +406,33 @@ class TestPolls:
         assert polls[0]["draft_terms"] == {
             "model": "Test Model", "data_source": "recent_window"}
 
+    def test_a_draft_names_the_model_that_wrote_it(self, app, client):
+        # "Drafted by" names the stored model (the first-visit stories,
+        # 2026-12-14), by the name the apps show, not the model a new
+        # draft would use now (draft_terms).
+        poll = Poll(question="?", model_id="test-model")
+        _db.session.add(poll)
+        _db.session.commit()
+        user = User.query.filter_by(username="tester").first()
+        resp = PollResponse(poll_id=poll.id, status="draft",
+                            generated_by="test-model", user_id=user.id)
+        resp.set_content("AI draft")
+        _db.session.add(resp)
+        _db.session.commit()
+        got = client.get("/api/updates").get_json()["polls"][0]
+        assert got["response"]["generated_by"] == "test-model"
+        assert got["response"]["generated_by_name"] == "Test Model"
+        # A model no longer offered: its id, as draft_terms would say it.
+        resp.generated_by = "retired-model"
+        _db.session.commit()
+        got = client.get(f"/api/updates/polls/{poll.id}").get_json()
+        assert got["response"]["generated_by_name"] == "retired-model"
+        # A hand-written answer: none.
+        client.put(f"/api/updates/polls/{poll.id}/response",
+                   json={"content": "my own words"})
+        got = client.get(f"/api/updates/polls/{poll.id}").get_json()
+        assert got["response"]["generated_by_name"] is None
+
     def test_send_requires_content(self, app, client):
         poll = self._poll()
         res = client.post(f"/api/updates/polls/{poll.id}/send")

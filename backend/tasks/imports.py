@@ -667,11 +667,15 @@ def _import_prefill_rows(user_id, handle, rows, options, state, seed_now,
     db.session.refresh(user)
     _raise_if_prefill_refused(user)
     user.profile_force_batch = True
-    user.prefilled_handle = handle
-    # The account is (made) ready ahead of its owner now: the 90 days
-    # after which it is deleted if nobody claims it count from here, also
-    # when the admin pre-fills it again (#685).
-    user.prefilled_at = datetime.utcnow()
+    if not options.get("self_requested"):
+        user.prefilled_handle = handle
+        # The account is (made) ready ahead of its owner now: the 90 days
+        # after which it is deleted if nobody claims it count from here,
+        # also when the admin pre-fills it again (#685). Not for the
+        # person's own Yes (utils/prefill_offer.run_fill, A.202): they
+        # made the account, so it is not prepared in advance, and it
+        # stays in the day's count of new accounts (utils/trial_alerts).
+        user.prefilled_at = datetime.utcnow()
     db.session.commit()
     x_id_result = _stamp_x_id(user, x_id) if x_id else {}
 
@@ -689,6 +693,10 @@ def _import_prefill_rows(user_id, handle, rows, options, state, seed_now,
             provenance=provenance,
             batch_size=BATCH_SIZE,
             on_progress=lambda done: state("importing", done, total),
+            # Loore's own fetch: tweets already in the account (an earlier
+            # pre-fill, the person's own X archive) are matched on the
+            # tweet id and keep the settings they have.
+            settings_to_matched=False,
         )
     except Exception:
         db.session.rollback()

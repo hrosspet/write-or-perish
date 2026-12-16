@@ -15,7 +15,9 @@ const NOV_20 = new Date(Date.UTC(2026, 10, 20));
 test('a later lift date from the server names that date', () => {
   markSpendBlocked('2027-01-01');
   expect(spendCapResetDate(NOV_20)).toMatch(/January/);
-  expect(spendCapToastMessage('record', NOV_20)).toMatch(/until it resets on January 1\./);
+  expect(spendCapToastMessage('record', NOV_20)).toBe(
+    "You've reached your monthly limit on AI use, so you can't start a new recording. "
+    + 'New AI requests are paused until January 1, 2027.');
   expect(spendCapBannerMessage(NOV_20)).toBe(
     "You've reached your monthly usage limit for the free alpha. It resets on January 1.");
 });
@@ -42,7 +44,7 @@ test('a lift date already past is ignored', () => {
 test('a lift date before the first of next month names that date', () => {
   markSpendBlocked('2026-11-27');
   expect(spendCapResetDate(NOV_20)).toMatch(/November 27/);
-  expect(spendCapToastMessage('record', NOV_20)).toMatch(/until it resets on November 27\./);
+  expect(spendCapToastMessage('record', NOV_20)).toMatch(/New AI requests are paused until November 27, 2026\.$/);
   expect(spendCapBannerMessage(NOV_20)).toBe(
     "You've reached your monthly usage limit for the free alpha. It resets on November 27.");
   // Once that day has come, the date is past.

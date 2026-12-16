@@ -70,7 +70,7 @@ Not included on ancestors/children: `human_owner_username`, `pinned_at`, `has_or
 ### 1.3 Layout (top to bottom), `components/NodeDetail.js`
 
 1. Header row: `<h2>Thread</h2>` (serif, 1.8rem) on the left; **top-right controls** column on the right (see §1.6).
-2. `SemanticNeighbors` — admin-only fixed right rail (≥1200 px wide): `GET /search/neighbors?node_id=&limit=5` → "Semantically near [admin]" cards with `username · date` and `NN%` score, 3-line preview. Skip or admin-only for iOS.
+2. (The admin-only `SemanticNeighbors` right rail and `GET /search/neighbors` were removed on 2026-12-15, A.209.)
 3. **Ancestors**: vertical list of `Bubble`s (collapsed previews, left-aligned), each tappable → navigate to that node.
 4. `<hr>` then the **focal card** ("highlighted node"): card with 3 px accent left border, padding 1.8rem 2rem, full content rendered (see §2.2). Scrolled into view (smooth, block start) once per focal id after load.
 5. Below the card: **focal footer** (`NodeFooter` + pin/speaker/download), then the **action row** (craft bar and/or Read row), then an in-progress line.
@@ -305,7 +305,7 @@ Until quotes arrive (or if the fetch fails) the plain path renders, so **`{quote
 | Reply modal (kebab Reply / comment icon) | NodeFormModal title **"Reply"**, `parentId=<target>`, `hidePowerFeatures=!craft` | Plain `POST /nodes/`, then navigate to the new node. **No auto-generate** in this path. |
 | Edit modal | NodeFormModal title **"Edit Text"**, `editMode`, `nodeId`, `initialContent/PrivacyLevel/AiUsage`, `detachPrompt` (node has a pinned prompt), `hasGeneratedTts`, `hasChildren` | §4.7 |
 | Write New Entry modal (craft ⋮ menu, Welcome page) | NodeFormModal title **"Write New Entry"**, `parentId=null`, `allowAgenticPrompt` | Agentic/auto-generate toggles, §4.5 |
-| `/textmode` (WritePage, Home "Text" card) | `parentId=null`, `hidePowerFeatures=!craft`, `hideAudioUpload=!craft`, `aiUsageFromGlobalDefault`, placeholder "Type what's on your mind…", `onSubmitOverride` | §4.6 |
+| `/textmode` (WritePage, Home "Text" card) | `parentId=null`, `hidePowerFeatures=!craft`, `hideAudioUpload=!craft`, placeholder "Type what's on your mind…", `onSubmitOverride` | §4.6 |
 
 `NodeFormModal`: full-screen dim (rgba 0,0,0,.7 + 8 px blur) backdrop; card width 1170 max 90vw/90vh, scrolls; `×` close (top-right); Esc or backdrop tap closes. Unsaved text survives via the server draft.
 
@@ -336,7 +336,7 @@ Until quotes arrive (or if the fetch fails) the plain path renders, so **`{quote
 Order of precedence:
 1. Edit: the node's own values.
 2. Reply (`parentId`): fetch `GET /nodes/<parentId>`; privacy = parent's `privacy_level`; ai_usage = parent's **`reply_ai_usage`** (falls back to `ai_usage`, then "none"). If the parent is public, privacy is forced to "public" and locked.
-3. Fresh top-level entry: `localStorage.loore_last_privacy_level` / `loore_last_ai_usage` (remembered on every change), else `user.default_privacy_level` / `user.default_ai_usage`, else "private"/"none". WritePage passes `aiUsageFromGlobalDefault`: ai_usage always starts from `user.default_ai_usage` and is not remembered.
+3. Fresh top-level entry: `user.default_privacy_level` (Private or Public only; Circles gives "private") / `user.default_ai_usage`, else "private"/"none", with craft mode on or off; nothing is remembered from an earlier entry (Peter, 2026-12-14; web `1526bf74`). The keys `loore_last_privacy_level` / `loore_last_ai_usage` that earlier versions kept are removed at each load (`deviceChoices.RETIRED_KEYS`). The iPhone also lets an untouched kept form follow a later change of the defaults (`NodeFormModel.followAccountDefaults`).
 
 ### 4.5 Submit decision tree (`NodeForm.handleSubmit`)
 
@@ -614,9 +614,8 @@ No tests exist for NodeDetail, NodeForm, useDraft, useAsyncTaskPolling, QuotedCo
 | GET `/nodes/<id>/audio`, `/audio-chunks`, `/tts-chapters`; POST `/nodes/<id>/tts`; SSE `/api/sse/nodes/<id>/tts-stream` | Speaker/download |
 | PUT `/dashboard/user {craft_mode}` | Craft mode |
 | GET `/commons/permalink/<user>/<slug>` | Permalink resolution |
-| GET `/search/neighbors?node_id&limit` | Admin neighbors rail |
 
-Client-side persisted keys (use `UserDefaults`): `loore_auto_generate` (default true), `loore_agentic_reply` (default true), `loore_last_privacy_level`, `loore_last_ai_usage`, `loore_public_reply_ack`, `loore_craft_mode` (mirror of server field).
+Client-side persisted keys (use `UserDefaults`): `loore_auto_generate` (default true), `loore_agentic_reply` (default true), `loore_public_reply_ack`, `loore_craft_mode` (mirror of server field). Retired on 2026-12-14 and removed at launch: `loore_last_privacy_level`, `loore_last_ai_usage`.
 
 ---
 

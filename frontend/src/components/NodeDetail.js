@@ -7,7 +7,6 @@ import DownloadAudioIcon from "./DownloadAudioIcon";
 import ModelSelector from "./ModelSelector";
 import NodeForm from "./NodeForm";
 import ProposalInline, { hasProposalSections, hasShareBlocks, splitProposalText } from "./ProposalInline";
-import SemanticNeighbors from "./SemanticNeighbors";
 import { useUser } from "../contexts/UserContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAsyncTaskPolling } from "../hooks/useAsyncTaskPolling";
@@ -23,7 +22,7 @@ import {
 } from "../utils/markdown";
 import { llmRequestErrorToast } from "../utils/llmRequestError";
 import {
-  contextAllowsAi, isAiUsageRefusedError, keptFromTrainRepliesNote,
+  accountAiOff, contextAllowsAi, isAiUsageRefusedError, keptFromTrainRepliesNote,
 } from "../utils/aiUsage";
 import {
   THREAD_LIMIT_TEXT, THREAD_TOO_LONG_CODE, isThreadTooLong,
@@ -768,9 +767,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // remembered for them. "Glean for this reflection" gleans it.
   const userSource = pickedSource && gleanKeys.includes(pickedSource)
     ? pickedSource : chosenSource(currentUser, gleanSources);
+  // The account's Default AI usage is None: nothing is sent to a model,
+  // whatever an entry is marked (Peter, 2026-12-14), so no control here
+  // starts a request (LLM Response, Try again, Glean, Auto-generate).
+  const accountOff = accountAiOff(currentUser);
   const gleanFromMenu = (n, owned = ownedByMe(n)) => gleanSources.length > 0
     && !node?.glean_thread && owned && !n.deleted && !n.is_system_prompt
-    && n.ai_usage !== 'none'
+    && n.ai_usage !== 'none' && !accountOff
     && !['pending', 'processing'].includes(n.llm_task_status);
   // A failed reply is never read (#435 review): a glean asked for on one,
   // from its menu or with the Glean button under it, starts from its
@@ -1118,7 +1121,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       // recording is a plain note, as a typed one is below.
       const res = await api.post(
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
-        ai_usage === 'none'
+        ai_usage === 'none' || accountOff
           ? { content, privacy_level, ai_usage }
           : {
             content, privacy_level, ai_usage, agentic: true,
@@ -1127,9 +1130,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       );
       return res.data;
     }
-    if (ai_usage === 'none') {
+    if (ai_usage === 'none' || accountOff) {
       // Kept away from AI: a plain note, no Text-mode prompt and no reply
-      // (Text mode requires 'chat' or 'train').
+      // (Text mode requires 'chat' or 'train'). With the account at None
+      // the note keeps the thread's setting, for when it allows AI again.
       const res = await api.post('/nodes/', {
         content, parent_id: parseInt(id, 10), privacy_level, ai_usage,
       });
@@ -1496,7 +1500,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       && !['failed', 'cancelled'].includes(c.llm_task_status));
   const showCraftBar = isOwner && (craftMode || autoGenerateLocked)
     && (!autoGenerateActive || awaitsReply)
-    && node.ai_usage !== 'none' && !isLlmPending;
+    && node.ai_usage !== 'none' && !accountOff && !isLlmPending;
   // In a thread started from the Glean card (#435) the action row under
   // every node carries the Glean button, next to LLM Response — the
   // conversation can get long and nothing is pinned to the viewport
@@ -1529,7 +1533,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const atThreadLimit = threadLength === 'limit';
   const readActions = isOwner && gleanEnabled
     && (gleanThread || isGleanEntry)
-    && node.ai_usage !== 'none' && !isLlmPending
+    && node.ai_usage !== 'none' && !accountOff && !isLlmPending
     && (!node.is_system_prompt || isGleanEntry) && !atThreadLimit;
   // Before the first picks (the read prompt itself, or a note typed
   // under it) a reply asked for here would be that first read, so the
@@ -1557,7 +1561,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     && ['failed', 'cancelled'].includes(c.llm_task_status));
   const showTryAgain = isOwner && !craftMode && autoGenerateActive
     && awaitsReply && replyAttemptFailed
-    && node.ai_usage !== 'none' && !isLlmPending
+    && node.ai_usage !== 'none' && !accountOff && !isLlmPending
     && !(inReadThread && !readReplyAbove) && !atThreadLimit;
   // While the reply is being requested or written, both buttons say so.
   const llmBusyLabel = (llmRequesting || llmTaskNodeId) ? (
@@ -1704,7 +1708,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       }}
     />
   );
-  const nodeAllowsAi = node.ai_usage !== 'none';
+  const nodeAllowsAi = node.ai_usage !== 'none' && !accountOff;
   // Payments on (#438): an account without Voice mode (free, or its
   // subscription ended) still plays its own recordings; no new speech.
   const ownRecording = !!(currentUser?.payments_enabled && node.has_original_audio
@@ -2074,11 +2078,15 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               followed by the spoken announcement (asked when it plays). */}
           <SpeakerIcon
             nodeId={node.id} content={node.content} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage}
+            hasTts={!!node.has_tts} hasRecording={!!node.has_original_audio}
             onTtsGenerated={() => setNode(prev => prev ? { ...prev, has_tts: true } : prev)}
             ownRecording={ownRecording}
             announce={pendingApprovals.length > 0 && (node.node_type === 'llm' || !!node.llm_model)}
           />
-          <DownloadAudioIcon nodeId={node.id} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage} ownRecording={ownRecording} />
+          <DownloadAudioIcon
+            nodeId={node.id} isPublic={node.privacy_level === 'public'} aiUsage={node.ai_usage}
+            hasTts={!!node.has_tts} hasRecording={!!node.has_original_audio} ownRecording={ownRecording}
+          />
         </NodeFooter>
         {(showLlmResponse || showTryAgain || readActions) && (
           <div
@@ -2220,7 +2228,6 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         }}>Thread</h2>
         {topRightControls}
       </div>
-      <SemanticNeighbors nodeId={node.id} openNode={openNode} />
       {ancestorsSection}
       {highlightedNodeSection}
       {childrenSection}

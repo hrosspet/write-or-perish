@@ -16,11 +16,18 @@ struct SignInView: View {
     @State private var linkError: String?
     @State private var showXLogin = false
     @State private var xError: String?
+    /// The help line's card is open ("Trouble signing in?").
+    @State private var helpOpen: Bool
     /// A pasted link that came with an invite made for someone else (#439).
     @State private var inviteMismatch: AuthService.InviteMismatch?
     @FocusState private var focused: Field?
 
     private enum Field { case email, link }
+
+    /// `helpOpen`: the help line's card starts open (the rendering test's picture).
+    init(helpOpen: Bool = false) {
+        _helpOpen = State(initialValue: helpOpen)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -52,6 +59,16 @@ struct SignInView: View {
             .frame(maxWidth: .infinity, minHeight: proxy.size.height)
         }
         .scrollDismissesKeyboard(.interactively)
+        }
+        // The help line's card, over the whole screen so that a tap anywhere
+        // else closes it, placed at the line wherever the line has scrolled.
+        .overlayPreferenceValue(SignInHelpAnchor.self) { anchor in
+            if helpOpen, let anchor {
+                SignInHelpOverlay(anchor: anchor, notes: Self.helpNotes) {
+                    withAnimation(LooreMotion.micro) { helpOpen = false }
+                }
+                .transition(.opacity)
+            }
         }
         .background(SignInBackdrop())
         .sheet(isPresented: $showXLogin) {
@@ -123,13 +140,29 @@ struct SignInView: View {
             .accessibilityIdentifier("signIn.terms")
     }
 
+    /// The card's heading and sub-line, the web login card's (PR 910, the
+    /// first-visit stories, 2026-12-14): a newcomer arriving from a letter is
+    /// not coming back, and email signs in with a link, not a password.
+    static let heading = "Sign in to Loore"
+    static let subline = "With X, or with a link sent to your email."
+    /// Under the X button (Peter, 2026-12-15): one line, which opens a small card
+    /// with the notes, as the web's login card does with the letter's note card
+    /// (`LinkPreviews`).
+    static let helpLine = "Trouble signing in?"
+    /// The card's notes: the new-account note, then a line on the ways X's own
+    /// sign-in page offers that do not finish inside the app (2026-12-14).
+    static let xNewAccountNote = "Sign in with X makes a new account unless your X is already connected to one. "
+        + "To add X to an email account, sign in with email, then use Connect X under Account."
+    static let xProvidersNote = "Signing in to X with Apple or Google does not work inside the app yet."
+    static let helpNotes = [xNewAccountNote, xProvidersNote]
+
     private var card: some View {
         VStack(spacing: 0) {
-            Text("Welcome back")
+            Text(Self.heading)
                 .font(LooreFont.serif(28.8, .light, relativeTo: .largeTitle))
                 .foregroundStyle(LooreColor.textPrimary)
                 .padding(.bottom, 8)
-            Text("Sign in to continue your lore")
+            Text(Self.subline)
                 .font(LooreFont.sans(15.2, .light))
                 .foregroundStyle(LooreColor.textMuted)
                 .multilineTextAlignment(.center)
@@ -142,12 +175,7 @@ struct SignInView: View {
             switch step {
             case .start, .email:
                 xButton
-                Text("Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account.")
-                    .font(LooreFont.sans(12.5, .light))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .padding(.bottom, 4)
+                helpLineButton
                 if step == .start {
                     divider
                     Button {
@@ -208,6 +236,25 @@ struct SignInView: View {
         .buttonStyle(SignInButtonStyle(emphasis: .primary))
         .padding(.bottom, 12)
         .accessibilityIdentifier("signin.x")
+    }
+
+    /// "Trouble signing in?": the web's help line (the letter's note look, a dotted
+    /// accent underline under muted words). A tap opens the card with the notes.
+    private var helpLineButton: some View {
+        Button {
+            withAnimation(LooreMotion.micro) { helpOpen = true }
+        } label: {
+            Text(Self.helpLine)
+                .font(LooreFont.sans(12.5, .light))
+                .foregroundStyle(LooreColor.textMuted)
+                .underline(pattern: .dot, color: LooreColor.accent)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .anchorPreference(key: SignInHelpAnchor.self, value: .bounds) { $0 }
+        .padding(.bottom, 4)
+        .accessibilityIdentifier("signin.help")
     }
 
     private var divider: some View {
@@ -379,6 +426,98 @@ struct SignInView: View {
         case .failure(let failure):
             xError = failure.message
         }
+    }
+}
+
+/// Where the help line is, for its card (resolved in the screen's own space).
+private struct SignInHelpAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// The help line's card on the screen, placed as the web's `LinkPreviews` places
+/// it: below the line, or above it when there is less room below; its left edge
+/// at the line's, kept 8 pt inside the screen. A tap anywhere else (the card
+/// included) closes it. For VoiceOver the card is read first, as one element,
+/// with a Close element after it; the escape gesture closes it too.
+private struct SignInHelpOverlay: View {
+    let anchor: Anchor<CGRect>
+    let notes: [String]
+    let close: () -> Void
+    @State private var cardHeight: CGFloat = 0
+    @AccessibilityFocusState private var cardFocused: Bool
+
+    /// The web's `GAP` and `EDGE` (`LinkPreviews.js`), and a note card's widest
+    /// (`.loore-link-preview[data-kind="note"]`: 19rem).
+    private static let gap: CGFloat = 8
+    private static let edge: CGFloat = 8
+    private static let maxWidth: CGFloat = LooreFont.rem(19)
+
+    var body: some View {
+        GeometryReader { proxy in
+            let line = proxy[anchor]
+            let size = proxy.size
+            let width = min(Self.maxWidth, size.width - 2 * Self.edge)
+            let left = max(Self.edge, min(line.minX, size.width - width - Self.edge))
+            let roomBelow = size.height - line.maxY - Self.gap - Self.edge
+            let roomAbove = line.minY - Self.gap - Self.edge
+            let below = roomBelow >= cardHeight || roomBelow >= roomAbove
+            let wanted = below ? line.maxY + Self.gap : line.minY - Self.gap - cardHeight
+            let top = max(Self.edge, min(wanted, size.height - cardHeight - Self.edge))
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+                    .accessibilityElement()
+                    .accessibilityLabel("Close")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { close() }
+                SignInHelpCard(notes: notes)
+                    .frame(width: width)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                    .offset(x: left, y: top)
+                    .allowsHitTesting(false)
+                    .accessibilitySortPriority(1)
+                    .accessibilityFocused($cardFocused)
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { close() }
+        .onAppear { cardFocused = true }
+    }
+}
+
+/// The web letter's note card (`.loore-link-preview`, a note's): the card surface
+/// with a hairline border, radius 8 and the shadow `0 10px 36px rgba(0,0,0,.35)`,
+/// padding .75rem .95rem .7rem, and the notes in the reading serif at 1rem in the
+/// text colour, line height 1.5, .3rem apart.
+private struct SignInHelpCard: View {
+    let notes: [String]
+
+    private static let size = LooreFont.rem(1)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LooreFont.rem(0.3)) {
+            ForEach(notes, id: \.self) { note in
+                Text(note)
+                    .font(LooreFont.reading(Self.size))
+                    .foregroundStyle(LooreColor.textPrimary)
+                    .lineSpacing(max(0, Self.size * (1.5 - LooreFont.readingLineHeight)))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(EdgeInsets(top: LooreFont.rem(0.75), leading: LooreFont.rem(0.95),
+                            bottom: LooreFont.rem(0.7), trailing: LooreFont.rem(0.95)))
+        .background(LooreColor.bgCard, in: RoundedRectangle(cornerRadius: LooreRadius.small))
+        .overlay(RoundedRectangle(cornerRadius: LooreRadius.small).strokeBorder(LooreColor.border))
+        .shadow(color: LooreColor.shadow.opacity(0.35), radius: 18, y: 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("signin.helpCard")
     }
 }
 
