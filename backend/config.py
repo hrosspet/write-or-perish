@@ -188,10 +188,8 @@ class Config:
     # rule). Glean is then on by default for an account without X or
     # Community Archive data too (utils/glean.glean_default_on); People
     # stays ticked by default only with that data. World risks has its
-    # own switch: it depends on the Sentinel monitor's agreement and on
-    # the one sign-in its digest is fetched with (utils/sentinel.py). Both
-    # default off, so a merge changes nothing; the owner switches them on
-    # the day the Beta opens.
+    # own switch, separate from News. Both default off, so a merge
+    # changes nothing; the owner switches them on.
     NEWS_GLEAN_FOR_ALL = os.environ.get(
         "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
     WORLD_RISKS_FOR_ALL = os.environ.get(

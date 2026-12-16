@@ -96,8 +96,8 @@ def granted(user, config=None):
     """Whether Loore's settings give *user* World risks, before the
     sign-in: NEWS_GLEAN_V1 is on and the user is an admin, or
     WORLD_RISKS_FOR_ALL is on and the user is inside Glean's rollout gate
-    (news_glean.source_granted). Separate from News: the source depends
-    on the Sentinel monitor's agreement and on one sign-in."""
+    (news_glean.source_granted). Its own switch, separate from News,
+    off by default."""
     return news_glean.source_granted(user, SOURCE, config)
 
 
