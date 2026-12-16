@@ -203,7 +203,8 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
             // both ways. Until the user answers nothing is selected (no answer is not a no); the helper says what
             // each choice does before it is made, as on the web.
             AccountRow(
-                "Background tasks", helper = AccountModel.backgroundTasksHelper(u),
+                "Background tasks", helper = listOfNotNull(AccountModel.backgroundTasksHelper(u), AccountModel.backgroundTasksNote(u))
+                    .joinToString("\n\n"),
                 message = state.backgroundTasksError?.let { AccountModel.Message(AccountModel.Kind.ERROR, it) },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
