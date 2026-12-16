@@ -25,6 +25,7 @@ import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import PricingPage from './PricingPage';
 import { LOAD_FAILED } from '../utils/pricing';
+import { LEVELS_INCLUDE_TEXT } from '../utils/subscription';
 
 const ANSWER = {
   currency: 'usd',
@@ -96,7 +97,17 @@ test('signed out: the levels, their amounts from the server, the free days', asy
     'A cancelled subscription runs to the end of the period you paid for.');
   // Under the levels, the monthly limit, without an amount (the
   // first-visit stories, 2026-12-14).
+  const include = screen.getByTestId('pricing-levels-include');
+  expect(include.textContent).toBe(
+    'Replies come from the strongest models of Anthropic or OpenAI, whichever you choose, '
+    + 'with no daily or weekly limit on messages.');
+  expect(include.textContent).toBe(LEVELS_INCLUDE_TEXT);
+  expect(include.textContent).not.toMatch(/\d|\$/);
   const limit = screen.getByTestId('pricing-monthly-limit');
+  // Its own paragraph, directly before the monthly-limit sentence.
+  expect(include).not.toBe(limit);
+  expect(include.nextElementSibling).toBe(limit);
+  expect(supporter.compareDocumentPosition(include) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(limit).toHaveTextContent(
     'Each level has a monthly limit on AI use, set well above everyday use. If you reach it, '
     + 'new AI requests pause until the limit resets, and Loore tells you the date.');

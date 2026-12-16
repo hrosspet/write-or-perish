@@ -500,7 +500,7 @@ class TestCheckout:
         data = _client(app, _user()).get("/api/billing").get_json()
         assert [lv["level"] for lv in data["levels"]] == [
             "standard", "supporter"]
-        assert [lv["amount_cents"] for lv in data["levels"]] == [3000, 9900]
+        assert [lv["amount_cents"] for lv in data["levels"]] == [3000, 6000]
         # No card trial (Peter, 2026-12-14): never available; the key stays
         # for clients that read it.
         assert data["subscription"]["trial_available"] is False
@@ -1664,8 +1664,8 @@ class TestCatalog:
             assert gateway.products[pid]["tax_code"] == "txcd_10105001"
         amounts = {p["lookup_key"]: p["unit_amount"] for p in gateway.prices}
         assert amounts == {"loore_standard_monthly": 3000,
-                           "loore_supporter_monthly": 9900,
-                           "loore_discounted_monthly": 1200}
+                           "loore_supporter_monthly": 6000,
+                           "loore_discounted_monthly": 1500}
         # Peter, 2026-11-12: "tax should be on top of our pricing".
         assert all(p["tax_behavior"] == "exclusive" for p in gateway.prices)
         assert {p["lookup_key"]: p["product"] for p in gateway.prices} == {

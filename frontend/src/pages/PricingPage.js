@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import {
-  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
+  LEVELS_INCLUDE_TEXT, LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
   LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
@@ -101,7 +101,9 @@ function Prices({ pricing, ownDays }) {
           </section>
         ))}
       </div>
-      {/* Under the levels: that each has a monthly limit, no amounts. */}
+      {/* Under the levels: what every level includes, then that each has
+          a monthly limit (no amounts). */}
+      <p style={lowerStyle} data-testid="pricing-levels-include">{LEVELS_INCLUDE_TEXT}</p>
       <p style={lowerStyle} data-testid="pricing-monthly-limit">{MONTHLY_LIMIT_TEXT}</p>
       {pricing.contact && (
         <p style={lowerStyle}>

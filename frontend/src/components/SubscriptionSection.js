@@ -107,9 +107,12 @@ const noticeColor = {
   error: "var(--error, #c0392b)",
 };
 
-export default function SubscriptionSection({ user, setUser }) {
+// underLevels: a sentence shown directly under the list of levels, in the
+// helper style (the subscribe page passes what every level includes;
+// Settings passes nothing).
+export default function SubscriptionSection({ user, setUser, underLevels }) {
   if (!paymentsOpen(user)) return <SubscriptionsNotOpen user={user} />;
-  return <OpenSubscriptionSection user={user} setUser={setUser} />;
+  return <OpenSubscriptionSection user={user} setUser={setUser} underLevels={underLevels} />;
 }
 
 // Before the payment provider is live: the state, and no way to pay.
@@ -148,7 +151,7 @@ export function SubscriptionsNotOpen({ user }) {
   );
 }
 
-function OpenSubscriptionSection({ user, setUser }) {
+function OpenSubscriptionSection({ user, setUser, underLevels }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [state, setState] = useState(null);
@@ -327,6 +330,9 @@ function OpenSubscriptionSection({ user, setUser }) {
               </button>
             ))}
           </div>
+          {underLevels && (
+            <div style={helperStyle} data-testid="levels-include">{underLevels}</div>
+          )}
           {!alpha && (
           <>
           <div style={helperStyle}>
