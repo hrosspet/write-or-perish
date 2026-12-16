@@ -163,7 +163,7 @@ final class SaveReferenceSheetTests: StubbedAppTestCase {
 
     func testTheEmptyScreenSaysHowToAddOne() {
         XCTAssertEqual(ReferencesView.emptyNoteText,
-                       "Nothing saved yet. Save a link or a PDF, or add references from the sources below.")
+                       "Nothing saved yet. Save a link or a PDF, or add references from other sources.")
         XCTAssertEqual(SaveReferenceSheet.title, "Save a reference", "also the + button's VoiceOver label")
     }
 }
@@ -622,6 +622,10 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
                 var held = StubResponse.json(201, #"{"created":1,"reference_id":90,"truncated":false}"#)
                 held.chunkDelay = 10
                 return held
+            case "/api/external/tokens":
+                return request.httpMethod == "POST"
+                    ? .json(201, #"{"id":7,"name":"Chrome clipper","prefix":"abcd","token":"loore_abcd_0123456789"}"#)
+                    : .json(200, #"{"tokens":[]}"#)
             default:
                 return .json(404, #"{"error":"not found"}"#)
             }
@@ -707,8 +711,11 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
     /// The sheet's PDF part: nothing chosen, a PDF read, saving, an error.
     func testThePDFPartOfTheSheet() throws {
         let references = AnyView(NavigationStack { ReferencesView() })
+        // The PDF part is inside "Add from other sources" (2026-12-16): opened at it.
         func sheet(_ pdf: PdfReferenceModel) -> AnyView {
-            AnyView(SaveReferenceSheet(model: SaveLinkModel(), xConnected: true, onSave: {}, pdf: pdf))
+            let model = SaveLinkModel()
+            model.openSheet(at: .pdf)
+            return AnyView(SaveReferenceSheet(model: model, xConnected: true, onSave: {}, pdf: pdf))
         }
         func run(_ work: @escaping @MainActor () async -> Void, for seconds: TimeInterval = 1.5) {
             Task { await work() }
@@ -757,5 +764,57 @@ final class PlusButtonRenderingTests: StubbedAppTestCase {
         try draw("references-plus-ax5", page: references, sheet: sheet, typeSize: .accessibility5)
         try installStubs(referencesEmpty: true)
         try draw("references-empty", page: AnyView(NavigationStack { ReferencesView() }))
+    }
+
+    /// "Add from other sources" in the sheet (Peter, 2026-12-16): collapsed from
+    /// the "+", expanded at its row and at the X card, a new token's dialog over
+    /// the sheet; the "?" beside the title with its popover.
+    func testTheSheetsOtherSourcesAndTheInfoPopover() throws {
+        let references = AnyView(NavigationStack { ReferencesView() })
+        let sources = ReferenceSourcesModel()
+        func sheet(_ model: SaveLinkModel) -> AnyView {
+            AnyView(SaveReferenceSheet(model: model, xConnected: true, onSave: {}, pdf: PdfReferenceModel(),
+                                       sources: sources))
+        }
+        let collapsed = SaveLinkModel()
+        collapsed.openSheet()
+        try draw("references-plus-collapsed", page: references, sheet: sheet(collapsed))
+        let expanded = SaveLinkModel()
+        expanded.openSheet(at: .sources)
+        try draw("references-plus-expanded", page: references, sheet: sheet(expanded))
+        let atX = SaveLinkModel()
+        atX.openSheet(at: .xBookmarks)
+        try draw("references-plus-x-bookmarks", page: references, sheet: sheet(atX))
+        let large = SaveLinkModel()
+        large.openSheet(at: .sources)
+        try draw("references-plus-expanded-ax3", page: references, sheet: sheet(large), typeSize: .accessibility3)
+
+        sources.createToken(app)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        XCTAssertNotNil(sources.newToken)
+        let withToken = SaveLinkModel()
+        withToken.openSheet(at: .clipper)
+        try draw("references-plus-new-token", page: references, sheet: sheet(withToken))
+        sources.closeNewToken()
+
+        try draw("references-info", page: AnyView(NavigationStack { InfoShown() }))
+        try draw("references-info-ax3", page: AnyView(NavigationStack { InfoShown() }), typeSize: .accessibility3)
+    }
+
+    /// References' header with its "?" popover open.
+    private struct InfoShown: View {
+        @State private var shown = false
+
+        var body: some View {
+            VStack(alignment: .leading) {
+                RecordsHeader(current: .references, onSwitch: { _ in }, onSearch: {}, onAdd: {},
+                              addIdentifier: "references.add", titleInfo: ReferencesView.titleInfo(isPresented: $shown))
+                Spacer()
+            }
+            .padding(.horizontal, LooreSpacing.gutter)
+            .padding(.top, 24)
+            .loorePageBackground()
+            .onAppear { shown = true }
+        }
     }
 }
