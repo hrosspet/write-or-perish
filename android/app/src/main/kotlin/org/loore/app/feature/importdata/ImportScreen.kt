@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,7 +60,6 @@ import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreTextField
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.rememberKept
-import org.loore.app.state.rememberKeptState
 import kotlinx.coroutines.flow.drop
 import org.loore.core.feature.ImportFiles
 import org.loore.core.feature.ImportKind
@@ -237,54 +237,78 @@ private fun Status(text: String) {
 }
 
 /**
- * References' "Add from other sources" (web `ExternalImport`; on the Import
- * page until #870, 2026-12-10): Community Archive, X bookmarks (sync,
- * connect, JSON import) and the Chrome clipper's tokens. [onCardPlaced] gets
- * the X and clipper cards' places (`x-bookmarks`, `clipper`) for an anchor.
+ * The model of References' sources, kept for the sign-in session under the
+ * key it always had: the References screen holds it, and the cards in its
+ * sheet show it.
  */
 @Composable
-fun ExternalImportSection(
+fun rememberImportReferences(app: AppState): ImportReferencesModel {
+    val context = LocalContext.current
+    return rememberKept("import/references") { scope -> ImportReferencesModel(app, scope, importWorkRoot(context)) }
+}
+
+/**
+ * "Import bookmarks JSON"'s file picker, registered by the References screen
+ * and not by the sheet, so an answer that comes after the sheet closed still
+ * reaches [model]. Returns the call that opens the picker.
+ */
+@Composable
+fun rememberBookmarksPicker(model: ImportReferencesModel): () -> Unit {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val file = pickedFile(context, uri)
+        model.importBookmarks(file.open, file.name)
+    }
+    return remember(picker) {
+        {
+            try {
+                picker.launch(arrayOf("application/json"))
+            } catch (_: android.content.ActivityNotFoundException) {
+            }
+        }
+    }
+}
+
+/**
+ * The cards of "Add from other sources" (web `ExternalImport`; on the Import
+ * page until #870, 2026-12-10, on the References screen until 2026-12-16,
+ * now inside "Save a reference"): Community Archive, X bookmarks (sync,
+ * connect, JSON import) and the share sheet's card with the Chrome clipper's
+ * tokens. Their state is [model]'s, which the References screen holds, so
+ * closing the sheet stops nothing; while the cards are composed the model
+ * knows they are on screen (else a card's new line is also a toast).
+ * [onCardPlaced] gets the X and clipper cards' places (`x-bookmarks`,
+ * `clipper`) for an anchor. What the cards open over the sheet (Connect X,
+ * the new token, the own tweets question) is [ExternalImportOverlays].
+ */
+@Composable
+fun ExternalImportCards(
     app: AppState,
+    model: ImportReferencesModel,
+    onConnectX: () -> Unit,
+    onPickBookmarks: () -> Unit,
+    /** "Import as entries" and the help's link: the Import page's own tweets card (web `/import#own-tweets`). */
+    onOwnTweets: () -> Unit,
     modifier: Modifier = Modifier,
     onCardPlaced: (anchor: String, LayoutCoordinates) -> Unit = { _, _ -> },
 ) {
     val c = Loore.colors
-    val context = LocalContext.current
-    val workRoot = remember(context) { importWorkRoot(context) }
-    val model = rememberKept("import/references") { scope -> ImportReferencesModel(app, scope, workRoot) }
     val s by model.state.collectAsState()
     val user by app.user.collectAsState()
-    // Connect X: the signed-in web view (§3.5); its first frontend landing ends it and the card reads its status again.
-    var connectingX by rememberKeptState("import/connectingX") { false }
-    if (connectingX) {
-        org.loore.app.feature.web.XBookmarksConnectSheet(
-            app,
-            onLanding = {
-                connectingX = false
-                model.launchRefresh()
-            },
-            onClose = { connectingX = false },
-        )
-    }
     LaunchedEffect(model) {
         model.refresh()
         model.refreshTokens()
         // Disconnect X on Account changes the card (#815).
         app.signals.xBookmarksChanged.drop(1).collect { model.refresh() }
     }
-    val jsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val file = pickedFile(context, uri)
-        model.importBookmarks(file.open, file.name)
+    DisposableEffect(model) {
+        model.cardsShown()
+        onDispose { model.cardsHidden() }
     }
-    fun connectX() {
-        connectingX = true
-    }
-    // "Import as entries" and the help's link: the Import page's own tweets card (web `/import#own-tweets`).
-    val toOwnTweets = { app.open(AppRoute.ImportData("own-tweets")) }
     Column(modifier.fillMaxWidth()) {
         Card("Community Archive", tag = "import.caCard") {
-            LinkedHelp(OwnTweets.CA_HELP_LEAD, OwnTweets.CA_HELP_LINK, OwnTweets.CA_HELP_TAIL, "import.caHelp", toOwnTweets)
+            LinkedHelp(OwnTweets.CA_HELP_LEAD, OwnTweets.CA_HELP_LINK, OwnTweets.CA_HELP_TAIL, "import.caHelp", onOwnTweets)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 LooreTextField(
                     s.caUsername, model::setCAUsername, placeholder = "@username",
@@ -301,7 +325,7 @@ fun ExternalImportSection(
             when {
                 x != null && x.revoked -> {
                     Help(ImportReferencesModel.revokedLine(x))
-                    LooreButton("Reconnect X", ::connectX, kind = ButtonKind.FILLED, modifier = Modifier.testTag("import.reconnectX"))
+                    LooreButton("Reconnect X", onConnectX, kind = ButtonKind.FILLED, modifier = Modifier.testTag("import.reconnectX"))
                 }
                 x != null && x.connected -> {
                     Help(ImportReferencesModel.connectedLine(x))
@@ -312,7 +336,7 @@ fun ExternalImportSection(
                 }
                 x != null && x.configured -> {
                     Help("Connect your X account to save your X bookmarks here as references. X's API serves roughly the 100 most recent; after that, new bookmarks sync in nightly.")
-                    LooreButton("Connect X", ::connectX, kind = ButtonKind.FILLED, modifier = Modifier.testTag("import.connectX"))
+                    LooreButton("Connect X", onConnectX, kind = ButtonKind.FILLED, modifier = Modifier.testTag("import.connectX"))
                 }
                 else -> Help("Direct sync isn't configured yet. You can still import a bookmarks JSON export:")
             }
@@ -321,12 +345,8 @@ fun ExternalImportSection(
                     if (x?.configured == true) {
                         Help("Craft: import a bookmarks JSON export (browser-exporter format) — covers bookmarks beyond the API's recent window.")
                     }
-                    LooreButton(if (s.importingJSON) "Importing…" else "Import bookmarks JSON", {
-                        try {
-                            jsonPicker.launch(arrayOf("application/json"))
-                        } catch (_: android.content.ActivityNotFoundException) {
-                        }
-                    }, enabled = !s.busy, modifier = Modifier.testTag("import.bookmarksJSON"))
+                    LooreButton(if (s.importingJSON) "Importing…" else "Import bookmarks JSON", onPickBookmarks,
+                        enabled = !s.busy, modifier = Modifier.testTag("import.bookmarksJSON"))
                     s.importMessage?.let { Status(it) }
                 }
             }
@@ -337,11 +357,40 @@ fun ExternalImportSection(
             Box(Modifier.onGloballyPositioned { onCardPlaced("clipper", it) }) { ShareSheetCard(model, s) }
         }
     }
+}
+
+/**
+ * What the source cards open that must outlive "Save a reference" (Peter,
+ * 2026-12-16: the cards' state is the screen's): Connect X's signed-in web
+ * view (§3.5; its first frontend landing ends it and the X card reads its
+ * status again), the new clipper token's one showing (no Back, no tap
+ * outside) and "These are your own tweets". The References screen composes
+ * this after the sheet, so each shows above it and stays when it closes.
+ */
+@Composable
+fun ExternalImportOverlays(
+    app: AppState,
+    model: ImportReferencesModel,
+    connectingX: Boolean,
+    onConnectXEnded: () -> Unit,
+    onOwnTweets: () -> Unit,
+) {
+    val s by model.state.collectAsState()
+    if (connectingX) {
+        org.loore.app.feature.web.XBookmarksConnectSheet(
+            app,
+            onLanding = {
+                onConnectXEnded()
+                model.launchRefresh()
+            },
+            onClose = onConnectXEnded,
+        )
+    }
     s.newToken?.let { token -> NewTokenDialog(token, onClose = model::closeNewToken) }
     s.ownTweetsChoice?.let { handle ->
         OwnTweetsChoiceDialog(handle) { asReferences ->
             model.chooseOwnTweets(asReferences)
-            if (asReferences == false) toOwnTweets()
+            if (asReferences == false) onOwnTweets()
         }
     }
 }

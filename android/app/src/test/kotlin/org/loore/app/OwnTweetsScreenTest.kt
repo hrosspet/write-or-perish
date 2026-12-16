@@ -2,7 +2,6 @@ package org.loore.app
 
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -13,17 +12,21 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
 import org.loore.app.feature.importdata.ImportScreen
+import org.loore.app.feature.references.ReferencesScreen
 import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.feature.OwnTweets
 import org.loore.core.model.CurrentUser
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
 import org.loore.core.state.AppState
@@ -73,16 +76,15 @@ class OwnTweetsScreenTest {
         compose.onNodeWithTag("import.ownTweets").assertDoesNotExist()
     }
 
+    /**
+     * On the Community Archive card, in "Save a reference"'s sources since
+     * 2026-12-16: the question shows above the sheet; "Import as entries"
+     * closes the sheet and opens Import at the own tweets card.
+     */
     @Test
     fun theirOwnHandleOnTheCommunityArchiveCardAsksFirst() {
         val app = app("ada")
-        compose.setContent {
-            LooreTheme(ThemeChoice.DARK) {
-                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    org.loore.app.feature.importdata.ExternalImportSection(app)
-                }
-            }
-        }
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ReferencesScreen(app, anchor = "sources") } }
         compose.onNodeWithTag("import.caHelp").performScrollTo().assertTextEquals(
             OwnTweets.CA_HELP_LEAD + OwnTweets.CA_HELP_LINK + OwnTweets.CA_HELP_TAIL,
         )
@@ -98,5 +100,13 @@ class OwnTweetsScreenTest {
         compose.onNodeWithText("Opens the Import page, where you confirm the import.").assertExists()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithTag("import.ownTweetsChoice").assertDoesNotExist()
+        compose.onNodeWithTag("saveReference").assertExists()
+
+        compose.onNodeWithTag("import.caFetch").performScrollTo().performClick()
+        compose.onNodeWithText("Import as entries").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("import.ownTweetsChoice").assertDoesNotExist()
+        compose.onNodeWithTag("saveReference").assertDoesNotExist()
+        assertTrue(AppTab.entries.any { app.router.path(it).lastOrNull() == AppRoute.ImportData("own-tweets") })
     }
 }

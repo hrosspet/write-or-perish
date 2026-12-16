@@ -10,7 +10,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -86,17 +85,16 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.xCard").assertDoesNotExist()
     }
 
-    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the share sheet's card. */
+    /**
+     * "Add from other sources" (#870; in "Save a reference" since 2026-12-16, which
+     * `/references#x-bookmarks` opens at the X card): the Community Archive, X
+     * bookmarks and the share sheet's card.
+     */
     @Test
     fun theSourcesOfferTheReferenceCards() {
         val app = app()
-        compose.setContent {
-            LooreTheme(ThemeChoice.DARK) {
-                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    org.loore.app.feature.importdata.ExternalImportSection(app)
-                }
-            }
-        }
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.references.ReferencesScreen(app, anchor = "x-bookmarks") } }
+        compose.onNodeWithTag("saveReference").assertExists()
         compose.onNodeWithText("Import References").assertDoesNotExist()
         compose.onNodeWithTag("import.caCard").assertExists()
         compose.onNodeWithTag("import.xCard").assertExists()

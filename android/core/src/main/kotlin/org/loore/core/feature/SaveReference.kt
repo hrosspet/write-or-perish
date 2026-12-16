@@ -46,7 +46,9 @@ import java.util.Locale
  * iPhone `SaveLink.swift`): a link Loore opens and keeps as a reference
  * (`POST /api/external/save-link`), or a PDF someone else wrote (`POST
  * /api/import/analyze`, then `POST /api/import/confirm` with `whose_writing`
- * `someone_else`). The words are the web's.
+ * `someone_else`). The words are the web's. The PDF part is inside the
+ * sheet's "Add from other sources", before the source cards (Peter,
+ * 2026-12-16: "The choose a pdf should be part of the collapsed menu").
  *
  * Each opening of the sheet has its own number: an answer that arrives after
  * its sheet was closed (or closed and opened again) still puts a new card on
@@ -63,8 +65,16 @@ object SaveLinkCopy {
     const val X_BOOKMARKS_NOTE = "For tweets, bookmarking on X also works: bookmarks come in every night."
     const val PDF_LINE = "Or save a PDF someone else wrote, such as a paper or a book. A PDF you wrote belongs on the Import page."
     const val PDF_LINE_LINK = "Import page"
-    const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from the sources below."
+
+    /**
+     * An empty References list (web `references-empty`). The sources are in
+     * this sheet now, not below the line (Peter, 2026-12-16), so the second
+     * part is a link too; both open the sheet with "Add from other sources"
+     * open.
+     */
+    const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from other sources."
     const val EMPTY_SAVE_LINK = "Save a link or a PDF"
+    const val EMPTY_SOURCES_LINK = "add references from other sources"
 
     /**
      * With the account's External references switch off (web
@@ -101,17 +111,32 @@ object SaveLinkCopy {
 
 /** The References page's words (web `ReferencesPage`, #870 and the plus). */
 object ReferencesCopy {
-    /** What a reference is, and where the person's own writing goes (Peter, 2026-12-10). On a phone the search icon is named. */
+    /**
+     * What a reference is, and where the person's own writing goes (Peter,
+     * 2026-12-10). On a phone the search icon is named. Shown by the "?"
+     * beside the References heading, not on the page (Peter, 2026-12-16).
+     */
     const val INTRO_LEAD = "A reference is something written by someone else that you save here, such as a web page, a tweet " +
         "or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your " +
         "profile. For your own writing, use the "
     const val INTRO_LINK = "Import page"
     const val INTRO_TAIL = "."
+
+    /** The "?" beside the References heading that shows the intro (its accessible name). */
+    const val INFO = "What is a reference?"
+
+    /** The disclosure in "Save a reference" that holds the PDF part and the source cards (Peter, 2026-12-16). */
     const val SOURCES = "Add from other sources"
     const val SEARCH = "Search your references"
 
-    /** The anchors that open "Add from other sources" (web `SOURCE_ANCHORS`). */
+    /** The anchors that open "Add from other sources" at one of its parts (web `SOURCE_ANCHORS`). */
     val SOURCE_ANCHORS = setOf("sources", "x-bookmarks", "clipper")
+
+    /** `/references#pdf` (Import's PDF sentence, web `PDF_ANCHOR`): the PDF part, inside "Add from other sources". */
+    const val PDF_ANCHOR = "pdf"
+
+    /** An address that opens "Save a reference" with "Add from other sources" open, at the part it names. */
+    fun opensSources(anchor: String?): Boolean = anchor == PDF_ANCHOR || anchor in SOURCE_ANCHORS
 
     /**
      * How this phone saves a web page to References, in place of the Chrome
@@ -270,6 +295,13 @@ class SaveReferenceModel(
         val pdf: PdfAnalysis? = null,
         val pdfError: String? = null,
         val followUp: SaveFollowUp? = null,
+        /** "Add from other sources" (the PDF part and the source cards) is open. */
+        val sourcesOpen: Boolean = false,
+        /**
+         * The part of "Add from other sources" an arrival asked for (`sources`,
+         * `pdf`, `x-bookmarks`, `clipper`): brought into view once, then null.
+         */
+        val sourcesTarget: String? = null,
     ) {
         val canSaveLink: Boolean get() = !linkSaving && JsText.trim(link).isNotEmpty()
         val pdfBusy: Boolean get() = pdfStage != null
@@ -280,10 +312,34 @@ class SaveReferenceModel(
     private var openings = 0
     private var pdfJob: Job? = null
 
-    /** The plus (or the empty list's link): the sheet, with a link typed earlier and not saved still in it. */
-    fun open(link: String? = null) {
+    /**
+     * The plus, or a link shared into the app: the sheet with "Add from other
+     * sources" closed, every time, and a link typed earlier and not saved
+     * still in it ([link] replaces it).
+     */
+    fun open(link: String? = null) = show(link, sources = false, target = null)
+
+    /**
+     * An arrival to use a source (an address with [ReferencesCopy.opensSources],
+     * the empty list's links): the sheet with "Add from other sources" open
+     * and [target] brought into view; null shows the sheet's top.
+     */
+    fun openSources(target: String? = null) = show(null, sources = true, target = target)
+
+    /** The disclosure row: "Add from other sources" opens or closes. */
+    fun toggleSources() = _state.update { it.copy(sourcesOpen = !it.sourcesOpen, sourcesTarget = null) }
+
+    /** The sheet brought [State.sourcesTarget] into view. */
+    fun sourcesTargetShown() = _state.update { it.copy(sourcesTarget = null) }
+
+    private fun show(link: String?, sources: Boolean, target: String?) {
         openings += 1
-        _state.update { s -> s.copy(sheet = openings, link = link ?: s.link, linkRefusal = if (link != null) null else s.linkRefusal) }
+        _state.update { s ->
+            s.copy(
+                sheet = openings, link = link ?: s.link, linkRefusal = if (link != null) null else s.linkRefusal,
+                sourcesOpen = sources, sourcesTarget = target,
+            )
+        }
         scope.launch {
             val x = try {
                 app.api.get(ApiPath.TWITTER_STATUS, read = TwitterSyncStatus::from)
@@ -298,7 +354,9 @@ class SaveReferenceModel(
     fun close() {
         pdfJob?.cancel()
         pdfJob = null
-        _state.update { it.copy(sheet = null, pdf = null, pdfError = null, pdfStage = null, pdfPercent = null) }
+        _state.update {
+            it.copy(sheet = null, pdf = null, pdfError = null, pdfStage = null, pdfPercent = null, sourcesOpen = false, sourcesTarget = null)
+        }
     }
 
     fun linkChanged(value: String) = _state.update { if (it.linkSaving) it else it.copy(link = value, linkRefusal = null) }

@@ -1,9 +1,6 @@
 package org.loore.app
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -195,11 +192,9 @@ class BetaWalkScreensTest {
     @Test
     fun referencesExplainTheShareSheetInPlaceOfTheClipper() {
         val app = app(CurrentUser(id = 5, approved = true, termsUpToDate = true, externalContentEnabled = true))
-        compose.setContent {
-            LooreTheme(ThemeChoice.DARK) {
-                Column(Modifier.verticalScroll(rememberScrollState())) { org.loore.app.feature.importdata.ExternalImportSection(app) }
-            }
-        }
+        // `/references#clipper`: "Save a reference" with its sources open at this card (2026-12-16).
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.references.ReferencesScreen(app, anchor = "clipper") } }
+        compose.onNodeWithTag("saveReference").assertExists()
         compose.onNodeWithText(ReferencesCopy.SHARE_SHEET_TITLE).assertExists()
         compose.onNodeWithTag("references.shareSheet").assertTextContains(
             "In Chrome or any app that shares a link, tap Share, then Loore. References opens with “Save a reference” and the " +
