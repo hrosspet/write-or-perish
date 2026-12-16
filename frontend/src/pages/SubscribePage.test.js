@@ -23,7 +23,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import SubscribePage from './SubscribePage';
 import SubscriptionBanner from '../components/SubscriptionBanner';
-import { notLetIn, subscriptionStatusLine } from '../utils/subscription';
+import { LEVELS_INCLUDE_TEXT, notLetIn, subscriptionStatusLine } from '../utils/subscription';
 
 const LEVELS = [
   { level: 'standard', amount_cents: 3000, currency: 'usd' },
@@ -59,6 +59,21 @@ test('the subscribe page: levels with tax, the code, sign out, deletion', async 
   expect(screen.getByLabelText('Code')).toBeInTheDocument();
   expect(screen.getByText('Sign out').closest('a').getAttribute('href')).toMatch(/\/auth\/logout$/);
   expect(screen.getByText('Delete my account')).toBeInTheDocument();
+});
+
+test('the subscribe page says what every level includes, under the levels', async () => {
+  mockUserCtx = { user: user(), setUser: jest.fn() };
+  mockGet.mockResolvedValue({ data: { subscription: sub(), levels: LEVELS, contact_email: 'info@loore.org' } });
+  render(<MemoryRouter><SubscribePage /></MemoryRouter>);
+  const line = await screen.findByTestId('levels-include');
+  expect(line.textContent).toBe(
+    'Replies come from the strongest models of Anthropic or OpenAI, whichever you choose, '
+    + 'with no daily or weekly limit on messages.');
+  expect(line.textContent).toBe(LEVELS_INCLUDE_TEXT);
+  const supporter = await screen.findByRole('button', { name: /Supporter/ });
+  expect(supporter.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const lower = screen.getByText(/Need a lower price/);
+  expect(line.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('an ended subscription that never paid shows the not-let-in wording', async () => {

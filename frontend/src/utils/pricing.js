@@ -69,6 +69,20 @@ export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
   + 'set well above everyday use. If you reach it, new AI requests pause '
   + 'until the limit resets, and Loore tells you the date.';
 
+// What every level includes (Peter, 2026-12-16, the exact items): a plain
+// list between the title and the levels, on this page only. No amounts;
+// the phone apps and the subscribe page do not have it.
+export const EVERY_LEVEL_HEADING = 'Every level includes';
+export const EVERY_LEVEL_ITEMS = [
+  'Voice mode and Text mode: speak or write, and Loore replies',
+  'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
+  'Glean: a few posts worth your attention from the Community Archive',
+  'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
+  'References: pages, posts and PDFs by others that you save',
+  'iPhone and Android apps, in testing now',
+  'Your writing is yours: export or delete it at any time',
+];
+
 export const FREE_DAYS_HEADING = 'Free days';
 export const PAYING_HEADING = 'Paying and cancelling';
 

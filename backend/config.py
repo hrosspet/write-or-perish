@@ -316,18 +316,20 @@ class Config:
     # Signing secret of the webhook endpoint (/api/webhooks/stripe). Unset:
     # the endpoint answers 404 while the switch is off, 503 while it is on.
     STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET") or None
-    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY (Peter,
-    # 2026-11-12): Standard about 30 USD, "that most people will choose";
-    # Supporter 99 USD, "mostly as an anchor", the same product for now;
-    # a discounted 12 USD opened by a code, shown nowhere. `flask
-    # stripe-sync-catalog` writes them to Stripe; a changed amount makes a
-    # new price there, and subscriptions already running keep theirs.
+    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY. Set 2026-11-12,
+    # when Standard was about 30 USD, Supporter an anchor and the discounted
+    # level opened by a code; changed 2026-12-16 (Peter: "I'm deciding for
+    # now: Standard, 30 dollars a month; Supporter, 60 dollars a month;
+    # Reduced, 15 dollars a month; prices are without tax, that would come
+    # on top."). `flask stripe-sync-catalog` writes them to Stripe; a
+    # changed amount makes a new price there, and subscriptions already
+    # running keep theirs.
     SUBSCRIPTION_PRICE_CENTS_STANDARD = int(
         os.environ.get("SUBSCRIPTION_PRICE_CENTS_STANDARD") or "3000")
     SUBSCRIPTION_PRICE_CENTS_SUPPORTER = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "9900")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "6000")
     SUBSCRIPTION_PRICE_CENTS_DISCOUNTED = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1200")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1500")
     SUBSCRIPTION_CURRENCY = (
         os.environ.get("SUBSCRIPTION_CURRENCY") or "usd").lower()
     # "exclusive" (Peter, 2026-11-12: "tax should be on top of our
@@ -355,10 +357,13 @@ class Config:
     # over the subscription's paid period, not the calendar month
     # (utils/spend.ceiling_period_start); an admin's limit and
     # PER_USER_MONTHLY_LIMIT_USD are counted over the calendar month.
+    # 2026-12-16 (Peter, on "I recommend setting Supporter's ceiling to
+    # 50": "yes"): Supporter has the same ceiling as Standard, "same
+    # functionality and limits".
     SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER = float_from_env(
-        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
+        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
     # Model cost a free period may use in all (an invited person's, and the
