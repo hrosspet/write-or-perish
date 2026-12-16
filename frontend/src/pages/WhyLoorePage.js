@@ -195,8 +195,9 @@ export default function WhyLoorePage() {
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
               Loore notices what you intend from what you say and keeps it in a
-              list you can read and edit, next to a to-do list for the concrete
-              steps. It proposes; nothing changes until you confirm.
+              list you can read and edit. What it only suspects stays a guess
+              until you say it is yours. A to-do list holds the concrete steps,
+              and changes to it wait for your confirmation.
             </p>
           </div>
         </Fade>
@@ -214,10 +215,11 @@ export default function WhyLoorePage() {
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
-              Glean reads the latest posts in the Community Archive, a public
-              archive of tweets, against your profile and intentions, and shows
-              you the few worth your time. Some days that is none, and that is
-              a good result.
+              When you ask, Glean reads the latest day of posts in the Community
+              Archive, a public archive of tweets, against your profile and
+              intentions, and shows you the few worth your time. Some days that
+              is none, and that is a good result. Glean is on for accounts with
+              X or Community Archive data.
             </p>
           </div>
         </Fade>
@@ -235,7 +237,7 @@ export default function WhyLoorePage() {
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
-              Your entries are encrypted at rest. For each entry you choose whether
+              Your private entries are encrypted at rest. For each entry you choose whether
               AI may use it at all, and nothing is used to train a model unless you
               choose that for it. You can export everything, and delete your
               account, at any time.
