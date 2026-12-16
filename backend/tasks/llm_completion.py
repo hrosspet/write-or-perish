@@ -5019,8 +5019,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             news_step_one_done = False
             if needs_news:
                 news_user = User.query.get(user_id)
-                if not news_glean.news_turn_allowed(news_user, news_node):
-                    raise UserMessageError(news_glean.NEWS_DENIED_MESSAGE)
+                if not news_glean.news_turn_allowed(news_user, news_node,
+                                                    source=news_source):
+                    raise UserMessageError(
+                        world_risks.DENIED_MESSAGE if is_world_risks
+                        else news_glean.NEWS_DENIED_MESSAGE)
                 if is_world_risks and not world_risks.available(news_user):
                     raise UserMessageError(world_risks.DENIED_MESSAGE)
                 gleaned = news_glean.gleaned_news_ids(

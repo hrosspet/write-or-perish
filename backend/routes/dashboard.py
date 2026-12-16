@@ -177,8 +177,9 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
-        # The news glean (NEWS_GLEAN_V1, experimental): true where the
-        # switch is on and, in this experiment, for an admin.
+        # The news glean (NEWS_GLEAN_V1): true where the switch is on, for
+        # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
+        # Glean's rollout gate (news_glean.source_granted).
         "news_glean_available": news_glean_available(current_user),
         # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
         # one and the Account page's tick boxes; none of it with the

@@ -176,9 +176,26 @@ class Config:
     # reads the last day of them against the user's profile and
     # intentions (utils/news_glean.py). Off by default: off, the beat job
     # fetches nothing, the routes answer 404 and no page shows it. On, it
-    # is for admins only in this experiment.
+    # is for admins only unless NEWS_GLEAN_FOR_ALL is on.
     NEWS_GLEAN_V1 = os.environ.get(
         "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # Who gleans News and World risks while NEWS_GLEAN_V1 is on (Peter,
+    # 2026-12-16: open to everyone when the Beta opens). Off: admins only,
+    # as in the experiment. On: every account inside Glean's rollout gate
+    # (GLEAN_FOR_ALL / GLEAN_USER_IDS), with every check a glean already
+    # has (AI usage None, the spend ceiling and the subscription rules,
+    # the account's Glean switch and its source switches, the Glean model
+    # rule). Glean is then on by default for an account without X or
+    # Community Archive data too (utils/glean.glean_default_on); People
+    # stays ticked by default only with that data. World risks has its
+    # own switch: it depends on the Sentinel monitor's agreement and on
+    # the one sign-in its digest is fetched with (utils/sentinel.py). Both
+    # default off, so a merge changes nothing; the owner switches them on
+    # the day the Beta opens.
+    NEWS_GLEAN_FOR_ALL = os.environ.get(
+        "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    WORLD_RISKS_FOR_ALL = os.environ.get(
+        "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one
