@@ -220,6 +220,8 @@ export default function WhyLoorePage() {
               intentions, and shows you the few worth your time. Some days that
               is none, and that is a good result. Glean is on for accounts with
               X or Community Archive data.
+              Two more sources are being tested: the day's news, and the
+              Sentinel monitor's digest of world risks.
             </p>
           </div>
         </Fade>
@@ -241,6 +243,27 @@ export default function WhyLoorePage() {
               AI may use it at all, and nothing is used to train a model unless you
               choose that for it. You can export everything, and delete your
               account, at any time.
+            </p>
+          </div>
+        </Fade>
+
+        <Fade delay={0.4}>
+          <div style={{
+            background: "var(--bg-card)", border: "1px solid var(--border)",
+            borderRadius: 12, padding: "1.8rem 2rem", marginBottom: "1rem",
+          }}>
+            <div style={{
+              fontFamily: "var(--sans)", fontWeight: 400, fontSize: "0.95rem",
+              color: "var(--text-primary)", marginBottom: "0.6rem",
+            }}>On your phone and in your browser</div>
+            <p style={{
+              fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+              lineHeight: 1.75, color: "var(--text-muted)",
+            }}>
+              The iPhone app, the Android app and a Chrome extension that saves
+              the page you are reading are being tested right now. To try one,
+              tell Loore in Voice or Text mode that you want to test it, and it
+              passes your request to the team.
             </p>
           </div>
         </Fade>

@@ -162,14 +162,21 @@ export default function HowToPage() {
             <HowToTip
               icon={"\u25C6"}
               title="Glean: a few things worth your attention"
-              body="When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none. Glean is on for accounts with X or Community Archive data."
+              body="When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none. Glean is on for accounts with X or Community Archive data. Two more sources are being tested: the day's news, and the Sentinel monitor's digest of world risks."
             />
           </Fade>
           <Fade delay={0.36}>
             <HowToTip
               icon={"\u25A3"}
               title="References: what others wrote"
-              body="Save a link, a PDF or your X bookmarks as a reference. References stay apart from your own writing and never enter your profile. Loore searches them in a conversation only while the External references setting in your Account is on."
+              body="Save a link, a PDF or your X bookmarks as a reference, and keep what you read next to what you write. Switch on External references in your Account and Loore draws on them in your conversations."
+            />
+          </Fade>
+          <Fade delay={0.4}>
+            <HowToTip
+              icon={"\u25C7"}
+              title="On your phone and in your browser"
+              body="The iPhone app, the Android app and a Chrome extension that saves the page you are reading are being tested right now. To try one, tell Loore in Voice or Text mode that you want to test it, and it passes your request to the team."
             />
           </Fade>
         </div>
@@ -198,7 +205,7 @@ export default function HowToPage() {
         <Fade delay={0.06}>
           <WorkflowCard
             title="Daily prioritization"
-            description="Each morning, tell Loore how you slept, what's on your mind and what the day looks like. It already knows your profile and your intentions and can open your to-do list, so it can say what to do first today. It proposes what is done, what is new and what comes first, and changes the list once you confirm."
+            description="Each morning, tell Loore how you slept, what's on your mind and what the day looks like. It already knows your profile and your intentions and can open your to-do list, so it can say what to do first today. It suggests an order for the day and updates your to-do list when you agree."
             steps={["State update", "Your to-do list", "AI prioritization", "You confirm"]}
           />
         </Fade>
@@ -212,7 +219,7 @@ export default function HowToPage() {
         <Fade delay={0.14}>
           <WorkflowCard
             title="Chat with your archive"
-            description="In Voice or Text mode, ask about your own past and Loore searches your entries for what is relevant. For a wider question, the user_export keyword brings what you've engaged with — your own threads plus public threads you replied to — into a conversation, up to a size limit. Ask Loore to assess your personal type (e.g. Enneagram, MBTI, or any typology of your choosing) with reasoning, find recurring themes across months of entries, or surface connections between experiences you hadn't noticed."
+            description="In Voice or Text mode, ask about your own past and Loore searches your entries for what is relevant. Ask Loore to assess your personal type (e.g. Enneagram, MBTI, or any typology of your choosing) with reasoning, find recurring themes across months of entries, or surface connections between experiences you hadn't noticed."
             steps={["Your archive", "A question", "Deep analysis"]}
           />
         </Fade>
