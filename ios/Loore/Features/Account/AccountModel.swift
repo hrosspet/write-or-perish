@@ -351,6 +351,15 @@ final class AccountModel {
         [("both", "Anthropic and OpenAI"), ("one", "\(Self.ownProviderName(user)) only")]
     }
 
+    /// What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers.
+    static let openAIPathsNote =
+        "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+
+    /// The note under the helper: only when the account's own provider is Anthropic.
+    static func backgroundTasksNote(_ user: CurrentUser?) -> String? {
+        ownProviderName(user) == providerNames["anthropic"] ? openAIPathsNote : nil
+    }
+
     /// The web's helper under the row.
     static func backgroundTasksHelper(_ user: CurrentUser?) -> String {
         let own = ownProviderName(user)

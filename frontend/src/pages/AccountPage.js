@@ -12,7 +12,7 @@ import DisconnectXDialog from "../components/DisconnectXDialog";
 import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
-import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
+import BothProvidersDialog, { ownProviderName, openaiPathsNote } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
 import {
   TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
@@ -880,6 +880,9 @@ export default function AccountPage() {
           {user.profile_both_providers == null
             ? ", as it does until you answer." : "."}
         </div>
+        {openaiPathsNote(ownProviderName(user)) && (
+          <div style={helperStyle}>{openaiPathsNote(ownProviderName(user))}</div>
+        )}
       </div>
 
       <div style={rowStyle}>

@@ -466,6 +466,14 @@ class AccountModel(private val app: AppState) {
         fun ownProviderName(user: CurrentUser?): String =
             user?.profileProvider?.let { PROVIDER_NAMES[it] } ?: "your default model's provider"
 
+        /** What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers. */
+        const val OPENAI_PATHS_NOTE =
+            "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+
+        /** The note under the helper: only when the account's own provider is Anthropic. */
+        fun backgroundTasksNote(user: CurrentUser?): String? =
+            if (ownProviderName(user) == PROVIDER_NAMES["anthropic"]) OPENAI_PATHS_NOTE else null
+
         /** The web's helper under Background tasks. */
         fun backgroundTasksHelper(user: CurrentUser?): String {
             val own = ownProviderName(user)
