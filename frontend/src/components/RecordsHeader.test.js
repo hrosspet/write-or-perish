@@ -219,6 +219,19 @@ describe('the help beside the current title', () => {
     expect(screen.queryByTestId('help-popover')).toBeNull();
   });
 
+  // The names get smaller sooner on References alone (index.css,
+  // .records-header-names-help), so the "?" keeps its room before the
+  // search button down to a 320px phone; the Log's header is untouched.
+  test('only the header with the "?" gets the narrower names\' class', () => {
+    renderWithHelp();
+    expect(screen.getByRole('navigation', { name: 'Your records' })).toHaveClass('records-header-names-help');
+    cleanup();
+    renderHeader('log');
+    const nav = screen.getByRole('navigation', { name: 'Your records' });
+    expect(nav).toHaveClass('records-header-names');
+    expect(nav).not.toHaveClass('records-header-names-help');
+  });
+
   test('on the Log the option is not used: "References" stays a link with no "?"', () => {
     renderHeader('log');
     const nav = within(screen.getByRole('navigation', { name: 'Your records' }));

@@ -17,6 +17,11 @@ export const RECORDS = [
 // The name of the "?" beside the References title (its `help`).
 export const WHAT_IS_A_REFERENCE = "What is a reference?";
 
+// The "?" beside References (its `help`) and its gap take 24px more, so
+// on References alone the names get smaller sooner: 1.75rem with a
+// 1.25rem gap below 372px, 1.5rem with a 1rem gap below 342px (index.css,
+// .records-header-names-help), keeping the 16px before the search button
+// down to a 320px phone. The Log's header is as before.
 // The titles' size (2rem; 1.75rem up to 359px wide, index.css). Measured
 // in Chrome with the served Cormorant: "Log", the 1.75rem gap and
 // "References" take 208px, the search button and the plus 76px more
@@ -137,7 +142,7 @@ export default function RecordsHeader({ current, onSearchClick, onAdd, help }) {
       }}>
         <nav
           aria-label="Your records"
-          className="records-header-names"
+          className={help ? "records-header-names records-header-names-help" : "records-header-names"}
           style={{ display: "flex", alignItems: "baseline", gap: "1.75rem", minWidth: 0 }}
         >
           {RECORDS.map((r) => (r.key === here.key ? (

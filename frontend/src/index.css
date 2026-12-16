@@ -1755,6 +1755,17 @@ a.records-header-link:focus-visible {
   .records-header-name { font-size: 1.75rem !important; }
   .records-header-names { gap: 1.25rem !important; }
 }
+/* References only (RecordsHeader's `help`): the "?" beside the title
+   takes 24px, so the names get smaller sooner there, and once more on
+   the narrowest phones (measured in Chrome, RecordsHeader.js). */
+@media (max-width: 371px) {
+  .records-header-names-help .records-header-name { font-size: 1.75rem !important; }
+  .records-header-names.records-header-names-help { gap: 1.25rem !important; }
+}
+@media (max-width: 341px) {
+  .records-header-names-help .records-header-name { font-size: 1.5rem !important; }
+  .records-header-names.records-header-names-help { gap: 1rem !important; }
+}
 
 /* The "?" beside the References title (HelpPopover.js): muted, the
    accent on hover and while open (inline), a ring on keyboard focus. */
