@@ -119,15 +119,15 @@ export default function HowToPage() {
           <Fade delay={0.08}>
             <HowToTip
               icon={"\u25C8"}
-              title="Voice notes become text"
-              body="Record a voice note and it's transcribed automatically. Speak your thoughts on a walk, then read and reflect on them later — searchable and editable."
+              title="Talk it through in Voice mode"
+              body="Speak, and Loore answers aloud. Every turn is transcribed, so a conversation you had out loud is there afterwards to read, search and edit."
             />
           </Fade>
           <Fade delay={0.12}>
             <HowToTip
               icon={"\u2726"}
               title="Your profile grows with you"
-              body="Loore builds a living understanding of who you are — your values, patterns, intentions. The more you share, the more personal and useful its reflections become."
+              body="Loore builds a living understanding of who you are — your values, patterns, intentions. The more you share, the more personal and useful its reflections become. You can read the profile and correct it."
             />
           </Fade>
           <Fade delay={0.16}>
@@ -141,14 +141,35 @@ export default function HowToPage() {
             <HowToTip
               icon={"\u25C6"}
               title="Import what you've already written"
-              body="Bring in your Obsidian journals, markdown files, or exported tweets. Add them as one long thread or each file as its own entry. Set privacy and AI interaction for the whole batch."
+              body="Bring in your notes and journals (Markdown or Obsidian, Word, PDF), your X archive, and your earlier conversations with ChatGPT or Claude. Add them as one long thread or each file as its own entry. Set privacy and AI interaction for the whole batch."
             />
           </Fade>
           <Fade delay={0.24}>
             <HowToTip
               icon={"\u25A3"}
               title="Link and quote across threads"
-              body="Reference your user profile in any conversation for instant context. Quote from one thread into another. Split off tangents into their own conversations without losing the original."
+              body="Quote from one thread into another. Split off tangents into their own conversations without losing the original. Loore can also search your past entries by itself when a conversation calls for it."
+            />
+          </Fade>
+          <Fade delay={0.28}>
+            <HowToTip
+              icon={"\u25C7"}
+              title="Intentions and to-dos"
+              body="Loore keeps a list of your intentions and a to-do list. It proposes changes as it notices them in what you say, and nothing changes until you confirm."
+            />
+          </Fade>
+          <Fade delay={0.32}>
+            <HowToTip
+              icon={"\u25C8"}
+              title="Glean: a few things worth your attention"
+              body="Loore reads the latest posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none."
+            />
+          </Fade>
+          <Fade delay={0.36}>
+            <HowToTip
+              icon={"\u2726"}
+              title="References: what others wrote"
+              body="Save a link, a PDF or your X bookmarks as a reference. References stay apart from your own writing and never enter your profile. Loore searches them in a conversation only once you allow it."
             />
           </Fade>
         </div>
@@ -177,28 +198,28 @@ export default function HowToPage() {
         <Fade delay={0.06}>
           <WorkflowCard
             title="Daily prioritization"
-            description="Keep a running to-do list in Loore. Each morning, share a brief state update — how you slept, what's on your mind, what the day looks like. Link your user profile and today's update into your to-do thread. Loore recommends what to prioritize based on who you are and where you are today."
-            steps={["State update", "User profile", "To-do thread", "AI prioritization"]}
+            description="Each morning, tell Loore how you slept, what's on your mind and what the day looks like. It already knows your profile, your intentions and your to-do list, so it can say what to do first today. It proposes what is done, what is new and what comes first, and changes the list once you confirm."
+            steps={["State update", "Your to-do list", "AI prioritization", "You confirm"]}
           />
         </Fade>
         <Fade delay={0.1}>
           <WorkflowCard
             title="Walk-and-reflect"
-            description="Record a voice note while walking — whatever's on your mind. The transcription appears in your Log instantly. Link your user profile and let Loore reflect: what patterns is it seeing? What was vague that now has a name? The walk becomes a reflection session."
-            steps={["Voice note", "Transcription", "Profile context", "AI reflection"]}
+            description="Open Voice mode on a walk and say whatever's on your mind. Loore answers aloud, with your profile in mind: what patterns is it seeing? What was vague that now has a name? The transcript is in your Log afterwards. The walk becomes a reflection session."
+            steps={["Voice mode", "Spoken reply", "Transcript in your Log"]}
           />
         </Fade>
         <Fade delay={0.14}>
           <WorkflowCard
             title="Chat with your archive"
-            description="Use the user_export keyword to bring everything you've engaged with — your own threads plus public threads you replied to — into a conversation. Ask Loore to assess your personal type (e.g. Enneagram, MBTI, or any typology of your choosing) with reasoning, find recurring themes across months of entries, or surface connections between experiences you hadn't noticed."
+            description="Ask about your own past and Loore searches your entries for what is relevant. For a question about everything at once, the user_export keyword brings all you've engaged with — your own threads plus public threads you replied to — into a conversation. Ask Loore to assess your personal type (e.g. Enneagram, MBTI, or any typology of your choosing) with reasoning, find recurring themes across months of entries, or surface connections between experiences you hadn't noticed."
             steps={["Your archive", "A question", "Deep analysis"]}
           />
         </Fade>
         <Fade delay={0.18}>
           <WorkflowCard
             title="Import and discover"
-            description="Import a folder of Obsidian journal entries or your exported tweets. Let Loore build a user profile from them. Suddenly months or years of scattered writing become a coherent picture — patterns, values, and blind spots you didn't know you had."
+            description="Import a folder of journal entries, your X archive, or your earlier conversations with ChatGPT or Claude. Let Loore build a user profile from them. Suddenly months or years of scattered writing become a coherent picture — patterns, values, and blind spots you didn't know you had."
             steps={["Import files", "Profile generation", "Self-discovery"]}
           />
         </Fade>
