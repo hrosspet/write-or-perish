@@ -1615,13 +1615,17 @@ def estimate_scoring_usd(model_id, prefix_tokens, list_tokens, batches,
 
 
 def scoring_fits_spend_limit(user, config, estimate_usd):
-    """Whether the scoring's estimated cost (with the second step after it)
-    still fits under the user's spend limit, where one applies."""
+    """Whether the glean's estimated cost (the scoring and the second step
+    after it) still fits under every ceiling that applies to *user*: the
+    trial's, an alpha tester's free month's or a free period's, and the
+    account's limit over the paid period or the month
+    (spend.ceiling_reached, the rule the stored block is set by), where a
+    per-user ceiling can apply at all (spend._per_user_cap_on, as for the
+    block's refresh when the task starts). Recorded spend only: another
+    glean of the account still running counts as its cost rows arrive."""
     from backend.utils import spend
     if user is None or not spend._per_user_cap_on(config):
         return True
-    limit = spend.get_user_spend_limit_usd(user, config) or 0
-    if limit <= 0:
-        return True
-    spent = spend.counted_spend_microdollars(user, config) / 1e6
-    return spent + estimate_usd <= limit
+    return not spend.ceiling_reached(
+        user, config,
+        extra_microdollars=spend._usd_to_microdollars(estimate_usd))
