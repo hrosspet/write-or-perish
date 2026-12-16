@@ -180,7 +180,9 @@ test('the Welcome picker says whose writing a document is; the Import page has i
   expect(line).toHaveTextContent(
     'Loore imports documents as your own writing. If someone else wrote it, save it on References instead.',
   );
-  expect(screen.getByRole('link', { name: 'References' })).toHaveAttribute('href', '/references');
+  // At the PDF part of Save a reference (inside "Add from other sources"
+  // since 2026-12-16).
+  expect(screen.getByRole('link', { name: 'References' })).toHaveAttribute('href', '/references#pdf');
 });
 
 test('the inline importer (the Import page, under its intro) has no second line', () => {

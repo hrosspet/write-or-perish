@@ -1756,6 +1756,18 @@ a.records-header-link:focus-visible {
   .records-header-names { gap: 1.25rem !important; }
 }
 
+/* The "?" beside the References title (HelpPopover.js): muted, the
+   accent on hover and while open (inline), a ring on keyboard focus. */
+.help-popover-button:hover {
+  color: var(--accent) !important;
+}
+.help-popover-button:focus-visible,
+.help-popover a:focus-visible,
+.new-token-dialog button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Keyboard focus in the Save a reference dialog (SaveReferenceModal.js)
    and on the dialogs' close button (NodeFormModal.js): the global rule
    removes the outline, and the controls' borders are inline styles. */

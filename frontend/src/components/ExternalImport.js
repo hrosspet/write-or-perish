@@ -1,22 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import api from '../api';
 import { useUser } from '../contexts/UserContext';
-import NewTokenDialog from './NewTokenDialog';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { formatDay } from '../utils/date';
 
 /**
- * "Add from other sources" on the References page (#155 / Download
- * substrate): what someone else wrote, saved as references: Community
- * Archive tweets, X bookmarks, and web clips from the Chrome clipper
- * (#232). References are searchable next to the person's own entries and
- * never enter the profile. Until 2026-12-10 this stood on the Import page,
- * which now takes the person's own writing only. A PDF by someone else
- * (a card here until 2026-12-11) is saved with the page's plus, beside a
- * link (SaveReferenceModal): single saves there, connections here.
+ * The cards under "Add from other sources" (#155 / Download substrate):
+ * what someone else wrote, saved as references: Community Archive tweets,
+ * X bookmarks, and web clips from the Chrome clipper (#232). References
+ * are searchable next to the person's own entries and never enter the
+ * profile. Until 2026-12-10 they stood on the Import page, which now takes
+ * the person's own writing only; until 2026-12-16 "Add from other
+ * sources" was a section of the References page. Since then it is in the
+ * Save a reference dialog of the page's plus (SaveReferenceModal), with
+ * the PDF part above these cards (Peter, 2026-12-16).
  *
- * `onItemsChanged` runs when new references may have arrived (a fetch or
- * sync that added some, a bookmarks file), so the list can show them.
+ * `sources` is the page's useReferenceSources(): the cards' state lives
+ * with the page, so closing the dialog stops no fetch or sync. The token
+ * just created is shown by the page (NewTokenDialog), above the dialog.
+ * `scrollTo` ('x-bookmarks' or 'clipper') is the card a link asked for:
+ * the dialog scrolls to it when the cards appear.
  */
 
 const cardStyle = {
@@ -91,6 +93,10 @@ const copiedTipStyle = {
   color: 'var(--text-primary)', pointerEvents: 'none', zIndex: 2,
 };
 
+// A card a link names is scrolled to the top of the dialog's scrolling
+// part, with this much room above it (72px on the page, for the bar).
+const CARD_SCROLL_MARGIN = '12px';
+
 const tokenRowStyle = {
   display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap',
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
@@ -98,104 +104,53 @@ const tokenRowStyle = {
   borderTop: '1px solid var(--border)',
 };
 
-// How many references the account holds, from /external/items' counts.
-const totalOf = (counts) => Object.values(counts || {})
-  .reduce((sum, n) => sum + (Number(n) || 0), 0);
-
-export default function ExternalImport({ onItemsChanged }) {
+export default function ExternalImport({ sources, scrollTo = null }) {
   const { user } = useUser();
   // The clipper's Chrome Web Store page, "" while it is not in the store
   // (CLIPPER_WEB_STORE_URL, sent in the user payload).
   const storeUrl = (user && user.clipper_web_store_url) || '';
-  const location = useLocation();
-  const [caUsername, setCaUsername] = useState('');
-  const [caStatus, setCaStatus] = useState(null);
-  const [xStatus, setXStatus] = useState(null);
-  const [xSyncMsg, setXSyncMsg] = useState(null);
-  const [syncing, setSyncing] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importMsg, setImportMsg] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [tokens, setTokens] = useState([]);
-  const [newToken, setNewToken] = useState(null);  // {id, token}: plaintext, shown once
-  const [tokenMsg, setTokenMsg] = useState(null);
+  const {
+    caUsername, setCaUsername, caStatus, xStatus, xSyncMsg, syncing,
+    importing, importMsg, busy, tokens, tokenMsg, newToken, show,
+    fetchCA, importBookmarksFile, syncX, createToken, revokeToken,
+  } = sources;
   const [addressCopied, setAddressCopied] = useState(false);
   const fileRef = useRef(null);
-  const pollRef = useRef(null);
-  // The count of references last seen; a change means new ones arrived
-  // (a background fetch or sync), so the list on the page is refreshed.
-  const totalRef = useRef(null);
-  const changedRef = useRef(onItemsChanged);
-  changedRef.current = onItemsChanged;
-  const itemsChanged = () => { if (changedRef.current) changedRef.current(); };
 
-  const noteCounts = (counts) => {
-    const total = totalOf(counts);
-    if (totalRef.current !== null && total !== totalRef.current) itemsChanged();
-    totalRef.current = total;
-  };
-
-  const refresh = async () => {
-    try {
-      const [itemsRes, xRes] = await Promise.all([
-        api.get('/external/items', { params: { per_page: 1 } }),
-        api.get('/external/twitter/status'),
-      ]);
-      noteCounts(itemsRes.data.counts);
-      setXStatus(xRes.data);
-    } catch (e) { /* the cards still work without the status */ }
-  };
-
-  const refreshTokens = async () => {
-    try {
-      const res = await api.get('/external/tokens');
-      setTokens(res.data.tokens || []);
-    } catch (e) { /* card still renders */ }
-  };
-
-  // Once, when the cards open. refresh reads only refs, setters and api,
-  // so the first call's copy is as good as any later one's.
+  // The token just created is shown above the dialog (NewTokenDialog, by
+  // the page). Create token is disabled while it is made, so the browser
+  // has moved the focus away from it: when the token closes, the focus
+  // comes back here, inside the dialog.
+  const createRef = useRef(null);
+  const tokenWasShown = useRef(false);
   useEffect(() => {
-    refresh();
-    refreshTokens();
-    return () => pollRef.current && clearInterval(pollRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (newToken) {
+      tokenWasShown.current = true;
+    } else if (tokenWasShown.current) {
+      tokenWasShown.current = false;
+      if (createRef.current) createRef.current.focus({ preventScroll: true });
+    }
+  }, [newToken]);
 
-  // The "X disconnected" notice links to /references#x-bookmarks, and X's
-  // connect comes back to /references?x_connect=…; the Account page and
-  // the clipper link to #sources and #clipper. React Router doesn't
-  // scroll to hashes on SPA navigation, and the X card only takes its
-  // final height once the status has loaded — so scroll again when the
-  // first status is in, and then never again for this address: the polls
-  // of a fetch or sync replace xStatus every few seconds, and the person
-  // may have scrolled down to the list meanwhile.
-  const target = location.hash
-    ? location.hash.slice(1)
-    : (new URLSearchParams(location.search).has('x_connect') ? 'x-bookmarks' : '');
-  const scrolledFor = useRef(null);
+  // Each time the cards appear: the X status and the tokens load, and
+  // the page knows the cards are on screen (no toasts for their lines).
+  // `show` is the same function for the page's lifetime.
+  useEffect(() => show(), [show]);
+
+  // A link to a card (the "X disconnected" notice, X's connect coming
+  // back, the clipper's pages) opens the dialog with the cards and names
+  // the card. The X card only takes its final height once the status has
+  // loaded, so scroll again when the first status is in, and then never
+  // again while the cards are shown: the polls of a fetch or sync replace
+  // xStatus every few seconds, and the person may have scrolled meanwhile.
+  const scrolled = useRef(false);
   const statusIn = xStatus !== null;
   useEffect(() => {
-    if (!target) return;
-    const address = `${location.key}:${target}`;
-    if (scrolledFor.current === address) return;
-    const el = document.getElementById(target);
+    if (!scrollTo || scrolled.current) return;
+    const el = document.getElementById(scrollTo);
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
-    if (statusIn) scrolledFor.current = address;
-  }, [target, location.key, statusIn]);
-
-  const createToken = async () => {
-    setBusy(true);
-    setTokenMsg(null);
-    try {
-      const res = await api.post('/external/tokens', { name: 'Chrome clipper' });
-      setNewToken({ id: res.data.id, token: res.data.token });
-      refreshTokens();
-    } catch (e) {
-      setTokenMsg(e.response?.data?.error || 'Could not create a token.');
-    }
-    setBusy(false);
-  };
+    if (statusIn) scrolled.current = true;
+  }, [scrollTo, statusIn]);
 
   // Chrome refuses to open chrome:// pages from a web page (link or
   // window.open), so the address is copy-to-paste instead of a link.
@@ -207,121 +162,6 @@ export default function ExternalImport({ onItemsChanged }) {
     } catch (e) {
       setAddressCopied(false);
     }
-  };
-
-  const revokeToken = async (id) => {
-    setBusy(true);
-    setTokenMsg(null);
-    try {
-      await api.delete(`/external/tokens/${id}`);
-      setTokens((prev) => prev.filter((t) => t.id !== id));
-      // A revoked token's plaintext has no use anymore.
-      setNewToken((cur) => (cur && cur.id === id ? null : cur));
-    } catch (e) {
-      setTokenMsg(e.response?.data?.error || 'Could not revoke the token.');
-    }
-    setBusy(false);
-  };
-
-  const pollCounts = () => {
-    // Fetch tasks run in the background — refresh counts a few times.
-    let ticks = 0;
-    pollRef.current && clearInterval(pollRef.current);
-    pollRef.current = setInterval(() => {
-      refresh();
-      if (++ticks >= 12) clearInterval(pollRef.current);
-    }, 5000);
-  };
-
-  const fetchCA = async () => {
-    if (!caUsername.trim()) return;
-    setBusy(true);
-    setCaStatus(null);
-    try {
-      await api.post('/external/community-archive/fetch', {
-        username: caUsername.trim(),
-      });
-      setCaStatus('Fetching in the background. The tweets appear in your '
-        + 'references below as they arrive.');
-      pollCounts();
-    } catch (e) {
-      setCaStatus(e.response?.data?.error || 'Fetch failed.');
-    }
-    setBusy(false);
-  };
-
-  const importBookmarksFile = async (file) => {
-    setBusy(true);
-    setImporting(true);
-    setImportMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await api.post('/external/bookmarks/import',
-        parsed instanceof Array ? { bookmarks: parsed } : parsed);
-      setImportMsg(`Imported ${res.data.created} bookmark` +
-        `${res.data.created === 1 ? '' : 's'} ` +
-        `(${res.data.skipped} already known).`);
-      refresh();
-    } catch (e) {
-      setImportMsg(e.response?.data?.error
-        || 'Import failed — is it valid JSON?');
-    }
-    if (fileRef.current) fileRef.current.value = '';
-    setImporting(false);
-    setBusy(false);
-  };
-
-  const syncX = async () => {
-    setBusy(true);
-    setSyncing(true);
-    setXSyncMsg(null);  // result text appears when the sync lands
-    const baselineSynced = xStatus?.last_synced_at || null;
-    try {
-      await api.post('/external/twitter/sync');
-    } catch (e) {
-      setXSyncMsg(e.response?.data?.error || 'Sync failed.');
-      setSyncing(false);
-      setBusy(false);
-      return;
-    }
-    // The sync runs in the background; poll until last_synced_at moves,
-    // then report what actually happened.
-    let ticks = 0;
-    pollRef.current && clearInterval(pollRef.current);
-    pollRef.current = setInterval(async () => {
-      ticks += 1;
-      try {
-        const [itemsRes, xRes] = await Promise.all([
-          api.get('/external/items', { params: { per_page: 1 } }),
-          api.get('/external/twitter/status'),
-        ]);
-        noteCounts(itemsRes.data.counts);
-        setXStatus(xRes.data);
-        if (xRes.data.last_synced_at
-            && xRes.data.last_synced_at !== baselineSynced) {
-          clearInterval(pollRef.current);
-          // The task's own count. Diffing item counts raced the task's
-          // per-page commits (a 170-item sync once reported "100").
-          const created = xRes.data.last_sync_created ?? 0;
-          setXSyncMsg(created > 0
-            ? `Synced \u2014 ${created} new bookmark${created === 1 ? '' : 's'}.`
-            : 'Synced \u2014 no new bookmarks.');
-          setSyncing(false);
-          setBusy(false);
-        } else if (xRes.data.revoked) {
-          clearInterval(pollRef.current);
-          setXSyncMsg('X access was revoked \u2014 reconnect below.');
-          setSyncing(false);
-          setBusy(false);
-        } else if (ticks >= 20) {
-          clearInterval(pollRef.current);
-          setXSyncMsg('Still syncing in the background \u2014 check back in a minute.');
-          setSyncing(false);
-          setBusy(false);
-        }
-      } catch (e) { /* transient — keep polling */ }
-    }, 3000);
   };
 
   return (
@@ -349,7 +189,7 @@ export default function ExternalImport({ onItemsChanged }) {
         {caStatus && <p style={{ ...helpStyle, margin: '10px 0 0 0' }}>{caStatus}</p>}
       </div>
 
-      <div id="x-bookmarks" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
+      <div id="x-bookmarks" style={{ ...cardStyle, scrollMarginTop: CARD_SCROLL_MARGIN }}>
         <h3 style={titleStyle}>X Bookmarks</h3>
         {xStatus && xStatus.revoked ? (
           <>
@@ -411,7 +251,12 @@ export default function ExternalImport({ onItemsChanged }) {
               type="file"
               accept="application/json"
               style={{ display: 'none' }}
-              onChange={(e) => e.target.files[0] && importBookmarksFile(e.target.files[0])}
+              onChange={(e) => {
+                const file = e.target.files[0];
+                // Reset, so the same file can be picked again
+                e.target.value = '';
+                if (file) importBookmarksFile(file);
+              }}
             />
             <button
               onClick={() => fileRef.current && fileRef.current.click()}
@@ -436,7 +281,7 @@ export default function ExternalImport({ onItemsChanged }) {
           accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on): the clipper
           only makes sense once Loore searches references. */}
       {user && user.external_content_enabled && (
-      <div id="clipper" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
+      <div id="clipper" style={{ ...cardStyle, scrollMarginTop: CARD_SCROLL_MARGIN }}>
         <h3 style={titleStyle}>Chrome clipper</h3>
         <p style={helpStyle}>
           Save any open tab into your references with one key press. The
@@ -507,7 +352,7 @@ export default function ExternalImport({ onItemsChanged }) {
             ))}
           </div>
         )}
-        <button onClick={createToken} disabled={busy} style={buttonStyle}>
+        <button ref={createRef} onClick={createToken} disabled={busy} style={buttonStyle}>
           Create token
         </button>
         {tokenMsg && (
@@ -517,11 +362,6 @@ export default function ExternalImport({ onItemsChanged }) {
         )}
       </div>
       )}
-
-      <NewTokenDialog
-        token={newToken ? newToken.token : null}
-        onClose={() => setNewToken(null)}
-      />
     </div>
   );
 }

@@ -1058,7 +1058,10 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                     textAlign: "center",
                   }}>
                     {DOCUMENTS_OWN_WRITING_LEAD}
-                    <a href="/references" style={{ color: "var(--accent)" }}>References</a>
+                    {/* At the PDF part of Save a reference, which is
+                        inside the folded "Add from other sources" since
+                        2026-12-16: #pdf opens the dialog unfolded there. */}
+                    <a href="/references#pdf" style={{ color: "var(--accent)" }}>References</a>
                     {DOCUMENTS_OWN_WRITING_TAIL}
                   </p>
                 )}

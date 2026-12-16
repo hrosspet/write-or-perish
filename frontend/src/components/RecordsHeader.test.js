@@ -3,7 +3,7 @@
 // current page is the h2 with aria-current; the other is a link; the
 // order is always Log, then References.
 import React from 'react';
-import { render, screen, within, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, within, fireEvent, cleanup, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import RecordsHeader from './RecordsHeader';
 
@@ -133,5 +133,96 @@ describe('the plus', () => {
   test('no plus without a handler', () => {
     render(<MemoryRouter><RecordsHeader current="references" onSearchClick={jest.fn()} /></MemoryRouter>);
     expect(screen.queryByTestId('records-add')).toBeNull();
+  });
+});
+
+// "What is a reference?" (Peter, 2026-12-16: the References intro "into a
+// popup … Do it as it's done usually"): a "?" beside the current title,
+// only where the page passes `help` (References); it opens on a click.
+describe('the help beside the current title', () => {
+  const help = {
+    label: 'What is a reference?',
+    content: <p data-testid="help-text">Something someone else wrote. <a href="/import">Import page</a></p>,
+  };
+  function renderWithHelp(current = 'references') {
+    render(
+      <MemoryRouter>
+        <RecordsHeader current={current} onSearchClick={jest.fn()} help={help} />
+        <button type="button">elsewhere</button>
+      </MemoryRouter>,
+    );
+    return screen.getByRole('button', { name: 'What is a reference?' });
+  }
+
+  test('no "?" without `help`, on either page', () => {
+    renderHeader('log');
+    expect(screen.queryByRole('button', { name: 'What is a reference?' })).toBeNull();
+    cleanup();
+    renderHeader('references');
+    expect(screen.queryByRole('button', { name: 'What is a reference?' })).toBeNull();
+  });
+
+  test('beside the current title, outside the heading; the text shows only after a click', () => {
+    const button = renderWithHelp();
+    const heading = screen.getByRole('heading', { level: 2, name: 'References' });
+    expect(heading).not.toContainElement(button);
+    expect(heading.parentElement.parentElement).toContainElement(button);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('help-text')).toBeNull();
+    // The heading itself opens nothing.
+    fireEvent.click(heading);
+    expect(screen.queryByTestId('help-text')).toBeNull();
+
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    const popover = screen.getByTestId('help-popover');
+    expect(button).toHaveAttribute('aria-controls', popover.id);
+    expect(within(popover).getByTestId('help-text')).toBeInTheDocument();
+    expect(within(popover).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+    // The names' text is unchanged: the button has no text of its own.
+    expect(screen.getByRole('navigation', { name: 'Your records' }).textContent)
+      .toBe('LogReferencesSomething someone else wrote. Import page');
+  });
+
+  test('a second click closes it', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('Escape closes it and puts the focus back on the button', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    act(() => screen.getByRole('link', { name: 'Import page' }).focus());
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  test('a click outside closes it; a click inside does not', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    fireEvent.mouseDown(screen.getByTestId('help-text'));
+    expect(screen.getByTestId('help-popover')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'elsewhere' }));
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+  });
+
+  test('the focus moving out of it closes it; into its link does not', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    act(() => screen.getByRole('link', { name: 'Import page' }).focus());
+    expect(screen.getByTestId('help-popover')).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'elsewhere' }).focus());
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+  });
+
+  test('on the Log the option is not used: "References" stays a link with no "?"', () => {
+    renderHeader('log');
+    const nav = within(screen.getByRole('navigation', { name: 'Your records' }));
+    expect(nav.getByRole('link', { name: 'References' })).toBeInTheDocument();
+    expect(nav.queryAllByRole('button')).toHaveLength(0);
   });
 });

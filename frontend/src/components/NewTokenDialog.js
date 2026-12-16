@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 // Same shell as CraftModeDialog / RenameThreadDialog so it reads as one
 // family. Shown once, right after a personal API token is minted.
@@ -121,10 +121,45 @@ const subStyle = {
  *
  * Deliberately no click-outside or Escape dismissal: losing the token
  * to a stray click would be worse than one extra button press.
+ *
+ * It opens above the Save a reference dialog (since 2026-12-16 the
+ * clipper card is in it), whose Tab stays inside its own card: so this
+ * one takes the keyboard focus (the token), keeps Tab between its two
+ * buttons, and gives the focus back to what had it (Create token) when
+ * it closes.
  */
 function NewTokenDialog({ token, onClose }) {
   const [copied, setCopied] = useState(false);
   const [hover, setHover] = useState(false);
+  const cardRef = useRef(null);
+  const tokenRef = useRef(null);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const opener = document.activeElement;
+    if (tokenRef.current) tokenRef.current.focus();
+    return () => {
+      if (opener && opener !== document.body && opener.isConnected
+          && typeof opener.focus === "function") {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [token]);
+
+  const keepTabInside = (e) => {
+    if (e.key !== "Tab" || !cardRef.current) return;
+    const inside = [...cardRef.current.querySelectorAll("button")];
+    if (inside.length === 0) return;
+    const first = inside[0];
+    const last = inside[inside.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   useEffect(() => { setCopied(false); }, [token]);
 
@@ -149,7 +184,7 @@ function NewTokenDialog({ token, onClose }) {
 
   return (
     <div style={overlayStyle} role="dialog" aria-modal="true" aria-labelledby="new-token-title">
-      <div style={cardStyle}>
+      <div ref={cardRef} className="new-token-dialog" style={cardStyle} onKeyDown={keepTabInside}>
         <h2 id="new-token-title" style={titleStyle}>Your clipper token</h2>
         <div style={bodyStyle}>
           Paste it into the extension's options now. It is shown only this
@@ -158,6 +193,7 @@ function NewTokenDialog({ token, onClose }) {
           create another.
         </div>
         <button
+          ref={tokenRef}
           type="button"
           onClick={copy}
           onMouseEnter={() => setHover(true)}
