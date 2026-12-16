@@ -215,13 +215,9 @@ export default function WhyLoorePage() {
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
-              When you ask, Glean reads the latest day of posts in the Community
-              Archive, a public archive of tweets, against your profile and
-              intentions, and shows you the few worth your time. Some days that
-              is none, and that is a good result. Glean is on for accounts with
-              X or Community Archive data.
-              Two more sources are being tested: the day's news, and the
-              Sentinel monitor's digest of world risks.
+              {beta
+                ? "When you ask, Glean reads the latest day of three sources against your profile and intentions: posts in the Community Archive, a public archive of tweets; the day's news; and the Sentinel monitor's digest of world risks. It shows you the few items worth your time. Some days that is none, and that is a good result."
+                : "When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none, and that is a good result. Glean is on for accounts with X or Community Archive data."}
             </p>
           </div>
         </Fade>
@@ -262,8 +258,13 @@ export default function WhyLoorePage() {
             }}>
               The iPhone app, the Android app and a Chrome extension that saves
               the page you are reading are being tested right now. To try one,
-              tell Loore in Voice or Text mode that you want to test it, and it
-              passes your request to the team.
+              {beta ? (
+                <>
+                  write to{" "}
+                  <a href="mailto:info@loore.org" style={{ color: "var(--accent)" }}>info@loore.org</a>
+                  {" "}or to @hrosspet on X.
+                </>
+              ) : "tell Loore in Voice or Text mode that you want to test it, and it passes your request on."}
             </p>
           </div>
         </Fade>

@@ -1,5 +1,18 @@
 import React from "react";
 import Fade from "../utils/Fade";
+import useBetaWording from "../hooks/useBetaWording";
+
+// Three texts change once the Beta is open (BETA_WORDING): Glean's three
+// sources, saved references used in conversations by default, and the
+// addresses to write to (nobody is named before the Beta). Until then
+// they say what is true today.
+export const APPS_TEXT = "The iPhone app, the Android app and a Chrome extension that saves the page you are reading are being tested right now. To try one, ";
+export const APPS_ASK_BETA = "write to info@loore.org or to @hrosspet on X.";
+export const APPS_ASK_TODAY = "tell Loore in Voice or Text mode that you want to test it, and it passes your request on.";
+export const GLEAN_TODAY = "When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none. Glean is on for accounts with X or Community Archive data.";
+export const GLEAN_BETA = "When you ask, Glean reads the latest day of three sources against your profile and intentions: posts in the Community Archive, a public archive of tweets; the day's news; and the Sentinel monitor's digest of world risks. It shows you the few items worth your time. Some days that is none.";
+export const REFERENCES_TODAY = "Save a link, a PDF or your X bookmarks as a reference, and keep what you read next to what you write. Switch on External references in your Account and Loore draws on them in your conversations.";
+export const REFERENCES_BETA = "Save a link, a PDF or your X bookmarks as a reference, and keep what you read next to what you write. Loore draws on them in your conversations; you can switch that off in your Account.";
 
 function HowToTip({ icon, title, body }) {
   return (
@@ -65,6 +78,7 @@ function WorkflowCard({ title, description, steps }) {
 }
 
 export default function HowToPage() {
+  const beta = useBetaWording();
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Header */}
@@ -162,21 +176,21 @@ export default function HowToPage() {
             <HowToTip
               icon={"\u25C6"}
               title="Glean: a few things worth your attention"
-              body="When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none. Glean is on for accounts with X or Community Archive data. Two more sources are being tested: the day's news, and the Sentinel monitor's digest of world risks."
+              body={beta ? GLEAN_BETA : GLEAN_TODAY}
             />
           </Fade>
           <Fade delay={0.36}>
             <HowToTip
               icon={"\u25A3"}
               title="References: what others wrote"
-              body="Save a link, a PDF or your X bookmarks as a reference, and keep what you read next to what you write. Switch on External references in your Account and Loore draws on them in your conversations."
+              body={beta ? REFERENCES_BETA : REFERENCES_TODAY}
             />
           </Fade>
           <Fade delay={0.4}>
             <HowToTip
               icon={"\u25C7"}
               title="On your phone and in your browser"
-              body="The iPhone app, the Android app and a Chrome extension that saves the page you are reading are being tested right now. To try one, tell Loore in Voice or Text mode that you want to test it, and it passes your request to the team."
+              body={APPS_TEXT + (beta ? APPS_ASK_BETA : APPS_ASK_TODAY)}
             />
           </Fade>
         </div>
