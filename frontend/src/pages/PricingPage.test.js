@@ -24,7 +24,7 @@ import React from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import PricingPage from './PricingPage';
-import { LOAD_FAILED } from '../utils/pricing';
+import { EVERY_LEVEL_ITEMS, LOAD_FAILED } from '../utils/pricing';
 import { LEVELS_INCLUDE_TEXT } from '../utils/subscription';
 
 const ANSWER = {
@@ -75,7 +75,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   const supporter = screen.getByRole('region', { name: 'Supporter' });
   expect(supporter).toHaveTextContent(`${usd(99)} a month, plus tax where it applies.`);
   expect(supporter).toHaveTextContent(
-    "The same Loore. What you pay above Standard keeps a lower price open for people who can't afford it.");
+    "The same Loore, with the same limits. You support Loore's larger vision and pay for the reduced subscriptions of people who can't afford the Standard price.");
   expect(container).toHaveTextContent(
     'Need a lower price? Write to info@loore.org for a code. No proof needed.');
   expect(screen.getByRole('link', { name: 'info@loore.org' }))
@@ -236,4 +236,26 @@ test('an older server\'s uninvited_without_card is not read', async () => {
   page();
   const free = await screen.findByRole('region', { name: 'Free days' });
   expect(free).toHaveTextContent('Without an invitation, you can join the waiting list.');
+});
+
+test('the list of what every level includes: its heading, then the seven items in order, before the levels', async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const region = screen.getByRole('region', { name: 'Every level includes' });
+  const items = Array.from(region.querySelectorAll('li')).map((li) => li.textContent);
+  expect(items).toEqual([
+    'Voice mode and Text mode: speak or write, and Loore replies',
+    'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
+    'Glean: a few posts worth your attention from the Community Archive',
+    'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
+    'References: pages, posts and PDFs by others that you save',
+    'iPhone and Android apps, in testing now',
+    'Your writing is yours: export or delete it at any time',
+  ]);
+  expect(items).toEqual(EVERY_LEVEL_ITEMS);
+  expect(region.textContent).not.toMatch(/\$/);
+  const title = screen.getByRole('heading', { level: 1 });
+  const standard = screen.getByRole('region', { name: 'Standard' });
+  expect(title.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(region.compareDocumentPosition(standard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

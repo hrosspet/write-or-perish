@@ -465,7 +465,7 @@ class TestAccess:
         ended = _user("e", subscription_status="ended",
                       subscription_level="supporter")
         assert get_user_spend_limit_usd(std, cfg) == 50.0
-        assert get_user_spend_limit_usd(sup, cfg) == 100.0
+        assert get_user_spend_limit_usd(sup, cfg) == 50.0
         assert get_user_spend_limit_usd(disc, cfg) == 50.0
         # Set by hand: the subscription changes nothing.
         assert get_user_spend_limit_usd(alpha, cfg) == 20.0

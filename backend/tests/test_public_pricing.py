@@ -243,3 +243,22 @@ def test_the_gate_helpers_name_only_this_read():
     assert open_without_subscription("GET", "/api/pricing")
     assert not open_without_subscription("POST", "/api/pricing")
     assert not open_without_subscription("GET", "/api/pricing/x")
+
+
+def test_supporter_has_the_same_default_ceiling_as_standard():
+    # Peter, 2026-12-16: "I recommend setting Supporter's ceiling to 50":
+    # "yes". Read in a fresh process, so no environment value is in play.
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("SUBSCRIPTION_SPEND_LIMIT_USD")}
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "from backend.config import Config as c;"
+         "print(c.SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD,"
+         " c.SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER)"],
+        env=env, capture_output=True, text=True, check=True,
+        cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+    ).stdout.split()
+    assert out == ["50.0", "50.0"]

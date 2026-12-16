@@ -357,10 +357,13 @@ class Config:
     # over the subscription's paid period, not the calendar month
     # (utils/spend.ceiling_period_start); an admin's limit and
     # PER_USER_MONTHLY_LIMIT_USD are counted over the calendar month.
+    # 2026-12-16 (Peter, on "I recommend setting Supporter's ceiling to
+    # 50": "yes"): Supporter has the same ceiling as Standard, "same
+    # functionality and limits".
     SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER = float_from_env(
-        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
+        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
     # Model cost a free period may use in all (an invited person's, and the

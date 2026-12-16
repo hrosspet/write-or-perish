@@ -6,7 +6,7 @@ import {
   LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
-  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, MONTHLY_LIMIT_TEXT,
+  BEFORE_THEY_END_TEXT, EVERY_LEVEL_HEADING, EVERY_LEVEL_ITEMS, FREE_DAYS_HEADING, LOAD_FAILED, MONTHLY_LIMIT_TEXT,
   PAGE_TITLE, PAYING_HEADING, PRICE_AFTER, fetchPricing, payingText,
   freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
 } from '../utils/pricing';
@@ -79,6 +79,17 @@ const textStyle = {
   lineHeight: 1.75, color: 'var(--text-secondary)', margin: '0 0 0.9rem',
 };
 
+const includesHeadingStyle = {
+  fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.2rem',
+  lineHeight: 1.3, margin: '0 0 0.6rem', color: 'var(--text-primary)',
+};
+
+const includesListStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.98rem',
+  lineHeight: 1.75, color: 'var(--text-secondary)', margin: '0 0 2rem',
+  paddingLeft: '1.2rem',
+};
+
 const linkStyle = {
   color: 'var(--accent)', textDecoration: 'underline',
   textUnderlineOffset: '3px', textDecorationThickness: '1px',
@@ -87,6 +98,14 @@ const linkStyle = {
 function Prices({ pricing, ownDays }) {
   return (
     <>
+      <section aria-labelledby="pricing-includes">
+        <h2 id="pricing-includes" style={includesHeadingStyle}>{EVERY_LEVEL_HEADING}</h2>
+        <ul style={includesListStyle} data-testid="pricing-includes">
+          {EVERY_LEVEL_ITEMS.map((item) => (
+            <li key={item} style={{ margin: '0 0 0.35rem' }}>{item}</li>
+          ))}
+        </ul>
+      </section>
       <div style={levelsStyle}>
         {pricing.levels.map((l) => (
           <section key={l.level} style={levelStyle} aria-labelledby={`pricing-${l.level}`}>
