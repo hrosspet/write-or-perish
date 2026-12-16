@@ -955,10 +955,19 @@ export default function AccountPage() {
           >
             <span style={switchNameStyle}>Glean</span>
           </Switch>
+          {/* With its sources shown, Glean may read news too (and for an
+              account without X data, only news): the helper names the
+              sources below instead of the tweets. */}
           <div style={helperStyle}>
-            When you ask, Loore reads the day's tweets in the Community
-            Archive against what you said and shows you the few worth
-            your time. With Glean off, Loore shows no Glean card or button.
+            {gleanGrouped ? (
+              "When you ask, Loore reads the sources below against what you "
+              + "said and shows you the few items worth your time. With Glean "
+              + "off, Loore shows no Glean card or button."
+            ) : (
+              "When you ask, Loore reads the day's tweets in the Community "
+              + "Archive against what you said and shows you the few worth "
+              + "your time. With Glean off, Loore shows no Glean card or button."
+            )}
           </div>
           {/* What Glean reads (NEWS_GLEAN_V1, experimental): one switch
               per source, sent only inside the experiment. A source that

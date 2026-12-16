@@ -80,6 +80,8 @@ data class CurrentUser(
     val gleanEnabled: Boolean = false,
     val gleanSources: List<GleanSourceRow>? = null,
     val gleanSource: String? = null,
+    /** Account's "What Glean reads" switches; null where the server sends none (no choice of sources). */
+    val gleanSourceChoices: List<GleanSourceChoice>? = null,
     /**
      * A load of the material Loore prepared for the person's X account (#698),
      * or the fetch of their tweets from the Community Archive (A.202), after
@@ -185,6 +187,9 @@ data class CurrentUser(
             gleanEnabled = o.bool("glean_enabled", false),
             gleanSources = o.array("glean_sources")?.let { _ -> o.objects("glean_sources").map(GleanSourceRow::from) },
             gleanSource = o.string("glean_source"),
+            gleanSourceChoices = o.array("glean_source_choices")?.let { _ ->
+                o.objects("glean_source_choices").map(GleanSourceChoice::from)
+            },
             startingPoint = o.obj("starting_point")?.let(StartingPoint::from),
             prefillOffer = o.obj("prefill_offer")?.let(PrefillOffer::from),
             prefillRefused = o.string("prefill_refused"),

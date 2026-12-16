@@ -444,7 +444,7 @@ private struct AccountForm: View {
             if let gleanMessage {
                 AccountMessageLine(message: gleanMessage)
             }
-            Text(AccountModel.gleanHelper).helperStyle()
+            Text(AccountModel.gleanSourcesHelper).helperStyle()
             HStack(spacing: 8) {
                 Text("What Glean reads")
                     .font(LooreFont.sans(12.5, .regular))

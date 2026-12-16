@@ -295,15 +295,18 @@ def trial_capped(user):
                 and under_trial_ceiling(user))
 
 
-def _trial_cap_state(user, config):
+def _trial_cap_state(user, config, extra_microdollars=0):
     """(blocked, spend in microdollars, limit in USD) of the trial's (or a
-    free month's, or a first-letters free period's) ceiling now."""
+    free month's, or a first-letters free period's) ceiling now. With
+    *extra_microdollars*: as if that much more had been spent
+    (ceiling_reached)."""
     limit = trial_limit_usd(user, config)
     since = trial_ceiling_start(user)
     blocked = False
     spend = 0
     if limit > 0 and since is not None:
-        spend = user_spend_since_microdollars(user.id, since)
+        spend = (user_spend_since_microdollars(user.id, since)
+                 + int(extra_microdollars or 0))
         blocked = spend >= _usd_to_microdollars(limit)
     return blocked, spend, limit
 
@@ -529,6 +532,26 @@ def counted_spend_microdollars(user, config, now=None):
                 + user_spend_since_microdollars(user.id, start))
     return (rolled_spend_carry(user, config, now)
             + get_user_month_spend_microdollars(user.id, now=now))
+
+
+def ceiling_reached(user, config, extra_microdollars=0, now=None):
+    """Whether *user*'s recorded spend, plus *extra_microdollars* not yet
+    spent, reaches a ceiling that applies to them now, by the rule
+    enforce_user_spend_cap blocks by, without writing anything: the
+    trial's, an alpha tester's free month's or a free period's ceiling
+    over its whole stretch (_trial_cap_state), then the account's limit
+    (get_user_spend_limit_usd) over the paid period or the calendar
+    month, the carry included (counted_spend_microdollars). False when no
+    ceiling applies. A news glean asks it with its estimate before its
+    first call (news_glean.scoring_fits_spend_limit)."""
+    extra = int(extra_microdollars or 0)
+    if _trial_cap_state(user, config, extra)[0]:
+        return True
+    limit_usd = get_user_spend_limit_usd(user, config)
+    if limit_usd <= 0:
+        return False
+    return (counted_spend_microdollars(user, config, now) + extra
+            >= _usd_to_microdollars(limit_usd))
 
 
 def _ceiling_blocked(user, now=None):

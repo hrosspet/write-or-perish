@@ -1,4 +1,5 @@
-"""The World risks glean (NEWS_GLEAN_V1, experimental).
+"""The World risks glean (NEWS_GLEAN_V1; for admins, and with
+WORLD_RISKS_FOR_ALL for every account inside Glean's rollout gate).
 
 The third of Glean's sources (utils/glean_sources.py): the items of the
 Sentinel monitor's newest daily digest (utils/sentinel.py fetches them),
@@ -91,12 +92,20 @@ def _schema():
 FEED_SCHEMA = _schema()
 
 
+def granted(user, config=None):
+    """Whether Loore's settings give *user* World risks, before the
+    sign-in: NEWS_GLEAN_V1 is on and the user is an admin, or
+    WORLD_RISKS_FOR_ALL is on and the user is inside Glean's rollout gate
+    (news_glean.source_granted). Its own switch, separate from News,
+    off by default."""
+    return news_glean.source_granted(user, SOURCE, config)
+
+
 def available(user, config=None):
-    """Whether *user* may glean World risks: news gleans are available to
-    them and a Sentinel sign-in is stored."""
+    """Whether *user* may glean World risks: it is granted to them and a
+    Sentinel sign-in is stored."""
     from backend.utils.sentinel import login_state
-    return (news_glean.news_glean_available(user, config)
-            and login_state(config) is not None)
+    return granted(user, config) and login_state(config) is not None
 
 
 def render_recent_items(exclude_external_ids=(), skip_external_ids=()):

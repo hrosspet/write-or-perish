@@ -165,6 +165,10 @@ final class GleanSwitchAccountTests: StubbedAppTestCase {
         XCTAssertEqual(AccountModel.gleanHelper,
                        "When you ask, Loore reads the day's tweets in the Community Archive against what you said "
                        + "and shows you the few worth your time. With Glean off, Loore shows no Glean card or button.")
+        // The Glean panel with "What Glean reads" names the sources (NEWS_GLEAN_FOR_ALL).
+        XCTAssertEqual(AccountModel.gleanSourcesHelper,
+                       "When you ask, Loore reads the sources below against what you said "
+                       + "and shows you the few items worth your time. With Glean off, Loore shows no Glean card or button.")
     }
 
     /// Text mode opened from the Glean card marks its thread only while the user
