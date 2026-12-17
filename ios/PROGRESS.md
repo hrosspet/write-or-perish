@@ -1711,13 +1711,15 @@ already.
     title stays in view, when the usual 6 least lines fit there; otherwise (Text mode on an iPhone SE's screen with
     the keyboard up), and in a thread's reply form, it takes the visible part less its margins. When the form scrolls
     the box into view itself, the box is measured from where that scroll puts it (`boxTopAfterScroll`): CI's run on
-    an iPhone SE read the box's top again while that scroll still moved it, and the box's height differed per run. The scroll target is the box with an 8-point margin above and below it, so a
-    scroll leaves its border clear of the top bar and the pinned row. `ComposerLayoutTests` draws the four forms with
-    a long text and finds the box's bottom border in the pixels.
+    an iPhone SE read the box's top again while that scroll still moved it, and the box's height differed per run. The
+    scroll target is the box with an 8-point margin above and below it, so a scroll leaves its border clear of the top
+    bar and the pinned row. `ComposerLayoutTests` draws the four forms with a long text and finds the box's bottom
+    border in the pixels.
   - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
     height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
-    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
-    only while it has focus, so a scroll of the content redraws nothing and asks for nothing.
+    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`), so a scroll
+    of the content redraws nothing and asks for nothing; since A.216 it is written also before focus, so the box's top
+    is known when the text gains focus.
   - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
     not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
     form's release still ends it (#753).
