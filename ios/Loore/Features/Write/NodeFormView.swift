@@ -60,6 +60,11 @@ private struct NodeFormBody: View {
     @State private var slot = DictationSlot()
     /// The text's frame while it has focus (read when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
+    /// Where the box stood (its top, in screen points) when the visible part
+    /// last changed while the text had focus: its height is measured from
+    /// there (`NodeFormActionPlacement.focusedBoxMaxHeight`), and a scroll
+    /// does not change it.
+    @State private var boxTop: CGFloat?
 
     private var config: NodeFormConfig { model.config }
     private var editorID: NodeFormEditorID { NodeFormEditorID(form: ObjectIdentifier(model)) }
@@ -136,8 +141,12 @@ private struct NodeFormBody: View {
             }
         }
         // The keyboard came, went or changed (the visible part changes with it),
-        // or the text gained focus: the text is brought wholly into view.
-        .onChange(of: focusedViewport) { _, _ in keepEditorInView() }
+        // or the text gained focus: the box is measured from where it stands,
+        // and brought wholly into view.
+        .onChange(of: focusedViewport) { _, viewport in
+            anchorBox(viewport)
+            keepEditorInView()
+        }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
         // "Save audio" of a dictation: presented from the form, which stays
         // while the Record button moves.
@@ -177,32 +186,48 @@ private struct NodeFormBody: View {
                 model.content = new
                 model.contentChanged(from: old, to: new)
             })
-        let usualMinHeight = config.compact ? 90 : min(400, max(120, UIScreen.main.bounds.height * 0.4))
-        // While the text has focus it fits in the visible part of the scroll
-        // view, and scrolls inside itself beyond that (PinnedFormActions.swift).
-        let viewportHeight = focusedViewport?.height
+        let usualMinHeight = NodeFormActionPlacement.usualMinHeight(compact: config.compact,
+                                                                    screenHeight: UIScreen.main.bounds.height)
+        // While the text has focus its box fits in the visible part of the
+        // scroll view; a longer text fills the box and scrolls inside it
+        // (PinnedFormActions.swift).
+        let lineHeight = NodeFormActionPlacement.editorLineHeight
+        let focusedMax = focusedViewport.map {
+            NodeFormActionPlacement.focusedBoxMaxHeight(compact: config.compact, viewport: $0, boxTop: boxTop,
+                                                        lineHeight: lineHeight)
+        }
+        let boxMinHeight = NodeFormActionPlacement.boxMinHeight(usual: usualMinHeight, focusedMax: focusedMax)
         return TextField("", text: binding,
                          prompt: loorePrompt(config.placeholder ?? "What's present for you right now..."),
                          axis: .vertical)
-            .lineLimit(NodeFormActionPlacement.focusedLines(compact: config.compact, viewportHeight: viewportHeight,
-                                                            lineHeight: NodeFormActionPlacement.editorLineHeight))
+            // Only a least: the most is a height (`textMaxHeight`), as SwiftUI
+            // leaves the line spacing out of an upper line limit.
+            .lineLimit(NodeFormActionPlacement.leastLines(compact: config.compact, focusedMax: focusedMax,
+                                                          lineHeight: lineHeight)...)
             .font(LooreFont.sans(16.8, .light))
             .foregroundStyle(LooreColor.textPrimary)
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
             // An edit form waits until it has read the entry (#799 review).
             .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
+            .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
+                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight))
             .padding(.vertical, NodeFormActionPlacement.editorVerticalPadding / 2)
             .padding(.horizontal, 16)
-            .frame(minHeight: NodeFormActionPlacement.focusedMinHeight(usual: usualMinHeight,
-                                                                       viewportHeight: viewportHeight),
-                   alignment: .topLeading)
+            .frame(minHeight: boxMinHeight, alignment: .topLeading)
             .background(LooreColor.bgInput, in: RoundedRectangle(cornerRadius: LooreRadius.small))
             .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                 .strokeBorder(focused ? LooreColor.accentDim : LooreColor.border))
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
-            .id(editorID)
+            // The scroll target: the box and the margin above and below it, so
+            // a scroll that brings the box into view leaves its border clear of
+            // the top bar and the pinned row (`editorScroll`).
+            .background {
+                Color.clear
+                    .id(editorID)
+                    .padding(.vertical, -NodeFormActionPlacement.viewportMargin)
+            }
             // Its frame, only while it has focus (a scroll redraws nothing).
             .onGeometryChange(for: CGRect.self, of: { [focused] geometry in
                 focused ? geometry.frame(in: .global) : .zero
@@ -299,10 +324,23 @@ private struct NodeFormBody: View {
         Task { await model.submit() }
     }
 
-    /// Scrolls the focused text wholly into the visible part of its scroll
-    /// view when it is not. Asked only when the visible part changes (the
-    /// keyboard), the text gains focus or changes height; a frame later, so
-    /// the text's new frame is in.
+    /// Notes where the box stands when the visible part changes (nil without
+    /// focus); a frame later, so the box's frame while it has focus is in.
+    private func anchorBox(_ viewport: CGRect?) {
+        guard viewport != nil else {
+            boxTop = nil
+            return
+        }
+        DispatchQueue.main.async {
+            let frame = editorGeometry.frame
+            boxTop = focused && frame.height > 0 ? frame.minY : nil
+        }
+    }
+
+    /// Scrolls the focused text's box, with the margin around it, wholly into
+    /// the visible part of its scroll view when it is not. Asked only when the
+    /// visible part changes (the keyboard), the text gains focus or changes
+    /// height; a frame later, so the text's new frame is in.
     private func keepEditorInView() {
         guard focused, let host = pinHost else { return }
         DispatchQueue.main.async {

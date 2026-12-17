@@ -65,6 +65,25 @@ final class PinnedFormActionsTests: StubbedAppTestCase {
         XCTAssertEqual(covered.visible(screenHeight: 874).height, 0, "never negative")
     }
 
+    /// The report of 2026-12-17, as the simulator measured Text mode on an
+    /// iPhone 11's screen (896 points) with the keyboard up: the scroll view is
+    /// laid out from 102, under the 102-point top bar, to the pinned row at 497,
+    /// yet reports the bar's 102 points as its top inset. Adding them made the
+    /// visible part 204 to 497 (293 points): the box was sized for 102 points
+    /// less than the screen shows, and scrolled as if its top were hidden.
+    func testTheVisiblePartStartsUnderTheTopBarOnce() {
+        let textMode = MeasuredFrame(frame: CGRect(x: 0, y: 102, width: 414, height: 395), topInset: 102, bottomInset: 0)
+        XCTAssertEqual(textMode.visible(screenHeight: 896), CGRect(x: 0, y: 102, width: 414, height: 395))
+        // The scroll view and the pinned row together, above the 345-point keyboard.
+        let container = MeasuredFrame(frame: CGRect(x: 0, y: 102, width: 414, height: 449), topInset: 102,
+                                      bottomInset: 345)
+        XCTAssertEqual(container.visible(screenHeight: 896).height, 449)
+        // Without the keyboard: above the 83-point tab bar.
+        let unfocused = MeasuredFrame(frame: CGRect(x: 0, y: 102, width: 414, height: 711), topInset: 102,
+                                      bottomInset: 83)
+        XCTAssertEqual(unfocused.visible(screenHeight: 896), CGRect(x: 0, y: 102, width: 414, height: 711))
+    }
+
     /// Second review of PR 899: with VoiceOver the pinned row would come after
     /// everything else in a thread's reading order, and focus would jump when
     /// it moves; the row stays in the form.
@@ -89,42 +108,144 @@ final class PinnedFormActionsTests: StubbedAppTestCase {
     typealias Placement = NodeFormActionPlacement
 
     /// The review of PR 899: in a tall form the text being typed went off the
-    /// top. While it has focus the text is never taller than the visible part
-    /// of its scroll view, so its own scrolling keeps the caret in view (the
-    /// scroll view around it does not follow a caret below its frame). Line
-    /// height 26.5 points, as in the simulator at the default text size.
+    /// top. While it has focus the box is never taller than the visible part
+    /// of its scroll view less its margins, so the text's own scrolling keeps
+    /// the caret in view (the scroll view around it does not follow a caret
+    /// below its frame). Line height 26.5 points, as in the simulator at the
+    /// default text size.
     func testAFocusedTextFitsInTheVisiblePart() {
         XCTAssertEqual(Placement.usualLines(compact: false), 6...18)
         XCTAssertEqual(Placement.usualLines(compact: true), 3...12)
-        // No scroll view to measure: the usual lines.
-        XCTAssertEqual(Placement.focusedLines(compact: false, viewportHeight: nil, lineHeight: 26.5), 6...18)
-        // Write New Entry in portrait, keyboard up: (425 - 16 - 28) / 26.5 = 14 lines.
-        XCTAssertEqual(Placement.focusedLines(compact: false, viewportHeight: 425, lineHeight: 26.5), 6...14)
+        XCTAssertEqual(Placement.usualMinHeight(compact: false, screenHeight: 896), 358.4, accuracy: 0.01)
+        XCTAssertEqual(Placement.usualMinHeight(compact: false, screenHeight: 1200), 400)
+        XCTAssertEqual(Placement.usualMinHeight(compact: true, screenHeight: 896), 90)
+        // Not focused: the usual least lines, and the usual most lines as a
+        // height: 18 × 26.5 - 5 = 472 points.
+        XCTAssertEqual(Placement.leastLines(compact: false, focusedMax: nil, lineHeight: 26.5), 6)
+        XCTAssertEqual(Placement.textMaxHeight(compact: false, focusedMax: nil, lineHeight: 26.5,
+                                               boxMinHeight: 350), 472)
+        XCTAssertEqual(Placement.textMaxHeight(compact: true, focusedMax: nil, lineHeight: 26.5,
+                                               boxMinHeight: 90), 313)
+        // Write New Entry in portrait, keyboard up, where the box was not
+        // measured: the visible part less its margins, 425 - 16 = 409 points;
+        // the text 409 - 28 = 381.
+        let portrait = CGRect(x: 0, y: 60, width: 402, height: 425)
+        let focused = Placement.focusedBoxMaxHeight(compact: false, viewport: portrait, boxTop: nil, lineHeight: 26.5)
+        XCTAssertEqual(focused, 409)
+        XCTAssertEqual(Placement.leastLines(compact: false, focusedMax: focused, lineHeight: 26.5), 6)
+        XCTAssertEqual(Placement.textMaxHeight(compact: false, focusedMax: focused, lineHeight: 26.5,
+                                               boxMinHeight: 350), 381)
         // A tall visible part keeps the usual most.
-        XCTAssertEqual(Placement.focusedLines(compact: false, viewportHeight: 900, lineHeight: 26.5), 6...18)
-        // Landscape: (110 - 16 - 28) / 26.5 = 2 lines, fewer than the usual least.
-        XCTAssertEqual(Placement.focusedLines(compact: false, viewportHeight: 110, lineHeight: 26.5), 2...2)
-        XCTAssertEqual(Placement.focusedLines(compact: true, viewportHeight: 40, lineHeight: 26.5), 1...1, "never none")
+        XCTAssertEqual(Placement.textMaxHeight(compact: false, focusedMax: 884, lineHeight: 26.5,
+                                               boxMinHeight: 350), 472)
+        // Landscape: (94 - 28) / 26.5 = 2 lines, fewer than the usual least.
+        let landscape = Placement.focusedBoxMaxHeight(compact: false, viewport: CGRect(x: 0, y: 20, width: 874, height: 110),
+                                                      boxTop: 40, lineHeight: 26.5)
+        XCTAssertEqual(landscape, 94)
+        XCTAssertEqual(Placement.leastLines(compact: false, focusedMax: landscape, lineHeight: 26.5), 2)
+        XCTAssertEqual(Placement.textMaxHeight(compact: false, focusedMax: landscape, lineHeight: 26.5,
+                                               boxMinHeight: 94), 66)
+        XCTAssertEqual(Placement.leastLines(compact: true, focusedMax: 24, lineHeight: 26.5), 1, "never none")
+        XCTAssertEqual(Placement.textMaxHeight(compact: true, focusedMax: 24, lineHeight: 26.5,
+                                               boxMinHeight: 24), 21.5, "never less than a line")
         // The least height shrinks with it.
-        XCTAssertEqual(Placement.focusedMinHeight(usual: 350, viewportHeight: nil), 350)
-        XCTAssertEqual(Placement.focusedMinHeight(usual: 350, viewportHeight: 425), 350)
-        XCTAssertEqual(Placement.focusedMinHeight(usual: 161, viewportHeight: 110), 94)
+        XCTAssertEqual(Placement.boxMinHeight(usual: 350, focusedMax: nil), 350)
+        XCTAssertEqual(Placement.boxMinHeight(usual: 350, focusedMax: 409), 350)
+        XCTAssertEqual(Placement.boxMinHeight(usual: 161, focusedMax: 94), 94)
     }
 
-    /// The text is brought wholly into view, bottom or top, and left where it
-    /// is when it is in view (a scroll of the person's own is never undone:
-    /// this is asked only when the keyboard, the focus or the text's height
-    /// changes).
+    /// The report of 2026-12-17 (Text mode on an iPhone 11's screen, keyboard
+    /// up): the box ran under the pinned row. Where its usual least lines fit
+    /// (6 × 26.5 - 5 + 28 = 182 points), the box ends a margin above the
+    /// pinned row from where it stands, so the question above it stays in
+    /// view; otherwise, and always in a thread's reply form, it takes the
+    /// visible part, as PR 899 had it, and is scrolled into view.
+    func testTheBoxEndsAboveThePinnedRowWhereItStands() {
+        // The visible part from under the top bar (102) to the pinned row (497).
+        let textMode = CGRect(x: 0, y: 102, width: 414, height: 395)
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: textMode, boxTop: 220, lineHeight: 26.5),
+                       269, "497 - 8 - 220: under the question, above the pinned row")
+        XCTAssertEqual(Placement.boxMinHeight(usual: 358.4, focusedMax: 269), 269)
+        XCTAssertEqual(Placement.textMaxHeight(compact: false, focusedMax: 269, lineHeight: 26.5, boxMinHeight: 269),
+                       241, "the text fills the box: 269 - 28")
+        // An iPhone SE: 152 points under the question, fewer than 182.
+        let small = CGRect(x: 0, y: 74, width: 375, height: 278)
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: small, boxTop: 192, lineHeight: 26.5),
+                       262, "the visible part less its margins")
+        // A box scrolled up past the top bar: the visible part.
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: textMode, boxTop: -150, lineHeight: 26.5),
+                       379)
+        // A thread's reply form, low on the screen or with room under it: the
+        // thread above makes room for the reply.
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: true, viewport: textMode, boxTop: 450, lineHeight: 26.5),
+                       379)
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: true, viewport: textMode, boxTop: 220, lineHeight: 26.5),
+                       379)
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: textMode, boxTop: nil, lineHeight: 26.5),
+                       379, "not measured: the visible part")
+    }
+
+    /// The report of 2026-12-17: the text was cut through a line with empty
+    /// box below it. A text longer than its box fills the box down to its
+    /// padding, focused or not, in every form, at any text size: its greatest
+    /// height is never less than the box's least height inside the padding.
+    /// While it has focus the box still fits in the visible part.
+    func testATextLongerThanItsBoxFillsIt() {
+        let padding = Placement.editorVerticalPadding
+        let margin = Placement.viewportMargin
+        let viewports: [CGRect?] = [nil, CGRect(x: 0, y: 20, width: 874, height: 40),
+                                    CGRect(x: 0, y: 20, width: 874, height: 110), CGRect(x: 0, y: 74, width: 375, height: 278),
+                                    CGRect(x: 0, y: 102, width: 414, height: 395), CGRect(x: 0, y: 60, width: 402, height: 425),
+                                    CGRect(x: 0, y: 60, width: 402, height: 900)]
+        for compact in [false, true] {
+            for screen: CGFloat in [568, 667, 874, 896, 956] {
+                for lineHeight: CGFloat in [22, 26.5, 40, 70] {
+                    for viewport in viewports {
+                        for boxTop: CGFloat? in [nil, -150, 0, 150, 220, 300, 450] {
+                            let usual = Placement.usualMinHeight(compact: compact, screenHeight: screen)
+                            let focusedMax = viewport.map {
+                                Placement.focusedBoxMaxHeight(compact: compact, viewport: $0, boxTop: boxTop,
+                                                              lineHeight: lineHeight)
+                            }
+                            let boxLeast = Placement.boxMinHeight(usual: usual, focusedMax: focusedMax)
+                            let most = Placement.textMaxHeight(compact: compact, focusedMax: focusedMax,
+                                                               lineHeight: lineHeight, boxMinHeight: boxLeast)
+                            let label = "compact \(compact), screen \(screen), line \(lineHeight), "
+                                + "viewport \(String(describing: viewport)), box at \(String(describing: boxTop))"
+                            XCTAssertGreaterThanOrEqual(most + padding, boxLeast - 0.001, label)
+                            if let viewport, let focusedMax {
+                                XCTAssertLessThanOrEqual(focusedMax, max(0, viewport.height - 2 * margin) + 0.001, label)
+                                if focusedMax - padding >= lineHeight {
+                                    XCTAssertLessThanOrEqual(most + padding, focusedMax + 0.001, label)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The box and the margin above and below it are brought wholly into view,
+    /// bottom or top, and left where they are when they are in view (a scroll
+    /// of the person's own is never undone: this is asked only when the
+    /// keyboard, the focus or the text's height changes). The margin keeps the
+    /// box's border clear of the pinned row and the top bar (the report of
+    /// 2026-12-17: the box's bottom ran under the pinned row).
     func testTheTextIsBroughtIntoViewOnlyWhenItIsOutOfIt() {
         let viewport = CGRect(x: 0, y: 60, width: 402, height: 425)
-        XCTAssertNil(Placement.editorScroll(editor: CGRect(x: 24, y: 140, width: 354, height: 340), viewport: viewport))
+        XCTAssertNil(Placement.editorScroll(editor: CGRect(x: 24, y: 140, width: 354, height: 330), viewport: viewport))
+        XCTAssertEqual(Placement.editorScroll(editor: CGRect(x: 24, y: 140, width: 354, height: 340), viewport: viewport),
+                       .bottom, "the box's bottom 5 points above the pinned row: less than its margin")
         XCTAssertEqual(Placement.editorScroll(editor: CGRect(x: 24, y: 300, width: 354, height: 350), viewport: viewport),
                        .bottom, "under the pinned row and the keyboard")
         XCTAssertEqual(Placement.editorScroll(editor: CGRect(x: 24, y: -100, width: 354, height: 350), viewport: viewport),
                        .top, "above the visible part")
+        XCTAssertEqual(Placement.editorScroll(editor: CGRect(x: 24, y: 64, width: 354, height: 300), viewport: viewport),
+                       .top, "the box's top 4 points under the top bar: less than its margin")
         XCTAssertEqual(Placement.editorScroll(editor: CGRect(x: 24, y: 0, width: 354, height: 600), viewport: viewport),
                        .top, "taller than the visible part: its top")
-        XCTAssertNil(Placement.editorScroll(editor: CGRect(x: 24, y: 60.5, width: 354, height: 425), viewport: viewport),
+        XCTAssertNil(Placement.editorScroll(editor: CGRect(x: 24, y: 68.5, width: 354, height: 409), viewport: viewport),
                      "within a point")
         XCTAssertNil(Placement.editorScroll(editor: .zero, viewport: viewport), "not measured")
     }
