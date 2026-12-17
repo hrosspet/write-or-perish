@@ -170,9 +170,7 @@ final class ComposerLayoutTests: StubbedAppTestCase {
 
         // A second after the last change the form saves its draft
         // (`DraftAutosaver`) and says so under the text, which lays a sheet
-        // out again. Checked once that is done, as a person who pauses sees it:
-        // a check made during it (on an iPhone SE's screen, 1 second after
-        // typing) once found the caret's line 4 lines under the box.
+        // out again: checked once that is done, as a person who pauses sees it.
         let saves = calls.filter { $0 == "POST /api/drafts/" }.count
         text.insertText("\nOne more typed line of the filler text.")
         XCTAssertNotNil(wait(for: { self.calls.filter { $0 == "POST /api/drafts/" }.count > saves ? true : nil }),
@@ -225,11 +223,18 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         // On the text's last line the caret's rectangle reaches up to a point
         // past the end of the text's content, where the text view cannot
         // scroll (seen on an iPhone Air's 3× screen, not on a 2× one).
+        // Known to fail now and then in the form sheets on an iPhone SE's
+        // screen (PR 947): there the text view estimates the long text's
+        // height (its content height changed between 1,124 and 1,264 points
+        // while it scrolled), and its own scroll to the caret can stop one or
+        // two lines short.
         let caret = text.convert(text.caretRect(for: text.endOfDocument), to: window)
+        let scrolled = "the text scrolled to \(text.contentOffset.y) of \(text.contentSize.height), "
+            + "\(text.bounds.height) tall, insets \(text.adjustedContentInset)"
         XCTAssertGreaterThanOrEqual(caret.minY, max(frame.minY, visible.minY) - 0.5,
-                                    "\(name): the caret's line is in view", file: file, line: line)
+                                    "\(name): the caret's line is in view (\(scrolled))", file: file, line: line)
         XCTAssertLessThanOrEqual(caret.maxY, min(frame.maxY, visible.maxY) + 1.5,
-                                 "\(name): the caret's line is in view", file: file, line: line)
+                                 "\(name): the caret's line is in view (\(scrolled))", file: file, line: line)
     }
 
     /// The first row, in points, from `from` down to `to` at `x`, whose pixel
