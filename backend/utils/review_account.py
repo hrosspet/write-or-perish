@@ -87,6 +87,13 @@ MAX_CODE_CHARS = 128
 
 LIMIT_SCOPE = "review-sign-in"
 
+# Where the review sign-in lands: References, where the Loore Clipper's
+# clips arrive (Peter, 2026-12-17: after the review sign-in "navigate
+# right to /references … So that the review of the chrome extension goes
+# smoother"). The terms dialog opens over it as over any page. Every
+# other sign-in keeps its own destination.
+LANDING_PATH = "/references"
+
 # ── Sentences (drafts; the session lead words them) ───────────────────────
 REFUSED_CODE = "review_account"
 _SENTENCES = {
