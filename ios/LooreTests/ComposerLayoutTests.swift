@@ -180,10 +180,13 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         XCTAssertGreaterThanOrEqual(frame.minY - padding - margin, visible.minY - 1,
                                     "\(name): the box's top border is in view (visible part \(visible))",
                                     file: file, line: line)
+        // On the text's last line the caret's rectangle reaches up to a point
+        // past the end of the text's content, where the text view cannot
+        // scroll (seen on an iPhone Air's 3× screen, not on a 2× one).
         let caret = text.convert(text.caretRect(for: text.endOfDocument), to: window)
         XCTAssertGreaterThanOrEqual(caret.minY, max(frame.minY, visible.minY) - 0.5,
                                     "\(name): the caret's line is in view", file: file, line: line)
-        XCTAssertLessThanOrEqual(caret.maxY, min(frame.maxY, visible.maxY) + 0.5,
+        XCTAssertLessThanOrEqual(caret.maxY, min(frame.maxY, visible.maxY) + 1.5,
                                  "\(name): the caret's line is in view", file: file, line: line)
     }
 
