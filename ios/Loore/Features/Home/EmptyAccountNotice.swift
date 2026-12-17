@@ -4,7 +4,7 @@ import SwiftUI
 /// December 2026: "We should just inform them that their account is fresh new
 /// and invite them to import their ChatGPT / Claude archives, twitter archives,
 /// etc."). Home shows it to an account the server says has no entries at all
-/// (`empty_account_notice`), once: the server is told when it is shown, and the
+/// (`empty_account_notice`), once: the phone is marked and the server told when the dialog is on screen, and the
 /// person can close it. "Import" opens the app's Import screen (More → Import
 /// data). Nothing about prices or buying.
 ///
@@ -34,6 +34,9 @@ struct EmptyAccountNotice: ViewModifier {
         let shown = open == true && clear && !waiting
         return content
             .task { await decide() }
+            // Marked and told only now that the dialog is on screen: closing the
+            // app while the Terms wait must not use the notice up.
+            .task(id: shown) { if shown { Self.present(app) } }
             .task(id: waiting) {
                 guard !waiting else {
                     clear = false
@@ -60,9 +63,16 @@ struct EmptyAccountNotice: ViewModifier {
 
     private func decide() async {
         guard open == nil else { return }
-        let shows = await Self.shows(app)
-        open = shows
-        if shows { Self.tellServer(app) }
+        open = await Self.shows(app)
+    }
+
+    /// The dialog is on screen: marked seen on this phone, and the server is
+    /// told, once (a dialog that goes and comes back does not tell again).
+    static func present(_ app: AppState, defaults: UserDefaults = .standard) {
+        let account = app.user?.id
+        guard !seenHere(account, defaults: defaults) else { return }
+        markSeen(account, defaults: defaults)
+        tellServer(app)
     }
 
     /// Another modal of the app is on screen: the Terms (drawn over the tabs,
@@ -72,8 +82,8 @@ struct EmptyAccountNotice: ViewModifier {
         app.needsTerms || app.pendingUpdates != nil || app.router.presentedWeb != nil
     }
 
-    /// Whether Home shows it now; when it does, it is marked seen on this
-    /// phone. While the user the app holds says the account is empty, the
+    /// Whether Home shows it now (not yet marked: `present` does that once the
+    /// dialog is on screen). While the user the app holds says the account is empty, the
     /// user is read again first: it may be older than an entry written since
     /// (an answer to the first question, a reply, a Voice turn), and the
     /// server's "no entries" is the one that holds now (review of PR 920). A
@@ -85,7 +95,6 @@ struct EmptyAccountNotice: ViewModifier {
         await app.loadUser()
         guard let user = app.user, user.id == before.id, user.emptyAccountNotice,
               !seenHere(user.id, defaults: defaults) else { return false }
-        markSeen(user.id, defaults: defaults)
         return true
     }
 

@@ -603,6 +603,19 @@ final class StartingPointTests: StubbedAppTestCase {
         let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertTrue(shown)
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        // Decided while the Terms (or another modal) are showing: not marked, server not told.
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(calls.contains("POST /api/dashboard/empty-notice"))
+        // Presented: marked and told, once.
+        EmptyAccountNotice.present(app, defaults: defaults)
+        EmptyAccountNotice.present(app, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/empty-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(calls.filter { $0 == "POST /api/dashboard/empty-notice" }.count, 1)
         let again = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertFalse(again, "once")
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")

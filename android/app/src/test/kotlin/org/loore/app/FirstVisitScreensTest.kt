@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -181,12 +182,15 @@ class FirstVisitScreensTest {
     fun theEmptyNoticeWaitsForTheTerms() {
         val app = app(base.copy(emptyAccountNotice = true, termsUpToDate = false))
         compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
-        // Decided (and marked seen) while the Terms are open, not shown.
-        compose.waitUntil(5_000) { org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs) }
+        // Decided while the Terms are open: not shown, and not marked seen.
+        compose.waitForIdle()
+        Thread.sleep(300)
         compose.waitForIdle()
         compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        assertFalse(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
         app.useForTesting(base.copy(emptyAccountNotice = true))
         waitForTheNotice()
+        compose.waitUntil(5_000) { org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs) }
     }
 
     /** Home decides after reading the user again (a closed port here: it keeps the one it had). */

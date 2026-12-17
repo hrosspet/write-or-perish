@@ -111,16 +111,17 @@ private fun EmptyAccountNoticeDialog(app: AppState) {
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         if (open == null) {
-            val shows = EmptyAccountNotice.decide(app)
-            open = shows
-            if (shows) EmptyAccountNotice.tellServer(app)
+            open = EmptyAccountNotice.decide(app)
         }
     }
     val phase by app.phase.collectAsState()
     val user by app.user.collectAsState()
     val updates by app.pendingUpdates.collectAsState()
     val web by app.router.presentedWeb.collectAsState()
-    if (open != true || EmptyAccountNotice.waits(phase, user, updates, web)) return
+    val shown = open == true && !EmptyAccountNotice.waits(phase, user, updates, web)
+    // Marked and told only once the dialog is on screen, not while the Terms wait.
+    androidx.compose.runtime.LaunchedEffect(shown) { if (shown) EmptyAccountNotice.present(app) }
+    if (!shown) return
     LooreDialog(PrefillText.EMPTY_NOTICE_TITLE, onDismiss = { open = false }, tag = "home.emptyNotice") {
         Text(
             PrefillText.EMPTY_NOTICE_BODY, style = LooreType.sans(14.4f), color = c.textSecondary,

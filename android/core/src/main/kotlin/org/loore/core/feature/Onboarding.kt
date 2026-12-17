@@ -306,7 +306,7 @@ object LookingForTweets {
  * inform them that their account is fresh new and invite them to import their
  * ChatGPT / Claude archives, twitter archives, etc."). Home shows it to an
  * account the server says has no entries at all (`empty_account_notice`),
- * once: the server is told when it is shown (`POST /api/dashboard/empty-notice`),
+ * once: the server is told when the dialog is on screen (`POST /api/dashboard/empty-notice`),
  * this phone keeps the same mark, and the person can close it. A dialog
  * since 17 December 2026 (Peter: "it should be a modal, instead"), which
  * waits while another modal of the app is on screen ([waits]).
@@ -320,8 +320,8 @@ object EmptyAccountNotice {
     fun markSeen(account: Int?, prefs: org.loore.core.state.DevicePrefs) = prefs.setBool(seenKey(account), true)
 
     /**
-     * Whether Home shows it now (decided when Home first shows); when it does,
-     * it is marked seen on this phone. While the user the app holds says the
+     * Whether Home shows it now (decided when Home first shows; not yet
+     * marked, [present] does that). While the user the app holds says the
      * account is empty, the user is read again first: it may be older than an
      * entry written since (an answer to the first question, a reply, a Voice
      * turn), and the server's "no entries" is the one that holds now (review
@@ -333,8 +333,19 @@ object EmptyAccountNotice {
         app.loadUser()
         val user = app.user.value ?: return false
         if (user.id != before.id || !user.emptyAccountNotice || seenHere(user.id, app.prefs)) return false
-        markSeen(user.id, app.prefs)
         return true
+    }
+
+    /**
+     * The dialog is on screen: this phone is marked and the server told, once
+     * (a dialog that goes and comes back does not tell again). Not at
+     * [decide]: closing the app while the Terms wait must not use it up.
+     */
+    suspend fun present(app: AppState) {
+        val account = app.user.value?.id
+        if (seenHere(account, app.prefs)) return
+        markSeen(account, app.prefs)
+        tellServer(app)
     }
 
     /**
