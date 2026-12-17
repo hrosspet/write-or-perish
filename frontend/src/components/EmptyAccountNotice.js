@@ -2,7 +2,15 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
 import { useUser } from "../contexts/UserContext";
-import { EMPTY_NOTICE, EMPTY_NOTICE_LINK } from "../utils/tweetSeed";
+import { useTheme } from "../contexts/ThemeContext";
+import { useAppDialogOpen } from "../contexts/AppDialogContext";
+import {
+  EMPTY_NOTICE_BODY, EMPTY_NOTICE_LINK, EMPTY_NOTICE_NOT_NOW, EMPTY_NOTICE_TITLE,
+} from "../utils/tweetSeed";
+import {
+  FOCUSABLE, buttonsStyle, cardStyle, notNowStyle, overlayStyle, startStyle,
+  textStyle, titleStyle,
+} from "./FreePeriodDialog";
 
 /**
  * "Your Loore is new and empty." (A.202; Peter, 14 December 2026: "We
@@ -10,8 +18,15 @@ import { EMPTY_NOTICE, EMPTY_NOTICE_LINK } from "../utils/tweetSeed";
  * to import their ChatGPT / Claude archives, twitter archives, etc.").
  * Home shows it to an account let in with no entries at all (the server's
  * `empty_account_notice`: nothing written, nothing imported, nothing
- * being brought in), once: the server is told when it is shown, and the
- * person can close it. The link opens the Import page.
+ * being brought in), once: the server is told when it is shown.
+ *
+ * A dialog since 17 December 2026 (Peter: "the card's text is good, but it
+ * should be a modal, instead"), with the look of the free period's dialog:
+ * the card's first sentence as its title, the rest as its text, "Import"
+ * (the Import page) and "Not now". Escape and a click beside the card are
+ * "Not now". While another dialog of the app is open (the terms, the
+ * updates, …: AppDialogContext) it waits, and the server is told only once
+ * it is on screen.
  */
 // Shown once in this browser too (as the free period's notice keeps its
 // dismissal), so a visit before the server's answer is read again does
@@ -28,6 +43,7 @@ function seenHere(userId) {
 
 export default function EmptyAccountNotice() {
   const { user, setUser } = useUser();
+  const otherDialog = useAppDialogOpen();
   // Decided when Home opens: the server stops saying so once it is shown.
   // While the user this page holds says the account is empty, it is read
   // again first (null meanwhile): it may be older than an entry written
@@ -37,6 +53,7 @@ export default function EmptyAccountNotice() {
   const [open, setOpen] = useState(() => (
     user && user.empty_account_notice && !seenHere(user.id) ? null : false));
   const told = useRef(false);
+  const shown = open === true && !otherDialog;
 
   useEffect(() => {
     if (open !== null) return undefined;
@@ -57,7 +74,7 @@ export default function EmptyAccountNotice() {
   }, [open, user, setUser]);
 
   useEffect(() => {
-    if (open !== true || told.current) return;
+    if (!shown || told.current) return;
     told.current = true;
     try {
       window.localStorage.setItem(SEEN_KEY, String(user && user.id));
@@ -70,30 +87,93 @@ export default function EmptyAccountNotice() {
       const fresh = res && res.data && res.data.user;
       if (fresh && setUser) setUser(fresh);
     }).catch(() => {});
-  }, [open, user, setUser]);
+  }, [shown, user, setUser]);
 
-  if (open !== true) return null;
+  if (!shown) return null;
+  return <EmptyAccountDialog onClose={() => setOpen(false)} />;
+}
+
+// The dialog itself: the free period's look (FreePeriodDialog's styles and
+// fade), its focus on the first button, Tab kept inside the card.
+function EmptyAccountDialog({ onClose }) {
+  const { theme } = useTheme();
+  const cardRef = useRef(null);
+  const importRef = useRef(null);
+
+  useEffect(() => {
+    const before = document.activeElement;
+    if (importRef.current) importRef.current.focus();
+    return () => {
+      if (before && typeof before.focus === "function" && document.contains(before)) {
+        try { before.focus(); } catch (e) { /* gone */ }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !cardRef.current) return;
+      const items = Array.from(cardRef.current.querySelectorAll(FOCUSABLE));
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (!cardRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <div role="note" data-testid="empty-account-notice" style={{
-      position: "relative", maxWidth: 560, width: "100%", boxSizing: "border-box",
-      margin: "0 auto 28px", padding: "1rem 2.6rem 1rem 1.2rem",
-      background: "var(--bg-card)", border: "1px solid var(--border)",
-      borderRadius: 10, textAlign: "left",
-    }}>
-      <p style={{
-        fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.92rem",
-        lineHeight: 1.6, color: "var(--text-secondary)", margin: 0,
-      }}>
-        {EMPTY_NOTICE}{" "}
-        <Link to="/import" style={{ color: "var(--accent)" }}>{EMPTY_NOTICE_LINK}</Link>
-      </p>
-      <button type="button" aria-label="Close" onClick={() => setOpen(false)} style={{
-        position: "absolute", top: 8, right: 10, background: "transparent",
-        border: "none", color: "var(--text-muted)", cursor: "pointer",
-        fontSize: "1.1rem", lineHeight: 1, padding: 4,
-      }}>
-        ×
-      </button>
+    <div
+      className="loore-empty-notice-veil"
+      style={overlayStyle(theme === "light")}
+      onClick={onClose}
+      data-testid="empty-account-notice-veil"
+    >
+      <div
+        ref={cardRef}
+        className="loore-empty-notice-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="empty-notice-title"
+        aria-describedby="empty-notice-text"
+        data-testid="empty-account-notice"
+        style={cardStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="empty-notice-title" style={titleStyle}>{EMPTY_NOTICE_TITLE}</h2>
+        <p id="empty-notice-text" style={{ ...textStyle, margin: 0 }}>{EMPTY_NOTICE_BODY}</p>
+        <div style={buttonsStyle}>
+          <Link
+            ref={importRef}
+            to="/import"
+            onClick={onClose}
+            style={{
+              ...startStyle, boxSizing: "border-box", textDecoration: "none",
+              display: "flex", alignItems: "center", justifyContent: "center",
+            }}
+          >
+            {EMPTY_NOTICE_LINK}
+          </Link>
+          <button type="button" style={notNowStyle} onClick={onClose}>
+            {EMPTY_NOTICE_NOT_NOW}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

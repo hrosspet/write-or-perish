@@ -16,8 +16,11 @@ import org.loore.core.StubbedAppTest
 import org.loore.core.model.CurrentUser
 import org.loore.core.model.PrefillConsent
 import org.loore.core.model.StartingPoint
+import org.loore.core.model.UpdatesPayload
 import org.loore.core.nav.AppTab
+import org.loore.core.nav.WebPresentation
 import org.loore.core.nav.WorkspaceDocument
+import org.loore.core.state.Phase
 
 /** Ports of `StartingPointTests` (#698) and the prefill consent card. */
 class OnboardingTest : StubbedAppTest() {
@@ -394,17 +397,49 @@ class OnboardingTest : StubbedAppTest() {
         assertFalse(EmptyAccountNotice.seenHere(5, prefs))
         assertTrue(EmptyAccountNotice.decide(app))
         assertEquals("read again before it is shown", listOf("GET /api/dashboard/"), calls)
+        // Decided while the Terms (or another modal) are showing: not marked, server not told.
+        assertFalse(EmptyAccountNotice.seenHere(5, prefs))
+        assertFalse(calls.contains("POST /api/dashboard/empty-notice"))
+        // Presented: marked and told, once.
+        EmptyAccountNotice.present(app)
+        EmptyAccountNotice.present(app)
         assertTrue(EmptyAccountNotice.seenHere(5, prefs))
+        assertEquals(1, calls.count { it == "POST /api/dashboard/empty-notice" })
         assertFalse(EmptyAccountNotice.seenHere(8, prefs))
         assertFalse("Home built again before the user is read again", EmptyAccountNotice.decide(app))
         assertEquals("seen: not read again", 1, calls.count { it == "GET /api/dashboard/" })
-        EmptyAccountNotice.tellServer(app)
-        assertEquals("POST /api/dashboard/empty-notice", calls.last())
         signIn()
         assertFalse("the server does not say so", EmptyAccountNotice.decide(app))
         assertEquals("nothing to read again", 1, calls.count { it == "GET /api/dashboard/" })
         backend.stub { json(500, "{}") }
         EmptyAccountNotice.tellServer(app) // offline or refused: nothing thrown
+    }
+
+    /**
+     * Peter, 17 December 2026: "the card's text is good, but it should be a
+     * modal". The dialog keeps the card's words (its title and its text),
+     * offers Import and Not now, and waits while another modal of the app is
+     * on screen: the Terms, the Updates sheet, a signed-in page's sheet.
+     */
+    @Test
+    fun theEmptyNoticeDialogKeepsTheWordsAndWaitsForOtherModals() {
+        assertEquals("Your Loore is new and empty.", PrefillText.EMPTY_NOTICE_TITLE)
+        assertEquals(
+            "You can bring what you have already written: an export of your ChatGPT or Claude conversations, " +
+                "your X archive, or notes as Markdown, Word or PDF.",
+            PrefillText.EMPTY_NOTICE_BODY,
+        )
+        assertEquals(PrefillText.EMPTY_NOTICE_TITLE + " " + PrefillText.EMPTY_NOTICE_BODY, PrefillText.EMPTY_NOTICE)
+        assertEquals("Import", PrefillText.EMPTY_NOTICE_LINK)
+        assertEquals("Not now", PrefillText.EMPTY_NOTICE_NOT_NOW)
+        val user = CurrentUser(id = 5, approved = true, termsUpToDate = true, emptyAccountNotice = true)
+        assertFalse("nothing else on screen", EmptyAccountNotice.waits(Phase.SignedIn, user, null, null))
+        assertTrue("the Terms first", EmptyAccountNotice.waits(Phase.SignedIn, user.copy(termsUpToDate = false), null, null))
+        assertTrue("the Updates sheet first", EmptyAccountNotice.waits(Phase.SignedIn, user, UpdatesPayload(), null))
+        val admin = WebPresentation("https://loore.test/admin", WebPresentation.Kind.AUTHENTICATED, "Admin")
+        assertTrue("a signed-in page's sheet first", EmptyAccountNotice.waits(Phase.SignedIn, user, null, admin))
+        val outside = WebPresentation("https://loore.test/terms", WebPresentation.Kind.BROWSER)
+        assertFalse("a page in the browser leaves the app", EmptyAccountNotice.waits(Phase.SignedIn, user, null, outside))
     }
 
     /**
