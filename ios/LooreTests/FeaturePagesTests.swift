@@ -656,6 +656,35 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
     }
 
+    /// Peter, 17 December 2026: "the card's text is good, but it should be a
+    /// modal". The dialog keeps the card's words (its title and its text),
+    /// offers Import and Not now, and waits while another modal of the app is
+    /// on screen: the Terms, the Updates sheet, a web page's sheet.
+    func testTheEmptyNoticeDialogKeepsTheWordsAndWaitsForOtherModals() throws {
+        XCTAssertEqual(PrefillText.emptyNoticeTitle, "Your Loore is new and empty.")
+        XCTAssertEqual(PrefillText.emptyNoticeBody,
+                       "You can bring what you have already written: an export of your ChatGPT or Claude "
+                       + "conversations, your X archive, or notes as Markdown, Word or PDF.")
+        XCTAssertEqual(PrefillText.emptyNotice, PrefillText.emptyNoticeTitle + " " + PrefillText.emptyNoticeBody)
+        XCTAssertEqual(PrefillText.emptyNoticeLink, "Import")
+        XCTAssertEqual(PrefillText.emptyNoticeNotNow, "Not now")
+
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = nil
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app), "nothing else on screen")
+        try signIn(["approved": true, "terms_up_to_date": false, "empty_account_notice": true])
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Terms first")
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = UpdatesPayload()
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Updates sheet first")
+        app.pendingUpdates = nil
+        app.router.presentedWeb = WebPresentation(url: URL(string: "https://loore.test/terms")!, kind: .safari)
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "a web page's sheet first")
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app))
+    }
+
     /// Peter, 2026-12-15: a prepared account whose owner got no letter is told
     /// once on Home; the words are the web's (PreparedAccountNotice.test.js).
     func testThePreparedNoticeHasTheWebsWords() {
