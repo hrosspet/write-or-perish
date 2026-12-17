@@ -8,11 +8,22 @@ import NodeForm from "./NodeForm";
 // card than a NodeForm needs. The keyboard focus moves into the dialog
 // (to a field that takes it, else the card), Tab stays inside it, and
 // when it closes the focus goes back to what opened it (the page's plus,
-// a button), if that is still on the page.
+// a button), if that is still on the page. With `scrollBody`, the title
+// and the close button stay in place and only what is under the title
+// scrolls (Save a reference, whose "Add from other sources" can be taller
+// than a small window); otherwise the whole card scrolls, as before.
+const titleStyle = {
+  fontFamily: "var(--serif)",
+  fontSize: "1.4rem",
+  fontWeight: 300,
+  color: "var(--text-primary)",
+  marginBottom: "20px",
+};
+
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), '
   + 'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170px" }) {
+function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170px", scrollBody = false }) {
   const titleId = useId();
   const cardRef = useRef(null);
 
@@ -93,7 +104,12 @@ function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170p
           width,
           maxWidth: "90vw",
           maxHeight: "90vh",
-          overflowY: "auto",
+          ...(scrollBody ? {
+            display: "flex",
+            flexDirection: "column",
+            padding: 0,
+            overflow: "hidden",
+          } : { overflowY: "auto" }),
         }}
       >
         <button
@@ -116,16 +132,31 @@ function NodeFormModal({ title, onClose, nodeFormProps, children, width = "1170p
         >
           &times;
         </button>
-        <h2 id={titleId} style={{
-          fontFamily: "var(--serif)",
-          fontSize: "1.4rem",
-          fontWeight: 300,
-          color: "var(--text-primary)",
-          marginBottom: "20px",
-        }}>
-          {title}
-        </h2>
-        {children || <NodeForm {...nodeFormProps} />}
+        {scrollBody ? (
+          <>
+            {/* The card's padding, split: around the title above, around
+                the scrolling part below. The 4px at the top of the body
+                keep a focused field's outline from being cut off. */}
+            <div style={{ padding: "2rem 2rem 0", flex: "0 0 auto" }}>
+              <h2 id={titleId} style={{ ...titleStyle, marginBottom: "16px" }}>
+                {title}
+              </h2>
+            </div>
+            <div
+              className="loore-modal-body"
+              style={{ overflowY: "auto", minHeight: 0, flex: "1 1 auto", padding: "4px 2rem 2rem" }}
+            >
+              {children}
+            </div>
+          </>
+        ) : (
+          <>
+            <h2 id={titleId} style={titleStyle}>
+              {title}
+            </h2>
+            {children || <NodeForm {...nodeFormProps} />}
+          </>
+        )}
       </div>
     </div>
   );

@@ -79,6 +79,9 @@ services:
       - SHARE_V1=${SHARE_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
+      # Who gleans News and World risks: off = admins only.
+      - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
+      - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
@@ -170,6 +173,9 @@ services:
       - SHARE_V1=${SHARE_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
+      # Who gleans News and World risks: off = admins only.
+      - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
+      - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}

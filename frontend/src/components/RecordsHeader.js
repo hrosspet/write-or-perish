@@ -1,6 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { searchShortcut } from "../utils/searchShortcut";
+import HelpPopover from "./HelpPopover";
 
 // The person's two records, always in this order so the names keep their
 // places when moving between the pages: the Log (what they wrote) and
@@ -13,6 +14,14 @@ export const RECORDS = [
   { key: "references", name: "References", path: "/references", search: "Search your references", add: "Save a reference" },
 ];
 
+// The name of the "?" beside the References title (its `help`).
+export const WHAT_IS_A_REFERENCE = "What is a reference?";
+
+// The "?" beside References (its `help`) and its gap take 24px more, so
+// on References alone the names get smaller sooner: 1.75rem with a
+// 1.25rem gap below 372px, 1.5rem with a 1rem gap below 342px (index.css,
+// .records-header-names-help), keeping the 16px before the search button
+// down to a 320px phone. The Log's header is as before.
 // The titles' size (2rem; 1.75rem up to 359px wide, index.css). Measured
 // in Chrome with the served Cormorant: "Log", the 1.75rem gap and
 // "References" take 208px, the search button and the plus 76px more
@@ -71,14 +80,53 @@ export function AddButton({ label, onClick }) {
 }
 
 /**
+ * The current page's name as its h2, with the accent rule under it; with
+ * `help`, the "?" right of it (outside the rule, which runs the width of
+ * the title).
+ */
+function CurrentName({ name, help }) {
+  const title = (
+    <div style={{ position: "relative" }}>
+      <h2 aria-current="page" className="records-header-name"
+        style={{ ...nameStyle, color: "var(--text-primary)" }}>
+        {name}
+      </h2>
+      {/* The rule runs the width of the current title. */}
+      <div aria-hidden="true" style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: "calc(100% + 0.8rem)",
+        height: "1px",
+        backgroundColor: "var(--accent)",
+        opacity: 0.5,
+      }} />
+    </div>
+  );
+  if (!help) return title;
+  return (
+    <div className="records-header-current" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      {title}
+      <HelpPopover label={help.label}>{help.content}</HelpPopover>
+    </div>
+  );
+}
+
+/**
  * The header of the Log and References pages: both names side by side,
  * the current one as the page's h2 with the accent rule under it, the
  * other a link; on the right the search button and, with `onAdd`, the
  * plus (AddButton). One component so the two headers cannot drift
  * apart. Hover and focus of the link live in index.css
  * (.records-header-link).
+ *
+ * `help` ({ label, content }) puts a "?" beside the current title that
+ * opens `content` (HelpPopover). Only References passes it (Peter,
+ * 2026-12-16: "the explanation should show only when References are
+ * open"); the Log's header, and "References" as a link there, stay as
+ * they were.
  */
-export default function RecordsHeader({ current, onSearchClick, onAdd }) {
+export default function RecordsHeader({ current, onSearchClick, onAdd, help }) {
   const here = RECORDS.find((r) => r.key === current) || RECORDS[0];
   const shortcut = searchShortcut();
   return (
@@ -94,26 +142,11 @@ export default function RecordsHeader({ current, onSearchClick, onAdd }) {
       }}>
         <nav
           aria-label="Your records"
-          className="records-header-names"
+          className={help ? "records-header-names records-header-names-help" : "records-header-names"}
           style={{ display: "flex", alignItems: "baseline", gap: "1.75rem", minWidth: 0 }}
         >
           {RECORDS.map((r) => (r.key === here.key ? (
-            <div key={r.key} style={{ position: "relative" }}>
-              <h2 aria-current="page" className="records-header-name"
-                style={{ ...nameStyle, color: "var(--text-primary)" }}>
-                {r.name}
-              </h2>
-              {/* The rule runs the width of the current title. */}
-              <div aria-hidden="true" style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                top: "calc(100% + 0.8rem)",
-                height: "1px",
-                backgroundColor: "var(--accent)",
-                opacity: 0.5,
-              }} />
-            </div>
+            <CurrentName key={r.key} name={r.name} help={help} />
           ) : (
             <Link key={r.key} to={r.path} className="records-header-link records-header-name" style={nameStyle}>
               {r.name}

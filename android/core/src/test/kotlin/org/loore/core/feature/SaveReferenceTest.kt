@@ -323,4 +323,51 @@ class SaveReferenceTest : StubbedAppTest() {
         assertEquals("https://example.com/typed", save.state.value.link)
         assertFalse(calls.contains("POST /api/import/confirm"))
     }
+
+    /**
+     * Peter, 2026-12-16: "The dialog should open with the menu collapsed. The
+     * choose a pdf should be part of the collapsed menu". The plus and a shared
+     * link open "Add from other sources" closed every time; an arrival for a
+     * source or the PDF part opens it at that part, which is brought into view once.
+     */
+    @Test
+    fun thePlusOpensTheSourcesClosedAndAnArrivalOpensThemAtItsPart() = test {
+        val (_, save) = models()
+        save.open()
+        assertFalse(save.state.value.sourcesOpen)
+        save.toggleSources()
+        assertTrue(save.state.value.sourcesOpen)
+        save.close()
+        assertFalse(save.state.value.sourcesOpen)
+        save.open()
+        assertFalse("closed again at the next plus", save.state.value.sourcesOpen)
+        save.toggleSources()
+        save.open("https://example.com/shared")
+        assertFalse("a shared link: closed, field filled", save.state.value.sourcesOpen)
+        assertEquals("https://example.com/shared", save.state.value.link)
+        save.close()
+
+        save.openSources("x-bookmarks")
+        assertNotNull(save.state.value.sheet)
+        assertTrue(save.state.value.sourcesOpen)
+        assertEquals("x-bookmarks", save.state.value.sourcesTarget)
+        assertEquals("the typed link stays", "https://example.com/shared", save.state.value.link)
+        save.sourcesTargetShown()
+        assertNull(save.state.value.sourcesTarget)
+        assertTrue(save.state.value.sourcesOpen)
+        save.toggleSources()
+        assertFalse(save.state.value.sourcesOpen)
+        save.close()
+
+        // The empty list's first link: open, at the sheet's top.
+        save.openSources()
+        assertTrue(save.state.value.sourcesOpen)
+        assertNull(save.state.value.sourcesTarget)
+        save.close()
+        assertNull(save.state.value.sourcesTarget)
+
+        // Which addresses open it.
+        for (anchor in listOf("sources", "x-bookmarks", "clipper", "pdf")) assertTrue(anchor, ReferencesCopy.opensSources(anchor))
+        for (anchor in listOf(null, "", "own-tweets", "references")) assertFalse("$anchor", ReferencesCopy.opensSources(anchor))
+    }
 }

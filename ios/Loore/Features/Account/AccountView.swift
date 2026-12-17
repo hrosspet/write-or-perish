@@ -371,7 +371,7 @@ private struct AccountForm: View {
     /// is selected (no answer is not a no), and "Not answered yet" cannot be chosen.
     private var backgroundTasksRow: some View {
         let current = model.backgroundTasksChoice
-        return AccountRow(label: "Background tasks", helper: AccountModel.backgroundTasksHelper(user),
+        return AccountRow(label: "Background tasks", helper: ([AccountModel.backgroundTasksHelper(user), AccountModel.backgroundTasksNote(user)].compactMap { $0 }).joined(separator: "\n\n"),
                           message: model.backgroundTasksError.map { AccountModel.Message(kind: .error, text: $0) }) {
             SelectField(options: model.backgroundTasksOptions,
                         selection: Binding(get: { current }, set: { new in
@@ -444,7 +444,7 @@ private struct AccountForm: View {
             if let gleanMessage {
                 AccountMessageLine(message: gleanMessage)
             }
-            Text(AccountModel.gleanHelper).helperStyle()
+            Text(AccountModel.gleanSourcesHelper).helperStyle()
             HStack(spacing: 8) {
                 Text("What Glean reads")
                     .font(LooreFont.sans(12.5, .regular))

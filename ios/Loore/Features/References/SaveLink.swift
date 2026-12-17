@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Save a link (web `SaveLinkField.js`): the field in the sheet the "+" of
 // References opens (Peter, 2026-12-11: "There should be a plus instead, which
@@ -148,8 +149,8 @@ enum SaveLinkOutcome: Equatable {
     }
 
     /// What the list does once the sheet has closed. A new reference goes on
-    /// top of `items` and is brought into view (the sources section may be open
-    /// above it); a reference saved before takes the answer's copy and is
+    /// top of `items` and is brought into view (the list may be scrolled
+    /// down); a reference saved before takes the answer's copy and is
     /// scrolled to when listed, else opened. A refusal changes nothing.
     func apply(to items: inout [ExternalItem]) -> SaveLinkFollowUp {
         switch self {
@@ -189,6 +190,33 @@ enum SaveLinkFollowUp: Equatable {
     case open(Int)
 }
 
+/// Where the "Save a reference" sheet opens. The "+" opens it at the field with
+/// "Add from other sources" collapsed; a person who arrives to use a part of
+/// that disclosure (a link to `/references#x-bookmarks`, Account's "References
+/// page", the empty screen's links) gets it expanded at that part (Peter,
+/// 2026-12-16).
+enum SaveSheetTarget: String, Equatable, Sendable {
+    /// The field, with the disclosure expanded (the empty screen's "Save a link or a PDF").
+    case link
+    /// The disclosure's row (`#sources`; the empty screen's "add references from other sources").
+    case sources
+    /// The PDF part, first inside the disclosure (`#pdf`).
+    case pdf
+    /// `#x-bookmarks`, also X's connect return (`?x_connect=…`, `AppRoute`).
+    case xBookmarks = "x-bookmarks"
+    /// `#clipper`: the share sheet's card on the iPhone, else the clipper's.
+    case clipper
+
+    /// References' web hash; nil for none or one the sheet has no part for.
+    static func forAnchor(_ anchor: String?) -> SaveSheetTarget? {
+        guard let anchor, anchor != SaveSheetTarget.link.rawValue else { return nil }
+        return SaveSheetTarget(rawValue: anchor)
+    }
+
+    /// The part's scroll id in the sheet; nil for the field, at the top.
+    var scrollID: String? { self == .link ? nil : rawValue }
+}
+
 /// The field's state: the link, whether a save is under way, a refusal, and
 /// the sheet that holds the field.
 @MainActor
@@ -207,15 +235,46 @@ final class SaveLinkModel {
     private(set) var sheetShown = false
     /// What the sheet's save came to, for the list once the sheet has closed.
     private(set) var pendingOutcome: SaveLinkOutcome?
+    /// "Add from other sources" in the sheet is expanded.
+    private(set) var sourcesExpanded = false
+    /// The sheet's height: medium from the "+"; full when it opens at a part of
+    /// "Add from other sources" or the disclosure is expanded, where the cards fit.
+    var detent: PresentationDetent = .medium
+    /// The part the sheet brings into view once it is shown (taken once).
+    private(set) var target: SaveSheetTarget?
 
     init(link: String = "") { self.link = link }
 
-    /// The "+": the sheet with the field. A link typed earlier and not saved is
-    /// still in it, and so is a refusal of it.
+    /// The "+": the sheet with the field, "Add from other sources" collapsed,
+    /// every time. A link typed earlier and not saved is still in it, and so is
+    /// a refusal of it.
     func openSheet() {
         pendingOutcome = nil
+        sourcesExpanded = false
+        target = nil
+        detent = .medium
         sheetOpen = true
         sheetShown = true
+    }
+
+    /// The sheet with "Add from other sources" expanded, showing `target`.
+    func openSheet(at target: SaveSheetTarget) {
+        openSheet()
+        sourcesExpanded = true
+        self.target = target
+        detent = .large
+    }
+
+    /// The part to bring into view, once.
+    func takeTarget() -> SaveSheetTarget? {
+        defer { target = nil }
+        return target
+    }
+
+    /// The disclosure's row. Expanding it also lifts the sheet to full height.
+    func toggleSources() {
+        sourcesExpanded.toggle()
+        if sourcesExpanded { detent = .large }
     }
 
     /// Save in the sheet: a saved link (new or saved before) closes the sheet
@@ -373,9 +432,13 @@ struct SaveLinkField: View {
 
 /// The sheet of the References "+" (web `SaveReferenceModal`): "Save a
 /// reference", the link field with Paste and Save, the refusal under it, the X
-/// bookmarks note; under a hairline the quieter second way, a PDF someone else
-/// wrote (`PdfReferencePart`; Peter, 2026-12-11: "we want the phone apps to
-/// mirror the web apps").
+/// bookmarks note; under a hairline the disclosure "Add from other sources"
+/// (Peter, 2026-12-16: "Pls move this menu into the dialog that opens after
+/// clicking the plus icon. The dialog should open with the menu collapsed. The
+/// choose a pdf should be part of the collapsed menu"): a PDF someone else
+/// wrote (`PdfReferencePart`), then the Community Archive, X Bookmarks and
+/// share-sheet cards (`ReferenceSourcesSection`). The title bar stays at the
+/// top while the rest scrolls, so × is always in reach.
 struct SaveReferenceSheet: View {
     @Bindable var model: SaveLinkModel
     var xConnected: Bool
@@ -383,34 +446,133 @@ struct SaveReferenceSheet: View {
     /// The PDF part; none in a sheet drawn without it (tests).
     var pdf: PdfReferenceModel?
     var onSavePdf: () -> Void = {}
+    /// "Import page" in the PDF part and the Community Archive card.
     var onOpenImport: () -> Void = {}
     /// The account's External references switch is off (`SaveLinkCopy.referencesOff`).
     var referencesOff = false
     var onOpenAccount: () -> Void = {}
+    /// The cards' state, owned by the References screen; none in a sheet drawn
+    /// without them (tests).
+    var sources: ReferenceSourcesModel?
+    @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AccessibilityFocusState private var sourcesRowFocused: Bool
+    /// Which picker the one file importer last opened for: the bookmarks JSON
+    /// or a PDF (two importers in one sheet may not both work).
+    @State private var pickingBookmarks = false
 
     static let title = "Save a reference"
+    static let sourcesTitle = "Add from other sources"
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                SheetTitleBar(title: Self.title) { model.sheetOpen = false }
-                VStack(alignment: .leading, spacing: 28) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
-                        // Once, under the link field: it holds for the PDF part too.
-                        if referencesOff { referencesOffLine }
+        VStack(alignment: .leading, spacing: 20) {
+            SheetTitleBar(title: Self.title) { model.sheetOpen = false }
+                .padding([.horizontal, .top], LooreSpacing.lg)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            SaveLinkField(model: model, xConnected: xConnected, onSave: onSave)
+                            // Once, under the link field: it holds for the PDF part too.
+                            if referencesOff { referencesOffLine }
+                        }
+                        if pdf != nil || sources != nil { otherSources }
                     }
-                    if let pdf {
-                        PdfReferencePart(model: pdf, onSave: onSavePdf, onOpenImport: onOpenImport)
-                    }
+                    .padding([.horizontal, .bottom], LooreSpacing.lg)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .task { await bringTargetIntoView(proxy) }
+            }
+        }
+        .background(LooreColor.bgCard.ignoresSafeArea())
+        .presentationDetents([.medium, .large], selection: $model.detent)
+        .presentationDragIndicator(.visible)
+        .fileImporter(isPresented: picking,
+                      allowedContentTypes: sources?.pickingJSON == true ? [.json] : [.pdf]) { result in
+            guard case .success(let url) = result else { return }
+            if pickingBookmarks {
+                sources?.importBookmarks(url, app: app)
+            } else if let pdf {
+                Task { await pdf.picked(.success(url), api: app.api) }
+            }
+        }
+        .onChange(of: sources?.pickingJSON == true) { _, json in if json { pickingBookmarks = true } }
+        .onChange(of: pdf?.choosing == true) { _, choosing in if choosing { pickingBookmarks = false } }
+        // A new clipper token's dialog over the sheet; the sheet cannot be
+        // swiped away under it. If the sheet closes anyway (a link save that
+        // answered), References shows the dialog again.
+        .looreDialog(isPresented: Binding(get: { sources?.newToken != nil }, set: { _ in }),
+                     dismissOnBackdropTap: false) {
+            if let token = sources?.newToken {
+                NewTokenDialog(token: token) { sources?.closeNewToken() }
+            }
+        }
+        .interactiveDismissDisabled(sources?.newToken != nil)
+    }
+
+    /// The PDF part's picker or the bookmarks JSON's.
+    private var picking: Binding<Bool> {
+        Binding(get: { pdf?.choosing == true || sources?.pickingJSON == true },
+                set: { shown in
+                    guard !shown else { return }
+                    if let pdf { pdf.choosing = false }
+                    if let sources { sources.pickingJSON = false }
+                })
+    }
+
+    /// A rule, the disclosure's row, and, expanded, the PDF part and the cards.
+    private var otherSources: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Rectangle().fill(LooreColor.border).frame(height: 1).accessibilityHidden(true)
+            sourcesRow
+                .id(SaveSheetTarget.sources.rawValue)
+            if model.sourcesExpanded {
+                if let pdf {
+                    PdfReferencePart(model: pdf, onSave: onSavePdf, onOpenImport: onOpenImport)
+                        .padding(.bottom, 8)
+                        .id(SaveSheetTarget.pdf.rawValue)
+                }
+                if let sources {
+                    ReferenceSourcesSection(model: sources, onOpenImport: onOpenImport)
                 }
             }
-            .padding(LooreSpacing.lg)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(LooreColor.bgCard.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+    }
+
+    /// The look of the row the References screen had.
+    private var sourcesRow: some View {
+        let open = model.sourcesExpanded
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { model.toggleSources() }
+        } label: {
+            HStack(spacing: 8) {
+                Text(Self.sourcesTitle)
+                    .font(LooreFont.sans(15.2, .regular))
+                    .foregroundStyle(LooreColor.textSecondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("references.sources")
+        .accessibilityFocused($sourcesRowFocused)
+    }
+
+    /// Opened at a part of the disclosure: that part is scrolled to the top
+    /// once the sheet is up and the cards have taken their place; at the row,
+    /// VoiceOver moves there too.
+    private func bringTargetIntoView(_ proxy: ScrollViewProxy) async {
+        guard let target = model.takeTarget(), let id = target.scrollID else { return }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(id, anchor: .top) }
+        if target == .sources { sourcesRowFocused = true }
     }
 
     private var referencesOffLine: some View {

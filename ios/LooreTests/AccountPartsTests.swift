@@ -169,6 +169,15 @@ final class BackgroundTasksTests: AccountPartsTestCase {
                         + "it does until you answer.")
     }
 
+    func testOnlyAnAnthropicAccountIsToldWhatStillUsesOpenAI() throws {
+        let sentence = "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        try signIn(["profile_both_providers": false, "profile_provider": "anthropic"])
+        XCTAssertEqual(AccountModel.backgroundTasksNote(app.user), sentence)
+        XCTAssertEqual(AccountModel.openAIPathsNote, sentence)
+        try signIn(["profile_both_providers": false, "profile_provider": "openai"])
+        XCTAssertNil(AccountModel.backgroundTasksNote(app.user))
+    }
+
     func testAnOpenAIUserIsOfferedOpenAIOnly() throws {
         try signIn(["profile_both_providers": false, "profile_provider": "openai"])
         let model = AccountModel(app: app)

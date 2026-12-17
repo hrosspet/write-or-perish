@@ -153,7 +153,9 @@ private struct ImportOptions: View {
             .fixedSize(horizontal: false, vertical: true)
             .environment(\.openURL, OpenURLAction { _ in
                 let app = app
-                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
+                // At the PDF part of the "+" sheet, inside "Add from other
+                // sources" since 2026-12-16 (web `/references#pdf`).
+                model.leaveForReferences(close: close) { app.open(.references(anchor: "pdf")) }
                 return .handled
             })
             .accessibilityIdentifier("import.documentsOwnWriting")

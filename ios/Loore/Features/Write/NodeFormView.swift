@@ -58,8 +58,16 @@ private struct NodeFormBody: View {
     /// The form's dictation, kept here so the Record button can move to the
     /// pinned row and back without ending it (PinnedFormActions.swift).
     @State private var slot = DictationSlot()
-    /// The text's frame while it has focus (read when deciding to scroll).
+    /// The box's frame (read when the text gains focus and when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
+    /// Where the box stands (its top, in screen points) while the text has
+    /// focus: its height is measured from there
+    /// (`NodeFormActionPlacement.focusedBoxMaxHeight`). Noted when the text
+    /// gains focus, and set to where the form's own scroll puts the box
+    /// (`keepEditorInView`); never read from the screen during that scroll
+    /// (on an iPhone SE's screen, a top read while the box was still moving
+    /// gave it a height between the two rules, different on each run).
+    @State private var boxTop: CGFloat?
 
     private var config: NodeFormConfig { model.config }
     private var editorID: NodeFormEditorID { NodeFormEditorID(form: ObjectIdentifier(model)) }
@@ -135,9 +143,18 @@ private struct NodeFormBody: View {
                 pinHost?.unpin(owner: ObjectIdentifier(model))
             }
         }
-        // The keyboard came, went or changed (the visible part changes with it),
-        // or the text gained focus: the text is brought wholly into view.
-        .onChange(of: focusedViewport) { _, _ in keepEditorInView() }
+        // The text gained focus: the box is measured from where it stands. The
+        // keyboard came, went or changed (the visible part changes with it):
+        // the box is brought wholly into view.
+        .onChange(of: focusedViewport) { old, viewport in
+            if viewport == nil {
+                boxTop = nil
+            } else if old == nil {
+                let frame = editorGeometry.frame
+                boxTop = frame.height > 0 ? frame.minY : nil
+            }
+            keepEditorInView()
+        }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
         // "Save audio" of a dictation: presented from the form, which stays
         // while the Record button moves.
@@ -177,36 +194,51 @@ private struct NodeFormBody: View {
                 model.content = new
                 model.contentChanged(from: old, to: new)
             })
-        let usualMinHeight = config.compact ? 90 : min(400, max(120, UIScreen.main.bounds.height * 0.4))
-        // While the text has focus it fits in the visible part of the scroll
-        // view, and scrolls inside itself beyond that (PinnedFormActions.swift).
-        let viewportHeight = focusedViewport?.height
+        let usualMinHeight = NodeFormActionPlacement.usualMinHeight(compact: config.compact,
+                                                                    screenHeight: UIScreen.main.bounds.height)
+        // While the text has focus its box fits in the visible part of the
+        // scroll view; a longer text fills the box and scrolls inside it
+        // (PinnedFormActions.swift).
+        let lineHeight = NodeFormActionPlacement.editorLineHeight
+        let focusedMax = focusedViewport.map {
+            NodeFormActionPlacement.focusedBoxMaxHeight(compact: config.compact, viewport: $0, boxTop: boxTop,
+                                                        lineHeight: lineHeight)
+        }
+        let boxMinHeight = NodeFormActionPlacement.boxMinHeight(usual: usualMinHeight, focusedMax: focusedMax)
         return TextField("", text: binding,
                          prompt: loorePrompt(config.placeholder ?? "What's present for you right now..."),
                          axis: .vertical)
-            .lineLimit(NodeFormActionPlacement.focusedLines(compact: config.compact, viewportHeight: viewportHeight,
-                                                            lineHeight: NodeFormActionPlacement.editorLineHeight))
+            // Only a least: the most is a height (`textMaxHeight`), as SwiftUI
+            // leaves the line spacing out of an upper line limit.
+            .lineLimit(NodeFormActionPlacement.leastLines(compact: config.compact, focusedMax: focusedMax,
+                                                          lineHeight: lineHeight)...)
             .font(LooreFont.sans(16.8, .light))
             .foregroundStyle(LooreColor.textPrimary)
             .lineSpacing(NodeFormActionPlacement.editorLineSpacing)
             .focused($focused)
             // An edit form waits until it has read the entry (#799 review).
             .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
+            .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
+                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight))
             .padding(.vertical, NodeFormActionPlacement.editorVerticalPadding / 2)
             .padding(.horizontal, 16)
-            .frame(minHeight: NodeFormActionPlacement.focusedMinHeight(usual: usualMinHeight,
-                                                                       viewportHeight: viewportHeight),
-                   alignment: .topLeading)
+            .frame(minHeight: boxMinHeight, alignment: .topLeading)
             .background(LooreColor.bgInput, in: RoundedRectangle(cornerRadius: LooreRadius.small))
             .overlay(RoundedRectangle(cornerRadius: LooreRadius.small)
                 .strokeBorder(focused ? LooreColor.accentDim : LooreColor.border))
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
-            .id(editorID)
-            // Its frame, only while it has focus (a scroll redraws nothing).
-            .onGeometryChange(for: CGRect.self, of: { [focused] geometry in
-                focused ? geometry.frame(in: .global) : .zero
-            }, action: { frame in
+            // The scroll target: the box and the margin above and below it, so
+            // a scroll that brings the box into view leaves its border clear of
+            // the top bar and the pinned row (`editorScroll`).
+            .background {
+                Color.clear
+                    .id(editorID)
+                    .padding(.vertical, -NodeFormActionPlacement.viewportMargin)
+            }
+            // Its frame, kept out of SwiftUI's state (a scroll redraws
+            // nothing), and known before the text gains focus.
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { frame in
                 editorGeometry.frame = frame
             })
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { _ in
@@ -299,16 +331,21 @@ private struct NodeFormBody: View {
         Task { await model.submit() }
     }
 
-    /// Scrolls the focused text wholly into the visible part of its scroll
-    /// view when it is not. Asked only when the visible part changes (the
-    /// keyboard), the text gains focus or changes height; a frame later, so
-    /// the text's new frame is in.
+    /// Scrolls the focused text's box, with the margin around it, wholly into
+    /// the visible part of its scroll view when it is not, and measures the
+    /// box from where that scroll puts it (the review of PR 947: measured
+    /// from where it stood before the scroll, it ended short of the pinned
+    /// row). Asked only when the visible part changes (the keyboard), the
+    /// text gains focus or changes height; a frame later, so the text's new
+    /// frame is in.
     private func keepEditorInView() {
         guard focused, let host = pinHost else { return }
         DispatchQueue.main.async {
+            let frame = editorGeometry.frame
             guard focused, let viewport = host.viewport,
-                  let anchor = NodeFormActionPlacement.editorScroll(editor: editorGeometry.frame, viewport: viewport)
+                  let anchor = NodeFormActionPlacement.editorScroll(editor: frame, viewport: viewport)
             else { return }
+            boxTop = NodeFormActionPlacement.boxTopAfterScroll(editor: frame, viewport: viewport, anchor: anchor)
             host.scroll?(editorID, anchor)
         }
     }

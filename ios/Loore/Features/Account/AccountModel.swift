@@ -351,6 +351,15 @@ final class AccountModel {
         [("both", "Anthropic and OpenAI"), ("one", "\(Self.ownProviderName(user)) only")]
     }
 
+    /// What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers.
+    static let openAIPathsNote =
+        "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+
+    /// The note under the helper: only when the account's own provider is Anthropic.
+    static func backgroundTasksNote(_ user: CurrentUser?) -> String? {
+        ownProviderName(user) == providerNames["anthropic"] ? openAIPathsNote : nil
+    }
+
     /// The web's helper under the row.
     static func backgroundTasksHelper(_ user: CurrentUser?) -> String {
         let own = ownProviderName(user)
@@ -531,6 +540,13 @@ final class AccountModel {
     /// The web's helper text under the Glean row.
     static let gleanHelper = "When you ask, Loore reads the day's tweets in the Community Archive "
         + "against what you said and shows you the few worth your time. "
+        + "With Glean off, Loore shows no Glean card or button."
+
+    /// The web's helper text in the Glean panel, above "What Glean reads": with
+    /// News open to everyone (NEWS_GLEAN_FOR_ALL) an account without X data
+    /// gleans News only, so the text names the sources, not the tweets.
+    static let gleanSourcesHelper = "When you ask, Loore reads the sources below against what you said "
+        + "and shows you the few items worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
 
     static let gleanSaveFailed = saveFailed

@@ -1895,7 +1895,7 @@ Shared confirm response counters (Markdown, Claude, ChatGPT confirm, and the Twi
 
 #### 2.5.3 References (external items)
 
-An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (References' "Add from other sources": Community Archive, X, a PDF by someone else, clipper; on the Import page until 2026-12-10).
+An external item ("reference") is a saved tweet, bookmark, Community Archive tweet or web clip. Pages: `pages/ReferencesPage.js` (list), `pages/ReferenceDetailPage.js` (view/edit/delete), `components/ReferenceReadToggle.js`, `ReferenceFeedback.js`, `ExternalQuoteBubble.js` (a `{quote_ext:ID}` card inside a node), `FeedPicks.js` (Read picks), `SpeakerIcon.js` (TTS, `baseUrl = /external/items/<id>`), `ExternalImport.js` (the cards under "Add from other sources" in References' Save a reference dialog, `SaveReferenceModal.js`, after its PDF part: Community Archive, X, clipper; their state in `hooks/useReferenceSources.js`; on the Import page until 2026-12-10, a section of the References page until 2026-12-16).
 
 Item JSON (`_serialize_item`), used by list and detail:
 ```

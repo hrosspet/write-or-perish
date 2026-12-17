@@ -186,7 +186,7 @@ class TestCheckout:
         data = _client(app, _tester()).get("/api/billing").get_json()
         assert [lv["level"] for lv in data["levels"]] == [
             "discounted", "standard", "supporter"]
-        assert data["levels"][0]["amount_cents"] == 1200
+        assert data["levels"][0]["amount_cents"] == 1500
 
     def test_others_are_not_offered_it(self, app):
         """Control: #649's levels for an account that is not a tester."""

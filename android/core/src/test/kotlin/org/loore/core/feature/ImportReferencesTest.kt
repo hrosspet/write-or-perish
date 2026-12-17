@@ -70,7 +70,8 @@ class ImportReferencesTest : StubbedAppTest() {
         model.fetchCommunityArchive()
         assertTrue(eventually { model.state.value.caStatus != null })
         assertEquals("someone", body("POST /api/external/community-archive/fetch")?.get("username")?.jsonPrimitive?.content)
-        assertEquals("Fetching in the background. The tweets appear in your references below as they arrive.", model.state.value.caStatus)
+        // "below" left out (2026-12-16): the list is not below the card in the sheet.
+        assertEquals("Fetching in the background. The tweets appear in your references as they arrive.", model.state.value.caStatus)
         assertTrue(eventually { app.signals.referencesChanged.value == references + 1 })
         assertEquals(12, calls.count { it == "GET /api/external/items" })
         assertEquals("12 archive tweets · 3 bookmarks", model.state.value.countsLine)
@@ -120,9 +121,90 @@ class ImportReferencesTest : StubbedAppTest() {
             }
         }
         val model = model()
+        model.cardsShown()
         model.syncX()
         assertTrue(eventually { !model.state.value.syncing })
         assertEquals("X access was revoked — reconnect below.", model.state.value.xSyncMessage)
+        assertTrue("the card shows it: no toast", app.toasts.toasts.value.isEmpty())
+
+        // Sheet closed: the card keeps its line, and the toast says where reconnecting is.
+        model.cardsHidden()
+        model.syncX()
+        assertTrue(eventually { app.toasts.toasts.value.isNotEmpty() })
+        assertTrue(eventually { !model.state.value.syncing })
+        assertEquals("X access was revoked — reconnect below.", model.state.value.xSyncMessage)
+        assertEquals(
+            listOf("X access was revoked. To reconnect, press the plus and open Add from other sources."),
+            app.toasts.toasts.value.map { it.message },
+        )
+    }
+
+    /**
+     * Peter, 2026-12-16: the cards are in "Save a reference", and the sheet
+     * may close while a fetch or a sync runs. Nothing stops; a line that
+     * arrives while no card is on screen is a toast too, in the card's words,
+     * and stays in its card.
+     */
+    @Test
+    fun aLineThatArrivesWhileNoCardIsShownIsAToastToo() = test {
+        val syncPosted = java.util.concurrent.atomic.AtomicBoolean(false)
+        backend.stub { r ->
+            when (r.call) {
+                "POST /api/external/community-archive/fetch" -> json(202, """{"status":"queued"}""")
+                "POST /api/external/twitter/sync" -> {
+                    syncPosted.set(true)
+                    json(202, """{"task_id":"s1"}""")
+                }
+                "GET /api/external/items" -> json(200, counts)
+                else -> {
+                    val synced = if (syncPosted.get()) "2026-12-02T00:00:00Z" else "2026-12-01T00:00:00Z"
+                    json(200, """{"configured":true,"connected":true,"handle":"h","last_synced_at":"$synced","last_sync_created":3}""")
+                }
+            }
+        }
+        val model = model()
+        model.refresh()
+        // Shown: the line, no toast.
+        model.cardsShown()
+        model.setCAUsername("someone")
+        model.fetchCommunityArchive()
+        assertTrue(eventually { model.state.value.caStatus != null })
+        assertTrue(app.toasts.toasts.value.isEmpty())
+
+        // The sheet closes while the sync runs: the poll goes on, and its result is a toast too.
+        assertTrue(eventually { !model.state.value.busy })
+        model.syncX()
+        model.cardsHidden()
+        assertTrue(model.state.value.syncing)
+        assertTrue(eventually { !model.state.value.syncing })
+        assertEquals("Synced — 3 new bookmarks.", model.state.value.xSyncMessage)
+        assertEquals(listOf("Synced — 3 new bookmarks."), app.toasts.toasts.value.map { it.message })
+
+        // A fetch started with no card shown: its line as a toast, without "below".
+        app.toasts.clear()
+        assertTrue(eventually { !model.state.value.busy })
+        model.fetchCommunityArchive()
+        assertTrue(eventually { app.toasts.toasts.value.isNotEmpty() })
+        assertEquals(listOf(ImportReferencesModel.FETCHING), app.toasts.toasts.value.map { it.message })
+        assertEquals(ImportReferencesModel.FETCHING, model.state.value.caStatus)
+
+        // A bookmarks file's answer with the sheet closed.
+        app.toasts.clear()
+        assertTrue(eventually { !model.state.value.busy })
+        model.importBookmarks({ ByteArrayInputStream("not json".toByteArray()) }, "x.json")
+        assertTrue(eventually { app.toasts.toasts.value.isNotEmpty() })
+        assertEquals(listOf(ImportReferencesModel.IMPORT_FAILED), app.toasts.toasts.value.map { it.message })
+        assertEquals(ImportReferencesModel.IMPORT_FAILED, model.state.value.importMessage)
+
+        // Two places, one leaves: still shown; hidden more often than shown stays at none.
+        app.toasts.clear()
+        model.cardsShown()
+        model.cardsShown()
+        model.cardsHidden()
+        assertTrue(eventually { !model.state.value.busy })
+        model.importBookmarks({ ByteArrayInputStream("not json".toByteArray()) }, "x.json")
+        assertTrue(eventually { !model.state.value.busy && model.state.value.importMessage != null })
+        assertTrue(app.toasts.toasts.value.isEmpty())
     }
 
     @Test

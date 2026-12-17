@@ -25,8 +25,9 @@ records changes.
 
 Every node of a news glean is 'chat' (the articles are third-party text,
 which never reaches training: the task forces the chat keys on every turn
-of a news thread). Admins only while the experiment runs; nothing at all
-while NEWS_GLEAN_V1 is off.
+of a news thread). Nothing at all while NEWS_GLEAN_V1 is off; with it on,
+admins, and with NEWS_GLEAN_FOR_ALL every account inside Glean's rollout
+gate (source_granted; World risks has its own WORLD_RISKS_FOR_ALL).
 """
 import copy
 import json
@@ -158,7 +159,7 @@ def check_news_items(text, user, from_news_prompt=False):
     if not text or not news_glean_on():
         return
     for match in NEWS_ITEMS_PATTERN.finditer(text):
-        if not news_glean_available(user) or not (
+        if not source_granted(user, source_of(match.group(0))) or not (
                 from_news_prompt or getattr(user, "is_admin", False) is True):
             raise NewsItemsValidationError(NEWS_DENIED_MESSAGE)
         if source_of(match.group(0)) == "news":
@@ -170,19 +171,65 @@ def check_news_items(text, user, from_news_prompt=False):
 
 # ── Who ────────────────────────────────────────────────────────────────
 
-def news_glean_on(config=None):
-    """The NEWS_GLEAN_V1 switch."""
+def _config(config):
     if config is None:
         from flask import current_app
         config = current_app.config
-    return bool(config.get("NEWS_GLEAN_V1", False))
+    return config
+
+
+def news_glean_on(config=None):
+    """The NEWS_GLEAN_V1 switch."""
+    return bool(_config(config).get("NEWS_GLEAN_V1", False))
+
+
+# The switch that opens each source to every account inside Glean's
+# rollout gate (Peter, 2026-12-16); off, the source is an admin's.
+FOR_ALL_SWITCHES = {"news": "NEWS_GLEAN_FOR_ALL",
+                    "world_risks": "WORLD_RISKS_FOR_ALL"}
+
+
+def source_granted(user, source, config=None):
+    """Whether Loore's settings give *user* the glean *source* ("news" or
+    "world_risks"), whatever the user's own switches: NEWS_GLEAN_V1 is on
+    and the user is an admin, or the source's switch (FOR_ALL_SWITCHES) is
+    on and the user is inside Glean's rollout gate (glean.glean_allowed:
+    GLEAN_FOR_ALL or GLEAN_USER_IDS). World risks also needs a Sentinel
+    sign-in to be offered (world_risks.available)."""
+    config = _config(config)
+    if user is None or not news_glean_on(config):
+        return False
+    if getattr(user, "is_admin", False) is True:
+        return True
+    if not config.get(FOR_ALL_SWITCHES.get(source), False):
+        return False
+    from backend.utils.glean import glean_allowed
+    return bool(glean_allowed(user))
+
+
+def for_all_offers_a_source(config=None):
+    """Whether NEWS_GLEAN_FOR_ALL or WORLD_RISKS_FOR_ALL offers a source
+    besides People to every account inside the rollout gate (World risks
+    only while a Sentinel sign-in is stored): then Glean is on by default
+    for an account without X or Community Archive data too
+    (glean.glean_default_on). No query unless only World risks is open."""
+    config = _config(config)
+    if not news_glean_on(config):
+        return False
+    if config.get("NEWS_GLEAN_FOR_ALL", False):
+        return True
+    if config.get("WORLD_RISKS_FOR_ALL", False):
+        from backend.utils.sentinel import login_state
+        return login_state(config) is not None
+    return False
 
 
 def news_glean_available(user, config=None):
-    """Whether *user* may glean news: the switch is on and, in this
-    experiment, the user is an admin."""
-    return (news_glean_on(config) and user is not None
-            and getattr(user, "is_admin", False) is True)
+    """Whether *user* may glean news (source_granted for "news"): the
+    switch is on and the user is an admin, or NEWS_GLEAN_FOR_ALL is on
+    and the user is inside Glean's rollout gate. Their own Glean switch
+    and News tick are checked on top (glean_sources.enabled)."""
+    return source_granted(user, "news", config)
 
 
 def is_news_prompt_node(node, user):
@@ -202,14 +249,24 @@ def is_news_prompt_node(node, user):
             and prompt.generated_by == "default")
 
 
-def news_turn_allowed(user, news_node):
-    """Whether the completion task may list the news for *user*, whose
-    {news_items} sits on *news_node*: the switch is on and the user may
-    glean news; an admin's own experiments (a placeholder typed into an
-    entry) included, as for {ca_tweets}."""
-    return news_glean_available(user) and (
-        getattr(user, "is_admin", False) is True
-        or is_news_prompt_node(news_node, user))
+def news_turn_allowed(user, news_node, source="news"):
+    """Whether the completion task may list *source* ("news" or
+    "world_risks") for *user*, whose placeholder sits on *news_node*: the
+    source is granted to the user (source_granted); an admin's own
+    experiments (a placeholder typed into an entry) included, as for
+    {ca_tweets}. Anyone else only from their own prompt as the glean
+    attached it, and only while their Glean switch is on and the source
+    is among their Glean sources (glean_sources.enabled), as the routes
+    check them: a reply asked for under an earlier gleaning reaches the
+    list this way too."""
+    if not source_granted(user, source):
+        return False
+    if getattr(user, "is_admin", False) is True:
+        return True
+    if not is_news_prompt_node(news_node, user):
+        return False
+    from backend.utils import glean_sources
+    return source in glean_sources.enabled(user)
 
 
 def own_news_prompt_above(node, user, key=NEWS_PROMPT_KEY):
@@ -1558,13 +1615,17 @@ def estimate_scoring_usd(model_id, prefix_tokens, list_tokens, batches,
 
 
 def scoring_fits_spend_limit(user, config, estimate_usd):
-    """Whether the scoring's estimated cost (with the second step after it)
-    still fits under the user's spend limit, where one applies."""
+    """Whether the glean's estimated cost (the scoring and the second step
+    after it) still fits under every ceiling that applies to *user*: the
+    trial's, an alpha tester's free month's or a free period's, and the
+    account's limit over the paid period or the month
+    (spend.ceiling_reached, the rule the stored block is set by), where a
+    per-user ceiling can apply at all (spend._per_user_cap_on, as for the
+    block's refresh when the task starts). Recorded spend only: another
+    glean of the account still running counts as its cost rows arrive."""
     from backend.utils import spend
     if user is None or not spend._per_user_cap_on(config):
         return True
-    limit = spend.get_user_spend_limit_usd(user, config) or 0
-    if limit <= 0:
-        return True
-    spent = spend.counted_spend_microdollars(user, config) / 1e6
-    return spent + estimate_usd <= limit
+    return not spend.ceiling_reached(
+        user, config,
+        extra_microdollars=spend._usd_to_microdollars(estimate_usd))

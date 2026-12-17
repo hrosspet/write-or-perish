@@ -14,7 +14,10 @@ Who sees it (Peter, 2026-10-09):
   - the user's own switch in Account settings (User.glean_enabled). An
     explicit choice wins; without one it is on for an account with
     Community Archive or X data — it arrived with it, or connected X
-    later through Account — and off for everyone else.
+    later through Account — and off for everyone else. While
+    NEWS_GLEAN_FOR_ALL (or WORLD_RISKS_FOR_ALL, with a Sentinel sign-in)
+    offers a source that needs no X data, it is on for every account in
+    the gate (Peter, 2026-12-16; glean_default_on).
   A user with Glean off sees no Glean card and no Glean button anywhere.
 
 Where the button is: a thread started from the Glean card carries
@@ -117,7 +120,15 @@ def has_x_or_archive_data(user):
 def glean_default_on(user):
     """The switch's value while the user has not chosen (Peter,
     2026-10-09): on with Community Archive or X data, off without. Read
-    live, so connecting X later turns it on."""
+    live, so connecting X later turns it on. While NEWS_GLEAN_FOR_ALL or
+    WORLD_RISKS_FOR_ALL offers a source that needs no X data
+    (news_glean.for_all_offers_a_source), on for everyone: Glean then
+    has something to read for an account without X data too (Peter,
+    2026-12-16: News and World risks open to everyone). People stays
+    ticked by default only with X data (glean_sources.default_ticked)."""
+    from backend.utils.news_glean import for_all_offers_a_source
+    if for_all_offers_a_source(current_app.config):
+        return True
     return has_x_or_archive_data(user)
 
 

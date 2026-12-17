@@ -12,7 +12,7 @@ import DisconnectXDialog from "../components/DisconnectXDialog";
 import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
-import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
+import BothProvidersDialog, { ownProviderName, openaiPathsNote } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
 import {
   TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
@@ -880,6 +880,9 @@ export default function AccountPage() {
           {user.profile_both_providers == null
             ? ", as it does until you answer." : "."}
         </div>
+        {openaiPathsNote(ownProviderName(user)) && (
+          <div style={helperStyle}>{openaiPathsNote(ownProviderName(user))}</div>
+        )}
       </div>
 
       <div style={rowStyle}>
@@ -952,10 +955,19 @@ export default function AccountPage() {
           >
             <span style={switchNameStyle}>Glean</span>
           </Switch>
+          {/* With its sources shown, Glean may read news too (and for an
+              account without X data, only news): the helper names the
+              sources below instead of the tweets. */}
           <div style={helperStyle}>
-            When you ask, Loore reads the day's tweets in the Community
-            Archive against what you said and shows you the few worth
-            your time. With Glean off, Loore shows no Glean card or button.
+            {gleanGrouped ? (
+              "When you ask, Loore reads the sources below against what you "
+              + "said and shows you the few items worth your time. With Glean "
+              + "off, Loore shows no Glean card or button."
+            ) : (
+              "When you ask, Loore reads the day's tweets in the Community "
+              + "Archive against what you said and shows you the few worth "
+              + "your time. With Glean off, Loore shows no Glean card or button."
+            )}
           </div>
           {/* What Glean reads (NEWS_GLEAN_V1, experimental): one switch
               per source, sent only inside the experiment. A source that
