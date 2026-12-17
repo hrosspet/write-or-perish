@@ -280,6 +280,31 @@ def test_a_link_counts_only_in_the_parts_the_reader_may_read(tapp):
     assert len(_events(code)) == 8
 
 
+def test_the_pages_own_note_counts_where_the_opening_has_its_words(tapp):
+    """The note the letter page adds itself on "read public posts" (A.218)
+    is never in the letter's text: its opening is kept for a letter whose
+    opening has the words, and refused for one whose opening does not
+    (the words elsewhere in the letter do not count; the page puts the
+    note in the opening only)."""
+    from backend.utils import letter_tracking as lt
+    cid = _cohort(tapp)
+    phrase = lt.PREPARED_NOTE_PHRASE
+    with_words = _invite(tapp, cid, opening=(
+        f"Dear @mara,\n\nLoore {phrase} to find people. [Reflection]"
+        "(#note-reflection) helps."))
+    without = _invite(tapp, cid, handle="ben", opening="Dear @ben, hello.",
+                      letter=f"I {phrase} myself.")
+    opened = [{"kind": "note_opened", "detail": {"note": lt.PREPARED_NOTE}},
+              {"kind": "note_opened", "detail": {"note": "reflection"}}]
+    anon = tapp.test_client()
+    for code in (with_words, without):
+        r = _post(anon, code, opened)
+        assert (r.status_code, r.data) == (204, b"")
+    assert [e.detail["note"] for e in _events(with_words)] == [
+        "prepared-profile", "reflection"]
+    assert _events(without) == []
+
+
 def test_after_the_founders_reopen_the_line_says_so(tapp):
     cid = _cohort(tapp)
     code = _invite(tapp, cid)

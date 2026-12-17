@@ -68,6 +68,12 @@ MAX_HOST_CHARS = 100
 MAX_NOTE_CHARS = 64
 # The most testimonial cards a letter is counted with.
 MAX_QUOTES = 50
+# The note the letter page adds itself on these words of the opening
+# (A.218; the web app's PREPARED_NOTE and PREPARED_NOTE_PHRASE in
+# components/cohort/letterLinks.js): it is never in the letter's text, so
+# a letter whose opening has the words names it too.
+PREPARED_NOTE = "prepared-profile"
+PREPARED_NOTE_PHRASE = "read public posts"
 # The days after the first reflection whose use is counted.
 DAYS_AFTER_REFLECTION = 14
 # The reflection's turns listed one by one in the timeline (all are
@@ -208,13 +214,17 @@ def letter_links(inv, user):
     read (utils/cohort.letter_texts_for, the same parts the caller gets
     cards for, so the covered part's links are never among them for
     anyone else), the notes those parts name, and the links in the cards
-    of those notes. The founder's own letter is read, only to compare
-    keys with it; nothing of it is stored."""
+    of those notes, and the page's own note when the opening has its
+    words (PREPARED_NOTE). The founder's own letter is read, only to
+    compare keys with it; nothing of it is stored."""
     from flask import current_app
     from backend.utils import letter_assets as la
     texts = ch.letter_texts_for(inv, user)
     # The cards' own reading of a letter's links and notes.
     keys, notes = la._keys_and_notes(texts)
+    # The opening comes first (letter_texts_for).
+    if texts and PREPARED_NOTE_PHRASE in (texts[0] or ""):
+        notes.add(PREPARED_NOTE)
     cards = la.cards_for(la.preview_table(current_app.config), texts)
     for entry in cards["notes"].values():
         for item in entry.get("items") or []:

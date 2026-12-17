@@ -8,6 +8,7 @@ import {
 import MarkdownEditor from './cohort/MarkdownEditor';
 import LetterDrafts from './cohort/LetterDrafts';
 import { LetterCover, RevealMarkdown } from './cohort/LetterView';
+import { PREPARED_PHRASE_NOTE } from './cohort/letterLinks';
 import { coverLine } from '../pages/InvitationPage';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import { formatDateTime } from '../utils/date';
@@ -315,7 +316,9 @@ export function LetterPreview({ cohort, handle, opening, letter, letterPrivate }
   const [signedIn, setSignedIn] = useState(false);
   const founder = cohort.founder || 'you';
   const parts = [
-    { key: 'opening', text: opening, style: { marginBottom: '1.2em' } },
+    // The page's own note on "read public posts" (A.218), as the letter
+    // page shows it.
+    { key: 'opening', text: opening, style: { marginBottom: '1.2em' }, phraseNote: PREPARED_PHRASE_NOTE },
     { key: 'personal', text: letter },
     ...(signedIn && letterPrivate ? [{ key: 'private', text: letterPrivate, style: { marginTop: '1.2em' } }] : []),
   ];

@@ -24,6 +24,33 @@
 // with the mouse.
 export const NOTE_HREF = '#note-';
 
+// A note the page adds itself (A.218; Peter, 2026-12-17: "I wouldn't
+// place it into the main text, more like another preview"): on the words
+// "read public posts" in the opening ("Loore read public posts to find
+// people who might be interested."), a card saying that Loore also
+// prepared a profile and a list of intentions from those posts. The
+// letter's stored text is not changed: the page marks the words where it
+// finds them (LetterView.rehypePhraseNote), and a letter without them
+// gets no such note. Unlike the server's cards, it names nobody, so it is
+// part of the app. The server accepts its "note_opened" for a letter
+// whose opening has the words (backend/utils/letter_tracking.py,
+// PREPARED_NOTE and PREPARED_NOTE_PHRASE).
+export const PREPARED_NOTE = 'prepared-profile';
+export const PREPARED_NOTE_PHRASE = 'read public posts';
+// A letter part's `phraseNote` (LetterView.RevealMarkdown) for it.
+export const PREPARED_PHRASE_NOTE = { phrase: PREPARED_NOTE_PHRASE, note: PREPARED_NOTE };
+export const PREPARED_NOTE_CARD = {
+  kind: 'note',
+  text: 'From your public posts Loore also prepared a first profile and a list of intentions for you, '
+    + 'so that your first reflection starts from something. After you sign in you can read them and '
+    + 'correct them.',
+};
+
+/** The server's notes with the page's own (PREPARED_NOTE) added. */
+export function withPreparedNote(notes) {
+  return { ...(notes || {}), [PREPARED_NOTE]: PREPARED_NOTE_CARD };
+}
+
 /**
  * The table's key for a link: host without "www."/"mobile.", twitter.com
  * as x.com, the path without a trailing slash, no query or fragment; X's
