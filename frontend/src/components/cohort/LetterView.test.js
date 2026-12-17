@@ -20,9 +20,7 @@ import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CohortProfileBanner, { PROFILE_BANNER_TEXT } from './CohortProfileBanner';
-import {
-  RevealMarkdown, rehypeNotes, rehypePhraseNote, rehypeWordSpans,
-} from './LetterView';
+import { RevealMarkdown, rehypeNotes, rehypeWordSpans } from './LetterView';
 import {
   LETTER_MAX_MS, LETTER_MIN_MS, PRIVATE_MIN_MS, revealDuration,
 } from '../../utils/cohort';
@@ -74,58 +72,6 @@ test('a link to #note-<name> becomes a span the keyboard can reach; other links 
   expect(note.properties).toEqual({ className: ['loore-note'], 'data-note': 'feeds', tabIndex: 0 });
   expect(link.tagName).toBe('a');
   expect(link.properties.href).toBe('https://x.com/someone');
-});
-
-// ── A note on words the text does not mark (A.218) ──────────────────────
-
-function para(...children) {
-  return { type: 'root', children: [{ type: 'element', tagName: 'p', properties: {}, children }] };
-}
-const text = (value) => ({ type: 'text', value });
-const PHRASE = { phrase: 'read the old maps', note: 'maps' };
-
-test('the first place of the phrase becomes a note, as a link to #note-<name> would', () => {
-  const tree = para(text('The keeper read the old maps to find the coast. She read the old maps twice.'));
-  rehypePhraseNote(PHRASE)(tree);
-  rehypeNotes()(tree);
-  const [before, note, after] = tree.children[0].children;
-  expect(before).toEqual(text('The keeper '));
-  expect(note.tagName).toBe('span');
-  expect(note.properties).toEqual({ className: ['loore-note'], 'data-note': 'maps', tabIndex: 0 });
-  expect(note.children).toEqual([text('read the old maps')]);
-  // Only the first place: the second stays text.
-  expect(after).toEqual(text(' to find the coast. She read the old maps twice.'));
-  expect(tree.children[0].children).toHaveLength(3);
-});
-
-test('without the phrase, or with it only in a link or code, nothing changes', () => {
-  const plain = para(text('The keeper read the new maps.'));
-  const copy = JSON.parse(JSON.stringify(plain));
-  rehypePhraseNote(PHRASE)(plain);
-  expect(plain).toEqual(copy);
-  const inLink = para(
-    { type: 'element', tagName: 'a', properties: { href: 'https://example.org' }, children: [text('read the old maps')] },
-    { type: 'element', tagName: 'code', properties: {}, children: [text('read the old maps')] },
-    text(' and then they read the old maps.'),
-  );
-  rehypePhraseNote(PHRASE)(inLink);
-  const kids = inLink.children[0].children;
-  expect(kids[0].properties.href).toBe('https://example.org');
-  expect(kids[1].children).toEqual([text('read the old maps')]);
-  // The first place outside them is the note.
-  expect(kids[3].properties.href).toBe('#note-maps');
-  rehypePhraseNote({})(copy);
-  expect(copy).toEqual(JSON.parse(JSON.stringify(para(text('The keeper read the new maps.')))));
-});
-
-test('while the letter is written out, the note\'s words are written out with the rest', () => {
-  const tree = para(text('They read the old maps today.'));
-  rehypePhraseNote(PHRASE)(tree);
-  rehypeNotes()(tree);
-  rehypeWordSpans()(tree);
-  const note = tree.children[0].children.find((c) => c.tagName === 'span' && c.properties['data-note']);
-  expect(note.children.filter((c) => c.tagName === 'span').map((c) => c.children[0].value))
-    .toEqual(['read', 'the', 'old', 'maps']);
 });
 
 test('the letter is in the page from the start and done only when its time is up', async () => {

@@ -76,59 +76,8 @@ export function rehypeNotes() {
   };
 }
 
-// Elements whose text a phrase note leaves alone: a link (a note's too,
-// before rehypeNotes turns it into a span) and code.
-const NOT_IN = new Set(['a', 'code', 'pre']);
-
-/**
- * A note on words the text does not mark itself (A.218): the first place
- * where `phrase` stands within one piece of text, outside a link or code,
- * becomes a link to "#note-<note>", which rehypeNotes, after it, turns
- * into a note as if the text had written it. Nothing changes when the
- * phrase is not there. The stored text is never changed.
- */
-export function rehypePhraseNote({ phrase, note } = {}) {
-  return (tree) => {
-    if (!phrase || !note) return;
-    let done = false;
-    const walk = (node) => {
-      if (done || !node.children) return;
-      for (let i = 0; i < node.children.length && !done; i += 1) {
-        const child = node.children[i];
-        if (child.type === 'element') {
-          if (!NOT_IN.has(child.tagName)) walk(child);
-        } else if (child.type === 'text') {
-          const at = child.value.indexOf(phrase);
-          if (at >= 0) {
-            const before = child.value.slice(0, at);
-            const after = child.value.slice(at + phrase.length);
-            node.children.splice(i, 1,
-              ...(before ? [{ type: 'text', value: before }] : []),
-              {
-                type: 'element', tagName: 'a',
-                properties: { href: `${NOTE_HREF}${note}` },
-                children: [{ type: 'text', value: phrase }],
-              },
-              ...(after ? [{ type: 'text', value: after }] : []));
-            done = true;
-          }
-        }
-      }
-    };
-    walk(tree);
-  };
-}
-
 const NOTE_PLUGINS = [rehypeNotes];
 const WORD_PLUGINS = [rehypeNotes, rehypeWordSpans];
-
-// A part's plugins: its phrase note (`phraseNote`: { phrase, note }) first,
-// so that rehypeNotes makes it a note and its words are written out with
-// the rest.
-function pluginsFor(p, running) {
-  const base = running ? WORD_PLUGINS : NOTE_PLUGINS;
-  return p.phraseNote ? [[rehypePhraseNote, p.phraseNote], ...base] : base;
-}
 
 // How long a block (the row of quotes) holds the writing out when it
 // appears, in words' time: the row fades in whole, then the text goes on.
@@ -139,9 +88,7 @@ const BLOCK_PAUSE_WORDS = 12;
  * otherwise. `part` ("public" or "private") picks the pace. `onDone` runs
  * once the last word shows. A part may be a `node` in place of `text` (the
  * row of quotes): it is not written out, it appears whole, in its place,
- * once the words before it are shown. A part's `phraseNote` ({ phrase,
- * note }) makes the first place of that phrase in its text a note
- * (rehypePhraseNote).
+ * once the words before it are shown.
  */
 export function RevealMarkdown({ parts, animate, part = 'public', onDone, testId }) {
   const ref = useRef(null);
@@ -195,7 +142,7 @@ export function RevealMarkdown({ parts, animate, part = 'public', onDone, testId
         <div key={p.key} className={p.className} style={p.style}>
           {p.title && <h2 style={p.titleStyle}>{p.title}</h2>}
           <MarkdownBody paragraphMargin="0.9em 0"
-            rehypePlugins={pluginsFor(p, running)}>
+            rehypePlugins={running ? WORD_PLUGINS : NOTE_PLUGINS}>
             {p.text}
           </MarkdownBody>
         </div>

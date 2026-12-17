@@ -280,29 +280,26 @@ def test_a_link_counts_only_in_the_parts_the_reader_may_read(tapp):
     assert len(_events(code)) == 8
 
 
-def test_the_pages_own_note_counts_where_the_opening_has_its_words(tapp):
-    """The note the letter page adds itself on "read public posts" (A.218)
-    is never in the letter's text: its opening is kept for a letter whose
-    opening has the words, and refused for one whose opening does not
-    (the words elsewhere in the letter do not count; the page puts the
-    note in the opening only)."""
+def test_the_pages_own_note_counts_where_the_letter_has_a_part_for_the_person(tapp):
+    """The note on the letter page's own line before the part written for
+    the person (A.218) is never in the letter's text: its opening is kept
+    for a letter with that part, and refused for one without it (the page
+    shows neither the line nor its note there)."""
     from backend.utils import letter_tracking as lt
     cid = _cohort(tapp)
-    phrase = lt.PREPARED_NOTE_PHRASE
-    with_words = _invite(tapp, cid, opening=(
-        f"Dear @mara,\n\nLoore {phrase} to find people. [Reflection]"
-        "(#note-reflection) helps."))
-    without = _invite(tapp, cid, handle="ben", opening="Dear @ben, hello.",
-                      letter=f"I {phrase} myself.")
+    with_part = _invite(tapp, cid, opening=(
+        "Dear @mara,\n\n[Reflection](#note-reflection) helps."))
+    without = _invite(tapp, cid, handle="ben", letter="   ",
+                      opening="Dear @ben, [Reflection](#note-reflection).")
     opened = [{"kind": "note_opened", "detail": {"note": lt.PREPARED_NOTE}},
               {"kind": "note_opened", "detail": {"note": "reflection"}}]
     anon = tapp.test_client()
-    for code in (with_words, without):
+    for code in (with_part, without):
         r = _post(anon, code, opened)
         assert (r.status_code, r.data) == (204, b"")
-    assert [e.detail["note"] for e in _events(with_words)] == [
-        "prepared-profile", "reflection"]
-    assert _events(without) == []
+    assert [e.detail["note"] for e in _events(with_part)] == [
+        "prepared", "reflection"]
+    assert [e.detail["note"] for e in _events(without)] == ["reflection"]
 
 
 def test_after_the_founders_reopen_the_line_says_so(tapp):

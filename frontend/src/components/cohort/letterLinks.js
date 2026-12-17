@@ -24,27 +24,33 @@
 // with the mouse.
 export const NOTE_HREF = '#note-';
 
-// A note the page adds itself (A.218; Peter, 2026-12-17: "I wouldn't
-// place it into the main text, more like another preview"): on the words
-// "read public posts" in the opening ("Loore read public posts to find
-// people who might be interested."), a card saying that Loore also
-// prepared a profile and a list of intentions from those posts. The
-// letter's stored text is not changed: the page marks the words where it
-// finds them (LetterView.rehypePhraseNote), and a letter without them
-// gets no such note. Unlike the server's cards, it names nobody, so it is
-// part of the app. The server accepts its "note_opened" for a letter
-// whose opening has the words (backend/utils/letter_tracking.py,
-// PREPARED_NOTE and PREPARED_NOTE_PHRASE).
-export const PREPARED_NOTE = 'prepared-profile';
-export const PREPARED_NOTE_PHRASE = 'read public posts';
-// A letter part's `phraseNote` (LetterView.RevealMarkdown) for it.
-export const PREPARED_PHRASE_NOTE = { phrase: PREPARED_NOTE_PHRASE, note: PREPARED_NOTE };
+// The page's own line before the part written for the person (A.218;
+// Peter, 2026-12-17: "something like" "This is what Loore wrote to you
+// based on your public tweets:"), with a note on "public tweets" saying
+// what else Loore prepared from them. A fixed line of the page, never in a
+// letter's stored text or in the prompts; it shows only when the letter
+// has that part. Written as the letter's own notes are written (a link to
+// "#note-<name>", LetterView.rehypeNotes); the card names nobody, so it is
+// part of the app, not of the server's cards. The server accepts its
+// "note_opened" for a letter with that part (backend/utils/
+// letter_tracking.py, PREPARED_NOTE).
+export const PREPARED_NOTE = 'prepared';
+export const LETTER_LEAD_IN = 'This is what Loore wrote to you based on your '
+  + `[public tweets](${NOTE_HREF}${PREPARED_NOTE}):`;
 export const PREPARED_NOTE_CARD = {
   kind: 'note',
-  text: 'From your public posts Loore also prepared a first profile and a list of intentions for you, '
-    + 'so that your first reflection starts from something. After you sign in you can read them and '
-    + 'correct them.',
+  text: 'From your public tweets Loore also prepared a first profile, a list of intentions, and a special '
+    + 'question for you, so that your first reflection is better grounded. After you sign in you can read '
+    + 'them, correct them, or delete them.',
 };
+
+/**
+ * The lead-in line as a letter part, placed right before the part written
+ * for the person; none when that part has no text.
+ */
+export function leadInPart(letter, className) {
+  return (letter || '').trim() ? { key: 'lead-in', text: LETTER_LEAD_IN, className } : null;
+}
 
 /** The server's notes with the page's own (PREPARED_NOTE) added. */
 export function withPreparedNote(notes) {

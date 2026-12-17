@@ -10,9 +10,7 @@ import { LetterQuotes, splitQuotes } from '../components/cohort/LetterQuotes';
 import { ReflectionChoice } from '../components/cohort/ReflectionChoice';
 import { ChoiceCard } from '../components/cohort/ChoiceCards';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
-import {
-  PREPARED_NOTE_PHRASE, PREPARED_PHRASE_NOTE, withPreparedNote,
-} from '../components/cohort/letterLinks';
+import { leadInPart, withPreparedNote } from '../components/cohort/letterLinks';
 import { useLetterTracking } from '../components/cohort/letterTracking';
 import { replyFailed } from '../components/cohort/sessions';
 import { ConfirmDialog, plainButton } from '../components/cohort/cohortUi';
@@ -775,25 +773,22 @@ export default function InvitationPage() {
   // The quotes in the opening show as a row of cards (Peter, 2026-12-04);
   // the text around them as it is.
   const split = splitQuotes(shared);
-  // The page's own note on "read public posts" (A.218, letterLinks.js),
-  // where the words first stand in the opening: before the quotes, else
-  // after them. A letter without them has no such note.
-  const noteAfterQuotes = !!(split && !(split.before || '').includes(PREPARED_NOTE_PHRASE));
-  const phraseNote = PREPARED_PHRASE_NOTE;
+  // Right before the part written for the person, the page's own line
+  // with its note on "public tweets" (A.218, letterLinks.js); none
+  // without that part.
+  const leadIn = leadInPart(letter, 'loore-invitation-part');
+  const personal = [
+    ...(leadIn ? [leadIn] : []),
+    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+  ];
   const publicParts = split ? [
-    {
-      key: 'shared', text: split.before, className: 'loore-invitation-part',
-      phraseNote: noteAfterQuotes ? null : phraseNote,
-    },
+    { key: 'shared', text: split.before, className: 'loore-invitation-part' },
     { key: 'quotes', node: <LetterQuotes quotes={split.quotes} />, className: 'loore-invitation-part' },
-    {
-      key: 'shared-after', text: split.after, className: 'loore-invitation-part',
-      phraseNote: noteAfterQuotes ? phraseNote : null,
-    },
-    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+    { key: 'shared-after', text: split.after, className: 'loore-invitation-part' },
+    ...personal,
   ] : [
-    { key: 'shared', text: shared, className: 'loore-invitation-part', phraseNote },
-    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+    { key: 'shared', text: shared, className: 'loore-invitation-part' },
+    ...personal,
   ];
   const thread = (mine && mine.reflection) || {};
   trackInfo.current = {
