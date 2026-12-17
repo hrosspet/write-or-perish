@@ -11,11 +11,16 @@ import UIKit
 /// Each screen is drawn in a window the size of the simulator's screen, the
 /// text focused with its caret at the end. The simulator shows its keyboard
 /// when no hardware keyboard is connected; what is checked holds with or
-/// without it. With `TEST_RUNNER_LOORE_SNAPSHOT_DIR` set the screens are also
-/// written there (dark), the keyboard's area filled in grey: the keyboard is
-/// another window and is not drawn.
+/// without it, on any phone: the box's expected height and place come from
+/// the app's own rules (`NodeFormActionPlacement`) and the measured visible
+/// part. CI's run of PR 947 on an iPhone SE (3rd generation): there Text
+/// mode's box takes the visible part, which the first version of this test
+/// did not expect. With `TEST_RUNNER_LOORE_SNAPSHOT_DIR` set the screens are
+/// also written there (dark), the keyboard's area filled in grey: the
+/// keyboard is another window and is not drawn.
 @MainActor
 final class ComposerLayoutTests: StubbedAppTestCase {
+    private typealias Placement = NodeFormActionPlacement
     /// Neutral filler, long enough to scroll inside the box on any phone.
     static let longText = (1...24).map { "Paragraph \($0) of the filler text, long enough to wrap onto a second line." }
         .joined(separator: "\n")
@@ -35,7 +40,7 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         StubURLProtocol.install { request in
             let path = request.url?.path(percentEncoded: true) ?? ""
             switch (request.httpMethod ?? "", path) {
-            case ("GET", "/api/drafts/"): return StubResponse(status: 200, chunks: [draft])
+            case ("GET", "/api/drafts/"), ("POST", "/api/drafts/"): return StubResponse(status: 200, chunks: [draft])
             case ("GET", "/api/nodes/\(Self.threadId)"): return StubResponse(status: 200, chunks: [nodeData])
             default: return .json(404, #"{"error":"not found"}"#)
             }
@@ -70,20 +75,20 @@ final class ComposerLayoutTests: StubbedAppTestCase {
 
     func testTextMode() throws {
         app.router.setPath([.textMode()], for: .reflect)
-        try check("text-mode", AnyView(MainTabView()), keepsWhatIsAbove: true)
+        try check("text-mode", AnyView(MainTabView()), compact: false)
     }
 
     /// A thread's reply form takes the visible part and is scrolled into view
     /// (PR 899): the thread above makes room for the reply.
     func testAThreadsReplyForm() throws {
         app.router.setPath([.thread(id: Self.threadId, awaitLLM: nil)], for: .reflect)
-        try check("thread-reply", AnyView(MainTabView()), keepsWhatIsAbove: false)
+        try check("thread-reply", AnyView(MainTabView()), compact: true)
     }
 
     func testWriteNewEntry() throws {
         let page = AnyView(NavigationStack { LooreColor.bgDeep.ignoresSafeArea() })
         try check("write-new-entry", AnyView(SheetOver(page: page, sheet: AnyView(WriteNewEntrySheet(craftMode: false)))),
-                  keepsWhatIsAbove: true)
+                  compact: false)
     }
 
     func testEditText() throws {
@@ -91,16 +96,24 @@ final class ComposerLayoutTests: StubbedAppTestCase {
                                                 initialPrivacy: .private, initialAIUsage: .chat))
         let sheet = AnyView(NodeFormSheet(title: "Edit Text", config: config, onSuccess: { _ in }, onClose: {}))
         let page = AnyView(NavigationStack { LooreColor.bgDeep.ignoresSafeArea() })
-        try check("edit-text", AnyView(SheetOver(page: page, sheet: sheet)), keepsWhatIsAbove: true)
+        try check("edit-text", AnyView(SheetOver(page: page, sheet: sheet)), compact: false)
     }
 
     // MARK: Checking
 
-    /// Shows `view`, focuses the form's text with the caret at the end, checks
-    /// the layout, types one more line and checks it again. `keepsWhatIsAbove`:
-    /// the box stays where it stood before the text had focus, so what is
-    /// above it (the question, the sheet's title) stays in view.
-    private func check(_ name: String, _ view: AnyView, keepsWhatIsAbove: Bool,
+    /// Shows `view`, brings the form's box into view as a person would before
+    /// tapping it, focuses the text with the caret at the end, checks the
+    /// layout, types one more line and checks it again. `compact`: a thread's
+    /// reply form.
+    ///
+    /// Before focus the long text is as tall as its most lines with their
+    /// spacing (the review of PR 947: this catches the report's first cause
+    /// without a software keyboard). With focus the text is as tall as the
+    /// rules give for the measured visible part, and where they keep the box
+    /// in its place (Text mode and the sheets, when its usual least lines fit
+    /// under it), its top has not moved, so what is above it (the question,
+    /// the sheet's title) stays in view.
+    private func check(_ name: String, _ view: AnyView, compact: Bool,
                        file: StaticString = #filePath, line: UInt = #line) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -119,22 +132,53 @@ final class ComposerLayoutTests: StubbedAppTestCase {
             else { return nil }
             return text
         }), "\(name): the form's text with the draft", file: file, line: line)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let scroll = try XCTUnwrap(enclosingScrollView(of: text), file: file, line: line)
+        bringIntoView(text, scroll: scroll, in: window)
         try draw("\(name)-before-focus", window)
+        let lineHeight = Placement.editorLineHeight
+        let padding = Placement.editorVerticalPadding / 2
+        let usual = Placement.usualMinHeight(compact: compact, screenHeight: window.bounds.height)
+        XCTAssertEqual(text.bounds.height,
+                       Placement.textMaxHeight(compact: compact, focusedMax: nil, lineHeight: lineHeight,
+                                               boxMinHeight: usual), accuracy: 1,
+                       "\(name): before focus the long text shows its most lines with their spacing",
+                       file: file, line: line)
         let topBefore = text.convert(text.bounds, to: window).minY
+
         XCTAssertTrue(text.becomeFirstResponder(), file: file, line: line)
         text.selectedRange = NSRange(location: (text.text as NSString).length, length: 0)
         settle(text, in: window)
-        try verify(name, text, in: window, file: file, line: line)
-        if keepsWhatIsAbove {
+        // The rules, for the visible part measured now and the box's top when
+        // the text gained focus.
+        let visible = visiblePart(of: scroll, in: window)
+        let keyboard = window.rootViewController?.view.keyboardLayoutGuide.layoutFrame.height ?? 0
+        let keeps = Placement.keepsItsPlace(compact: compact, viewport: visible, boxTop: topBefore - padding,
+                                            lineHeight: lineHeight)
+        let focusedMax = Placement.focusedBoxMaxHeight(compact: compact, viewport: visible, boxTop: topBefore - padding,
+                                                       lineHeight: lineHeight)
+        let expected = Placement.textMaxHeight(compact: compact, focusedMax: focusedMax, lineHeight: lineHeight,
+                                               boxMinHeight: Placement.boxMinHeight(usual: usual, focusedMax: focusedMax))
+        let rule = "screen \(window.bounds.size), keyboard \(keyboard) pt, visible part \(visible), the box at "
+            + "\(topBefore - padding) before focus " + (keeps ? "keeps its place" : "takes the visible part")
+        print("ComposerLayoutTests \(name): \(rule)")
+        try verify(name, text, in: window, expectedHeight: expected, rule: rule, file: file, line: line)
+        if keeps {
             XCTAssertEqual(text.convert(text.bounds, to: window).minY, topBefore, accuracy: 1,
-                           "\(name): the box stays where it stood, so what is above it stays in view",
+                           "\(name): the box stays where it stood, so what is above it stays in view (\(rule))",
                            file: file, line: line)
         }
 
+        // A second after the last change the form saves its draft
+        // (`DraftAutosaver`) and says so under the text, which lays a sheet
+        // out again. Checked once that is done, as a person who pauses sees it:
+        // a check made during it (on an iPhone SE's screen, 1 second after
+        // typing) once found the caret's line 4 lines under the box.
+        let saves = calls.filter { $0 == "POST /api/drafts/" }.count
         text.insertText("\nOne more typed line of the filler text.")
+        XCTAssertNotNil(wait(for: { self.calls.filter { $0 == "POST /api/drafts/" }.count > saves ? true : nil }),
+                        "\(name): the draft is saved", file: file, line: line)
         settle(text, in: window)
-        try verify("\(name) (typed)", text, in: window, file: file, line: line)
+        try verify("\(name) (typed)", text, in: window, expectedHeight: expected, rule: rule, file: file, line: line)
 
         XCTAssertTrue(text.resignFirstResponder(), file: file, line: line)
         settle(text, in: window)
@@ -147,25 +191,23 @@ final class ComposerLayoutTests: StubbedAppTestCase {
     ///   apart (no empty box under a cut line), and a margin above the
     ///   pinned row (not under it);
     /// - the box's top border is in view;
-    /// - the caret's line is inside the text and the visible part.
-    /// The visible part is UIKit's: the scroll view's frame less its content
-    /// insets (the top bar; nothing at the bottom, where the pinned row is).
+    /// - the caret's line is inside the text and the visible part;
+    /// - the text is as tall as the rules give (`expectedHeight`; `rule`
+    ///   says which applied, for the failure's message).
     /// The border is found in the drawn screen: the first pixel of the
     /// focused border's accent colour under the text.
-    private func verify(_ name: String, _ text: UITextView, in window: UIWindow,
+    private func verify(_ name: String, _ text: UITextView, in window: UIWindow, expectedHeight: CGFloat, rule: String,
                         file: StaticString, line: UInt) throws {
         let scroll = try XCTUnwrap(enclosingScrollView(of: text), file: file, line: line)
-        let scrollFrame = scroll.convert(scroll.bounds, to: window)
-        let visible = CGRect(x: scrollFrame.minX, y: scrollFrame.minY + scroll.adjustedContentInset.top,
-                             width: scrollFrame.width,
-                             height: scrollFrame.height - scroll.adjustedContentInset.top
-                                 - scroll.adjustedContentInset.bottom)
+        let visible = visiblePart(of: scroll, in: window)
         let frame = text.convert(text.bounds, to: window)
-        let padding = NodeFormActionPlacement.editorVerticalPadding / 2
-        let margin = NodeFormActionPlacement.viewportMargin
+        let padding = Placement.editorVerticalPadding / 2
+        let margin = Placement.viewportMargin
         XCTAssertTrue(text.isFirstResponder, "\(name): focused", file: file, line: line)
         XCTAssertGreaterThan(text.contentSize.height, text.bounds.height + 1,
                              "\(name): the text is longer than its box", file: file, line: line)
+        XCTAssertEqual(frame.height, expectedHeight, accuracy: 1, "\(name): the text is as tall as the rules give (\(rule))",
+                       file: file, line: line)
         let image = try draw(name, window)
         let border = firstAccentRow(in: image, x: frame.minX + 30, from: frame.maxY + 1, to: visible.maxY)
         XCTAssertNotNil(border, "\(name): the box's bottom border shows above the pinned row (visible part \(visible))",
@@ -226,6 +268,32 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         return nil
     }
 
+    /// The visible part, UIKit's: the scroll view's frame less its content
+    /// insets (the top bar; with the text focused, nothing at the bottom,
+    /// where the pinned row is). The same part as the app's
+    /// (`MeasuredFrame.visible`), measured in the simulator for each form.
+    private func visiblePart(of scroll: UIScrollView, in window: UIWindow) -> CGRect {
+        let frame = scroll.convert(scroll.bounds, to: window)
+        return CGRect(x: frame.minX, y: frame.minY + scroll.adjustedContentInset.top, width: frame.width,
+                      height: frame.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom)
+    }
+
+    /// Waits for the page to come to rest (a thread scrolls to its focal node
+    /// 0.6 seconds after it is laid out, `ThreadView`), then, when the text's
+    /// top is not in the visible part (a thread's reply form, under the
+    /// thread), scrolls the page until the box shows, as a person would
+    /// before tapping it, and waits again. Focused while out of view, the
+    /// reply form lost its focus on an iPhone SE's screen.
+    private func bringIntoView(_ text: UITextView, scroll: UIScrollView, in window: UIWindow) {
+        func page() -> [CGFloat] { [scroll.contentOffset.y, text.convert(text.bounds, to: window).minY] }
+        rest(minimum: 1.2, page)
+        let frame = text.convert(text.bounds, to: window)
+        guard !visiblePart(of: scroll, in: window).contains(CGPoint(x: frame.midX, y: frame.minY)) else { return }
+        let margin = Placement.editorVerticalPadding / 2 + Placement.viewportMargin
+        scroll.scrollRectToVisible(text.convert(text.bounds.insetBy(dx: 0, dy: -margin), to: scroll), animated: false)
+        rest(minimum: 0.5, page)
+    }
+
     private func enclosingScrollView(of view: UIView) -> UIScrollView? {
         var current = view.superview
         while let candidate = current {
@@ -249,12 +317,17 @@ final class ComposerLayoutTests: StubbedAppTestCase {
 
     /// Runs the run loop until the keyboard, the text and the scroll have come
     /// to rest: the text's frame and offset unchanged for half a second.
-    private func settle(_ text: UITextView, in window: UIWindow, timeout: TimeInterval = 6) {
-        func state() -> [CGFloat] {
+    private func settle(_ text: UITextView, in window: UIWindow) {
+        rest(minimum: 0.5) {
             let frame = text.convert(text.bounds, to: window)
             return [frame.minY, frame.height, text.contentOffset.y, text.contentSize.height]
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    }
+
+    /// Runs the run loop for `minimum` seconds, then until `state` has not
+    /// changed for half a second, up to `timeout` seconds.
+    private func rest(minimum: TimeInterval, timeout: TimeInterval = 6, _ state: () -> [CGFloat]) {
+        RunLoop.main.run(until: Date().addingTimeInterval(minimum))
         var last = state()
         var still = 0
         let end = Date().addingTimeInterval(timeout)

@@ -58,12 +58,15 @@ private struct NodeFormBody: View {
     /// The form's dictation, kept here so the Record button can move to the
     /// pinned row and back without ending it (PinnedFormActions.swift).
     @State private var slot = DictationSlot()
-    /// The text's frame while it has focus (read when deciding to scroll).
+    /// The box's frame (read when the text gains focus and when deciding to scroll).
     @State private var editorGeometry = EditorGeometry()
-    /// Where the box stood (its top, in screen points) when the visible part
-    /// last changed while the text had focus: its height is measured from
-    /// there (`NodeFormActionPlacement.focusedBoxMaxHeight`), and a scroll
-    /// does not change it.
+    /// Where the box stands (its top, in screen points) while the text has
+    /// focus: its height is measured from there
+    /// (`NodeFormActionPlacement.focusedBoxMaxHeight`). Noted when the text
+    /// gains focus, and set to where the form's own scroll puts the box
+    /// (`keepEditorInView`); never read from the screen during that scroll
+    /// (on an iPhone SE's screen, a top read while the box was still moving
+    /// gave it a height between the two rules, different on each run).
     @State private var boxTop: CGFloat?
 
     private var config: NodeFormConfig { model.config }
@@ -140,11 +143,16 @@ private struct NodeFormBody: View {
                 pinHost?.unpin(owner: ObjectIdentifier(model))
             }
         }
-        // The keyboard came, went or changed (the visible part changes with it),
-        // or the text gained focus: the box is measured from where it stands,
-        // and brought wholly into view.
-        .onChange(of: focusedViewport) { _, viewport in
-            anchorBox(viewport)
+        // The text gained focus: the box is measured from where it stands. The
+        // keyboard came, went or changed (the visible part changes with it):
+        // the box is brought wholly into view.
+        .onChange(of: focusedViewport) { old, viewport in
+            if viewport == nil {
+                boxTop = nil
+            } else if old == nil {
+                let frame = editorGeometry.frame
+                boxTop = frame.height > 0 ? frame.minY : nil
+            }
             keepEditorInView()
         }
         .onDisappear { pinHost?.unpin(owner: ObjectIdentifier(model)) }
@@ -228,10 +236,9 @@ private struct NodeFormBody: View {
                     .id(editorID)
                     .padding(.vertical, -NodeFormActionPlacement.viewportMargin)
             }
-            // Its frame, only while it has focus (a scroll redraws nothing).
-            .onGeometryChange(for: CGRect.self, of: { [focused] geometry in
-                focused ? geometry.frame(in: .global) : .zero
-            }, action: { frame in
+            // Its frame, kept out of SwiftUI's state (a scroll redraws
+            // nothing), and known before the text gains focus.
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { frame in
                 editorGeometry.frame = frame
             })
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { _ in
@@ -324,29 +331,21 @@ private struct NodeFormBody: View {
         Task { await model.submit() }
     }
 
-    /// Notes where the box stands when the visible part changes (nil without
-    /// focus); a frame later, so the box's frame while it has focus is in.
-    private func anchorBox(_ viewport: CGRect?) {
-        guard viewport != nil else {
-            boxTop = nil
-            return
-        }
-        DispatchQueue.main.async {
-            let frame = editorGeometry.frame
-            boxTop = focused && frame.height > 0 ? frame.minY : nil
-        }
-    }
-
     /// Scrolls the focused text's box, with the margin around it, wholly into
-    /// the visible part of its scroll view when it is not. Asked only when the
-    /// visible part changes (the keyboard), the text gains focus or changes
-    /// height; a frame later, so the text's new frame is in.
+    /// the visible part of its scroll view when it is not, and measures the
+    /// box from where that scroll puts it (the review of PR 947: measured
+    /// from where it stood before the scroll, it ended short of the pinned
+    /// row). Asked only when the visible part changes (the keyboard), the
+    /// text gains focus or changes height; a frame later, so the text's new
+    /// frame is in.
     private func keepEditorInView() {
         guard focused, let host = pinHost else { return }
         DispatchQueue.main.async {
+            let frame = editorGeometry.frame
             guard focused, let viewport = host.viewport,
-                  let anchor = NodeFormActionPlacement.editorScroll(editor: editorGeometry.frame, viewport: viewport)
+                  let anchor = NodeFormActionPlacement.editorScroll(editor: frame, viewport: viewport)
             else { return }
+            boxTop = NodeFormActionPlacement.boxTopAfterScroll(editor: frame, viewport: viewport, anchor: anchor)
             host.scroll?(editorID, anchor)
         }
     }
