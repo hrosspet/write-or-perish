@@ -21,14 +21,22 @@ import UIKit
 //   view (large text sizes, a recording notice in landscape): then it stays in
 //   the form, as before. When the scroll view goes away, so does its pinned
 //   row (whose actions hold the form and its dictation).
-// - While the text has focus it is never taller than the visible part of the
-//   scroll view (`focusedLines`, `focusedMinHeight`): beyond that it scrolls
-//   inside itself, and a text view keeps its own caret in view. (The scroll
-//   view around it does not follow a caret that moves below its frame.)
+// - While the text has focus its box is never taller than the visible part of
+//   the scroll view less a margin above and below (`focusedBoxMaxHeight`):
+//   beyond that the text scrolls inside itself, and a text view keeps its own
+//   caret in view. (The scroll view around it does not follow a caret that
+//   moves below its frame.) In Text mode and the form sheets, where its usual
+//   least lines fit between where the box stands and the pinned row, the box
+//   ends there, so the question or the title above it stays in view; a
+//   thread's reply form takes the visible part. A text longer than
+//   its box fills the box down to its padding (`textMaxHeight`; the report of
+//   2026-12-17: the text stopped short of the box's end, cut through a line,
+//   with empty box below, and the box's bottom ran under the pinned row).
 // - When the keyboard appears or changes (the visible part changes), the text
-//   gains focus, or the text changes height, and the text is not wholly in the
-//   visible part, the scroll view brings it in (`editorScroll`). Nothing else
-//   moves it, so a scroll of the person's own stays.
+//   gains focus, or the text changes height, and the box with its margins is
+//   not wholly in the visible part, the scroll view brings it in
+//   (`editorScroll`), its border clear of the top bar and the pinned row.
+//   Nothing else moves it, so a scroll of the person's own stays.
 // - The Record button moves between the form and the pinned row in the middle
 //   of a dictation: the dictation is the form's (`DictationSlot`), not the
 //   button's, so it goes on.
@@ -71,23 +79,71 @@ enum NodeFormActionPlacement {
         compact ? 3...12 : 6...18
     }
 
-    /// The text's lines while it has focus: the usual ones, at most as many as
-    /// fit in the visible part of the scroll view (`viewportHeight`; nil
-    /// without one: the usual).
-    static func focusedLines(compact: Bool, viewportHeight: CGFloat?, lineHeight: CGFloat) -> ClosedRange<Int> {
-        let usual = usualLines(compact: compact)
-        guard let viewportHeight, lineHeight > 0 else { return usual }
-        let room = viewportHeight - 2 * viewportMargin - editorVerticalPadding
-        let fit = max(1, Int((room / lineHeight).rounded(.down)))
-        let upper = min(usual.upperBound, fit)
-        return min(usual.lowerBound, upper)...upper
+    /// The box's usual least height: 90 points in a thread's reply form,
+    /// elsewhere 40 % of the screen's height, from 120 to 400 points.
+    static func usualMinHeight(compact: Bool, screenHeight: CGFloat) -> CGFloat {
+        compact ? 90 : min(400, max(120, screenHeight * 0.4))
     }
 
-    /// The text's least height while it has focus: the usual one, at most the
-    /// visible part less its margins.
-    static func focusedMinHeight(usual: CGFloat, viewportHeight: CGFloat?) -> CGFloat {
-        guard let viewportHeight else { return usual }
-        return max(0, min(usual, viewportHeight - 2 * viewportMargin))
+    /// The box's greatest height while the text has focus, with the padding.
+    /// In Text mode and the form sheets: from where the box stands (`boxTop`:
+    /// its top when the visible part last changed) to a margin above the
+    /// visible part's bottom, so the question or the title above it stays in
+    /// view, when its usual least lines fit there. Otherwise, when it was not
+    /// measured, and in a thread's reply form (`compact`; the thread above
+    /// makes room for the reply, as PR 899 had it): the visible part less a
+    /// margin above and below, and the scroll view brings it into view
+    /// (`editorScroll`). Frames in screen points.
+    ///
+    /// The report of 2026-12-17: on a phone the size of an iPhone 11, Text
+    /// mode's box ended under the pinned row. Its height came from a visible
+    /// part that counted the top bar twice (`MeasuredFrame.visible`), which
+    /// happened to leave about the room under the question; measured right,
+    /// the whole visible part would have scrolled the question away.
+    static func focusedBoxMaxHeight(compact: Bool, viewport: CGRect, boxTop: CGFloat?, lineHeight: CGFloat) -> CGFloat {
+        let whole = max(0, viewport.height - 2 * viewportMargin)
+        guard !compact, let boxTop else { return whole }
+        let below = viewport.maxY - viewportMargin - max(boxTop, viewport.minY + viewportMargin)
+        let leastLines = CGFloat(usualLines(compact: compact).lowerBound)
+        let least = leastLines * lineHeight - editorLineSpacing + editorVerticalPadding
+        return below >= least ? min(below, whole) : whole
+    }
+
+    /// The box's least height: the usual one; while the text has focus, at
+    /// most the box's greatest (`focusedMax`).
+    static func boxMinHeight(usual: CGFloat, focusedMax: CGFloat?) -> CGFloat {
+        guard let focusedMax else { return usual }
+        return max(0, min(usual, focusedMax))
+    }
+
+    /// The text's least lines: the usual least; while it has focus, at most as
+    /// many as fit in the box's greatest height (`focusedMax`), and never none.
+    static func leastLines(compact: Bool, focusedMax: CGFloat?, lineHeight: CGFloat) -> Int {
+        let usual = usualLines(compact: compact).lowerBound
+        guard let focusedMax, lineHeight > 0 else { return usual }
+        let room = focusedMax - editorVerticalPadding
+        return min(usual, max(1, Int((room / lineHeight).rounded(.down))))
+    }
+
+    /// The text's greatest height inside the box's padding, in points: its
+    /// usual most lines; while it has focus, at most the box's greatest
+    /// height (`focusedMax`) less the padding. Never less than the box's least
+    /// height (`boxMinHeight`) less the padding, so a text longer than the box
+    /// fills it and scrolls inside it, and never less than one line.
+    ///
+    /// A height and not a line limit (the report of 2026-12-17): SwiftUI gives
+    /// a vertical TextField at its upper line limit the height of its lines
+    /// without their line spacing (9 lines: 193 points, where the 9 lines with
+    /// their spacing take 233), so the text stopped short of its box, cut
+    /// through a line, with empty box below. Up to the height the field is as
+    /// tall as its lines with their spacing.
+    static func textMaxHeight(compact: Bool, focusedMax: CGFloat?, lineHeight: CGFloat,
+                              boxMinHeight: CGFloat) -> CGFloat {
+        var most = CGFloat(usualLines(compact: compact).upperBound) * lineHeight - editorLineSpacing
+        if let focusedMax {
+            most = min(most, focusedMax - editorVerticalPadding)
+        }
+        return max(most, boxMinHeight - editorVerticalPadding, lineHeight - editorLineSpacing)
     }
 
     /// One line of the text at the current text size: Outfit light 16.8 for
@@ -97,16 +153,20 @@ enum NodeFormActionPlacement {
             + editorLineSpacing
     }
 
-    /// Where to scroll a focused text so that it is wholly visible: its bottom
-    /// to the visible part's bottom when it reaches below, its top to the top
-    /// when it starts above (or is taller than the visible part); nil when it
-    /// is in view. Frames in screen points.
+    /// Where to scroll a focused text's box (`editor`) so that it and the
+    /// margin above and below it are wholly visible: their bottom to the
+    /// visible part's bottom when they reach below, their top to the top when
+    /// they start above (or are taller than the visible part); nil when they
+    /// are in view. The scroll target is the box with its margins
+    /// (`NodeFormBody.editor`), so the box's border stays clear of the top bar
+    /// and the pinned row. Frames in screen points.
     static func editorScroll(editor: CGRect, viewport: CGRect) -> UnitPoint? {
         guard editor.height > 0, viewport.height > 0 else { return nil }
         let tolerance: CGFloat = 1
-        if editor.height > viewport.height { return editor.minY < viewport.minY - tolerance ? .top : nil }
-        if editor.maxY > viewport.maxY + tolerance { return .bottom }
-        if editor.minY < viewport.minY - tolerance { return .top }
+        let target = editor.insetBy(dx: 0, dy: -viewportMargin)
+        if target.height > viewport.height { return target.minY < viewport.minY - tolerance ? .top : nil }
+        if target.maxY > viewport.maxY + tolerance { return .bottom }
+        if target.minY < viewport.minY - tolerance { return .top }
         return nil
     }
 }
@@ -287,16 +347,18 @@ struct MeasuredFrame: Equatable {
                   bottomInset: geometry.safeAreaInsets.bottom)
     }
 
-    /// The part not under the top bar, the keyboard or the bottom bars. The
-    /// bottom inset is counted from the screen's bottom, and only the part of
-    /// it that overlaps the frame is taken off: a view already laid out above
-    /// the keyboard still reports the keyboard's height as its bottom inset
-    /// (seen in the simulator), and taking all of it off counted the keyboard
-    /// twice.
+    /// The part not under the top bar, the keyboard or the bottom bars. Each
+    /// inset is counted from the screen's edge, and only the part of it that
+    /// overlaps the frame is taken off: a view already laid out above the
+    /// keyboard still reports the keyboard's height as its bottom inset, and
+    /// one laid out below the top bar still reports the bar's height as its
+    /// top inset (both seen in the simulator; the second is the report of
+    /// 2026-12-17: Text mode's scroll view laid out from 102 points, under a
+    /// 102-point top bar, reported a top inset of 102). Taking all of an inset
+    /// off counted the keyboard or the bar twice.
     func visible(screenHeight: CGFloat) -> CGRect {
-        let top = frame.minY + topInset
-        let covered = max(0, frame.maxY - (screenHeight - bottomInset))
-        let bottom = frame.maxY - covered
+        let top = max(frame.minY, topInset)
+        let bottom = min(frame.maxY, screenHeight - bottomInset)
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 }

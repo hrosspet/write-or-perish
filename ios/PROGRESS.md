@@ -1698,10 +1698,21 @@ already.
     stay in the scrolling content; without focus the row is back in the form. Below the scroll view, not in a
     safe-area inset over it: the text view keeps its caret inside the scroll view's frame, and with an inset the line
     being typed sat behind the row (seen in the simulator).
-  - While it has focus the text is never taller than the visible part of the scroll view (`focusedLines`,
-    `focusedMinHeight`: the lines that fit, from the body font's line height at the current text size); beyond that it
-    scrolls inside itself and keeps its own caret in view. The scroll view around a vertical `TextField` does not follow
-    a caret that moves below its frame (seen in the simulator: unbounded, the 22nd line was typed under the keyboard).
+  - While it has focus the text is never taller than the visible part of the scroll view (`focusedBoxMaxHeight`,
+    `boxMinHeight`, `textMaxHeight`); beyond that it scrolls inside itself and keeps its own caret in view. The scroll
+    view around a vertical `TextField` does not follow a caret that moves below its frame (seen in the simulator:
+    unbounded, the 22nd line was typed under the keyboard).
+  - 2026-12-17 (A.216, the owner's report "There's an unnecessary cutoff of text on the iPhone app"): in Text mode on
+    a phone the size of an iPhone 11 a long text stopped about one and a half lines above the end of its box, cut
+    through a line, and the box's bottom ran under the pinned row. SwiftUI gives a vertical `TextField` at its upper
+    line limit the height of its lines without their line spacing (9 lines: 193 points where they take 233), so the
+    text's greatest height is a height in points (`textMaxHeight`), never less than the box's least height inside its
+    padding, and only the least lines stay a line limit. In Text mode and the form sheets the box ends a margin above
+    the pinned row from where it stands when the keyboard comes up (`NodeFormBody.boxTop`), so the question or the
+    title stays in view, when the usual 6 least lines fit there; otherwise, and in a thread's reply form, it takes
+    the visible part less its margins. The scroll target is the box with an 8-point margin above and below it, so a
+    scroll leaves its border clear of the top bar and the pinned row. `ComposerLayoutTests` draws the four forms with
+    a long text and finds the box's bottom border in the pixels.
   - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
     height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
     no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
@@ -1717,7 +1728,10 @@ already.
     goes away its pinned row goes too (`containerDisappeared`): the row's actions hold the form and its dictation.
   - The visible part (`MeasuredFrame.visible`) takes off only the part of the bottom safe-area inset that overlaps
     the frame: a view laid out above the keyboard still reported the keyboard's height as its bottom inset (seen in the
-    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout.
+    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout. The
+    same for the top inset since 2026-12-17 (A.216): Text mode's and a thread's scroll view, laid out below the top
+    bar, still reported the bar's height as its top inset (102 points on an iPhone 11's screen), and the visible part
+    started that much too low.
   - Left as it is: the form may scroll the text back into view when a dictation changes the text's height, or when
     the row's own height changes (a recording notice).
   - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
