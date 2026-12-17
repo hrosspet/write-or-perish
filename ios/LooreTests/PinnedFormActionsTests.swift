@@ -185,6 +185,58 @@ final class PinnedFormActionsTests: StubbedAppTestCase {
                        379, "not measured: the visible part")
     }
 
+    /// CI's run of PR 947 on an iPhone SE (3rd generation): in Text mode the
+    /// box takes the visible part and is scrolled to its top, but it ended at
+    /// a different place on each run (its text's top at 96, 114 or 168
+    /// points), because its top was read again while that scroll was still
+    /// moving it. Now the box is measured from where the scroll puts it,
+    /// which gives the same height as before the scroll: the result no longer
+    /// depends on when it is read. Frames measured in the simulator, line
+    /// height 26.42.
+    func testTheFormsOwnScrollPutsTheBoxWhereItIsMeasuredFrom() {
+        // Text mode on the SE, keyboard up: the visible part from under the
+        // top bar (74) to the pinned row (353); the box under the question at
+        // 197.5. 353 - 8 - 197.5 = 147.5 points, fewer than 6 lines (181.5).
+        let textMode = CGRect(x: 0, y: 74, width: 375, height: 279)
+        XCTAssertFalse(Placement.keepsItsPlace(compact: false, viewport: textMode, boxTop: 197.5, lineHeight: 26.42))
+        let whole = Placement.focusedBoxMaxHeight(compact: false, viewport: textMode, boxTop: 197.5, lineHeight: 26.42)
+        XCTAssertEqual(whole, 263, "the visible part less its margins")
+        let box = CGRect(x: 24, y: 197.5, width: 327, height: whole)
+        XCTAssertEqual(Placement.editorScroll(editor: box, viewport: textMode), .bottom)
+        let top = Placement.boxTopAfterScroll(editor: box, viewport: textMode, anchor: .bottom)
+        XCTAssertEqual(top, 82, "a margin under the top bar")
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: textMode, boxTop: top, lineHeight: 26.42),
+                       whole, "the same height from where the scroll put it")
+        XCTAssertNil(Placement.editorScroll(editor: CGRect(x: 24, y: top, width: 327, height: whole), viewport: textMode))
+        // The sheets on the SE: 353 - 8 - 110 = 235 points under the title, so
+        // the box keeps its place there.
+        let sheet = CGRect(x: 0, y: 30, width: 375, height: 323)
+        XCTAssertTrue(Placement.keepsItsPlace(compact: false, viewport: sheet, boxTop: 110, lineHeight: 26.42))
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: sheet, boxTop: 110, lineHeight: 26.42), 235)
+        // Never in a thread's reply form, nor before the box was measured.
+        XCTAssertFalse(Placement.keepsItsPlace(compact: true, viewport: sheet, boxTop: 110, lineHeight: 26.42))
+        XCTAssertFalse(Placement.keepsItsPlace(compact: false, viewport: sheet, boxTop: nil, lineHeight: 26.42))
+        // A box scrolled to the top of the visible part.
+        XCTAssertEqual(Placement.boxTopAfterScroll(editor: CGRect(x: 24, y: -40, width: 327, height: 200),
+                                                   viewport: sheet, anchor: .top), 38)
+
+        // The review of PR 947 (finding 4), Text mode on an iPhone 11: the box
+        // was measured from 126 after the person scrolled the page up, then
+        // scrolled back down by the person to 226, its bottom 100 points under
+        // the pinned row. When the keyboard changes, the form scrolls it up
+        // again and measures it from 126, where it ends a margin above the
+        // row, not from 226 (which left 100 points between the box and the row).
+        let iPhone11 = CGRect(x: 0, y: 102, width: 414, height: 395)
+        let height = Placement.focusedBoxMaxHeight(compact: false, viewport: iPhone11, boxTop: 126, lineHeight: 26.5)
+        XCTAssertEqual(height, 363)
+        let scrolledDown = CGRect(x: 24, y: 226, width: 366, height: height)
+        XCTAssertEqual(Placement.editorScroll(editor: scrolledDown, viewport: iPhone11), .bottom)
+        let after = Placement.boxTopAfterScroll(editor: scrolledDown, viewport: iPhone11, anchor: .bottom)
+        XCTAssertEqual(after, 126)
+        XCTAssertEqual(Placement.focusedBoxMaxHeight(compact: false, viewport: iPhone11, boxTop: after, lineHeight: 26.5),
+                       height, "the box keeps its height and ends a margin above the row")
+    }
+
     /// The report of 2026-12-17: the text was cut through a line with empty
     /// box below it. A text longer than its box fills the box down to its
     /// padding, focused or not, in every form, at any text size: its greatest

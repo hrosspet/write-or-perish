@@ -35,7 +35,8 @@ import UIKit
 // - When the keyboard appears or changes (the visible part changes), the text
 //   gains focus, or the text changes height, and the box with its margins is
 //   not wholly in the visible part, the scroll view brings it in
-//   (`editorScroll`), its border clear of the top bar and the pinned row.
+//   (`editorScroll`), its border clear of the top bar and the pinned row,
+//   and the box is measured from where that scroll puts it.
 //   Nothing else moves it, so a scroll of the person's own stays.
 // - The Record button moves between the form and the pinned row in the middle
 //   of a dictation: the dictation is the form's (`DictationSlot`), not the
@@ -86,14 +87,15 @@ enum NodeFormActionPlacement {
     }
 
     /// The box's greatest height while the text has focus, with the padding.
-    /// In Text mode and the form sheets: from where the box stands (`boxTop`:
-    /// its top when the visible part last changed) to a margin above the
-    /// visible part's bottom, so the question or the title above it stays in
-    /// view, when its usual least lines fit there. Otherwise, when it was not
-    /// measured, and in a thread's reply form (`compact`; the thread above
-    /// makes room for the reply, as PR 899 had it): the visible part less a
-    /// margin above and below, and the scroll view brings it into view
-    /// (`editorScroll`). Frames in screen points.
+    /// In Text mode and the form sheets, where the box keeps its place
+    /// (`keepsItsPlace`): from where it stands (`boxTop`: its top when the
+    /// text gained focus, or where the form's own scroll put it) to a margin
+    /// above the visible part's bottom, so the question or the title above
+    /// it stays in view. Otherwise, when it was not measured, and in a
+    /// thread's reply form (`compact`; the thread above makes room for the
+    /// reply, as PR 899 had it): the visible part less a margin above and
+    /// below, and the scroll view brings it into view (`editorScroll`).
+    /// Frames in screen points.
     ///
     /// The report of 2026-12-17: on a phone the size of an iPhone 11, Text
     /// mode's box ended under the pinned row. Its height came from a visible
@@ -102,11 +104,35 @@ enum NodeFormActionPlacement {
     /// the whole visible part would have scrolled the question away.
     static func focusedBoxMaxHeight(compact: Bool, viewport: CGRect, boxTop: CGFloat?, lineHeight: CGFloat) -> CGFloat {
         let whole = max(0, viewport.height - 2 * viewportMargin)
-        guard !compact, let boxTop else { return whole }
-        let below = viewport.maxY - viewportMargin - max(boxTop, viewport.minY + viewportMargin)
+        guard keepsItsPlace(compact: compact, viewport: viewport, boxTop: boxTop, lineHeight: lineHeight),
+              let boxTop else { return whole }
+        return min(roomBelow(viewport: viewport, boxTop: boxTop), whole)
+    }
+
+    /// Whether the focused box keeps its place (`boxTop`) and ends a margin
+    /// above the visible part's bottom: in Text mode and the form sheets,
+    /// when its usual least lines fit there. Not in Text mode on an iPhone
+    /// SE's screen with the keyboard up (measured in the simulator): under
+    /// "What's on your mind?" there are 147.5 points, fewer than the 181.5
+    /// that 6 lines take with the padding.
+    static func keepsItsPlace(compact: Bool, viewport: CGRect, boxTop: CGFloat?, lineHeight: CGFloat) -> Bool {
+        guard !compact, let boxTop else { return false }
         let leastLines = CGFloat(usualLines(compact: compact).lowerBound)
         let least = leastLines * lineHeight - editorLineSpacing + editorVerticalPadding
-        return below >= least ? min(below, whole) : whole
+        return roomBelow(viewport: viewport, boxTop: boxTop) >= least
+    }
+
+    /// From the box's top (never above the visible part's top less its
+    /// margin) to a margin above the visible part's bottom.
+    private static func roomBelow(viewport: CGRect, boxTop: CGFloat) -> CGFloat {
+        viewport.maxY - viewportMargin - max(boxTop, viewport.minY + viewportMargin)
+    }
+
+    /// Where the box's top is once `editorScroll`'s scroll (`anchor`) has
+    /// brought it and its margins into view: a margin under the visible
+    /// part's top, or its height and a margin above the visible part's bottom.
+    static func boxTopAfterScroll(editor: CGRect, viewport: CGRect, anchor: UnitPoint) -> CGFloat {
+        anchor == .bottom ? viewport.maxY - viewportMargin - editor.height : viewport.minY + viewportMargin
     }
 
     /// The box's least height: the usual one; while the text has focus, at
