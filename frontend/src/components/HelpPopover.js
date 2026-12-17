@@ -27,8 +27,13 @@ const popoverStyle = {
   whiteSpace: 'normal',
 };
 
-// A 16px circle with a question mark, in a 26px target that does not
-// move the layout (padding inside, the same margin taken back).
+// A plain question mark, no circle around it (Peter, 2026-12-17: "make
+// the question mark icon subtler? No circle around it"), in a 16px box
+// inside a 26px target that does not move the layout (padding inside,
+// the same margin taken back). Its dot ends at the box's bottom edge,
+// which a baseline-aligned row puts on the text's baseline (the
+// References title, RecordsHeader). The keyboard's focus ring has the
+// header icons' rounded corners (index.css).
 const buttonStyle = {
   background: 'none',
   border: 'none',
@@ -39,7 +44,7 @@ const buttonStyle = {
   alignItems: 'center',
   justifyContent: 'center',
   flexShrink: 0,
-  borderRadius: '50%',
+  borderRadius: '6px',
   transition: 'color 0.15s ease',
 };
 
@@ -125,13 +130,15 @@ export default function HelpPopover({ label, children }) {
         onClick={() => setOpen((was) => !was)}
         className="help-popover-button"
         data-testid="help-popover-button"
-        style={{ ...buttonStyle, color: open ? 'var(--accent)' : 'var(--text-muted)' }}
+        // Muted, as the header's other quiet controls; brighter while
+        // open (and on hover and keyboard focus, index.css).
+        style={{ ...buttonStyle, color: open ? 'var(--text-primary)' : 'var(--text-muted)' }}
       >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="7.1" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M6.1 6.2a1.95 1.95 0 1 1 2.75 1.78c-.5.23-.85.62-.85 1.17v.45"
-            stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          <circle cx="8" cy="11.6" r="0.8" fill="currentColor" />
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"
+          data-testid="help-popover-mark">
+          <path d="M5.3 7.4a2.75 2.75 0 1 1 3.85 2.5c-.7.32-1.2.87-1.2 1.64v.6"
+            stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          <circle cx="7.95" cy="15" r="0.9" fill="currentColor" />
         </svg>
       </button>
       {open && (

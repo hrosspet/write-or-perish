@@ -121,18 +121,24 @@ struct RecordsHeader: View {
     /// Opens on a tap (never on hover); a tap outside, or the escape gesture,
     /// closes it. A popover on the iPhone too: three sentences do not need a
     /// sheet. The rule under the title keeps the title's width.
+    ///
+    /// A plain question mark, no circle around it (Peter, 2026-12-17: "make
+    /// the question mark icon subtler? No circle around it"), muted, and in
+    /// the primary text colour while its popover shows (web `HelpPopover`).
     private func infoButton(_ info: TitleInfo) -> some View {
         Button { info.isPresented.wrappedValue = true } label: {
             // A Text, so the glyph sits on the title's baseline.
-            Text(Image(systemName: "questionmark.circle"))
+            Text(Image(systemName: "questionmark"))
                 .font(.system(size: infoGlyph, weight: .light))
-                .foregroundStyle(LooreColor.textMuted)
+                .foregroundStyle(info.isPresented.wrappedValue ? LooreColor.textPrimary : LooreColor.textMuted)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Close to the title; the tap area stays 44 pt.
-        .padding(.horizontal, -10)
+        // Close to the title, a space's width after it as before (the plain
+        // mark is narrower than the circle was); the tap area stays 44 pt.
+        .padding(.leading, -14)
+        .padding(.trailing, -10)
         .accessibilityLabel(info.label)
         .accessibilityIdentifier(info.identifier)
         .popover(isPresented: info.isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {

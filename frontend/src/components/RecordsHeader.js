@@ -17,11 +17,13 @@ export const RECORDS = [
 // The name of the "?" beside the References title (its `help`).
 export const WHAT_IS_A_REFERENCE = "What is a reference?";
 
-// The "?" beside References (its `help`) and its gap take 24px more, so
-// on References alone the names get smaller sooner: 1.75rem with a
-// 1.25rem gap below 372px, 1.5rem with a 1rem gap below 342px (index.css,
-// .records-header-names-help), keeping the 16px before the search button
-// down to a 320px phone. The Log's header is as before.
+// The "?" beside References (its `help`) and its gap take 20px more
+// (24px until 2026-12-17, when the "?" lost its circle; the breakpoints
+// were measured with 24px and now leave 4px to spare), so on References
+// alone the names get smaller sooner: 1.75rem with a 1.25rem gap below
+// 372px, 1.5rem with a 1rem gap below 342px (index.css,
+// .records-header-names-help), keeping at least 16px before the search
+// button down to a 320px phone. The Log's header is as before.
 // The titles' size (2rem; 1.75rem up to 359px wide, index.css). Measured
 // in Chrome with the served Cormorant: "Log", the 1.75rem gap and
 // "References" take 208px, the search button and the plus 76px more
@@ -104,8 +106,10 @@ function CurrentName({ name, help }) {
     </div>
   );
   if (!help) return title;
+  // The "?" sits on the title's baseline, a space's width after it, as a
+  // character would (and as on the iPhone).
   return (
-    <div className="records-header-current" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+    <div className="records-header-current" style={{ display: "flex", alignItems: "baseline", gap: "4px" }}>
       {title}
       <HelpPopover label={help.label}>{help.content}</HelpPopover>
     </div>

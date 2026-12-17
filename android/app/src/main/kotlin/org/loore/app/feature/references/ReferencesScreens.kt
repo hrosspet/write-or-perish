@@ -1,7 +1,6 @@
 package org.loore.app.feature.references
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
@@ -31,7 +29,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -267,29 +264,31 @@ private const val FIRST_CARD = 1
  * into a popup … Do it as it's done usually"): a tap opens what a reference
  * is, word for word the page's old intro, in a menu anchored under the
  * button; Back or a tap outside closes it, and its "Import page" opens
- * Import. Drawn as a 20 dp ring in a 28 dp box, which keeps "Log",
- * "References", Search and the plus in one row on a 360 dp phone; Compose
- * widens the touch area of a target that small to 48 dp (as the cards' ⋮).
+ * Import. A plain "?" with no ring around it (Peter, 2026-12-17: "make the
+ * question mark icon subtler? No circle around it"), muted, in the primary
+ * text colour while the menu shows (web `HelpPopover`), in a 28 dp box,
+ * which keeps "Log", "References", Search and the plus in one row on a
+ * 360 dp phone; Compose widens the touch area of a target that small to
+ * 48 dp (as the cards' ⋮). The header puts its "?" on the name's baseline.
  */
 @Composable
 private fun ReferencesInfo(onImportPage: () -> Unit) {
     val c = Loore.colors
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // The "?" keeps its size at every font scale, as an icon does.
-    val glyph = with(androidx.compose.ui.platform.LocalDensity.current) { 13.dp.toSp() }
+    val glyph = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.toSp() }
     Box {
         Box(
-            Modifier.size(28.dp).clip(CircleShape).clickable(role = Role.Button) { open = true }
+            Modifier.size(28.dp).clickable(role = Role.Button) { open = true }
                 .semantics { contentDescription = ReferencesCopy.INFO }.testTag("references.info"),
             contentAlignment = Alignment.Center,
         ) {
-            // TalkBack reads the button's name, not the "?" drawn in it.
-            Box(
-                Modifier.size(20.dp).border(1.dp, c.textMuted, CircleShape).clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("?", style = LooreType.sans(13f, FontWeight.Normal).copy(fontSize = glyph), color = c.textMuted)
-            }
+            // TalkBack reads the button's name, not the "?" itself.
+            Text(
+                "?", style = LooreType.sans(16f).copy(fontSize = glyph),
+                color = if (open) c.textPrimary else c.textMuted,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
         DropdownMenu(
             expanded = open,

@@ -2,6 +2,7 @@ package org.loore.app.feature.log
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,9 +86,11 @@ fun RecordsHeader(
                         if (info == null) {
                             name()
                         } else {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                name()
-                                info()
+                            // The plain "?" sits on the name's baseline, close after it, as a character would
+                            // (web, iPhone; 2026-12-17, when it lost its ring).
+                            Row {
+                                Box(Modifier.alignByBaseline()) { name() }
+                                Box(Modifier.alignByBaseline()) { info() }
                             }
                         }
                     } else {
