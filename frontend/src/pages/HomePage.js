@@ -463,7 +463,8 @@ export default function HomePage() {
       padding: "40px 24px",
       background: "radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)",
     }}>
-      {/* A new account with no entries at all, once (A.202). */}
+      {/* A new account with no entries at all, once (A.202): a dialog over
+          Home, after any other dialog of the app has closed. */}
       <EmptyAccountNotice />
       {/* An account Loore prepared ahead of its owner, whose owner got no
           letter: Loore started it from their tweets, once (Peter,
