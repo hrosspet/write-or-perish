@@ -1707,9 +1707,11 @@ already.
     line limit the height of its lines without their line spacing (9 lines: 193 points where they take 233), so the
     text's greatest height is a height in points (`textMaxHeight`), never less than the box's least height inside its
     padding, and only the least lines stay a line limit. In Text mode and the form sheets the box ends a margin above
-    the pinned row from where it stands when the keyboard comes up (`NodeFormBody.boxTop`), so the question or the
-    title stays in view, when the usual 6 least lines fit there; otherwise, and in a thread's reply form, it takes
-    the visible part less its margins. The scroll target is the box with an 8-point margin above and below it, so a
+    the pinned row from where it stood when the text got focus (`NodeFormBody.boxTop`), so the question or the
+    title stays in view, when the usual 6 least lines fit there; otherwise (Text mode on an iPhone SE's screen with
+    the keyboard up), and in a thread's reply form, it takes the visible part less its margins. When the form scrolls
+    the box into view itself, the box is measured from where that scroll puts it (`boxTopAfterScroll`): CI's run on
+    an iPhone SE read the box's top again while that scroll still moved it, and the box's height differed per run. The scroll target is the box with an 8-point margin above and below it, so a
     scroll leaves its border clear of the top bar and the pinned row. `ComposerLayoutTests` draws the four forms with
     a long text and finds the box's bottom border in the pixels.
   - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
