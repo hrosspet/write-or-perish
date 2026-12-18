@@ -744,7 +744,12 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     counts["checkout_session"] += CheckoutSession.query.filter(
         CheckoutSession.user_id == U).delete(synchronize_session=False)
     # Referrals (#439): the row stays for the other account's history,
-    # without the deleted one.
+    # without the deleted one. A free week kept for the account
+    # (REFERRAL_REWARD "week") goes with it.
+    counts["referral.owed_week"] += Referral.query.filter(
+        Referral.inviter_id == U, Referral.inviter_reward == "owed").update(
+        {Referral.inviter_reward: "skipped_deleted"},
+        synchronize_session=False)
     counts["referral.inviter_id"] += Referral.query.filter(
         Referral.inviter_id == U).update(
         {Referral.inviter_id: None}, synchronize_session=False)

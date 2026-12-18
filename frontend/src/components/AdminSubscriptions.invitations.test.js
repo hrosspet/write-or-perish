@@ -52,3 +52,27 @@ test('who invited whom, and the free weeks', async () => {
   expect(screen.getByText('link')).toBeInTheDocument();
   expect(screen.getByText('waiting')).toBeInTheDocument();
 });
+
+test('under REFERRAL_REWARD "week": the day the next payment moved to, no amount', async () => {
+  mockGet.mockImplementation((url) => {
+    if (url === '/admin/referrals') {
+      return Promise.resolve({ data: { reward: 'week', credit: null, referrals: [
+        { id: 'i5', inviter: 'ines', invite_state: 'used', invite_kind: 'x',
+          friend: 'fred', friend_approved: true,
+          created_at: '2026-12-01T10:00:00Z', rewarded_at: '2026-12-10T10:00:00Z',
+          inviter_reward: 'owed', inviter_credit_cents: null,
+          inviter_week_until: null,
+          friend_reward: 'granted', friend_credit_cents: null,
+          friend_week_until: '2027-01-16T10:00:00Z' },
+      ] } });
+    }
+    if (url === '/admin/subscriptions') return Promise.resolve({ data: { subscriptions: [] } });
+    return Promise.resolve({ data: { codes: [] } });
+  });
+  render(<AdminSubscriptions />);
+  expect(await screen.findByText('fred')).toBeInTheDocument();
+  expect(screen.getByText(/^a week, to /)).toBeInTheDocument();
+  expect(screen.getByText('owed')).toBeInTheDocument();
+  expect(screen.getByText(/the inviter's week goes to what the inviter has/)).toBeInTheDocument();
+  expect(screen.queryByText(/of credit/)).toBeNull();
+});

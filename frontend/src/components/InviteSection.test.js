@@ -88,6 +88,35 @@ test('one invite a month, made for one person', async () => {
   expect(screen.getByText(/works only for them, when they sign up with that X account/)).toBeInTheDocument();
 });
 
+// REFERRAL_REWARD "week" (the owner, 2026-12-13): the free week is time,
+// not money, and the page says what it does for this account now.
+const WEEK = { invite: null, can_invite: true, next_invite_on: null, credit: null, reward: 'week' };
+
+test.each([
+  ['payment', 'Your next payment moves one week later.'],
+  ['payment_due', 'Your week is added once your current payment goes through.'],
+  ['cancelling', 'Your week is kept and added if you continue your subscription or subscribe again.'],
+  ['free_period', 'Your free period gets one week longer.'],
+  ['kept', 'Your week is kept and added when you subscribe.'],
+])('under week (%s): a free week, what it does here, no amount', async (effect, sentence) => {
+  mockGet.mockResolvedValue({ data: { ...WEEK, week_effect: effect } });
+  render(<InviteSection />);
+  const text = await screen.findByText(/When they make their first payment, you both get a free week\./);
+  expect(text.textContent).toBe(
+    `You can invite one person a month: someone you think Loore is right for. When they make their first payment, you both get a free week. ${sentence}`,
+  );
+  expect(document.body).not.toHaveTextContent(/discount|credit|\$|trial|paid subscription/i);
+  expect(screen.getByText(/You'll get a note when the free week arrives\./)).toBeInTheDocument();
+  expect(screen.getByText('Make invite')).toBeInTheDocument();
+});
+
+test('under week without a known state: the invite sentence alone', async () => {
+  mockGet.mockResolvedValue({ data: WEEK });
+  render(<InviteSection />);
+  const text = await screen.findByText(/you both get a free week\./);
+  expect(text.textContent).toMatch(/you both get a free week\.$/);
+});
+
 test('the open invite: copy and withdraw', async () => {
   const writeText = jest.fn().mockResolvedValue();
   Object.assign(navigator, { clipboard: { writeText } });
