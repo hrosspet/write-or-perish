@@ -980,6 +980,74 @@ def reflection_prompt_version(user_id, text):
     return version
 
 
+# ── The person's own edit of the reflection's prompt ────────────────────
+#
+# Peter, 2026-12-18: the first reflection's prompt is edited like any other
+# prompt, on the Prompts page (a version of the person's own, for the
+# threads made after it) and in the thread (that thread only, nodes.py
+# detach_prompt). What the person sees and edits is their own filled
+# prompt, never the template; the person's edit wins over Loore's text.
+
+# The versions the person made themselves: a save on the Prompts page and
+# a revert to an older version. Loore's are LOORE_PROMPT_WRITERS (a
+# "Revert to default" of this prompt saves Loore's text, "cohort").
+PERSON_PROMPT_WRITERS = ("user", "revert")
+
+
+def bound_live_invitation(user):
+    """*user*'s live invitation when the account accepted it (bound to it),
+    while COHORT_V1 is on; else None. Ids and timestamps."""
+    if not cohort_enabled() or user is None \
+            or getattr(user, "id", None) is None:
+        return None
+    inv = invitation_for_user(user.id)
+    if not is_live(inv) or inv.user_id != user.id:
+        return None
+    return inv
+
+
+def may_edit_reflection_prompt(user):
+    """The Prompts page lets *user* change the reflection's prompt: an
+    account bound to a live invitation, whose own filled prompt it is. A
+    founder sees the template and cannot change it there (no thread of
+    his is made from it)."""
+    return bound_live_invitation(user) is not None
+
+
+def reflection_prompt_for(user):
+    """The reflection's prompt as Loore makes it now for *user*'s live
+    invitation (compose_reflection_prompt: their letter and their
+    question filled in), the default the Prompts page offers them; None
+    for an account not bound to one. Reads the letter: for the person's
+    own page."""
+    inv = bound_live_invitation(user)
+    if inv is None:
+        return None
+    return compose_reflection_prompt(db.session.get(Cohort, inv.cohort_id),
+                                     inv)
+
+
+def own_reflection_prompt(user_id, inv):
+    """The version of the reflection's prompt a thread made now for *inv*
+    starts from when it is the person's own (PERSON_PROMPT_WRITERS): their
+    newest version of it, saved since they accepted *inv*. None when the
+    newest is Loore's, when there is none, and before acceptance (an edit
+    from an earlier invitation was made for another letter). Ids and
+    provenance; nothing is read."""
+    claimed = getattr(inv, "claimed_at", None)
+    if claimed is None or getattr(inv, "user_id", None) != user_id:
+        return None
+    newest = (UserPrompt.query.filter_by(user_id=user_id,
+                                         prompt_key=REFLECTION_KEY)
+              .order_by(UserPrompt.created_at.desc(), UserPrompt.id.desc())
+              .first())
+    if newest is None or newest.generated_by not in PERSON_PROMPT_WRITERS \
+            or (newest.created_at is not None
+                and newest.created_at < claimed):
+        return None
+    return newest
+
+
 def own_node(node, user_id):
     return (node is not None and node.deleted_at is None
             and (node.human_owner_id or node.user_id) == user_id)

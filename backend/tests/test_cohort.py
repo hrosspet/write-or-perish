@@ -972,6 +972,29 @@ def test_without_a_first_message_her_own_model_writes_it_at_the_press(
     assert "public tweets" not in fr.drafting_instruction("Peter", "")
 
 
+def test_the_opening_written_at_the_press_reads_her_edited_prompt(
+        app, fr_calls):
+    """The first message her model writes at the press has the thread's
+    prompt as its system prompt: her edit when she made one (Peter,
+    2026-12-18: the user's edit wins), not the founder's text."""
+    from backend.utils import first_reflection as fr
+    cid = _cohort(app)
+    code = _invite(app, cid, first_message=None)
+    _claim(app, "mara", code)
+    r = _client(app, "mara").put(
+        "/api/prompts/cohort_first_reflection",
+        json={"content": "Her own words. {user_profile}"})
+    assert r.status_code == 200, r.get_json()
+    started = _reflect(app)
+    root = _db.session.get(Node, started["reflection_node_id"])
+    assert root.get_content() == "Her own words. {user_profile}"
+    assert fr.run_opening(_inv(code).id, started["opening_node_id"]) == "done"
+    system, _instruction = fr_calls.model[-1]["messages"]
+    assert system["content"].startswith("Her own words.")
+    assert PRIVATE_WORDS not in system["content"]
+    assert "{user_profile}" not in system["content"]
+
+
 def test_a_failed_opening_is_asked_for_again(app, fr_calls):
     """The letter page's Try again: a first message that did not come is
     written again under the same prompt; GET /me says why."""
@@ -1286,24 +1309,214 @@ def test_draft_it_runs_on_her_model_for_an_account_nobody_uses(
     assert r.status_code == 409 and r.get_json()["code"] == "cohort_claimed"
 
 
-def test_the_reflection_prompt_is_listed_for_cohort_people_and_not_editable(
-        app):
+PROMPT_URL = "/api/prompts/cohort_first_reflection"
+TEMPLATE_TOKENS = ("{founder_name}", "{invitation_letter}",
+                   "{first_question}", "{free_period_cost}")
+
+
+def test_the_reflection_prompt_is_hers_to_edit_on_the_prompts_page(app):
+    """Peter, 2026-12-18: the first reflection's prompt is edited like any
+    other prompt. She sees and edits her own filled prompt (her letter and
+    her question in it, never the template's placeholders); the founder
+    reads the template and cannot change it; nobody else has it."""
     cid = _cohort(app)
     code = _invite(app, cid)
     _claim(app, "mara", code)
-    keys = {x["prompt_key"]: x for x in _client(app, "mara").get(
+    mara = _client(app, "mara")
+    root = _thread(code)[0]
+    made = root.get_content()
+    keys = {x["prompt_key"]: x for x in mara.get(
         "/api/prompts/").get_json()["prompts"]}
-    assert keys["cohort_first_reflection"]["editable"] is False
-    r = _client(app, "mara").put("/api/prompts/cohort_first_reflection",
-                                 json={"content": "mine"})
-    assert r.status_code == 403
+    assert keys["cohort_first_reflection"]["editable"] is True
     assert keys["textmode"]["editable"] is True
-    founder_keys = [x["prompt_key"] for x in _client(app, "peter").get(
-        "/api/prompts/").get_json()["prompts"]]
-    assert "cohort_first_reflection" in founder_keys
+    shown = mara.get(PROMPT_URL).get_json()["prompt"]
+    assert shown["content"] == made and shown["editable"] is True
+    assert QUESTION in made and PRIVATE_WORDS in made
+    assert not [t for t in TEMPLATE_TOKENS if t in made]
+    # Her default (v0, "Revert to default") is her own prompt, not the
+    # template.
+    default = mara.get(f"{PROMPT_URL}/default").get_json()["prompt"]
+    assert default["content"] == made
+    versions = mara.get(f"{PROMPT_URL}/versions").get_json()["versions"]
+    assert [v["version_number"] for v in versions] == [1, 0]
+
+    # Her edit: a version of her own. The thread made before it keeps its
+    # prompt, as a thread under any other prompt does.
+    r = mara.put(PROMPT_URL, json={"content": "Mine. {user_profile}"})
+    assert r.status_code == 200, r.get_json()
+    mine = r.get_json()["prompt"]
+    assert mine["generated_by"] == "user" and mine["version_number"] == 2
+    assert mine["default_updated"] is False
+    _db.session.expire_all()
+    assert _thread(code)[0].get_content() == made
+    assert mara.get(PROMPT_URL).get_json()["prompt"]["content"] == (
+        "Mine. {user_profile}")
+
+    # Back to her default: Loore's text again, filled for her.
+    r = mara.post(f"{PROMPT_URL}/revert-to-default")
+    assert r.status_code == 200, r.get_json()
+    back = r.get_json()["prompt"]
+    assert back["content"] == made and back["generated_by"] == "cohort"
+    assert back["version_number"] == 3 and back["default_updated"] is False
+    # And to her own edit, from the history.
+    r = mara.post(f"{PROMPT_URL}/revert/{mine['id']}")
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["prompt"]["content"] == "Mine. {user_profile}"
+    assert r.get_json()["prompt"]["generated_by"] == "revert"
+
+    # The founder reads the template and changes nothing.
+    peter = _client(app, "peter")
+    founder = {x["prompt_key"]: x for x in peter.get(
+        "/api/prompts/").get_json()["prompts"]}
+    assert founder["cohort_first_reflection"]["editable"] is False
+    template = peter.get(PROMPT_URL).get_json()["prompt"]["content"]
+    assert "{first_question}" in template and QUESTION_WORDS not in template
+    assert "{first_question}" in peter.get(
+        f"{PROMPT_URL}/default").get_json()["prompt"]["content"]
+    for call in (lambda c: c.put(PROMPT_URL, json={"content": "his"}),
+                 lambda c: c.post(f"{PROMPT_URL}/revert-to-default"),
+                 lambda c: c.post(f"{PROMPT_URL}/acknowledge-default")):
+        assert call(peter).status_code == 403
+        assert call(_client(app, "ben")).status_code == 403
     ben_keys = [x["prompt_key"] for x in _client(app, "ben").get(
         "/api/prompts/").get_json()["prompts"]]
     assert "cohort_first_reflection" not in ben_keys
+    # Nobody but her has a version of it.
+    assert {p.user_id for p in UserPrompt.query.filter_by(
+        prompt_key="cohort_first_reflection")} == {_user("mara").id}
+
+
+def test_her_default_before_any_version_is_her_own_prompt(app):
+    """Without any version of hers (no thread made yet, or all of them
+    gone), the Prompts page shows her prompt as Loore makes it now, never
+    the template."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    UserPrompt.query.filter_by(user_id=_user("mara").id).delete()
+    _db.session.commit()
+    mara = _client(app, "mara")
+    row = {x["prompt_key"]: x for x in mara.get(
+        "/api/prompts/").get_json()["prompts"]}["cohort_first_reflection"]
+    assert row["version_number"] == 0 and row["editable"] is True
+    shown = mara.get(PROMPT_URL).get_json()["prompt"]
+    assert shown["id"] is None and QUESTION in shown["content"]
+    assert not [t for t in TEMPLATE_TOKENS if t in shown["content"]]
+
+
+def test_a_thread_made_after_her_edit_starts_from_it(app, fr_calls):
+    """A reflection thread made after her edit on the Prompts page (here:
+    she deleted the one made ahead and opened her reflection again) is
+    made under her version; Loore's version of the old thread goes with
+    it, hers stays."""
+    from datetime import datetime as _dt
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    mara = _client(app, "mara")
+    old_root, old_reply = _thread(code)
+    r = mara.put(PROMPT_URL, json={"content": "My own. {user_profile}"})
+    assert r.status_code == 200
+    mine_id = r.get_json()["prompt"]["id"]
+    old_root.deleted_at = _dt.utcnow()
+    old_reply.deleted_at = _dt.utcnow()
+    _db.session.commit()
+    started = _reflect(app)
+    root = _db.session.get(Node, started["reflection_node_id"])
+    # A new prompt node (the old one was removed for good; SQLite may give
+    # its id again).
+    assert root.deleted_at is None
+    assert root.get_content() == "My own. {user_profile}"
+    assert root.get_artifact_id("prompt") == mine_id
+    assert root.get_prompt_key() == "cohort_first_reflection"
+    # The first message made ahead is the thread's opening again.
+    assert _db.session.get(Node, started["opening_node_id"]).get_content() \
+        == FIRST_MESSAGE
+    writers = sorted(p.generated_by for p in UserPrompt.query.filter_by(
+        user_id=_user("mara").id))
+    assert writers == ["user"]
+
+
+def test_her_edit_wins_over_the_founders_text(app, fr_calls):
+    """Peter's rule: the user's edit wins. The founder cannot change the
+    letter or the question once she accepted (as before); a thread made
+    from the invitation again after her edit is made under her version,
+    whatever the founder's text says by then."""
+    from backend.utils import first_reflection as fr
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    r = _client(app, "mara").put(PROMPT_URL, json={"content": "Hers."})
+    assert r.status_code == 200
+    iid = _inv(code).id
+    r = _client(app, "peter").put(
+        f"/api/admin/cohorts/{cid}/invitations/{iid}",
+        json={"first_question": "Another question?"})
+    assert r.status_code == 409 and r.get_json()["code"] == "cohort_claimed"
+    # Were the question changed all the same, the thread made again (it
+    # holds nothing of hers yet) starts from her edit.
+    inv = _inv(code)
+    inv.set_first_question("Another question?")
+    _db.session.commit()
+    assert fr.rebuild_thread(inv, speak=False) is not None
+    root = _thread(code)[0]
+    assert root.get_content() == "Hers."
+    assert "Another question?" not in root.get_content()
+
+
+def test_an_edit_from_before_she_accepted_is_not_used(app):
+    """A version of hers from before this invitation was accepted (an
+    earlier invitation's, made for another letter) is not what a thread
+    made for this one starts from; nor is Loore's newest version."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    inv = _inv(code)
+    mara = _user("mara")
+    old = UserPrompt(user_id=mara.id, prompt_key="cohort_first_reflection",
+                     title="First reflection", generated_by="user")
+    old.set_content("From another letter.")
+    _db.session.add(old)
+    _db.session.commit()
+    assert ch.own_reflection_prompt(mara.id, inv) is None   # not accepted
+    _claim(app, "mara", code)
+    inv = _inv(code)
+    assert ch.own_reflection_prompt(mara.id, inv) is None   # older
+    r = _client(app, "mara").put(PROMPT_URL, json={"content": "Now."})
+    assert r.status_code == 200
+    assert ch.own_reflection_prompt(mara.id, inv).get_content() == "Now."
+    assert ch.own_reflection_prompt(_user("ben").id, inv) is None
+    r = _client(app, "mara").post(f"{PROMPT_URL}/revert-to-default")
+    assert r.status_code == 200
+    assert ch.own_reflection_prompt(mara.id, inv) is None   # Loore's
+
+
+def test_her_prompt_is_edited_in_the_thread_for_that_thread(app):
+    """The other way to change it: in the thread, for that thread only
+    (nodes.py detach_prompt). The thread stays her first reflection; her
+    Prompts page is unchanged."""
+    cid = _cohort(app)
+    code = _invite(app, cid)
+    _claim(app, "mara", code)
+    _reflect(app)
+    root = _thread(code)[0]
+    made = root.get_content()
+    mara = _client(app, "mara")
+    r = mara.put(f"/api/nodes/{root.id}", json={
+        "content": "Only here. {user_profile}", "privacy_level": "private",
+        "ai_usage": "chat", "detach_prompt": True})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    root = _thread(code)[0]
+    assert root.get_content() == "Only here. {user_profile}"
+    assert not root.has_artifact("prompt")
+    assert ch.reflection_root(_inv(code), _user("mara").id).id == root.id
+    node = mara.get(f"/api/nodes/{root.id}").get_json()
+    assert node["prompt_key"] == "cohort_first_reflection"
+    assert node["is_system_prompt"] is True
+    assert mara.get(PROMPT_URL).get_json()["prompt"]["content"] == made
+    # The reflection opens where it was, the thread is not made again.
+    again = _reflect(app)
+    assert again["reflection_node_id"] == root.id
 
 
 def test_the_profile_banner_shows_after_the_first_reflection_until_seen(app):
@@ -1805,6 +2018,12 @@ def test_delete_all_my_content_removes_the_first_message_everywhere(
     code = _invite(app, cid)
     _claim(app, "mara", code)
     _reflect(app)
+    # Her own versions of the reflection's prompt (Peter, 2026-12-18) go
+    # with the rest: a save on the Prompts page and a revert.
+    c = _client(app, "mara")
+    saved = c.put(PROMPT_URL, json={"content": "Mine."}).get_json()["prompt"]
+    assert c.post(f"{PROMPT_URL}/revert/{saved['id']}").status_code == 200
+    assert UserPrompt.query.filter_by(user_id=_user("mara").id).count() == 3
     root, reply = _thread(code)
     ids = [root.id, reply.id]
     audio = tmp_path / "user" / str(reply.user_id) / "node" / str(reply.id)

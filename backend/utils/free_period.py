@@ -1375,7 +1375,8 @@ _NODE_CALL = re.compile(r"^/api/nodes/(\d+)(?:/([a-z-]+))?$")
 _NODE_METHODS = {
     # Read; and an edit that changes nothing but withdraws the entry from
     # the AI (_put_allowed): before the start the reflection's entries
-    # cannot be edited, deleted or published.
+    # cannot be edited, deleted or published. The text of its prompt can
+    # (_put_allowed, Peter 2026-12-18).
     None: ("GET", "PUT"),
     "resolve-quotes": ("GET",), "tts-chapters": ("GET",),
     "llm-status": ("GET",), "tts-status": ("GET",),
@@ -1449,12 +1450,16 @@ def _media_node(path):
         return None
 
 
-def _put_allowed(node_id, body):
+def _put_allowed(node_id, body, refl=None):
     """An edit of an entry in the first reflection before the start: only
     one that changes nothing but takes the entry away from the AI (its AI
     usage to "none"); its text, its privacy and its prompt stay, and no
-    speech is made again."""
-    if body.get("detach_prompt") or body.get("regenerate_tts"):
+    speech is made again. The thread's prompt node (*refl*'s root) is the
+    exception for its text: the person edits the reflection's prompt in
+    the thread as any thread's prompt, for this thread only (Peter,
+    2026-12-18; nodes.py detach_prompt); its privacy and AI usage keep the
+    same rule."""
+    if body.get("regenerate_tts"):
         return False
     try:
         node = db.session.get(Node, int(node_id))
@@ -1462,8 +1467,14 @@ def _put_allowed(node_id, body):
         return False
     if node is None:
         return False
+    is_prompt = (refl is not None and node.id == refl.root_id
+                 and node.parent_id is None)
+    if body.get("detach_prompt") and not is_prompt:
+        return False
     content = body.get("content")
-    if not isinstance(content, str) or \
+    if not isinstance(content, str):
+        return False
+    if not is_prompt and \
             content.strip() != (node.get_content() or "").strip():
         return False
     if "privacy_level" in body and body["privacy_level"] != node.privacy_level:
@@ -1599,7 +1610,7 @@ def _classify(user, method, path, req):
         what, node_id = m.group(2), m.group(1)
         ok = method in _NODE_METHODS.get(what, ()) and inside(node_id)
         if ok and what is None and method == "PUT":
-            ok = _put_allowed(node_id, _body(req))
+            ok = _put_allowed(node_id, _body(req), refl)
         if ok and what == "tts":
             # Not the dialog's refusals: the speech was made already, or
             # failed again.
