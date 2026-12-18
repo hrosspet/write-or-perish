@@ -8,6 +8,7 @@ import {
 import MarkdownEditor from './cohort/MarkdownEditor';
 import LetterDrafts from './cohort/LetterDrafts';
 import { LetterCover, RevealMarkdown } from './cohort/LetterView';
+import { leadInPart } from './cohort/letterLinks';
 import { coverLine } from '../pages/InvitationPage';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import { formatDateTime } from '../utils/date';
@@ -316,6 +317,8 @@ export function LetterPreview({ cohort, handle, opening, letter, letterPrivate }
   const founder = cohort.founder || 'you';
   const parts = [
     { key: 'opening', text: opening, style: { marginBottom: '1.2em' } },
+    // The letter page's own line before the part for the person (A.218).
+    ...[leadInPart(letter)].filter(Boolean),
     { key: 'personal', text: letter },
     ...(signedIn && letterPrivate ? [{ key: 'private', text: letterPrivate, style: { marginTop: '1.2em' } }] : []),
   ];
