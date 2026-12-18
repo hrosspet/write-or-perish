@@ -1902,6 +1902,16 @@ a.records-header-link:focus-visible {
   cursor: default;
   text-decoration: none;
 }
+/* A larger area to tap than the mark itself (about 36px square), without
+   changing how it looks. */
+.loore-pricing-note {
+  position: relative;
+}
+.loore-pricing-note::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
 .loore-pricing-note:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 2px;
