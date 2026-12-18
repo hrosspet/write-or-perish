@@ -995,6 +995,49 @@ def test_the_opening_written_at_the_press_reads_her_edited_prompt(
     assert "{user_profile}" not in system["content"]
 
 
+def test_no_opening_is_drafted_from_a_prompt_kept_away_from_ai(
+        app, fr_calls):
+    """Nothing marked AI usage None reaches a model: the opening written at
+    the press reads the thread's prompt node right before the request,
+    and when she set it (or the reply) to None since the press, or the
+    prompt node is gone, the reply fails and no request is sent, with no
+    other prompt in its place."""
+    from backend.utils import first_reflection as fr
+    from backend.utils.llm_nodes import REPLY_REFUSED_MESSAGE
+    cid = _cohort(app)
+    code = _invite(app, cid, first_message=None)
+    _claim(app, "mara", code)
+    started = _reflect(app)
+    root = _db.session.get(Node, started["reflection_node_id"])
+    iid, oid = _inv(code).id, started["opening_node_id"]
+    r = _client(app, "mara").put(f"/api/nodes/{root.id}", json={
+        "content": root.get_content(), "privacy_level": "private",
+        "ai_usage": "none"})
+    assert r.status_code == 200, r.get_json()
+    assert fr.run_opening(iid, oid) == "refused"
+    assert fr_calls.model == []
+    opening = _db.session.get(Node, oid)
+    assert opening.llm_task_status == "failed"
+    assert opening.llm_task_error == REPLY_REFUSED_MESSAGE
+    # The reply itself kept away from AI: the same.
+    root = _db.session.get(Node, root.id)
+    root.ai_usage = "chat"
+    opening.ai_usage = "none"
+    opening.llm_task_status = "pending"
+    _db.session.commit()
+    assert fr.run_opening(iid, oid) == "refused"
+    assert fr_calls.model == []
+    # The prompt node gone: nothing is sent either.
+    opening = _db.session.get(Node, oid)
+    opening.ai_usage = "chat"
+    opening.llm_task_status = "pending"
+    _db.session.get(Node, root.id).deleted_at = datetime.utcnow()
+    _db.session.commit()
+    assert fr.run_opening(iid, oid) == "gone"
+    assert fr_calls.model == []
+    assert _db.session.get(Node, oid).llm_task_status == "failed"
+
+
 def test_a_failed_opening_is_asked_for_again(app, fr_calls):
     """The letter page's Try again: a first message that did not come is
     written again under the same prompt; GET /me says why."""
@@ -1325,6 +1368,9 @@ def test_the_reflection_prompt_is_hers_to_edit_on_the_prompts_page(app):
     mara = _client(app, "mara")
     root = _thread(code)[0]
     made = root.get_content()
+    # Loore's text: not counted as her writing.
+    from backend.utils import free_period
+    assert not free_period.prompt_is_theirs(root.id)
     keys = {x["prompt_key"]: x for x in mara.get(
         "/api/prompts/").get_json()["prompts"]}
     assert keys["cohort_first_reflection"]["editable"] is True
@@ -1429,6 +1475,12 @@ def test_a_thread_made_after_her_edit_starts_from_it(app, fr_calls):
     assert root.get_content() == "My own. {user_profile}"
     assert root.get_artifact_id("prompt") == mine_id
     assert root.get_prompt_key() == "cohort_first_reflection"
+    # Her text: its size is kept and counts as her writing does.
+    from backend.utils import free_period
+    from backend.utils.tokens import approximate_token_count
+    assert root.token_count == approximate_token_count(
+        "My own. {user_profile}") > 0
+    assert free_period.prompt_is_theirs(root.id)
     # The first message made ahead is the thread's opening again.
     assert _db.session.get(Node, started["opening_node_id"]).get_content() \
         == FIRST_MESSAGE

@@ -1411,6 +1411,15 @@ CONTENT_NOT_TEXT = "The entry's content must be text."
 ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
                       "free period starts, the first reflection takes one "
                       "recording at a time.")
+# The person's edit of their first reflection's prompt in the thread before
+# the start (A.220, _prompt_edit_refusal).
+PROMPT_TOKENS_TEXT = ("Before your free period starts, your first "
+                      "reflection's prompt can hold {user_profile} and "
+                      "{user_intentions} once each, and no other "
+                      "placeholder.")
+PROMPT_TOO_LONG_TEXT = ("This prompt is too long for what is left of your "
+                        "first reflection before your free period starts. "
+                        "Shorten it.")
 
 
 def _body(req):
@@ -1550,16 +1559,77 @@ def _sized(kind, body):
     return kind
 
 
-def conversation_tokens(parent):
+def conversation_tokens(parent, prompt_tokens=None):
     """The conversation a reply under *parent* would read, by stored sizes
     (Node.token_count, 4 characters a token): the person's writing and
     Loore's replies on the path to it. The thread's prompt node (the
-    prompt, the prepared profile and intentions, the letter) is left out:
-    it is Loore's and differs by account. Ids and sizes only."""
-    from backend.utils.thread_size import _node_units, chain_for
+    prompt, the prepared profile and intentions, the letter) is left out
+    while it is Loore's (it differs by account); once its text is the
+    person's own (prompt_is_theirs: their edit, A.220) it counts like
+    their writing. *prompt_tokens*: the size of a prompt text being
+    checked, counted in place of the stored one. Ids and sizes only."""
+    from backend.utils.thread_size import (
+        MESSAGE_OVERHEAD_UNITS, _node_units, chain_for)
     chain = chain_for(parent)
-    return sum(_node_units(n) for n in chain.nodes
-               if getattr(n, "parent_id", None) is not None)
+    total = 0
+    for n in chain.nodes:
+        if getattr(n, "parent_id", None) is not None:
+            total += _node_units(n)
+        elif prompt_tokens is not None:
+            total += prompt_tokens + MESSAGE_OVERHEAD_UNITS
+        elif getattr(n, "prompt_key", None) and prompt_is_theirs(n.id):
+            total += _node_units(n)
+    return total
+
+
+def prompt_is_theirs(root_id):
+    """The text of the thread's prompt node *root_id* is the person's own:
+    they edited it in the thread (a version row of the node, nodes.py), or
+    it links a prompt version they saved (cohort.PERSON_PROMPT_WRITERS).
+    Ids and provenance only."""
+    from backend.models import NodeContextArtifact, NodeVersion, UserPrompt
+    from backend.utils.cohort import PERSON_PROMPT_WRITERS
+    if db.session.query(NodeVersion.id).filter(
+            NodeVersion.node_id == root_id).first() is not None:
+        return True
+    return db.session.query(NodeContextArtifact.id).join(
+        UserPrompt, UserPrompt.id == NodeContextArtifact.artifact_id).filter(
+        NodeContextArtifact.node_id == root_id,
+        NodeContextArtifact.artifact_type == "prompt",
+        UserPrompt.generated_by.in_(PERSON_PROMPT_WRITERS)).first() \
+        is not None
+
+
+def _prompt_edit_refusal(user, refl, node_id, body):
+    """Before the start, an edit of the text of the first reflection's
+    prompt node (_put_allowed lets it through) is refused, by kind, when
+    the new text holds a placeholder Loore's filled prompt does not
+    (cohort.prompt_tokens_beyond: no quote, export, archive or other
+    personal text comes in, and {user_profile} and {user_intentions} once
+    each), or when the prompt, counted as the person's own writing, would
+    take the conversation at the thread's newest node to its cap
+    (caps_config().conversation). None for any other edit."""
+    from backend.utils.cohort import prompt_tokens_beyond, thread_path
+    from backend.utils.tokens import approximate_token_count
+    if refl is None:
+        return None
+    try:
+        node = db.session.get(Node, int(node_id))
+    except (TypeError, ValueError):
+        return None
+    content = body.get("content")
+    if node is None or node.id != refl.root_id or \
+            not isinstance(content, str) or \
+            content.strip() == (node.get_content() or "").strip():
+        return None
+    if prompt_tokens_beyond(content):
+        return "prompt_tokens"
+    tip_id, _path = thread_path(refl.root_id, user.id)
+    at = db.session.get(Node, tip_id) if tip_id else node
+    if conversation_tokens(at, prompt_tokens=approximate_token_count(
+            content)) >= caps_config().conversation:
+        return "prompt_too_long"
+    return None
 
 
 def _conversation_room(user, parent_id, text):
@@ -1610,7 +1680,11 @@ def _classify(user, method, path, req):
         what, node_id = m.group(2), m.group(1)
         ok = method in _NODE_METHODS.get(what, ()) and inside(node_id)
         if ok and what is None and method == "PUT":
-            ok = _put_allowed(node_id, _body(req), refl)
+            body = _body(req)
+            ok = _put_allowed(node_id, body, refl)
+            refused = ok and _prompt_edit_refusal(user, refl, node_id, body)
+            if refused:
+                return refused, None
         if ok and what == "tts":
             # Not the dialog's refusals: the speech was made already, or
             # failed again.
@@ -1752,6 +1826,13 @@ def refuse_before_start(user, req):
     if kind == "content_not_text":
         return _jsonify({"error": CONTENT_NOT_TEXT,
                          "code": "first_reflection_content_not_text"}), 400
+    # Not the dialog's code: the edit form shows the sentence.
+    if kind == "prompt_tokens":
+        return _jsonify({"error": PROMPT_TOKENS_TEXT,
+                         "code": "first_reflection_prompt_placeholders"}), 400
+    if kind == "prompt_too_long":
+        return _jsonify({"error": PROMPT_TOO_LONG_TEXT,
+                         "code": "first_reflection_prompt_too_long"}), 400
     if kind == "save":
         m = _DRAFT_SESSION.match(path)
         content = _saved_text(user, m.group(1) if m else "", _body(req))

@@ -1027,6 +1027,36 @@ def reflection_prompt_for(user):
                                      inv)
 
 
+def reflection_prompt_tokens():
+    """The tokens the prompt layer fills in Loore's filled reflection
+    prompt, with how many times each stands there: the template's
+    (backend/prompts/cohort_first_reflection.txt), less the ones filled
+    when the prompt is made ({founder_name} and the others are no prompt
+    tokens): {user_profile} and {user_intentions}, once each."""
+    from collections import Counter
+    from backend.utils.placeholders import has_prompt_token
+    from backend.utils.prompts import load_default_prompt
+    template = load_default_prompt(REFLECTION_KEY) or ""
+    return Counter(t for t in re.findall(r"\{[^{}]*\}", template)
+                   if has_prompt_token(t))
+
+
+def prompt_tokens_beyond(text):
+    """Whether *text*, a reflection prompt the person edited, holds a
+    token the prompt layer would expand into more than Loore's filled
+    prompt brings: a token Loore's does not hold (a quote, an export, the
+    archive's tweets, the to-do list, ...) in any form, or one of Loore's
+    more often than Loore's holds it (reflection_prompt_tokens). Reads
+    only *text*."""
+    from backend.utils.placeholders import has_prompt_token
+    rest = text or ""
+    for token, most in reflection_prompt_tokens().items():
+        if rest.count(token) > most:
+            return True
+        rest = rest.replace(token, "")
+    return has_prompt_token(rest)
+
+
 def own_reflection_prompt(user_id, inv):
     """The version of the reflection's prompt a thread made now for *inv*
     starts from when it is the person's own (PERSON_PROMPT_WRITERS): their

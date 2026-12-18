@@ -663,7 +663,8 @@ def make_root(inv, user):
     2026-12-18), else Loore's, made now from the founder's letter and
     question. Flushes."""
     from backend.utils.context_artifacts import attach_context_artifacts
-    version = ch.own_reflection_prompt(user.id, inv)
+    own = ch.own_reflection_prompt(user.id, inv)
+    version = own
     if version is None:
         cohort = db.session.get(Cohort, inv.cohort_id)
         version = ch.reflection_prompt_version(
@@ -671,6 +672,11 @@ def make_root(inv, user):
     root = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
                 node_type="user", privacy_level="private",
                 ai_usage=user.default_ai_usage)
+    if own is not None:
+        # The person's own text: its size counts as their writing does
+        # (free_period.conversation_tokens), as after an edit in the thread.
+        from backend.utils.tokens import approximate_token_count
+        root.token_count = approximate_token_count(own.get_content() or "")
     db.session.add(root)
     db.session.flush()
     attach_context_artifacts(root.id, user.id, prompt_record=version)
@@ -868,17 +874,18 @@ def dispatch_opening(inv, reply):
         db.session.commit()
 
 
-def thread_prompt(inv, reply):
-    """The prompt of the thread *reply* opens, as its prompt node holds it
-    (a version Loore made, one the person saved on the Prompts page, or
-    their edit in the thread), when *reply* stands directly under the
-    invitation's reflection root; else None. Reads the person's own
-    prompt, for a request in their own thread."""
+def opening_root(inv, reply):
+    """The prompt node of the thread *reply* opens, read from the database
+    now: the invitation's reflection root, alive, the person's own, with
+    *reply* directly under it; else None. Its text is the thread's prompt
+    as the person last left it (a version Loore made, one they saved on
+    the Prompts page, or their edit in the thread). Ids."""
     owner = reply.human_owner_id or reply.user_id
     root = ch.reflection_root(inv, owner)
     if root is None or reply.parent_id != root.id:
         return None
-    return root.get_content() or None
+    db.session.refresh(root)
+    return root
 
 
 def run_opening(invitation_id, node_id):
@@ -912,11 +919,30 @@ def run_opening(invitation_id, node_id):
         return "refused"
     reply.llm_task_status = "processing"
     db.session.commit()
+    # The system prompt is the thread's own, read right before the request
+    # (the person may have edited it, or kept it or the reply away from AI,
+    # since the press). Without that prompt, or with either marked None,
+    # nothing is sent: no other text stands in for it.
+    from backend.utils.llm_nodes import REPLY_REFUSED_MESSAGE
+    from backend.utils.privacy import AI_ALLOWED
+    reply = db.session.get(Node, node_id)
+    root = opening_root(inv, reply) if reply is not None else None
+    if root is None:
+        if reply is not None:
+            fail(REPLY_FAILED_TEXT)
+        return "gone"
+    if root.ai_usage not in AI_ALLOWED or reply.ai_usage not in AI_ALLOWED:
+        fail(REPLY_REFUSED_MESSAGE)
+        return "refused"
+    prompt = root.get_content() or ""
+    if not prompt.strip():
+        fail(REPLY_FAILED_TEXT)
+        return "gone"
     try:
         text, model_id, _cost = draft_text(user, material_of(inv),
                                            f"cohort_invitation:{inv.id}",
                                            founder_reads=False,
-                                           prompt=thread_prompt(inv, reply))
+                                           prompt=prompt)
     except FirstMessageError:
         # The founder's sentences say what to do by hand: the person gets
         # the generic one, and the letter page offers Try again.

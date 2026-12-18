@@ -156,6 +156,86 @@ def test_her_prompt_is_edited_in_the_thread_before_the_start(real_app):
                        "privacy_level": "private"}) is None
 
 
+def test_her_prompt_edit_before_the_start_brings_in_nothing_beyond_loores(
+        real_app):
+    """Before the start, an edit of the prompt in the thread may hold the
+    tokens Loore's filled prompt holds ({user_profile} and
+    {user_intentions}, once each) and no other: nothing it would expand
+    into other text (a quote, an export, the archive's tweets, the to-do
+    list), in any form, nor Loore's own tokens more often."""
+    from collections import Counter
+    from backend.utils.cohort import reflection_prompt_tokens
+    assert reflection_prompt_tokens() == Counter(
+        {"{user_profile}": 1, "{user_intentions}": 1})
+    mara, root, _opening = _held()
+
+    def edit(text):
+        return _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
+                     json={"content": text, "privacy_level": "private",
+                           "ai_usage": "chat", "detach_prompt": True})
+    for token in ("{quote:1}", "{quote_ext:1}", "{user_export}",
+                  "{user_export?max_export_tokens=100}", "{ca_tweets}",
+                  "{ca_tweets?days=3}", "{user_todo}", "{user_recent}",
+                  "{ user_profile }", "{User_Profile}",
+                  "{user_profile} and again {user_profile}",
+                  "{user_intentions}{user_intentions}", "{share_guidance}",
+                  "{quote:{user_profile}}"):
+        body = edit(f"My prompt. {token}")
+        assert body is not None, token
+        assert body["code"] == "first_reflection_prompt_placeholders", token
+        assert "{user_profile}" in body["error"]
+    assert edit("Mine. {user_profile}\n{user_intentions}") is None
+    assert edit("Mine, without them.") is None
+    # Through the real app: nothing changed.
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json={
+        "content": "Mine. {user_export}", "privacy_level": "private",
+        "ai_usage": "chat", "detach_prompt": True})
+    assert r.status_code == 400
+    _db.session.expire_all()
+    assert _db.session.get(Node, root.id).get_content() == (
+        "the reflection's prompt")
+
+
+def test_her_edited_prompt_counts_in_the_conversation_before_the_start(
+        real_app):
+    """Loore's prompt is left out of the conversation's cap; once its text
+    is hers (an edit in the thread) it counts as her writing does, and an
+    edit that would take the conversation at the thread's newest node to
+    the cap is refused with a sentence."""
+    from backend.utils import free_period
+    mara, root, opening = _held()
+    before = free_period.conversation_tokens(opening)
+    assert not free_period.prompt_is_theirs(root.id)
+    text = "Ask me about boats. " * 20          # 400 characters
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json={
+        "content": text, "privacy_level": "private", "ai_usage": "chat",
+        "detach_prompt": True})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    assert free_period.prompt_is_theirs(root.id)
+    after = free_period.conversation_tokens(_db.session.get(Node, opening.id))
+    assert after >= before + 100
+    # Her next write is measured with it.
+    real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = after + 20
+    mara = _db.session.get(User, mara.id)
+    assert _refused(_gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "x" * 200,
+        "privacy_level": "private"}), "first_reflection_limit")
+    assert _gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "Yes.",
+        "privacy_level": "private"}) is None
+    # A longer prompt that would take it to the cap is refused; a shorter
+    # one passes.
+    body = _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}", json={
+        "content": text + "And more. " * 20, "privacy_level": "private",
+        "ai_usage": "chat"})
+    assert body["code"] == "first_reflection_prompt_too_long"
+    assert "Shorten it" in body["error"]
+    assert _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}", json={
+        "content": "Ask me about boats.", "privacy_level": "private",
+        "ai_usage": "chat"}) is None
+
+
 def _session(user, parent_id, sid, status="recording", chunks=0,
              seconds=15.0, chunk_status="completed", heartbeat=False):
     """A recording session; its chunks *chunk_status* ("completed", as
