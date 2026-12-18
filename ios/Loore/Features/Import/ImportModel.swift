@@ -174,7 +174,6 @@ struct ImportAnalysis {
     var maxTweets: Int { int("max_tweets") }
     /// How the read ended: "end", "known_page" or "cap".
     var stopped: String { (raw["stopped"] as? String) ?? "end" }
-    var repliesComplete: Bool { (raw["replies_complete"] as? NSNumber)?.boolValue ?? true }
     var inLooreCount: Int { int("in_loore_count") }
     var withheldCount: Int { int("withheld_count") }
     var heldCount: Int { int("held_count") }
@@ -219,15 +218,6 @@ struct ImportAnalysis {
             return "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. After this import it reads it, unless AI usage is None."
         }
         return "You said no to “Start from your tweets”, so the AI has not read the \(jsLocaleNumber(w)) tweets Loore prepared for you. After this import it reads them, unless AI usage is None."
-    }
-
-    /// When the read stopped at tweets already in Loore that cannot show the
-    /// older replies are in Loore too (a page without replies, from an archive
-    /// upload or a pre-fill, which may have left replies out; web
-    /// `ownTweetsRepliesLine`); nil otherwise.
-    var repliesLine: String? {
-        guard stopped == "known_page", !repliesComplete else { return nil }
-        return "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
     }
 
     /// Web `ownTweetsCapLine`.

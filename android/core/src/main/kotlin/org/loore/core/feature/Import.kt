@@ -177,10 +177,12 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
     // Own tweets from the Community Archive (A.184): the X handle read, how many
     // tweets are not entries yet, how the read ended, and what the confirm does
     // to tweets already in Loore. Replies are always imported (Peter,
-    // 2026-12-18), so every count includes them.
+    // 2026-12-18), so every count includes them. The lines are the web's
+    // (`ImportData.js`) and the iPhone's, word for word.
 
     val handle: String get() = raw.string("handle") ?: ""
     val newCount: Int get() = count("new_count")
+    val heldCount: Int get() = count("held_count")
     val inLooreCount: Int get() = count("in_loore_count")
     val withheldCount: Int get() = count("withheld_count")
     val capped: Boolean get() = raw.bool("capped", false)
@@ -188,7 +190,6 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
 
     /** How the read ended: "end", "known_page" or "cap". */
     val stopped: String get() = raw.string("stopped") ?: "end"
-    val repliesComplete: Boolean get() = raw.bool("replies_complete", true)
 
     /** The first line (web `ownTweetsReadLine`): "Found" at the end of the timeline, "Read the N newest" when it stopped earlier. */
     val readLine: String
@@ -197,15 +198,21 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
             val n = JsText.localeNumber(totalTweets)
             if (stopped == "end") return "Found $n tweets of @$handle in the Community Archive $counts"
             return "Read the $n newest tweets of @$handle in the Community Archive $counts." +
-                if (stopped == "known_page") " The older ones are already in Loore." else ""
+                if (stopped == "known_page") " Older tweets are already in Loore, so the read stopped there." else ""
         }
 
-    /** "N of them are not in Loore yet.", replies included. */
+    /** How many would be imported now, and how many are already in Loore, named only when above zero (web `ownTweetsNewLine`). */
     val newLine: String
         get() {
             val fresh = newCount
-            if (fresh == 0) return "None of them are new to Loore."
-            return "${JsText.localeNumber(fresh)} of them ${if (fresh == 1) "is" else "are"} not in Loore yet."
+            val held = heldCount
+            var line = if (fresh == 0) {
+                "None of them would be imported now."
+            } else {
+                "${JsText.localeNumber(fresh)} of them would be imported now."
+            }
+            if (held > 0) line += " ${JsText.localeNumber(held)} ${if (held == 1) "is" else "are"} already in Loore."
+            return line
         }
 
     /** What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); null: none. */
@@ -226,20 +233,11 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
                 "Loore prepared for you. After this import it reads them, unless AI usage is None."
         }
 
-    /**
-     * When the read stopped at tweets already in Loore that cannot show the older replies are in Loore too
-     * (a page without replies, from an archive upload or a pre-fill, which may have left replies out;
-     * web `ownTweetsRepliesLine`); null otherwise.
-     */
-    val repliesLine: String?
-        get() {
-            if (stopped != "known_page" || repliesComplete) return null
-            return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
-        }
-
     /** Web `ownTweetsCapLine`; shown when [capped]. */
     val capLine: String
-        get() = "These are your newest ${JsText.localeNumber(maxTweets)} tweets, the most Loore reads from the archive at once. " +
+        get() = "Loore reads up to your newest ${JsText.localeNumber(maxTweets)} tweets from the archive at once, " +
+            "and this read reached that limit. " +
+            (if (skippedRetweets > 0) "Retweets count toward it but are not imported. " else "") +
             "For older ones, use Import Tweets with your X archive file."
 }
 

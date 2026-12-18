@@ -26,7 +26,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ImportData, {
-  ownTweetsNewLine, ownTweetsReadLine, ownTweetsInLooreLine, ownTweetsWithheldLine, ownTweetsRepliesLine,
+  ownTweetsNewLine, ownTweetsReadLine, ownTweetsInLooreLine, ownTweetsWithheldLine,
 } from './ImportData';
 
 const fetched = {
@@ -34,7 +34,7 @@ const fetched = {
   total_tweets: 4, original_count: 3, reply_count: 1, skipped_retweets: 1,
   total_tokens: 40, original_tokens: 30, total_size: 160,
   new_count: 3, held_count: 0, capped: false, max_tweets: 10000,
-  stopped: 'end', replies_complete: true, in_loore_count: 0,
+  stopped: 'end', in_loore_count: 0,
   prefill_count: 0, withheld_count: 0,
 };
 
@@ -298,7 +298,7 @@ test('the dialog of a pre-filled account after a no, as the person sees it', asy
   mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
   mockGet.mockResolvedValue({ data: { status: 'completed', result: {
     ...fetched, total_tweets: 200, original_count: 180, reply_count: 20,
-    new_count: 0, stopped: 'known_page', replies_complete: true,
+    new_count: 0, stopped: 'known_page',
     in_loore_count: 450, prefill_count: 450, withheld_count: 450 } } });
   renderImport();
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
@@ -313,21 +313,18 @@ test('the dialog of a pre-filled account after a no, as the person sees it', asy
   expect(screen.queryByTestId('own-tweets-replies')).toBeNull();
 });
 
-// The case that remains (Peter, 2026-12-18): the read stopped at a page
-// without replies whose tweets an archive upload or a pre-fill brought in,
-// which may have left replies out.
-test('older replies: said only when the read stopped where it cannot show they are in Loore', async () => {
+// The second review of #890: the read stops at tweets already in Loore only
+// where a held reply shows the older replies are held too, so the dialog has
+// no line about missing replies.
+test('no line about older replies, wherever the read stopped', async () => {
   mockPost.mockResolvedValueOnce({ data: { task_id: 't-1' } });
   mockGet.mockResolvedValue({ data: { status: 'completed', result: {
-    ...fetched, stopped: 'known_page', replies_complete: false } } });
+    ...fetched, stopped: 'known_page' } } });
   renderImport();
   fireEvent.click(within(card()).getByRole('button', { name: 'Fetch my tweets' }));
-  expect(await screen.findByTestId('own-tweets-replies')).toHaveTextContent(
-    'Replies older than the point where this read stopped were not read, so older replies may be missing. '
-    + 'To bring in all your replies, use Import Tweets with your X archive file.');
-  expect(ownTweetsRepliesLine({ stopped: 'end', replies_complete: true })).toBeNull();
-  expect(ownTweetsRepliesLine({ stopped: 'known_page', replies_complete: true })).toBeNull();
-  expect(ownTweetsRepliesLine({ stopped: 'cap', replies_complete: false })).toBeNull();
+  await screen.findByTestId('own-tweets-new');
+  expect(screen.queryByTestId('own-tweets-replies')).toBeNull();
+  expect(screen.queryByText(/older replies may be missing/)).toBeNull();
 });
 
 test('the archive file\'s dialog stays as it was', async () => {

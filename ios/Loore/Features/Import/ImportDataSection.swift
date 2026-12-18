@@ -332,9 +332,6 @@ private struct ConfirmImportDialog: View {
                     if let withheld = analysis.withheldLine {
                         line(Text(withheld)).accessibilityIdentifier("import.ownTweetsWithheld")
                     }
-                    if let replies = analysis.repliesLine {
-                        line(Text(replies)).accessibilityIdentifier("import.ownTweetsReplies")
-                    }
                     if analysis.capped {
                         line(Text(analysis.capLine))
                             .accessibilityIdentifier("import.ownTweetsCapped")

@@ -768,7 +768,10 @@ def _take_over_prefill_copies(user_id, archive_texts, ai_usage, changes):
     API's, which never trains (#689).
 
     Each becomes this import's (provenance import_ca) and takes its AI
-    usage. After a no to the tweet seed it was left out of what AI reads
+    usage. That provenance says nothing about replies: a copy taken over
+    without being read may come from a pre-fill made without them, so the
+    next fetch's read does not count on it (own_tweets.read_own_tweets
+    stops only at a held page with a held reply). After a no to the tweet seed it was left out of what AI reads
     (utils/privacy.withheld_prefill_clauses), so it counts as an entry
     this import added when the import lets AI read it; otherwise it counts
     only when its AI usage moves into or out of what AI reads (#625).
@@ -3001,8 +3004,8 @@ def analyze_own_community_archive():
     Completed, its result is the confirm dialog's numbers, as
     /import/twitter/analyze answers, with "import_token", "handle",
     "new_count", "held_count", "in_loore_count", "prefill_count",
-    "withheld_count", "stopped", "replies_complete", "capped" and
-    "max_tweets" (own_tweets.analyze); failed, its error is a sentence
+    "withheld_count", "stopped", "capped" and "max_tweets"
+    (own_tweets.analyze); failed, its error is a sentence
     for the person. Confirm with POST /import/community-archive/confirm
     (the X archive confirm's body; replies are always imported).
 

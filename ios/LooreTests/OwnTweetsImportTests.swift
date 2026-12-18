@@ -107,14 +107,6 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertEqual(held.withheldLine,
                        "You said no to “Start from your tweets”, so the AI has not read the 450 tweets Loore prepared for you. After this import it reads them, unless AI usage is None.")
         XCTAssertNil(analysis([:]).withheldLine)
-        // The case that remains: a stop at a page without replies whose tweets
-        // an archive upload or a pre-fill brought in (the server's replies_complete).
-        let partial = analysis(["stopped": "known_page", "replies_complete": false])
-        XCTAssertEqual(partial.repliesLine,
-                       "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.")
-        XCTAssertNil(analysis(["stopped": "known_page", "replies_complete": true]).repliesLine)
-        XCTAssertNil(analysis(["stopped": "end"]).repliesLine)
-        XCTAssertNil(analysis(["stopped": "cap", "replies_complete": false]).repliesLine)
     }
 
     /// The review's point 4: the file importers wait while the fetch runs, and

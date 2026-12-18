@@ -149,15 +149,6 @@ export function ownTweetsWithheldLine(data) {
     : `You said no to “Start from your tweets”, so the AI has not read the ${w.toLocaleString()} tweets Loore prepared for you. After this import it reads them, unless AI usage is None.`;
 }
 
-// When the read stopped at tweets already in Loore that cannot show the older
-// replies are in Loore too (a page without replies, from an archive upload or
-// a pre-fill, which may have left replies out). Null otherwise.
-export function ownTweetsRepliesLine(data) {
-  if (data.stopped !== "known_page" || data.replies_complete) return null;
-  return "Replies older than the point where this read stopped were not read, "
-    + "so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.";
-}
-
 export function ownTweetsCapLine(data) {
   return `Loore reads up to your newest ${(data.max_tweets || 0).toLocaleString()} `
     + "tweets from the archive at once, and this read reached that limit. "
@@ -1594,11 +1585,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
           {fromArchive && ownTweetsWithheldLine(twitterImportData) && (
             <p data-testid="own-tweets-withheld" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
               {ownTweetsWithheldLine(twitterImportData)}
-            </p>
-          )}
-          {fromArchive && ownTweetsRepliesLine(twitterImportData) && (
-            <p data-testid="own-tweets-replies" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem" }}>
-              {ownTweetsRepliesLine(twitterImportData)}
             </p>
           )}
           {fromArchive && twitterImportData.capped && (

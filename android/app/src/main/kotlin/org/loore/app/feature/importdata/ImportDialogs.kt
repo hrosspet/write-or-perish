@@ -191,7 +191,6 @@ private fun ownTweetsLines(analysis: ImportAnalysis): List<AnnotatedString> {
         analysis.newLine,
         analysis.inLooreLine,
         analysis.withheldLine,
-        analysis.repliesLine,
         if (analysis.capped) analysis.capLine else null,
     ).map(::AnnotatedString)
 }

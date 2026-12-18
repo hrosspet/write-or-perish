@@ -1114,14 +1114,16 @@ phone apps mirror the web. **Needs the server from
   Include replies: replies are always imported (Peter, 2026-12-18, as the
   accounts Loore prepares from the archive), separate entries, private, AI
   usage at the account's default. Its lines for this source, in the web's
-  order: the read line ("Found N tweets of @h in the Community Archive
-  (…)", or "Read the N newest …" with "The older ones are already in
-  Loore." when it stopped at known tweets), how many are not in Loore yet,
-  the tweets already in Loore that become part of this import and take
-  its AI usage, the prepared tweets after a no to "Start from your
-  tweets", the older replies that may be missing (only when the read
-  stopped at a page without replies whose tweets an upload or a pre-fill
-  brought in), the cap; then Skipped retweets, Estimated tokens (all
+  words and order (since the second review of #890): the read line
+  ("Found N tweets of @h in the Community Archive (…)", or "Read the N
+  newest …" with "Older tweets are already in Loore, so the read stopped
+  there." when it stopped at known tweets), "N of them would be imported
+  now." with " M are already in Loore.", the tweets already in Loore that
+  become part of this import and take its AI usage, the prepared tweets
+  after a no to "Start from your tweets", the cap ("Loore reads up to
+  your newest 10,000 tweets …", with "Retweets count toward it but are not
+  imported." when some were skipped); no line about missing replies (the
+  server stops only at a page with a held reply); then Skipped retweets, Estimated tokens (all
   tweets), Import Type, AI usage. Confirm posts the X archive confirm's
   body with `include_replies: true` to
   `/api/import/community-archive/confirm`; the job, "Import Finished" and

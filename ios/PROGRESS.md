@@ -1472,11 +1472,11 @@ The web's feature, mirrored ("we want the phone apps to mirror the web apps").
 - Replies always included (Peter, 2026-12-18: "could we just always include replies instead?" — yes, as the
   accounts Loore prepares from the Community Archive): the dialog for these tweets has no Include replies
   (`ConfirmImportDialog` shows it for `.twitter` only), its lines and "Estimated tokens" count every tweet
-  (`newLine`, `inLooreLine`, `repliesLine` take no replies answer), and the confirm sends `include_replies: true`
-  (`ImportModel.repliesIncluded`). The server imports replies for this route whatever the body says. The older-replies
-  line shows only when the read stopped at a page without replies whose tweets an upload or a pre-fill brought in
-  (the server's `replies_complete`). The X archive file keeps its checkbox, off by default. Not run on a device or
-  simulator; CI runs the unit tests.
+  (`newLine`, `inLooreLine` take no replies answer), and the confirm sends `include_replies: true`
+  (`ImportModel.repliesIncluded`). The server imports replies for this route whatever the body says. The X archive
+  file keeps its checkbox, off by default. After the second review of #890 the older-replies line (`repliesLine`) is
+  gone: the server's read stops at tweets already in Loore only on a page with a held reply, so replies older than
+  the stop are held. Not run on a device or simulator; CI runs the unit tests.
 
 ## Web views on Loore's and X's addresses; no sign-in cookie after sign-out (2026-12-11, A.181)
 
