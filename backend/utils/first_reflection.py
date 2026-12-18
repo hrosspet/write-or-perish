@@ -218,17 +218,20 @@ def founder_profile_text(user_id):
         raise FirstMessageError(str(e), 409, "first_message_profile")
 
 
-def drafting_messages(user, mat, founder_reads=True):
+def drafting_messages(user, mat, founder_reads=True, prompt=None):
     """The one drafting request: the thread's prompt, its profile and
     intentions filled in with the account's current ones, as the system
     prompt; the drafting instruction as the message. *founder_reads*:
     the founder reads what it writes ("Draft it"), so the profile goes
     without its shadow map; the thread's own prompt, and the first message
     written at the person's press (in their own thread, nobody else reads
-    it), keep the whole profile."""
+    it), keep the whole profile. *prompt*: the thread's prompt as its
+    prompt node holds it (the person's edit, when they made one: run_
+    opening); without it, the prompt made from *mat*."""
     from backend.utils.placeholders import fill_placeholders
-    prompt = ch.reflection_prompt_text(mat["founder"], mat["letter"],
-                                       mat["question"])
+    if prompt is None:
+        prompt = ch.reflection_prompt_text(mat["founder"], mat["letter"],
+                                           mat["question"])
     profile = (founder_profile_text(user.id) if founder_reads
                else _profile_text(user.id))
     prompt = fill_placeholders(prompt, {
@@ -341,11 +344,11 @@ def _call_model(model_id, messages, api_keys, user_id):
                                       user_id=user_id, one_shot=True)
 
 
-def draft_text(user, mat, request_ref, founder_reads=True):
+def draft_text(user, mat, request_ref, founder_reads=True, prompt=None):
     """ONE request for the first message on *user*'s model, its cost on
-    their account (drafting_messages: *founder_reads*). Returns (text,
-    model_id, cost in microdollars). Raises FirstMessageError with a
-    sentence."""
+    their account (drafting_messages: *founder_reads*, *prompt*). Returns
+    (text, model_id, cost in microdollars). Raises FirstMessageError with
+    a sentence."""
     from flask import current_app
     from backend.llm_providers import is_empty_truncated
     from backend.utils.api_keys import get_api_keys_for_usage
@@ -353,7 +356,8 @@ def draft_text(user, mat, request_ref, founder_reads=True):
     from backend.utils.timefmt import strip_edge_timestamps
     model_id = drafting_model(user)
     keys = get_api_keys_for_usage(current_app.config, "chat")
-    messages = drafting_messages(user, mat, founder_reads=founder_reads)
+    messages = drafting_messages(user, mat, founder_reads=founder_reads,
+                                 prompt=prompt)
     try:
         resp = _call_model(model_id, messages, keys, user.id)
     except Exception as e:  # noqa: BLE001 - a sentence for the founder
@@ -653,14 +657,26 @@ def request_audio(reply, user_id, again=False):
 def make_root(inv, user):
     """The thread's prompt node in *user*'s account: private, theirs, the
     reflection's prompt filled in (a prompt version of theirs) and its
-    profile and intentions pinned. Flushes."""
+    profile and intentions pinned. The person's own version of the prompt
+    when they saved one on the Prompts page since accepting *inv*
+    (ch.own_reflection_prompt: their edit wins over Loore's text, Peter
+    2026-12-18), else Loore's, made now from the founder's letter and
+    question. Flushes."""
     from backend.utils.context_artifacts import attach_context_artifacts
-    cohort = db.session.get(Cohort, inv.cohort_id)
-    version = ch.reflection_prompt_version(
-        user.id, ch.compose_reflection_prompt(cohort, inv))
+    own = ch.own_reflection_prompt(user.id, inv)
+    version = own
+    if version is None:
+        cohort = db.session.get(Cohort, inv.cohort_id)
+        version = ch.reflection_prompt_version(
+            user.id, ch.compose_reflection_prompt(cohort, inv))
     root = Node(user_id=user.id, human_owner_id=user.id, parent_id=None,
                 node_type="user", privacy_level="private",
                 ai_usage=user.default_ai_usage)
+    if own is not None:
+        # The person's own text: its size counts as their writing does
+        # (free_period.conversation_tokens), as after an edit in the thread.
+        from backend.utils.tokens import approximate_token_count
+        root.token_count = approximate_token_count(own.get_content() or "")
     db.session.add(root)
     db.session.flush()
     attach_context_artifacts(root.id, user.id, prompt_record=version)
@@ -732,9 +748,11 @@ def _purge_node(node):
 
 def remove_thread(inv):
     """Remove the invitation's thread for good (Peter, 2026-12-07): the AI
-    reply, the prompt node, the prompt's version and the speech, when the
-    thread holds nothing the person wrote or said (thread_is_theirs: then
-    nothing is deleted). Returns whether it was removed. Commits."""
+    reply, the prompt node, the prompt's version when it is Loore's (one
+    the person saved on the Prompts page stays theirs) and the speech,
+    when the thread holds nothing the person wrote or said
+    (thread_is_theirs: then nothing is deleted). Returns whether it was
+    removed. Commits."""
     if not (inv.reflection_node_id or inv.reflection_reply_node_id):
         return False
     if thread_is_theirs(inv):
@@ -856,6 +874,20 @@ def dispatch_opening(inv, reply):
         db.session.commit()
 
 
+def opening_root(inv, reply):
+    """The prompt node of the thread *reply* opens, read from the database
+    now: the invitation's reflection root, alive, the person's own, with
+    *reply* directly under it; else None. Its text is the thread's prompt
+    as the person last left it (a version Loore made, one they saved on
+    the Prompts page, or their edit in the thread). Ids."""
+    owner = reply.human_owner_id or reply.user_id
+    root = ch.reflection_root(inv, owner)
+    if root is None or reply.parent_id != root.id:
+        return None
+    db.session.refresh(root)
+    return root
+
+
 def run_opening(invitation_id, node_id):
     """The background task's work for dispatch_opening: the first message
     written by the person's own model into the reply placeholder, in their
@@ -887,10 +919,30 @@ def run_opening(invitation_id, node_id):
         return "refused"
     reply.llm_task_status = "processing"
     db.session.commit()
+    # The system prompt is the thread's own, read right before the request
+    # (the person may have edited it, or kept it or the reply away from AI,
+    # since the press). Without that prompt, or with either marked None,
+    # nothing is sent: no other text stands in for it.
+    from backend.utils.llm_nodes import REPLY_REFUSED_MESSAGE
+    from backend.utils.privacy import AI_ALLOWED
+    reply = db.session.get(Node, node_id)
+    root = opening_root(inv, reply) if reply is not None else None
+    if root is None:
+        if reply is not None:
+            fail(REPLY_FAILED_TEXT)
+        return "gone"
+    if root.ai_usage not in AI_ALLOWED or reply.ai_usage not in AI_ALLOWED:
+        fail(REPLY_REFUSED_MESSAGE)
+        return "refused"
+    prompt = root.get_content() or ""
+    if not prompt.strip():
+        fail(REPLY_FAILED_TEXT)
+        return "gone"
     try:
         text, model_id, _cost = draft_text(user, material_of(inv),
                                            f"cohort_invitation:{inv.id}",
-                                           founder_reads=False)
+                                           founder_reads=False,
+                                           prompt=prompt)
     except FirstMessageError:
         # The founder's sentences say what to do by hand: the person gets
         # the generic one, and the letter page offers Try again.
