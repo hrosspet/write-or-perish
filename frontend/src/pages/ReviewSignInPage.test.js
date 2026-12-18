@@ -55,13 +55,17 @@ test('shows the two fields while the switch is on', async () => {
   expect(init.credentials).toBe('include');
 });
 
-test('signing in posts JSON and follows the answer', async () => {
+// The server's answer names References (Peter, 2026-12-17: "navigate
+// right to /references", for the clipper's reviewer; review_account.
+// LANDING_PATH, tested in backend/tests/test_review_account.py): the page
+// loads it in full, so the app starts there with the new session.
+test('signing in posts JSON and goes to References, as the answer says', async () => {
   global.fetch
     .mockResolvedValueOnce(answer(true, {}))
-    .mockResolvedValueOnce(answer(true, { redirect: 'http://frontend.test/dashboard' }));
+    .mockResolvedValueOnce(answer(true, { redirect: 'http://frontend.test/references' }));
   renderPage();
   await fill('reviewer', 'a-code-from-the-notes');
-  await waitFor(() => expect(assigned).toBe('http://frontend.test/dashboard'));
+  await waitFor(() => expect(assigned).toBe('http://frontend.test/references'));
   const [url, init] = global.fetch.mock.calls[1];
   expect(url).toMatch(/\/auth\/review-sign-in$/);
   expect(init.method).toBe('POST');

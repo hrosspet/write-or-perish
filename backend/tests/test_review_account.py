@@ -643,7 +643,8 @@ def test_the_right_code_signs_in_as_an_email_sign_in_does(app):
     c = _client(app)
     res = _sign_in(c, "Reviewer", code)
     assert res.status_code == 200, res.get_json()
-    assert res.get_json() == {"redirect": f"{FRONTEND_URL}/dashboard"}
+    # References, where the clipper's clips arrive (Peter, 2026-12-17).
+    assert res.get_json() == {"redirect": f"{FRONTEND_URL}/references"}
     cookies = " ".join(res.headers.getlist("Set-Cookie"))
     assert "remember_token=" in cookies and "session=" in cookies
     me = _call(c, "GET", "/api/dashboard/?profile=0")
@@ -655,6 +656,34 @@ def test_the_right_code_signs_in_as_an_email_sign_in_does(app):
     user = _db.session.get(User, user.id)
     assert user.review_signed_in_at is not None
     assert user.last_seen_at is not None
+
+
+@pytest.mark.parametrize("payments,free_periods,cohort", SWITCHES)
+def test_it_lands_on_references_and_nothing_sends_it_elsewhere(
+        app, payments, free_periods, cohort):
+    """Peter, 2026-12-17: the review sign-in goes "right to /references",
+    for the clipper's reviewer. Between the sign-in and the page the web
+    reads the account: only the terms dialog, over the page, comes first;
+    no waiting screen, subscribe page, free period dialog or question
+    takes the person elsewhere, under any switch. Everything References
+    loads on opening answers the review account."""
+    app.config.update(PAYMENTS_ENABLED=payments,
+                      FREE_PERIODS_ENABLED=free_periods, COHORT_V1=cohort)
+    _, code = _with_code()
+    c = _client(app)
+    res = _sign_in(c, "reviewer", code)
+    assert res.get_json() == {
+        "redirect": f"{FRONTEND_URL}{review_account.LANDING_PATH}"}
+    assert review_account.LANDING_PATH == "/references"
+    me = _call(c, "GET", "/api/dashboard/?profile=0").get_json()["user"]
+    assert me["approved"] is True
+    assert me["terms_up_to_date"] is False
+    assert me.get("free_period") is None
+    assert (me.get("subscription") or {}).get("state") != "none"
+    for url in ("/api/external/items?sort=saved&page=1&per_page=20",
+                "/api/external/items?per_page=1",
+                "/api/external/twitter/status", "/api/external/tokens"):
+        assert _call(c, "GET", url).status_code == 200, url
 
 
 def test_signing_in_ends_another_accounts_sign_in_here(app):
