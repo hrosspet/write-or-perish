@@ -43,9 +43,14 @@ const pageStyle = {
   padding: '2rem 1.25rem 4rem', fontFamily: 'var(--sans)', fontWeight: 300,
 };
 
+// The logo and the name, as the navigation bar shows them (Peter,
+// 2026-12-18).
 const brandStyle = {
-  fontFamily: 'var(--serif)', fontSize: '1.4rem', fontWeight: 300,
-  color: 'var(--accent)', textDecoration: 'none',
+  fontFamily: 'var(--serif)', fontSize: '1.15rem', fontWeight: 300,
+  color: 'var(--text-secondary)', textDecoration: 'none',
+  textTransform: 'uppercase', letterSpacing: '0.3em',
+  display: 'inline-flex', alignItems: 'center', gap: '10px',
+  whiteSpace: 'nowrap',
 };
 
 const titleStyle = {
@@ -291,7 +296,11 @@ export default function PricingPage() {
   return (
     <div className="loore-pricing" style={pageStyle}>
       <div style={{ maxWidth: columnWidth(count), margin: '0 auto' }}>
-        <Link to={user ? '/' : '/landing'} style={brandStyle}>Loore</Link>
+        <Link to={user ? '/' : '/landing'} style={brandStyle}>
+          <img src="/loore-logo-transparent.svg" alt=""
+            style={{ height: '22px', width: 'auto', opacity: 0.7 }} />
+          Loore
+        </Link>
         <h1 style={titleStyle}>{PAGE_TITLE}</h1>
         {answer.state === 'failed' ? (
           <p role="alert" style={textStyle}>{LOAD_FAILED}</p>
