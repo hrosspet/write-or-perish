@@ -43,7 +43,7 @@ object TermsText {
         )),
         TermsBlock.Rule,
         TermsBlock.SectionTitle("What Loore is for"),
-        TermsBlock.Paragraph("**What Loore is for.** Loore exists to help you find and use your own potential: what you could do and become that you have not yet seen or acted on. Reflection, your profile and your intentions are tools for that. They are not goals in themselves."),
+        TermsBlock.Paragraph("**What Loore is for.** Loore exists to help you find and use your own potential: what you could do and become that you have not yet seen or acted on. Reflection, your profile, your intentions and Glean are among its tools for that. They are not goals in themselves."),
         TermsBlock.Paragraph("**What it costs you.** Every tool takes something for what it gives: what Loore does for you, you practise less yourself. It can bring you to your potential sooner or more fully, at the price of some skills you would otherwise have built alone. We want you to make that trade knowingly."),
         TermsBlock.Paragraph("**What Loore will not do.**"),
         TermsBlock.Bullets(listOf(
@@ -53,8 +53,7 @@ object TermsText {
             "It will not try to stand in for other people. Loore is being built to connect people who share a purpose, or whose intentions complement each other.",
             "It will not use what you write in Loore for anything you have not agreed to. How public posts are used to prepare an account before you join is described in section 7 of the [Privacy Policy](https://loore.org/privacy#prefill).",
         )),
-        TermsBlock.Paragraph("**The direction we build in.** A good question is worth more to you than a good answer. Loore does not always work that way yet. It is where we are heading."),
-        TermsBlock.Paragraph("**If we fall short.** Tell us. This statement is part of our terms, and you can leave with everything you wrote at any time."),
+        TermsBlock.Paragraph("**If we fall short.** Tell us. You can leave with everything you wrote at any time."),
         TermsBlock.SectionTitle("1. Who runs Loore"),
         TermsBlock.Paragraph("Loore (loore.org and the Loore iPhone app) is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator."),
         TermsBlock.Paragraph("Write to us at [info@loore.org](mailto:info@loore.org)."),
