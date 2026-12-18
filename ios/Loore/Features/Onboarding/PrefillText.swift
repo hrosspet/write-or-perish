@@ -20,10 +20,16 @@ enum PrefillText {
     static let stillPreparing = "Your starting point is still being prepared. It will appear when it is ready."
     static let failedLine = "Your starting point isn't ready yet. Something went wrong while bringing it in. "
         + "We've been alerted and will set it up for you."
-    /// Home, once, for an account with no entries at all.
-    static let emptyNotice = "Your Loore is new and empty. You can bring what you have already written: an export "
-        + "of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF."
+    /// Home, once, for an account with no entries at all: a dialog (Peter, 17
+    /// December 2026: "the card's text is good, but it should be a modal"), the
+    /// card's first sentence its title and the rest its text; together, the
+    /// card's words (web `EMPTY_NOTICE_TITLE`, `EMPTY_NOTICE_BODY`).
+    static let emptyNoticeTitle = "Your Loore is new and empty."
+    static let emptyNoticeBody = "You can bring what you have already written: an export of your ChatGPT or "
+        + "Claude conversations, your X archive, or notes as Markdown, Word or PDF."
+    static let emptyNotice = emptyNoticeTitle + " " + emptyNoticeBody
     static let emptyNoticeLink = "Import"
+    static let emptyNoticeNotNow = "Not now"
 
     /// A prepared account whose owner got no letter (Peter, 15 December 2026:
     /// "yes pls" to "one sentence shown once to such a person, saying that Loore

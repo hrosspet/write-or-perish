@@ -5,7 +5,11 @@
 // from an X connect started before the deploy) go to References.
 jest.mock('../components/ImportData', () => ({
   __esModule: true,
-  default: () => <div data-testid="import-data" />,
+  default: () => <div data-testid="import-data"><div id="own-tweets" /></div>,
+}));
+let mockUser = null;
+jest.mock('../contexts/UserContext', () => ({
+  useUser: () => ({ user: mockUser }),
 }));
 jest.mock('../components/ExternalImport', () => ({
   __esModule: true,
@@ -55,6 +59,16 @@ test('an old link to the X card goes to the X card on References', () => {
   renderAt('/import#x-bookmarks');
   expect(screen.getByTestId('references-page')).toBeInTheDocument();
   expect(seen.hash).toBe('#x-bookmarks');
+});
+
+// "Import as entries" on References' Community Archive card (A.184).
+test('/import#own-tweets scrolls to the card of the person\'s own tweets', () => {
+  Element.prototype.scrollIntoView = jest.fn();
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  renderAt('/import#own-tweets');
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(Element.prototype.scrollIntoView.mock.instances[0]).toHaveAttribute('id', 'own-tweets');
+  mockUser = null;
 });
 
 test('X connect coming back to /import goes to References with its answer', () => {

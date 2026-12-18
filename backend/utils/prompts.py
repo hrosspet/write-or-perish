@@ -96,12 +96,13 @@ PROMPT_DEFAULTS = {
     # {founder_name} and {invitation_letter} filled in when its thread is
     # made; {user_profile} and {user_intentions} are the prompt layer's.
     # Listed on the Prompts page only for a founder and invited people
-    # (`cohort`), readable there and never editable (`fixed`).
+    # (`cohort`). An invited person sees and edits their own filled prompt
+    # like any other prompt (Peter, 2026-12-18; routes/prompts.py); the
+    # founder reads the template there and cannot change it.
     'cohort_first_reflection': {
         'title': 'First reflection',
         'file': 'cohort_first_reflection.txt',
         'cohort': True,
-        'fixed': True,
     },
 }
 

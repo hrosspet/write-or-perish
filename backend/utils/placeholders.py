@@ -62,6 +62,12 @@ _PROMPT_TOKEN_START = re.compile(
 WORD_JOINER = "⁠"
 
 
+def has_prompt_token(text):
+    """Whether *text* holds the start of a token the prompt layer acts on
+    (any form, nested and unbalanced ones included: make_inert's test)."""
+    return bool(_PROMPT_TOKEN_START.search(text or ""))
+
+
 def make_inert(text):
     """*text* with every opening brace of a token the prompt layer acts on
     made inert, whatever follows it (nested and unbalanced forms

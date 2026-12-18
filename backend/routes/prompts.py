@@ -31,10 +31,13 @@ def _is_default_updated(prompt):
     """
     if prompt.generated_by == "default":
         return False
-    # A fixed prompt has no versions of the user's own to fall behind (the
-    # first letters' reflection thread keeps the text it started with).
-    if PROMPT_DEFAULTS.get(prompt.prompt_key, {}).get('fixed'):
-        return False
+    # The first letters' reflection: a version Loore made ("cohort", the
+    # person's default) is Loore's text, as a "default" row is; one the
+    # person saved falls behind when the template changes, as any other.
+    if _is_reflection(prompt.prompt_key):
+        from backend.utils.cohort import PERSON_PROMPT_WRITERS
+        if prompt.generated_by not in PERSON_PROMPT_WRITERS:
+            return False
     current = default_prompt_hash(prompt.prompt_key)
     if current is None:
         return False
@@ -50,14 +53,35 @@ def _auto_upgraded_content(prompt):
     return prompt.get_content()
 
 
+def _is_reflection(prompt_key):
+    """The first letters' reflection prompt (`cohort` in PROMPT_DEFAULTS)."""
+    return bool((PROMPT_DEFAULTS.get(prompt_key) or {}).get('cohort'))
+
+
 def _editable(prompt_key):
-    """Whether the current user may change this prompt: not a fixed one
-    (the first letters' reflection), not an admin one for anyone but an
-    admin."""
+    """Whether the current user may change this prompt: not an admin one
+    for anyone but an admin; the first letters' reflection only for the
+    person whose own filled prompt it is (an account bound to a live
+    invitation; the founder reads the template)."""
     meta = PROMPT_DEFAULTS.get(prompt_key) or {}
-    if meta.get('fixed'):
-        return False
+    if meta.get('cohort'):
+        from backend.utils.cohort import may_edit_reflection_prompt
+        return may_edit_reflection_prompt(current_user)
     return not meta.get('admin') or getattr(current_user, "is_admin", False) is True
+
+
+def _default_content(prompt_key):
+    """The prompt's default for the current user: the file's text, and for
+    the first letters' reflection, the person's own prompt as Loore makes
+    it now (their letter and question filled in, never the template with
+    its placeholders); the founder, bound to no invitation, gets the
+    template."""
+    if _is_reflection(prompt_key):
+        from backend.utils.cohort import reflection_prompt_for
+        own = reflection_prompt_for(current_user)
+        if own is not None:
+            return own
+    return load_default_prompt(prompt_key)
 
 
 def _listed_for_current_user(meta):
@@ -116,7 +140,7 @@ def list_prompts():
                 "editable": _editable(key),
             })
         else:
-            content = load_default_prompt(key)
+            content = _default_content(key)
             prompts.append({
                 "prompt_key": key,
                 "title": meta['title'],
@@ -148,7 +172,7 @@ def get_prompt(prompt_key):
             "prompt": _serialize_prompt(latest, _edit_count(prompt_key))
         }), 200
     else:
-        content = load_default_prompt(prompt_key)
+        content = _default_content(prompt_key)
         return jsonify({
             "prompt": {
                 "id": None,
@@ -174,9 +198,10 @@ def _admin_prompt_refused(prompt_key):
     if meta.get('admin', False) is not False and (
             getattr(current_user, "is_admin", False) is not True):
         return jsonify({"error": "This prompt can't be changed."}), 403
-    # The first letters' reflection prompt is read, never changed (every
-    # reflection opens on Loore's text).
-    if meta.get('fixed'):
+    # The first letters' reflection prompt: only the person whose own
+    # filled prompt it is changes it (_editable); the founder and anyone
+    # else are refused.
+    if meta.get('cohort') and not _editable(prompt_key):
         return jsonify({"error": "This prompt can't be changed."}), 403
     return None
 
@@ -268,11 +293,13 @@ def get_prompt_versions(prompt_key):
 @prompts_bp.route("/<prompt_key>/default", methods=["GET"])
 @login_required
 def get_default_prompt(prompt_key):
-    """Get the original file default content for a prompt."""
+    """Get the original file default content for a prompt (for the first
+    letters' reflection, the person's own prompt as Loore makes it now:
+    _default_content)."""
     if prompt_key not in PROMPT_DEFAULTS:
         return jsonify({"error": "Unknown prompt key"}), 404
 
-    content = load_default_prompt(prompt_key)
+    content = _default_content(prompt_key)
     return jsonify({
         "prompt": {
             "id": "default",
@@ -355,9 +382,20 @@ def revert_to_default(prompt_key):
     if refused is not None:
         return refused
 
-    content = load_default_prompt(prompt_key)
+    content = _default_content(prompt_key)
     if not content:
         return jsonify({"error": "Default prompt not found"}), 404
+
+    if _is_reflection(prompt_key):
+        # The person's default is their own filled prompt, kept as Loore's
+        # version ("cohort", as the thread made ahead keeps it), never a
+        # "default" row: those are read back as the file's template.
+        from backend.utils.cohort import reflection_prompt_version
+        new_prompt = reflection_prompt_version(current_user.id, content)
+        db.session.commit()
+        return jsonify({
+            "prompt": _serialize_prompt(new_prompt, _edit_count(prompt_key))
+        }), 200
 
     meta = PROMPT_DEFAULTS[prompt_key]
     new_prompt = UserPrompt(

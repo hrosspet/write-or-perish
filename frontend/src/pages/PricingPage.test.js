@@ -21,11 +21,12 @@ jest.mock('../api', () => ({
 }));
 
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import PricingPage from './PricingPage';
-import { EVERY_LEVEL_ITEMS, LOAD_FAILED } from '../utils/pricing';
-import { LEVELS_INCLUDE_TEXT } from '../utils/subscription';
+import { FIND_YOUR_PEOPLE_ID } from './VisionPage';
+import { EVERY_LEVEL_ITEMS, LOAD_FAILED, MODELS_ITEM } from '../utils/pricing';
+import { LEVELS_INCLUDE_TEXT, LEVEL_NOTES } from '../utils/subscription';
 
 const ANSWER = {
   currency: 'usd',
@@ -47,9 +48,19 @@ const page = () => render(
     <Routes>
       <Route path="/pricing" element={<PricingPage />} />
       <Route path="/" element={<div>root-page</div>} />
+      <Route path="/vision" element={<div>vision-page</div>} />
     </Routes>
   </MemoryRouter>,
 );
+
+// The free days' item, and its note's card opened as a tap or a click
+// opens it (LinkPreviews, the invitation letter's notes).
+const freeItem = () => screen.getByTestId('pricing-free-days');
+const openNote = () => {
+  const words = within(freeItem()).getByRole('button');
+  act(() => { fireEvent.click(words); });
+  return screen.getByRole('tooltip');
+};
 
 const usd = (n) => new Intl.NumberFormat(undefined, {
   style: 'currency', currency: 'USD', minimumFractionDigits: 0,
@@ -69,51 +80,61 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(mockGets).toEqual(['/pricing']);
   expect(document.title).toBe('Pricing — Loore');
   const standard = screen.getByRole('region', { name: 'Standard' });
-  expect(standard).toHaveTextContent(`${usd(30)} a month, plus tax where it applies.`);
+  expect(standard).toHaveTextContent(`${usd(30)} / month`);
+  expect(standard).toHaveTextContent('plus tax where it applies');
   expect(standard).toHaveTextContent(
     'Loore with AI replies, Voice mode and your profile kept up to date.');
   const supporter = screen.getByRole('region', { name: 'Supporter' });
-  expect(supporter).toHaveTextContent(`${usd(99)} a month, plus tax where it applies.`);
-  expect(supporter).toHaveTextContent(
-    "The same Loore, with the same limits. You support Loore's larger vision and pay for the reduced subscriptions of people who can't afford the Standard price.");
+  expect(supporter).toHaveTextContent(`${usd(99)} / month`);
+  expect(supporter).toHaveTextContent('plus tax where it applies');
+  // Supporter's card says the first sentence of Settings' note; the rest
+  // is its own checklist.
+  expect(supporter).toHaveTextContent('The same Loore, with the same limits.');
+  expect(supporter).not.toHaveTextContent('pay for the reduced subscriptions');
+  expect(supporter).toHaveTextContent('Everything in Standard, and:');
   expect(container).toHaveTextContent(
     'Need a lower price? Write to info@loore.org for a code. No proof needed.');
   expect(screen.getByRole('link', { name: 'info@loore.org' }))
     .toHaveAttribute('href', 'mailto:info@loore.org');
-  const free = screen.getByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('The first 14 days are free, once per account.');
-  expect(free).toHaveTextContent(
+  // The free days: Standard's first item; the rest in its note, closed
+  // until opened (Peter, 2026-12-18), and no Free days section.
+  expect(freeItem().textContent).toBe('The first 14 days are free, once per account1');
+  expect(standard).toContainElement(freeItem());
+  expect(screen.queryByRole('region', { name: 'Free days' })).toBeNull();
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect(container).not.toHaveTextContent('With an invitation');
+  const note = openNote();
+  expect(note).toHaveTextContent(
     'With an invitation, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   // Peter's words (2026-12-14), the switch off.
-  expect(free).toHaveTextContent(
-    'Without an invitation, you can join the waiting list. When you are let in, you get the same free days, with no card.');
-  expect(free).not.toHaveTextContent(/card is charged|once per card|trial/);
+  expect(note).toHaveTextContent(
+    'Without an invitation, you can join the waiting list. When you are let in, you get the same free days, with no card required.');
+  expect(note).not.toHaveTextContent(/card is charged|once per card|trial/);
   // No letter is named on a public page (Peter, 2026-12-14).
   expect(container).not.toHaveTextContent(/letter/i);
   const paying = screen.getByRole('region', { name: 'Paying and cancelling' });
   expect(paying).toHaveTextContent('A subscription is paid monthly and renews until you cancel it.');
   expect(paying).toHaveTextContent(
     'A cancelled subscription runs to the end of the period you paid for.');
-  // Under the levels, the monthly limit, without an amount (the
-  // first-visit stories, 2026-12-14).
+  // The subscribe page's sentence on the models is Standard's first item,
+  // shortened, and no longer a paragraph under the levels.
   const include = screen.getByTestId('pricing-levels-include');
   expect(include.textContent).toBe(
-    'Replies come from the strongest models of Anthropic or OpenAI, whichever you choose, '
-    + 'with no daily or weekly limit on messages.');
-  expect(include.textContent).toBe(LEVELS_INCLUDE_TEXT);
+    'Replies from the strongest models of Anthropic or OpenAI, whichever you choose, '
+    + 'with no daily or weekly limit on messages');
   expect(include.textContent).not.toMatch(/\d|\$/);
+  expect(standard).toContainElement(include);
+  expect(container).not.toHaveTextContent(LEVELS_INCLUDE_TEXT);
+  // Under the levels, the monthly limit, without an amount (the
+  // first-visit stories, 2026-12-14).
   const limit = screen.getByTestId('pricing-monthly-limit');
-  // Its own paragraph, directly before the monthly-limit sentence.
-  expect(include).not.toBe(limit);
-  expect(include.nextElementSibling).toBe(limit);
-  expect(supporter.compareDocumentPosition(include) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(limit).toHaveTextContent(
     'Each level has a monthly limit on AI use, set well above everyday use. If you reach it, '
     + 'new AI requests pause until the limit resets, and Loore tells you the date.');
   expect(limit.textContent).not.toMatch(/\d|\$/);
   expect(supporter.compareDocumentPosition(limit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(limit.compareDocumentPosition(free) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(limit.compareDocumentPosition(paying) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The lower price is asked for, never named; no badge, no "popular".
   expect(container).not.toHaveTextContent('Reduced');
   expect(container).not.toHaveTextContent('$12');
@@ -131,11 +152,11 @@ test('other settings on the server, other amounts on the page', async () => {
     style: 'currency', currency: 'EUR', minimumFractionDigits: digits,
   }).format(n);
   expect(await screen.findByRole('region', { name: 'Standard' }))
-    .toHaveTextContent(`${eur(25.5, 2)} a month`);
+    .toHaveTextContent(`${eur(25.5, 2)} / month`);
   expect(screen.getByRole('region', { name: 'Supporter' }))
-    .toHaveTextContent(`${eur(80, 0)} a month`);
+    .toHaveTextContent(`${eur(80, 0)} / month`);
   expect(container).not.toHaveTextContent(usd(30));
-  expect(container).toHaveTextContent('The first 10 days are free, once per account.');
+  expect(freeItem().textContent).toBe('The first 10 days are free, once per account1');
   expect(container).toHaveTextContent('Write to prices@example.org for a code.');
 });
 
@@ -161,7 +182,7 @@ test('payments off (the route is not there): the page goes where an unknown addr
 test('nothing shows before the answer', () => {
   page();
   expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
-  expect(screen.queryByText(/a month/)).toBeNull();
+  expect(screen.queryByText(/\/ month/)).toBeNull();
 });
 
 test('a person whose free days are their own sees their days, with no card', async () => {
@@ -170,22 +191,22 @@ test('a person whose free days are their own sees their days, with no card', asy
     free_period: { state: 'not_started', days: 21, paths: {} },
   };
   mockAnswer = ok(ANSWER);
-  page();
-  const free = await screen.findByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent(
-    'Your 21 free days need no card. Before they end, Loore tells you; when they end, it offers a subscription. '
+  await act(async () => { page(); });
+  expect(freeItem().textContent).toBe('Your 21 free days need no card1');
+  const note = openNote();
+  expect(note.textContent).toBe(
+    'Before they end, Loore tells you; when they end, it offers a subscription. '
     + 'Nothing is charged unless you choose it then.');
-  expect(free).not.toHaveTextContent('Without an invitation');
-  expect(free).not.toHaveTextContent('14');
+  expect(note).not.toHaveTextContent('Without an invitation');
+  expect(screen.getByTestId('pricing-card-standard')).not.toHaveTextContent('14 days');
   expect(screen.getByRole('link', { name: 'Loore' })).toHaveAttribute('href', '/');
 });
 
 test('signed in without free days of their own: the general words', async () => {
   mockUser = { id: 6, username: 'ana', free_period: { state: 'ended', days: 14 } };
   mockAnswer = ok(ANSWER);
-  page();
-  const free = await screen.findByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('The first 14 days are free, once per account.');
+  await act(async () => { page(); });
+  expect(freeItem().textContent).toBe('The first 14 days are free, once per account1');
 });
 
 test('while the user is still loading, nothing shows', async () => {
@@ -199,33 +220,35 @@ test('while the user is still loading, nothing shows', async () => {
 
 test('letters off on this server: no free days to name (the server sends 0)', async () => {
   // No card trial (Peter, 2026-12-14): without letters there are no free
-  // days, and the page has no Free days section.
+  // days, and Standard's list has no item for them.
   mockAnswer = ok({ ...ANSWER, letters: false, free_days: 0 });
   const { container } = page();
   expect(await screen.findByRole('region', { name: 'Paying and cancelling' })).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: 'Free days' })).toBeNull();
+  expect(screen.queryByTestId('pricing-free-days')).toBeNull();
+  expect(screen.getByTestId('pricing-includes').querySelectorAll('li')).toHaveLength(8);
+  expect(container).not.toHaveTextContent(/free/i);
   expect(container).not.toHaveTextContent(/letter|card is charged|trial/i);
 });
 
 test('letters off with days sent anyway: the days, nothing about letters or cards', async () => {
   mockAnswer = ok({ ...ANSWER, letters: false });
-  page();
-  const free = await screen.findByRole('region', { name: 'Free days' });
-  expect(free).toHaveTextContent('The first 14 days are free, once per account.');
-  expect(free).not.toHaveTextContent(/letter/i);
-  expect(free).not.toHaveTextContent(/card/);
+  await act(async () => { page(); });
+  expect(freeItem().textContent).toBe('The first 14 days are free, once per account');
+  // Nothing more to say: plain words, no note to open.
+  expect(within(freeItem()).queryByRole('button')).toBeNull();
+  expect(screen.getByTestId('pricing-card-standard')).not.toHaveTextContent(/letter|card/i);
 });
 
 test('the switch on: without an invitation, the same free days start at sign-up, with no card', async () => {
   // Peter's words (2026-12-14), the switch on.
   mockAnswer = ok({ ...ANSWER, open_sign_up: true });
-  page();
-  const free = await screen.findByRole('region', { name: 'Free days' });
+  await act(async () => { page(); });
+  const free = openNote();
   expect(free).toHaveTextContent(
     'With an invitation, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).toHaveTextContent(
-    'Without an invitation, the same free days start when you sign up, with no card.');
+    'Without an invitation, the same free days start when you sign up, with no card required.');
   expect(free).not.toHaveTextContent(/letter/i);
   expect(free).not.toHaveTextContent('waiting list');
   expect(free).not.toHaveTextContent(/card is charged|trial/);
@@ -233,29 +256,153 @@ test('the switch on: without an invitation, the same free days start at sign-up,
 
 test('an older server\'s uninvited_without_card is not read', async () => {
   mockAnswer = ok({ ...ANSWER, uninvited_without_card: true });
-  page();
-  const free = await screen.findByRole('region', { name: 'Free days' });
+  await act(async () => { page(); });
+  const free = openNote();
   expect(free).toHaveTextContent('Without an invitation, you can join the waiting list.');
 });
 
-test('the list of what every level includes: its heading, then the seven items in order, before the levels', async () => {
+test('the levels are cards, one per level the server sends, in its order', async () => {
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
-  const region = screen.getByRole('region', { name: 'Every level includes' });
-  const items = Array.from(region.querySelectorAll('li')).map((li) => li.textContent);
-  expect(items).toEqual([
+  const cards = screen.getAllByTestId(/^pricing-card-/);
+  expect(cards.map((c) => c.getAttribute('data-testid')))
+    .toEqual(['pricing-card-standard', 'pricing-card-supporter']);
+  expect(cards[0].parentElement).toBe(cards[1].parentElement);
+  // The layout (index.css) reads the count: side by side on a wide screen.
+  expect(cards[0].parentElement).toHaveClass('loore-pricing-levels');
+  expect(cards[0].parentElement).toHaveAttribute('data-count', '2');
+  // Each card: its name as a heading, the line, the price, the tax note.
+  cards.forEach((card) => {
+    expect(within(card).getByRole('heading', { level: 2 })).toBeInTheDocument();
+    expect(card).toHaveTextContent('plus tax where it applies');
+  });
+  // No section of its own for what every level includes, no badge.
+  expect(screen.queryByRole('region', { name: 'Every level includes' })).toBeNull();
+  expect(screen.queryByText('Every level includes')).toBeNull();
+  const title = screen.getByRole('heading', { level: 1 });
+  expect(title.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('the price: the amount, then " / month", the tax note under it', async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const price = screen.getByTestId('pricing-price-standard');
+  expect(price.textContent).toBe(`${usd(30)} / month`);
+  expect(price.firstChild.textContent).toBe(usd(30));
+  expect(price.nextElementSibling.textContent).toBe('plus tax where it applies');
+  expect(screen.getByTestId('pricing-price-supporter').textContent).toBe(`${usd(99)} / month`);
+  // No other way of saying it on the page ("a monthly limit" is not one).
+  expect(screen.queryByText(/a month\b/)).toBeNull();
+});
+
+test("Standard's checklist: the models, then what every level includes, each with a check mark", async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const standard = screen.getByRole('region', { name: 'Standard' });
+  const list = within(standard).getByRole('list');
+  expect(list).toBe(screen.getByTestId('pricing-includes'));
+  const items = within(list).getAllByRole('listitem');
+  expect(items.map((li) => li.textContent)).toEqual([
+    'The first 14 days are free, once per account1',
+    'Replies from the strongest models of Anthropic or OpenAI, whichever you choose, with no daily or weekly limit on messages',
     'Voice mode and Text mode: speak or write, and Loore replies',
     'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
-    'Glean: a few posts worth your attention from the Community Archive',
+    "Glean: from the day's tweets, news and world risks, the few items you actually care about",
     'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
-    'References: pages, posts and PDFs by others that you save',
+    "References: save a page, post or PDF by someone else, and Loore's replies can draw on it",
     'iPhone and Android apps, in testing now',
     'Your writing is yours: export or delete it at any time',
   ]);
-  expect(items).toEqual(EVERY_LEVEL_ITEMS);
-  expect(region.textContent).not.toMatch(/\$/);
-  const title = screen.getByRole('heading', { level: 1 });
-  const standard = screen.getByRole('region', { name: 'Standard' });
-  expect(title.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(region.compareDocumentPosition(standard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(items.slice(1).map((li) => li.textContent)).toEqual([MODELS_ITEM, ...EVERY_LEVEL_ITEMS]);
+  items.forEach((li) => {
+    const svg = li.querySelector('svg');
+    expect(svg).not.toBeNull();
+    expect(svg).toHaveAttribute('aria-hidden', 'true');
+  });
+  // Standard has no "Everything in" line.
+  expect(standard).not.toHaveTextContent('Everything in');
+  expect(list.textContent).not.toMatch(/\$/);
+});
+
+test("Supporter: \"Everything in Standard, and:\", then its two items, the first linking to the vision", async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const supporter = screen.getByRole('region', { name: 'Supporter' });
+  const lead = within(supporter).getByText('Everything in Standard, and:');
+  const list = within(supporter).getByRole('list');
+  expect(lead.nextElementSibling).toBe(list);
+  const items = within(list).getAllByRole('listitem');
+  expect(items.map((li) => li.textContent)).toEqual([
+    "You make Loore's larger vision more likely",
+    "You support the reduced subscriptions of people who can't afford the Standard price",
+  ]);
+  const link = within(items[0]).getByRole('link', { name: 'larger vision' });
+  // Step 04 of the vision page, "Find your people." (Peter, 2026-12-18).
+  expect(link).toHaveAttribute('href', `/vision#${FIND_YOUR_PEOPLE_ID}`);
+  expect(link).toHaveAttribute('href', '/vision#find-your-people');
+  items.forEach((li) => {
+    expect(li.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+  });
+  // The link opens the public vision page.
+  await act(async () => { link.click(); });
+  expect(screen.getByText('vision-page')).toBeInTheDocument();
+});
+
+test('one level only: one card, the column as wide as the text', async () => {
+  mockAnswer = ok({ ...ANSWER, levels: [{ level: 'standard', amount_cents: 3000 }] });
+  await act(async () => { page(); });
+  const cards = screen.getAllByTestId(/^pricing-card-/);
+  expect(cards).toHaveLength(1);
+  expect(cards[0].parentElement).toHaveAttribute('data-count', '1');
+  expect(screen.queryByRole('region', { name: 'Supporter' })).toBeNull();
+  expect(screen.queryByText(/Everything in/)).toBeNull();
+  expect(screen.getByTestId('pricing-includes').querySelectorAll('li')).toHaveLength(9);
+  expect(screen.getByTestId('pricing-monthly-limit')).toBeInTheDocument();
+});
+
+test('another level, were one served: its note and "Everything in Standard", no items', async () => {
+  mockAnswer = ok({ ...ANSWER, levels: [...ANSWER.levels, { level: 'discounted', amount_cents: 1500 }] });
+  await act(async () => { page(); });
+  const card = screen.getByTestId('pricing-card-discounted');
+  expect(card).toHaveTextContent(LEVEL_NOTES.discounted);
+  expect(within(card).getByText('Everything in Standard')).toBeInTheDocument();
+  expect(within(card).queryByRole('list')).toBeNull();
+  expect(card.parentElement).toHaveAttribute('data-count', '3');
+});
+
+test('payments not open yet: the cards, and "Subscriptions are not open yet." where it was', async () => {
+  mockAnswer = ok({ ...ANSWER, payments_open: false });
+  const { container } = page();
+  const paying = await screen.findByRole('region', { name: 'Paying and cancelling' });
+  expect(paying).toHaveTextContent(
+    'A subscription is paid monthly and renews until you cancel it. Subscriptions are not open yet.');
+  expect(paying).not.toHaveTextContent('Stripe');
+  expect(screen.getAllByTestId(/^pricing-card-/)).toHaveLength(2);
+  // No way to pay: the only button is the free days' note.
+  const buttons = Array.from(container.querySelectorAll('button'));
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]).toHaveClass('loore-note');
+});
+
+test("the free days' note: closed by default, opened by the keyboard's focus, a click or a tap, closed by Escape", async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const words = within(freeItem()).getByRole('button', { name: 'Note: The first 14 days are free, once per account' });
+  // A small "1" as an upper index after the words (Peter, 2026-12-18).
+  expect(words).toHaveClass('loore-pricing-note');
+  expect(words.textContent).toBe('1');
+  expect(words.parentElement.tagName).toBe('SUP');
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  // The keyboard: a key, then the focus on the words.
+  act(() => { fireEvent.keyDown(window, { key: 'Tab' }); });
+  act(() => { words.focus(); });
+  const note = screen.getByRole('tooltip');
+  expect(note).toHaveTextContent('Without an invitation, you can join the waiting list.');
+  expect(words.getAttribute('aria-describedby')).toBe(note.id);
+  act(() => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect(words).not.toHaveAttribute('aria-describedby');
+  // A click (or a tap) opens it too.
+  act(() => { fireEvent.click(words); });
+  expect(screen.getByRole('tooltip')).toBeInTheDocument();
 });

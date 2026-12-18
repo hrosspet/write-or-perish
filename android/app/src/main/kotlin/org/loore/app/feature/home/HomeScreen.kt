@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +34,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import org.loore.app.designsystem.ChoiceButton
 import org.loore.app.designsystem.Loore
+import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
@@ -67,11 +68,10 @@ fun HomeScreen(app: AppState) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // A new account with no entries at all, once (A.202).
-            EmptyAccountNoticeCard(app)
             // An account Loore prepared ahead of its owner, whose owner got no
             // letter: Loore started it from their tweets, once (Peter,
-            // 2026-12-15). Never together with the one above.
+            // 2026-12-15). Never together with the empty-account dialog
+            // (below): this one needs entries, that one none.
             PreparedAccountNoticeCard(app)
             Text(greeting, style = LooreType.serif(20f), color = c.textMuted)
             Text(
@@ -87,53 +87,54 @@ fun HomeScreen(app: AppState) {
             }
             if (caps.shareEnabled) WorkflowCard("Share", "Give something outward.", "home.share") { app.open(AppRoute.Share) }
         }
+        // A new account with no entries at all, once (A.202): a dialog over
+        // Home, after any other modal of the app.
+        EmptyAccountNoticeDialog(app)
     }
 }
 
 /**
  * "Your Loore is new and empty." (port of the iPhone's `EmptyAccountNotice`,
  * web `EmptyAccountNotice`, A.202): shown to an account the server says has no
- * entries at all, once (the server is told, and this phone keeps the mark),
- * with "Import" (More → Import data) and a close button. Nothing about prices
- * or buying.
+ * entries at all, once (the server is told, and this phone keeps the mark).
+ * A dialog since 17 December 2026 (Peter: "the card's text is good, but it
+ * should be a modal, instead"), the app's dialog card ([LooreDialog], as the
+ * free period's dialog): the card's first sentence as its title, the rest as
+ * its text, "Import" (More → Import data) and "Not now"; Back and a tap
+ * outside are "Not now". It waits while another modal of the app is on screen
+ * ([EmptyAccountNotice.waits]). Nothing about prices or buying.
  */
 @Composable
-private fun EmptyAccountNoticeCard(app: AppState) {
+private fun EmptyAccountNoticeDialog(app: AppState) {
     val c = Loore.colors
     // Decided when Home first shows: the server stops saying so once it is shown.
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         if (open == null) {
-            val shows = EmptyAccountNotice.decide(app)
-            open = shows
-            if (shows) EmptyAccountNotice.tellServer(app)
+            open = EmptyAccountNotice.decide(app)
         }
     }
-    if (open != true) return
-    val shape = RoundedCornerShape(LooreRadius.card)
-    Row(
-        Modifier.widthIn(max = 560.dp).fillMaxWidth().background(c.bgCard, shape).border(1.dp, c.border, shape)
-            .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 4.dp).testTag("home.emptyNotice"),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                PrefillText.EMPTY_NOTICE, style = LooreType.body, color = c.textSecondary,
-                modifier = Modifier.testTag("home.emptyNotice.text"),
-            )
-            Text(
-                PrefillText.EMPTY_NOTICE_LINK, style = LooreType.sans(14.4f), color = c.accent,
-                modifier = Modifier.clickable(role = Role.Button) { app.open(AppRoute.ImportData()) }
-                    .padding(vertical = 6.dp).testTag("home.emptyNotice.import"),
-            )
+    val phase by app.phase.collectAsState()
+    val user by app.user.collectAsState()
+    val updates by app.pendingUpdates.collectAsState()
+    val web by app.router.presentedWeb.collectAsState()
+    val shown = open == true && !EmptyAccountNotice.waits(phase, user, updates, web)
+    // Marked and told only once the dialog is on screen, not while the Terms wait.
+    androidx.compose.runtime.LaunchedEffect(shown) { if (shown) EmptyAccountNotice.present(app) }
+    if (!shown) return
+    LooreDialog(PrefillText.EMPTY_NOTICE_TITLE, onDismiss = { open = false }, tag = "home.emptyNotice") {
+        Text(
+            PrefillText.EMPTY_NOTICE_BODY, style = LooreType.sans(14.4f), color = c.textSecondary,
+            modifier = Modifier.testTag("home.emptyNotice.text"),
+        )
+        Column(Modifier.padding(top = 4.dp).testTag("home.emptyNotice.import")) {
+            ChoiceButton(PrefillText.EMPTY_NOTICE_LINK, accent = true) {
+                open = false
+                app.open(AppRoute.ImportData())
+            }
         }
-        Box(
-            Modifier.size(48.dp).clickable(role = Role.Button) { open = false }
-                .semantics { contentDescription = "Close" }.testTag("home.emptyNotice.close"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("×", style = LooreType.sans(18f), color = c.textMuted)
+        Column(Modifier.testTag("home.emptyNotice.notNow")) {
+            ChoiceButton(PrefillText.EMPTY_NOTICE_NOT_NOW) { open = false }
         }
     }
 }

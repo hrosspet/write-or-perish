@@ -230,6 +230,15 @@ class ReferencesPlusTest {
      * "Add from other sources" open (the first at the top, the second at the row).
      */
     @Test
+    fun anEmptyListNamesTheClipperOnlyWhenItIsInTheStore() {
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { EmptyReferences(onSave = {}, onSources = {}, clipperInStore = true) } }
+        compose.onNodeWithTag("references.empty").assertTextEquals(
+            "Nothing saved yet. Save a link or a PDF, or add references from other sources. " +
+                "On a computer, the Loore Clipper for Chrome saves the page you are reading with one key press.",
+        )
+    }
+
+    @Test
     fun anEmptyListSaysHowToAddOne() {
         var saved = 0
         var sources = 0
@@ -258,7 +267,8 @@ class ReferencesPlusTest {
         val left = { tag: String -> compose.onNodeWithTag(tag).fetchSemanticsNode().positionInRoot.x }
         assertTrue("right of the name", left("references.info") > left("records.references"))
         assertTrue("left of Search", left("references.info") < left("references.search"))
-        // A tap 8 dp beside the 28 dp ring still opens it (the 48 dp touch area).
+        // A tap 8 dp beside the 28 dp box of the plain "?" (no ring since 2026-12-17) still opens it (the 48 dp
+        // touch area).
         info.performTouchInput { click(Offset(-8.dp.toPx(), centerY)) }
         compose.onNodeWithTag("references.intro").assertTextEquals(
             ReferencesCopy.INTRO_LEAD + ReferencesCopy.INTRO_LINK + ReferencesCopy.INTRO_TAIL,

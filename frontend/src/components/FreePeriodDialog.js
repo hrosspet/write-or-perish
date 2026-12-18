@@ -20,9 +20,10 @@ import { PRICING_PATH } from '../utils/pricing';
 //
 // Inline styles and the theme's variables, as the app's other dialogs
 // (cohortUi.ConfirmDialog, CraftModeDialog); the fade is index.css's
-// .loore-free-period-* (none with reduced motion).
+// .loore-free-period-* (none with reduced motion). Home's empty-account
+// dialog (EmptyAccountNotice) takes its look from the styles exported here.
 
-const overlayStyle = (light) => ({
+export const overlayStyle = (light) => ({
   position: 'fixed', inset: 0, zIndex: 1100,
   background: light ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.7)',
   backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
@@ -30,7 +31,7 @@ const overlayStyle = (light) => ({
   padding: '16px', boxSizing: 'border-box', overflowY: 'auto',
 });
 
-const cardStyle = {
+export const cardStyle = {
   position: 'relative', boxSizing: 'border-box',
   background: 'var(--bg-card)', border: '1px solid var(--border)',
   borderRadius: '12px', padding: 'clamp(1.5rem, 5vw, 2rem)',
@@ -38,12 +39,12 @@ const cardStyle = {
   overflowY: 'auto', color: 'var(--text-primary)',
 };
 
-const titleStyle = {
+export const titleStyle = {
   fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.55rem',
   lineHeight: 1.25, margin: '0 0 0.9rem', color: 'var(--text-primary)',
 };
 
-const textStyle = {
+export const textStyle = {
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
   lineHeight: 1.65, color: 'var(--text-secondary)', margin: '0 0 0.85rem',
 };
@@ -66,7 +67,7 @@ const daysNoteStyle = {
   marginBottom: '1.3rem',
 };
 
-const buttonsStyle = {
+export const buttonsStyle = {
   display: 'flex', gap: '0.7rem', flexWrap: 'wrap', marginTop: '1.4rem',
 };
 
@@ -76,12 +77,12 @@ const buttonBase = {
   flex: '1 1 180px',
 };
 
-const startStyle = {
+export const startStyle = {
   ...buttonBase, background: 'var(--accent)', color: 'var(--bg-deep)',
   border: '1px solid var(--accent)', fontWeight: 500,
 };
 
-const notNowStyle = {
+export const notNowStyle = {
   ...buttonBase, background: 'transparent', color: 'var(--text-secondary)',
   border: '1px solid var(--border-hover)', fontWeight: 400,
 };
@@ -96,7 +97,7 @@ const errorStyle = {
   margin: '0.9rem 0 0',
 };
 
-const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+export const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 // The prices (pages/PricingPage), in a new tab so the dialog stays where
 // it is; after the price sentence in both of its forms. The web only: the

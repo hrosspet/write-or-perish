@@ -1,12 +1,22 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import Fade from "../utils/Fade";
 import useOnScreen from "../utils/useOnScreen";
 import CtaButton from "../components/CtaButton";
 import useBetaWording from "../hooks/useBetaWording";
 
-function FeatureStep({ number, title, accent, body, detail, soon }) {
+// Step 04's address on this page (/vision#find-your-people): the pricing
+// page's Supporter card links to it (Peter, 2026-12-18).
+export const FIND_YOUR_PEOPLE_ID = "find-your-people";
+
+// Under the app's fixed bar (NavBar, 56px), as the Account page's anchors.
+const STEP_SCROLL_MARGIN = "72px";
+
+function FeatureStep({ id, number, title, accent, body, detail, soon }) {
   return (
-    <div style={{ maxWidth: 640, margin: "0 auto", padding: "5rem 0" }}>
+    <div id={id} style={{
+      maxWidth: 640, margin: "0 auto", padding: "5rem 0", scrollMarginTop: STEP_SCROLL_MARGIN,
+    }}>
       <Fade>
         <div style={{ display: "flex", alignItems: "center", gap: "1rem", marginBottom: "1.8rem" }}>
           <span style={{
@@ -143,8 +153,42 @@ function FlywheelDiagram() {
   );
 }
 
+// Opened with a step's address (/vision#find-your-people): the browser
+// finds no such element when it loads the page (React draws it later),
+// and the router does not scroll to a hash on its own, on a fresh load or
+// on a navigation inside the app. So the page scrolls there itself once it
+// is drawn, and once more when the web fonts are in, as they change the
+// height of the text above the step; not if the person scrolled meanwhile.
+// Without a hash nothing changes.
+function useScrollToHash() {
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!hash) return undefined;
+    const id = decodeURIComponent(hash.slice(1));
+    let cancelled = false;
+    let landedAt = null;
+    const go = () => {
+      const el = document.getElementById(id);
+      if (cancelled || !el) return;
+      el.scrollIntoView({ block: "start" });
+      landedAt = window.scrollY;
+    };
+    const frame = window.requestAnimationFrame(go);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (landedAt === null || Math.abs(window.scrollY - landedAt) < 2) go();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [hash]);
+}
+
 export default function VisionPage() {
   const beta = useBetaWording();
+  useScrollToHash();
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero */}
@@ -208,6 +252,7 @@ export default function VisionPage() {
         detail="A journal entry about burnout might contain a universal insight worth sharing publicly, a personal update for close friends, and a need you'd like to express. Loore sees all three and helps you route each piece to the right audience in the right format."
       />
       <FeatureStep
+        id={FIND_YOUR_PEOPLE_ID}
         number="04"
         soon
         title="Find your"

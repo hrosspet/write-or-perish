@@ -132,6 +132,27 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.cancel").assertExists()
     }
 
+    /** One's own tweets from the Community Archive always include replies (Peter, 2026-12-18): no checkbox, every tweet counted. */
+    @Test
+    fun theOwnTweetsDialogHasNoIncludeRepliesAndCountsEveryTweet() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(
+                ImportKind.COMMUNITY_ARCHIVE,
+                """{"import_token":"t","handle":"ada","total_tweets":12,"original_count":9,"reply_count":3,""" +
+                    """"total_tokens":120,"original_tokens":90,"new_count":12,"held_count":0,"stopped":"end"}""",
+            ),
+            aiUsage = AIUsage.CHAT,
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
+        compose.onNodeWithText("Found 12 tweets of @ada in the Community Archive (9 original, 3 replies)").assertExists()
+        compose.onNodeWithText("12 of them would be imported now.").assertExists()
+        compose.onNodeWithText("Estimated tokens: 120 (12 tweets)").assertExists()
+        compose.onNodeWithText("Include replies (3)").assertDoesNotExist()
+        compose.onNodeWithTag("import.includeReplies").assertDoesNotExist()
+    }
+
     /** A zip of notes (web `ImportData`): its counts and the files left out; a PDF never reaches this dialog. */
     @Test
     fun aZipsConfirmDialogListsTheFilesLeftOut() {
