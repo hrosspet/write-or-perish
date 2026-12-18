@@ -60,13 +60,13 @@
     },
 
     { "type": "sectionTitle", "text": "4. Subscriptions and payment" },
-    { "type": "paragraph", "text": "Using Loore needs a subscription or a free period (below), unless we have given your account access without one (for example, as an alpha tester)." },
+    { "type": "paragraph", "text": "Using Loore needs a subscription or a free period (below), unless we have given your account access without one (for example, as a tester)." },
     {
       "type": "bullets",
       "items": [
         "**The seller.** Subscriptions are sold through Link, Stripe's checkout service. Link is the merchant of record: it is the seller on your receipt, charges you, adds and pays the tax, sends receipts and answers payment questions. Link's own terms for the purchase are shown at checkout, and your card statement shows the charge under LINK.COM*.",
         "**Price.** The prices of the levels are shown on the [pricing page](https://loore.org/pricing) and on the subscribe page of the Loore website. Every price, including a reduced one that a code opens, is shown at checkout before you pay. Tax is added where it applies. The iPhone app shows no prices.",
-        "**First payment.** A subscription has no free trial: the first payment is due at checkout. The one exception is an alpha tester who subscribes during the free month we gave them: their first payment is due when that month ends.",
+        "**First payment.** A subscription has no free trial: the first payment is due at checkout. The one exception is a tester who subscribes during the free month we gave them: their first payment is due when that month ends.",
         "**Free period.** Loore may offer you a free period: in a letter that invites you, or, if you signed up without one, once your account is let in. It lasts 14 days unless the offer names another length, and each account gets one. It needs no card, and nothing is charged when it ends. It starts when you press Start, and it has its own usage limit. Until you start it, if you were invited, you can read your letter and talk with Loore's AI in a first reflection, which has a length limit; the rest of Loore opens when you start. If the invitation is closed or declined, the free period ends with it, and Loore stays closed until a subscription starts: you can still read your letter, download your writing and delete your account. When a free period runs out without a subscription, the same holds, and if you were invited you can also still read your first reflection on the Loore website. A subscription after a free period is paid at checkout.",
         "**Renewal.** The subscription renews every month, counted from the day of your first payment. Each renewal is charged on that day, until you cancel. We call each such month a billing period.",
         "**Cancelling.** Cancel at any time on the Account page of the Loore website, which opens Stripe's page for your subscription, or on link.com. The subscription then runs to the end of the billing period you paid for and is not renewed.",
