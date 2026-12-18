@@ -14,7 +14,7 @@ enum ImportKind: String, CaseIterable, Identifiable, Sendable {
     /// The importers that open a file picker, in the page's order.
     static let fileKinds: [ImportKind] = [.claude, .chatgpt, .markdown, .twitter]
 
-    /// Tweets: the X archive's dialog (include replies, one node per tweet).
+    /// Tweets: the X archive's dialog (one node per tweet; Include replies for the archive file only).
     var isTweets: Bool { self == .twitter || self == .communityArchive }
 
     var buttonTitle: String {
