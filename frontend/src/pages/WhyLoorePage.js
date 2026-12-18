@@ -152,7 +152,7 @@ export default function WhyLoorePage() {
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
-              Use Claude, GPT, or other models within the same conversation.
+              Use Claude or GPT models within the same conversation.
               Branch a response to try a different model on the same prompt.
               Compare perspectives and choose the voice that resonates — all
               without switching apps or re-explaining context.
@@ -173,9 +173,98 @@ export default function WhyLoorePage() {
               fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
               lineHeight: 1.75, color: "var(--text-muted)",
             }}>
-              Voice notes are transcribed instantly into searchable, editable text.
-              Your best thinking often happens away from the keyboard — on a walk,
-              in the shower, lying in bed. Loore meets you where your mind already is.
+              In Voice mode you speak and Loore answers aloud. Every turn is
+              transcribed into searchable, editable text. Your best thinking often
+              happens away from the keyboard — on a walk, in the shower, lying in
+              bed. Loore meets you where your mind already is.
+            </p>
+          </div>
+        </Fade>
+
+        <Fade delay={0.28}>
+          <div style={{
+            background: "var(--bg-card)", border: "1px solid var(--border)",
+            borderRadius: 12, padding: "1.8rem 2rem", marginBottom: "1rem",
+          }}>
+            <div style={{
+              fontFamily: "var(--sans)", fontWeight: 400, fontSize: "0.95rem",
+              color: "var(--text-primary)", marginBottom: "0.6rem",
+            }}>Intentions you can act on</div>
+            <p style={{
+              fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+              lineHeight: 1.75, color: "var(--text-muted)",
+            }}>
+              Loore notices what you intend from what you say and keeps it in a
+              list you can read and edit. What it only suspects stays a guess
+              until you say it is yours. A to-do list holds the concrete steps,
+              and changes to it wait for your confirmation.
+            </p>
+          </div>
+        </Fade>
+
+        <Fade delay={0.32}>
+          <div style={{
+            background: "var(--bg-card)", border: "1px solid var(--border)",
+            borderRadius: 12, padding: "1.8rem 2rem", marginBottom: "1rem",
+          }}>
+            <div style={{
+              fontFamily: "var(--sans)", fontWeight: 400, fontSize: "0.95rem",
+              color: "var(--text-primary)", marginBottom: "0.6rem",
+            }}>The few things worth your attention</div>
+            <p style={{
+              fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+              lineHeight: 1.75, color: "var(--text-muted)",
+            }}>
+              {beta
+                ? "When you ask, Glean reads the latest day of three sources against your profile and intentions: posts in the Community Archive, a public archive of tweets; the day's news; and the Sentinel monitor's digest of world risks. It shows you the few items worth your time. Some days that is none, and that is a good result."
+                : "When you ask, Glean reads the latest day of posts in the Community Archive, a public archive of tweets, against your profile and intentions, and shows you the few worth your time. Some days that is none, and that is a good result. Glean is on for accounts with X or Community Archive data."}
+            </p>
+          </div>
+        </Fade>
+
+        <Fade delay={0.36}>
+          <div style={{
+            background: "var(--bg-card)", border: "1px solid var(--border)",
+            borderRadius: 12, padding: "1.8rem 2rem", marginBottom: "1rem",
+          }}>
+            <div style={{
+              fontFamily: "var(--sans)", fontWeight: 400, fontSize: "0.95rem",
+              color: "var(--text-primary)", marginBottom: "0.6rem",
+            }}>Your writing stays yours</div>
+            <p style={{
+              fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+              lineHeight: 1.75, color: "var(--text-muted)",
+            }}>
+              Your private entries are encrypted at rest. For each entry you choose whether
+              AI may use it at all, and nothing is used to train a model unless you
+              choose that for it. You can export everything, and delete your
+              account, at any time.
+            </p>
+          </div>
+        </Fade>
+
+        <Fade delay={0.4}>
+          <div style={{
+            background: "var(--bg-card)", border: "1px solid var(--border)",
+            borderRadius: 12, padding: "1.8rem 2rem", marginBottom: "1rem",
+          }}>
+            <div style={{
+              fontFamily: "var(--sans)", fontWeight: 400, fontSize: "0.95rem",
+              color: "var(--text-primary)", marginBottom: "0.6rem",
+            }}>On your phone and in your browser</div>
+            <p style={{
+              fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem",
+              lineHeight: 1.75, color: "var(--text-muted)",
+            }}>
+              The iPhone app, the Android app and a Chrome extension that saves
+              the page you are reading are being tested right now. To try one,
+              {beta ? (
+                <>
+                  write to{" "}
+                  <a href="mailto:info@loore.org" style={{ color: "var(--accent)" }}>info@loore.org</a>
+                  {" "}or to @hrosspet on X.
+                </>
+              ) : "tell Loore in Voice or Text mode that you want to test it, and it passes your request on."}
             </p>
           </div>
         </Fade>
