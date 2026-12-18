@@ -42,7 +42,11 @@ data class PromptSummary(
     }
 }
 
-/** `{prompt}` from `GET`/`PUT /api/prompts/<key>` and the revert and acknowledge routes. */
+/**
+ * `{prompt}` from `GET`/`PUT /api/prompts/<key>` and the revert and acknowledge routes. [editable] false:
+ * read only (the web's `editable`; the first letters' reflection prompt for the founder, who reads its
+ * template); absent: editable.
+ */
 data class PromptDoc(
     val rowId: Int? = null,
     val promptKey: String,
@@ -52,11 +56,13 @@ data class PromptDoc(
     val createdAt: Instant? = null,
     val versionNumber: Int = 0,
     val defaultUpdated: Boolean = false,
+    val editable: Boolean = true,
 ) {
     companion object {
         fun from(o: JsonObject) = PromptDoc(
             o.int("id"), o.string("prompt_key", ""), o.string("title", ""), o.string("content", ""), o.string("generated_by"),
             o.instant("created_at"), o.int("version_number") ?: 0, o.bool("default_updated", false),
+            o.bool("editable", true),
         )
 
         fun envelope(o: JsonObject): PromptDoc = from(o.obj("prompt") ?: throw IllegalArgumentException("missing prompt"))
@@ -95,7 +101,11 @@ class PromptDetailModel(private val app: AppState, val key: String) {
     }
 
     fun adopt(doc: PromptDoc) = _state.update { it.copy(prompt = doc, content = doc.content) }
-    fun startEditing() = _state.update { it.copy(editing = true, content = it.prompt?.content ?: "") }
+
+    /** A prompt the server marks as not editable opens no editor. */
+    fun startEditing() = _state.update {
+        if (it.prompt?.editable == false) it else it.copy(editing = true, content = it.prompt?.content ?: "")
+    }
     fun cancel() = _state.update { it.copy(editing = false, content = it.prompt?.content ?: "") }
     fun setContent(text: String) = _state.update { it.copy(content = text) }
 
@@ -143,8 +153,11 @@ class PromptDetailModel(private val app: AppState, val key: String) {
         _state.update { it.copy(dismissing = false) }
     }
 
-    /** The history: the file default is v0 and reverts with `revert-to-default`. */
-    fun historySource(title: String) = VersionHistorySource(
+    /**
+     * The history: the file default is v0 and reverts with `revert-to-default`. A prompt the server marks
+     * as not editable has no "Revert to this version".
+     */
+    fun historySource(title: String, editable: Boolean = true) = VersionHistorySource(
         "$title History",
         loadVersions = { app.api.get(ApiPath.promptVersions(key), read = VersionSummary::list) },
         loadContent = { v ->
@@ -153,18 +166,23 @@ class PromptDetailModel(private val app: AppState, val key: String) {
                 is VersionId.Row -> app.api.get(ApiPath.promptVersion(key, id.id), read = VersionSummary::content)
             }
         },
-        revert = { v ->
-            val path = when (val id = v.id) {
-                VersionId.FileDefault -> ApiPath.promptRevertToDefault(key)
-                is VersionId.Row -> ApiPath.promptRevert(key, id.id)
-            }
-            adopt(app.api.post(path, read = PromptDoc::envelope))
-        },
+        revert = if (editable) this::revertTo else null,
     )
 
+    /** "Revert to this version" in the history: the file default (v0) with `revert-to-default`. */
+    private suspend fun revertTo(v: VersionSummary) {
+        val path = when (val id = v.id) {
+            VersionId.FileDefault -> ApiPath.promptRevertToDefault(key)
+            is VersionId.Row -> ApiPath.promptRevert(key, id.id)
+        }
+        adopt(app.api.post(path, read = PromptDoc::envelope))
+    }
+
     companion object {
+        // "cohort": the first letters' reflection prompt as Loore made it for the person (their letter and
+        // question filled in), their default.
         fun label(generatedBy: String?) = when (generatedBy) {
-            "default" -> "default"
+            "default", "cohort" -> "default"
             "user" -> "edited manually"
             "revert" -> "reverted"
             else -> generatedBy ?: ""
