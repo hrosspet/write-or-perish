@@ -1756,8 +1756,9 @@ a.records-header-link:focus-visible {
   .records-header-names { gap: 1.25rem !important; }
 }
 /* References only (RecordsHeader's `help`): the "?" beside the title
-   takes 24px, so the names get smaller sooner there, and once more on
-   the narrowest phones (measured in Chrome, RecordsHeader.js). */
+   takes 20px (measured with the 24px it took with its circle), so the
+   names get smaller sooner there, and once more on the narrowest phones
+   (measured in Chrome, RecordsHeader.js). */
 @media (max-width: 371px) {
   .records-header-names-help .records-header-name { font-size: 1.75rem !important; }
   .records-header-names.records-header-names-help { gap: 1.25rem !important; }
@@ -1767,12 +1768,18 @@ a.records-header-link:focus-visible {
   .records-header-names.records-header-names-help { gap: 1rem !important; }
 }
 
-/* The "?" beside the References title (HelpPopover.js): muted, the
-   accent on hover and while open (inline), a ring on keyboard focus. */
-.help-popover-button:hover {
-  color: var(--accent) !important;
+/* The "?" beside the References title (HelpPopover.js): a plain mark in
+   the muted text colour, brighter on hover, on keyboard focus and while
+   open (inline), as the other name in the header is; the focus ring only
+   for the keyboard, drawn inside the target so it stays off the title. */
+.help-popover-button:hover,
+.help-popover-button:focus-visible {
+  color: var(--text-primary) !important;
 }
-.help-popover-button:focus-visible,
+.help-popover-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .help-popover a:focus-visible,
 .new-token-dialog button:focus-visible {
   outline: 2px solid var(--accent);
