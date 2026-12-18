@@ -57,6 +57,36 @@ def content_hash(text):
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
+def reference_index_filters():
+    """What a saved reference needs, besides its owner's "External
+    references" switch, to be sent to the embedding model by the search
+    sweep (tasks/embeddings._candidate_external_items), as SQL conditions
+    on ExternalItem joined to its owner (User): the account allows AI
+    (#346), is not being deleted (#269), does not keep its writing with a
+    provider other than the embedding model's, may run background work
+    (payments, #438; nothing while payments are off), and the row is a
+    saved reference (#352) that holds text. `flask
+    external-references-on` counts with the same conditions."""
+    from backend.models import ExternalItem, User
+    from backend.utils.approval import background_work_clause
+    from backend.utils.hidden_rows import account_on_hold_user_ids
+    from backend.utils.privacy import AI_ALLOWED
+    from backend.utils.profile_providers import kept_from_embeddings_clause
+    return [
+        User.default_ai_usage.in_(AI_ALLOWED),
+        ~User.id.in_(account_on_hold_user_ids()),   # #269
+        ~kept_from_embeddings_clause(),
+        *background_work_clause(),
+        # A Read pick nobody saved is not a reference (#352).
+        ExternalItem.saved(),
+        # A link saved without its text (Save a link, a page Loore could
+        # not read) has nothing to embed; left in, it would come back in
+        # every sweep ahead of older rows. Empty text is stored as it is,
+        # never encrypted.
+        ExternalItem.content != "",
+    ]
+
+
 def pack_vector(values):
     return array("f", values).tobytes()
 

@@ -59,7 +59,7 @@ USER_FIELDS = {
     "spend_blocked", "spend_cap_lifts_on", "share_v1_enabled",
     "share_v1_available",
     "public_sharing_enabled", "external_content_available",
-    "external_content_enabled",
+    "external_content_enabled", "clipper_web_store_url",
 }
 # What the Profile page reads from `latest_profile` (web and iPhone).
 PROFILE_FIELDS = {
@@ -191,3 +191,18 @@ def test_profile_page_request_keeps_what_the_clients_read(app):  # noqa: F811
     assert body["user"]["username"] == "alice"
     assert PROFILE_FIELDS <= set(body["latest_profile"])
     assert body["latest_profile"]["content"] == "PROFILE TEXT"
+
+
+def test_the_clipper_web_store_address_follows_the_setting(app):  # noqa: F811
+    """CLIPPER_WEB_STORE_URL (Peter, 2026-12-14): "" while the clipper is
+    not in the Chrome Web Store, else the address the References page's
+    clipper card links to."""
+    from flask import g
+    alice, _bob, _root = _world()
+    _db.session.commit()
+    app.config["CLIPPER_WEB_STORE_URL"] = ""
+    assert _get(app, alice, APP_LOAD)["user"]["clipper_web_store_url"] == ""
+    g.pop("_login_user", None)   # the fixture's app context caches it
+    store = "https://chromewebstore.google.com/detail/example"
+    app.config["CLIPPER_WEB_STORE_URL"] = store
+    assert _get(app, alice, APP_LOAD)["user"]["clipper_web_store_url"] == store

@@ -260,7 +260,12 @@ def source_refusal(user):
     pre-filled tweets as its only source, which a bundle's rows need not;
     and it refuses any saved prompt version, which a profile build makes
     ("default" rows). This rule asks instead what a person may have done
-    to the account, and refuses on every sign of one. Metadata only:
+    to the account, and refuses on every sign of one. The models that
+    read such an account come from profile_providers.prepared_and_unused
+    (Peter, 2026-12-14), which asks the same question more strictly (a
+    setting a person chose, an accepted invitation or a purge on record
+    count as use there too): an account this rule lets through but that
+    one does not is read by its own provider's models. Metadata only:
     nothing is decrypted."""
     from backend.utils.hidden_rows import account_on_hold
     from backend.utils.privacy import prefill_refusal

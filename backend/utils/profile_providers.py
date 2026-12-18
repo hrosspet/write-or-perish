@@ -1,11 +1,28 @@
 """Whether a user's profile build may use both providers' models
-(Peter, 2026-11-05).
+(Peter, 2026-11-05 and 2026-12-14).
 
-A user's writing reaches the other provider only when everything a build
-can read for them is public, or when they agreed to both providers
-(User.profile_both_providers, #599). "Public only" is decided from
+First, before any public or private test: an account Loore prepared in
+advance that no person has ever used (``prepared_and_unused``) gets
+Peter's choice for such accounts, GPT-6 Luna for the windows and Opus 5.5
+for the merges (the cross-provider pair of the profile settings,
+PROFILE_VERSION_MODEL_CROSS_PROVIDER and
+PROFILE_MERGE_MODEL_CROSS_PROVIDER), whatever the
+public-only test says (Peter, 2026-12-14: "The hard line should be
+whether the account has already been used by a user, or whether it comes
+from a prefill"). "Unused" is decided from metadata only, and any doubt
+counts as used: prepared in advance, nobody ever signed in, no setting a
+person chose, and nothing in it but what Loore put there. The first
+sign-in ends it, from the next check on, also inside a build under way.
+
+An account a person has used follows the rules below, unchanged (Peter,
+2026-12-14: "if a user has used the account, we need to respect their
+choices"): their writing reaches the other provider only when everything
+a build can read for them is public, or when they agreed to both
+providers (User.profile_both_providers, #599); otherwise only the
+provider of their own model reads it (an Anthropic account that did not
+agree gets Haiku 5.5 for the windows). "Public only" is decided from
 metadata, never from the content, and any doubt counts as private.
-Everything here only ever pushes a user towards private.
+Everything in those rules only ever pushes a user towards private.
 
 The question that asks the user (#599) and the rules for when it is
 asked are at the end of this module (``both_providers_ask``).
@@ -127,6 +144,128 @@ def never_signed_in(user):
     counts as one that may have uploaded its own archive."""
     from backend.utils.activity import sign_in_status
     return sign_in_status(user) == "never"
+
+
+# ── An account prepared in advance that nobody used (Peter, 2026-12-14) ──
+
+# The user row's columns that only a person's own action writes, each
+# through a request of a signed-in account (a sign-in, the Account page,
+# a question's answer, Sign out everywhere, an email change, a deletion
+# request, an invitation, a payment), plus what the test needs besides.
+_ACCOUNT_COLUMNS = (
+    User.prefilled_at, User.prefilled_handle, User.created_at,
+    # Signed in (activity.sign_in_status), or other marks of a sign-in.
+    User.last_seen_at, User.accepted_terms_at, User.twitter_handle,
+    User.x_connected_at, User.sessions_ended_at, User.pending_email,
+    User.account_deletion_token_hash, User.deleted_at, User.is_admin,
+    User.came_through_invitation_id, User.free_period_source,
+    User.free_period_started_at, User.let_in_at, User.approval_hold_at,
+    # A payment, or the alpha testers' month.
+    User.stripe_customer_id, User.stripe_subscription_id,
+    User.subscription_status, User.subscription_trial_used,
+    User.subscription_ever_paid, User.alpha_free_granted_at,
+    # Settings a person chose.
+    User.prefill_consent, User.prefill_consent_at,
+    User.profile_both_providers, User.profile_both_providers_answered_at,
+    User.external_content_set_at, User.glean_enabled, User.glean_sources,
+    User.glean_source, User.craft_mode, User.public_sharing_enabled,
+    User.preferred_model, User.timezone, User.default_privacy_level,
+    User.default_ai_usage,
+)
+# The values a new account starts with (models.User), which a person's
+# change of the setting replaces.
+NEW_ACCOUNT_SETTINGS = {"timezone": "UTC", "default_privacy_level": "private",
+                        "default_ai_usage": "chat"}
+
+
+def _person_on_record(row):
+    """Whether the user row (``_ACCOUNT_COLUMNS``) shows a person: a
+    sign-in, a mark only a signed-in person leaves, a payment, or a
+    setting a person chose."""
+    from backend.utils.activity import sign_in_status
+    if sign_in_status(row) != "never":
+        return True
+    if any((row.twitter_handle, row.x_connected_at, row.sessions_ended_at,
+            row.pending_email, row.account_deletion_token_hash,
+            row.deleted_at, row.is_admin, row.came_through_invitation_id,
+            row.free_period_source, row.free_period_started_at,
+            row.let_in_at, row.approval_hold_at)):
+        return True
+    if any((row.stripe_customer_id, row.stripe_subscription_id,
+            (row.subscription_status or "none") != "none",
+            row.subscription_trial_used, row.subscription_ever_paid,
+            row.alpha_free_granted_at)):
+        return True
+    if any((row.prefill_consent, row.prefill_consent_at,
+            row.profile_both_providers,
+            row.profile_both_providers_answered_at,
+            row.external_content_set_at, row.glean_enabled is not None,
+            row.glean_sources, row.glean_source, row.craft_mode,
+            row.public_sharing_enabled, row.preferred_model)):
+        return True
+    return any(getattr(row, name) not in (None, "", default)
+               for name, default in NEW_ACCOUNT_SETTINGS.items())
+
+
+def prepared_and_unused(user):
+    """Whether *user* is an account Loore prepared in advance that no
+    person has ever used (Peter, 2026-12-14), so that its profile and
+    intentions builds take his choice for such accounts: GPT-6 Luna for
+    the windows, Opus 5.5 for the merges, whatever the public-only test
+    says. Read from the database at each call, as ``agreed_to_both`` is,
+    so the first sign-in counts from the next check, also within a pass
+    under way. Metadata only.
+
+    Unused needs all of these; anything else, and any doubt, is used:
+
+    - prepared in advance: ``prefilled_at`` or ``prefilled_handle``
+      (trial_alerts.prepared_ahead: an admin's pre-fill, a bundle load,
+      scripts/load_user.py);
+    - nobody ever signed in (activity.sign_in_status "never": no
+      ``last_seen_at``, which every sign-in commits before its session
+      starts, activity.record_sign_in; no terms accepted; an account newer
+      than that record), and no other mark on the user row that only a
+      signed-in person leaves (``_person_on_record``): an X handle (X
+      sign-in or Connect X), a connected X, its sign-ins ended, an email
+      change or a deletion asked for, an admin, an invitation it came
+      through or accepted, a free period offered, a let-in by the gate, a
+      payment or the alpha testers' month;
+    - no setting a person chose: the answers about both providers and
+      about starting from the tweets, External references, Glean, craft
+      mode, public sharing, a saved model, a time zone, default privacy
+      or AI usage other than a new account's;
+    - nothing in it but what Loore put there (cohort.holds_own_things: no
+      entry that is not a pre-filled public post, deleted ones included,
+      a first reflection made ahead left aside; no edit of one; no entry
+      of another account above or below one of its own; no profile,
+      intentions or prompt version a person wrote; no row only a person
+      leaves, such as a draft, a token, feedback, a saved reference or an
+      invitation sent), and no purge of its data on record (a purge
+      deletes the rows that would tell).
+
+    The account's private mark (User.profile_private_read) does not
+    decide here: a bundle load sets it on every account it fills
+    (prefill_bundle_load._load_header, #687), which is what Peter's
+    decision of 2026-12-14 overrides. Once someone has used the account,
+    the mark, the person's answer and the public-only rule
+    (``writing_is_public_only``) apply as before."""
+    from backend.models import CohortInvitation, UserDataPurge
+    from backend.utils.cohort import holds_own_things
+    if user is None or getattr(user, "id", None) is None:
+        return False
+    row = (db.session.query(*_ACCOUNT_COLUMNS)
+           .filter(User.id == user.id).first())
+    if row is None or not (row.prefilled_at or row.prefilled_handle):
+        return False
+    if _person_on_record(row):
+        return False
+    if db.session.query(CohortInvitation.id).filter(
+            CohortInvitation.user_id == user.id).first() is not None:
+        return False        # an invitation is bound to it when accepted
+    if db.session.query(UserDataPurge.id).filter(
+            UserDataPurge.user_id == user.id).first() is not None:
+        return False
+    return not holds_own_things(user)
 
 
 def writing_is_public_only(user):

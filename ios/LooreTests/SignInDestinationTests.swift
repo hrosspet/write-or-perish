@@ -19,9 +19,15 @@ final class SignInDestinationTests: StubbedAppTestCase {
 
     private func serve(approved: Bool, terms: Bool, permalinkNode: Int? = nil) {
         let dashboard = user(approved: approved, terms: terms)
+        // Once the terms are accepted the server says so (the app reads the
+        // user again after accepting them).
+        let accepted = user(approved: approved, terms: true)
         StubURLProtocol.install { request in
             let path = request.url?.path(percentEncoded: true) ?? ""
-            if path.hasPrefix("/api/dashboard") { return .json(200, dashboard) }
+            if path.hasPrefix("/api/dashboard") {
+                let done = StubURLProtocol.requests.contains { $0.url?.path == "/api/terms/accept" }
+                return .json(200, done ? accepted : dashboard)
+            }
             if path == "/api/terms/accept" { return .json(200, #"{"message":"ok"}"#) }
             if path.hasPrefix("/api/commons/permalink/"), let id = permalinkNode {
                 return .json(200, #"{"node_id":\#(id)}"#)

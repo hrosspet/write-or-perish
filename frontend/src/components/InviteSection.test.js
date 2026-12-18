@@ -49,11 +49,34 @@ const OPEN = {
 };
 const USED = { invite: null, can_invite: false, next_invite_on: '2026-12-01', credit: CREDIT };
 
+// Peter, 2026-12-14: while the server lets nobody without an invitation
+// letter in at sign-up, the friend waits too, and the section says so.
+test('the switch off: a friend who signs up joins the waiting list', async () => {
+  mockGet.mockResolvedValue({ data: { ...NONE, friend_waits: true } });
+  render(<InviteSection />);
+  expect(await screen.findByText('For now, a friend who signs up joins the waiting list.'))
+    .toBeInTheDocument();
+  // After the explanation.
+  const explanation = screen.getByText(/invite one person a month/);
+  const waits = screen.getByText(/joins the waiting list/);
+  expect(explanation.compareDocumentPosition(waits) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test('the switch on: no such sentence', async () => {
+  mockGet.mockResolvedValue({ data: { ...NONE, friend_waits: false } });
+  render(<InviteSection />);
+  expect(await screen.findByText(/invite one person a month/)).toBeInTheDocument();
+  expect(screen.queryByText(/waiting list/)).toBeNull();
+});
+
 test('one invite a month, made for one person', async () => {
   mockGet.mockResolvedValue({ data: NONE });
   mockPost.mockResolvedValue({ data: OPEN });
   render(<InviteSection />);
-  expect(await screen.findByText(/you both get \$7\.50 off your next payment/)).toBeInTheDocument();
+  expect(await screen.findByText(/you both get a free week/)).toBeInTheDocument();
+  // No amount here: prices are named on the pricing page only.
+  expect(document.body).not.toHaveTextContent(/\$|7\.50/);
   expect(screen.getByText(/invite one person a month/)).toBeInTheDocument();
   const field = screen.getByLabelText("Your friend's X handle or email address");
   fireEvent.change(field, { target: { value: ' @Ben_X ' } });
@@ -84,7 +107,7 @@ test("this month's invite used: when the next one comes, no counter", async () =
   mockGet.mockResolvedValue({ data: USED });
   render(<InviteSection />);
   expect(await screen.findByText(
-    /You've used this month's invite\. A new one is available on (December 1|1 December)\./,
+    /You've used this month's invite\. A new one is available on December 1\./,
   )).toBeInTheDocument();
   expect(screen.queryByText('Make invite')).toBeNull();
 });

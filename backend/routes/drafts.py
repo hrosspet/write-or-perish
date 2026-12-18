@@ -859,7 +859,7 @@ def init_streaming():
         from backend.utils.recording_ai_usage import (
             recording_refused_response,
         )
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 

@@ -86,13 +86,19 @@ const subStyle = {
 };
 
 export default function OwnTweetsChoiceDialog({ open, handle, onChoose, onClose }) {
+  // The question opens inside the Save a reference dialog, whose own
+  // Escape closes it: this one listens first (capture) and keeps its
+  // Escape, so Escape closes the question and leaves that dialog open.
   useEffect(() => {
     if (!open) return undefined;
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [open, onClose]);
 
   if (!open) return null;

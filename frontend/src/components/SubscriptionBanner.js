@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import {
-  SUBSCRIPTION_REQUIRED_EVENT, formatDay, freeMonthEndsSoon,
+  SUBSCRIPTION_REQUIRED_EVENT, formatDay, freeMonthEndsSoon, paymentsOpen,
 } from '../utils/subscription';
 
 // The free month's notice is said once: dismissing it is remembered for
@@ -21,10 +21,15 @@ export default function SubscriptionBanner() {
   const [message, setMessage] = useState(null);
   const userCtx = useUser();
   const sub = userCtx?.user?.payments_enabled ? userCtx.user.subscription : null;
-  const pastDue = !!(sub && sub.status === 'past_due' && sub.state === 'lapsed');
+  // The two notices that send the person to pay (subscribe, update the
+  // card) only while a payment can be taken (payments_open).
+  const open = paymentsOpen(userCtx?.user);
+  const pastDue = !!(open && sub && sub.status === 'past_due'
+    && sub.state === 'lapsed');
   // An alpha tester's free month ends within a week (#438), and they have
   // not subscribed: said once, so the replies don't stop unannounced.
-  const freeMonthEnd = sub && freeMonthEndsSoon(sub) ? sub.free_month_until : null;
+  const freeMonthEnd = open && sub && freeMonthEndsSoon(sub)
+    ? sub.free_month_until : null;
   const [freeMonthNotice, setFreeMonthNotice] = useState(false);
 
   useEffect(() => {

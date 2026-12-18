@@ -1805,7 +1805,6 @@ def test_no_route_gives_the_prompt_text_to_anyone_but_its_owner(app):
                "scratchpad", "ai_preferences", "profile", "todo"] + slugs
     extra = ["/api/search?q=ANNA", "/api/search?q=profile",
              "/api/search?q=anna", "/api/search/semantic?q=ANNA",
-             f"/api/search/neighbors?node_id={typed_prompt.id}",
              "/api/log?scope=all", "/api/commons/feed?per_page=100",
              "/api/nodes/titles?ids=" + ",".join(map(str, ints)),
              f"/api/nodes/{ben_quoting}/resolve-quotes",

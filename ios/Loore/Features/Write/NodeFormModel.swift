@@ -30,8 +30,6 @@ struct NodeFormConfig {
     var placeholder: String?
     /// The Write New Entry modal: Agentic Reply and Auto-generate toggles.
     var allowAgenticPrompt = false
-    /// Text mode: AI usage always starts from the account default, not the last choice.
-    var aiUsageFromGlobalDefault = false
     /// A page-specific submit (Text mode, read replies). Skips `POST /nodes/`.
     var submitOverride: ((NodeFormSubmission) async throws -> NodeFormResult)?
     /// A form in a sheet: closes the sheet before another node's page opens from
@@ -68,6 +66,10 @@ struct NodeFormResult {
     var spendCapped = false
     /// The cap only the first payment lifts (#438), from the answer.
     var spendCapLiftsWithPayment = false
+    /// The day the cap resets, from the answer.
+    var spendCapLiftsOn: Date?
+    /// A free period's cap: the server's sentence, from the answer.
+    var spendCapFreePeriodMessage: String?
     var llmError: String?
     /// Payments on, no AI replies (#438): why the reply was skipped.
     var subscriptionMessage: String?
@@ -104,16 +106,8 @@ final class NodeFormModel {
     var error: String?
     var loading = false
     var hasDraft = false
-    var privacy: PrivacyLevel {
-        didSet { if remembersChoices { defaults.set(privacy.rawString, forKey: DefaultsKey.lastPrivacyLevel) } }
-    }
-    var aiUsage: AIUsage {
-        didSet {
-            if remembersChoices && !config.aiUsageFromGlobalDefault {
-                defaults.set(aiUsage.rawString, forKey: DefaultsKey.lastAIUsage)
-            }
-        }
-    }
+    var privacy: PrivacyLevel
+    var aiUsage: AIUsage
     /// The parent's privacy (replying): a public parent of someone else's makes
     /// the reply public.
     private(set) var parentPrivacy: PrivacyLevel?
@@ -125,6 +119,17 @@ final class NodeFormModel {
     /// leave that choice alone (the user's edit wins).
     @ObservationIgnored private(set) var privacyChosen = false
     @ObservationIgnored private(set) var aiUsageChosen = false
+    /// A new entry: the account defaults its privacy and AI usage were filled
+    /// from. A value still equal to it, and not picked in the selector, follows
+    /// a later change of the defaults (`followAccountDefaults`).
+    @ObservationIgnored private var takenPrivacyDefault: PrivacyLevel?
+    @ObservationIgnored private var takenAIUsageDefault: AIUsage?
+    /// The account's Default AI usage is None (read when the form opens).
+    private(set) var accountAIOff = false
+    /// The AI usage is the account's Default AI usage (not the parent's or the
+    /// entry's): with the selector hidden, Account is where it changes
+    /// (`audioDisabledReason`).
+    private(set) var aiUsageIsAccountDefault = false
     var useAgenticPrompt: Bool {
         didSet { if config.allowAgenticPrompt { defaults.set(useAgenticPrompt, forKey: DefaultsKey.agenticReply) } }
     }
@@ -191,6 +196,23 @@ final class NodeFormModel {
     private(set) var openedPrivacy: PrivacyLevel?
     private(set) var openedAIUsage: AIUsage?
 
+    /// The privacy levels every route a new top-level entry may go to takes:
+    /// `/textmode/start` takes private, anonymous and public (backend
+    /// textmode.py `VALID_PRIVACY_LEVELS`), so not "circles".
+    static let newEntryPrivacy: Set<PrivacyLevel> = [.private, .public]
+
+    /// The account's default privacy as a new entry may be sent with it:
+    /// Private for one the routes refuse.
+    static func newEntryDefaultPrivacy(_ accountDefault: PrivacyLevel) -> PrivacyLevel {
+        newEntryPrivacy.contains(accountDefault) ? accountDefault : .private
+    }
+
+    static let aiOffReason = "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access."
+    static let aiOffReasonAccount =
+        "Set Default AI usage to Chat or Train in Account to record or upload audio — transcription needs AI access."
+    static let aiOffReasonCraft =
+        "This entry's AI usage is None. Turn on craft mode in More to choose Chat or Train and record or upload audio — transcription needs AI access."
+
     /// What the form says when its Save was refused for a newer version (#799).
     static let newerEntryEditMessage =
         "There's a newer version of this entry, so your edit wasn't saved. Your text is still here: copy it, go back and open the entry again, then apply your changes to the newer version."
@@ -208,17 +230,35 @@ final class NodeFormModel {
         openedPrivacy = config.edit?.initialPrivacy
         openedAIUsage = config.edit?.initialAIUsage
         let user = app.user
-        let remembers = !config.isEdit && config.parentId == nil
-        func remembered(_ key: String) -> String? { remembers ? defaults.string(forKey: key) : nil }
-        privacy = config.edit?.initialPrivacy
-            ?? remembered(DefaultsKey.lastPrivacyLevel).map(PrivacyLevel.init(rawString:))
-            ?? user?.defaultPrivacyLevel ?? .private
+        // A new top-level entry (a new thread) starts from the account's
+        // defaults, with craft mode on or off: the simplified form sends them
+        // and the full form's selectors start at them (Peter, 2026-12-14, as the
+        // web's NodeForm). Nothing is remembered from an earlier entry. An edit
+        // shows the entry's own settings; a reply follows its thread (the
+        // parent's, read in `start`).
+        let newEntry = !config.isEdit && config.parentId == nil
+        // An account default a new entry cannot be sent with (Circles, which only
+        // the API can set; `/textmode/start`, where an agentic entry and Text mode
+        // go, refuses it, backend textmode.py) gives Private, so a form whose
+        // selectors are hidden never sends a value the server refuses.
+        let accountPrivacy = user?.defaultPrivacyLevel ?? .private
+        let defaultPrivacy = newEntry ? Self.newEntryDefaultPrivacy(accountPrivacy) : accountPrivacy
+        privacy = config.edit?.initialPrivacy ?? defaultPrivacy
+        let accountOff = AccountAI.off(user?.defaultAIUsage)
+        accountAIOff = accountOff
         if let initial = config.edit?.initialAIUsage {
             aiUsage = initial
-        } else if config.aiUsageFromGlobalDefault {
-            aiUsage = user?.defaultAIUsage ?? .off
+            aiUsageIsAccountDefault = false
+        } else if accountOff && config.parentId == nil {
+            // A new thread starts at None while the account is (Peter,
+            // 2026-12-14). A reply keeps its thread's setting (below): the
+            // account's None alone stops every request, and the thread works
+            // again once the account allows AI.
+            aiUsage = .off
+            aiUsageIsAccountDefault = true
         } else {
-            aiUsage = remembered(DefaultsKey.lastAIUsage).map(AIUsage.init(rawString:)) ?? user?.defaultAIUsage ?? .off
+            aiUsage = user?.defaultAIUsage ?? .off
+            aiUsageIsAccountDefault = true
         }
         func persisted(_ key: String) -> Bool {
             guard config.allowAgenticPrompt else { return false }
@@ -226,11 +266,10 @@ final class NodeFormModel {
         }
         useAgenticPrompt = persisted(DefaultsKey.agenticReply)
         useAutoGenerate = persisted(DefaultsKey.autoGenerate)
-    }
-
-    /// Fresh top-level entries remember the last privacy / AI usage (#63).
-    private var remembersChoices: Bool {
-        !config.isEdit && config.parentId == nil && config.edit?.initialPrivacy == nil
+        if newEntry {
+            takenPrivacyDefault = privacy
+            takenAIUsageDefault = aiUsage
+        }
     }
 
     var isOnline: Bool { NetworkStatus.shared.isOnline }
@@ -256,7 +295,10 @@ final class NodeFormModel {
                 parentOwned = ownerId != nil && ownerId == app.user?.id
                 parentPrivacyChanged(parent.privacyLevel)
                 // A None picked before this answer arrived stays None.
-                if !aiUsageChosen { aiUsage = parent.replyAIUsage ?? parent.aiUsage }
+                if !aiUsageChosen {
+                    aiUsage = parent.replyAIUsage ?? parent.aiUsage
+                    aiUsageIsAccountDefault = false
+                }
             }
         }
         await draftLoad
@@ -332,6 +374,30 @@ final class NodeFormModel {
     func chooseAIUsage(_ usage: AIUsage) {
         aiUsageChosen = true
         aiUsage = usage
+        aiUsageIsAccountDefault = false
+    }
+
+    /// The account's Default privacy or AI usage changed while this new-entry
+    /// form was kept (in Account, with Text mode or the sheet left open): an
+    /// untouched value follows the new default; one picked in the selector, or
+    /// set otherwise since, stays (the review of the Android port, 2026-12-14).
+    /// Called by the view when the defaults change, and before each send.
+    func followAccountDefaults() {
+        guard let user = app.user else { return }
+        // The account's None (PR 917) follows the account too, for every form:
+        // a kept form stops offering requests when it goes to None, and offers
+        // them again when it allows AI.
+        accountAIOff = AccountAI.off(user.defaultAIUsage)
+        if !privacyChosen, let taken = takenPrivacyDefault, privacy == taken {
+            let now = Self.newEntryDefaultPrivacy(user.defaultPrivacyLevel)
+            privacy = now
+            takenPrivacyDefault = now
+        }
+        if !aiUsageChosen, let taken = takenAIUsageDefault, aiUsage == taken {
+            aiUsage = user.defaultAIUsage
+            takenAIUsageDefault = user.defaultAIUsage
+            aiUsageIsAccountDefault = true
+        }
     }
 
     /// The form left the screen: save the pending draft now (the debounce and the
@@ -345,7 +411,7 @@ final class NodeFormModel {
     }
 
     /// Replying under someone else's public node: the reply is public (#228),
-    /// whatever was remembered. Under a public node of the viewer's own it starts
+    /// whatever the account's default. Under a public node of the viewer's own it starts
     /// at Public (the parent's level) and the selector stays free.
     var lockPrivacy: Bool { !config.isEdit && parentPrivacy == .public && !parentOwned }
 
@@ -366,18 +432,54 @@ final class NodeFormModel {
     /// What a send does about the automatic reply.
     var autoGenerateOn: Bool { useAutoGenerate && !autoGenerateLocked }
 
+    /// With the selectors hidden (craft mode off), a new top-level entry that
+    /// will not be private says so near Send: the Log's simplified Write New
+    /// Entry and Text mode (Peter, 2026-12-11, "yes pls" to one line "This entry
+    /// will be public" when it is not Private). Only Private and Public can be
+    /// sent from these forms (`newEntryPrivacy`), so Public is the one line.
+    var hiddenPrivacyNotice: String? {
+        guard config.hidePowerFeatures, !config.isEdit, config.parentId == nil else { return nil }
+        return effectivePrivacy == .public ? Self.publicEntryNotice : nil
+    }
+
+    static let publicEntryNotice = "This entry will be public."
+
+    /// An uploaded audio file's two reply decisions (#342, the web's NodeForm):
+    /// for a new top-level entry with AI usage not None, Agentic Reply (a
+    /// textmode system node) and Auto-generate (a reply once the transcript
+    /// exists), as a typed or recorded entry makes them. Sent as `agentic` and
+    /// `auto_generate` with the file or the chunked upload's init.
+    var uploadReplyOptions: (agentic: Bool, autoGenerate: Bool) {
+        let topLevelWithAI = config.parentId == nil && aiUsage != .off
+        return (topLevelWithAI && useAgenticPrompt, topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt)
+    }
+
     var showsAgenticToggles: Bool {
         config.allowAgenticPrompt && !config.isEdit && config.parentId == nil && !config.hidePowerFeatures
-            && aiUsage != .off
+            && aiOn
     }
+
+    /// Whether this entry's text may go to a model: its own AI usage and the
+    /// account's (Peter, 2026-12-14). Record, Upload and the reply toggles follow it.
+    var aiOn: Bool { aiUsage != .off && !accountAIOff }
 
     var canSubmit: Bool {
         (!content.jsTrimmed.isEmpty || (!config.isEdit && uploadedFile != nil)) && !loading && isOnline && !isRecording
     }
 
-    /// Why Record / Upload are unavailable (the web's tooltip, #62).
+    /// Why Record / Upload are unavailable (the web's tooltip, #62). With the
+    /// AI usage selector hidden (craft mode off) it names a place the person
+    /// can reach: Account's Default AI usage when the form took it from there
+    /// (every new entry), else craft mode, which shows the selector (a reply's
+    /// thread, an entry's own setting).
     var audioDisabledReason: String? {
-        if aiUsage == .off { return "Set AI Usage to Chat or Train to record or upload audio — transcription needs AI access." }
+        // With the account set to None the Account page's setting is the one that
+        // matters, also in the full form (choosing Chat here would not help).
+        if accountAIOff { return Self.aiOffReasonAccount }
+        if aiUsage == .off {
+            if !config.hidePowerFeatures { return Self.aiOffReason }
+            return aiUsageIsAccountDefault ? Self.aiOffReasonAccount : Self.aiOffReasonCraft
+        }
         if !isOnline { return "You're offline — reconnect to record or upload audio." }
         if isRecording { return "Finish the current recording first." }
         return nil
@@ -570,6 +672,7 @@ final class NodeFormModel {
 
     func submit(regenerateTts: Bool? = nil, splitConfirmed: Bool = false, publicConfirmed: Bool = false,
                 applyToReplies: Bool? = nil) async {
+        followAccountDefaults()
         let edit = config.edit
         if !(edit == nil && uploadedFile != nil) && content.jsTrimmed.isEmpty {
             dialog = nil
@@ -659,7 +762,10 @@ final class NodeFormModel {
                                                                streamingSessionId: streamingSessionId))
             await clearAfterSend()
             streamingSessionId = nil
-            if result.spendCapped { app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment) }
+            if result.spendCapped {
+                app.notifySpendBlocked(liftsWithPayment: result.spendCapLiftsWithPayment, liftsOn: result.spendCapLiftsOn,
+                                       freePeriodMessage: result.spendCapFreePeriodMessage)
+            }
             if let notice = result.subscriptionMessage { app.notifySubscriptionRequired(notice) }
             if let llmError = result.llmError, !ThreadLength.isRefusal(result.llmErrorCode) {
                 app.toasts.show(llmError, duration: 10)
@@ -670,14 +776,17 @@ final class NodeFormModel {
         // Agentic top-level entry (Write New Entry with Agentic Reply on). An entry above the
         // cap goes here too: the server splits it into parts and puts the reply under the last one.
         if useAgenticPrompt && !config.isEdit && uploadedFile == nil && streamingSessionId == nil
-            && config.parentId == nil && aiUsage != .off {
+            && config.parentId == nil && aiOn {
             let body: JSONValue = .object([
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
                 "ai_usage": .string(aiUsage.rawString), "auto_generate": .bool(autoGenerateOn),
             ])
             let answer: TextmodeStartResponse = try await api.post(APIPath.textmodeStart, json: body)
             await clearAfterSend()
-            if answer.spendCapped { app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment) }
+            if answer.spendCapped {
+                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
+                                       freePeriodMessage: answer.freePeriodCapMessage)
+            }
             if let notice = answer.subscriptionNotice { app.notifySubscriptionRequired(notice) }
             // A first entry too large for a reply (#648): its page shows the limit.
             if let llmError = answer.llmError, !ThreadLength.isRefusal(answer.llmErrorCode) {
@@ -690,7 +799,7 @@ final class NodeFormModel {
 
         // A recorded transcript: the streaming draft becomes the node.
         if let sid = streamingSessionId {
-            let topLevelWithAI = config.parentId == nil && aiUsage != .off
+            let topLevelWithAI = config.parentId == nil && aiOn
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
@@ -701,7 +810,10 @@ final class NodeFormModel {
             let answer: SaveAsNodeResponse = try await api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
             await clearAfterSend()
             streamingSessionId = nil
-            if answer.spendCapped { app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment) }
+            if answer.spendCapped {
+                app.notifySpendBlocked(liftsWithPayment: answer.spendCapLiftsWithPayment, liftsOn: answer.spendCapLiftsOn,
+                                       freePeriodMessage: answer.freePeriodCapMessage)
+            }
             if let notice = answer.subscriptionNotice { app.notifySubscriptionRequired(notice) }
             // Saved, but the reply was refused: say why, as the typed paths do (#747).
             // A thread too long for a reply shows the limit on the entry's page.
@@ -754,7 +866,7 @@ final class NodeFormModel {
         // does (#747); a thread too long for a reply shows on the entry's page.
         let entryPrivacy = created.privacyLevel ?? privacyLevel
         if autoGenerateOn && !entryPrivacy.isSharedWithOthers && config.allowAgenticPrompt && config.parentId == nil
-            && aiUsage != .off && !useAgenticPrompt {
+            && aiOn && !useAgenticPrompt {
             do {
                 let reply: LLMRequestResponse = try await api.post(
                     APIPath.nodeLLM(created.tipId ?? created.id),
@@ -802,6 +914,9 @@ final class NodeFormModel {
         if let parentId = config.parentId { form.addField("parent_id", String(parentId)) }
         form.addField("privacy_level", privacy.rawString)
         form.addField("ai_usage", aiUsage.rawString)
+        let options = uploadReplyOptions
+        if options.agentic { form.addField("agentic", "true") }
+        if options.autoGenerate { form.addField("auto_generate", "true") }
         var request = form.request(.post, APIPath.nodes)
         request.timeout = 300
         let created: NodeCreateResponse = try await app.api.send(request)
@@ -823,6 +938,9 @@ final class NodeFormModel {
                 "privacy_level": .string(privacy.rawString), "ai_usage": .string(aiUsage.rawString),
             ]
             initBody["parent_id"] = .optional(config.parentId)
+            let options = uploadReplyOptions
+            if options.agentic { initBody["agentic"] = .bool(true) }
+            if options.autoGenerate { initBody["auto_generate"] = .bool(true) }
             struct InitAnswer: Decodable { var node_id: Int }
             let started: InitAnswer = try await app.api.post(APIPath.uploadInit, json: .object(initBody))
             // From the accepted init to the finalize, a recording in progress: the
@@ -880,7 +998,11 @@ final class NodeFormModel {
         if case .finished(let status) = outcome, status.status == .completed {
             await clearAfterSend()
             uploadedFile = nil
-            onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, tipId: status.tipId, privacy: privacy))
+            // An uploaded entry's reply (#342): the entry opens waiting for it,
+            // as a typed or recorded one; or the server says why it was skipped.
+            for warning in status.warnings { app.toasts.show(warning, duration: 10) }
+            onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
+                                     privacy: privacy))
         } else if case .finished(let status) = outcome {
             error = status.error ?? "Transcription failed"
         }

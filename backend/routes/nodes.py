@@ -9,6 +9,7 @@ from backend.extensions import db
 from backend.utils.timefmt import iso_utc
 from backend.utils.profile_versions import not_set_internal
 from backend.utils.slugs import permalink_for
+from backend.utils.cohort import by_loore_fields
 from datetime import datetime
 import os
 import re
@@ -29,7 +30,7 @@ from backend.utils.privacy import (
     owner_hidden,
     is_node_owner,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
     PrivacyLevel,
     AIUsage
 )
@@ -90,13 +91,26 @@ def voice_mode_required(f):
 
 
 def _own_recording(node):
-    """While payments are on (#438), the owner of a node may always play
-    and download its original recording, also without Voice mode: an
-    account whose subscription ended keeps reading what it said. New
-    speech stays behind Voice mode. Off: no exception, as before."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled() and node.user_id == current_user.id
+    """While the Beta's rules apply (#438; payments on, or before the
+    payment provider is live), the owner of a node may always play and
+    download its original recording, also without Voice mode: an account
+    whose subscription ended keeps reading what it said. New speech stays
+    behind Voice mode. Off: no exception, as before."""
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply() and node.user_id == current_user.id
                 and (node.audio_original_url or node.streaming_transcription))
+
+
+QUESTION_NO_AUDIO = "This question has no audio yet."
+
+
+def _is_signup_question(node):
+    """The question an uninvited person's answer thread opens with
+    (utils/signup_reflection.is_question_node): its speech is one file
+    for everyone. No query unless *node* is a completed reply of Loore's
+    under a parent."""
+    from backend.utils.signup_reflection import is_question_node
+    return is_question_node(node)
 
 
 def _visible_node(node_id):
@@ -418,8 +432,10 @@ def _ai_usage_fields(node):
     entry fetched through the X API or a reply written from such posts,
     even if Train was stored before #689, plus ``train_refused`` on
     those, so the web and the iPhone don't offer Train for them."""
-    from backend.utils.privacy import shown_ai_usage, train_refused
-    fields = {"ai_usage": shown_ai_usage(node)}
+    from backend.utils.privacy import shown_ai_usage_to, train_refused
+    # To a reader who is not the owner, None while the owner's account is
+    # None (privacy.shown_ai_usage_to); the owner sees their own mark.
+    fields = {"ai_usage": shown_ai_usage_to(node)}
     if train_refused(node):
         fields["train_refused"] = True
     return fields
@@ -532,6 +548,7 @@ def serialize_node_recursive(n, user_id=None, parent_user_id=None):
         "updated_at": iso_utc(n.updated_at),
         "username": n.user.username if n.user else "Unknown",
         "llm_model": n.llm_model,
+        **by_loore_fields(n),
         "origin": n.origin,
         # So the page can tell a failed or cancelled reply from one that
         # answers its parent (#416): only the latter hides LLM Response.
@@ -636,7 +653,7 @@ def create_node():
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed. Refused before the file is stored.
         from backend.utils.recording_ai_usage import recording_refused_response
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -962,6 +979,12 @@ def update_node(node_id):
         privacy_level = data["privacy_level"]
         if not validate_privacy_level(privacy_level):
             return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
+        # A review account's entries stay private (utils/review_account;
+        # every flush keeps them so whatever route set it).
+        from backend.utils.review_account import (
+            is_test_account, refused_response)
+        if privacy_level != "private" and is_test_account(current_user):
+            return refused_response("public")
         # An AI reply is shared by its owner once it is written, after
         # they have read it (Peter, 2026-11-12): not while it is.
         if (shared_with_others(privacy_level=privacy_level)
@@ -1232,6 +1255,9 @@ def _focal_own_fields(node, viewer_id):
         # Pin-to-profile
         "pinned_at": iso_utc(node.pinned_at),
         "llm_model": node.llm_model,
+        # A message Loore prepared (a first reflection's first message):
+        # labelled Loore's, its stored model unchanged.
+        **by_loore_fields(node),
         "origin": node.origin,
         "llm_task_status": node.llm_task_status,
         # An audio upload is a placeholder until transcription finishes;
@@ -1564,6 +1590,7 @@ def get_node(node_id):
                 "id": current.id,
                 "username": current.user.username if current.user else "Unknown",
                 "llm_model": current.llm_model,
+                **by_loore_fields(current),
                 "content": ancestor_content,
                 "preview": make_preview(ancestor_content),
                 "node_type": current.node_type,
@@ -1585,10 +1612,11 @@ def get_node(node_id):
                 _system_prompt_fields(current, current_user.id))
             ancestors.insert(0, ancestor_data)
         elif status.get("deleted"):
+            from backend.utils.privacy import shown_ai_usage_to
             ancestor_data = {
                 **status,
                 "child_count": child_count,
-                "ai_usage": current.ai_usage,
+                "ai_usage": shown_ai_usage_to(current),
                 "privacy_level": current.privacy_level,
             }
             ancestor_data.update(
@@ -1650,7 +1678,8 @@ def get_node(node_id):
     # pre-selects it. The node's own ai_usage, except in the owner's read
     # thread, where the walk looks through the read (reply_ai_usage; only
     # there, so other threads pay no chain queries).
-    reply_usage = node.ai_usage or current_user.default_ai_usage
+    from backend.utils.privacy import shown_ai_usage_to
+    reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
     # An AI reply written from posts fetched from X is Chat by construction
     # (#689): the walk looks through it too.
     x_capped_reply = (node.node_type == "llm"
@@ -2142,6 +2171,11 @@ def get_audio_urls(node_id):
     # Only return URLs for files that actually exist on disk
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
+    if tts_url is None and _is_signup_question(node):
+        # The question an uninvited person's answer thread opens with:
+        # its speech is the one file made for everyone, when it is there.
+        from backend.utils.signup_reflection import question_audio_url
+        tts_url = question_audio_url()
     if own_only:
         # The recording only: no speech for an account without Voice mode.
         tts_url = None
@@ -2507,6 +2541,17 @@ def generate_tts(node_id):
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
 
+    # The question an uninvited person's answer thread opens with: its
+    # speech is one file made once for everyone, never a speech request.
+    if _is_signup_question(node):
+        from backend.utils.signup_reflection import question_audio_url
+        url = question_audio_url()
+        if url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": url}), 200
+        return jsonify({"error": QUESTION_NO_AUDIO,
+                        "code": "question_audio_missing"}), 409
+
     # Already in progress (e.g. triggered by server-side LLM chain)?
     if node.tts_task_status in ('pending', 'processing'):
         current_app.logger.info(
@@ -2526,9 +2571,12 @@ def generate_tts(node_id):
         return spend_cap_response(current_user)
 
     # New speech sends the text to a model: not for a node whose
-    # ai_usage is 'none', a model's reply included.
-    if not speech_allowed(node):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # ai_usage is 'none', a model's reply included, nor where the owner's
+    # or the asking account's Default AI usage is None (Peter,
+    # 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(node, current_user):
+        return jsonify({"error": speech_refused_message(
+            node, current_user)}), 403
 
     # Check if OpenAI API key is configured
     api_key = get_openai_chat_key(current_app.config)
@@ -3031,7 +3079,7 @@ def init_chunked_upload():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Finalize asks again (the entry can be edited meanwhile).
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3376,9 +3424,9 @@ def finalize_chunked_upload():
         # transcribed; the entry and its transcription status say why.
         db.session.refresh(node)
         from backend.utils.recording_ai_usage import (
-            mark_not_transcribed, may_transcribe,
+            mark_not_transcribed, node_may_transcribe,
         )
-        transcribe = may_transcribe(node.ai_usage)
+        transcribe = node_may_transcribe(node)
 
         # Update node with audio info
         rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
@@ -3523,7 +3571,7 @@ def init_streaming_transcription():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Each chunk asks again.
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3728,9 +3776,9 @@ def upload_audio_chunk(node_id):
     # No AI means no AI (#665): the entry may have been set to None since
     # the recording started. The chunk stays stored and is not queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, may_transcribe,
+        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, node_may_transcribe,
     )
-    if not may_transcribe(node.ai_usage):
+    if not node_may_transcribe(node):
         mark_chunks_not_transcribed([transcript_chunk])
         db.session.commit()
         current_app.logger.info(

@@ -98,6 +98,22 @@ test('External references\' helper says what off means', () => {
     + 'for its nightly digest; they stay on your References page.');
 });
 
+test('External references\' helper, whole, with no "Experimental"', () => {
+  // Peter, 2026-12-11: "It's no longer experimental, I've been using it for
+  // months".
+  const { container } = renderPage({ external_content_enabled: true });
+  const helper = container.querySelector('#references div').textContent
+    .replace(/\s+/g, ' ').trim();
+  expect(helper).toBe('Let Loore also search your saved external references '
+    + '(imported tweets, bookmarks and clipped web pages) during '
+    + 'conversations, and quote what it finds. Your own archive is always '
+    + 'searchable; this switch only adds references. When it is off, the '
+    + 'Chrome clipper does not save pages, and Loore does not index your '
+    + 'saved references or read them for its nightly digest; they stay on '
+    + 'your References page. Add bookmarks or set up the Chrome clipper on '
+    + 'the References page.');
+});
+
 test('the deep-link anchors stay on the rows', () => {
   const { container } = renderPage({});
   ['glean', 'references', 'craft'].forEach((id) => {

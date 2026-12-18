@@ -237,6 +237,19 @@ def under_trial_ceiling(user):
             and getattr(user, "subscription_trial_start", None) is not None)
 
 
+def signup_limit_usd(config):
+    """The uninvited sign-up's free period's ceiling:
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD when it is above 0; unset, 0, a
+    negative or an unreadable value mean the trial's
+    (SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD), never no ceiling."""
+    trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    try:
+        own = float(config.get("SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD") or 0)
+    except (TypeError, ValueError):
+        own = 0
+    return own if own > 0 else trial
+
+
 def trial_limit_usd(user, config):
     if not under_trial_ceiling(user):
         return 0
@@ -244,8 +257,14 @@ def trial_limit_usd(user, config):
         return 0
     if cohort_free_since(user) is not None:
         # A first-letters free period counts as a plan set by hand for
-        # access, and has the trial's ceiling (Peter, 2026-11-30).
-        return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        # access, and has the trial's ceiling (Peter, 2026-11-30). The
+        # uninvited sign-up's has its own setting, the trial's unless it is
+        # set (Peter, 2026-12-11: the 30-dollar ceiling per person stays;
+        # a lower one for uninvited people is not decided).
+        trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+        if getattr(user, "free_period_source", None) == "signup":
+            return signup_limit_usd(config)
+        return trial
     if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:
@@ -276,15 +295,18 @@ def trial_capped(user):
                 and under_trial_ceiling(user))
 
 
-def _trial_cap_state(user, config):
+def _trial_cap_state(user, config, extra_microdollars=0):
     """(blocked, spend in microdollars, limit in USD) of the trial's (or a
-    free month's, or a first-letters free period's) ceiling now."""
+    free month's, or a first-letters free period's) ceiling now. With
+    *extra_microdollars*: as if that much more had been spent
+    (ceiling_reached)."""
     limit = trial_limit_usd(user, config)
     since = trial_ceiling_start(user)
     blocked = False
     spend = 0
     if limit > 0 and since is not None:
-        spend = user_spend_since_microdollars(user.id, since)
+        spend = (user_spend_since_microdollars(user.id, since)
+                 + int(extra_microdollars or 0))
         blocked = spend >= _usd_to_microdollars(limit)
     return blocked, spend, limit
 
@@ -510,6 +532,26 @@ def counted_spend_microdollars(user, config, now=None):
                 + user_spend_since_microdollars(user.id, start))
     return (rolled_spend_carry(user, config, now)
             + get_user_month_spend_microdollars(user.id, now=now))
+
+
+def ceiling_reached(user, config, extra_microdollars=0, now=None):
+    """Whether *user*'s recorded spend, plus *extra_microdollars* not yet
+    spent, reaches a ceiling that applies to them now, by the rule
+    enforce_user_spend_cap blocks by, without writing anything: the
+    trial's, an alpha tester's free month's or a free period's ceiling
+    over its whole stretch (_trial_cap_state), then the account's limit
+    (get_user_spend_limit_usd) over the paid period or the calendar
+    month, the carry included (counted_spend_microdollars). False when no
+    ceiling applies. A news glean asks it with its estimate before its
+    first call (news_glean.scoring_fits_spend_limit)."""
+    extra = int(extra_microdollars or 0)
+    if _trial_cap_state(user, config, extra)[0]:
+        return True
+    limit_usd = get_user_spend_limit_usd(user, config)
+    if limit_usd <= 0:
+        return False
+    return (counted_spend_microdollars(user, config, now) + extra
+            >= _usd_to_microdollars(limit_usd))
 
 
 def _ceiling_blocked(user, now=None):
@@ -856,6 +898,13 @@ def user_is_capped(user, now=None):
         user = db.session.get(User, user)
         if user is None:
             return False
+    # A review account's ceiling is zero (utils/review_account): it makes
+    # no AI request at all, and if a cost is ever recorded for it, every
+    # check of the cap refuses from then on.
+    from backend.utils.review_account import (
+        is_test_account, review_account_spent)
+    if is_test_account(user) and review_account_spent(user):
+        return True
     if _ceiling_blocked(user, now):
         return True
     # The trial's own ceiling (#438), an alpha tester's free month's, and a
@@ -996,19 +1045,42 @@ def _enforce_period_cap(user, config, start, limit_usd, send_email=None):
 
 SPEND_CAP_MESSAGE = ("You've reached your monthly usage limit for the free "
                      "alpha.")
-# While payments are on (#438) the limit is not the free alpha's.
+# While the Beta's rules apply (#438; payments on, or before the payment
+# provider is live) the limit is not the free alpha's.
 SPEND_CAP_MESSAGE_PAID = "You've reached your monthly usage limit."
+# While the Beta's rules apply and the day is known: only new AI requests pause,
+# Loore stays open (Peter, 2026-12-14: "Only new AI requests are paused").
+SPEND_CAP_PAUSED_UNTIL = ("You've reached your monthly limit on AI use. New "
+                          "AI requests are paused until {date}.")
+
+
+def _month_day_year(day):
+    """"January 14, 2027": month first, the month's English name, as the
+    web writes dates in words."""
+    return f"{day.strftime('%B')} {day.day}, {day.year}"
 
 
 def spend_cap_message(lifts_on=None, now=None, by_period=False):
-    """The 402's text. It names the date only when the cap lifts later than
-    the start of next month (a carry over a whole month's limit, #594).
-    For an account counted per paid period (``by_period``) it names the
-    day the next period starts, or no reset when the subscription ends
-    with this period."""
-    from backend.utils.subscriptions import payments_enabled
-    first = SPEND_CAP_MESSAGE_PAID if payments_enabled() else \
-        SPEND_CAP_MESSAGE
+    """The 402's text. While the Beta's rules apply (payments on, or free
+    periods before payments, A.201) it names the day the limit resets for
+    this account (*lifts_on*, spend_cap_lift_date: the first of next month,
+    a later first after a carry over a whole month's limit, or for an
+    account counted per paid period, ``by_period``, the day the next period
+    starts), month first, as the day new AI requests are paused until (the
+    first-visit stories, 2026-12-14: the pricing page says "Loore tells you
+    the date"). Without a date: no reset for a subscription that ends with
+    this period, else the start of next month. Otherwise (the free alpha)
+    it names the date only when the cap lifts later than the start of next
+    month (#594)."""
+    from backend.utils.subscriptions import beta_rules_apply
+    if beta_rules_apply():
+        if lifts_on is not None:
+            return SPEND_CAP_PAUSED_UNTIL.format(
+                date=_month_day_year(lifts_on))
+        if by_period:
+            return SPEND_CAP_MESSAGE_PAID
+        return f"{SPEND_CAP_MESSAGE_PAID} It resets at the start of next month."
+    first = SPEND_CAP_MESSAGE
     if by_period:
         if lifts_on is None:
             return first
@@ -1153,10 +1225,12 @@ def require_spend_headroom(fn):
 
 def _per_user_cap_on(config):
     """Whether a per-user ceiling can apply: the global default is set,
-    or payments are on (#438: a subscription has a ceiling of its own even
-    when the global default is 0)."""
+    or the Beta's rules apply (#438: a subscription or a free period has a
+    ceiling of its own even when the global default is 0; also before the
+    payment provider is live)."""
+    from backend.utils.subscriptions import beta_rules_apply
     return ((config.get("PER_USER_MONTHLY_LIMIT_USD") or 0) > 0
-            or bool(config.get("PAYMENTS_ENABLED")))
+            or beta_rules_apply(config))
 
 
 def refresh_user_cap(user_id, config):

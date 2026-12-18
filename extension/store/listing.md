@@ -2,7 +2,7 @@
 
 Texts to paste into the developer dashboard. Each section names the
 dashboard field it belongs to. Everything here describes what the code in
-`extension/` does at version 0.3.1; if the code changes, change this file
+`extension/` does at version 0.3.2; if the code changes, change this file
 in the same commit.
 
 ## Store listing tab
@@ -43,7 +43,7 @@ Only when you press a shortcut or button, the extension sends the page's address
 What you need
 A Loore account (https://loore.org) with "External references" on: the extension saves pages only while they are on, and connecting it turns them on. Click the extension's button and press "Connect to Loore": Loore opens in a new tab, where you sign in if needed, read what connecting does, and press Connect. The extension then has its own token; nothing is copied. (You can also create a token on Loore's References page and paste it in the extension's Options, under Advanced.) The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped. It cannot read your entries or the saved text. You can revoke it on the References page at any time.
 
-Saved pages are references in Loore: searchable and quotable in your conversations, kept separate from what you write, and never part of your profile. Because they are searchable, Loore's AI reads them: your account's AI provider reads the start of each saved page every night to keep a topic digest, and reads in full the pages it finds and quotes in a conversation; an embeddings provider (OpenAI) indexes them for search. If your account's AI setting is None, none of this happens. With External references off, the extension saves nothing, Loore does not index saved pages or read them for the nightly digest, and the pages you saved stay in your account. Nothing is sold or used for advertising.
+Saved pages are references in Loore: searchable and quotable in your conversations, kept separate from what you write. A saved page you quote in an entry is read with that entry, also when Loore updates your profile. Because they are searchable, Loore's AI reads them: your account's AI provider reads the start of each saved page every night to keep a topic digest, and reads in full the pages it finds and quotes in a conversation; an embeddings provider (OpenAI) indexes them for search. If your account's AI setting is None, none of this happens. With External references off, the extension saves nothing, Loore does not index saved pages or read them for the nightly digest, and the pages you saved stay in your account. Nothing is sold or used for advertising.
 ```
 
 **Homepage URL:** https://loore.org
@@ -114,7 +114,7 @@ Things a reviewer may ask, with the true answer (checked against `backend/routes
 - Is anything sent without a press? No. The extension has no content script on any site and no background reading. Its Options page sends one request when the user presses "Test connection". Connecting sends one request, after the user has pressed Connect to Loore in the extension and Connect on Loore's page.
 - Does a human read it? Loore's operators commit not to decrypt user content except to meet a legal obligation or with the user's permission (Terms, section 4).
 
-**Privacy policy URL:** see "Privacy policy" below. As of this commit Loore has no public privacy-policy page: the Terms and privacy text is a dialog shown after sign-in (`frontend/src/components/TermsModal.js`). Peter needs a public URL before submitting, and the page must also carry Google's Limited Use statement, for example: "The use of information received from Loore Clipper adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements."
+**Privacy policy URL:** https://loore.org/clipper-privacy (see "Privacy policy" below).
 
 ## Test instructions tab
 
@@ -131,13 +131,13 @@ Peter: Loore sign-in is by email link or Sign in with X; decide which route the 
 
 ## Privacy policy
 
-Whether Loore's current text covers the clipper: **no.** The Terms dialog (sections 3 to 6) covers content you write, encryption, third-party services and the AI settings, but says nothing of web pages saved from the browser, the token, or what the extension sends.
+**URL:** https://loore.org/clipper-privacy
 
-Proposed paragraph for the privacy section of the Terms, and for the public page the store links to (a proposal only; the legal pages are Peter's):
+A public page, open to anyone signed out, in the look of Loore's public `/terms` page. Its words are in `frontend/src/legal/clipperPrivacy.js` (the page that lays them out: `frontend/src/pages/ClipperPrivacyPage.js`). It says what the extension reads and when, what it sends and to whom, what it keeps in the browser, its permissions, what connecting creates, what Loore does with a saved page, when a saved page reaches an AI provider (OpenAI, Anthropic) and what stops it, and how to delete. Its last paragraph is Google's Limited Use statement, word for word:
 
-> **Chrome clipper.** If you use the Loore Clipper browser extension, then when you press its button or shortcut it sends the page you are on (its address, title, author and date when the page gives them, its readable text, any text you selected, and for x.com posts whether the author's account is protected) to your Loore account, together with the token Loore gave the extension when you connected it (or one you created on the References page). The extension's Options page also sends one request to check the token when you press "Test connection". It does this only when you press, reads no other page and keeps no history of your browsing. A saved page is a reference in your account, shown only to you. Its text is encrypted at rest; its address, title and author name are stored unencrypted. While External references are on in your account and its AI setting is not None, saved pages are used in these ways: an embeddings provider (OpenAI) indexes the text so it can be searched; each night the title and the first 280 characters of every saved page are sent to the AI provider of your account's model (OpenAI or Anthropic) to keep a topic digest; and in a conversation the chat model you chose (Anthropic or OpenAI) can search your saved pages and reads in full the ones it quotes. With External references off, the extension saves nothing, saved pages are not indexed or read for the digest, and the pages you saved stay in your account. Saved pages are not sold, not used for advertising, and not used for anything else. The token can add a page to your account, replace a saved page's text with a longer copy of the same page, and read your username and the number of pages you have clipped; it can be revoked on the References page. Uninstalling the extension stops everything it does; the references you saved stay in your account until you delete them.
->
-> The use of information received from Loore Clipper adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+> The use of information received from the Loore Clipper adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+
+The extension's Options page links to it ("Privacy", since version 0.3.2). When the extension or the server changes what this page describes, change the page's text in the same commit.
 
 ## Updating the listing later
 

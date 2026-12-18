@@ -23,7 +23,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import SubscribePage from './SubscribePage';
 import SubscriptionBanner from '../components/SubscriptionBanner';
-import { notLetIn, subscriptionStatusLine } from '../utils/subscription';
+import { LEVELS_INCLUDE_TEXT, notLetIn, subscriptionStatusLine } from '../utils/subscription';
 
 const LEVELS = [
   { level: 'standard', amount_cents: 3000, currency: 'usd' },
@@ -61,13 +61,29 @@ test('the subscribe page: levels with tax, the code, sign out, deletion', async 
   expect(screen.getByText('Delete my account')).toBeInTheDocument();
 });
 
+test('the subscribe page says what every level includes, under the levels', async () => {
+  mockUserCtx = { user: user(), setUser: jest.fn() };
+  mockGet.mockResolvedValue({ data: { subscription: sub(), levels: LEVELS, contact_email: 'info@loore.org' } });
+  render(<MemoryRouter><SubscribePage /></MemoryRouter>);
+  const line = await screen.findByTestId('levels-include');
+  expect(line.textContent).toBe(
+    'Replies come from the strongest models of Anthropic or OpenAI, whichever you choose, '
+    + 'with no daily or weekly limit on messages.');
+  expect(line.textContent).toBe(LEVELS_INCLUDE_TEXT);
+  const supporter = await screen.findByRole('button', { name: /Supporter/ });
+  expect(supporter.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const lower = screen.getByText(/Need a lower price/);
+  expect(line.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 test('an ended subscription that never paid shows the not-let-in wording', async () => {
   const ended = sub({ state: 'none', status: 'ended', level: 'standard', trial_available: false });
   mockUserCtx = { user: user({ subscription: ended }), setUser: jest.fn() };
   mockGet.mockResolvedValue({ data: { subscription: ended, levels: LEVELS } });
   render(<MemoryRouter><SubscribePage /></MemoryRouter>);
   expect(screen.getByText(/no active subscription yet/)).toBeInTheDocument();
-  expect(await screen.findByText(/free trial was used/)).toBeInTheDocument();
+  expect(await screen.findByText('The first payment is due at checkout.')).toBeInTheDocument();
+  expect(screen.queryByText(/trial/)).toBeNull();
   expect(screen.queryByText(/has ended/)).toBeNull();
   expect(screen.queryByText(/writing, reading and export stay/)).toBeNull();
 });
@@ -139,31 +155,21 @@ describe('download your data', () => {
   });
 });
 
-// #714: an invited person who signed in by email may have an account Loore
-// prepared for their X account. The page says so before the trial can
-// start, with Sign in with X (Connect X for this account).
-describe('a prepared account for an email sign-in', () => {
+// #714: Connect X (from the Account page) comes back here for an account
+// without a subscription. Peter, 2026-12-14: no page asks "Did someone
+// prepare a Loore account for you?" ("I actually don't think we can solve
+// this case").
+describe('Connect X on the subscribe page', () => {
   const renderAt = (u, path = '/') => {
     mockUserCtx = { user: u, setUser: jest.fn() };
     mockGet.mockResolvedValue({ data: { subscription: sub(), levels: LEVELS } });
     render(<MemoryRouter initialEntries={[path]}><SubscribePage /></MemoryRouter>);
   };
 
-  test('email sign-in without X: the line and the button, above the levels', async () => {
-    renderAt(user({ twitter_login: false }));
-    const line = screen.getByText(
-      'Did someone prepare a Loore account for you? Sign in with X to open it.');
-    const button = screen.getByText('Sign in with X').closest('a');
-    expect(button.getAttribute('href')).toMatch(/\/auth\/x\/connect$/);
-    const levels = await screen.findByText(/\$30 a month/);
-    // Before the trial: the line comes first on the page.
-    expect(line.compareDocumentPosition(levels) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .toBeTruthy();
-  });
-
-  test('an account with X does not show it', () => {
-    renderAt(user({ twitter_login: true, twitter_handle: 'ana' }));
+  test('no line asks whether an account was prepared', () => {
+    renderAt(user({ twitter_login: false, prepared_account_question: true }));
     expect(screen.queryByText(/Did someone prepare a Loore account/)).toBeNull();
+    expect(screen.queryByText('Sign in with X')).toBeNull();
   });
 
   test('Connect X coming back with no prepared account says so', () => {

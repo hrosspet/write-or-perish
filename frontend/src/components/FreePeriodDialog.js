@@ -1,10 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import {
-  DIALOG_INTRO, NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_LETTER,
-  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, dialogIntroStrong, dialogTitle,
-  endDayText, priceWords, startLabel,
+  NOT_NOW_LABEL, NOT_NOW_NOTE, NOT_NOW_NOTE_ACCOUNT, NOT_NOW_NOTE_LETTER,
+  NO_PRICE_TEXT, PRICE_AFTER, PRICE_BEFORE, PRICING_LINK_LABEL,
+  PRICING_LINK_NEW_TAB, dialogIntro, dialogIntroStrong, dialogTitle,
+  endDayText, isUninvited, priceWords, startLabel,
 } from '../utils/freePeriod';
+import { PRICING_PATH } from '../utils/pricing';
 
 // The dialog that starts the free period (first letters, #849; Peter's
 // design of 2026-12-10). It appears the first time a person whose period
@@ -12,7 +14,9 @@ import {
 // reflection (App, useFreePeriodGate), and when the server refuses a call
 // with `free_period_not_started` (api.js). "Start the N days" starts it;
 // "Not now", Escape and a click beside the card take the person back to
-// the first reflection (or the letter, before it was opened).
+// the first reflection (or the letter, before it was opened), or, opened by
+// the first reflection's own page, leave them there; *notNowNote* (the
+// gate's) says which.
 //
 // Inline styles and the theme's variables, as the app's other dialogs
 // (cohortUi.ConfirmDialog, CraftModeDialog); the fade is index.css's
@@ -94,9 +98,27 @@ const errorStyle = {
 
 const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+// The prices (pages/PricingPage), in a new tab so the dialog stays where
+// it is; after the price sentence in both of its forms. The web only: the
+// iPhone and Android apps name no price and link to none. Styled by
+// index.css's .loore-free-period-link (quiet, underlined, a visible focus).
+function PricingLink() {
+  return (
+    <a
+      className="loore-free-period-link"
+      href={PRICING_PATH}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={PRICING_LINK_NEW_TAB}
+    >
+      {PRICING_LINK_LABEL}
+    </a>
+  );
+}
+
 export default function FreePeriodDialog({
   freePeriod, onStart, onNotNow, busy = false, error = null,
-  reflectionOpened = true, now,
+  reflectionOpened = true, notNowNote = null, now,
 }) {
   const { theme } = useTheme();
   const cardRef = useRef(null);
@@ -162,7 +184,7 @@ export default function FreePeriodDialog({
       >
         <h2 id="free-period-title" style={titleStyle}>{dialogTitle(days)}</h2>
         <p id="free-period-intro" style={textStyle}>
-          {DIALOG_INTRO}
+          {dialogIntro(freePeriod)}
           <strong style={strongStyle}>{dialogIntroStrong(days)}</strong>
         </p>
         <div style={marksStyle(days)} aria-hidden="true">
@@ -179,9 +201,15 @@ export default function FreePeriodDialog({
             {PRICE_BEFORE}
             <strong style={strongStyle}>{`${price} a month`}</strong>
             {PRICE_AFTER}
+            {' '}
+            <PricingLink />
           </p>
         ) : (
-          <p style={textStyle}>{NO_PRICE_TEXT}</p>
+          <p style={textStyle}>
+            {NO_PRICE_TEXT}
+            {' '}
+            <PricingLink />
+          </p>
         )}
         <div style={buttonsStyle}>
           <button
@@ -204,7 +232,8 @@ export default function FreePeriodDialog({
         </div>
         {error && <p role="alert" style={errorStyle}>{error}</p>}
         <div style={smallStyle}>
-          {reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER}
+          {notNowNote || (isUninvited(freePeriod) ? NOT_NOW_NOTE_ACCOUNT
+            : (reflectionOpened ? NOT_NOW_NOTE : NOT_NOW_NOTE_LETTER))}
         </div>
       </div>
     </div>

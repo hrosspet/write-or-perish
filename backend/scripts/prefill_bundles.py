@@ -124,8 +124,10 @@ def person_signals(user):
          bool(user.profile_both_providers)
          or user.profile_both_providers_answered_at is not None),
         ("chose a Glean setting", user.glean_enabled is not None),
-        ("turned a setting on", bool(user.craft_mode or user.public_sharing_enabled
-                                     or user.external_content_enabled)),
+        # Not External references: on for new accounts while
+        # EXTERNAL_REFERENCES_DEFAULT_ON is on, as for the deletion above.
+        ("turned a setting on", bool(user.craft_mode
+                                     or user.public_sharing_enabled)),
         ("the browser reported a time zone", (user.timezone or "UTC") != "UTC"),
     )
     out = [label for label, found in checks if found]

@@ -46,6 +46,7 @@ from backend.utils.news_glean import loore_read_fields
 from backend.utils.spend import require_spend_headroom
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.audio_storage import clear_tts_artifacts
+from backend.utils.privacy import speech_allowed, speech_refused_message
 from backend.utils.external_content import x_exchange_code
 from backend.utils.request_size import UPLOAD_MAX_BODY_BYTES, body_limit
 
@@ -399,6 +400,12 @@ def generate_item_tts(item_id):
     refused = refuse_without_paid_features(current_user)
     if refused is not None:
         return refused
+    # New speech sends the text to a model. A reference has no AI usage
+    # of its own: the account's Default AI usage decides, as for a node
+    # its own (speech_allowed). Speech already made stays playable above.
+    if not speech_allowed(item, current_user):
+        return jsonify({"error": speech_refused_message(
+            item, current_user)}), 403
     if not get_openai_chat_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 
@@ -1455,9 +1462,10 @@ def clip_status():
 # ── Personal API tokens ──────────────────────────────────────────────────
 
 def _clipper_available(user):
-    """The clipper rides the per-user external-content opt-in (Account
-    page, shipped off — the #229 easter-egg pattern): no point minting
-    tokens for references Loore would never search."""
+    """The clipper rides the per-user "External references" switch
+    (Account page; on for new accounts while EXTERNAL_REFERENCES_DEFAULT_ON
+    is on): no point minting tokens for references Loore would never
+    search."""
     return bool(user.external_content_enabled)
 
 
@@ -1576,6 +1584,8 @@ def clipper_connect():
             "again later.")}), 429
     if turn_on:
         current_user.external_content_enabled = True
+        # The person's own choice, as on the Account page.
+        current_user.external_content_set_at = datetime.utcnow()
     code = connect.issue_code(current_user, challenge)
     db.session.commit()
     return _no_store(jsonify({

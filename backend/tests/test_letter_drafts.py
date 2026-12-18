@@ -1744,18 +1744,19 @@ def test_intentions_are_read_in_windows_merged_once_and_saved(
         ld.build_input(user, HANDLE)[0]
 
 
-@pytest.mark.parametrize("account,rows,windows", [
+@pytest.mark.parametrize("account,rows", [
     # Public-only as a profile pass decides it (writing_is_public_only):
     # GPT-6 Luna, as the experiment read its windows.
-    ("public_only", (40, 1000), "gpt-6-luna"),
-    # Loaded from the bucket: private for the profile's model choice
-    # (#687), so its own provider's models read it (A.167): the account's
-    # chat model when it all fits one window of it, else Haiku 5.5.
-    ("from_the_bucket", (40, 1000), "claude-opus-5.5"),
-    ("from_the_bucket", (400, 5_000), "claude-haiku-5.5"),
+    ("public_only", (40, 1000)),
+    # Loaded from the bucket, with the load's private mark (#687), and
+    # nobody has used it: Peter's choice for prepared accounts
+    # (2026-12-14), GPT-6 Luna for the windows and Opus 5.5 for the merge,
+    # also when all of it fits one window of the chat model.
+    ("from_the_bucket", (40, 1000)),
+    ("from_the_bucket", (400, 5_000)),
 ])
 def test_the_windows_model_follows_the_profiles_rule(app, stubs, tweets,
-                                                     account, rows, windows):
+                                                     account, rows):
     from backend.tasks import profile_windows as pw
     tweets.rows = _Tweets(*rows).rows
     cid = _cohort()
@@ -1764,28 +1765,50 @@ def test_the_windows_model_follows_the_profiles_rule(app, stubs, tweets,
     if account == "from_the_bucket":
         user.profile_private_read = True
         _db.session.commit()
-    assert pw.cross_provider_allowed(user) is (account == "public_only")
+        assert pw.writing_is_public_only(user) is False
+    assert pw.cross_provider_allowed(user) is True
     did = _find(app, cid).get_json()["draft"]["id"]
     _windows_sent(app, cid, did, stubs)
     sent = stubs["window_batches"]
-    keys = {b["key"] for b in sent}
-    assert keys == ({"openai:gpt-6-luna"} if account == "public_only"
-                    else {"anthropic"})
-    assert {r["model_id"] for b in sent for r in b["requests"]} == {windows}
-    assert _istep(did)["models"] == {"windows": windows,
+    assert {b["key"] for b in sent} == {"openai:gpt-6-luna"}
+    assert {r["model_id"] for b in sent for r in b["requests"]} == {
+        "gpt-6-luna"}
+    assert _istep(did)["models"] == {"windows": "gpt-6-luna",
                                      "merge": "claude-opus-5.5"}
     ld.poll()
-    # The merge on the account's own model, never switched.
     [merge] = [s for s in stubs["submitted"]
                if s["custom_id"].startswith("intm-")]
     assert merge["api_model"] == "claude-opus-5-5"
-    if account == "public_only":
-        # An OpenAI batch's files go once it has been read.
-        assert stubs["files_deleted"] == ["file-winbatch_1"]
+    # An OpenAI batch's files go once it has been read.
+    assert stubs["files_deleted"] == ["file-winbatch_1"]
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_the_intentions_models_of_a_loaded_account_before_and_after_use(
+        app, tweets, monkeypatch, signed_in):
+    """The admin's "Infer intentions" (models_for) on an account loaded
+    from the bucket (#687's private mark). Nobody has used it: Peter's
+    choice, GPT-6 Luna for the windows and Opus 5.5 for the merge, also
+    when the server's default model is another (2026-12-14). After its
+    first sign-in: the person's rules, unchanged: an Anthropic account
+    that did not agree to both providers gets Haiku 5.5 for the windows
+    and its own model for the merge."""
+    from backend.utils.profile_providers import prepared_and_unused
+    monkeypatch.setitem(app.config, "DEFAULT_LLM_MODEL", "claude-opus-4.5")
+    tweets.rows = _Tweets(400, 5_000).rows
+    user = _prepared()
+    user.profile_private_read = True
+    if signed_in:
+        user.last_seen_at = datetime.utcnow()
+    _db.session.commit()
+    assert prepared_and_unused(user) is (not signed_in)
+    models, cross, merge = _iw().models_for(user)
+    if signed_in:
+        assert (models.version, cross, merge) == (
+            "claude-haiku-5.5", False, "claude-opus-4.5")
     else:
-        # Nothing of a private account went to OpenAI.
-        assert not [s for s in stubs["submitted"]
-                    if s.get("provider") == "openai"]
+        assert (models.version, cross, merge) == (
+            "gpt-6-luna", True, "claude-opus-5.5")
 
 
 @pytest.mark.parametrize("public", [True, False])

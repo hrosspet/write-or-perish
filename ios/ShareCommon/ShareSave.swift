@@ -161,14 +161,6 @@ enum ShareOutcome: Equatable, Sendable {
         }
     }
 
-    /// The person can do something about it in the app.
-    var offersOpenLoore: Bool {
-        switch self {
-        case .signedOut, .noSubscription: return true
-        default: return false
-        }
-    }
-
     /// The sheet's headline.
     var headline: String {
         switch self {

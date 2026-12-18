@@ -6,7 +6,12 @@ import {
   stripDocxMedia,
   FileReadError,
   FILE_READ_MESSAGE,
+  NOTES_IMPORT_ACCEPT,
+  DOCUMENTS_OWN_WRITING_LEAD,
+  DOCUMENTS_OWN_WRITING_TAIL,
   describeAnalyzeError,
+  isSingleDocument,
+  isSingleTextFile,
   localFileError,
 } from "../utils/docxUpload";
 import { FaSpinner } from "react-icons/fa";
@@ -367,6 +372,10 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   const [hovered, setHovered] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [importFiles, setImportFiles] = useState(null);
+  // One document that is not an archive (Markdown, text, Word, PDF): its
+  // dialog is the short one (Peter, 2026-12-15: "number of tokens, privacy
+  // and AI usage"), without Import Type and Date Ordering.
+  const [singleDocument, setSingleDocument] = useState(false);
   const [importType, setImportType] = useState("separate_nodes");
   const [dateOrdering, setDateOrdering] = useState("modified");
   const [importing, setImporting] = useState(false);
@@ -416,12 +425,6 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
   // as a summary after the import finishes; dismissing it reloads the
   // page so the new nodes appear.
   const [importResult, setImportResult] = useState(null);
-
-  // An analyzed PDF (always a single upload). Everything imported here is
-  // the person's own writing (Peter, 2026-12-10), so a PDF goes in as
-  // "mine"; a PDF by someone else is saved on the References page.
-  const pdfFile = importFiles?.files?.find((f) => f.source_format === "pdf") || null;
-  const hasPdf = !!pdfFile;
 
   // Backdrop/Escape dismiss for the confirm-dialog modals: ignored while
   // a request is in flight or while a prompt modal is stacked on top
@@ -488,6 +491,11 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
 
     const formData = new FormData();
     formData.append("zip_file", file);
+    // One Markdown or text file: its own time, as a zip entry's time dates
+    // a file in a zip (the copy above has the time it was made).
+    if (isSingleTextFile(picked) && picked.lastModified) {
+      formData.append("last_modified", String(picked.lastModified));
+    }
 
     setImportStage("uploading");
     setUploadPercent(0);
@@ -502,6 +510,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
     })
       .then((response) => {
         setImportFiles(response.data);
+        setSingleDocument(isSingleDocument(picked));
         setImportAiUsage(accountAiUsage);
         setShowImportDialog(true);
         setImporting(false);
@@ -517,8 +526,10 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       });
   };
 
-  const handleConfirmImport = (onDeleted) => {
-    if (!importFiles) return;
+  // The Markdown, Word or PDF confirm with the dialog's choices: the AI
+  // usage shown, and for an archive Import Type and Date Ordering (one
+  // document has neither: it is one entry).
+  const confirmNotesImport = (files, choices, onDeleted) => {
     if (confirmInFlight.current) return;
     confirmInFlight.current = true;
 
@@ -526,20 +537,24 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
     setImportStage("importing");
     setError("");
     api.post("/import/confirm", {
-      files: importFiles.files,
-      import_type: importType,
-      date_ordering: dateOrdering,
+      files,
+      ...(choices.importType ? {
+        import_type: choices.importType,
+        date_ordering: choices.dateOrdering,
+      } : {}),
+      ai_usage: choices.aiUsage,
       privacy_level: "private",
-      ai_usage: importAiUsage,
-      // The server asks every PDF whose writing it is; here it is the
-      // person's own.
-      ...(hasPdf ? { whose_writing: "mine" } : {}),
+      // The server asks every PDF whose writing it is; everything imported
+      // here is the person's own (Peter, 2026-12-10). A PDF by someone
+      // else is saved on the References page.
+      ...(files.some((f) => f.source_format === "pdf") ? { whose_writing: "mine" } : {}),
       ...(onDeleted ? { on_deleted: onDeleted } : {})
     })
       .then((response) => {
         confirmInFlight.current = false;
         setShowImportDialog(false);
         setImportFiles(null);
+        setSingleDocument(false);
         setImporting(false);
         setImportStage(null);
         setError("");
@@ -550,7 +565,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       })
       .catch((err) => {
         confirmInFlight.current = false;
-        if (handleDeletedConflict(err, handleConfirmImport)) return;
+        if (handleDeletedConflict(err, (choice) => confirmNotesImport(files, choices, choice))) return;
         console.error("Error importing data:", err);
         setError(err.response?.data?.error || "Error importing data. Please try again.");
         setImporting(false);
@@ -558,9 +573,17 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       });
   };
 
+  const handleConfirmImport = (onDeleted) => {
+    if (!importFiles) return;
+    confirmNotesImport(importFiles.files, singleDocument
+      ? { aiUsage: importAiUsage }
+      : { importType, dateOrdering, aiUsage: importAiUsage }, onDeleted);
+  };
+
   const handleCancelImport = () => {
     setShowImportDialog(false);
     setImportFiles(null);
+    setSingleDocument(false);
     setError("");
   };
 
@@ -1057,12 +1080,26 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               )}
             </>
           )}
-          <button
-            onClick={closeImportResult}
-            style={primaryBtnStyle}
-          >
-            OK
-          </button>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+            {/* One file: the way to its entry (a full load, as OK's reload). */}
+            {importResult.entry_id && (
+              <a
+                href={`/node/${importResult.entry_id}`}
+                onClick={() => {
+                  if (importResult.ask_both_providers) noteBothProvidersLater();
+                }}
+                style={{ ...primaryBtnStyle, textDecoration: "none", display: "inline-block" }}
+              >
+                Open the entry
+              </a>
+            )}
+            <button
+              onClick={closeImportResult}
+              style={importResult.entry_id ? cancelBtnStyle : primaryBtnStyle}
+            >
+              OK
+            </button>
+          </div>
         </ModalShell>
       )}
 
@@ -1150,8 +1187,25 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
                 </label>
                 <label style={importLabelStyle}>
                   Import Markdown, Word (.docx) or PDF
-                  <input type="file" accept=".zip,.docx,.doc,.pdf" disabled={ownTweets.fetching} onChange={handleImportFile} style={{ display: "none" }} />
+                  <input type="file" accept={NOTES_IMPORT_ACCEPT} disabled={ownTweets.fetching} onChange={handleImportFile} style={{ display: "none" }} />
                 </label>
+                {/* A single document's dialog does not say whose writing
+                    it is, so it is said where the document is picked. The
+                    Import page's intro says it there (inline). */}
+                {!inline && (
+                  <p data-testid="documents-own-writing" style={{
+                    fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
+                    lineHeight: 1.5, color: "var(--text-muted)", margin: "0 0 0.2rem",
+                    textAlign: "center",
+                  }}>
+                    {DOCUMENTS_OWN_WRITING_LEAD}
+                    {/* At the PDF part of Save a reference, which is
+                        inside the folded "Add from other sources" since
+                        2026-12-16: #pdf opens the dialog unfolded there. */}
+                    <a href="/references#pdf" style={{ color: "var(--accent)" }}>References</a>
+                    {DOCUMENTS_OWN_WRITING_TAIL}
+                  </p>
+                )}
                 <label style={importLabelStyle}>
                   Import Tweets
                   <input type="file" accept=".zip" disabled={ownTweets.fetching} onChange={handleTwitterImportFile} style={{ display: "none" }} />
@@ -1259,14 +1313,19 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       {showImportDialog && importFiles && (
         <ModalShell onDismiss={dismissGuard(handleCancelImport)} maxWidth="520px">
           <ModalTitle>Confirm Import</ModalTitle>
+          {/* One document: the number of tokens, privacy and AI usage only
+              (Peter, 2026-12-15); it is one entry, so no Import Type or
+              Date Ordering. */}
+          {!singleDocument && (
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-            Found <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_files}</strong> document{importFiles.total_files !== 1 ? 's' : ''}
+            Found <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_files}</strong> document{importFiles.total_files !== 1 ? 's' : ''}{" "}
             ({importFiles.total_size.toLocaleString()} bytes)
           </p>
+          )}
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
             Estimated tokens: <strong style={{ color: "var(--text-primary)" }}>{importFiles.total_tokens.toLocaleString()}</strong>
           </p>
-          {importFiles.errors && importFiles.errors.length > 0 && (
+          {!singleDocument && importFiles.errors && importFiles.errors.length > 0 && (
             <div style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
               <p>These files could not be imported and are left out:</p>
               <ul>
@@ -1282,24 +1341,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
             </div>
           )}
 
-          {hasPdf && (
-            <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              {pdfFile.pages} page{pdfFile.pages !== 1 ? "s" : ""}
-              {pdfFile.chapters > 0 ? `, ${pdfFile.chapters} chapters from its bookmarks` : ""}
-            </p>
-          )}
-
-          {/* Said where the person confirms: the PDF goes in as their own
-              writing, and the page for one written by someone else. */}
-          {hasPdf && (
-            <p data-testid="pdf-own-writing" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              Loore imports this PDF as your own writing. If someone else
-              wrote it, save it on{" "}
-              <a href="/references#pdf" style={{ color: "var(--accent)" }}>References</a>{" "}
-              instead.
-            </p>
-          )}
-
+          {!singleDocument && (<>
           <div style={{ marginTop: "15px", marginBottom: "15px" }}>
             <label style={{
               display: "block",
@@ -1369,6 +1411,7 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               Order by creation date
             </label>
           </div>
+          </>)}
 
           <PrivacySelector
             aiUsage={importAiUsage}

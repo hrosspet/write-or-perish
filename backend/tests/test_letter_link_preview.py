@@ -383,8 +383,12 @@ def test_nginx_sends_a_letters_link_to_the_app(name):
         assert not location.search(path), path
     # The pages it sent before.
     for path in ("/", "/@ada", "/@ada/a-piece", "/node/5", "/landing",
-                 "/beta-thank-you", "/alpha-thank-you", "/sitemap.xml"):
+                 "/beta-thank-you", "/alpha-thank-you", "/sitemap.xml",
+                 # The prices' title (the first-visit stories, 2026-12-14).
+                 "/pricing"):
         assert location.search(path), path
+    for path in ("/pricing/x", "/pricings", "/api/pricing"):
+        assert not location.search(path), path
 
 
 def test_both_nginx_configs_send_the_same_paths():

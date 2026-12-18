@@ -17,10 +17,13 @@ path that takes audio:
 - Each transcription worker asks again right before it calls the
   provider, so nothing queued before a change reaches it.
 
-The entry's own setting decides, not the account's: the apps let a user
-whose Default AI usage is None set one entry to Chat and record it, and
-only that entry's audio is sent. Voice mode keeps its own, stricter rule
-at start (llm_nodes.voice_turn_refusal).
+The account's Default AI usage comes first (Peter, 2026-12-14: "account
+ai usage None means no AI requests go out"): an account set to None sends
+no recording to be transcribed, whatever its entry is set to (403 with
+scope "account", llm_nodes.ACCOUNT_REFUSED_MESSAGE); its audio is kept.
+In an account that allows AI the entry's own setting decides, as before
+(#665). Voice mode keeps its own rule at start
+(llm_nodes.voice_turn_refusal), which also refuses such an account.
 """
 
 from backend.utils.privacy import AI_ALLOWED
@@ -35,10 +38,22 @@ RECORDING_REFUSED_MESSAGE = (
     "record or upload audio.")
 
 # Shown where a transcription error is shown (the upload form, the
-# recording's chunk list) for a recording kept without its text.
+# recording's chunk list) for a recording kept without its text: the
+# entry's or the account's AI usage is None.
 NOT_TRANSCRIBED_TEXT = (
     "This recording is saved with its audio, but not turned into text: "
-    "AI usage for its entry is set to None.")
+    "AI usage is set to None.")
+# The text rows kept before the account's setting counted too.
+_EARLIER_NOT_TRANSCRIBED_TEXTS = (
+    "This recording is saved with its audio, but not turned into text: "
+    "AI usage for its entry is set to None.",)
+
+
+def is_not_transcribed_error(error):
+    """Whether a chunk's or entry's error says it was kept without its
+    text for AI usage None (this text or the one used before)."""
+    return (error == NOT_TRANSCRIBED_TEXT
+            or error in _EARLIER_NOT_TRANSCRIBED_TEXTS)
 # The entry's text in place of a transcript.
 NOT_TRANSCRIBED_CONTENT = (
     "[Voice note – not transcribed, because AI usage is set to None]")
@@ -54,24 +69,38 @@ PARTLY_NOT_TRANSCRIBED_NOTE = (
 
 
 def may_transcribe(ai_usage):
-    """Whether a recording whose entry has *ai_usage* may be sent to the
-    provider to be transcribed."""
+    """Whether the entry's own *ai_usage* lets its recording be sent to
+    the provider to be transcribed (the account is asked by
+    node_may_transcribe and draft_may_transcribe)."""
     return ai_usage in AI_ALLOWED
 
 
-def recording_refusal(ai_usage):
+def node_may_transcribe(node):
+    """Whether *node*'s recording may be sent to be transcribed now: its
+    own AI usage and its owner's account both allow AI."""
+    from backend.utils.llm_nodes import account_allows_requests
+    return (may_transcribe(node.ai_usage)
+            and account_allows_requests(node.user_id))
+
+
+def recording_refusal(ai_usage, user=None):
     """The AIUsageRefused for starting a recording whose entry has
-    *ai_usage*, or None when it may be transcribed."""
+    *ai_usage*, by the account *user*, or None when it may be
+    transcribed: the account first, then the entry."""
+    from backend.utils.llm_nodes import (
+        ACCOUNT_REFUSED_MESSAGE, AIUsageRefused, account_allows_requests,
+    )
+    if user is not None and not account_allows_requests(user):
+        return AIUsageRefused(ACCOUNT_REFUSED_MESSAGE, "account")
     if may_transcribe(ai_usage):
         return None
-    from backend.utils.llm_nodes import AIUsageRefused
     return AIUsageRefused(RECORDING_REFUSED_MESSAGE, RECORDING_REFUSED_SCOPE)
 
 
-def recording_refused_response(ai_usage):
+def recording_refused_response(ai_usage, user=None):
     """The 403 answer for starting a recording whose entry has *ai_usage*,
-    or None when it may be transcribed."""
-    refused = recording_refusal(ai_usage)
+    by the account *user*, or None when it may be transcribed."""
+    refused = recording_refusal(ai_usage, user)
     if refused is None:
         return None
     from backend.utils.llm_nodes import ai_usage_refused_response
@@ -94,8 +123,11 @@ def draft_entry_ai_usage(draft):
 
 
 def draft_may_transcribe(draft):
-    """Whether a streaming draft's audio may be sent to be transcribed."""
-    return may_transcribe(draft_entry_ai_usage(draft))
+    """Whether a streaming draft's audio may be sent to be transcribed:
+    its entry's AI usage and its account both allow AI."""
+    from backend.utils.llm_nodes import account_allows_requests
+    return (may_transcribe(draft_entry_ai_usage(draft))
+            and account_allows_requests(draft.user_id))
 
 
 def voice_note_content(node, filename, text):
@@ -163,7 +195,7 @@ def not_transcribed_note(failed_chunks, has_text):
     own note for failed chunks applies). *has_text*: some of the recording
     was transcribed before."""
     if failed_chunks and all(
-            getattr(c, "error", None) == NOT_TRANSCRIBED_TEXT
+            is_not_transcribed_error(getattr(c, "error", None))
             for c in failed_chunks):
         return PARTLY_NOT_TRANSCRIBED_NOTE if has_text else NOT_TRANSCRIBED_NOTE
     return None

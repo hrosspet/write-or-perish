@@ -95,6 +95,25 @@ final class SaveLinkModelTests: XCTestCase {
         model.paste([])
         XCTAssertEqual(model.link, "https://example.com/essay")
     }
+
+    /// The first-visit stories (2026-12-14, the web's PR 910): with External
+    /// references off, the sheet says that what is saved is kept and when Loore
+    /// searches it; only where the switch exists.
+    func testTheReferencesOffLineFollowsTheSwitch() throws {
+        XCTAssertEqual(SaveLinkCopy.referencesOffBefore + SaveLinkCopy.referencesOffLink + SaveLinkCopy.referencesOffAfter,
+                       "External references are off. What you save here is kept, and Loore searches and quotes it "
+                       + "only after you turn them on in Account.")
+        let off = try decode(CurrentUser.self,
+                             #"{"id": 1, "external_content_available": true, "external_content_enabled": false}"#)
+        XCTAssertTrue(SaveLinkCopy.referencesOff(off))
+        let on = try decode(CurrentUser.self,
+                            #"{"id": 1, "external_content_available": true, "external_content_enabled": true}"#)
+        XCTAssertFalse(SaveLinkCopy.referencesOff(on))
+        let noSwitch = try decode(CurrentUser.self,
+                                  #"{"id": 1, "external_content_available": false, "external_content_enabled": false}"#)
+        XCTAssertFalse(SaveLinkCopy.referencesOff(noSwitch), "no switch on this server: nothing to turn on")
+        XCTAssertFalse(SaveLinkCopy.referencesOff(nil))
+    }
 }
 
 @MainActor

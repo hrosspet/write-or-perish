@@ -10,6 +10,21 @@ export function isAiAllowed(aiUsage) {
   return AI_ALLOWED.has(aiUsage);
 }
 
+// Peter, 2026-12-14: "account ai usage None means no AI requests go out".
+// While the account's Default AI usage is None nothing is sent to a model,
+// whatever an entry is marked: the server refuses with this sentence
+// (backend/utils/llm_nodes.py ACCOUNT_REFUSED_MESSAGE, scope "account").
+export const ACCOUNT_AI_OFF_TEXT =
+  "Your account's AI usage is set to None, so nothing is sent to an AI. "
+  + 'You can change this on your Account page.';
+
+/** True when the signed-in account's Default AI usage is None. A user
+ * object without the setting leaves it to the server (false). */
+export function accountAiOff(user) {
+  return !!user && user.default_ai_usage != null
+    && !isAiAllowed(user.default_ai_usage);
+}
+
 /**
  * True if every node in the given list has ai_usage in AI_ALLOWED.
  * Use for "can I auto-generate an LLM reply on this thread?" checks —

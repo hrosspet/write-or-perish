@@ -1167,9 +1167,11 @@ class TestReplyAiUsage:
     def test_an_ai_reply_to_the_users_reply_takes_the_threads_train(self, app355):
         # Voice review 2026-09-29: only the recommendation reply is 'chat'
         # by construction; the AI answer to the user's reply under it is
-        # 'train' when the thread is.
+        # 'train' when the thread is. The account is Chat, so Train can
+        # only come from the thread (an account set to None gets no reply
+        # at all: Peter, 2026-12-14).
         from backend.utils.llm_nodes import create_llm_placeholder, reply_ai_usage
-        alice = _make_user("alice", is_admin=True, default_ai_usage="none")
+        alice = _make_user("alice", is_admin=True, default_ai_usage="chat")
         t = _thread_with_read(alice)
         note = _make_node(alice, parent_id=t["read"].id, content="why #2?",
                           ai_usage=reply_ai_usage(t["read"], alice))
@@ -1260,7 +1262,9 @@ class TestReplyAiUsage:
     def test_get_node_walks_only_in_the_owners_read_thread(self, app355, monkeypatch):
         import backend.utils.llm_nodes as llm_nodes
         client = app355.test_client()
-        alice = _make_user("alice", is_admin=True, default_ai_usage="none")
+        # Chat, so Train can only come from the walk; an account set to
+        # None would read as None to Bob (privacy.shown_ai_usage_to).
+        alice = _make_user("alice", is_admin=True, default_ai_usage="chat")
         bob = _make_user("bob", default_ai_usage="train")
         t = _thread_with_read(alice)
         plain = _make_node(alice, content="no read here", ai_usage="train")

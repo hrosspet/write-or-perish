@@ -16,25 +16,51 @@ Peter, 2026-12-10 (docs/experiments/FIRST-LETTERS.md, "The free period"):
   readable.
 * D5. No card before or during the period. At its end the person is told
   and offered the subscription; nothing converts by itself.
-* D6. The same rule is meant for people who sign up uninvited (not built):
-  the period lives on the account (User.free_period_*), and a source only
-  offers it and says whether its offer still holds. See SOURCES.
+* D6. The same rule for people without a letter (Peter, 2026-12-11:
+  "The same rule for everyone"): the period lives on the account
+  (User.free_period_*), and a source only offers it and says whether its
+  offer still holds. See SOURCES; the uninvited period's own parts are
+  utils/signup_reflection.py.
+* D8. No card before the free period (Peter, 2026-12-14: "we decided
+  against card before the free period"): no checkout carries trial days
+  (utils/stripe_billing), and an approved account without a letter, with
+  no free run used, is offered the period whatever the switch below says
+  (offer_to_uninvited). UNINVITED_FREE_PERIOD decides only how such a
+  person gets in: on, they are let in at sign-up ("with the switch on
+  they should get the free period without the card"), up to the daily
+  number of the waiting list (utils/trial_alerts); off, they wait for the
+  admin from the first sign-up ("with the switch off uninvited people
+  should go to the waiting list"; waits_without_letter), a prepared
+  account without a letter too (hold_prepared_at_sign_in).
 * D7. Invitations accepted before #849 keep their cohort's Free until
   (utils/cohort.free_access reads it for an account with no source).
 
-Where it applies: COHORT_V1 and PAYMENTS_ENABLED on, an account offered a
-period by a source whose offer still holds (a live invitation it
-accepted), and with no access of its own (own_access: an admin, a plan
-set by hand, an alpha tester's month, a subscription that gives access).
-With payments off nothing here changes what an account can do, as for
-every rule of the subscriptions (an invited account is on the "alpha"
-plan then, utils/subscriptions).
+Where it applies: COHORT_V1 on and the Beta's rules applying
+(utils/subscriptions.beta_rules_apply: FREE_PERIODS_ENABLED or
+PAYMENTS_ENABLED), an account offered a period by a source whose offer
+still holds (a live invitation it accepted), and with no access of its own
+(own_access: an admin, a plan set by hand, an alpha tester's month, a
+subscription that gives access). With the rules off nothing here changes
+what an account can do, as for every rule of the subscriptions (an
+invited account is on the "alpha" plan then, utils/subscriptions).
+
+Before the payment provider is live (Peter, 2026-12-14: "The free period
+dialog and the 14 day counter must work for Beta independent of Stripe";
+FREE_PERIODS_ENABLED with PAYMENTS_ENABLED off) everything above works as
+with payments on, and:
+
+* a period that ends while no payment can be taken keeps the account open
+  (kept_open), under the period's ceiling; the clients say so;
+* the day payments go on, every period started while no payment could be
+  taken runs at least SWITCH_GRACE_DAYS after the switch
+  (settle_when_payments_open), then ends as any other.
 
 The states: "not_started" (offered, not started: held at the letter and
 the first reflection), "running" (let in with the paid set, as a plan set
 by hand, through utils/cohort.free_access; the trial's ceiling counts from
 the start), "ended" (the subscription gate's state "none": SubscribePage,
-NoSubscriptionView).
+NoSubscriptionView; while no payment can be taken, kept open instead:
+kept_open).
 """
 import difflib
 import logging
@@ -51,17 +77,23 @@ logger = logging.getLogger(__name__)
 
 # ── The sources ─────────────────────────────────────────────────────────
 # A source offers an account its period (User.free_period_source) and says
-# whether the offer still holds. The uninvited sign-up is meant to be the
-# second one: it sets free_period_source = "signup" and the days when the
-# account is made, and adds its own entries below (its flag and its "the
-# offer holds", its first reflection, its letter-less "Not now" target).
+# whether the offer still holds: "cohort", an invitation of the first
+# letters accepted; "signup", an account without a letter (offered at its
+# first request once let in or approved, offer_to_uninvited; no first
+# reflection before the start: its question comes once the period runs,
+# utils/signup_reflection).
 SOURCE_COHORT = "cohort"
-SOURCES = (SOURCE_COHORT,)
+SOURCE_SIGNUP = "signup"
+SOURCES = (SOURCE_COHORT, SOURCE_SIGNUP)
 
 # ── Codes and sentences ─────────────────────────────────────────────────
 NOT_STARTED_CODE = "free_period_not_started"
 NOT_STARTED_MESSAGE = ("Start your free period to open the rest of Loore. "
                        "Your letter and your first reflection stay open.")
+# An uninvited person has no letter and no first reflection before the
+# start (the dialog's words for them: "Loore opens when you start your
+# free period").
+NOT_STARTED_MESSAGE_UNINVITED = "Start your free period to open Loore."
 # A write in the first reflection after its limit: the same code (the
 # clients open the dialog), with this reason.
 LIMIT_REASON = "first_reflection_limit"
@@ -72,6 +104,11 @@ LIMIT_MESSAGE = ("Your first reflection has reached its length before the "
 # INTRODUCED HEURISTIC: the in-app line that the period ends, shown from
 # this many days before its end (web).
 ENDING_NOTICE_DAYS = 3
+# INTRODUCED HEURISTIC: the day payments go on, a period started while no
+# payment could be taken runs at least this many days after the switch,
+# with the ordinary "ends soon" notice: a person whose days ended (or
+# would end within them) is told before the subscribe page comes.
+SWITCH_GRACE_DAYS = 3
 # INTRODUCED HEURISTIC: the first message said the prepared question when
 # its words, lower-cased and without punctuation, hold the question's, or
 # are this close to them as a whole (difflib's ratio): the prompt asks for
@@ -85,6 +122,35 @@ QUESTION_MIN_CHARS = 12
 MAX_REFLECTION_NODES = 500
 # The longest a free period may be, in days (the founder's form).
 MAX_DAYS = 365
+# INTRODUCED HEURISTIC: Loore's replies in the first reflection that may
+# fail before the start after their call was billed (a cost row with a
+# cost), per account; after this many, no reply is asked for again until
+# the period starts. A failure that cost nothing (an outage, a refusal
+# for an account reason, a 429) never counts.
+MAX_FAILED_REPLIES = 3
+# INTRODUCED HEURISTICS: the length cap of a first reflection before the
+# start (Peter, 2026-12-11: "the length cap needs to be there for both
+# invited and not invited people"; since the same day an uninvited person
+# has no first reflection before the start, so it applies to invited
+# people's; config
+# FIRST_REFLECTION_CONVERSATION_TOKENS, FIRST_REFLECTION_REPLY_TOKENS,
+# FIRST_REFLECTION_THINKING_TOKENS):
+# - the conversation: the person's writing and Loore's replies in the
+#   thread, by their stored sizes (Node.token_count). The prompt, the
+#   prepared profile and intentions and the letter are not counted: they
+#   are Loore's, differ by account, and must never take the person's room.
+#   A write that would take the conversation over it is refused with the
+#   limit's reason, as a turn after the limit is. Two writes of the
+#   largest size one write may have (100,000 characters, about 25,000
+#   tokens) and their replies stay under it.
+# - a reply's visible text: at most this many tokens, ended at a sentence.
+# - the model's room to think before it: thinking and visible text share
+#   one output ceiling (Opus 5.5 always thinks; OpenAI counts reasoning in
+#   it), and no thinking budget is configured; this keeps the room every
+#   reply has today (32,000 in all), so no reply thinks less than before.
+REFLECTION_CONVERSATION_TOKENS = 60_000
+REFLECTION_REPLY_TOKENS = 4_000
+REFLECTION_THINKING_TOKENS = 28_000
 
 
 def _config():
@@ -92,15 +158,15 @@ def _config():
 
 
 def turn_limit():
-    """O2 (open): the person's turns in the first reflection before the
+    """Peter, 2026-12-10 (five): the person's turns in the first reflection before the
     start, counted from the reply that said the prepared question."""
-    return int(_config().get("FIRST_REFLECTION_TURNS") or 6)
+    return int(_config().get("FIRST_REFLECTION_TURNS") or 5)
 
 
 def audio_limit_seconds():
-    """O2 (open): the minutes of the person's recordings in the first
-    reflection before the start, in all."""
-    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 60)
+    """Peter, 2026-12-10 (two hours): the minutes of the person's recordings
+    in the first reflection before the start, in all."""
+    return 60 * int(_config().get("FIRST_REFLECTION_AUDIO_MINUTES") or 120)
 
 
 def default_days():
@@ -108,8 +174,28 @@ def default_days():
 
 
 def shows_price():
-    """O1 (open): the web dialog names Standard's price."""
-    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", True))
+    """Whether the web dialog (and the first reflection's prompt) names
+    Standard's price. Off by default (Peter, 2026-12-13: only the pricing
+    page names prices)."""
+    return bool(_config().get("FREE_PERIOD_DIALOG_SHOWS_PRICE", False))
+
+
+def open_sign_up(config=None):
+    """Whether a person without a letter is let in at sign-up (D8):
+    UNINVITED_FREE_PERIOD and COHORT_V1 on (signup_enabled), and the
+    Beta's rules applying (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED).
+    Then the free days start when they sign up, with
+    no card (the dialog right after the terms), and the waiting list holds
+    only from the day's number (utils/trial_alerts). False with the switch
+    off (payments and COHORT_V1 on): they join the waiting list, and get
+    the same free days once the admin lets them in. The public pricing
+    page reads it
+    (subscriptions.public_prices, ``open_sign_up``)."""
+    cfg = config if config is not None else _config()
+    if not signup_enabled(cfg):
+        return False
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply(cfg))
 
 
 def _now():
@@ -131,14 +217,133 @@ def own_access(user):
                 or getattr(user, "subscription_grants_access", False))
 
 
+def signup_enabled(config=None):
+    """The switch for people without a letter is on: UNINVITED_FREE_PERIOD
+    and COHORT_V1 (the Beta's rules are asked where it applies). Off by
+    default. On, such a person is let in at sign-up (up to the waiting
+    list's daily number); off, they wait for the admin (D8)."""
+    cfg = config if config is not None else _config()
+    return bool(cfg.get("UNINVITED_FREE_PERIOD")) and bool(
+        cfg.get("COHORT_V1"))
+
+
+def periods_without_letter(config=None):
+    """An approved account without a letter is offered the free period
+    (D8): COHORT_V1 on and the Beta's rules applying (FREE_PERIODS_ENABLED
+    or PAYMENTS_ENABLED), whatever UNINVITED_FREE_PERIOD says. No
+    query."""
+    cfg = config if config is not None else _config()
+    if not cfg.get("COHORT_V1"):
+        return False
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply(cfg))
+
+
+def waits_without_letter(user, config=None):
+    """With the Beta's rules and COHORT_V1 on and UNINVITED_FREE_PERIOD
+    off (Peter,
+    2026-12-14: "with the switch off uninvited people should go to the
+    waiting list"): *user* has no letter (none bound to it, none open for
+    its X account: has_letter), so an account that was never approved
+    waits for the admin from its first request, a prepared one too
+    (utils/trial_alerts.held_at_gate). False with the switch on (the
+    daily number decides then), with the rules or COHORT_V1 off, and for
+    an account with a letter. At most two indexed queries, and none
+    unless the switch is off with the rules and COHORT_V1 on."""
+    if user is None or not periods_without_letter(config):
+        return False
+    if signup_enabled(config):
+        return False
+    return not has_letter(user)
+
+
+class ReflectionCaps:
+    """The length cap of a first reflection before the start: the
+    conversation's tokens, a reply's visible tokens, and the reply call's
+    output ceiling (the room to think plus the visible reply)."""
+
+    def __init__(self, conversation, reply, thinking):
+        self.conversation = conversation
+        self.reply = reply
+        self.thinking = thinking
+
+    @property
+    def output(self):
+        return self.thinking + self.reply
+
+
+def caps_config(config=None):
+    """ReflectionCaps from the settings (unset, 0 or unreadable: the
+    defaults above)."""
+    cfg = config if config is not None else _config()
+
+    def number(name, default):
+        try:
+            value = int(cfg.get(name) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        return value if value > 0 else default
+    return ReflectionCaps(
+        number("FIRST_REFLECTION_CONVERSATION_TOKENS",
+               REFLECTION_CONVERSATION_TOKENS),
+        number("FIRST_REFLECTION_REPLY_TOKENS", REFLECTION_REPLY_TOKENS),
+        number("FIRST_REFLECTION_THINKING_TOKENS",
+               REFLECTION_THINKING_TOKENS))
+
+
+# A sentence's end: . ! ? or … with any closing quotes or brackets, then
+# a space, a line break or the text's end.
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
+
+
+def end_reply_cleanly(text, reply_tokens, truncated=False):
+    """A first-reflection reply as it is kept: at most *reply_tokens*
+    (4 characters a token, as Node.token_count counts), ended at its last
+    complete sentence when it was longer or was cut by the output ceiling
+    (*truncated*), never mid-sentence. A text with no sentence end in it
+    is cut at a word, with an ellipsis. Shorter, complete replies are
+    returned as they are."""
+    if not text:
+        return text
+    limit = max(1, int(reply_tokens)) * 4
+    if len(text) <= limit and not truncated:
+        return text
+    head = text[:limit]
+    ends = list(_SENTENCE_END.finditer(head))
+    if ends:
+        return head[:ends[-1].end()].rstrip()
+    cut = head.rstrip()
+    space = cut.rfind(" ")
+    if space > 0:
+        cut = cut[:space].rstrip()
+    return cut + "…"
+
+
+def terms_accepted(user):
+    """The account accepted the current terms (the who-am-I's
+    terms_up_to_date)."""
+    from backend.routes.dashboard import _terms_up_to_date
+    return bool(user is not None and _terms_up_to_date(user))
+
+
+TERMS_CODE = "terms_not_accepted"
+TERMS_MESSAGE = "Accept Loore's terms first."
+
+
 def offer_holds(user):
     """The source that offered *user*'s period still offers it: for a
     cohort, COHORT_V1 is on and a live invitation is bound to the account
-    (the founder's Close or a "Not for me" ends it). False for no source."""
+    (the founder's Close or a "Not for me" ends it); for an account
+    without a letter, COHORT_V1 is on, started or not (D8: the period is
+    offered whatever UNINVITED_FREE_PERIOD says, so turning that switch
+    off withdraws no offer and ends no period). False for no source."""
     source = getattr(user, "free_period_source", None)
     if source == SOURCE_COHORT:
         from backend.utils import cohort as ch
         return ch.cohort_enabled() and ch.has_live_invitation(user.id)
+    if source == SOURCE_SIGNUP:
+        from backend.utils.cohort import cohort_enabled
+        return cohort_enabled()
     return False
 
 
@@ -174,11 +379,12 @@ def free_run_used(user):
 
 def applies(user):
     """The period is what lets *user* in, so the clients show it and the
-    server holds the account before its start: payments on, a period
-    offered whose offer holds, no access of the account's own, and, for a
-    period not started, no free run used another way (free_run_used)."""
-    from backend.utils.subscriptions import payments_enabled
-    if user is None or not payments_enabled():
+    server holds the account before its start: the Beta's rules applying
+    (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), a period offered whose
+    offer holds, no access of the account's own, and, for a period not
+    started, no free run used another way (free_run_used)."""
+    from backend.utils.subscriptions import beta_rules_apply
+    if user is None or not beta_rules_apply():
         return False
     st = state(user)
     if st is None or own_access(user):
@@ -189,8 +395,8 @@ def applies(user):
 def used_elsewhere(user):
     """A period not started, which free_run_used keeps from starting (the
     start route says so with its own code)."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(user is not None and payments_enabled()
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(user is not None and beta_rules_apply()
                 and state(user) == "not_started" and not own_access(user)
                 and free_run_used(user))
 
@@ -198,6 +404,99 @@ def used_elsewhere(user):
 def before_start(user):
     """Held at the letter and the first reflection (D2)."""
     return applies(user) and state(user) == "not_started"
+
+
+# ── Before the payment provider is live ─────────────────────────────────
+
+def payments_open(config=None):
+    """A payment can be taken now (utils/subscriptions.payments_enabled)."""
+    from backend.utils.subscriptions import payments_enabled
+    return payments_enabled(config)
+
+
+def lets_in(user, now=None):
+    """The period lets *user* in (utils/cohort.free_access): it runs, or
+    it ended while no payment can be taken (kept_open)."""
+    st = state(user, now)
+    return st == "running" or (st == "ended" and not payments_open())
+
+
+def kept_open(user, now=None):
+    """The period ended while no payment can be taken: the account stays
+    open, as while the period ran, until payments go on (Peter has not
+    objected to this default; the alternative is that such a person
+    lapses and waits). The period's ceiling keeps counting from its
+    start. False while payments are on: an ended period then is the
+    subscribe page."""
+    return bool(user is not None and not payments_open()
+                and state(user, now) == "ended")
+
+
+def _settle_memo():
+    """Per app (so per process and per test app): whether this process
+    has settled the periods since payments went on."""
+    if not has_app_context():
+        return None
+    return current_app.extensions.setdefault("loore_free_period_switch", {})
+
+
+def settle_when_payments_open(now=None):
+    """The day payments go on (Peter, 2026-12-14, the careful behaviour):
+    every period started while no payment could be taken
+    (``free_period_started_unpaid``) runs until at least SWITCH_GRACE_DAYS
+    after now, and its mark is cleared, in one UPDATE. A period that ended
+    during the time without payments gets those days with the ordinary
+    "ends soon" notice, then the ordinary end with Subscribe; one that
+    would end within them runs to their end; one that runs longer keeps
+    its own end. Nothing else changes: no charge, no card trial, no second
+    period (the source, the days and the start stay; free_run_used is
+    untouched).
+
+    Asked by the request gate before anything reads a period
+    (subscriptions.refuse_not_let_in), once per process while payments
+    are on: the switch is a restart with PAYMENTS_ENABLED and a live key,
+    and after it no period is started unpaid. Seen again while no payment
+    can be taken, the memo is cleared, so a later switch settles again.
+    A failure is logged and asked again at the next request. Returns how
+    many periods were moved."""
+    memo = _settle_memo()
+    if memo is None:
+        return 0
+    if not payments_open():
+        memo.pop("done", None)
+        return 0
+    if memo.get("done"):
+        return 0
+    from sqlalchemy import case
+    now = now or _now()
+    until = now + timedelta(days=SWITCH_GRACE_DAYS)
+    try:
+        if db.session.query(User.id).filter(
+                User.free_period_started_unpaid.is_(True)).first() is None:
+            memo["done"] = True
+            return 0
+        moved = User.query.filter(
+            User.free_period_started_unpaid.is_(True)).update(
+            {User.free_period_ends_at: case(
+                (User.free_period_ends_at.is_(None), until),
+                (User.free_period_ends_at < until, until),
+                else_=User.free_period_ends_at),
+             User.free_period_started_unpaid: None},
+            synchronize_session=False)
+        db.session.commit()
+    except Exception:  # noqa: BLE001 - the gate must answer; asked again
+        logger.exception("Settling the free periods after payments went "
+                         "on failed")
+        db.session.rollback()
+        return 0
+    memo["done"] = True
+    from backend.utils.cohort import forget_cohort_cache
+    forget_cohort_cache()
+    if moved:
+        logger.info("Payments are on: %s free periods started while no "
+                    "payment could be taken run until at least %s", moved,
+                    until.isoformat())
+    return moved
 
 
 # ── Offering and starting ───────────────────────────────────────────────
@@ -229,7 +528,11 @@ def start(user, now=None):
         User.free_period_days.isnot(None)).update(
         {User.free_period_started_at: now,
          User.free_period_ends_at: now + timedelta(
-             days=int(user.free_period_days or 0))},
+             days=int(user.free_period_days or 0)),
+         # Before the payment provider is live: the switch's days come to
+         # it (settle_when_payments_open).
+         User.free_period_started_unpaid: (
+             None if payments_open() else True)},
         synchronize_session=False)
     db.session.commit()
     db.session.refresh(user)
@@ -240,6 +543,162 @@ def start(user, now=None):
         reconcile_trial_cap(user, _config())
         db.session.commit()
     return bool(started)
+
+
+def offer_to_uninvited(user):
+    """The offer to an account without a letter (Peter, 2026-12-11: "The
+    same rule for everyone"; 2026-12-14: no card before the free period),
+    asked by the request gate for every request of an approved account
+    while payments are on (subscriptions.refuse_not_let_in), before
+    anything else of the gate: an account let in or approved by the admin
+    (the waiting list holds one before that: utils/trial_alerts, and
+    waits_without_letter while UNINVITED_FREE_PERIOD is off), not blocked
+    or held as spam, not being deleted, with no access of its own
+    (own_access: an admin, a plan set by hand, an alpha tester's month, a
+    subscription), no free run used (free_run_used: a subscription's
+    trial, an alpha tester's month, a payment), no period offered before,
+    with the current terms accepted, and with no letter (has_letter: an
+    invitation of the first letters bound to it in any state, or open for
+    its X account, whose own rule applies, the founder's Close included)
+    is offered SUBSCRIPTION_TRIAL_DAYS: the dialog that starts the period
+    comes, never the subscribe page ("approved" + "no letter" + "never had
+    a free period" + "no subscription": D8). An account prepared in
+    advance is offered it too (Peter, 2026-12-14), and so is one let in
+    before this rule. The first question comes once the period runs
+    (utils/signup_reflection).
+    One conditional update (two requests at once offer it once). Nothing,
+    and no query, while COHORT_V1 or the Beta's rules are off. Commits.
+    Returns True when offered now."""
+    if user is None or getattr(user, "free_period_source", None):
+        return False
+    if not periods_without_letter():
+        return False
+    if getattr(user, "deleted_at", None) is not None:
+        return False
+    if own_access(user) or free_run_used(user):
+        return False
+    from backend.utils.approval import counts_as_approved
+    if not counts_as_approved(user):
+        return False
+    if not terms_accepted(user):
+        return False
+    if has_letter(user):
+        return False
+    user = getattr(user, "_get_current_object", lambda: user)()
+    offered = User.query.filter(
+        User.id == user.id,
+        User.free_period_source.is_(None)).update(
+        {User.free_period_source: SOURCE_SIGNUP,
+         User.free_period_days: max(1, min(default_days(), MAX_DAYS))},
+        synchronize_session=False)
+    db.session.commit()
+    db.session.refresh(user)
+    from backend.utils.cohort import forget_cohort_cache
+    forget_cohort_cache()
+    return bool(offered)
+
+
+def hold_prepared_at_sign_in(user, now=None):
+    """The first sign-in to an account prepared in advance (a Community
+    Archive or X pre-fill, a bundle load: trial_alerts.prepared_ahead)
+    that nobody has signed in to (prepared_accounts.is_prepared), with no
+    letter, while UNINVITED_FREE_PERIOD is off with the Beta's rules and
+    COHORT_V1 on (waits_without_letter): such an account was usually
+    approved ahead of its owner, by the pre-fill, so the request gate
+    would not hold it.
+    It joins the waiting list now, as a new account does ("a prepared
+    account without a letter is held too", Peter, 2026-12-14): not
+    approved, held (``approval_hold_at``) until the admin's Activate,
+    which then offers it the free period (offer_to_uninvited). Not an
+    admin, not one with access of its own or a free run used (an alpha
+    tester, a plan set by hand such as "pro", a subscription), not one
+    blocked, held as spam or being deleted. Not one the admin activated by
+    hand (``approved_by_hand_at``: Activate, Activate & Welcome, whose
+    email says the account is approved), switch on or off, and not one
+    with a free period of its own (offered by a letter, or carried over
+    from the person's email account: prepared_accounts.open_prepared).
+    Every sign-in finisher asks it before the sign-in is recorded
+    (prepared_accounts.leave_alpha_at_sign_in, after an "alpha" plan
+    nobody used became "free"). Commits when it held the account. Returns
+    True then."""
+    if user is None or getattr(user, "is_admin", False):
+        return False
+    # Its state now first: an account not let in at this moment (blocked,
+    # deactivated, held as spam, being deleted) stays as it is, whatever
+    # its records say.
+    from backend.utils.approval import approved_now
+    if not approved_now(user):
+        return False
+    if getattr(user, "approved_by_hand_at", None) is not None:
+        return False
+    if getattr(user, "free_period_source", None):
+        return False
+    from backend.utils.trial_alerts import prepared_ahead
+    if not prepared_ahead(user):
+        return False
+    from backend.utils.prepared_accounts import is_prepared
+    if not is_prepared(user):
+        return False
+    if own_access(user) or free_run_used(user):
+        return False
+    if not waits_without_letter(user):
+        return False
+    now = now or _now()
+    user.approved = False
+    user.approval_hold_at = now
+    user.let_in_at = None
+    db.session.commit()
+    logger.info("Prepared account %s without a letter waits for approval "
+                "(UNINVITED_FREE_PERIOD off)", user.id)
+    return True
+
+
+def has_letter(user):
+    """*user* has a letter: an invitation of the first letters bound to
+    it (any state), or one nobody accepted yet open for its X account
+    (_bound_or_invited). Ids and handles only."""
+    return _bound_or_invited(user)
+
+
+def _bound_or_invited(user):
+    """An invitation of the first letters is bound to *user* (any state),
+    or one that nobody accepted yet is open for its X account (its X id,
+    else its handle as seen at the last X sign-in;
+    cohort.invitation_is_for). Ids and handles only."""
+    from sqlalchemy import and_, or_
+    from backend.models import CohortInvitation
+    if db.session.query(CohortInvitation.id).filter(
+            CohortInvitation.user_id == user.id).first() is not None:
+        return True
+    whose = []
+    if getattr(user, "twitter_id", None):
+        whose.append(CohortInvitation.x_id == str(user.twitter_id))
+    handle = (getattr(user, "twitter_handle", None) or "").strip().lower()
+    if handle:
+        whose.append(and_(CohortInvitation.x_id.is_(None),
+                          CohortInvitation.x_handle == handle))
+    if not whose:
+        return False
+    return db.session.query(CohortInvitation.id).filter(
+        or_(*whose),
+        CohortInvitation.user_id.is_(None),
+        CohortInvitation.claimed_at.is_(None),
+        CohortInvitation.declined_at.is_(None),
+        CohortInvitation.closed_at.is_(None)).first() is not None
+
+
+def take_over_for_invitation(user, days):
+    """An account offered the uninvited sign-up's period accepts an
+    invitation before starting it: the letter's period takes its place
+    (source "cohort", the cohort's days), so the letter and its first
+    reflection come before the start. A period started stays as it is
+    (one per account). Does not commit. Returns True when it moved."""
+    if (getattr(user, "free_period_source", None) != SOURCE_SIGNUP
+            or getattr(user, "free_period_started_at", None) is not None):
+        return False
+    user.free_period_source = SOURCE_COHORT
+    user.free_period_days = max(1, min(int(days), MAX_DAYS))
+    return True
 
 
 def set_days_before_start(user_ids, days):
@@ -287,17 +746,16 @@ def price_sentence():
     dialog's own words, O1): the price when the dialog names it."""
     words = price_words()
     if words:
-        return ("Before the days end, Loore tells them and offers a "
-                f"subscription, {words} a month plus tax where it "
-                "applies.")
-    return ("Loore is a paid product: before the days end, it tells them "
-            "the price and offers a subscription.")
+        return ("Before the days end, Loore tells them; when they end, "
+                f"it offers a subscription, {words} a month plus tax "
+                "where it applies.")
+    return ("Loore is a paid product: before the days end, it tells them; "
+            "when they end, it offers a subscription.")
 
 
-# The first reflection's prompt's line on cost while payments are off: the
-# words it had before #849, unchanged (no period starts and no price is
-# named on a server without payments: Beta wording goes live with the
-# Beta).
+# The first reflection's prompt's line on cost while the Beta's rules are
+# off: the words it had before #849, unchanged (no period starts and no
+# price is named on such a server: Beta wording goes live with the Beta).
 COST_LINE_WITHOUT_PAYMENTS = (
     "Loore is in its Beta and it is free for an initial period for the "
     "user now. The pricing is shown to the user in Loore before the free "
@@ -307,11 +765,11 @@ COST_LINE_WITHOUT_PAYMENTS = (
 
 def cost_line(days):
     """The first reflection's prompt's line on cost (#849), filled when its
-    thread is made: with payments on, the period the person starts
-    themselves, its *days* and the price the dialog names; off, the line
-    as it was."""
-    from backend.utils.subscriptions import payments_enabled
-    if not payments_enabled():
+    thread is made: with the Beta's rules on (payments on, or not yet
+    possible), the period the person starts themselves, its *days* and the
+    price the dialog names; off, the line as it was."""
+    from backend.utils.subscriptions import beta_rules_apply
+    if not beta_rules_apply():
         return COST_LINE_WITHOUT_PAYMENTS
     return ("Loore is in its Beta. This first conversation is free. The "
             "rest of Loore opens when the user starts their free period, "
@@ -323,8 +781,11 @@ def cost_line(days):
 
 def payload(user, now=None):
     """The current user's ``free_period``: None, or {state, days,
-    started_at, ends_at, ending_soon, price}. ``ending_soon``: running and
-    ENDING_NOTICE_DAYS or fewer days left (the web's notice)."""
+    started_at, ends_at, ending_soon, kept_open, price}. ``ending_soon``:
+    running and ENDING_NOTICE_DAYS or fewer days left (the web's notice).
+    ``kept_open``: ended while no payment can be taken, so the account
+    stays open (kept_open; the clients say that subscriptions are not open
+    yet)."""
     if not applies(user):
         return None
     now = now or _now()
@@ -338,19 +799,34 @@ def payload(user, now=None):
         "ending_soon": bool(
             st == "running" and ends is not None
             and now >= ends - timedelta(days=ENDING_NOTICE_DAYS)),
+        "kept_open": bool(st == "ended" and not payments_open()),
         "price": price(),
+        # "cohort" or "signup": the clients' words differ where an invited
+        # person has a letter and an uninvited one has none.
+        "source": user.free_period_source,
     }
+    if user.free_period_source == SOURCE_SIGNUP:
+        # The question shown once the period runs (its audio, when the
+        # file is there, and ``pending`` while it is still to be shown),
+        # the one place the clients read it.
+        from backend.utils.signup_reflection import question_json
+        out["question"] = question_json(user)
     if st == "not_started":
         # Where the web's "Not now" and navigation bar lead: the letter,
-        # and the first reflection once it was opened.
+        # and the first reflection once it was opened; for an uninvited
+        # person, none of them: the dialog, and Account.
         out["paths"] = _paths(user)
     return out
 
 
 def _paths(user):
-    if getattr(user, "free_period_source", None) == SOURCE_COHORT:
+    source = getattr(user, "free_period_source", None)
+    if source == SOURCE_COHORT:
         from backend.utils.cohort import reflection_paths
         return reflection_paths(user)
+    if source == SOURCE_SIGNUP:
+        # Nothing before the start: no letter, no first reflection.
+        return {"letter": None, "start": None, "reflection": None}
     return None
 
 
@@ -388,10 +864,13 @@ class FirstReflection:
 def first_reflection(user):
     """*user*'s first reflection (the source's), or None: for a cohort,
     the live invitation's reflection thread, once the person opened it."""
-    if getattr(user, "free_period_source", None) == SOURCE_COHORT or (
-            getattr(user, "free_period_source", None) is None):
+    source = getattr(user, "free_period_source", None)
+    if source == SOURCE_COHORT or source is None:
         from backend.utils import cohort as ch
         return ch.first_reflection_of(user)
+    # The uninvited sign-up has none before the start (Peter, 2026-12-11:
+    # the decision to start comes right after sign-up); its question comes
+    # once the period runs (utils/signup_reflection).
     return None
 
 
@@ -654,6 +1133,26 @@ def reflection_usage(user, refl=None, rows=None, exclude_id=None,
     return Usage(counted, audio, len(writes), replies_open)
 
 
+def turns_on_record(user, root_id, record):
+    """The person's turns as the limit counts them (reflection_usage), for
+    the founder's row: in every first-reflection thread of the account,
+    deleted writes too, a long entry's parts once, and every write after
+    their first (which answers "are you ready?"), or all of them when the
+    record says the first message itself asked the question. From
+    metadata and what the record kept only: no content is read (an opening
+    not checked yet counts as one that did not ask)."""
+    if user is None or not root_id:
+        return 0
+    rows = _thread_rows(_reflection_roots(user, root_id))
+    turns = _turns(_own_writes(rows, user))
+    openings = sorted(
+        (r for r in rows if r.parent_id == root_id and r.node_type == "llm"
+         and r.llm_task_status == "completed"), key=lambda r: r.id)
+    said = bool(openings and getattr(
+        record, "reflection_question_node_id", None) == openings[0].id)
+    return len(turns) if said else max(0, len(turns) - 1)
+
+
 def note_limit_reached(user, refl, usage):
     """Keep the time the limit was first reached (the founder's funnel).
     Does not commit."""
@@ -663,6 +1162,55 @@ def note_limit_reached(user, refl, usage):
             and record.reflection_limit_at is None):
         record.reflection_limit_at = _now()
         db.session.flush()
+
+
+def failed_replies(rows, user, reply_id=None):
+    """Loore's replies in the account's first reflections that failed or
+    were cancelled after their call was billed (deleted ones included,
+    *reply_id* left out): a conversation cost row of the reply
+    ("node:<id>") with a cost. A failure that cost nothing (an outage, a
+    refusal for an account reason, a 429) is not counted. One query, only
+    when a reply failed."""
+    failed = [r.id for r in rows if r.node_type == "llm"
+              and r.human_owner_id == user.id and r.id != reply_id
+              and r.llm_task_status in _FAILED]
+    if not failed:
+        return 0
+    from backend.models import APICostLog
+    refs = [f"node:{i}" for i in failed]
+    return db.session.query(APICostLog.request_ref).filter(
+        APICostLog.request_ref.in_(refs),
+        APICostLog.cost_microdollars > 0).distinct().count()
+
+
+def reflection_caps(user_id, node_id):
+    """The length cap (ReflectionCaps) for a reply under *node_id* in the
+    first reflection of an account held before its start, whoever offered
+    the period; None for any other reply."""
+    user = db.session.get(User, user_id) if user_id else None
+    if user is None or not getattr(user, "free_period_source", None) \
+            or not before_start(user):
+        return None
+    if not in_thread(first_reflection(user), node_id):
+        return None
+    return caps_config()
+
+
+def _conversation_left_before(parent_id, rows):
+    """The conversation was under its cap when the turn of the write
+    *parent_id* began: measured at the node the turn's entry answers (its
+    first part's parent), so the write itself, whatever path added it,
+    does not count against its own reply."""
+    by_id = {r.id: r for r in rows}
+    head = by_id.get(parent_id)
+    if head is None:
+        return True
+    head = _chain_head(head, by_id)
+    answered = db.session.get(Node, head.parent_id) if head.parent_id \
+        else None
+    if answered is None:
+        return True
+    return conversation_tokens(answered) < caps_config().conversation
 
 
 def reply_allowed(user, parent_id, reply_id=None):
@@ -683,6 +1231,11 @@ def reply_allowed(user, parent_id, reply_id=None):
         return False
     parent_id = int(parent_id)
     rows = _rows_of(user, refl)
+    if failed_replies(rows, user, reply_id) >= MAX_FAILED_REPLIES:
+        # Stops after repeated failures (Peter, 2026-10-06): a reply that
+        # failed may be asked for again, but not without end before the
+        # start; the period's own ceiling applies after it.
+        return False
 
     def live_reply_under(pid):
         return any(r.parent_id == pid and r.node_type == "llm"
@@ -701,6 +1254,12 @@ def reply_allowed(user, parent_id, reply_id=None):
     before = reflection_usage(user, refl, rows=rows, exclude_id=reply_id,
                               before_id=parent_id)
     if before is None or before.reached:
+        return False
+    if not _conversation_left_before(parent_id, rows):
+        # The length cap, where the reply is asked for and again when its
+        # task runs: the turn that crosses it gets the reply that closes
+        # the reflection; a turn begun with the conversation at or over it
+        # (content added by any path) gets none.
         return False
     note_limit_reached(user, refl, reflection_usage(
         user, refl, rows=rows, exclude_id=reply_id))
@@ -797,7 +1356,7 @@ def in_first_reflection(user, node_id):
 
 _ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/")
 _ALWAYS_EXACT = {
-    # The free period's own routes.
+    # The free period's own routes (they answer for themselves).
     ("GET", "/api/free-period"), ("POST", "/api/free-period/start"),
     # What the Voice page asks on opening (ids of the caller's own drafts
     # only), and its turn timing (ids of the caller's own nodes only).
@@ -845,6 +1404,9 @@ SPEECH_FAILED_TEXT = ("This entry's speech could not be made. Before your "
                       "free period starts, it is tried again once.")
 PRIVATE_TEXT = ("Before your free period starts, entries in your first "
                 "reflection are private.")
+ENTRY_TOO_LONG_TEXT = ("Before your free period starts, an entry in your "
+                       "first reflection can be up to 100,000 characters.")
+CONTENT_NOT_TEXT = "The entry's content must be text."
 ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
                       "free period starts, the first reflection takes one "
                       "recording at a time.")
@@ -853,6 +1415,20 @@ ONE_RECORDING_TEXT = ("Finish the recording under way first: before the "
 def _body(req):
     data = req.get_json(silent=True)
     return data if isinstance(data, dict) else {}
+
+
+def _saved_text(user, session_id, body):
+    """The text a save of a recording as an entry would keep: the
+    client's ("content"), else the text stored on the session's row
+    (routes/drafts.save_as_node, ``data.get("content",
+    draft.get_content())``)."""
+    content = body.get("content")
+    if isinstance(content, str):
+        return content
+    from backend.models import Draft
+    draft = Draft.query.filter_by(session_id=session_id,
+                                  user_id=user.id).first()
+    return (draft.get_content() or "") if draft is not None else ""
 
 
 def _session_parent(user, session_id):
@@ -949,6 +1525,47 @@ def _new_entry(ok, body, kind):
     return kind, None
 
 
+def _sized(kind, body):
+    """A write in the thread longer than one entry the apps send
+    (node_split.NODE_CHAR_CAP, 100,000 characters) is refused before the
+    start, whoever offered the period: no long entry saved in parts there
+    (*kind* otherwise)."""
+    if kind[0] == "closed":
+        return kind
+    from backend.utils.node_split import NODE_CHAR_CAP
+    content = body.get("content") if hasattr(body, "get") else None
+    if isinstance(content, str) and len(content) > NODE_CHAR_CAP:
+        return "too_long", None
+    return kind
+
+
+def conversation_tokens(parent):
+    """The conversation a reply under *parent* would read, by stored sizes
+    (Node.token_count, 4 characters a token): the person's writing and
+    Loore's replies on the path to it. The thread's prompt node (the
+    prompt, the prepared profile and intentions, the letter) is left out:
+    it is Loore's and differs by account. Ids and sizes only."""
+    from backend.utils.thread_size import _node_units, chain_for
+    chain = chain_for(parent)
+    return sum(_node_units(n) for n in chain.nodes
+               if getattr(n, "parent_id", None) is not None)
+
+
+def _conversation_room(user, parent_id, text):
+    """Before the start, in a first reflection: a write of *text* under
+    *parent_id* keeps the conversation under its cap (caps_config). A
+    recording's start (no text) needs the conversation under it."""
+    from backend.utils.tokens import approximate_token_count
+    try:
+        parent = db.session.get(Node, int(parent_id))
+    except (TypeError, ValueError):
+        return True
+    if parent is None:
+        return True
+    added = approximate_token_count(text) if isinstance(text, str) else 0
+    return conversation_tokens(parent) + added < caps_config().conversation
+
+
 def _same_id(raw, stored):
     from backend.utils.subscriptions import _same_id as same
     return same(raw, stored)
@@ -1014,7 +1631,20 @@ def _classify(user, method, path, req):
             return verdict(named in (None, "")
                            or _same_id(named, session_parent))
         if action == "save-as-node":
-            return _new_entry(True, body, "open")
+            # A recording saved as an entry: its text is the client's
+            # ("content", an edited transcript) or the text stored on its
+            # row, which the form's autosave can write too (POST
+            # /api/drafts reaches a completed session's row). Either is
+            # measured: the same size limit and length cap as any write.
+            if "content" in body and not isinstance(body["content"], str):
+                return "content_not_text", None
+            kind = _new_entry(True, body, "save")
+            if kind[0] == "save":
+                text = _saved_text(user, m.group(1), body)
+                kind = _sized(kind, {"content": text})
+                if kind[0] == "save":
+                    return "save", session_parent
+            return kind
         if action == "audio-chunk":
             return "chunk", None
         return "open", None
@@ -1022,7 +1652,8 @@ def _classify(user, method, path, req):
         # A text write in the thread (an audio file is craft mode's, and
         # stays closed).
         body = _body(req) if req.is_json else {}
-        return _new_entry(inside(body.get("parent_id")), body, "write")
+        kind = _new_entry(inside(body.get("parent_id")), body, "write")
+        return _sized(kind, body)
     if path == "/api/drafts/streaming/init" and method == "POST":
         body = _body(req)
         return _new_entry(inside(body.get("parent_id")), body, "init")
@@ -1030,7 +1661,8 @@ def _classify(user, method, path, req):
         values = _body(req) if method == "POST" else req.args
         named = [values.get(k) for k in ("parent_id", "node_id")
                  if values.get(k) not in (None, "")]
-        return verdict(bool(named) and all(inside(i) for i in named))
+        kind = verdict(bool(named) and all(inside(i) for i in named))
+        return _sized(kind, values) if method == "POST" else kind
     if path == "/api/voice" and method == "POST":
         # A Voice turn names its thread, and its recording (if any) was
         # made there.
@@ -1039,7 +1671,7 @@ def _classify(user, method, path, req):
         ok = inside(parent)
         if ok and body.get("session_id"):
             ok = inside(_session_parent(user, str(body.get("session_id"))))
-        return verdict(ok, "write")
+        return _sized(verdict(ok, "write"), body)
     if path == "/api/voice/availability" and method == "GET":
         return verdict(inside(req.args.get("parent")))
     if path in ("/api/voice/approval-announcement",
@@ -1089,9 +1721,35 @@ def refuse_before_start(user, req):
             db.session.commit()
         if not allowed:
             return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
+        # The length cap (any source): a write that would take the
+        # conversation over it is refused as a turn after the limit is.
+        body = _body(req)
+        if not _conversation_room(user, body.get("parent_id"),
+                                  body.get("content")):
+            record = refl.record
+            if getattr(record, "reflection_limit_at", True) is None:
+                record.reflection_limit_at = _now()
+                db.session.commit()
+            return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
         if kind == "init" and _recording_open(user):
             return _jsonify({"error": ONE_RECORDING_TEXT,
                              "code": "too_many_recordings"}), 429
+        return None
+    if kind == "too_long":
+        return _jsonify({"error": ENTRY_TOO_LONG_TEXT,
+                         "code": "first_reflection_entry_too_long"}), 400
+    if kind == "content_not_text":
+        return _jsonify({"error": CONTENT_NOT_TEXT,
+                         "code": "first_reflection_content_not_text"}), 400
+    if kind == "save":
+        m = _DRAFT_SESSION.match(path)
+        content = _saved_text(user, m.group(1) if m else "", _body(req))
+        if not _conversation_room(user, node_id, content):
+            record = refl.record
+            if getattr(record, "reflection_limit_at", True) is None:
+                record.reflection_limit_at = _now()
+                db.session.commit()
+            return not_started_response(LIMIT_REASON, LIMIT_MESSAGE)
         return None
     if kind == "chunk":
         left = _audio_left(user, refl)
@@ -1115,12 +1773,69 @@ def refuse_before_start(user, req):
     if kind == "not_private":
         return _jsonify({"error": PRIVATE_TEXT,
                          "code": "first_reflection_private"}), 400
-    return not_started_response()
+    return not_started_response(user=user)
 
 
-def not_started_response(reason=None, message=None):
+def not_started_message(user):
+    """The refusal's sentence before the start: an invited person's names
+    the letter and the first reflection that stay open; an uninvited
+    person (source "signup") has neither."""
+    if getattr(user, "free_period_source", None) == SOURCE_SIGNUP:
+        return NOT_STARTED_MESSAGE_UNINVITED
+    return NOT_STARTED_MESSAGE
+
+
+# ── After the period ended ────────────────────────────────────────────
+#
+# The dialog says "You can read your letter and your first reflection
+# either way". An account whose period ended (state "ended") and that has no
+# subscription is in the subscription gate's state "none". Its letter is
+# open there already (utils/cohort.open_without_subscription: the letter's
+# page and GET /api/cohort/me). Its first reflection's thread stays
+# readable through the reads below, each about a node of that thread
+# (its root included). Nothing else opens: a new write (text or voice), a
+# reply, new speech and every other call keep the gate's
+# ``no_subscription``, so no model is called for the account.
+
+# /api/nodes/<id>[/<what>] read in the thread, GET only: the node with its
+# thread, its quotes, its statuses, its recordings and the speech made
+# already, and the model a reply would default to (a read of stored
+# nodes; the thread page's model label asks it).
+_READS_AFTER_END = (None, "resolve-quotes", "tts-chapters", "llm-status",
+                    "tts-status", "transcription-status", "audio",
+                    "audio-chunks", "audio-download", "suggested-model")
+
+
+def ended(user):
+    """The period applies to *user* and has ended (no subscription since:
+    one that gives access is own access, and applies() is then False)."""
+    return applies(user) and state(user) == "ended"
+
+
+def reads_reflection_after_end(user, req):
+    """Whether *req* (a Flask request) only reads *user*'s first
+    reflection after the period ended (the comment above)."""
+    if req.method not in ("GET", "HEAD") or not ended(user):
+        return False
+    refl = first_reflection(user)
+    if refl is None:
+        return False
+    path = req.path.rstrip("/") or "/"
+    m = _NODE_CALL.match(path)
+    if m:
+        return (m.group(2) in _READS_AFTER_END
+                and in_thread(refl, m.group(1)))
+    m = _SSE_NODE.match(path)
+    if m:
+        return in_thread(refl, m.group(1))
+    if path.startswith("/media/"):
+        return in_thread(refl, _media_node(path))
+    return False
+
+
+def not_started_response(reason=None, message=None, user=None):
     body = {"error": NOT_STARTED_CODE,
-            "message": message or NOT_STARTED_MESSAGE}
+            "message": message or not_started_message(user)}
     if reason:
         body["reason"] = reason
     return jsonify(body), 402

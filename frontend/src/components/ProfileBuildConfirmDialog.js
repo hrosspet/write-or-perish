@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { formatDateTime } from "../utils/date";
 
 const overlayStyle = {
   position: "fixed",
@@ -87,7 +88,7 @@ function ProfileBuildConfirmDialog({ open, username, backoff, onConfirm, onClose
     : "failed on its last try";
   const hold = stopped
     ? "It is stopped: nothing retries it on its own."
-    : `The next automatic try is after ${backoff?.until ? new Date(backoff.until).toLocaleString() : "an hour"}.`;
+    : `The next automatic try is after ${backoff?.until ? formatDateTime(backoff.until, { fallback: "an hour" }) : "an hour"}.`;
   return (
     <div onClick={onClose} style={overlayStyle}>
       <div onClick={(e) => e.stopPropagation()} style={cardStyle}>

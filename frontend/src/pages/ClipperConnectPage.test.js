@@ -223,6 +223,6 @@ test('Cancel goes home', () => {
 });
 
 test('the token name matches the server\'s (Python %b months)', () => {
-  expect(tokenNameFor(new Date(Date.UTC(2026, 8, 3, 23, 0)))).toBe('Chrome clipper, connected 3 Sep 2026');
-  expect(tokenNameFor(new Date(Date.UTC(2026, 11, 10)))).toBe('Chrome clipper, connected 10 Dec 2026');
+  expect(tokenNameFor(new Date(Date.UTC(2026, 8, 3, 23, 0)))).toBe('Chrome clipper, connected Sep 3, 2026');
+  expect(tokenNameFor(new Date(Date.UTC(2026, 11, 10)))).toBe('Chrome clipper, connected Dec 10, 2026');
 });

@@ -133,3 +133,26 @@ test('a switch can be focused and is a native button, so Space and Enter toggle 
   expect(news).toHaveFocus();
   expect(news.tagName).toBe('BUTTON');
 });
+
+// News for everyone (NEWS_GLEAN_FOR_ALL, Peter 2026-12-16): an account
+// without X data gleans News only, so with the sources shown the helper
+// names them, not the tweets.
+const NEWS_ONLY = [
+  { key: 'people', name: 'People', available: true, ticked: false, note: null },
+  { key: 'news', name: 'News', available: true, ticked: true, note: null },
+];
+
+test('with the sources shown the helper names them, not the tweets', () => {
+  renderPage({ glean_available: true, glean_enabled: true, glean_source_choices: NEWS_ONLY });
+  expect(screen.getByText(/Loore reads the sources below against what you said/)).toBeInTheDocument();
+  expect(screen.queryByText(/day's tweets in the Community Archive/)).toBeNull();
+  // News alone is the last source on: locked while Glean is on.
+  expect(screen.getByRole('switch', { name: 'News' })).toBeDisabled();
+  expect(screen.getByRole('switch', { name: 'People' })).not.toBeChecked();
+  expect(screen.queryByRole('switch', { name: 'World risks' })).toBeNull();
+});
+
+test('without the sources the helper is about the tweets, as before', () => {
+  renderPage({ glean_available: true, glean_enabled: true });
+  expect(screen.getByText(/day's tweets in the Community Archive/)).toBeInTheDocument();
+});

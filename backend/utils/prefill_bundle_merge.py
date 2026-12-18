@@ -15,9 +15,12 @@ the code a normal build's final uses: ``profile_windows.merge_plan`` (with
 row of the set). The model is the one a normal build's merge step would
 use for this account (``profile_windows.pass_models``): the merge model of
 the provider of the person's chat model, Opus 5.5 for a new person; the
-cross-provider merge model only where that code already allows it. One
-live call (not Batch), with a normal final merge's output bound and, for
-an OpenAI merge, its reasoning effort.
+cross-provider merge model, Opus 5.5 too, only where that code allows it
+(for an account nobody has used yet, Peter's choice of 2026-12-14). A
+merge model of another provider than the account's own is asked about
+again before its token count and its call (``_merge_provider_allowed``).
+One live call (not Batch), with a normal final merge's output bound and,
+for an OpenAI merge, its reasoning effort.
 
 A merge that fails is the load's own matter: an output that cannot be
 saved writes its cost row outside the profile build's backoff
@@ -246,6 +249,21 @@ def _output_problem(response, template):
                                      final=True)
 
 
+def _merge_provider_allowed(user, models):
+    """Raises ProfileModelError (an error the attempt is retried for, with
+    the models then) when the merge model is another provider's than the
+    account's own now and the account's writing may no longer reach both
+    (profile_windows.cross_provider_allowed, read from the database): a
+    first sign-in to an unused prepared account, or a no, since the models
+    were chosen. Asked before the merge's token count and its call."""
+    from backend.tasks import profile_windows as pw
+    if (pw._provider_of(models.merge) != pw.provider_now(user)
+            and not pw.cross_provider_allowed(user)):
+        raise pw.ProfileModelError(
+            f"user {user.id}: the merge model {models.merge} is another "
+            f"provider's, which the account's writing may no longer reach")
+
+
 def _current_final(user_id):
     """The account's current profile, when it is a window set's final."""
     from backend.utils.privacy import AI_ALLOWED
@@ -291,6 +309,7 @@ def _merge_once(load):
         raise MergeStop("not_mergeable")
     keys = get_api_keys_for_usage(current_app.config, "chat")
     messages = pw._merge_messages(user, inputs)
+    _merge_provider_allowed(user, models)
     over, tokens = pw.merge_over_cap(models.merge, messages, keys)
     if over:
         raise MergeStop("over_cap", status="failed")
@@ -299,6 +318,7 @@ def _merge_once(load):
     # deactivated, deleted or set to None while the inputs were read.
     db.session.refresh(user)
     _account_gates(user)
+    _merge_provider_allowed(user, models)
     _set(load.id, merge_model=models.merge, merge_heartbeat_at=_now())
     # A normal final merge's request (profile_windows._request): the same
     # output bound, an OpenAI merge's configured reasoning effort, and no

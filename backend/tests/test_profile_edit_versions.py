@@ -350,3 +350,24 @@ def test_a_none_edit_keeps_a_pending_merge(app, alice):  # noqa: F811
 
     assert UserProfile.query.get(new_id).ai_usage == "none"
     assert _db.session.get(type(alice), alice.id).profile_pending_merge_id == own.id
+
+
+def test_a_none_edit_keeps_the_audio_the_user_keeps(app, alice):  # noqa: F811
+    """Peter, 2026-12-14: "Already created AI content should be able to
+    be viewed / heard". An edit saved while the account is 'none' makes a
+    'none' version; "Keep existing audio" still carries the speech already
+    made to it (copying stored files asks nothing of a provider).
+    "Regenerate" leaves it without, as for any account."""
+    generated = _generated(alice, with_audio=True)
+    alice.default_ai_usage = "none"
+    _db.session.commit()
+
+    kept = UserProfile.query.get(_edit(app, alice, generated, "edited under none"))
+    assert kept.ai_usage == "none"
+    assert kept.audio_tts_url == "user/1/profile/tts.mp3"
+    assert TTSChunk.query.filter_by(profile_id=kept.id).count() == 1
+
+    dropped = UserProfile.query.get(_edit(
+        app, alice, generated, "edited again under none", regenerate_tts=True))
+    assert dropped.audio_tts_url is None
+    assert TTSChunk.query.filter_by(profile_id=dropped.id).count() == 0

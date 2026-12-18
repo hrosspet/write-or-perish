@@ -111,6 +111,35 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(router.presentedWeb?.kind, .authenticated)
     }
 
+    /// The Beta walk of 2026-12-12: the web's sign-in card links "Terms &
+    /// privacy" and the app's had no such link. It opens the public page in
+    /// the sheet the About links use; a "/terms" or "/privacy" link elsewhere
+    /// opens the same page instead of Home.
+    @MainActor
+    func testTheSignInScreensTermsLinkOpensThePublicPageInTheAboutSheet() {
+        XCTAssertEqual(SignInView.termsLabel, "Terms & privacy")
+        XCTAssertEqual(AppRoute.parse(SignInView.termsPath, environment: env), .webPage(path: "/terms"))
+        XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
+        let router = Router()
+        router.open(.webPage(path: SignInView.termsPath), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/terms")
+        XCTAssertEqual(router.presentedWeb?.kind, .safari, "the sheet Why Loore, Vision and How To open in")
+    }
+
+    /// The first-visit stories (2026-12-14, the web's PR 910): a newcomer from a
+    /// letter is not "back", and email signs in with a link.
+    @MainActor
+    func testTheSignInCardSpeaksToNewcomersAndNamesBothWays() {
+        XCTAssertEqual(SignInView.heading, "Sign in to Loore")
+        XCTAssertEqual(SignInView.subline, "With X, or with a link sent to your email.")
+        // Under the X button one line (2026-12-15); the notes are in the card it
+        // opens (`SignInHelpTests`).
+        XCTAssertEqual(SignInView.helpLine, "Trouble signing in?")
+        XCTAssertEqual(SignInView.xProvidersNote, "Signing in to X with Apple or Google does not work inside the app yet.")
+        XCTAssertTrue(SignInView.xNewAccountNote.hasPrefix("Sign in with X makes a new account"))
+        XCTAssertEqual(SignInView.helpNotes, [SignInView.xNewAccountNote, SignInView.xProvidersNote])
+    }
+
     /// Review M16: `SFSafariViewController` throws for anything but http(s).
     @MainActor
     func testOnlyWebLinksReachTheSafariView() throws {

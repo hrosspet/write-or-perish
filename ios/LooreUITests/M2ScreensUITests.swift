@@ -52,9 +52,10 @@ final class M2ScreensUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["thread.focal"].firstMatch.waitForExistence(timeout: 20))
         setCraft(app, on: true)
         snapshot("m2c-more-craft")
-        app.buttons["more.writeNew"].tap()
-        sleep(2)
+        XCTAssertFalse(app.buttons["more.writeNew"].exists, "Write new entry is the Log's + now")
+        openWriteNewEntry(app)
         snapshot("m2c-write-new")
+        XCTAssertTrue(app.buttons["Agentic Reply"].exists)
         app.buttons["Close"].tap()
         sleep(1)
         app.tabBars.buttons["Home"].tap()
@@ -70,6 +71,21 @@ final class M2ScreensUITests: XCTestCase {
         snapshot("m2c-textmode")
         setCraft(app, on: false)
         snapshot("m2c-craft-off")
+        // Craft off: the same form without Privacy, AI usage, Agentic Reply and Auto-generate.
+        openWriteNewEntry(app)
+        snapshot("m2c-write-new-simplified")
+        XCTAssertFalse(app.buttons["Agentic Reply"].exists)
+        XCTAssertFalse(app.buttons["Auto-generate"].exists)
+        app.buttons["Close"].tap()
+    }
+
+    /// The Log's "+" (Peter, 2026-12-11).
+    private func openWriteNewEntry(_ app: XCUIApplication) {
+        app.tabBars.buttons["Log"].tap()
+        let plus = app.buttons["log.writeNew"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        sleep(2)
     }
 
     func testSearchWithAQuery() throws {

@@ -79,6 +79,9 @@ services:
       - SHARE_V1=${SHARE_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
+      # Who gleans News and World risks: off = admins only.
+      - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
+      - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
@@ -87,6 +90,12 @@ services:
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
+      # New accounts start with External references on (off by default).
+      - EXTERNAL_REFERENCES_DEFAULT_ON=${EXTERNAL_REFERENCES_DEFAULT_ON:-false}
+      # The pages say Beta instead of Alpha (off by default).
+      - BETA_WORDING=${BETA_WORDING:-false}
+      # The clipper's Chrome Web Store page (https; empty by default).
+      - CLIPPER_WEB_STORE_URL=${CLIPPER_WEB_STORE_URL:-}
       - X_CLIENT_ID=${X_CLIENT_ID:-}
       - X_CLIENT_SECRET=${X_CLIENT_SECRET:-}
       - X_REDIRECT_URI=${X_REDIRECT_URI:-}
@@ -164,6 +173,9 @@ services:
       - SHARE_V1=${SHARE_V1:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
+      # Who gleans News and World risks: off = admins only.
+      - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
+      - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
@@ -172,6 +184,10 @@ services:
       - STREAMING_REPLIES=${STREAMING_REPLIES:-true}
       - STREAMING_VOICE_TTS=${STREAMING_VOICE_TTS:-false}
       - SEMANTIC_SEARCH_AGENTIC=${SEMANTIC_SEARCH_AGENTIC:-false}
+      # New accounts start with External references on (off by default).
+      - EXTERNAL_REFERENCES_DEFAULT_ON=${EXTERNAL_REFERENCES_DEFAULT_ON:-false}
+      # The pages say Beta instead of Alpha (off by default).
+      - BETA_WORDING=${BETA_WORDING:-false}
       - X_CLIENT_ID=${X_CLIENT_ID:-}
       - X_CLIENT_SECRET=${X_CLIENT_SECRET:-}
       - X_REDIRECT_URI=${X_REDIRECT_URI:-}

@@ -465,7 +465,7 @@ class TestAccess:
         ended = _user("e", subscription_status="ended",
                       subscription_level="supporter")
         assert get_user_spend_limit_usd(std, cfg) == 50.0
-        assert get_user_spend_limit_usd(sup, cfg) == 100.0
+        assert get_user_spend_limit_usd(sup, cfg) == 50.0
         assert get_user_spend_limit_usd(disc, cfg) == 50.0
         # Set by hand: the subscription changes nothing.
         assert get_user_spend_limit_usd(alpha, cfg) == 20.0
@@ -500,11 +500,16 @@ class TestCheckout:
         data = _client(app, _user()).get("/api/billing").get_json()
         assert [lv["level"] for lv in data["levels"]] == [
             "standard", "supporter"]
-        assert [lv["amount_cents"] for lv in data["levels"]] == [3000, 9900]
-        assert data["subscription"]["trial_available"] is True
+        assert [lv["amount_cents"] for lv in data["levels"]] == [3000, 6000]
+        # No card trial (Peter, 2026-12-14): never available; the key stays
+        # for clients that read it.
+        assert data["subscription"]["trial_available"] is False
         assert data["subscription"]["trial_days"] == 14
 
-    def test_standard_with_a_trial(self, app, gateway):
+    def test_standard_with_no_trial_days(self, app, gateway):
+        """Peter, 2026-12-14: "we decided against card before the free
+        period". An account that never had a trial or a free period pays
+        at checkout: no trial days, no trial end."""
         u = _user()
         r = _client(app, u).post("/api/billing/checkout",
                                  json={"level": "standard"})
@@ -516,7 +521,8 @@ class TestCheckout:
         assert params["managed_payments"] == {"enabled": True}
         assert params["line_items"] == [{"price": "price_standard",
                                          "quantity": 1}]
-        assert params["subscription_data"]["trial_period_days"] == 14
+        assert "trial_period_days" not in params["subscription_data"]
+        assert "trial_end" not in params["subscription_data"]
         assert params["client_reference_id"] == str(u.id)
         assert params["customer"] == _db.session.get(
             User, u.id).stripe_customer_id
@@ -1658,8 +1664,8 @@ class TestCatalog:
             assert gateway.products[pid]["tax_code"] == "txcd_10105001"
         amounts = {p["lookup_key"]: p["unit_amount"] for p in gateway.prices}
         assert amounts == {"loore_standard_monthly": 3000,
-                           "loore_supporter_monthly": 9900,
-                           "loore_discounted_monthly": 1200}
+                           "loore_supporter_monthly": 6000,
+                           "loore_discounted_monthly": 1500}
         # Peter, 2026-11-12: "tax should be on top of our pricing".
         assert all(p["tax_behavior"] == "exclusive" for p in gateway.prices)
         assert {p["lookup_key"]: p["product"] for p in gateway.prices} == {

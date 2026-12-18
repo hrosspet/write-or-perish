@@ -32,6 +32,9 @@ TOUCH_INTERVAL = timedelta(minutes=5)
 UNINFORMATIVE_PREFIXES = ("/api/dashboard", "/api/notifications", "/api/ready",
                           "/api/health", "/api/terms", "/api/changelog",
                           "/api/updates",  # App.js fetches /updates once per load
+                          # The landing, Why Loore and Vision pages ask
+                          # it on opening (routes/public_status).
+                          "/api/public/status",
                           # First letters' reading record: the Voice and
                           # Text pages' signals, sent from wherever the
                           # person is (utils/letter_tracking).
@@ -99,6 +102,20 @@ def touch_last_seen(user, path, now=None):
         return False
 
 
+def record_sign_in(user, now=None):
+    """Record a sign-in before its session starts: ``last_seen_at`` set to
+    now and committed (time only, no path). Unlike ``touch_last_seen`` it
+    raises when the write fails, so no session starts without its record:
+    whether anyone ever signed in (``sign_in_status``) decides whether an
+    account prepared ahead of its owner is deleted as unclaimed (#685)
+    and which models build its profile and intentions (profile_providers.
+    prepared_and_unused; Peter, 2026-12-14), and a sign-in that left no
+    record would read as "never" for both. Every sign-in finisher calls
+    it right before ``login_user``: X, the email link and a restore."""
+    user.last_seen_at = now or datetime.utcnow()
+    db.session.commit()
+
+
 # last_seen_at arrived with migration 0c7843c6ffd3 (created 2026-08-28,
 # deployed the next day); use of an account before that left no record.
 LAST_SEEN_SINCE = datetime(2026, 8, 29)
@@ -110,8 +127,9 @@ def sign_in_status(user):
 
     "signed-in": a last-seen or a terms acceptance is on record.
     "never": neither, and the account postdates the last-seen record, so
-    any sign-in would have been recorded (X logins stamp it; every app
-    request does too).
+    any sign-in would have been recorded (every sign-in commits it before
+    its session starts, ``record_sign_in``; every app request writes it
+    too).
     "unknown": neither, but the account predates the record — an early X
     signup who never accepted the terms looks exactly like a placeholder
     here. Callers must not treat it as one."""

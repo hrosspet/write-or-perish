@@ -685,7 +685,8 @@ def test_the_state_is_kept_in_redis_when_it_answers(lock, monkeypatch):
         "first_run_at": 1000, "last_success_at": 1000 + DAY,
         "failure_emailed_at": 0, "web_findings": [],
         "web_first_run_at": 1000, "web_last_success_at": 1000 + DAY,
-        "web_failure_emailed_at": 0}
+        "web_failure_emailed_at": 0, "build_malicious": [],
+        "build_malicious_emailed_at": 0}
 
 
 def test_more_pages_of_advisories_are_read():
@@ -1060,7 +1061,7 @@ def test_build_tooling_advisories_alone_send_no_email(lock):
                              "build_checked": 6, "findings": 0,
                              "build_advisories": 3, "build_packages": 2}
     # They change, and a week passes: still nothing.
-    osv.npm[("deep-build", "1.0.0")] = ["MAL-test-0304"]
+    osv.npm[("deep-build", "1.0.0")] = ["GHSA-test-0304"]
     assert run(lock, osv, send, 1000 + DAY)["emailed"] is None
     del osv.npm[("build-only", "1.0.0")]
     assert run(lock, osv, send, 1000 + 8 * DAY)["emailed"] is None
@@ -1068,6 +1069,121 @@ def test_build_tooling_advisories_alone_send_no_email(lock):
     # No advisory's details are read for them.
     assert not osv.gets
     assert dc.load_state(cfg())["web_findings"] == []
+
+
+# A malicious package in the build tooling (the first-visit stories,
+# 2026-12-14): an email of its own, naming it.
+
+def test_a_malicious_package_in_the_build_tooling_has_an_email_of_its_own(
+        lock):
+    osv = FakeOSV(npm={("build-only", "1.0.0"): ["GHSA-test-0301"],
+                       ("deep-build", "1.0.0"): ["MAL-test-0304"]})
+    send = MagicMock()
+    result = run(lock, osv, send, 1000)
+    assert result["emailed"] == "malicious"
+    send.assert_called_once()
+    kw = send.call_args.kwargs
+    assert kw["to_email"] == "ops@example.com"
+    assert kw["subject"] == ("A package in the web app's build tooling is "
+                             "reported as malicious")
+    assert kw["heading"] == "A malicious package in the build tooling"
+    body = "\n\n".join(kw["paragraphs"])
+    assert ("found a report of a malicious package in the build tooling "
+            "(react-scripts, the test libraries and the packages only they "
+            "bring in; 6 checked):\n- deep-build@1.0.0 MAL-test-0304 "
+            "https://osv.dev/vulnerability/MAL-test-0304") in body
+    assert "do not wait for a routine update" in body
+    assert "flask dependency-check --build-tooling" in body
+    # The other build tooling advisory stays out of it, and no details are
+    # read.
+    assert "build-only" not in body and "GHSA-test-0301" not in body
+    assert not osv.gets
+    # The findings email's state is untouched.
+    state = dc.load_state(cfg())
+    assert state["web_findings"] == []
+    assert state["build_malicious"] == ["deep-build@1.0.0 MAL-test-0304"]
+    # Not again the next day; a reminder after a week.
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] is None
+    assert run(lock, osv, send, 1000 + 7 * DAY)["emailed"] == "malicious"
+    assert send.call_args.kwargs["subject"].startswith("Reminder: ")
+    assert ("This is the weekly reminder: nothing has changed since the "
+            "email of 1970-01-01.") in send.call_args.kwargs["paragraphs"][0]
+    # Gone: nothing is sent. Back: new again.
+    send.reset_mock()
+    del osv.npm[("deep-build", "1.0.0")]
+    assert run(lock, osv, send, 1000 + 8 * DAY)["emailed"] is None
+    assert dc.load_state(cfg())["build_malicious"] == []
+    osv.npm[("deep-build", "1.0.0")] = ["MAL-test-0304"]
+    assert run(lock, osv, send, 1000 + 9 * DAY)["emailed"] == "malicious"
+    assert not send.call_args.kwargs["subject"].startswith("Reminder")
+
+
+def test_a_malicious_report_beside_a_finding_sends_both_emails(lock):
+    osv = FakeOSV({("alpha-pkg", "1.0.0"): ["GHSA-test-0001"]},
+                  npm={("util-x", "0.9.0"): ["MAL-test-0305"],
+                       ("build-only", "1.0.0"): ["MAL-test-0306"]})
+    send = MagicMock()
+    assert run(lock, osv, send, 1000)["emailed"] == "findings+malicious"
+    subjects = [c.kwargs["subject"] for c in send.call_args_list]
+    assert subjects[1] == ("2 packages in the web app's build tooling are "
+                           "reported as malicious")
+    findings = "\n\n".join(send.call_args_list[0].kwargs["paragraphs"])
+    assert "2 of them reports of a malicious package, which has an email " \
+           "of its own" in findings
+    assert "MAL-test-0305" not in findings
+
+
+def test_no_malicious_email_off_production(lock):
+    osv = FakeOSV(npm={("deep-build", "1.0.0"): ["MAL-test-0304"]})
+    send = MagicMock()
+    assert run(lock, osv, send, 1000, config=cfg(
+        FRONTEND_URL="https://staging.loore.org"))["status"] == \
+        "not_configured"
+    assert run(lock, osv, send, 1000, config=cfg(
+        SPEND_ALERT_EMAIL=""))["status"] == "not_configured"
+    send.assert_not_called()
+
+
+def test_a_failed_malicious_email_is_sent_again_the_next_day(lock):
+    osv = FakeOSV(npm={("deep-build", "1.0.0"): ["MAL-test-0304"]})
+    send = MagicMock(side_effect=RuntimeError("relay down"))
+    assert run(lock, osv, send, 1000)["status"] == "email_failed"
+    assert dc.load_state(cfg())["build_malicious"] == []
+    send = MagicMock()
+    assert run(lock, osv, send, 1000 + DAY)["emailed"] == "malicious"
+
+
+def test_the_test_libraries_count_as_build_tooling():
+    package = {"dependencies": {
+        "app-lib": "^1.0.0", "react-scripts": "5.0.1",
+        "@testing-library/dom": "^10.4.0",
+        "@testing-library/jest-dom": "^6.6.3",
+        "@testing-library/react": "^16.2.0",
+        "@testing-library/user-event": "^13.5.0"}}
+    lock = {"packages": {
+        "": {"name": "frontend", "dependencies": package["dependencies"]},
+        "node_modules/app-lib": _pkg("1.0.0", dependencies={
+            "shared-dep": "^2.0.0"}),
+        "node_modules/react-scripts": _pkg("5.0.1"),
+        "node_modules/@testing-library/dom": _pkg("10.4.0", dependencies={
+            "aria-query": "^5.0.0"}),
+        "node_modules/@testing-library/jest-dom": _pkg("6.6.3"),
+        "node_modules/@testing-library/react": _pkg("16.2.0", dependencies={
+            "shared-dep": "^2.0.0"},
+            peerDependencies={"@testing-library/dom": "^10.0.0"}),
+        "node_modules/@testing-library/user-event": _pkg("13.5.0"),
+        "node_modules/aria-query": _pkg("5.3.0"),
+        "node_modules/shared-dep": _pkg("2.0.0"),
+    }}
+    web = npm_lock.parse(package, lock)
+    assert web.shipped == [("app-lib", "1.0.0"), ("shared-dep", "2.0.0")]
+    assert web.build == [
+        ("@testing-library/dom", "10.4.0"),
+        ("@testing-library/jest-dom", "6.6.3"),
+        ("@testing-library/react", "16.2.0"),
+        ("@testing-library/user-event", "13.5.0"),
+        ("aria-query", "5.3.0"), ("react-scripts", "5.0.1")]
+    assert web.direct == frozenset({"app-lib"})
 
 
 def test_the_build_tooling_line_goes_with_an_email_sent_for_another_reason(
@@ -1078,12 +1194,15 @@ def test_the_build_tooling_line_goes_with_an_email_sent_for_another_reason(
                                              "MAL-test-0304"]})
     send = MagicMock()
     run(lock, osv, send, 1000)
-    body = "\n\n".join(send.call_args.kwargs["paragraphs"])
-    assert ("Build tooling of the web app (react-scripts and the packages "
-            "only it brings in; 6 checked): 2 advisories for 2 packages, 1 "
-            "of them a report of a malicious package (see the runbook). They "
-            "matter only while the web app is built, and send no email by "
-            "themselves.") in body
+    # The findings email, then the malicious package's own.
+    assert send.call_count == 2
+    body = "\n\n".join(send.call_args_list[0].kwargs["paragraphs"])
+    assert ("Build tooling of the web app (react-scripts, the test "
+            "libraries and the packages only they bring in; 6 checked): 2 "
+            "advisories for 2 packages, 1 of them a report of a malicious "
+            "package, which has an email of its own (see the runbook). The "
+            "others matter only while the web app is built, and send no "
+            "email by themselves.") in body
     # One line: no build tooling package or advisory is named.
     for name in ("build-only", "util-x", "GHSA-test-0301", "MAL-test-0304"):
         assert name not in body
@@ -1404,8 +1523,9 @@ def test_cli_prints_both_parts(lock, monkeypatch):
            "package(s):" in out
     assert "- util-x 1.5.0" in out
     assert "  It ships with the app's dependency app-lib." in out
-    assert ("Build tooling of the web app (react-scripts and the packages "
-            "only it brings in; 6 checked): 1 advisory for 1 package.") in out
+    assert ("Build tooling of the web app (react-scripts, the test "
+            "libraries and the packages only they bring in; 6 checked): 1 "
+            "advisory for 1 package.") in out
     assert "build-only" not in out and "GHSA-test-0301" not in out
     assert "What to do: docs/RUNBOOKS.md" in out
     assert len(osv.gets) == 1

@@ -52,6 +52,12 @@ EXPECTED_OPEN = {
     # Its own data as a file (Peter, 2026-11-13: "yes, Ben should be able
     # to export"): test_not_let_in_recording_and_export.
     ("GET", "/api/export/threads"),
+    # The public pricing page's numbers: the same for everyone
+    # (test_public_pricing).
+    ("GET", "/api/pricing"),
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording): the same for everyone (test_public_status).
+    ("GET", "/api/public/status"),
 }
 OPEN_PREFIXES = ("/api/billing", "/api/terms", "/api/webhooks",
                  "/api/health", "/api/ready", "/api/live")
@@ -313,10 +319,15 @@ EXPECTED_OTHER_RULES = {
     ("POST", "/auth/magic-link/switch/cancel"),
     # Sign out everywhere (A.153): open to every account, as Logout.
     ("POST", "/auth/sign-out-everywhere"),
+    # The review sign-in (A.204): a sign-in, before any session; 404
+    # while REVIEW_SIGNIN_ENABLED is off.
+    ("GET", "/auth/review-sign-in"), ("POST", "/auth/review-sign-in"),
     ("GET", "/landing"), ("GET", "/login"), ("GET", "/node/<int:node_id>"),
     # A letter's page, its head for messengers (first letters): the web
     # app's page, no account needed.
     ("GET", "/invitation/<code>"),
+    # The prices' title for a shared link (the web app's page).
+    ("GET", "/pricing"),
     ("GET", "/ready"), ("GET", "/sitemap.xml"),
     ("GET", "/static/<path:filename>"), ("GET", "/vision"),
     ("GET", "/why-loore"),

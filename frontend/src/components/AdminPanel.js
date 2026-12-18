@@ -13,6 +13,7 @@ import Switch from "./Switch";
 import api from "../api";
 import { formatDate, formatDateTime } from "../utils/date";
 import { useUser } from "../contexts/UserContext";
+import { paymentsOpen } from "../utils/subscription";
 import AdminSubscriptions from "./AdminSubscriptions";
 import ActivityStrip from "./ActivityStrip";
 
@@ -688,7 +689,9 @@ function AdminPanel() {
   const cohortsOn = !!userCtx?.user && "cohort" in userCtx.user;
   const tabs = [
     ...ADMIN_TABS,
-    ...(userCtx?.user?.payments_enabled ? [SUBSCRIPTIONS_TAB] : []),
+    // Subscriptions, discount codes and referrals live at the payment
+    // provider: only while a payment can be taken (payments_open).
+    ...(paymentsOpen(userCtx?.user) ? [SUBSCRIPTIONS_TAB] : []),
     ...(cohortsOn ? [COHORTS_TAB] : []),
   ];
   const { tab: tabParam } = useParams();
@@ -699,8 +702,9 @@ function AdminPanel() {
   const openTab = (key) => {
     if (tabParam !== key) navigate(adminTabPath(key));
   };
-  // Payments on (#697): nobody waits for approval, and the Users tab's
-  // switch blocks and unblocks.
+  // Payments on (#697), or the Beta's rules before the payment provider is
+  // live (payments_enabled says the rules apply): nobody waits for
+  // approval, and the Users tab's switch blocks and unblocks.
   const letInWithoutApproval = !!userCtx?.user?.payments_enabled;
   const [users, setUsers] = useState([]);
   const [allowedPlans, setAllowedPlans] = useState([]);
@@ -1247,7 +1251,7 @@ function AdminPanel() {
         `Whitelisted @${u.username} as ${who}, X id ${u.twitter_id} (${source}); `
         + (u.approved
           // Payments on (#697): whitelisting is the approval.
-          ? "ready at their first sign-in, at the trial step."
+          ? "ready at their first sign-in."
           : "unapproved until you approve them.")
       );
       fetchUsers();
@@ -1490,7 +1494,7 @@ function AdminPanel() {
                 ${(u.current_month_spending_usd || 0).toFixed(2)}
                 {u.spend_period_start && (
                   <span
-                    title={`Counted against the limit in the paid period since ${new Date(u.spend_period_start).toLocaleDateString()}`}
+                    title={`Counted against the limit in the paid period since ${formatDate(u.spend_period_start, { relative: false })}`}
                     style={{ color: "var(--text-muted)", marginLeft: "6px", fontSize: "0.85em" }}
                   >
                     (period ${(u.spend_period_usd || 0).toFixed(2)})

@@ -4,7 +4,17 @@ import Fade from "../utils/Fade";
 import ImportData from "../components/ImportData";
 import CtaButton from "../components/CtaButton";
 import PrefillConsentCard from "../components/PrefillConsentCard";
-import { WELCOME_QUESTION } from "../utils/entryPrompt";
+import { welcomeQuestion } from "../utils/entryPrompt";
+import { useUser } from "../contexts/UserContext";
+
+// The greeting's sentence; with the Beta's wording (BETA_WORDING, the
+// signed-in user's `beta_wording`) it says Beta instead of alpha. The
+// iPhone's Welcome says the same (WelcomeView.introText).
+export function welcomeIntro(betaWording) {
+  return betaWording
+    ? "You're one of the first people here. Loore is in Beta — still changing. Your experience and your feedback shape what Loore becomes."
+    : "You're one of the first people here. This is an alpha — things are raw, evolving, alive. Your experience and your feedback shape what Loore becomes.";
+}
 
 const importButtonStyle = {
   display: "inline-flex", alignItems: "center", gap: "0.4rem",
@@ -20,6 +30,8 @@ const importButtonHoverStyle = {
 };
 
 export default function WelcomePage() {
+  const user = useUser()?.user;
+  const beta = user?.beta_wording === true;
   return (
     <div style={{ padding: "0 2rem" }}>
       {/* Hero welcome. Natural height, not a vh-tall centred box: the page
@@ -54,9 +66,7 @@ export default function WelcomePage() {
             lineHeight: 1.8, color: "var(--text-secondary)", maxWidth: 500,
             margin: 0,
           }}>
-            You're one of the first people here. This is an alpha —
-            things are raw, evolving, alive. Your experience and your
-            feedback shape what Loore becomes.
+            {welcomeIntro(beta)}
           </p>
         </Fade>
       </div>
@@ -85,8 +95,9 @@ export default function WelcomePage() {
         </Fade>
       </div>
 
-      {/* Second touch for the tweets opt-in — only for X-login users who
-          never answered on /beta-thank-you. Renders null otherwise. Above
+      {/* Second touch for the tweets opt-in (A.202: only when Loore found
+          the tweets) — only for X-login users who never answered on
+          /beta-thank-you. Renders null otherwise. Above
           Reflect for the same reason as the import strip: this is the last
           place the app asks. */}
       <div style={{ maxWidth: 580, margin: "0 auto" }}>
@@ -123,7 +134,7 @@ export default function WelcomePage() {
               color: "var(--text-primary)", maxWidth: 440, margin: "0 auto 1.8rem",
               position: "relative",
             }}>
-              {WELCOME_QUESTION}
+              {welcomeQuestion(user)}
             </p>
             {/* The homepage's voice / text modes are the first-entry
                 experience; the full entry editor is too much at this point. */}

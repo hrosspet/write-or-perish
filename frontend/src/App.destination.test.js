@@ -24,6 +24,9 @@ jest.mock('./contexts/UserContext', () => {
     useUser: () => ({
       user: useSyncExternalStore(subscribe, () => mockUser),
       loading: false, setUser, markHasOwnEntries: () => {},
+      // Reading the user again after the terms: the account as the test
+      // set it (the server would answer the same here).
+      reloadUser: () => Promise.resolve(),
     }),
   };
 });
@@ -367,5 +370,18 @@ test('a letter kept by an earlier load is forgotten when the person is on it', (
   window.sessionStorage.setItem(KEY, JSON.stringify(
     { path: '/invitation/abc', load: 'an-earlier-load', at: Date.now() }));
   renderAt('/invitation/abc');
+  expect(kept()).toBeNull();
+});
+
+// The public prices (/pricing) are shown without the app around them too.
+test('an arrival on the prices is forgotten there, so the next load is not sent back to them', () => {
+  mockUser = { id: 1, approved: true, accepted_terms_at: 'x', has_own_entries: true };
+  const first = renderAt('/pricing');
+  expect(where()).toBe('/pricing');
+  expect(kept()).toBeNull();
+  first.unmount();
+  window.sessionStorage.setItem(KEY, JSON.stringify(
+    { path: '/pricing', load: 'an-earlier-load', at: Date.now() }));
+  renderAt('/pricing');
   expect(kept()).toBeNull();
 });

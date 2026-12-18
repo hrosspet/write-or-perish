@@ -200,7 +200,7 @@ def _confirm(client, files, **kw):
 
 # --- Analyze + confirm: own writing ------------------------------------------
 
-def test_outline_becomes_chapters(client):
+def test_outline_becomes_headings_in_one_entry(client):
     r = _analyze(client, "Paper.pdf", _paper())
     assert r.status_code == 200, r.get_json()
     f = r.get_json()["files"][0]
@@ -216,19 +216,16 @@ def test_outline_becomes_chapters(client):
     assert content.count("Method") == 1
     assert "## Results" in content
 
+    # One file = one entry (Peter, 2026-12-15): the chapters are headings
+    # inside it, in order.
     r = _confirm(client, [f], whose_writing="mine")
     assert r.status_code == 201
-    nodes = Node.query.order_by(Node.id).all()
-    assert len(nodes) == 4  # title page text (with the file name) + 3
-    assert nodes[0].get_content().startswith("# Paper\n\nA Study of Things")
-    assert nodes[1].get_content().startswith("## Introduction")
-    assert nodes[2].get_content().startswith("## Method\n\nmethod the quick")
-    assert nodes[3].get_content().startswith("## Results")
-    for a, b in zip(nodes, nodes[1:]):
-        assert b.parent_id == a.id
-    assert all(n.origin == "pdf" for n in nodes)
-    assert all(n.user_id == n.human_owner_id for n in nodes)
-    assert nodes[1].created_at.year == 2021
+    node = Node.query.one()
+    assert r.get_json()["entry_id"] == node.id
+    assert node.get_content() == f"# Paper\n\n{content}"
+    assert node.parent_id is None and node.split_item is None
+    assert node.origin == "pdf" and node.user_id == node.human_owner_id
+    assert node.created_at.year == 2021
     assert ExternalItem.query.count() == 0
 
 
@@ -589,8 +586,9 @@ def test_confirm_requires_whose_writing(client):
 
 
 def test_someone_elses_writing_saved_as_reference(client):
-    # With "External references" off (the default): the Import page's PDF
-    # card saves a reference whatever the switch says.
+    # With "External references" off (the column's default): the PDF
+    # upload, which the PDF part of References' "Save a reference" dialog
+    # makes, saves a reference whatever the switch says.
     assert User.query.one().external_content_enabled is False
     f = _analyze(client, "2101.00001v2.pdf", _paper()).get_json()["files"][0]
     assert f["reference"] == {
@@ -835,9 +833,9 @@ def test_child_output_is_read_up_to_a_cap(client, monkeypatch, tmp_path):
     assert r.get_json()["error"] == pdf_import.MSG_TOO_BIG
 
 
-def test_mine_never_makes_more_entries_than_the_chapter_cap(client):
-    # A confirm request carries its own text; a PDF's is split into at
-    # most MAX_CHAPTERS chapters, else by size.
+def test_mine_is_one_entry_whatever_its_headings(client):
+    # A confirm request carries its own text; a PDF's is one entry, split
+    # only by size.
     content = "\n\n".join(f"## C{i}\n\ntext {i}"
                           for i in range(worker.MAX_CHAPTERS + 5))
     f = {"name": "x.pdf", "filename_without_ext": "x", "content": content,
@@ -886,11 +884,9 @@ def test_chapter_without_text_shares_the_next_heading(client):
     assert "## Part One — Chapter 1\n\nc1 the quick" in f["content"]
     assert f["content"].endswith("c2 ends here.\n\nAfterword")
     _confirm(client, [f], whose_writing="mine")
-    nodes = Node.query.order_by(Node.id).all()
-    assert len(nodes) == 3
-    for n in nodes:
-        lines = [x for x in n.get_content().split("\n") if x.strip()]
-        assert len(lines) > 1 and not lines[-1].startswith("#")
+    node = Node.query.one()
+    lines = [x for x in node.get_content().split("\n") if x.strip()]
+    assert not lines[-1].startswith("#")
 
 
 def test_temp_file_removed_after_success_and_timeout(client, monkeypatch,
@@ -980,6 +976,7 @@ def test_zip_of_many_pdfs_says_it_once(client):
 
 
 def test_other_extensions_still_rejected(client):
-    r = _analyze(client, "notes.txt", b"hello")
+    r = _analyze(client, "notes.rtf", b"hello")
     assert r.status_code == 400
-    assert r.get_json()["error"] == "File must be a .zip, .docx or .pdf file"
+    assert r.get_json()["error"] == \
+        "File must be a .zip, .md, .txt, .docx or .pdf file"

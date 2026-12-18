@@ -89,13 +89,17 @@ test('payments on: Account shows the Subscription section', async () => {
   await screen.findByText('Standard');
 });
 
-test('the Subscribe view: levels, trial, the lower price line', async () => {
-  renderSection(sub());
+test('the Subscribe view: levels, no trial days, the lower price line', async () => {
+  // No card trial (Peter, 2026-12-14): the first payment is due at
+  // checkout; a trial_available left by an older server is not read.
+  renderSection(sub({ state: 'none' }));
   expect(await screen.findByText('Standard')).toBeInTheDocument();
   expect(screen.getByText('Supporter')).toBeInTheDocument();
   expect(screen.getByText(/\$30 a month/)).toBeInTheDocument();
   expect(screen.getByText(/\$99 a month/)).toBeInTheDocument();
-  expect(screen.getByText(/The first 14 days are free/)).toBeInTheDocument();
+  expect(screen.getByText('The first payment is due at checkout.')).toBeInTheDocument();
+  expect(screen.queryByText(/days are free/)).toBeNull();
+  expect(screen.queryByText(/card is charged/)).toBeNull();
   expect(screen.getByText(
     'Need a lower price? Write to info@loore.org for a code. No proof needed.',
   )).toBeInTheDocument();

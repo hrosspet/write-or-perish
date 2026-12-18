@@ -98,6 +98,8 @@ class _ScriptedProvider:
             # #348: the baseline response id sent for cache diagnostics.
             "cache_comparison_response_id": kwargs.get(
                 "cache_comparison_response_id"),
+            # The output cap asked for (None: the model's default).
+            "max_tokens": kwargs.get("max_tokens"),
         })
         nxt = cls.responses.pop(0)
         # A queued Exception is raised (e.g. to drive a PromptTooLong on the
@@ -1076,6 +1078,12 @@ def test_archive_search_sends_nothing_for_an_account_set_to_none(
 
     alice, system, user_node, llm_node = _build_chain("textmode")
     alice.default_ai_usage = "none"
+    # A reply for such an account no longer starts (Peter, 2026-12-14): this
+    # is one that passed its start check and read its thread before the
+    # account was set to None.
+    from backend.utils import llm_nodes, privacy
+    monkeypatch.setattr(llm_nodes, "account_allows_requests", lambda _u: True)
+    monkeypatch.setattr(privacy, "owners_without_ai", lambda _ids: set())
     archive = Node(user_id=alice.id, human_owner_id=alice.id,
                    node_type="text", privacy_level="private", ai_usage="chat")
     archive.set_content("AN OUT-OF-CHAIN ENTRY about zen.")

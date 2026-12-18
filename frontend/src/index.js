@@ -24,7 +24,12 @@ const container = document.getElementById("root");
 const root = createRoot(container);
 root.render(
   <React.StrictMode>
-    <BrowserRouter>
+    {/* useTransitions={false}: an address change renders in the same commit
+        as the state set next to it, as before React Router 7. Otherwise the
+        page being left renders once more as "not moving" and its reply
+        handling can navigate over the person's click (useNodePrefetch,
+        NodeDetail). */}
+    <BrowserRouter useTransitions={false}>
       <ThemeProvider>
         <UserProvider>
           <ToastProvider>

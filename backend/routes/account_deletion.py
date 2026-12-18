@@ -222,9 +222,11 @@ def restore():
     # signed in to leaves "alpha" before the sign-in is recorded.
     from backend.utils.prepared_accounts import leave_alpha_at_sign_in
     leave_alpha_at_sign_in(user)
+    # As at every sign-in: recorded before the session starts
+    # (activity.record_sign_in).
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
     login_user(user, remember=True)
-    from backend.utils.activity import touch_last_seen
-    touch_last_seen(user, None)
     nxt = offer.get("next")
     from backend.routes.auth import is_safe_redirect_url
     return jsonify({"status": "restored",

@@ -113,6 +113,14 @@ TASK_QUEUES = {
     # be waiting for ("Preparing your starting point…"), at most 3 min.
     "backend.tasks.prefill_bundles.merge_prefill_profile": _B,
     "backend.tasks.prefill_bundles.resume_stalled_bundle_loads": _B,
+    # Before a person is asked whether to fill their account from their
+    # tweets (A.202): whether a bundle or the Community Archive has them
+    # (a manifest, a row of the cached export, or one API request). The
+    # flow waits for it a few seconds at most.
+    "backend.tasks.prefill_offer.check_prefill_material": _B,
+    # After their Yes, without a bundle: their tweets from the archive, a
+    # pre-fill a person waits for ("Preparing your starting point…").
+    "backend.tasks.prefill_offer.fill_from_archive": _B,
     "backend.tasks.imports.refresh_community_archive_snapshot": _B,
     "backend.tasks.external_sync.fetch_community_archive": _B,
     "backend.tasks.external_sync.sync_twitter_bookmarks": _B,

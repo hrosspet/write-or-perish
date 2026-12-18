@@ -60,6 +60,15 @@ test.each([[true, 'both'], [false, 'one']])(
     expect(screen.queryByRole('option', { name: 'Not answered yet' })).toBeNull();
   });
 
+test('an Anthropic account is told what still uses OpenAI, an OpenAI account is not', () => {
+  const sentence = 'Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model.';
+  const { unmount } = renderPage({ profile_both_providers: false });
+  expect(screen.getByText(sentence)).toBeInTheDocument();
+  unmount();
+  renderPage({ profile_both_providers: false, profile_provider: 'openai' });
+  expect(screen.queryByText(sentence)).toBeNull();
+});
+
 test('an OpenAI user is offered OpenAI only', () => {
   renderPage({ profile_both_providers: false, profile_provider: 'openai' });
   expect(screen.getByRole('option', { name: 'OpenAI only' })).toBeInTheDocument();

@@ -109,8 +109,8 @@ def main():
 
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed (the task would refuse it too).
-        from backend.utils.recording_ai_usage import may_transcribe
-        if not may_transcribe(node.ai_usage):
+        from backend.utils.recording_ai_usage import node_may_transcribe
+        if not node_may_transcribe(node):
             print("\nError: AI usage for this entry is None; not transcribed")
             sys.exit(1)
 

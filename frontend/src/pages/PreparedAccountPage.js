@@ -78,8 +78,10 @@ export function thisAccountText(q) {
   if (q.email_moves) {
     parts.push(`From then on, ${q.email} signs in to the prepared account.`);
   }
+  // A trial started here before 2026-12-14 (no checkout carries trial
+  // days since: Peter, "we decided against card before the free period").
   if (q.trial_ends) {
-    parts.push("The trial you started here ends now, with nothing charged, and the prepared account can start its own trial with the same card.");
+    parts.push("The trial you started here ends now, with nothing charged.");
   }
   return parts.join(" ");
 }
