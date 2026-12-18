@@ -20,15 +20,6 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
-<!-- id: loore-clipper-chrome-web-store -->
-## 2026-12-18 — Loore Clipper: save the page you are reading, from Chrome
-
-The Loore Clipper is now in the Chrome Web Store. It is a small extension for Chrome: on any page, press its button or its key, and the page's text is saved to your References in Loore. [Get the Loore Clipper](https://chromewebstore.google.com/detail/loore-clipper/bnpodlppgfeghdmoobdnflajleeibgem)
-
-To set it up, install it, click its button and press Connect. If References are switched off for your account, the Connect page asks whether to switch them on.
-
-What you save is in the menu under References. What the clipper reads and sends is described on [its privacy page](/clipper-privacy).
-
 <!-- id: gpt-6-astra-sol-retired -->
 ## 2026-11-24 — GPT-6 Astra and GPT-6 Sol are replaced by their 6.2 versions
 
