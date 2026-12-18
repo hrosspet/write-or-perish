@@ -160,15 +160,31 @@ def _importable(row):
     return bool(text.strip()) and len(text) <= NODE_CHAR_CAP
 
 
-def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
+def _tweet_number(row):
+    """A compact row's tweet id as a number, or None."""
+    try:
+        return int(row["id_str"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS,
+                    read_through=None):
     """Read the X account *x_id*'s tweets from the archive, newest first.
 
     Stops at the timeline's end ("end"); at the first page on which every
     tweet that would become an entry, original or reply, is in
-    *known_keys* (known_tweet_keys) and at least one of them is a reply
-    ("known_page"); or after *max_tweets* tweets ("cap", when more pages
-    follow). Retweets and tweets without text never become entries and
-    prove nothing.
+    *known_keys* (known_tweet_keys) and at least one of them is a reply,
+    or every one of them is at or below *read_through* ("known_page"); or
+    after *max_tweets* tweets ("cap", when more pages follow). Retweets
+    and tweets without text never become entries and prove nothing.
+
+    *read_through*: the newest tweet id of an earlier fetch of this X
+    account that was read to a proven end and imported (the account's
+    ``own_tweets_read``, record_full_read), or None. Every tweet up to it
+    is an entry, replies included, so a page all held below it needs no
+    reply to prove it: an account with no replies at all is read to the
+    end once, then stops at its first held page.
 
     Why a reply (Peter, 2026-12-18: the import always includes replies):
     a held page tells that the read which brought its tweets in covered
@@ -185,8 +201,11 @@ def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
     prove nothing. ``on_page(read)`` after each page.
 
     Returns {"rows": compact rows, each tweet once, "retweets": n,
-    "read": tweets read, "requests": pages asked for, "stopped": reason}.
-    Raises the archive's errors (no key, no answer) as they come."""
+    "read": tweets read, "requests": pages asked for, "stopped": reason,
+    "newest": the newest tweet id read (int) or None, "complete": whether
+    the read ended at a proven point (false only when the request limit
+    cut it short, on pages of withdrawn tweets)}. Raises the archive's
+    errors (no key, no answer) as they come."""
     from backend.utils import community_archive as ca
     ca.require_key()
     limit = max(1, min(ca.V1_TWEET_PAGE_LIMIT, int(max_tweets)))
@@ -194,45 +213,62 @@ def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
     # the cap needs is the most one read asks for.
     max_requests = 2 * -(-int(max_tweets) // limit)
     rows, seen = [], set()
-    retweets = read = requests = 0
+    state = {"retweets": 0, "read": 0, "newest": None}
+    requests = 0
     cursor = None
     while True:
         page, cursor = ca.v1_account_tweets_page(
             x_id, cursor=cursor, order="desc", limit=limit)
         requests += 1
-        # Tweets that would become entries, those already held, and the
-        # held replies among them.
-        importable = held = held_replies = 0
-        for raw in page:
-            tweet_id = str(raw.get("tweet_id") or "")
-            if not tweet_id or tweet_id in seen:
-                continue
-            seen.add(tweet_id)
-            read += 1
-            row = _compact(raw)
-            if row is None:
-                retweets += 1
-                continue
-            rows.append(row)
-            if not _importable(row):
-                continue
-            importable += 1
-            if f"twitter:{row['id_str']}" in known_keys:
-                held += 1
-                held_replies += bool(row["is_reply"])
+        importable, held, held_replies, above = _tally_page(
+            page, seen, rows, state, known_keys, read_through)
         if on_page:
-            on_page(read)
+            on_page(state["read"])
         if not cursor:
             stopped = "end"
             break
-        if importable and held == importable and held_replies:
+        if importable and held == importable and (held_replies or not above):
             stopped = "known_page"
             break
-        if read >= max_tweets or requests >= max_requests:
+        if state["read"] >= max_tweets or requests >= max_requests:
             stopped = "cap"
             break
-    return {"rows": rows, "retweets": retweets, "read": read,
-            "requests": requests, "stopped": stopped}
+    return {"rows": rows, "retweets": state["retweets"], "read": state["read"],
+            "requests": requests, "stopped": stopped,
+            "newest": state["newest"],
+            "complete": stopped != "cap" or state["read"] >= max_tweets}
+
+
+def _tally_page(page, seen, rows, state, known_keys, read_through):
+    """Take one page of the read: each new tweet into *seen* and *state*
+    (tweets read, retweets, the newest id), each of the person's own into
+    *rows*. Returns, of the tweets that would become entries: how many,
+    how many are held, the held replies among them, and how many are
+    above *read_through* (all, without one)."""
+    importable = held = held_replies = above = 0
+    for raw in page:
+        tweet_id = str(raw.get("tweet_id") or "")
+        if not tweet_id or tweet_id in seen:
+            continue
+        seen.add(tweet_id)
+        state["read"] += 1
+        row = _compact(raw)
+        if row is None:
+            state["retweets"] += 1
+            continue
+        rows.append(row)
+        number = _tweet_number(row)
+        if number is not None:
+            state["newest"] = max(state["newest"] or number, number)
+        if not _importable(row):
+            continue
+        importable += 1
+        above += (read_through is None or number is None
+                  or number > read_through)
+        if f"twitter:{row['id_str']}" in known_keys:
+            held += 1
+            held_replies += bool(row["is_reply"])
+    return importable, held, held_replies, above
 
 
 def prefill_copies(user_id):
@@ -341,7 +377,8 @@ def analyze(user_id, on_page=None):
     known = known_tweet_keys(user_id)
     try:
         read = read_own_tweets(account["x_id"], known, on_page=on_page,
-                               max_tweets=MAX_TWEETS)
+                               max_tweets=MAX_TWEETS,
+                               read_through=_read_through(user, account))
     except (ca.CommunityArchiveError,) + _READ_ERRORS as e:
         from backend.utils.error_privacy import describe_exception
         log.warning("Own tweets from the Community Archive for user %s: %s",
@@ -355,7 +392,13 @@ def analyze(user_id, on_page=None):
     key_index, deleted_keys = _load_source_key_index(user_id)
     summary = summarize(rows, read["retweets"], key_index, deleted_keys,
                         prefill_copies(user_id))
-    token, _path = ta.stash_rows(user_id, rows, source=STASH_SOURCE)
+    # How the read went, for the import job: written to the account only
+    # once the import has finished (record_full_read).
+    token, _path = ta.stash_rows(user_id, rows, source=STASH_SOURCE, read={
+        "x_id": account["x_id"],
+        "through": str(read["newest"]) if read["newest"] is not None else None,
+        "complete": read["complete"],
+    })
     # One analyzed archive waiting per account, as after an X archive.
     ta.drop_other_stashes(user_id, keep=token)
     log.info("Own tweets from the Community Archive for user %s: %d read in "
@@ -386,6 +429,47 @@ def analyze(user_id, on_page=None):
         "in_loore_original_count": summary["in_loore_count"],
     })
     return summary
+
+
+def _read_through(user, account):
+    """The newest tweet id of *user*'s last fetch of this X account that
+    was read to a proven end and imported (``User.own_tweets_read``), or
+    None: none recorded, or recorded for another X id."""
+    record = user.own_tweets_read
+    if not isinstance(record, dict) or record.get("x_id") != account["x_id"]:
+        return None
+    try:
+        return int(record["through"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def record_full_read(user_id, read):
+    """After the import of a fetch finished: when its read ended at a
+    proven point (*read*: the stash's read file, twitter_archive.stash_read),
+    every tweet of that X account up to its newest is now an entry,
+    replies included. Record it on the account (``User.own_tweets_read``)
+    so a later fetch can stop at a held page below it with or without a
+    reply. Never lowered for the same X id. Returns whether it recorded."""
+    from datetime import datetime
+    from backend.models import User
+    if not isinstance(read, dict) or read.get("complete") is not True:
+        return False
+    try:
+        through = int(read.get("through"))
+    except (TypeError, ValueError):
+        return False
+    x_id = read.get("x_id")
+    user = db.session.get(User, user_id)
+    if user is None or not isinstance(x_id, str):
+        return False
+    earlier = _read_through(user, {"x_id": x_id})
+    if earlier is not None:
+        through = max(through, earlier)
+    user.own_tweets_read = {"x_id": x_id, "through": str(through),
+                            "at": datetime.utcnow().isoformat()}
+    db.session.commit()
+    return True
 
 
 # ── The fetch's run lock (as routes/external's reference fetch) ───────────

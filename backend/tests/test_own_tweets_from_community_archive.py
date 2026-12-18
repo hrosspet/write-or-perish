@@ -388,9 +388,17 @@ def test_an_upload_without_replies_is_read_past_a_page_without_replies(
     _import(imports_mod, alice, result["import_token"])
     assert _entries(alice)["twitter:20"].get_content() == "a reply 20"
 
+    # The read reached the end and was imported: recorded, so the next
+    # fetch stops on the first page.
     again = _analyze(imports_mod, alice)
-    assert len(v1.requests) == 5
+    assert len(v1.requests) == 4
     assert (again["stopped"], again["new_count"]) == ("known_page", 0)
+    # Without the record, the held reply 20 stops it on the second page.
+    _db.session.refresh(alice)  # the import job wrote it in its own session
+    alice.own_tweets_read = None
+    _db.session.commit()
+    _analyze(imports_mod, alice)
+    assert len(v1.requests) == 6
 
 
 def test_an_upload_imported_again_with_replies_stops_at_its_first_reply(
@@ -409,8 +417,10 @@ def test_a_pre_fill_without_replies_first_and_second_fetch(
         app, v1, imports_mod):  # noqa: F811
     """A pre-fill made without replies holds tweets 1-8. The first fetch
     reads to the end and brings reply 20 in; its confirm takes over every
-    pre-fill copy, also ones it did not read, but the second fetch does not
-    count on that: it stops at the page with reply 20, which is held."""
+    pre-fill copy, also ones it did not read. The second fetch stops on the
+    first page because the first was read to the end and imported (the
+    account's record); without that record it does not count on the
+    take-over and stops at the page with reply 20, which is held."""
     alice = _person()
     alice.prefilled_handle = HANDLE
     _db.session.commit()
@@ -425,8 +435,14 @@ def test_a_pre_fill_without_replies_first_and_second_fetch(
     assert "twitter:20" in entries
 
     second = _analyze(imports_mod, alice)
-    assert len(v1.requests) == 5
+    assert len(v1.requests) == 4
     assert (second["stopped"], second["new_count"]) == ("known_page", 0)
+    _db.session.refresh(alice)  # the import job wrote it in its own session
+    alice.own_tweets_read = None
+    _db.session.commit()
+    third = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 6
+    assert (third["stopped"], third["new_count"]) == ("known_page", 0)
 
 
 def test_a_pre_fill_with_replies_stops_on_the_first_page(
@@ -443,17 +459,106 @@ def test_a_pre_fill_with_replies_stops_on_the_first_page(
     assert (result["stopped"], result["new_count"]) == ("known_page", 0)
 
 
-def test_an_account_without_replies_is_read_to_the_end_each_time(
+def test_without_the_record_an_account_without_replies_is_read_to_the_end(
         app, v1, imports_mod):  # noqa: F811
-    """The cost of the rule: no page shows a held reply, so Loore cannot
-    tell this account from one whose replies are missing, and reads it all
-    (at most to the cap) on every fetch."""
+    """Entries from before the record (or from another source): no page
+    shows a held reply, so Loore cannot tell this account from one whose
+    replies are missing, and reads it all (at most to the cap)."""
     alice = _person()
     _held(alice, range(1, 9), "import_ca")
     v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4], [3, 2, 1])]
     result = _analyze(imports_mod, alice)
     assert len(v1.requests) == 3
     assert (result["stopped"], result["new_count"]) == ("end", 0)
+
+
+# The account's record of a fetch read to a proven end and imported
+# (User.own_tweets_read; the coordinator, after the second review).
+
+def test_an_account_without_replies_is_read_to_the_end_once(
+        app, v1, imports_mod):  # noqa: F811
+    alice = _person()
+    v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4], [3, 2, 1])]
+    first = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 3
+    assert alice.own_tweets_read is None, "nothing before the import"
+    _import(imports_mod, alice, first["import_token"])
+    _db.session.refresh(alice)
+    assert {k: alice.own_tweets_read[k] for k in ("x_id", "through")} == {
+        "x_id": X_ID, "through": "8"}
+    second = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 4
+    assert (second["stopped"], second["new_count"]) == ("known_page", 0)
+
+
+def test_the_record_follows_each_fetch_and_is_never_lowered(
+        app, v1, imports_mod):  # noqa: F811
+    """A new tweet: the next fetch reads to the first page below the
+    record, imports it, and the record moves up to it."""
+    alice = _person()
+    v1.routes[TIMELINE] = [_timeline([5, 4], [3, 2, 1])]
+    _import(imports_mod, alice, _analyze(imports_mod, alice)["import_token"])
+    v1.routes[TIMELINE] = [_timeline([6, 5], [4, 3], [2, 1])]
+    second = _analyze(imports_mod, alice)
+    assert (second["stopped"], second["new_count"]) == ("known_page", 1)
+    _import(imports_mod, alice, second["import_token"])
+    _db.session.refresh(alice)
+    assert alice.own_tweets_read["through"] == "6"
+    assert own_tweets.record_full_read(
+        alice.id, {"x_id": X_ID, "through": "3", "complete": True})
+    assert alice.own_tweets_read["through"] == "6"
+
+
+def test_a_record_for_another_x_id_is_ignored(
+        app, v1, imports_mod):  # noqa: F811
+    alice = _person()
+    alice.own_tweets_read = {"x_id": "999", "through": "100"}
+    _db.session.commit()
+    _held(alice, range(1, 9), "import_ca")
+    v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4], [3, 2, 1])]
+    _analyze(imports_mod, alice)
+    assert len(v1.requests) == 3
+
+
+def test_no_record_after_a_read_that_failed(
+        app, v1, imports_mod):  # noqa: F811
+    alice = _person()
+    first_page = _timeline([8, 7, 6], [5, 4])
+    v1.routes[TIMELINE] = [first_page, V1Error(500, "internal")]
+    assert _failure(imports_mod, alice) == own_tweets.UNAVAILABLE_MESSAGE
+    _db.session.refresh(alice)
+    assert alice.own_tweets_read is None
+
+
+def test_no_record_after_a_read_cut_short(
+        app, v1, imports_mod, monkeypatch):  # noqa: F811
+    """Pages of withdrawn tweets use up the requests before the cap of
+    tweets: the read did not reach a proven point."""
+    alice = _person()
+    monkeypatch.setattr(own_tweets, "MAX_TWEETS", 4)
+    v1.routes[TIMELINE] = [_timeline([9], [], [1])]
+    summary = _analyze(imports_mod, alice)
+    assert (len(v1.requests), summary["stopped"]) == (2, "cap")
+    _import(imports_mod, alice, summary["import_token"])
+    _db.session.refresh(alice)
+    assert alice.own_tweets_read is None
+
+
+def test_no_record_after_an_import_that_failed(
+        app, v1, imports_mod, monkeypatch):  # noqa: F811
+    from backend.routes import import_data
+
+    def broken(*a, **kw):
+        raise RuntimeError("the import broke")
+
+    alice = _person()
+    v1.routes[TIMELINE] = [_timeline([2, 1])]
+    token = _analyze(imports_mod, alice)["import_token"]
+    monkeypatch.setattr(import_data, "create_twitter_nodes", broken)
+    with pytest.raises(RuntimeError):
+        _import(imports_mod, alice, token)
+    _db.session.refresh(alice)
+    assert alice.own_tweets_read is None
 
 
 def test_a_held_page_with_an_unheld_reply_does_not_stop_the_read(

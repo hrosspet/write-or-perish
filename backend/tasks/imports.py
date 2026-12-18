@@ -111,6 +111,10 @@ def _import_from_stash(update_state, user_id, token, options, lock):
                        or bool(options.get("include_replies", False)))
 
     total = ta.stash_count(path)
+    # How the read behind a fetched stash went (own_tweets.analyze); read
+    # before the stash goes.
+    read_info = (ta.stash_read(path) if provenance == PROVENANCE_IMPORT_CA
+                 else None)
     from backend.tasks.profile_batch import mark_import_activity
 
     def progress(done):
@@ -145,6 +149,15 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     finally:
         ta.stash_delete(path)
 
+    if read_info is not None:
+        # The import finished: every tweet the read covered is an entry,
+        # replies included. Recording it never fails the import.
+        try:
+            own_tweets.record_full_read(user_id, read_info)
+        except Exception as e:  # noqa: BLE001
+            db.session.rollback()
+            logger.warning("Own tweets read for user %s not recorded: %s",
+                           user_id, type(e).__name__)
     result["user_id"] = user_id
     if private_note:
         result["private_note"] = private_note

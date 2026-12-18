@@ -1608,6 +1608,9 @@ def _purge_user_content(user_id, dry_run, heartbeat, scope):
         for attr, value in PIPELINE_FLAG_RESETS.items():
             setattr(user, attr, value)
     user.prefilled_handle = None
+    # Says which tweets are entries (own_tweets.record_full_read): not
+    # after they are gone.
+    user.own_tweets_read = None
     _clear_dropped_description(user_id)
     db.session.commit()
     _drop_public_pages(user)

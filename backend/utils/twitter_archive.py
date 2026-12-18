@@ -352,16 +352,25 @@ _SOURCE_SUFFIX = ".source"
 _SOURCE_RE = re.compile(r"^[a-z_]{1,32}$")
 
 
-def stash_rows(user_id, rows, source=None):
+# How the read behind a fetched stash went (own_tweets.analyze): a small
+# JSON object next to it, written by the server only, which the import
+# job reads once the import has finished (own_tweets.record_full_read).
+_READ_SUFFIX = ".read"
+
+
+def stash_rows(user_id, rows, source=None, read=None):
     """Write *rows* (compact rows, already in import order) as a new stash
-    and, with *source*, the file that names where they came from. Returns
-    (token, path)."""
+    and, with *source*, the file that names where they came from; with
+    *read* (a dict of plain values), the file that says how the read went.
+    Returns (token, path)."""
     if source is not None and not _SOURCE_RE.match(source):
         raise ValueError(f"Bad stash source {source!r}")
     token, path = stash_new(user_id)
     # The source first: a stash never exists without it, even for a moment.
     if source is not None:
         pathlib.Path(str(path) + _SOURCE_SUFFIX).write_text(source)
+    if read is not None:
+        pathlib.Path(str(path) + _READ_SUFFIX).write_text(json.dumps(read))
     with open(path, "w", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False))
@@ -379,6 +388,16 @@ def stash_source(path):
     return text if _SOURCE_RE.match(text) else None
 
 
+def stash_read(path):
+    """The dict stash_rows wrote as *read*, or None (none written, or not
+    readable)."""
+    try:
+        value = json.loads(pathlib.Path(str(path) + _READ_SUFFIX).read_text())
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def stash_iter(path):
     """Yield rows from a stash file, one at a time."""
     with open(path, encoding="utf-8") as f:
@@ -394,8 +413,9 @@ def stash_count(path):
 
 
 def stash_delete(path):
-    """Remove a stash file and the file naming its source, if any."""
-    for name in (path, str(path) + _SOURCE_SUFFIX):
+    """Remove a stash file and the files naming its source and its read,
+    if any."""
+    for name in (path, str(path) + _SOURCE_SUFFIX, str(path) + _READ_SUFFIX):
         try:
             os.remove(name)
         except FileNotFoundError:
@@ -490,7 +510,7 @@ def sweep_expired(now=None):
         if not user_dir.is_dir():
             continue
         for pattern in ("*.jsonl", "*.jsonl.unsorted",
-                        "*.jsonl" + _SOURCE_SUFFIX):
+                        "*.jsonl" + _SOURCE_SUFFIX, "*.jsonl" + _READ_SUFFIX):
             for f in user_dir.glob(pattern):
                 try:
                     if now - f.stat().st_mtime > STASH_TTL_SECONDS:

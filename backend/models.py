@@ -473,6 +473,17 @@ class User(db.Model, UserMixin):
     # When Home first showed the notice that the account is new and empty
     # (A.202, utils/prefill_offer.empty_notice): it is shown once.
     empty_notice_seen_at = db.Column(db.DateTime, nullable=True)
+    # "Fetch my tweets" (A.184): the last fetch of the person's own tweets
+    # from the Community Archive that was read to a proven end (the
+    # timeline's end, the cap, or a page already held whose older replies
+    # are shown held) and whose import finished: {"x_id": the X account
+    # read, "through": the newest tweet id read, "at": UTC ISO time}. The
+    # import always includes replies, so every tweet of that X account up
+    # to "through" is an entry, replies included, and a later fetch stops
+    # at the first page all held at or below it, with or without a reply
+    # (utils/own_tweets.read_own_tweets). Ignored for another X id;
+    # cleared by a content purge. Ids only, no text.
+    own_tweets_read = db.Column(db.JSON, nullable=True)
     # When Home first told an account prepared ahead of its owner, whose
     # owner got no letter, that Loore started it from their public tweets
     # (Peter, 2026-12-15; utils/prefill_offer.prepared_notice): it is
