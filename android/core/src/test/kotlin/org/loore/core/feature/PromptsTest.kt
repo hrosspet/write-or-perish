@@ -23,6 +23,8 @@ class PromptsTest : StubbedAppTest() {
         assertTrue(prompts[0].defaultUpdated)
         assertEquals("edited manually", PromptDetailModel.label("user"))
         assertEquals("default", PromptDetailModel.label("default"))
+        // The first letters' reflection prompt as Loore made it for the person: their default.
+        assertEquals("default", PromptDetailModel.label("cohort"))
         assertEquals("reverted", PromptDetailModel.label("revert"))
         assertEquals("gpt-6", PromptDetailModel.label("gpt-6"))
     }
@@ -81,5 +83,42 @@ class PromptsTest : StubbedAppTest() {
         assertEquals("file default", source.loadContent(versions[1]))
         source.revert!!(versions[1])
         assertEquals("file default", model.state.value.prompt?.content)
+    }
+
+    /**
+     * Peter, 2026-12-18: the first letters' reflection prompt is the invited person's to edit (`editable`
+     * true) and read only for the founder (`editable` false: no editor, no revert), as on the web. A
+     * server from before the field: every prompt is editable.
+     */
+    @Test
+    fun aPromptTheServerMarksNotEditableOpensNoEditor() = test {
+        val reflection = "cohort_first_reflection"
+        fun reflectionDoc(editable: Boolean) =
+            """{"prompt":{"id":3,"prompt_key":"$reflection","title":"First reflection","content":"Her prompt.","generated_by":"cohort","version_number":1,"default_updated":false,"editable":$editable}}"""
+        var editable = false
+        backend.stub { r ->
+            when (r.call) {
+                "GET /api/prompts/$reflection" -> json(200, reflectionDoc(editable))
+                "GET /api/prompts/reply" -> json(200, doc("old", 2))
+                else -> json(404, "{}")
+            }
+        }
+        val founder = PromptDetailModel(app, reflection)
+        founder.load()
+        assertFalse(founder.state.value.prompt!!.editable)
+        founder.startEditing()
+        assertFalse(founder.state.value.editing)
+        assertNull(founder.historySource("First reflection", editable = false).revert)
+        editable = true
+        val person = PromptDetailModel(app, reflection)
+        person.load()
+        assertTrue(person.state.value.prompt!!.editable)
+        person.startEditing()
+        assertTrue(person.state.value.editing)
+        assertEquals("Her prompt.", person.state.value.content)
+        assertTrue(person.historySource("First reflection", editable = true).revert != null)
+        val older = PromptDetailModel(app, "reply")
+        older.load()
+        assertTrue(older.state.value.prompt!!.editable)
     }
 }

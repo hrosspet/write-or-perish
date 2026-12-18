@@ -1,6 +1,8 @@
-// A prompt the server marks as not editable (first letters' reflection
-// prompt, `editable: false`) is read only: its version line opens no
-// editor and its history offers no revert. Any other prompt as before.
+// A prompt the server marks as not editable (`editable: false`: the first
+// letters' reflection prompt for the founder, who reads its template) is
+// read only: its version line opens no editor and its history offers no
+// revert. The invited person edits their own filled prompt as any other
+// (Peter, 2026-12-18); Loore's version of it ("cohort") is their default.
 const mockGet = jest.fn();
 jest.mock('../api', () => ({
   __esModule: true,
@@ -52,4 +54,10 @@ test('an editable prompt still opens its editor', async () => {
   await renderAt(prompt(true));
   fireEvent.click(screen.getByRole('button', { name: /v1/ }));
   expect(screen.getByRole('textbox')).toHaveValue('The prompt text.');
+});
+
+test("the reflection prompt Loore made for the person reads as their default", async () => {
+  await renderAt(prompt(true));
+  expect(screen.getByText(/^default/)).toBeInTheDocument();
+  expect(screen.queryByText(/cohort/)).toBeNull();
 });
