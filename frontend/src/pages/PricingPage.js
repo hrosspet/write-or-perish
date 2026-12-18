@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
+import { LinkPreviews } from '../components/cohort/LinkPreviews';
 import {
   LEVEL_CHANGES_TEXT, LEVEL_NAMES, LOWER_PRICE_AFTER, LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
-  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, MODELS_ITEM, MONTHLY_LIMIT_TEXT,
-  PAGE_TITLE, PAYING_HEADING, PRICE_PER_MONTH, TAX_NOTE, VISION_PATH, fetchPricing,
-  freeDaysParagraphs, itemText, levelCard, ownFreeDays, ownFreeDaysText, payingText,
-  readPricing,
+  LOAD_FAILED, MODELS_ITEM, MONTHLY_LIMIT_TEXT, PAGE_TITLE, PAYING_HEADING,
+  PRICE_PER_MONTH, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
+  ownFreeDays, payingText, readPricing,
 } from '../utils/pricing';
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
@@ -25,7 +25,9 @@ import {
 // other on a narrow one (Peter, 2026-12-18: "I was expecting a side by
 // side … that's how it's usually done"); the layout is in index.css
 // (.loore-pricing-levels). The text under the cards keeps the reading
-// column's width.
+// column's width. The free days are Standard's first item; what else the
+// page says of them opens from it in a card, as a note on the invitation
+// letter does (Peter, 2026-12-18), and there is no Free days section.
 
 // The column: as wide as the cards need side by side; the text under them
 // keeps TEXT_WIDTH. More than three levels would stack (index.css).
@@ -136,29 +138,47 @@ function Check() {
   );
 }
 
+// The free days' item opens its note's card (FREE_DAYS_NOTE in the
+// table Prices gives LinkPreviews): words with a dotted accent underline,
+// a button, as the login page's "Trouble signing in?".
+const FREE_DAYS_NOTE = 'freeDays';
+
+function ItemWords({ item }) {
+  if (typeof item === 'string') return item;
+  if (item.text !== undefined) {
+    if (!item.note) return item.text;
+    return (
+      <button type="button" className="loore-note loore-pricing-note" data-note={FREE_DAYS_NOTE}>
+        {item.text}
+      </button>
+    );
+  }
+  return (
+    <>
+      {item.before}
+      <Link to={VISION_PATH} style={linkStyle}>{item.link}</Link>
+      {item.after}
+    </>
+  );
+}
+
 function Item({ item }) {
   // The models' item keeps the test id of the sentence it was.
+  let testId;
+  if (item === MODELS_ITEM) testId = 'pricing-levels-include';
+  else if (item && item.note !== undefined) testId = 'pricing-free-days';
   return (
-    <li style={itemStyle}
-      data-testid={item === MODELS_ITEM ? 'pricing-levels-include' : undefined}>
+    <li style={itemStyle} data-testid={testId}>
       <Check />
-      <span>
-        {typeof item === 'string' ? item : (
-          <>
-            {item.before}
-            <Link to={VISION_PATH} style={linkStyle}>{item.link}</Link>
-            {item.after}
-          </>
-        )}
-      </span>
+      <span><ItemWords item={item} /></span>
     </li>
   );
 }
 
-function LevelCard({ level, amountCents, currency }) {
-  const { line, lead, items } = levelCard(level);
-  // Standard's list is what every level includes (its first item the
-  // subscribe page's sentence on the models).
+function LevelCard({ level, amountCents, currency, first }) {
+  const { line, lead, items } = levelCard(level, first);
+  // Standard's list is what every level includes (its first items the
+  // free days and the subscribe page's sentence on the models).
   const testId = level === 'standard' ? 'pricing-includes' : `pricing-list-${level}`;
   return (
     <section className="loore-pricing-card" style={cardStyle}
@@ -186,14 +206,20 @@ function LevelCard({ level, amountCents, currency }) {
 }
 
 function Prices({ pricing, ownDays }) {
+  // The free days: Standard's first item, the rest of what is said of them
+  // in its note (Peter, 2026-12-18); none without free days.
+  const free = freeDaysItem(pricing, ownDays);
+  const notes = free && free.note ? { [FREE_DAYS_NOTE]: { kind: 'note', text: free.note } } : {};
   return (
     <>
-      <div className="loore-pricing-levels" data-count={pricing.levels.length}>
-        {pricing.levels.map((l) => (
-          <LevelCard key={l.level} level={l.level} amountCents={l.amount_cents}
-            currency={pricing.currency} />
-        ))}
-      </div>
+      <LinkPreviews scope=".loore-pricing-levels" notes={notes}>
+        <div className="loore-pricing-levels" data-count={pricing.levels.length}>
+          {pricing.levels.map((l) => (
+            <LevelCard key={l.level} level={l.level} amountCents={l.amount_cents}
+              currency={pricing.currency} first={free} />
+          ))}
+        </div>
+      </LinkPreviews>
       {/* Under the levels: that each has a monthly limit (no amounts), and
           how to ask for a lower price. */}
       <div style={textColumnStyle}>
@@ -205,18 +231,6 @@ function Prices({ pricing, ownDays }) {
             {LOWER_PRICE_AFTER}
           </p>
         )}
-        {(ownDays || pricing.freeDays) ? (
-          <section aria-labelledby="pricing-free-days">
-            <h2 id="pricing-free-days" style={sectionHeadingStyle}>{FREE_DAYS_HEADING}</h2>
-            {ownDays ? (
-              <p style={textStyle}>{`${ownFreeDaysText(ownDays)} ${BEFORE_THEY_END_TEXT}`}</p>
-            ) : (
-              freeDaysParagraphs(pricing).map((sentences) => (
-                <p key={sentences[0]} style={textStyle}>{sentences.join(' ')}</p>
-              ))
-            )}
-          </section>
-        ) : null}
         <section aria-labelledby="pricing-paying">
           <h2 id="pricing-paying" style={sectionHeadingStyle}>{PAYING_HEADING}</h2>
           <p style={textStyle}>{payingText(pricing)}</p>

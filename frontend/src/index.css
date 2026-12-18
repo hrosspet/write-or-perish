@@ -1879,6 +1879,20 @@ a.records-header-link:focus-visible {
    a lead line (Standard's) starts in the lead line's row and stretches
    the last row, never the lead line's. A browser without subgrid lays
    each card out on its own. */
+/* Standard's free-days item: a button that looks like the letter's notes
+   (.loore-note: a dotted accent underline), as the login page's help
+   line; it opens the note's card (LinkPreviews). */
+.loore-pricing-note,
+.loore-pricing-note:hover,
+.loore-pricing-note:active {
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
 .loore-pricing-levels {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
