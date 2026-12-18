@@ -233,6 +233,7 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
                     onSave = { save.openSources() },
                     onSources = { save.openSources("sources") },
                     modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                    clipperInStore = user?.clipperWebStoreUrl?.isNotEmpty() == true,
                 )
             }
         }

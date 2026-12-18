@@ -9,6 +9,7 @@ import { linkFromShare, SHARE_PARAMS } from '../components/SaveLinkField';
 import SaveReferenceModal from '../components/SaveReferenceModal';
 import NewTokenDialog from '../components/NewTokenDialog';
 import { useToast } from '../contexts/ToastContext';
+import { useUser } from '../contexts/UserContext';
 import useReferenceSources from '../hooks/useReferenceSources';
 import { asCardNode, sourceLabel } from '../utils/references';
 import { searchShortcut } from '../utils/searchShortcut';
@@ -81,6 +82,9 @@ const emptyLineStyle = {
  * 2026-12-16, is behind the "?" beside the title (RecordsHeader's help).
  */
 function ReferencesPage({ onSearchClick }) {
+  const { user } = useUser();
+  // The clipper's Chrome Web Store page, "" while it is not in the store.
+  const clipperStoreUrl = (user && user.clipper_web_store_url) || '';
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -345,6 +349,17 @@ function ReferencesPage({ onSearchClick }) {
             add references from other sources
           </button>
           .
+          {clipperStoreUrl && (
+            <>
+              {' '}In Chrome, the{' '}
+              <a href={clipperStoreUrl} target="_blank" rel="noopener noreferrer"
+                data-testid="references-empty-clipper"
+                style={{ color: 'var(--accent)' }}>
+                Loore Clipper
+              </a>
+              {' '}saves the page you are reading with one key press.
+            </>
+          )}
         </p>
       )}
       {items.length > 0 && (
