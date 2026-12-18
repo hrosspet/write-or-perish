@@ -1870,3 +1870,52 @@ a.records-header-link:focus-visible {
   outline-offset: 3px;
   border-radius: 2px;
 }
+/* Its levels as cards (Peter, 2026-12-18): one under the other on a
+   narrow screen; side by side from 720px for two levels and from 960px
+   for three. Side by side, the cards share the rows of the grid
+   (subgrid): name, line, price, tax note, lead line, checklist. So the
+   prices stand on one baseline, the checklists start at the same height
+   and the cards are equally tall. Only the last row grows: a list without
+   a lead line (Standard's) starts in the lead line's row and stretches
+   the last row, never the lead line's. A browser without subgrid lays
+   each card out on its own. */
+.loore-pricing-levels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.loore-pricing-name { grid-row: 1; }
+.loore-pricing-line { grid-row: 2; }
+.loore-pricing-price { grid-row: 3; }
+.loore-pricing-tax { grid-row: 4; }
+.loore-pricing-lead { grid-row: 5; }
+.loore-pricing-list { grid-row: 6; }
+.loore-pricing-list--from-lead { grid-row: 5 / span 2; }
+@media (min-width: 720px) {
+  .loore-pricing-levels[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto) 1fr;
+    row-gap: 0;
+    column-gap: 1.25rem;
+  }
+  .loore-pricing-levels[data-count="2"] > .loore-pricing-card {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    align-content: start;
+  }
+}
+@media (min-width: 960px) {
+  .loore-pricing-levels[data-count="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto) 1fr;
+    row-gap: 0;
+    column-gap: 1.25rem;
+  }
+  .loore-pricing-levels[data-count="3"] > .loore-pricing-card {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    align-content: start;
+  }
+}
