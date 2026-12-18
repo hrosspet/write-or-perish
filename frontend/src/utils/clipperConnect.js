@@ -7,6 +7,9 @@
 // address, so a link sent to someone offers nothing to press.
 
 export const CONNECT_PATH = '/clipper/connect';
+// The clipper's privacy page (pages/ClipperPrivacyPage): public, linked
+// from the Chrome Web Store listing and the extension's Options page.
+export const CLIPPER_PRIVACY_PATH = '/clipper-privacy';
 export const CHALLENGE_ATTRIBUTE = 'data-loore-clipper-challenge';
 export const CODE_MESSAGE = 'loore-clipper-code';
 export const RESULT_MESSAGE = 'loore-clipper-result';
@@ -63,7 +66,7 @@ export function savedPagesText(user) {
   return `${intro} Loore's AI reads them: ${READS}. ${index}`;
 }
 
-// "Chrome clipper, connected 10 Dec 2026": the name the server gives the
+// "Chrome clipper, connected Dec 10, 2026": the name the server gives the
 // token (utils/clipper_connect.token_name), for the sentence that says
 // where to find it. The server's date is UTC; near midnight the list may
 // show the next or the previous day.
@@ -72,6 +75,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep',
   'Oct', 'Nov', 'Dec'];
 
 export function tokenNameFor(date = new Date()) {
-  return `Chrome clipper, connected ${date.getUTCDate()} `
-    + `${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+  // Month first, as every date in words on the web (Peter, 2026-12-14).
+  return `Chrome clipper, connected ${MONTHS[date.getUTCMonth()]} `
+    + `${date.getUTCDate()}, ${date.getUTCFullYear()}`;
 }

@@ -16,6 +16,12 @@ struct HomeView: View {
         ScrollView {
             VStack(spacing: 0) {
                 Spacer(minLength: 24)
+                // A new account with no entries at all, once (A.202).
+                EmptyAccountNotice()
+                // An account Loore prepared ahead of its owner, whose owner got
+                // no letter: Loore started it from their tweets, once (Peter,
+                // 2026-12-15). Never together with the one above.
+                PreparedAccountNotice()
                 Text(greeting)
                     .font(LooreFont.serif(20, .light, relativeTo: .title3))
                     .foregroundStyle(LooreColor.textMuted)

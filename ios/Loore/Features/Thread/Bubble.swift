@@ -70,6 +70,8 @@ struct BubbleData: Identifiable, Equatable {
     var inaccessible = false
     var username: String = ""
     var llmModel: String?
+    /// A message Loore prepared: labelled "Loore" (`by_loore`).
+    var byLoore = false
     var humanOwnerUsername: String?
     var origin: String?
     var createdAt: Date?
@@ -89,21 +91,23 @@ struct BubbleData: Identifiable, Equatable {
 extension BubbleData {
     init(_ n: AncestorNode) {
         self.init(id: n.id, content: n.content, preview: n.preview, deleted: n.deleted,
-                  username: n.username ?? "", llmModel: n.llmModel, createdAt: n.createdAt,
+                  username: n.username ?? "", llmModel: n.llmModel, byLoore: n.byLoore, createdAt: n.createdAt,
                   childCount: n.childCount, promptKey: n.systemPrompt.promptKey,
                   isPublic: n.privacyLevel == .public)
     }
 
     init(_ n: TreeNode) {
         self.init(id: n.id, content: n.content, deleted: n.deleted, inaccessible: n.inaccessible,
-                  username: n.username ?? "", llmModel: n.llmModel, origin: n.origin, createdAt: n.createdAt,
+                  username: n.username ?? "", llmModel: n.llmModel, byLoore: n.byLoore, origin: n.origin,
+                  createdAt: n.createdAt,
                   childCount: n.childCount, promptKey: n.systemPrompt.promptKey,
                   isPublic: n.privacyLevel == .public)
     }
 
     init(_ card: LogCard) {
         self.init(id: card.id, preview: card.preview, threadName: card.threadName, username: card.username,
-                  llmModel: card.llmModel, humanOwnerUsername: card.humanOwnerUsername, origin: card.origin,
+                  llmModel: card.llmModel, byLoore: card.byLoore, humanOwnerUsername: card.humanOwnerUsername,
+                  origin: card.origin,
                   createdAt: card.createdAt, childCount: card.childCount, pinned: card.pinnedAt != nil,
                   promptKey: card.promptKey, hasOriginalAudio: card.hasOriginalAudio)
     }
@@ -220,8 +224,8 @@ struct BubbleView: View {
     private var nodeFooter: some View {
         NodeFooterView(
             username: data.username, createdAt: data.createdAt, childCount: data.childCount,
-            humanOwnerUsername: data.humanOwnerUsername, llmModel: data.llmModel, origin: data.origin,
-            isPublic: data.isPublic,
+            humanOwnerUsername: data.humanOwnerUsername, llmModel: data.llmModel, byLoore: data.byLoore,
+            origin: data.origin, isPublic: data.isPublic,
             onReply: data.isPlaceholder ? nil : actions.first(where: { $0.kind == .reply })?.action)
     }
 
@@ -348,6 +352,9 @@ struct NodeFooterView<Extras: View>: View {
     let childCount: Int
     var humanOwnerUsername: String?
     var llmModel: String?
+    /// A message Loore prepared (web `NodeFooter`'s `byLoore`): "Loore", not
+    /// its stored model.
+    var byLoore = false
     var origin: String?
     var isPublic = false
     var onReply: (() -> Void)?
@@ -431,11 +438,12 @@ struct NodeFooterView<Extras: View>: View {
         .accessibilityLabel(childCount == 1 ? "1 reply" : "\(childCount) replies")
     }
 
-    /// Model id for AI replies; "model · via human" on public nodes.
-    private var displayName: String {
-        if let llmModel, !llmModel.isEmpty {
-            if isPublic, let human = humanOwnerUsername, !human.isEmpty { return "\(llmModel) · via \(human)" }
-            return llmModel
+    /// Model id for AI replies; "model · via human" on public nodes. A
+    /// message Loore prepared is "Loore".
+    var displayName: String {
+        if let shown = byLoore ? "Loore" : llmModel, !shown.isEmpty {
+            if isPublic, let human = humanOwnerUsername, !human.isEmpty { return "\(shown) · via \(human)" }
+            return shown
         }
         return username
     }
@@ -452,9 +460,10 @@ struct NodeFooterView<Extras: View>: View {
 
 extension NodeFooterView where Extras == EmptyView {
     init(username: String, createdAt: Date?, childCount: Int, humanOwnerUsername: String? = nil,
-         llmModel: String? = nil, origin: String? = nil, isPublic: Bool = false, onReply: (() -> Void)? = nil) {
+         llmModel: String? = nil, byLoore: Bool = false, origin: String? = nil, isPublic: Bool = false,
+         onReply: (() -> Void)? = nil) {
         self.init(username: username, createdAt: createdAt, childCount: childCount,
-                  humanOwnerUsername: humanOwnerUsername, llmModel: llmModel, origin: origin,
+                  humanOwnerUsername: humanOwnerUsername, llmModel: llmModel, byLoore: byLoore, origin: origin,
                   isPublic: isPublic, onReply: onReply, extras: { EmptyView() })
     }
 }

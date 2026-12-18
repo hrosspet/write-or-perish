@@ -425,9 +425,11 @@ class TestVoiceFromNodeAiUsageInheritance:
     def test_under_a_read_reply_takes_the_thread_not_the_read(self, app):
         """A read's nodes are 'chat' for the tweets they quote (#362):
         a voice session started from a read reply takes the user's node
-        above the read, and so does a message sent under it."""
+        above the read, and so does a message sent under it. The account
+        is Chat, so Train can only come from the thread (an account set to
+        None starts no Voice turn at all: Peter, 2026-12-14)."""
         client = app.test_client()
-        alice = _make_user("alice", default_ai_usage="none")
+        alice = _make_user("alice", default_ai_usage="chat")
         gpt = _make_user("gpt-5")
         root = _make_node(alice, content="mine", ai_usage="train")
         prompt = _make_prompt_node(alice, "read_thread", parent_id=root.id)

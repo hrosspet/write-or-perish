@@ -15,9 +15,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         ShareFonts.register()
-        let sheet = ShareSheetView(model: model,
-                                   close: { [weak self] in self?.finish() },
-                                   openLoore: { [weak self] in self?.openLoore() })
+        let sheet = ShareSheetView(model: model, close: { [weak self] in self?.finish() })
         let host = UIHostingController(rootView: sheet)
         addChild(host)
         host.view.translatesAutoresizingMaskIntoConstraints = false
@@ -44,23 +42,6 @@ final class ShareViewController: UIViewController {
         guard !finished else { return }
         finished = true
         extensionContext?.completeRequest(returningItems: nil)
-    }
-
-    /// Opens the app (its `loore://` address), where signing in brings the
-    /// share sheet a new token, then closes the sheet. An extension has no
-    /// `UIApplication.shared`; the application is found up the responder chain.
-    private func openLoore() {
-        if let url = URL(string: "loore://") {
-            var responder: UIResponder? = self
-            while let current = responder {
-                if let application = current as? UIApplication {
-                    application.open(url, options: [:], completionHandler: nil)
-                    break
-                }
-                responder = current.next
-            }
-        }
-        finish()
     }
 }
 

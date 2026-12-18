@@ -60,8 +60,12 @@ test('an email account confirms by link: nothing is sent until the username is t
   openDialog();
   const dialog = screen.getByRole('dialog').textContent;
   expect(dialog).not.toMatch(/hidden/);
-  expect(screen.getByText(/deleted at once and you are signed out everywhere/)).toBeTruthy();
-  expect(dialog).toMatch(/If you change your mind, you can still restore it by signing in until\s+.*\d{4} \(30 days\)/);
+  // Nothing happens before the link (the Beta walk of 2026-12-12: the
+  // dialog also said "deleted at once").
+  expect(dialog).not.toMatch(/at once/);
+  expect(screen.getByText(/Once you confirm from the link Loore emails you, your account is deleted and you are signed out everywhere/)).toBeTruthy();
+  expect(dialog).toMatch(/If you change your mind, you can still restore it by signing in for 30 days after you confirm\./);
+  expect(dialog).toMatch(/Nothing happens until you open it and\s+confirm there/);
   expect(dialog).toMatch(/After that it is deleted forever, with everything in it/);
   expect(screen.getByText(/Once it is deleted forever, nobody else can take your username\s+for 365 days/)).toBeTruthy();
   expect(screen.getByText(/imports, poll answers, settings\s+and sign-in/)).toBeTruthy();
@@ -84,12 +88,30 @@ test('an email account confirms by link: nothing is sent until the username is t
 test('an account without email is scheduled at once and leaves the app', async () => {
   mockPost.mockResolvedValue({ data: { status: 'scheduled', delete_on: '2026-11-08T12:00:00Z' } });
   renderPage({ email: null, account_deletion: { ...info, confirm_by_email: false } });
-  openDialog();
+  const dialog = openDialog().textContent;
   expect(screen.queryByText(/emails a confirmation link/)).toBeNull();
+  expect(dialog).toMatch(/Your account is deleted at once and you are signed out everywhere/);
+  expect(dialog).toMatch(/you can still restore it by signing in until .*\d{4} \(30 days\)/);
+  expect(dialog).not.toMatch(/Nothing happens until/);
   fireEvent.change(screen.getByLabelText(/type your username/i), { target: { value: 'alice' } });
   fireEvent.click(screen.getByRole('button', { name: /^delete my account signs you out now/i }));
   await waitFor(() => expect(assign).toHaveBeenCalledWith(
     '/account-deleted?on=2026-11-08T12%3A00%3A00Z'));
+});
+
+// The iPhone walk of 2026-12-12: the sentence above the button said "at
+// once" to every account; it follows the dialog's rule now.
+test('the section sentence says "at once" only to an account without email', () => {
+  renderPage();
+  const section = document.getElementById('delete-account').textContent;
+  expect(section).not.toMatch(/at once/);
+  expect(section).toMatch(/Deletes your account once you confirm from the link Loore emails you, and signs you out everywhere\. If you change your mind, you can still restore it by signing in for 30 days after you confirm; after that it is deleted forever, with everything in it\./);
+});
+
+test('the section sentence for an account without email still says "at once"', () => {
+  renderPage({ email: null, account_deletion: { ...info, confirm_by_email: false } });
+  const section = document.getElementById('delete-account').textContent;
+  expect(section).toMatch(/Deletes your account at once and signs you out everywhere\. If you change your mind, you can still restore it by signing in within 30 days; after that it is deleted forever, with everything in it\./);
 });
 
 test('Keep my account and Escape close the dialog without sending', () => {

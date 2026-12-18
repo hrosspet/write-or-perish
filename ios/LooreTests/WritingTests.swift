@@ -382,7 +382,6 @@ final class NodeFormModelTests: StubbedAppTestCase {
     func testCustomSubmitTakesOverAndDeletesTheDraft() async {
         var got: NodeFormSubmission?
         var config = NodeFormConfig(parentId: nil)
-        config.aiUsageFromGlobalDefault = true
         config.submitOverride = { submission in
             got = submission
             return NodeFormResult(id: 5, userNodeId: 5, llmNodeId: 6, llmError: "refused")
@@ -417,17 +416,24 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(model.uploadedFile?.size, 12_345)
     }
 
-    func testFreshEntriesRememberPrivacyAndAIUsage() {
+    /// A new entry starts from the account's defaults every time (Peter,
+    /// 2026-12-14, as the web): a choice made in one form is not the next one's
+    /// start, nothing is stored, and what an earlier build stored is not read.
+    func testANewEntryStartsFromTheAccountDefaultsEveryTime() {
         let (model, _) = form(NodeFormConfig(parentId: nil))
-        model.privacy = .public
-        model.aiUsage = .train
-        XCTAssertEqual(defaults.string(forKey: DefaultsKey.lastPrivacyLevel), "public")
-        XCTAssertEqual(defaults.string(forKey: DefaultsKey.lastAIUsage), "train")
+        model.choosePrivacy(.public)
+        model.chooseAIUsage(.train)
+        for key in DeviceChoices.retiredKeys { XCTAssertNil(defaults.object(forKey: key), key) }
         let (again, _) = form(NodeFormConfig(parentId: nil))
-        XCTAssertEqual(again.privacy, .public)
-        XCTAssertEqual(again.aiUsage, .train)
+        XCTAssertEqual(again.privacy, .private)
+        XCTAssertEqual(again.aiUsage, .chat)
+        defaults.set("public", forKey: "loore_last_privacy_level")
+        defaults.set("train", forKey: "loore_last_ai_usage")
+        let (fresh, _) = form(NodeFormConfig(parentId: nil))
+        XCTAssertEqual(fresh.privacy, .private)
+        XCTAssertEqual(fresh.aiUsage, .chat)
         let (reply, _) = form(NodeFormConfig(parentId: 3))
-        XCTAssertEqual(reply.privacy, .private) // replies take the parent's, never the remembered
+        XCTAssertEqual(reply.privacy, .private) // replies take the parent's
     }
 
     func testDraftTimeAgo() {

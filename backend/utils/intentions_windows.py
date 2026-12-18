@@ -19,7 +19,9 @@ model ids and sentences, never text).
    ``cross_provider_allowed`` and ``note_private_read``, then
    ``pass_models`` over the writing as a from-scratch build sees it:
 
-   - every entry public (profile_providers.writing_is_public_only) or the
+   - an account Loore prepared in advance that no person has used
+     (profile_providers.prepared_and_unused; Peter, 2026-12-14), every
+     entry public (profile_providers.writing_is_public_only) or the
      person agreed to both providers: the cross-provider version model,
      GPT-6 Luna;
    - otherwise the provider of the account's own model only: that
@@ -43,7 +45,10 @@ model ids and sentences, never text).
    says it ended (backend/prompts/intentions_window.txt).
 2. **One merge on the account's own model** (tasks/intentions
    .model_for_user: never another provider's), one request through the
-   Batch API. Its input: each window's list under its dates and counts,
+   Batch API; for an unused prepared account, Peter's choice for such
+   accounts, the profile's cross-provider merge model, Opus 5.5
+   (PROFILE_MERGE_MODEL_CROSS_PROVIDER; ``_merge_model``). Its input:
+   each window's list under its dates and counts,
    oldest first, with the person's own versions of their list each placed
    at the date it was saved (``own_lists``: the newest whole, an older
    one only for the lines no newer one of theirs changed, the profile's
@@ -434,8 +439,32 @@ def no_window_model(model_id):
             f"them.")
 
 
+def no_unused_merge_model(model_id):
+    return (f"{model_id}, the merge model of an account prepared in advance "
+            f"that nobody has used (PROFILE_MERGE_MODEL_CROSS_PROVIDER), is "
+            f"not offered here, so the run does not start; no other model "
+            f"merges its lists.")
+
+
 def _merge_model(user):
+    """The model of the run's merge: the account's own (``model_for_user``,
+    never another provider's than its saved model's); for an account Loore
+    prepared in advance that no person has used
+    (profile_providers.prepared_and_unused), Peter's choice for such
+    accounts (2026-12-14), the profile's cross-provider merge model, Opus
+    5.5 (PROFILE_MERGE_MODEL_CROSS_PROVIDER), as its profile merges take.
+    Resolved again as the merge is sent (``merge_model_now``): after the
+    account's first sign-in it is the account's own model, and a model of
+    another provider than the run's merge began with ends the run
+    (``_same_provider``). Raises Refused; nothing is replaced by another
+    model."""
     from backend.tasks.intentions import model_for_user
+    from backend.utils.profile_providers import prepared_and_unused
+    if prepared_and_unused(user):
+        model_id = _setting("PROFILE_MERGE_MODEL_CROSS_PROVIDER", None)
+        if _provider(model_id) not in ("anthropic", "openai"):
+            raise Refused(no_unused_merge_model(model_id))
+        return model_id
     try:
         return model_for_user(user)
     except RuntimeError:
@@ -468,11 +497,11 @@ def models_for(user, mark=False):
     (``note_private_read``, as every profile pass does; the caller
     commits).
 
-    The merge model is the account's own (``model_for_user``), resolved
-    first: an account whose saved model is no longer offered is refused
-    before anything else, so a fallback to another provider never reads
-    its windows. Raises Refused with a sentence; nothing is replaced by
-    another model."""
+    The merge model (``_merge_model``: the account's own, or Opus 5.5 for
+    an unused prepared account) is resolved first: an account whose saved
+    model is no longer offered is refused before anything else, so a
+    fallback to another provider never reads its windows. Raises Refused
+    with a sentence; nothing is replaced by another model."""
     from backend.tasks import profile_windows as pw
     merge = _merge_model(user)
     try:
@@ -486,9 +515,12 @@ def models_for(user, mark=False):
         models = pw.pass_models(user, state, None, cross)
     except pw.ProfileModelError as e:
         raise Refused(f"No model may read this account's windows ({e}).")
-    if _provider(merge) != models.provider:
+    if _provider(merge) != models.provider and not models.cross:
         # Both come from the account's model; they never differ, and if
-        # they did, nothing would go out.
+        # they did, nothing would go out. Where the writing may reach
+        # both providers, the merge of an unused prepared account is
+        # Peter's choice (``_merge_model``), whatever the default model's
+        # provider.
         raise Refused(NO_MERGE_MODEL)
     if not _model_ready(models.version):
         raise Refused(no_window_model(models.version))
@@ -1954,10 +1986,12 @@ def _send_merge(run, step, user, windows, lists, keys):
     counted against the model's limit (nothing is cut to make it fit).
 
     The merge goes to the account's own provider, which the profile's
-    provider check allows always; any other raises there and nothing goes
-    out. Sent at most once: the run moves to "merge" (the merge's custom
-    id, no batch id yet) in a commit before the request goes out, so a
-    later look never sends it again. The accepted batch is then recorded
+    provider check allows always, or, for an unused prepared account, to
+    the provider of Peter's merge model, which that check asks about
+    again; any provider the writing may not reach raises there and
+    nothing goes out. Sent at most once: the run moves to "merge" (the
+    merge's custom id, no batch id yet) in a commit before the request
+    goes out, so a later look never sends it again. The accepted batch is then recorded
     on the run and registered for deletion in one commit; when that fails
     (the run was deleted meanwhile, a database error), the batch is
     cancelled and dropped (``_drop_unrecorded``) and the error raised,

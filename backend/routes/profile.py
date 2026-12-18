@@ -17,7 +17,7 @@ from backend.utils.privacy import (
     shown_ai_usage,
     account_allows_ai,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
 )
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.spend import require_spend_headroom
@@ -197,9 +197,11 @@ def generate_tts(profile_id):
         return refused
 
     # A profile version saved while the account's AI usage was 'none' is
-    # not sent to the speech model.
-    if not speech_allowed(profile):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # not sent to the speech model, nor any version while it is 'none'
+    # now (Peter, 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(profile, current_user):
+        return jsonify({"error": speech_refused_message(
+            profile, current_user)}), 403
 
     if not get_openai_chat_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
@@ -516,11 +518,13 @@ def update_profile(profile_id):
     none_edit = (text_changed and profile.ai_usage in AI_ALLOWED
                  and not account_allows_ai(current_user))
     if words_changed or none_edit:
-        # A 'none' version gets no speech, so it never takes audio.
+        # "Keep existing audio" carries the speech already made, also to a
+        # version marked 'none': copying stored files sends nothing to a
+        # provider (Peter, 2026-12-14: "Already created AI content should
+        # be able to be viewed / heard"). Only new speech is refused there.
         return _save_edit_as_new_version(
             profile, new_content, data,
-            keep_audio=(_edit_ai_usage(profile) in AI_ALLOWED
-                        and not data.get("regenerate_tts")))
+            keep_audio=not data.get("regenerate_tts"))
 
     # Editing the text makes generated TTS audio stale. The frontend asks
     # the user whether to keep or regenerate and only sends

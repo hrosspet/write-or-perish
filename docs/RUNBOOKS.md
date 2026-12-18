@@ -1078,32 +1078,44 @@ The web app's packages are looked up in two groups:
   dependencies in `frontend/package.json` (`dependencies` and
   `optionalDependencies`) through the lock's dependency graph, resolved
   the way Node resolves them (a copy nested under a package before the top
-  one), without `react-scripts` and what only it brings in. A package that
-  both an app dependency and `react-scripts` use counts as shipping. So do
-  `webpack`, `@babel/runtime` and `regenerator-runtime`, in every installed
-  copy: the build writes their code into every bundle (`ALWAYS_SHIPPED`
-  in `backend/utils/npm_lock.py`); an advisory that matters only while
-  building one of them emails too. This group's findings are emailed
-  exactly like the Python ones; each names the app dependency it ships
-  with. Test libraries listed in `dependencies` (`@testing-library/*`)
-  count here too, although they do not reach the built app.
+  one), without `react-scripts`, the four test libraries
+  (`@testing-library/dom`, `@testing-library/jest-dom`,
+  `@testing-library/react`, `@testing-library/user-event`) and what only
+  they bring in. The test libraries are listed in `dependencies`, but only
+  the tests import them (`TEST_TOOL_ROOTS` in `backend/utils/npm_lock.py`;
+  `frontend/package.json` is left as it is). A package that both an app
+  dependency and `react-scripts` or a test library use counts as shipping.
+  So do `webpack`, `@babel/runtime` and `regenerator-runtime`, in every
+  installed copy: the build writes their code into every bundle
+  (`ALWAYS_SHIPPED` in `backend/utils/npm_lock.py`); an advisory that
+  matters only while building one of them emails too. This group's
+  findings are emailed exactly like the Python ones; each names the app
+  dependency it ships with.
 - **Build tooling**: everything else in the lock: `react-scripts` and its
-  tree (compiler, bundler, test runner, dev server) and anything only
-  `devDependencies` bring in. Its advisories matter only while the app is
-  built, so they never send an email by themselves. An email that goes out
+  tree (compiler, bundler, test runner, dev server), the test libraries'
+  trees and anything only `devDependencies` bring in. Its advisories
+  matter only while the app is built, so they send no email by themselves,
+  except a report of a malicious package (below). An email that goes out
   for another reason, and `flask dependency-check`, show them as one line:
-  "Build tooling of the web app (react-scripts and the packages only it
-  brings in; N checked): A advisories for P packages", where A counts
-  distinct advisories and P the installed package versions they affect.
-  OSV's batch answer carries no severity, so there is no count by
-  severity. `flask dependency-check --build-tooling` lists them, one line
-  per package with the advisory ids.
+  "Build tooling of the web app (react-scripts, the test libraries and the
+  packages only they bring in; N checked): A advisories for P packages",
+  where A counts distinct advisories and P the installed package versions
+  they affect. OSV's batch answer carries no severity, so there is no
+  count by severity. `flask dependency-check --build-tooling` lists them,
+  one line per package with the advisory ids.
 
-When the build tooling line says some of its advisories are reports of a
-malicious package (OSV ids starting `MAL-`), do not wait for a routine
-update: the build runs that code on GitHub's machines and its output
-ships. Run `flask dependency-check --build-tooling` on the server to see
-which package, and remove or replace it as for a web finding below.
+A report of a malicious package in the build tooling (OSV ids starting
+`MAL-`) has an email of its own: "A package in the web app's build
+tooling is reported as malicious", to the same `SPEND_ALERT_EMAIL`, only
+on production, as the other emails. It names each package, its version
+and the report's link. It is sent when a report appears that the last
+such email did not name, and once a week while any remain; a report that
+is gone sends nothing, and one that comes back is new again. The
+findings email keeps counting them in its build tooling line. Do not wait
+for a routine update: the build runs that code on GitHub's machines and
+its output ships. Remove or replace the package as for a web finding
+below; `flask dependency-check --build-tooling` on the server lists the
+build tooling's advisories.
 
 Each part keeps its own last successful lookup. When one part's lookup
 fails (OSV unreachable, an error answer, its lock missing or unreadable),
@@ -1203,3 +1215,193 @@ When OSV lists no fixed release yet, there is nothing to update; the
 weekly reminder comes until a fix is released or the package is replaced.
 `DEPENDENCY_CHECK_ENABLED=false` in the server's environment, then a
 restart of the Celery workers, turns the daily check off (both parts).
+
+## The clipper in the Chrome Web Store
+
+The References page's Chrome clipper card follows one setting,
+`CLIPPER_WEB_STORE_URL`, read by the web service at start and sent to the
+web app in `GET /api/dashboard` (`clipper_web_store_url`).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. The developer install steps stay under "For developers" either way |
+
+Anything but an https address with a host stops the app at boot
+(`validate_clipper_settings` in `backend/__init__.py`), so a typo shows as
+a failed deploy rather than as a broken link.
+
+Once the clipper's store page is public:
+
+1. Add its address to the server's environment file:
+
+   ```bash
+   CLIPPER_WEB_STORE_URL=https://chromewebstore.google.com/detail/<the clipper's id>
+   ```
+
+2. Restart the web service (or deploy).
+3. Check: the References page, with External references on, shows the
+   link in the Chrome clipper card (reload once: the page reads the
+   setting when it loads the account).
+
+To go back, remove the line and restart.
+
+---
+
+## The review account (A.207)
+
+A store's reviewer (the Chrome Web Store now; Apple's and Google Play's
+later) signs in to one review account at `/review-sign-in` with its
+username and a code, without a mailbox. The account is at the level
+`test` (`backend/utils/review_account.py`): it uses no AI and cannot turn
+AI on, everything in it stays private, and it cannot change its username
+or email, connect X, delete itself or its content, invite anyone, make
+API tokens other than the clipper's one-click connect, send reports or
+ideas, subscribe, take a letter or a free period, fetch from the
+Community Archive, bring back content the admin purged, or import more
+than 5 MB at once. It saves references with the clipper, Save
+a link and the share routes, as any account with External references on.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REVIEW_SIGNIN_ENABLED` | off | Off: `POST /auth/review-sign-in` answers 404 and `/review-sign-in` goes to the home page. On: the page shows the username and code fields |
+
+Only `flask review-account` sets or removes the level; the admin's plan
+editor refuses it, and an admin account can never hold it.
+
+### Setting it up
+
+On the server, in the app's directory with its environment loaded, as
+for the other `flask` commands:
+
+1. `flask review-account create --username <name> --email <address>`:
+   a new account at the level `test`, approved, External references on,
+   Default AI usage None, terms not accepted (the reviewer accepts them,
+   as anyone does). Use an address you can read: it also signs in by
+   email link. An existing account with that username or email is
+   turned into one only when it has no content, is not an admin, has no
+   subscription and is not being deleted.
+2. `flask review-account set-code --username <name>` prints the code
+   once. Loore keeps only a salted hash of it; a lost code is replaced by
+   running the command again, which also ends the sign-ins made with the
+   old one.
+3. Add `REVIEW_SIGNIN_ENABLED=true` to the server's environment file and
+   restart the web service (or deploy).
+4. Check: `flask review-account show --username <name>` says `level: test
+   (review account)` and `code: set`; in a private window,
+   `/review-sign-in` signs in with the username and the code and shows
+   the terms dialog; Account says "This is a review account."
+5. Give the address of `/review-sign-in`, the username and the code only
+   in the store's private field for test instructions (the Chrome Web
+   Store's test instructions; App Store Connect's and Play Console's
+   review notes later), never on the store listing or anywhere public.
+
+### During and after the review
+
+- `flask review-account show --username <name>` gives the last review
+  sign-in; never the code.
+- Every attempt is logged by the web service ("Review sign-in refused
+  from …", "Review sign-in of user …", "over the limit"), with the
+  network address and never the code.
+- Attempts are limited to 10 in 15 minutes and 30 a day per network
+  address. Over the limit the page asks the person to wait; the counts
+  end with their window. Attempts from other addresses never hold a
+  reviewer's sign-in.
+- After the review: `flask review-account clear-code --username <name>`
+  ends every sign-in of the account (browsers, apps and the clipper's
+  tokens), and `REVIEW_SIGNIN_ENABLED` can go off again.
+- Between reviews, empty the account so the next reviewer meets nothing
+  from the last: the admin panel's "Purge data" on its row (a review
+  account cannot bring the content back; the purge completes after its
+  grace period), or `remove` it and `create` a new review account under
+  another username and email, then delete the old one from the admin
+  panel.
+- `flask review-account remove --username <name>` ends the level: the
+  account is on the "free" plan and waits for approval like a new
+  account, with no code, no sign-ins and Default AI usage None.
+
+---
+
+## The Beta's opening: free periods first, payments later (A.201)
+
+The Beta can start before the payment provider is live (Peter,
+2026-12-14: "The free period dialog and the 14 day counter must work for
+Beta independent of Stripe"). Two settings, read by every process at
+start (the web app and both Celery workers):
+
+| Setting | What it does |
+|---|---|
+| `FREE_PERIODS_ENABLED` | With `COHORT_V1`: the Beta's rules (who is let in, a new account on "free", the start dialog, the 14 days, the period's usage ceiling, the first reflection's limits, the waiting list) with payments off. Nothing offers a way to pay. Without `COHORT_V1` it does nothing, and the app logs `FREE_PERIODS_ENABLED is set, but COHORT_V1 is off` at start. |
+| `PAYMENTS_ENABLED` | Checkout, the billing portal, the webhooks, referrals and the alpha testers' month. In production only with a live key; otherwise the app logs `payments stay off in production` at start and keeps them off. It also turns the Beta's rules on by itself. |
+
+Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
+"Before the payment provider is live".
+
+### 1. At the Beta's start
+
+1. `COHORT_V1=true` (the letters) and `FREE_PERIODS_ENABLED=true` in the
+   server's environment; `PAYMENTS_ENABLED` stays unset.
+   `UNINVITED_FREE_PERIOD` as decided for people without an invitation
+   (off: the waiting list).
+2. Restart the web and worker services (or deploy).
+3. Check:
+   - the web app's start log has neither warning above;
+   - `GET /api/pricing` answers 200 with `"payments_open": false`;
+   - a test account made now has the plan "free"; an alpha tester keeps
+     "alpha" and meets no dialog;
+   - an invited test account gets the start dialog, and Account says
+     "Subscriptions are not open yet." once its days run.
+
+What it changes for accounts that exist: an alpha tester (plan "alpha"
+on an account someone signed in to) keeps the alpha plan's access. An
+"alpha" account that came in by its invitation while the rules were off
+moves to "free" at its next request and gets its invitation's start
+dialog. An
+account on the waiting list keeps waiting; Activate gives it the free
+period. An account prepared ahead that nobody signed in to leaves "alpha"
+at its owner's first sign-in (A.180). An approved account on "free" with
+no letter, no subscription and no free run used gets the start dialog at
+its next request.
+
+While payments are off, a period that ends keeps the account open (its
+usage ceiling still counts from its start), and the person is told that
+subscriptions are not open yet.
+
+### 2. The day payments open
+
+1. In the server's environment: the live secret key, the webhook's signing
+   secret and `PAYMENTS_ENABLED=true`. `FREE_PERIODS_ENABLED` may stay or
+   be removed.
+2. Restart the web and worker services.
+3. Check:
+   - the start log has no `payments stay off in production` line;
+   - `GET /api/pricing` answers `"payments_open": true`;
+   - after the first signed-in request, the web app's log has
+     `Payments are on: N free periods started while no payment could be
+     taken run until at least <time>` when there were such periods. Each
+     web process settles them once, at its first signed-in request; the
+     first one does the work.
+4. Only then, if planned: `flask alpha-free-month --start YYYY-MM-DD`
+   (it refuses while payments are off). It never gives the month to an
+   account that came in under the Beta's rules. It prints four lists: the
+   alpha testers who get the month; prepared accounts nobody signed in to
+   (to "free"); accounts that came in by their invitation while the rules
+   were off (to "free", for their invitation's free period; most have
+   moved already at their own next request); and every "alpha" account it
+   leaves as it is, with why. Set those by hand.
+
+What the switch does to periods that started while payments were off:
+one that already ended, or that would end within 3 days, runs until 3
+days after the switch (`SWITCH_GRACE_DAYS`), with the ordinary "ends
+soon" notice; then the ordinary end, with Subscribe. One that runs longer
+keeps its own end. Nothing is charged, no card trial starts and no second
+free period is offered. No email is sent: the notice in the app is how
+people are told.
+
+### Turning back
+
+- Payments off again (`PAYMENTS_ENABLED` removed, `FREE_PERIODS_ENABLED`
+  on): the Beta's rules stay; ended periods are kept open again; Checkout
+  answers 404. A later switch on settles the periods started meanwhile.
+- Both off: the alpha's rules, as before the Beta. Accounts the gate let
+  in without a running or kept-open period and without a payment wait for
+  approval again (`approval.waiting_again`).

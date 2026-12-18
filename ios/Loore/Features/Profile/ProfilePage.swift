@@ -79,7 +79,7 @@ struct ProfilePage: View {
         DocTitleRow(title: "Profile") {
             if let profile {
                 SpeakerButton(target: .profile(profile.id), content: profile.content, aiUsage: profile.aiUsage,
-                              onTtsGenerated: { self.profile?.hasTTS = true })
+                              hasTTS: profile.hasTTS, onTtsGenerated: { self.profile?.hasTTS = true })
                 HStack(spacing: 12) {
                     VersionChip(text: "v\(versionNumber.map(String.init) ?? "") · \(LooreDateFormat.date(profile.createdAt))") {
                         if editing { save() } else { startEditing() }

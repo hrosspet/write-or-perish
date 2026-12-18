@@ -67,10 +67,15 @@ class OpenAITTSAudio:
 
     @staticmethod
     def join(segments, path):
+        # At the rate every stored MP3 keeps (tasks/tts.TTS_MP3_BITRATE):
+        # without it the encoder falls to its default for 24 kHz mono,
+        # 32 kbps, and a replay of the joined file sounds worse than the
+        # parts the first play streamed.
+        from backend.tasks.tts import TTS_MP3_BITRATE
         combined = segments[0]
         for segment in segments[1:]:
             combined += segment
-        combined.export(str(path), format="mp3")
+        combined.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
 
 
 class NodeSpeech:

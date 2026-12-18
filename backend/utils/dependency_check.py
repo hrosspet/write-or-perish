@@ -19,11 +19,15 @@ watch the Python packages have, reporting by the same private email").
   - Web: every registry package of frontend/package-lock.json in the
     deployed checkout (backend/utils/npm_lock.py), in two groups: the
     packages that ship to browsers (reachable from the app's own
-    dependencies, the build tool's tree left out) and the build tooling
-    (the rest). Findings for packages that ship are reported like the
-    Python ones. Advisories for the build tooling send no email by
-    themselves: an email that goes out for another reason, and the
-    terminal, give one line with their count.
+    dependencies, the build tool's and the test libraries' trees left
+    out) and the build tooling (the rest). Findings for packages that
+    ship are reported like the Python ones. Advisories for the build
+    tooling send no email by themselves: an email that goes out for
+    another reason, and the terminal, give one line with their count.
+    The exception is a report of a malicious package (OSV's MAL- ids):
+    the build runs that code and its output ships, so it has an email of
+    its own, naming the package, when a new one appears and once a week
+    while any remain (the first-visit stories, 2026-12-14).
 - How: OSV's querybatch endpoint, up to OSV_BATCH_SIZE packages per
   request, one part after the other (about 100 Python packages: one
   request; about 1,400 web package versions: two). An advisory's details
@@ -603,22 +607,101 @@ def build_tooling_counts(build_hits):
             len({i for i in ids if i.startswith("MAL-")}))
 
 
+BUILD_TOOLING_WHAT = ("react-scripts, the test libraries and the packages "
+                      "only they bring in")
+
+
 def build_tooling_line(build_checked, build_hits):
     """The one line about the web app's build tooling, for the email and
     the terminal. No package is named."""
-    head = (f"Build tooling of the web app (react-scripts and the packages "
-            f"only it brings in; {build_checked} checked): ")
+    head = (f"Build tooling of the web app ({BUILD_TOOLING_WHAT}; "
+            f"{build_checked} checked): ")
     advisories, packages, malicious = build_tooling_counts(build_hits)
     if not advisories:
         return head + "no published advisories."
     text = head + (f"{_plural(advisories, 'advisory', 'advisories')} for "
                    f"{_plural(packages, 'package', 'packages')}")
     if malicious:
-        text += (f", {malicious} of them "
-                 f"{'a report' if malicious == 1 else 'reports'} of a "
-                 f"malicious package (see the runbook)")
+        return text + (f", {malicious} of them "
+                       f"{'a report' if malicious == 1 else 'reports'} of "
+                       f"a malicious package, which has an email of its "
+                       f"own (see the runbook). The others matter only "
+                       f"while the web app is built, and send no email by "
+                       f"themselves.")
     return text + (". They matter only while the web app is built, and "
                    "send no email by themselves.")
+
+
+# --- a malicious package in the build tooling ----------------------------------
+# The one kind of build tooling advisory that emails by itself (the
+# first-visit stories, 2026-12-14): OSV's reports of a malicious package
+# (MAL- ids). The build runs the package's code and what it builds
+# ships, so it cannot wait for a routine update. The same recipient and
+# the same production-only rule as the other emails (runs_here); state
+# fields of its own, so the findings email and its reminders are as
+# before.
+
+MALICIOUS_PREFIX = "MAL-"
+
+
+def malicious_build_keys(build_hits):
+    """The finding keys ("name@version MAL-...") of the build tooling's
+    reports of a malicious package."""
+    return {finding_key(name, version, i, NPM_ECOSYSTEM)
+            for (name, version), ids in build_hits.items() for i in ids
+            if i.startswith(MALICIOUS_PREFIX)}
+
+
+def malicious_email_due(current, state, now):
+    """"new" when *current* (the build tooling's malicious keys) holds one
+    the last such email did not name, "reminder" when it is unchanged and
+    not empty REMINDER_SECONDS after that email, else None (also when some
+    are gone: that sends nothing)."""
+    stored = set((state or {}).get("build_malicious") or [])
+    if current - stored:
+        return "new"
+    sent = (state or {}).get("build_malicious_emailed_at") or 0
+    if current and now - sent >= REMINDER_SECONDS:
+        return "reminder"
+    return None
+
+
+def compose_malicious_email(keys, build_checked, reminder=False,
+                            last_email_at=None):
+    """(subject, heading, paragraphs) of the email about the build
+    tooling's reports of a malicious package (*keys*), each named with its
+    version and the report's link."""
+    count = _package_count(keys)
+    if count == 1:
+        subject = "A package in the web app's build tooling is reported " \
+                  "as malicious"
+        heading = "A malicious package in the build tooling"
+    else:
+        subject = (f"{count} packages in the web app's build tooling are "
+                   f"reported as malicious")
+        heading = "Malicious packages in the build tooling"
+    if reminder:
+        subject = "Reminder: " + subject
+    reports = "a report" if len(keys) == 1 else "reports"
+    intro = (f"The daily check of the web app's locked packages "
+             f"(frontend/package-lock.json) against the OSV advisory "
+             f"database found {reports} of a malicious package in the "
+             f"build tooling ({BUILD_TOOLING_WHAT}; {build_checked} "
+             f"checked):\n" + "\n".join(_key_lines(keys)))
+    if reminder and last_email_at:
+        intro += (f"\nThis is the weekly reminder: nothing has changed "
+                  f"since the email of {_day(last_email_at)}.")
+    return subject, heading, [
+        intro,
+        f"What to do ({RUNBOOK}): do not wait for a routine update. The "
+        "build runs this code, and what it builds ships. Remove or replace "
+        "the package as for a web app finding; `flask dependency-check "
+        "--build-tooling` on the server lists the build tooling's "
+        "advisories. Nothing has been changed on the server.",
+        "This email is sent when a new report of a malicious package "
+        "appears in the build tooling, and once a week while any remain. "
+        "The results are not published anywhere else.",
+    ]
 
 
 # --- one part of a run -----------------------------------------------------------
@@ -852,7 +935,9 @@ def compose_email(parts, findings, current, previous, reminder=False,
     paragraphs.append(
         "This email is sent when the findings change, and once a week "
         "while any remain; advisories for the web app's build tooling "
-        "alone send none. The results are not published anywhere else.")
+        "alone send none, except a report of a malicious package, which "
+        "has an email of its own. The results are not published anywhere "
+        "else.")
     return subject, heading, paragraphs
 
 
@@ -866,8 +951,11 @@ def compose_email(parts, findings, current, previous, reminder=False,
 
 STATE_FIELDS = ("emailed_at", "first_run_at", "last_success_at",
                 "failure_emailed_at", "web_first_run_at",
-                "web_last_success_at", "web_failure_emailed_at")
-LIST_FIELDS = ("findings", "web_findings")
+                "web_last_success_at", "web_failure_emailed_at",
+                "build_malicious_emailed_at")
+# build_malicious: the build tooling's reports of a malicious package that
+# the last email about them named (a state stored before has none).
+LIST_FIELDS = ("findings", "web_findings", "build_malicious")
 
 
 def state_field(part, name):
@@ -990,8 +1078,10 @@ def check_and_report(config, now=None, http=None, send_email=None,
                      lock_path=None, requirements_path=None,
                      web_package_path=None, web_lock_path=None):
     """The daily run: look both parts' locked packages up and email the
-    admin when the findings changed or a reminder is due, or when a part
-    has not been able to run for more than STALE_AFTER_SECONDS. Returns a
+    admin when the findings changed or a reminder is due, when the build
+    tooling has a new report of a malicious package (or its weekly
+    reminder is due), or when a part has not been able to run for more
+    than STALE_AFTER_SECONDS. Returns a
     summary with counts only (no package names: it goes to the worker's
     log): "status" is "ok", "lookup_failed" (a part did not complete; its
     own status says why) or "email_failed". *http* (an object with
@@ -1024,6 +1114,28 @@ def check_and_report(config, now=None, http=None, send_email=None,
                 emailed.append(kind)
             else:
                 failed = True
+
+    # A malicious package in the build tooling: an email of its own.
+    # While the web part's lookup fails, what the last such email named
+    # stands, as the findings do.
+    if parts[WEB].ok:
+        malicious = malicious_build_keys(parts[WEB].build_hits)
+        due = malicious_email_due(malicious, updated, now)
+        if due is not None:
+            subject, heading, paragraphs = compose_malicious_email(
+                malicious, parts[WEB].build_checked,
+                reminder=due == "reminder",
+                last_email_at=updated.get("build_malicious_emailed_at"))
+            if _send(config, subject, heading, paragraphs, send_email):
+                updated.update(build_malicious=sorted(malicious),
+                               build_malicious_emailed_at=now)
+                emailed.append("malicious")
+            else:
+                failed = True
+        elif malicious != set(updated.get("build_malicious") or []):
+            # Gone (all or some): nothing is sent; one that comes back
+            # is new again.
+            updated["build_malicious"] = sorted(malicious)
 
     stale = [part for name, part in parts.items()
              if not part.ok and not_running_email_due(updated, now, name)]

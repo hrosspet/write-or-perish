@@ -78,7 +78,7 @@ struct ReferenceDetailView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Button("All references") {
-                if case .references? = app.router.previousRoute { app.router.pop() } else { app.open(.references(anchor: nil)) }
+                if !app.router.popToReferencesList() { app.open(.references(anchor: nil)) }
             }
             .buttonStyle(.plain)
             .font(LooreFont.sans(13.6, .light))
@@ -204,6 +204,7 @@ struct ReferenceDetailView: View {
                 // Nothing to listen to while the reference has no text.
                 if !Self.textMissing(item) {
                     SpeakerButton(target: .item(item.id), content: speakerContent(item),
+                                  hasTTS: item.hasTTS,
                                   onTtsGenerated: { self.item?.hasTTS = true })
                         // The 28 pt tap target stays; the layout takes back 5 pt above
                         // and below so the line keeps its height, and the icon sits on
@@ -489,7 +490,7 @@ struct ReferenceDetailView: View {
                 let _: DeleteReferenceAnswer = try await app.api.delete(APIPath.externalItem(current.id))
                 app.toasts.show("Reference deleted", duration: 3)
                 app.signals.post(.referencesChanged)
-                if case .references? = app.router.previousRoute { app.router.pop() } else { app.router.replaceTop(with: .references(anchor: nil)) }
+                if !app.router.popToReferencesList() { app.router.replaceTop(with: .references(anchor: nil)) }
             } catch {
                 app.toasts.show((error as? APIError)?.userMessage(fallback: "Error deleting reference.")
                                 ?? "Error deleting reference.", duration: 4)

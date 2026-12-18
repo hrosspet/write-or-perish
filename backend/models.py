@@ -3,24 +3,30 @@ from flask_login import UserMixin
 import logging
 from sqlalchemy import and_, event, or_
 from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import validates
 from backend.extensions import db
 from backend.utils.encryption import (
     encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
     is_encryption_enabled)
 from backend.utils import tool_record
+from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
 logger = logging.getLogger(__name__)
 
 
 def _default_plan():
-    """A new account's plan: "alpha" as always, or "free" while payments
-    are on (PAYMENTS_ENABLED, #438), where a subscription gives what
-    alpha gave. Read when the row is inserted; no app context (a bare
-    script) keeps "alpha"."""
+    """A new account's plan: "alpha" as always, or "free" while the Beta's
+    rules apply (PAYMENTS_ENABLED, #438, or FREE_PERIODS_ENABLED with
+    COHORT_V1 before the payment provider is live:
+    utils/subscriptions.beta_rules_apply), where a free period or a
+    subscription gives what alpha gave. Read when the row is inserted; no
+    app context (a bare script) keeps "alpha"."""
     try:
         from flask import current_app, has_app_context
-        if has_app_context() and current_app.config.get("PAYMENTS_ENABLED"):
-            return "free"
+        if has_app_context():
+            from backend.utils.subscriptions import beta_rules_apply
+            if beta_rules_apply(current_app.config):
+                return "free"
     except Exception:  # noqa: BLE001 - never fail an insert over this
         pass
     return "alpha"
@@ -139,13 +145,24 @@ class User(db.Model, UserMixin):
     # (#208 quote-as-response): whether semantic_search also returns
     # imported tweets / bookmarks / clipped pages, the references guidance
     # paragraph, and the Chrome clipper. Own-archive search is on for
-    # everyone (#329) and is not gated here. Ships as an Account toggle,
-    # default OFF (same activation pattern as public_sharing_enabled).
-    # SEMANTIC_SEARCH_AGENTIC (env) remains only as an emergency
-    # killswitch, defaulting true.
+    # everyone (#329) and is not gated here. An Account toggle. The
+    # column's default stays off: a new account starts with it on only
+    # while EXTERNAL_REFERENCES_DEFAULT_ON (config) is on, set where the
+    # account is made (utils/new_accounts.person_account), and the
+    # accounts that existed then are switched on once by `flask
+    # external-references-on`. SEMANTIC_SEARCH_AGENTIC (env) remains only
+    # as an emergency killswitch, defaulting true.
     external_content_enabled = db.Column(
         db.Boolean, nullable=False, default=False,
         server_default=db.text("false"))
+    # When the person last set External references themselves: the
+    # Account switch (web or iPhone) or the clipper's "Turn on External
+    # references and connect". Never written by a job, an admin or the
+    # creation of an account. NULL: not since this column exists
+    # (2026-12-11); before it nothing recorded the person's own choice.
+    # `flask external-references-on` leaves an account with a time here
+    # as the person set it.
+    external_content_set_at = db.Column(db.DateTime, nullable=True)
     # When the Saved References Digest first left part of this account's
     # list out at its cap and said so to Sentry, once (Peter, 2026-11-24:
     # "I'd like to know when users start crossing that threshold");
@@ -453,6 +470,32 @@ class User(db.Model, UserMixin):
     # escapable, so "we don't know" is a real state distinct from "no".
     prefill_consent = db.Column(db.String(8), nullable=True)
     prefill_consent_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # When Home first showed the notice that the account is new and empty
+    # (A.202, utils/prefill_offer.empty_notice): it is shown once.
+    empty_notice_seen_at = db.Column(db.DateTime, nullable=True)
+    # "Fetch my tweets" (A.184): the last fetch of the person's own tweets
+    # from the Community Archive that was read to a proven end (the
+    # timeline's end, the cap, or a page already held whose older replies
+    # are shown held) and whose import finished: {"x_id": the X account
+    # read, "through": the newest tweet id read, "at": UTC ISO time}. The
+    # import always includes replies, so every tweet of that X account up
+    # to "through" is an entry, replies included, and a later fetch stops
+    # at the first page all held at or below it, with or without a reply
+    # (utils/own_tweets.read_own_tweets). Ignored for another X id;
+    # cleared by a content purge. Ids only, no text.
+    own_tweets_read = db.Column(db.JSON, nullable=True)
+    # When Home first told an account prepared ahead of its owner, whose
+    # owner got no letter, that Loore started it from their public tweets
+    # (Peter, 2026-12-15; utils/prefill_offer.prepared_notice): it is
+    # shown once.
+    prepared_notice_seen_at = db.Column(db.DateTime, nullable=True)
+    # The owner's first sign-in to an account prepared ahead of them
+    # (prefilled_handle set, nobody signed in before: prepared_accounts.
+    # is_prepared), recorded by every sign-in finisher since A.210
+    # (prefill_offer.mark_prepared_claimed). Only such an account is owed
+    # that notice: one its owner used before the column existed is never
+    # marked, so it is never told.
+    prepared_claimed_at = db.Column(db.DateTime, nullable=True)
     # An admin's "Keep" on a pre-filled account nobody has claimed (#685,
     # backend/utils/unclaimed_accounts.py): it is not deleted before this
     # time (UTC), e.g. when someone was promised more time. KEEP_FOREVER
@@ -485,6 +528,15 @@ class User(db.Model, UserMixin):
     # after the day's count has fallen. Cleared when the account is
     # approved. NULL: never held that way.
     approval_hold_at = db.Column(db.DateTime, nullable=True)
+    # When the admin last approved this account by hand (Activate, Activate
+    # & Welcome, Activate in Cohorts: utils/approval.approved_by_hand).
+    # Not set by a pre-fill's or a bundle load's approval, nor by the gate.
+    # An account prepared in advance that the admin activated by hand is
+    # let in at its owner's first sign-in; one the pre-fill alone approved
+    # waits there while UNINVITED_FREE_PERIOD is off (Peter, 2026-12-14;
+    # utils/free_period.hold_prepared_at_sign_in). NULL: never, or before
+    # the column existed.
+    approved_by_hand_at = db.Column(db.DateTime, nullable=True)
     # First letters (experiment, COHORT_V1): this account signed in with X
     # from the page of an invitation made for someone else, and waits for
     # the founder (utils/cohort.note_link_sign_in). The invitation's id (no
@@ -510,6 +562,12 @@ class User(db.Model, UserMixin):
     # start plus the days, stored so that SQL compares one column.
     free_period_started_at = db.Column(db.DateTime, nullable=True)
     free_period_ends_at = db.Column(db.DateTime, nullable=True)
+    # Started while no payment could be taken (FREE_PERIODS_ENABLED with
+    # PAYMENTS_ENABLED off; utils/free_period.start). The day payments go
+    # on, such a period runs at least SWITCH_GRACE_DAYS after the switch,
+    # and the mark is cleared (free_period.settle_when_payments_open).
+    # NULL: started with payments on, or not started.
+    free_period_started_unpaid = db.Column(db.Boolean, nullable=True)
     # Whether the account was approved when the admin blocked it (#697,
     # utils/approval.block), so Unblock restores exactly that. NULL: not
     # blocked by Block (an account deactivated before payments, or none).
@@ -521,11 +579,40 @@ class User(db.Model, UserMixin):
     last_seen_at = db.Column(db.DateTime, nullable=True)
     last_seen_path = db.Column(db.String(128), nullable=True)
 
-    # All valid subscription plans (single source of truth).
+    # The review account (plan TEST_PLAN, backend/utils/review_account.py):
+    # the salted slow hash of its review sign-in code (werkzeug's
+    # generate_password_hash, never the code itself), when the code was
+    # set, and the account's last review sign-in. Written only by `flask
+    # review-account` and by the review sign-in. NULL: no code; never.
+    review_code_hash = db.Column(db.String(255), nullable=True)
+    review_code_set_at = db.Column(db.DateTime, nullable=True)
+    review_signed_in_at = db.Column(db.DateTime, nullable=True)
+
+    # Plans the admin's plan editor may set (single source of truth). The
+    # review level TEST_PLAN is not among them: only `flask
+    # review-account` sets or removes it.
     ALLOWED_PLANS = {"free", "alpha", "pro"}
+
+    # The level of a review account (a store's reviewer signs in to it):
+    # no AI, never public, nothing destructive (utils/review_account.py).
+    TEST_PLAN = _REVIEW_LEVEL
 
     # Plans that grant Voice-Mode access (any non-free plan).
     VOICE_MODE_PLANS = {"alpha", "pro"}
+
+    @validates("plan")
+    def _review_level_never_admin(self, key, value):
+        """The review level is never given to an admin."""
+        if value == self.TEST_PLAN and self.is_admin:
+            raise ValueError("An admin account can't be a review account.")
+        return value
+
+    @validates("is_admin")
+    def _admin_never_review_level(self, key, value):
+        """A review account is never made an admin."""
+        if value and self.plan == self.TEST_PLAN:
+            raise ValueError("A review account can't be an admin.")
+        return value
 
     @property
     def plan_set_by_hand(self):
@@ -1093,6 +1180,13 @@ class Node(db.Model):
     #                      public by construction.
     #   "prefill_x"      — Loore fetched it via the X API; the pre-fill
     #                      refuses protected accounts, so public at fetch.
+    #   "import_ca"      — the person had Loore fetch their own tweets
+    #                      from the Community Archive, by the X account
+    #                      they proved is theirs (A.184). Public by
+    #                      construction like prefill_ca, but the person's
+    #                      own import: never withheld after a no to the
+    #                      tweet seed, and counted as their own writing
+    #                      wherever pre-filled tweets are not.
     # NULL = written in Loore, or imported before this column existed.
     # Never part of dedup: source_key alone decides a re-import match.
     provenance = db.Column(db.String(16), nullable=True)
@@ -4100,6 +4194,90 @@ class CohortInvitation(db.Model):
         return self._get("first_message")
 
 
+class SignupReflection(db.Model):
+    """The first question of a person who signed up uninvited (Peter,
+    2026-12-11; utils/signup_reflection.py): after they start their free
+    period, a thread of their own that opens with the question Loore
+    prepares for everyone, made when they answer it, with no model call;
+    or their dismissal of it. Ids and times only, no foreign keys to nodes
+    (an id that no longer resolves reads as none); nothing anyone wrote."""
+    __tablename__ = "signup_reflection"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    # The thread's prompt node, and Loore's first message under it, which
+    # is the prepared question.
+    reflection_node_id = db.Column(db.Integer, nullable=True)
+    reflection_question_node_id = db.Column(db.Integer, nullable=True,
+                                            index=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The person chose not to answer it now: the page is not shown again.
+    dismissed_at = db.Column(db.DateTime, nullable=True)
+
+
+class PrefillOffer(db.Model):
+    """What Loore found for a person who signed in with X, before it asks
+    them whether to fill their account from their public tweets (A.202,
+    backend/utils/prefill_offer.py; docs/PREFILL-BUNDLES.md), and the fill
+    from the Community Archive that a Yes starts when there is no bundle,
+    or when the account's own writing refuses the bundle.
+
+    The check (``status``): "checking" while it runs, then "bundle" (the
+    lab prepared material for the X id: tweets and a profile, perhaps
+    intentions; ``bundle_profile`` / ``bundle_intentions``), "tweets" (no
+    bundle, but the Community Archive holds tweets of the X id; ``source``
+    "export" or "api"), "none", or "failed" (the lookup failed or ran out
+    of time; ``error`` a code). It reads only whether material exists: a
+    manifest, an exclusion, a row of the archive's export or one page of
+    one tweet of its API, of which nothing is kept.
+
+    ``archive_source``, for a bundle: whether the Community Archive holds
+    the X id's tweets too ("export" or "api"), does not ("none"), or could
+    not be asked (None; also a check made before this column). An account
+    with writing of its own gets the tweets alone from there instead of
+    the bundle (Peter, 2026-12-15).
+
+    The fill (``fill_status``; case "tweets", and the tweets alone for a
+    bundle refused for the account's own writing; a bundle is loaded by
+    PrefillBundleLoad): None, "queued", "running", "done", "none" (the
+    archive had no own tweets after all), "stopped" (a no, AI usage None,
+    the account deactivated or deleted meanwhile) or "failed".
+    ``profile_expected``: the tweets reach the first profile build's
+    threshold, so the existing Batch seed drafts the profile.
+
+    Ids, codes, counts and times only; nothing anyone wrote."""
+    __tablename__ = "prefill_offer"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    x_id = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="checking")
+    source = db.Column(db.String(16), nullable=True)
+    bundle_profile = db.Column(db.Boolean, nullable=False, default=False,
+                               server_default=db.text("false"))
+    bundle_intentions = db.Column(db.Boolean, nullable=False, default=False,
+                                  server_default=db.text("false"))
+    error = db.Column(db.String(64), nullable=True)
+    archive_source = db.Column(db.String(16), nullable=True)
+    checked_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    found_at = db.Column(db.DateTime, nullable=True)
+    # A Yes given before the check answered (the Account page's select):
+    # the check starts the fill when it finds material.
+    fill_when_found = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text("false"))
+    fill_status = db.Column(db.String(16), nullable=True)
+    fill_error = db.Column(db.String(64), nullable=True)
+    fill_started_at = db.Column(db.DateTime, nullable=True)
+    fill_finished_at = db.Column(db.DateTime, nullable=True)
+    tweets_created = db.Column(db.Integer, nullable=True)
+    profile_expected = db.Column(db.Boolean, nullable=False, default=False,
+                                 server_default=db.text("false"))
+
+
 class FirstMessageDraft(db.Model):
     """One request for the first message of an invited person's first
     reflection, asked for by the founder ("Draft it" in Admin -> Cohorts
@@ -4167,6 +4345,12 @@ _install_hidden_rows()
 from backend.utils.feedback_notice import install as _install_feedback_notice  # noqa: E402
 
 _install_feedback_notice()
+
+# A review account's rows stay private and its AI usage None, whatever a
+# route sets (utils/review_account._keep_closed).
+from backend.utils.review_account import install as _install_review_account  # noqa: E402
+
+_install_review_account()
 
 
 class LetterEvent(db.Model):

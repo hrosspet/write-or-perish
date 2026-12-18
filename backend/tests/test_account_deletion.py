@@ -1680,3 +1680,9 @@ def test_the_settings_reply_carries_the_same_user_as_the_dashboard(app, world):
     assert put["data_deletion"] == got["data_deletion"]
     assert put["default_ai_usage"] == "chat"
     assert set(put) == set(got)
+
+
+def test_the_emails_write_the_day_month_first():
+    # Dates in words are month first everywhere (Peter, 2026-12-14).
+    assert acc.format_day(datetime(2026, 11, 5, 9, 30)) == "November 5, 2026"
+    assert acc.format_day(None) == ""

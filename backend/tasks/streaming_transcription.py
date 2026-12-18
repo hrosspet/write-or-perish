@@ -47,8 +47,8 @@ from backend.utils.encryption import decrypt_file_to_temp
 from backend.utils.cost import calculate_audio_cost_microdollars
 from backend.utils.error_privacy import TRANSCRIPTION_FAILED_TEXT
 from backend.utils.recording_ai_usage import (
-    NOT_TRANSCRIBED_TEXT, draft_may_transcribe, mark_chunks_not_transcribed,
-    may_transcribe, not_transcribed_note,
+    NOT_TRANSCRIBED_TEXT, draft_may_transcribe, is_not_transcribed_error,
+    mark_chunks_not_transcribed, node_may_transcribe, not_transcribed_note,
 )
 from backend.utils import voice_timing
 
@@ -107,14 +107,15 @@ def voice_reply_skipped_spend_cap(user_id):
 
 
 def _ai_replies_allowed(user_id, parent_id=None):
-    """Payments on (#438): whether the account gets AI replies. True
-    while payments are off, without a query. With *parent_id* (the node
+    """The Beta's rules on (#438; payments on, or before the payment
+    provider is live): whether the account gets AI replies. True while
+    the rules are off, without a query. With *parent_id* (the node
     the turn is recorded under): also in the first reflection of an
     account whose free period has not started (#849); the reply itself
     is asked for again, with its limit, by create_llm_placeholder."""
     from backend.utils.subscriptions import (
-        ai_replies_allowed, in_first_reflection, payments_enabled)
-    if not payments_enabled():
+        ai_replies_allowed, beta_rules_apply, in_first_reflection)
+    if not beta_rules_apply():
         return True
     from backend.models import User
     user = db.session.get(User, user_id)
@@ -478,7 +479,7 @@ def transcribe_chunk(self, node_id: int, chunk_index: int, chunk_path: str):
         # No AI means no AI (#665): the entry may have been set to None
         # since the chunk was queued. Kept, not sent to the provider.
         node = Node.query.get(node_id)
-        if node is not None and not may_transcribe(node.ai_usage):
+        if node is not None and not node_may_transcribe(node):
             mark_chunks_not_transcribed([chunk_record])
             db.session.commit()
             logger.info(f"Node {node_id} chunk {chunk_index}: not "
@@ -696,7 +697,7 @@ def finalize_streaming(self, node_id: int, session_id: str, total_chunks: int):
         # kept with the entry below instead of being deleted.
         has_text = bool(full_transcript.strip())
         kept_note = not_transcribed_note(failed_chunks, has_text)
-        keep_audio = any(c.error == NOT_TRANSCRIBED_TEXT
+        keep_audio = any(is_not_transcribed_error(c.error)
                          for c in failed_chunks)
         if kept_note and not has_text:
             body = kept_note

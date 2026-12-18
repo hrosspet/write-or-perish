@@ -86,7 +86,7 @@ from backend.models import (
     NodeEmbedding,
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
-    PrefillBundleNodeMap, ProfileBatchJob,
+    PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
@@ -1140,6 +1140,9 @@ _USER_TABLES = (
     # deleting it is a separate command (docs/PREFILL-BUNDLES.md).
     (PrefillBundleNodeMap, "prefill_bundle_node_map"),
     (PrefillBundleLoad, "prefill_bundle_load"),
+    # What Loore found for the account's X id before it asked whether to
+    # fill the account (A.202): codes, counts and times.
+    (PrefillOffer, "prefill_offer"),
     # First letters' letter screen: the drafts made from the account's
     # public writing (the invitation itself is the founder's record and
     # stays, account_deletion.delete_identity).
@@ -1605,6 +1608,9 @@ def _purge_user_content(user_id, dry_run, heartbeat, scope):
         for attr, value in PIPELINE_FLAG_RESETS.items():
             setattr(user, attr, value)
     user.prefilled_handle = None
+    # Says which tweets are entries (own_tweets.record_full_read): not
+    # after they are gone.
+    user.own_tweets_read = None
     _clear_dropped_description(user_id)
     db.session.commit()
     _drop_public_pages(user)

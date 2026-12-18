@@ -22,8 +22,7 @@ class _KeyService:
         return types.SimpleNamespace(plaintext=request["ciphertext"][2:])
 
     def forget(self):
-        encryption._dek_cache.clear()
-        del encryption._dek_cache_order[:]
+        encryption._clear_dek_cache()
         self.wraps = self.unwraps = 0
 
 

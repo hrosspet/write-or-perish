@@ -17,6 +17,21 @@ def float_from_env(name, default):
         return default
 
 
+def positive_float_from_env(name, default):
+    """float_from_env for a setting that must be a finite number above
+    zero: zero, a negative value or an infinite one also falls back to
+    *default* (with a warning)."""
+    value = float_from_env(name, default)
+    import math
+    if value > 0 and math.isfinite(value):
+        return value
+    import logging
+    logging.getLogger(__name__).warning(
+        "%s=%r is not a finite number above zero; using %s",
+        name, value, default)
+    return default
+
+
 def stripe_key_from_env(name, sandbox_name, environ=None):
     """A Stripe key (#438): *name*, or in development and testing only
     (FLASK_ENV) the local sandbox key *sandbox_name*. Staging and
@@ -62,6 +77,23 @@ class Config:
     # test, each web and worker process failed its next request or task
     # once (the first query raised OperationalError) before reconnecting.
     SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True, "pool_pre_ping": True}
+
+    # --- Unwrapped data keys kept in memory (utils/encryption) ---
+    # Each process keeps the data keys it has unwrapped with the key
+    # service, so that reading a value stored under the same key again
+    # needs no second call (~80 ms each). Seconds; zero, a negative value
+    # or one that is not a number means the default.
+    # DEK_CACHE_IDLE_SECONDS: a key is forgotten this long after it was
+    # last used (fetched from the key service, or read from the cache);
+    # every use starts the time again. Peter, 2026-12-04: 60 minutes.
+    DEK_CACHE_IDLE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_IDLE_SECONDS", 3600.0)
+    # DEK_CACHE_MAX_AGE_SECONDS: a key is also forgotten this long after it
+    # was fetched from the key service, however often it was used in
+    # between, so a key read at least once an hour is still fetched again
+    # once a day. INTRODUCED: 24 hours.
+    DEK_CACHE_MAX_AGE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_MAX_AGE_SECONDS", 86400.0)
 
     # Twitter OAuth configuration
     TWITTER_API_KEY = os.environ.get("TWITTER_API_KEY")
@@ -144,9 +176,24 @@ class Config:
     # reads the last day of them against the user's profile and
     # intentions (utils/news_glean.py). Off by default: off, the beat job
     # fetches nothing, the routes answer 404 and no page shows it. On, it
-    # is for admins only in this experiment.
+    # is for admins only unless NEWS_GLEAN_FOR_ALL is on.
     NEWS_GLEAN_V1 = os.environ.get(
         "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # Who gleans News and World risks while NEWS_GLEAN_V1 is on (Peter,
+    # 2026-12-16: open to everyone when the Beta opens). Off: admins only,
+    # as in the experiment. On: every account inside Glean's rollout gate
+    # (GLEAN_FOR_ALL / GLEAN_USER_IDS), with every check a glean already
+    # has (AI usage None, the spend ceiling and the subscription rules,
+    # the account's Glean switch and its source switches, the Glean model
+    # rule). Glean is then on by default for an account without X or
+    # Community Archive data too (utils/glean.glean_default_on); People
+    # stays ticked by default only with that data. World risks has its
+    # own switch, separate from News. Both default off, so a merge
+    # changes nothing; the owner switches them on.
+    NEWS_GLEAN_FOR_ALL = os.environ.get(
+        "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    WORLD_RISKS_FOR_ALL = os.environ.get(
+        "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one
@@ -251,6 +298,24 @@ class Config:
     # whose plan was set by hand (alpha, pro) are not affected by it.
     PAYMENTS_ENABLED = os.environ.get(
         "PAYMENTS_ENABLED", "false").lower() in ("1", "true", "yes")
+    # The Beta's access rules before the payment provider is live (Peter,
+    # 2026-12-14: "The free period dialog and the 14 day counter must work
+    # for Beta independent of Stripe"). Two questions are asked apart
+    # (backend/utils/subscriptions.py): "do the Beta's access rules
+    # apply?" (beta_rules_apply: this switch with COHORT_V1, or
+    # PAYMENTS_ENABLED) and "can a payment be taken now?"
+    # (payments_enabled: PAYMENTS_ENABLED alone, in production only with a
+    # live key). On with payments off: new accounts start on "free", the
+    # invitation, the start dialog, the 14 days from Start, the period's
+    # usage ceiling, the first reflection's limits and the waiting list
+    # work as with payments on, and nothing offers a way to pay. A period
+    # that ends while no payment can be taken keeps the account open
+    # (utils/free_period.kept_open); the day payments go on, such a period
+    # runs SWITCH_GRACE_DAYS more. Off by default; nothing changes while
+    # both are off. Without COHORT_V1 it does nothing (there are no free
+    # periods then), and the app logs a warning at start.
+    FREE_PERIODS_ENABLED = os.environ.get(
+        "FREE_PERIODS_ENABLED", "false").lower() in ("1", "true", "yes")
     # Where this runs: FLASK_ENV ("development", "testing", "staging"; any
     # other value or none at all counts as production).
     DEPLOY_ENV = (os.environ.get("FLASK_ENV") or "production").lower()
@@ -266,18 +331,20 @@ class Config:
     # Signing secret of the webhook endpoint (/api/webhooks/stripe). Unset:
     # the endpoint answers 404 while the switch is off, 503 while it is on.
     STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET") or None
-    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY (Peter,
-    # 2026-11-12): Standard about 30 USD, "that most people will choose";
-    # Supporter 99 USD, "mostly as an anchor", the same product for now;
-    # a discounted 12 USD opened by a code, shown nowhere. `flask
-    # stripe-sync-catalog` writes them to Stripe; a changed amount makes a
-    # new price there, and subscriptions already running keep theirs.
+    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY. Set 2026-11-12,
+    # when Standard was about 30 USD, Supporter an anchor and the discounted
+    # level opened by a code; changed 2026-12-16 (Peter: "I'm deciding for
+    # now: Standard, 30 dollars a month; Supporter, 60 dollars a month;
+    # Reduced, 15 dollars a month; prices are without tax, that would come
+    # on top."). `flask stripe-sync-catalog` writes them to Stripe; a
+    # changed amount makes a new price there, and subscriptions already
+    # running keep theirs.
     SUBSCRIPTION_PRICE_CENTS_STANDARD = int(
         os.environ.get("SUBSCRIPTION_PRICE_CENTS_STANDARD") or "3000")
     SUBSCRIPTION_PRICE_CENTS_SUPPORTER = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "9900")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "6000")
     SUBSCRIPTION_PRICE_CENTS_DISCOUNTED = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1200")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1500")
     SUBSCRIPTION_CURRENCY = (
         os.environ.get("SUBSCRIPTION_CURRENCY") or "usd").lower()
     # "exclusive" (Peter, 2026-11-12: "tax should be on top of our
@@ -291,8 +358,11 @@ class Config:
     # AI as a Service, cloud based, personal use.
     STRIPE_PRODUCT_TAX_CODE = (
         os.environ.get("STRIPE_PRODUCT_TAX_CODE") or "txcd_10105001")
-    # Free days before the first payment, with a card (Peter, 2026-11-12:
-    # two weeks). Once per account: a second subscription has none.
+    # The free period's length in days (Peter, 2026-11-12: two weeks): an
+    # invited person's when the cohort names none, and the period of a
+    # person without a letter (utils/free_period.default_days). No longer
+    # a card trial: no checkout carries trial days (Peter, 2026-12-14: "we
+    # decided against card before the free period").
     SUBSCRIPTION_TRIAL_DAYS = int(
         os.environ.get("SUBSCRIPTION_TRIAL_DAYS") or "14")
     # Monthly model-cost ceiling of a subscribed account, in USD (Peter,
@@ -302,14 +372,20 @@ class Config:
     # over the subscription's paid period, not the calendar month
     # (utils/spend.ceiling_period_start); an admin's limit and
     # PER_USER_MONTHLY_LIMIT_USD are counted over the calendar month.
+    # 2026-12-16 (Peter, on "I recommend setting Supporter's ceiling to
+    # 50": "yes"): Supporter has the same ceiling as Standard, "same
+    # functionality and limits".
     SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER = float_from_env(
-        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
+        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
-    # Model cost a trial may use in all, whatever the level: nothing has
-    # been paid yet. Counted from the trial's start, not per month. From
+    # Model cost a free period may use in all (an invited person's, and the
+    # one without a letter unless SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD is
+    # set), and a subscription still in a card trial started before
+    # 2026-12-14, whatever the level: nothing has been paid yet. Counted
+    # from the period's or trial's start, not per month. From
     # the first successful payment the level's ceiling applies, and the
     # first paid period counts from the trial's start, trial usage
     # included. 0: no separate trial ceiling. Peter, 2026-11-12: "let's go
@@ -326,7 +402,7 @@ class Config:
     # More than the first: one email to the admin a day, nothing stopped.
     # From the second: a new such account waits for the admin's approval
     # instead of going on to the trial. 0 turns a level off. Only while
-    # PAYMENTS_ENABLED is on.
+    # the Beta's rules apply (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED).
     OUTSIDE_TRIALS_EMAIL_PER_DAY = int(
         float_from_env("OUTSIDE_TRIALS_EMAIL_PER_DAY", 10))
     OUTSIDE_TRIALS_HOLD_PER_DAY = int(
@@ -551,7 +627,8 @@ class Config:
     # as a within-turn LLM tool (and the read_full / {quote:ID} pull it
     # drives) is on for EVERY user (#329); only the saved-references half
     # of that search is per-user (User.external_content_enabled — the
-    # Account "External references" toggle, default off). This env var is
+    # Account "External references" toggle; a new account starts with it
+    # on while EXTERNAL_REFERENCES_DEFAULT_ON, below, is on). This env var is
     # the emergency KILL SWITCH only: set SEMANTIC_SEARCH_AGENTIC=false and
     # restart (it is read at boot) to drop both search tools and the
     # archive-search guidance for everyone. The #192 render-cache key
@@ -559,6 +636,77 @@ class Config:
     # guidance for the rest of their TTL.
     SEMANTIC_SEARCH_AGENTIC = os.environ.get(
         "SEMANTIC_SEARCH_AGENTIC", "true").lower() in ("1", "true", "yes")
+
+    # Every new account starts with "External references" on (Peter,
+    # 2026-12-11: "I want everyone to be able to save references and make
+    # them searchable"). Read where an account is made
+    # (utils/new_accounts.person_account): sign-up by email or X, with an
+    # invitation or without, and the accounts prepared ahead of their
+    # owner (whitelist, pre-fill bundle, scripts/load_user.py). Off (the
+    # default): a new account starts with it off, as before. It goes on
+    # with the Beta's legal pages; the accounts that exist then are
+    # switched on once with `flask external-references-on`. The switch
+    # stays on the Account page, and off keeps its meaning.
+    EXTERNAL_REFERENCES_DEFAULT_ON = os.environ.get(
+        "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
+        "1", "true", "yes")
+
+    # The Chrome clipper's page in the Chrome Web Store (Peter,
+    # 2026-12-14). Empty (the default): the References page's clipper card
+    # says "The clipper is not in the Chrome Web Store yet." Set: the card
+    # links "Install the clipper from the Chrome Web Store" to it. Sent to
+    # the web in GET /api/dashboard (clipper_web_store_url). https only,
+    # checked at boot (validate_clipper_settings).
+    CLIPPER_WEB_STORE_URL = (os.environ.get("CLIPPER_WEB_STORE_URL")
+                             or "").strip()
+
+    # The Beta's wording (Peter, 2026-11-24, of the places that still say
+    # Alpha: "yes, this should all change with the Beta launch"). On: the
+    # landing, Why Loore and Vision pages' button says "Join the Beta",
+    # the landing and Why Loore pages say in one line that Loore is in
+    # Beta, a paid product with a free period to try it first, Why Loore
+    # names who builds Loore and his X account, and the Welcome page (web
+    # and iPhone) says Beta instead of alpha. Off (the default): every page
+    # reads as before. Pages shown before sign-in read it from GET
+    # /api/public/status, signed-in ones from the user in GET
+    # /api/dashboard (`beta_wording`). It goes on, with a restart, on the
+    # day the Beta opens.
+    BETA_WORDING = os.environ.get(
+        "BETA_WORDING", "false").lower() in ("1", "true", "yes")
+
+    # --- Keyword search (GET /api/search with q; admins only) ---
+    # Every entry has its own data key, and each key costs one key-service
+    # call (~80 ms) to unwrap, so the search reads the caller's rows newest
+    # first, a batch at a time, and stops at a full page, at the time
+    # budget or at the end of the rows; the clients continue with the
+    # answer's next_cursor ("Search further"). Nothing is stored between
+    # requests (routes/search.py). INTRODUCED CONSTANTS (Peter said yes to
+    # 500 / 20 / 20 s on 2026-12-04):
+    # Rows read from the database per query. Memory only: one batch of
+    # rows (with their encrypted text) is held at a time.
+    KEYWORD_SEARCH_BATCH_ROWS = 500
+    # Results per answer when the client does not say (per_page), and the
+    # most it may ask for.
+    KEYWORD_SEARCH_PAGE_SIZE = 20
+    KEYWORD_SEARCH_MAX_PAGE_SIZE = 100
+    # Seconds a request may scan, counted from its start. Checked between
+    # batches and before each key group and row, so it is passed by at most
+    # one key group's unwraps.
+    KEYWORD_SEARCH_BUDGET_SECONDS = 20.0
+    # Rows whose data keys are unwrapped together before their texts are
+    # read (encryption.prefetch_deks, which keeps DEK_PREFETCH_CONCURRENCY
+    # = 8 calls in flight; the search reuses it, so 8 is set there). The
+    # first group of a request is one round of 8, so a key-service outage
+    # costs one round of retries; then groups of this many, as the saved
+    # references digest does (tasks/external_digest.KEY_GROUP_ROWS). At
+    # ~80 ms a call a group of 64 is ~0.7 s, the most the budget can be
+    # passed by while the key service answers normally.
+    KEYWORD_SEARCH_KEY_GROUP_ROWS = 64
+    # After each key group the request sleeps this long so the gevent
+    # worker's other requests run (a 0 s sleep does not let the loop poll
+    # sockets; measured for the export, routes/export_data
+    # EXPORT_PAUSE_SECONDS).
+    KEYWORD_SEARCH_PAUSE_SECONDS = 0.001
 
     # --- The public side of Loore (Share/Commons/public pages, #228) ---
     # Deployed by default; the DARKNESS is per-user (User.
@@ -576,6 +724,14 @@ class Config:
     # changes anything else.
     COHORT_V1 = os.environ.get(
         "COHORT_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- The review sign-in (backend/utils/review_account.py) ---
+    # Default off. Off: POST /auth/review-sign-in answers 404 and the web
+    # shows no /review-sign-in page. On: an account at the level "test"
+    # (`flask review-account`) signs in with its username and the code the
+    # command printed, for a store's reviewer, without a mailbox.
+    REVIEW_SIGNIN_ENABLED = os.environ.get(
+        "REVIEW_SIGNIN_ENABLED", "false").lower() in ("1", "true", "yes")
     # For trying it locally only: an invitation without an X handle, which
     # any signed-in account holding the link may accept (local accounts
     # sign in by email). Off, the founder's route requires a handle: such
@@ -584,24 +740,64 @@ class Config:
         "COHORT_ALLOW_OPEN_INVITATIONS", "false").lower() in (
         "1", "true", "yes")
     # The free period that starts per person, in a dialog (#849,
-    # backend/utils/free_period.py; only while COHORT_V1 and
-    # PAYMENTS_ENABLED are on). OPEN QUESTIONS for Peter, built with these
+    # backend/utils/free_period.py; only while COHORT_V1 is on and the
+    # Beta's rules apply: FREE_PERIODS_ENABLED or PAYMENTS_ENABLED). OPEN
+    # QUESTIONS for Peter, built with these
     # defaults:
     # - whether the web dialog names Standard's price
-    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD); off, it says that Loore is a
-    #   paid product and tells the price before the days end. The iPhone
-    #   app never names a price.
+    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD). Default off (Peter,
+    #   2026-12-13: only the pricing page names prices): the dialog says
+    #   that Loore is a paid product, tells the person before the days end
+    #   and offers a subscription when they end, and links to the pricing
+    #   page. "true" names the price. The iPhone app never names one.
     FREE_PERIOD_DIALOG_SHOWS_PRICE = os.environ.get(
-        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "true").lower() in (
+        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "false").lower() in (
         "1", "true", "yes")
     # - the first reflection before the start: the person's turns counted
     #   from the reply that said the prepared question, and the minutes of
     #   their recordings in it in all. At either, Loore's reply closes the
     #   reflection and the thread stays readable.
     FIRST_REFLECTION_TURNS = int(
-        os.environ.get("FIRST_REFLECTION_TURNS") or "6")
+        os.environ.get("FIRST_REFLECTION_TURNS") or "5")
     FIRST_REFLECTION_AUDIO_MINUTES = int(
-        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "60")
+        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
+    # People without a letter (Peter, 2026-12-11: "The same rule for
+    # everyone"; 2026-12-14: no card before the free period; backend/utils/
+    # free_period.py D8, signup_reflection.py). With COHORT_V1 on and the
+    # Beta's rules applying (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), an
+    # approved account without a letter gets the
+    # same dialog as an invited person, SUBSCRIPTION_TRIAL_DAYS with no
+    # card, then the question Loore prepares for everyone inside the
+    # period; no checkout carries trial days. This switch decides how such
+    # a person gets in. On: let in at sign-up, the dialog right after the
+    # terms (the waiting list only from OUTSIDE_TRIALS_HOLD_PER_DAY new
+    # accounts a day). Off (the default): the waiting list from the first
+    # sign-up, a prepared account without a letter too; the admin's
+    # Activate lets them in to the same dialog.
+    UNINVITED_FREE_PERIOD = os.environ.get(
+        "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
+    # HEURISTIC: the model-cost ceiling of their period, counted from its
+    # start. Unset, 0 or negative: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the
+    # same for everyone (never "no ceiling"; a lower one for uninvited
+    # people is not decided).
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = float_from_env(
+        "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", 0.0)
+    # HEURISTICS: the length cap of a first reflection before the start
+    # (Peter, 2026-12-11; utils/free_period.caps_config): an invited
+    # person's, since an uninvited person has none before the start. The
+    # conversation (the person's writing and Loore's
+    # replies; the prompt, profile, intentions and letter are not counted)
+    # at most this many tokens: a write that would take it over is refused
+    # as a turn after the limit is. A reply's visible text at most this
+    # many, ended at a sentence. The model's room to think before it (the
+    # reply call's output ceiling is the two together; today's 32,000).
+    # Unset or not above 0: the defaults.
+    FIRST_REFLECTION_CONVERSATION_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_CONVERSATION_TOKENS", 60_000))
+    FIRST_REFLECTION_REPLY_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_REPLY_TOKENS", 4_000))
+    FIRST_REFLECTION_THINKING_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_THINKING_TOKENS", 28_000))
     # Where the letter page's preview cards and their pictures live on the
     # server: previews.json and picture files, never in git (they hold
     # other people's names, posts and pictures), served per letter

@@ -420,8 +420,13 @@ def toggle_user_status(user_id):
     (approval.held_as_spam, #713). Activate approves either by hand, and
     the spam mark stays."""
     from backend.utils.approval import (
-        approval_waived, approved_by_hand, counts_as_approved, is_blocked)
+        approval_waived, approved_by_hand, counts_as_approved, is_blocked,
+        never_approved)
     user = User.query.get_or_404(user_id)
+    # Never approved before this press: it never used Loore (with COHORT_V1
+    # and payments on it is offered the free period, not the alpha
+    # testers' month: subscriptions.convert_if_alpha).
+    was_waiting = never_approved(user)
     if user.approved and not counts_as_approved(user):
         approved_by_hand(user)
         user.approved_at = datetime.utcnow()
@@ -436,9 +441,10 @@ def toggle_user_status(user_id):
         user.approved_at = datetime.utcnow()
         approved_by_hand(user)
         # An "alpha" account let in after the alpha free month was given
-        # gets the same month (#438).
+        # gets the same month (#438), unless it was never approved
+        # (was_waiting) while free periods exist.
         from backend.utils.subscriptions import convert_if_alpha
-        convert_if_alpha(user)
+        convert_if_alpha(user, was_waiting=was_waiting)
     db.session.commit()
     body = {"message": "User status updated", "approved": user.approved}
     if approval_waived():
@@ -499,8 +505,9 @@ def _approve_with_prefill(user):
     if let_in(user, automatic=False):
         db.session.commit()
     elif user.approved and user.let_in_at is not None:
-        # Let in by the gate earlier: the admin's pre-fill is an approval.
-        approved_by_hand(user)
+        # Let in by the gate earlier: the admin's pre-fill is an approval
+        # (not an Activate: approved_by_hand_at stays as it was).
+        approved_by_hand(user, by_admin=False)
         db.session.commit()
 
 
@@ -1041,6 +1048,12 @@ def update_user_plan(user_id):
     if plan not in User.ALLOWED_PLANS:
         return jsonify({"error": f"Invalid plan. Allowed: {sorted(User.ALLOWED_PLANS)}"}), 400
     user = User.query.get_or_404(user_id)
+    # The review level is set and removed only by `flask review-account`
+    # (utils/review_account).
+    if user.plan == User.TEST_PLAN:
+        return jsonify({"error": "This is a review account. Its level is "
+                                 "changed only with the flask "
+                                 "review-account command."}), 409
     # The usage block follows the ceiling the new plan gives, as after a
     # limit edit.
     from backend.utils.spend import set_user_plan
@@ -1186,7 +1199,9 @@ def whitelist_x_handle(handle, x_lookup=False, payer_id=None,
             log_user_read(payer_id, handle)  # no account of ours to bill
         raise WhitelistRefused({"error": error}, 400)
 
-    user = User(twitter_id=resolved.x_id, username=handle, approved=False)
+    from backend.utils.new_accounts import person_account
+    user = person_account(twitter_id=resolved.x_id, username=handle,
+                          approved=False)
     from backend.utils.approval import let_in
     # Payments on (#697): approved now, no welcome email.
     let_in(user, automatic=False)
@@ -1261,15 +1276,17 @@ def activate_and_welcome(user_id):
     landing = _welcome_destination()
 
     # Approve the user
+    from backend.utils.approval import approved_by_hand, never_approved
+    was_waiting = never_approved(user)
     user.approved = True
     user.approved_at = datetime.utcnow()
     # By hand (#697): not let in by the gate, not waiting for Unblock.
-    from backend.utils.approval import approved_by_hand
     approved_by_hand(user)
     # An "alpha" account let in after the alpha free month was given gets
-    # the same month (#438).
+    # the same month (#438), unless it was never approved (was_waiting)
+    # while free periods exist: then the free period.
     from backend.utils.subscriptions import convert_if_alpha
-    convert_if_alpha(user)
+    convert_if_alpha(user, was_waiting=was_waiting)
     # The invited person gets the link's 30 days to come, whatever else
     # happens to sign-in links meanwhile: a pre-filled account nobody has
     # claimed is not deleted before then (#685). Never moves a Keep the

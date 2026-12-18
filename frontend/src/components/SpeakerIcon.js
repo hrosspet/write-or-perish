@@ -8,6 +8,18 @@ import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useTTSStreamSSE } from '../hooks/useSSE';
 import { useToast } from '../contexts/ToastContext';
 import { playErrorSound } from '../utils/errorSound';
+import { isAiAllowed } from '../utils/aiUsage';
+
+// The server's refusals of new speech (backend/utils/privacy.py; the
+// iPhone app has the same words): the account's Default AI usage is None
+// (SPEECH_REFUSED_ACCOUNT_MESSAGE), or the entry's, reply's or profile
+// version's own AI usage is (SPEECH_REFUSED_MESSAGE).
+export const ACCOUNT_SPEECH_REFUSED_TEXT =
+  'Your Default AI usage is set to None, so no speech can be generated. '
+  + 'You can change it in Account settings.';
+export const REFERENCE_SPEECH_REFUSED_TEXT = ACCOUNT_SPEECH_REFUSED_TEXT;
+export const ROW_SPEECH_REFUSED_TEXT =
+  'AI usage is set to none here, so no speech can be generated.';
 
 /**
  * Extracts the first markdown header from content
@@ -28,13 +40,16 @@ const extractMarkdownHeader = (content) => {
 /**
  * SpeakerIcon component fetches and plays audio for a node, a profile or
  * a saved reference (itemId). Shows loading spinner, play/pause state.
+ * `hasTts`: speech of it is stored; `hasRecording` (nodes): the person's
+ * own recording is. Either plays whatever the AI usage (Peter, 2026-12-14:
+ * "Already created AI content should be able to be viewed / heard").
  * `buttonStyle` overrides the button's own style (its spacing, where a
  * row needs a larger tap target).
  * `announce`: the node may be a Voice reply whose changes wait for the
  * user's approval; its audio is then followed by the spoken announcement
  * while they wait (asked when it plays).
  */
-const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, onTtsGenerated, buttonStyle, ownRecording, announce = false }) => {
+const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, hasTts = false, hasRecording = false, onTtsGenerated, buttonStyle, ownRecording, announce = false }) => {
   const { user } = useUser();
   const { loadAudio, loadAudioQueue, updateChapters, appendChunkToQueue, appendAnnouncement, setGeneratingTTS, currentAudio, isPlaying, warmup, waitingForChunks, queueFinishedCount } = useAudio();
   const { addToast } = useToast();
@@ -205,6 +220,27 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
       : "Loore couldn't read this aloud. Tap the speaker to try again.", 6000);
   }, [addToast]);
 
+  // A speech request the server refused is said the same way, never
+  // silently: in the server's own sentence when its refusal carries a code
+  // (the question an uninvited person's thread opens with has one audio
+  // file for everyone; without it, 409 `question_audio_missing`, "This
+  // question has no audio yet."), or when it is a 403 the page could not
+  // foresee (another person's account set to None, a setting changed
+  // elsewhere; PR 917), else in the failure's words. A 402 is already said
+  // by the app's own banner or dialog (api.js).
+  const announceTtsRefused = useCallback((err) => {
+    const res = err && err.response;
+    if (res && res.status === 402) return;
+    const data = res && res.data;
+    if (data && (data.code || res.status === 403)
+        && typeof data.error === 'string' && data.error) {
+      playErrorSound();
+      addToast(data.error, 6000);
+      return;
+    }
+    announceTtsFailure(false);
+  }, [addToast, announceTtsFailure]);
+
   // The server's `error` event: generation failed. Turning the stream off
   // ends the reconnects (the server refuses a failed entry's stream); the
   // chunks already queued keep playing.
@@ -316,9 +352,20 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
     return null;
   }
 
-  // New speech sends the text to a model: off for an entry, a reply or a
-  // profile version whose AI usage is 'none' (the server refuses it too).
-  const noAiAccess = (nodeId != null || profileId != null) && aiUsage === 'none';
+  // New speech sends the text to a model, so none is asked for where the
+  // entry's, reply's or profile version's own AI usage is 'none', nor
+  // while the account's Default AI usage is None (a saved reference has
+  // no setting of its own; the server refuses both: privacy.speech_allowed;
+  // Peter, 2026-12-14: "account ai usage None means no AI requests go
+  // out"). Speech or a recording already stored still plays: playing a
+  // file sends nothing to a provider. The speaker is off only where
+  // nothing is stored. A user object without the setting leaves the
+  // account's part to the server.
+  const accountAiOff = user.default_ai_usage != null
+    && !isAiAllowed(user.default_ai_usage);
+  const rowAiOff = !isItem && aiUsage === 'none';
+  const newSpeechOff = rowAiOff || accountAiOff;
+  const noAiAccess = newSpeechOff && !hasTts && !hasRecording;
 
   const handleClick = async () => {
     if (noAiAccess || loading || ttsTaskActive || sseActive) return;
@@ -424,10 +471,25 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
           setLoading(false);
           return;
         }
+        // No new speech here (the stored speech is gone, or only part of
+        // a run was made): nothing is sent, and the server's reason is
+        // said. Parts of an unfinished run are not played on their own.
+        if (newSpeechOff) {
+          setLoading(false);
+          addToast(rowAiOff ? ROW_SPEECH_REFUSED_TEXT : ACCOUNT_SPEECH_REFUSED_TEXT, 6000);
+          return;
+        }
         // Start async TTS generation (an earlier failure's announcement
         // no longer applies)
         failureAfterQueueRef.current = null;
-        await api.post(`${baseUrl}/tts`);
+        try {
+          await api.post(`${baseUrl}/tts`);
+        } catch (ttsErr) {
+          console.error('Speech request refused:', ttsErr);
+          setLoading(false);
+          announceTtsRefused(ttsErr);
+          return;
+        }
 
         // Use SSE for streaming playback (nodes and profiles)
         sseChunkCountRef.current = 0;
@@ -454,6 +516,11 @@ const SpeakerIcon = ({ nodeId, profileId, itemId, content, isPublic, aiUsage, on
       setLoading(false);
     } catch (err) {
       console.error('Error playing audio:', err);
+      // A refusal the page could not foresee (another person's account
+      // set to None, a setting changed elsewhere): the server's words.
+      if (err?.response?.status === 403 && err.response.data?.error) {
+        addToast(err.response.data.error, 6000);
+      }
       setLoading(false);
       setTtsTaskActive(false);
       setSseActive(false);

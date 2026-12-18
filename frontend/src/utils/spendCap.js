@@ -23,6 +23,7 @@
 // here then say that instead of a reset.
 
 import { paymentsEnabled } from './subscription';
+import { formatLongDate, formatMonthDay } from './date';
 
 let _capped = false;
 let _liftsOn = null;
@@ -110,14 +111,15 @@ function spendCapLiftDate(now) {
   return lifts > now ? lifts : next;
 }
 
+// The server's day (UTC), month first in English, never in the browser's
+// own form: "March 1" in the free alpha's sentence, as the server's says
+// it; "February 20, 2027" where new AI requests are paused until it.
 function formatLiftDate(date) {
-  return date.toLocaleDateString(undefined, {
-    month: 'long', day: 'numeric', timeZone: 'UTC',
-  });
+  return formatMonthDay(date, { timeZone: 'UTC' });
 }
 
 export function spendCapResetDate(now = new Date()) {
-  return formatLiftDate(spendCapLiftDate(now));
+  return formatLongDate(spendCapLiftDate(now), { timeZone: 'UTC' });
 }
 
 // The banner's text when the 402 sent none (or the banner was raised here):
@@ -140,9 +142,35 @@ function capSentence() {
 export const SPEND_CAP_UNTIL_PAYMENT_MESSAGE =
   "You've reached your usage limit. It lifts with your first payment.";
 
+// "January 14, 2027" (UTC, the server's day), as the server's own
+// sentence says it.
+function monthDayYear(date) {
+  return formatLongDate(date, { timeZone: 'UTC' });
+}
+
+// The day the cap resets as the server sent it, or null: none sent, or
+// one already past in a long session.
+function knownLiftDate(now) {
+  if (!_liftsOn) return null;
+  const [y, m, d] = _liftsOn.split('-').map(Number);
+  const lifts = new Date(Date.UTC(y, m - 1, d));
+  return lifts > now ? lifts : null;
+}
+
 export function spendCapBannerMessage(now = new Date()) {
   if (_freePeriodMessage) return _freePeriodMessage;
   if (_liftsWithPayment) return SPEND_CAP_UNTIL_PAYMENT_MESSAGE;
+  // Payments on: the day new AI requests are paused until for this
+  // account (only they pause, not Loore; Peter, 2026-12-14), as the
+  // server's sentence names it (the first of next month, a later first after a
+  // carry, or the day the next paid period starts; the first-visit
+  // stories, 2026-12-14). Without a date from the server, the month.
+  if (paymentsEnabled()) {
+    const known = knownLiftDate(now);
+    return known
+      ? `You've reached your monthly limit on AI use. New AI requests are paused until ${monthDayYear(known)}.`
+      : `${capSentence()} It resets at the start of next month.`;
+  }
   const lifts = spendCapLiftDate(now);
   if (lifts.getTime() === nextMonthStart(now).getTime()) {
     return paymentsEnabled()
@@ -170,8 +198,10 @@ export function spendCapToastMessage(action, now = new Date()) {
     return `You've reached your usage limit, so you can't ${what} `
       + 'until your first payment.';
   }
-  return `You've reached your monthly usage limit, so you can't ${what} `
-    + `until it resets on ${spendCapResetDate(now)}.`;
+  // The banner's words and date (Peter, 2026-12-14: only new AI requests
+  // pause at the limit).
+  return `You've reached your monthly limit on AI use, so you can't ${what}. `
+    + `New AI requests are paused until ${spendCapResetDate(now)}.`;
 }
 
 // True for the 402 every capped endpoint returns (see api.js).

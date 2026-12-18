@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// Account (web `AccountPage`, map E §6): username, email (verification flow,
-/// pasted confirmation link), X, plan, the settings that save on change,
-/// Voice (M3), "Delete my account" (#269), the app version and, in Debug
-/// builds, the hidden environment switcher (long-press the version line).
-/// `anchor` is the web hash (`email`, `x`, `model`, `glean`, `references`, `tweets`,
-/// `craft`, `delete-account`).
+/// pasted confirmation link), X, Sign out everywhere (A.153), plan, the settings
+/// that save on change (Background tasks among them, #599), Voice (M3), "Delete
+/// all my content" (#268), "Delete my account" (#269), the app version and, in
+/// Debug builds, the hidden environment switcher (long-press the version line).
+/// `anchor` is the web hash (`email`, `x`, `sign-out-everywhere`, `subscription`,
+/// `model`, `background-tasks`, `glean`, `references`, `tweets`, `craft`,
+/// `delete-data`, `delete-account`).
 struct AccountView: View {
     var anchor: String?
 
@@ -13,6 +15,7 @@ struct AccountView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model: AccountModel?
     @State private var deleteModel: DeleteAccountModel?
+    @State private var deleteContentModel: DeleteContentModel?
     @State private var showEnvironmentSwitcher = false
     @State private var connectingX = false
     @State private var pastingConfirmation = false
@@ -45,6 +48,11 @@ struct AccountView: View {
                     }
                     VoiceSettingsSection()
                         .padding(.top, 32)
+                    if let deleteContentModel, deleteContentModel.isAvailable {
+                        DeleteContentSection(model: deleteContentModel)
+                            .padding(.top, 40)
+                            .id("delete-data")
+                    }
                     if let deleteModel, deleteModel.isAvailable {
                         DeleteAccountSection(model: deleteModel)
                             .padding(.top, 40)
@@ -62,6 +70,12 @@ struct AccountView: View {
             .onAppear {
                 if model == nil { model = AccountModel(app: app) }
                 if deleteModel == nil { deleteModel = DeleteAccountModel(app: app) }
+                if deleteContentModel == nil {
+                    // The deletion state is read again when the page opens (web).
+                    let contentModel = DeleteContentModel(app: app)
+                    deleteContentModel = contentModel
+                    Task { await contentModel.refresh() }
+                }
                 if let anchor {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
@@ -72,7 +86,7 @@ struct AccountView: View {
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $connectingX) {
-            CookieWebFlowSheet(title: "Connect X", startURL: app.environment.url(path: APIPath.xConnect)) { url in
+            CookieWebFlowSheet(flow: .xConnect) { url in
                 Task { await model?.xLoginReturned(AccountModel.xConnectOutcome(url)) }
             }
         }
@@ -109,6 +123,18 @@ struct AccountView: View {
     }
 }
 
+/// The settings under "Settings", in the order they stand (the web's
+/// AccountPage). Peter, 2026-12-15: "Privacy and AI usage settings should be
+/// together. There is now Glean settings in between": Default AI usage right
+/// under Default privacy, Glean right after it; the others kept their order.
+/// A setting the account does not have shows nothing in its place.
+enum AccountSetting: CaseIterable {
+    case model, backgroundTasks, privacy, aiUsage, glean, externalReferences, publicSharing, tweetSeed, craftMode,
+         aiPreferences
+
+    static let order: [AccountSetting] = allCases
+}
+
 /// The rows, in the web's order.
 private struct AccountForm: View {
     @Bindable var model: AccountModel
@@ -125,14 +151,17 @@ private struct AccountForm: View {
             usernameRow
             emailRow.id("email")
             xRow.id("x")
+            signOutEverywhereRow.id("sign-out-everywhere")
             if user.paymentsEnabled, let subscription = user.subscription {
                 // Payments on (#438): the state only. No price, no button and
                 // no link: nothing is sold in the app (Peter, 2026-11-12).
                 AccountRow(label: "Subscription") {
-                    Text(subscription.statusText(plan: user.plan.rawString))
+                    Text(subscription.statusText(plan: user.plan.rawString, freePeriod: user.freePeriod,
+                                                 paymentsOpen: user.paymentsOpen))
                         .modifier(AccountFieldStyle(plain: true))
                         .accessibilityIdentifier("account.subscription")
                 }
+                .id("subscription") // the free period notice's link (web `/account#subscription`)
             } else {
                 AccountRow(label: "Plan") {
                     Text(user.plan.rawString.isEmpty ? "Free" : user.plan.rawString.capitalized)
@@ -147,6 +176,17 @@ private struct AccountForm: View {
                 .padding(.top, 12)
                 .padding(.bottom, 20)
 
+            ForEach(AccountSetting.order, id: \.self) { setting in
+                settingRow(setting)
+            }
+        }
+    }
+
+    /// One setting's row (`AccountSetting.order` sets where it stands).
+    @ViewBuilder
+    private func settingRow(_ setting: AccountSetting) -> some View {
+        switch setting {
+        case .model:
             AccountRow(label: "Default model", helper: "Used for profile generation and LLM responses.") {
                 ModelPicker(nodeId: nil, selectedModel: $preferredModel)
                     .onChange(of: preferredModel) { old, new in
@@ -156,10 +196,18 @@ private struct AccountForm: View {
             }
             .id("model")
             .onAppear { if preferredModel == nil { preferredModel = user.preferredModel } }
-
+        case .backgroundTasks:
+            backgroundTasksRow.id("background-tasks")
+        case .privacy:
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
+        case .aiUsage:
+            selectRow("Default AI usage", field: "default_ai_usage", helper: "Controls how AI can use your new entries by default.",
+                      options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
+                      value: user.defaultAIUsage.rawString) { .string($0) }
+                .id(VoiceAIBlock.accountAnchor)
+        case .glean:
             if model.showsGlean {
                 Group {
                     if let choices = model.gleanSourceChoices {
@@ -170,22 +218,23 @@ private struct AccountForm: View {
                 }
                 .id("glean")
             }
+        case .externalReferences:
             if model.shows(.externalReferences) {
                 switchRow(.externalReferences) { externalHelper }
                     .id("references")
             }
+        case .publicSharing:
             if model.shows(.publicSharing) {
                 switchRow(.publicSharing)
             }
-            selectRow("Default AI usage", field: "default_ai_usage", helper: "Controls how AI can use your new entries by default.",
-                      options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
-                      value: user.defaultAIUsage.rawString) { .string($0) }
-                .id(VoiceAIBlock.accountAnchor)
+        case .tweetSeed:
             if model.showsTweetSeed {
                 tweetSeedRow.id("tweets")
             }
+        case .craftMode:
             switchRow(.craftMode)
                 .id("craft")
+        case .aiPreferences:
             AccountRow(label: "AI Preferences", helper: "Tone, style, boundaries. Updated automatically during Voice sessions.") {
                 Button { app.open(.artifacts(kind: "ai_preferences")) } label: {
                     HStack {
@@ -299,13 +348,54 @@ private struct AccountForm: View {
         }
     }
 
-    /// "Start from your tweets" (#662, web `AccountPage` `#tweets`): the answer to the
-    /// waitlist card's question, changed both ways. Until the user answers no option is
-    /// selected (no answer is not a no), and "Not answered yet" cannot be chosen.
+    /// "Signed-in devices" (A.153, web `AccountPage` `#sign-out-everywhere`), beside the
+    /// ways to sign in: the button asks first (`SignOutEverywhereDialog`); confirmed,
+    /// every sign-in of the account ends and this phone shows the sign-in screen.
+    private var signOutEverywhereRow: some View {
+        AccountRow(label: "Signed-in devices", helper: AccountModel.signOutEverywhereHelper) {
+            Button { model.askSignOutEverywhere() } label: {
+                Text("Sign out everywhere…").foregroundStyle(LooreColor.textPrimary)
+            }
+            .buttonStyle(.looreOutline)
+            .accessibilityIdentifier("account.signOutEverywhere")
+        }
+        .looreDialog(isPresented: $model.signOutEverywhereAsked) {
+            SignOutEverywhereDialog(busy: model.signOutEverywhereBusy, error: model.signOutEverywhereError,
+                                    onConfirm: { Task { await model.signOutEverywhere() } },
+                                    onCancel: { model.closeSignOutEverywhere() })
+        }
+    }
+
+    /// "Background tasks" (#599, web `AccountPage` `#background-tasks`): the answer to
+    /// the both-providers question, changed both ways. Until the user answers no option
+    /// is selected (no answer is not a no), and "Not answered yet" cannot be chosen.
+    private var backgroundTasksRow: some View {
+        let current = model.backgroundTasksChoice
+        return AccountRow(label: "Background tasks", helper: ([AccountModel.backgroundTasksHelper(user), AccountModel.backgroundTasksNote(user)].compactMap { $0 }).joined(separator: "\n\n"),
+                          message: model.backgroundTasksError.map { AccountModel.Message(kind: .error, text: $0) }) {
+            SelectField(options: model.backgroundTasksOptions,
+                        selection: Binding(get: { current }, set: { new in
+                            guard new != current, !new.isEmpty else { return }
+                            Task { await model.saveBackgroundTasks(both: new == "both") }
+                        }),
+                        disabled: model.isSaving("profile_both_providers"),
+                        placeholder: "Not answered yet")
+                .accessibilityLabel("Background tasks")
+                .accessibilityIdentifier("account.backgroundTasks")
+        }
+    }
+
+    /// "Fill your account from your tweets" (#662, A.202, web `AccountPage` `#tweets`):
+    /// the answer to the card's question, changed both ways. Until the user answers no
+    /// option is selected (no answer is not a no), and "Not answered yet" cannot be
+    /// chosen. A Yes that brought nothing in says why (`prefill_refused`).
     private var tweetSeedRow: some View {
         let current = user.prefillConsent?.rawString ?? ""
-        return AccountRow(label: "Start from your tweets", helper: AccountModel.tweetSeedHelp(user),
-                          message: model.tweetSeedError.map { AccountModel.Message(kind: .error, text: $0) }) {
+        let refused = user.prefillConsent == .yes ? PrefillText.refused(user.prefillRefused) : nil
+        let message = model.tweetSeedError.map { AccountModel.Message(kind: .error, text: $0) }
+            ?? refused.map { AccountModel.Message(kind: .info, text: $0) }
+        return AccountRow(label: PrefillText.accountLabel, helper: AccountModel.tweetSeedHelp(user),
+                          message: message) {
             SelectField(options: [("yes", "Yes"), ("no", "No")],
                         selection: Binding(get: { current }, set: { new in
                             guard new != current else { return }
@@ -313,7 +403,7 @@ private struct AccountForm: View {
                         }),
                         disabled: model.isSaving("prefill_consent"),
                         placeholder: "Not answered yet")
-                .accessibilityLabel("Start from your tweets")
+                .accessibilityLabel(PrefillText.accountLabel)
                 .accessibilityIdentifier("account.tweetSeed")
         }
     }
@@ -354,7 +444,7 @@ private struct AccountForm: View {
             if let gleanMessage {
                 AccountMessageLine(message: gleanMessage)
             }
-            Text(AccountModel.gleanHelper).helperStyle()
+            Text(AccountModel.gleanSourcesHelper).helperStyle()
             HStack(spacing: 8) {
                 Text("What Glean reads")
                     .font(LooreFont.sans(12.5, .regular))
@@ -447,9 +537,9 @@ private struct AccountForm: View {
     }
 
     private var externalHelper: some View {
-        (Text(AccountModel.externalReferencesHelperLead)
+        (Text(AccountModel.externalReferencesHelperLead(shareSheet: ShareKeychain.buildHasShareExtension()))
          + Text("[References page](loore-app://references)").foregroundColor(LooreColor.accent)
-         + Text(". Experimental."))
+         + Text(AccountModel.externalReferencesHelperEnd))
             .helperStyle()
             .environment(\.openURL, OpenURLAction { _ in
                 app.open(.references(anchor: "sources"))
@@ -503,6 +593,43 @@ struct DisconnectXDialog: View {
                     .accessibilityIdentifier("disconnectX.keepSync")
                 ChoiceButton(title: "Cancel", action: onCancel)
                     .accessibilityIdentifier("disconnectX.cancel")
+            }
+        }
+    }
+}
+
+/// Asked before Sign out everywhere (web `SignOutEverywhereDialog`, A.153): it
+/// ends every sign-in of the account, this phone's too, so it is confirmed first.
+/// `error` is the server's refusal; Cancel and a tap outside change nothing.
+struct SignOutEverywhereDialog: View {
+    let busy: Bool
+    let error: String?
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    static let paragraphs = [
+        "Every browser and phone signed in to this account is signed out, this one too. To use Loore there again, "
+            + "sign in again.",
+        "The Chrome clipper's token keeps working. You can revoke it on the References page.",
+    ]
+
+    var body: some View {
+        LooreDialogCard(title: "Sign out everywhere?") {
+            ForEach(Self.paragraphs, id: \.self) { DialogBodyText(text: $0) }
+            if let error {
+                Text(error)
+                    .font(LooreFont.body)
+                    .foregroundStyle(LooreColor.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("signOutEverywhere.error")
+            }
+            VStack(spacing: 8) {
+                ChoiceButton(title: busy ? "One moment…" : "Sign out everywhere", tone: .accent, action: onConfirm)
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
+                    .accessibilityIdentifier("signOutEverywhere.confirm")
+                ChoiceButton(title: "Cancel", action: onCancel)
+                    .accessibilityIdentifier("signOutEverywhere.cancel")
             }
         }
     }

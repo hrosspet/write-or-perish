@@ -27,6 +27,16 @@ export function ownProviderName(user) {
   return PROVIDER_NAMES[user?.profile_provider] || "your default model's provider";
 }
 
+// What still goes to OpenAI for an account whose own provider is Anthropic,
+// whatever it answers (transcription, speech, Glean's default model).
+export const OPENAI_PATHS_NOTE =
+  "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model.";
+
+// The note when the account's own provider is Anthropic, else null.
+export function openaiPathsNote(own) {
+  return own === PROVIDER_NAMES.anthropic ? OPENAI_PATHS_NOTE : null;
+}
+
 // Every text of the question in one place.
 export function bothProvidersText(own) {
   return {
@@ -35,6 +45,7 @@ export function bothProvidersText(own) {
     both: "In our tests, using both gave the best results. With both, your writing can be read by OpenAI's and Anthropic's models.",
     one: `With ${own} only, all of it stays with ${own}, as it does now.`,
     note: "Replies use your default model either way.",
+    openaiPaths: openaiPathsNote(own),
     yes: "Use both",
     no: `Keep to ${own}`,
     savedYes: "Saved: Anthropic and OpenAI.",
@@ -160,6 +171,9 @@ export function BothProvidersQuestion({ onAnswered, title = false }) {
         </div>
       )}
       <p style={noteStyle}>{t.note} {changeLink}</p>
+      {t.openaiPaths && (
+        <p style={{ ...noteStyle, margin: "0.4rem 0 0" }}>{t.openaiPaths}</p>
+      )}
     </div>
   );
 }

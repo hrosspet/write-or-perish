@@ -85,7 +85,9 @@ def import_twitter_archive_impl(update_state, user_id, token, options,
 def _import_from_stash(update_state, user_id, token, options, lock):
     from backend.extensions import db
     from backend.routes.import_data import (
-        PROVENANCE_ARCHIVE_UPLOAD, _queued_privacy, create_twitter_nodes)
+        PROVENANCE_ARCHIVE_UPLOAD, PROVENANCE_IMPORT_CA,
+        _ARCHIVE_EXPIRED_MESSAGE, _queued_privacy, create_twitter_nodes)
+    from backend.utils import own_tweets
     from backend.utils import twitter_archive as ta
     from backend.utils.task_owner import UserFacingTaskError
 
@@ -94,9 +96,25 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     if path is None or not path.exists():
         # Written for the user: /import/status returns it as it is.
         raise UserFacingTaskError(
-            "Import data expired — please upload the archive again.")
+            own_tweets.EXPIRED_MESSAGE
+            if options.get("source") == own_tweets.STASH_SOURCE
+            else _ARCHIVE_EXPIRED_MESSAGE)
+    # How the tweets reached Loore, from the stash the server wrote: the
+    # person's own upload, or their own tweets fetched from the Community
+    # Archive (A.184).
+    provenance = (PROVENANCE_IMPORT_CA
+                  if ta.stash_source(path) == own_tweets.STASH_SOURCE
+                  else PROVENANCE_ARCHIVE_UPLOAD)
+    # Fetched tweets always bring their replies in (Peter, 2026-12-18),
+    # whatever the options say (the confirm sets it too).
+    include_replies = (provenance == PROVENANCE_IMPORT_CA
+                       or bool(options.get("include_replies", False)))
 
     total = ta.stash_count(path)
+    # How the read behind a fetched stash went (own_tweets.analyze); read
+    # before the stash goes.
+    read_info = (ta.stash_read(path) if provenance == PROVENANCE_IMPORT_CA
+                 else None)
     from backend.tasks.profile_batch import mark_import_activity
 
     def progress(done):
@@ -116,11 +134,11 @@ def _import_from_stash(update_state, user_id, token, options, lock):
             rows=ta.stash_iter(path),
             total=total,
             import_type=options.get("import_type", "separate_nodes"),
-            include_replies=bool(options.get("include_replies", False)),
+            include_replies=include_replies,
             privacy_level=privacy_level,
             ai_usage=options.get("ai_usage", "none"),
             on_deleted=options.get("on_deleted"),
-            provenance=PROVENANCE_ARCHIVE_UPLOAD,
+            provenance=provenance,
             batch_size=BATCH_SIZE,
             on_progress=progress,
         )
@@ -131,9 +149,65 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     finally:
         ta.stash_delete(path)
 
+    if read_info is not None:
+        # The import finished: every tweet the read covered is an entry,
+        # replies included. Recording it never fails the import.
+        try:
+            own_tweets.record_full_read(user_id, read_info)
+        except Exception as e:  # noqa: BLE001
+            db.session.rollback()
+            logger.warning("Own tweets read for user %s not recorded: %s",
+                           user_id, type(e).__name__)
     result["user_id"] = user_id
     if private_note:
         result["private_note"] = private_note
+    return result
+
+
+@celery.task(bind=True,
+             name="backend.tasks.imports.analyze_own_community_archive")
+def analyze_own_community_archive(self, user_id):
+    """The Import page's "Your tweets from the Community Archive": read the
+    account's own tweets from the archive into a stash for the confirm
+    dialog (utils/own_tweets.analyze). A network read, not a heavy job:
+    the import that follows takes the heavy slot."""
+    return analyze_own_community_archive_impl(
+        lambda **meta: self.update_state(**meta), user_id,
+        task_id=self.request.id)
+
+
+def analyze_own_community_archive_impl(update_state, user_id, task_id=None):
+    """The task's work, with ``update_state`` passed in so it runs without
+    a worker. The account's fetch lock (own_tweets.LOCK_KEY) is held from
+    the start, refreshed from a thread and freed however it ends. Progress
+    meta carries ``user_id`` (the status route answers its owner only)
+    and ``done``, the tweets read so far."""
+    from backend.routes.external import CA_FETCH_BEAT_SECONDS
+    from backend.utils import own_tweets, run_locks
+    from backend.utils.task_owner import UserFacingTaskError
+    with flask_app.app_context():
+        lock = own_tweets.held_lock(user_id, task_id or "")
+        try:
+            try:
+                lock.beat()
+            except run_locks.RunLockLost:
+                logger.warning("Own Community Archive fetch key was taken "
+                               "by another fetch")
+
+            def progress(read):
+                update_state(state="PROGRESS", meta={
+                    "user_id": user_id, "done": read, "total": None})
+
+            progress(0)
+            with run_locks.heartbeat(lock, CA_FETCH_BEAT_SECONDS):
+                try:
+                    result = own_tweets.analyze(user_id, on_page=progress)
+                except own_tweets.OwnTweetsError as e:
+                    # Written for the person: /import/status returns it.
+                    raise UserFacingTaskError(str(e)) from e
+        finally:
+            lock.release()
+    result["user_id"] = user_id
     return result
 
 
@@ -667,11 +741,15 @@ def _import_prefill_rows(user_id, handle, rows, options, state, seed_now,
     db.session.refresh(user)
     _raise_if_prefill_refused(user)
     user.profile_force_batch = True
-    user.prefilled_handle = handle
-    # The account is (made) ready ahead of its owner now: the 90 days
-    # after which it is deleted if nobody claims it count from here, also
-    # when the admin pre-fills it again (#685).
-    user.prefilled_at = datetime.utcnow()
+    if not options.get("self_requested"):
+        user.prefilled_handle = handle
+        # The account is (made) ready ahead of its owner now: the 90 days
+        # after which it is deleted if nobody claims it count from here,
+        # also when the admin pre-fills it again (#685). Not for the
+        # person's own Yes (utils/prefill_offer.run_fill, A.202): they
+        # made the account, so it is not prepared in advance, and it
+        # stays in the day's count of new accounts (utils/trial_alerts).
+        user.prefilled_at = datetime.utcnow()
     db.session.commit()
     x_id_result = _stamp_x_id(user, x_id) if x_id else {}
 
@@ -689,6 +767,10 @@ def _import_prefill_rows(user_id, handle, rows, options, state, seed_now,
             provenance=provenance,
             batch_size=BATCH_SIZE,
             on_progress=lambda done: state("importing", done, total),
+            # Loore's own fetch: tweets already in the account (an earlier
+            # pre-fill, the person's own X archive) are matched on the
+            # tweet id and keep the settings they have.
+            settings_to_matched=False,
         )
     except Exception:
         db.session.rollback()

@@ -100,6 +100,10 @@ TASK_QUEUES = {
     # Beat (every minute): re-sends an import whose worker died (#546).
     "backend.tasks.chat_imports.resume_stalled_imports": _B,
     "backend.tasks.imports.import_twitter_archive": _B,
+    # The Import page's own tweets from the Community Archive: the read
+    # before the confirm dialog (a person waits, as for the References
+    # page's fetch below).
+    "backend.tasks.imports.analyze_own_community_archive": _B,
     "backend.tasks.imports.prefill_community_archive": _B,
     "backend.tasks.imports.prefill_x_api": _B,
     # Pre-fill bundles from the lab (#698): a load's runs, and the beat
@@ -109,6 +113,14 @@ TASK_QUEUES = {
     # be waiting for ("Preparing your starting point…"), at most 3 min.
     "backend.tasks.prefill_bundles.merge_prefill_profile": _B,
     "backend.tasks.prefill_bundles.resume_stalled_bundle_loads": _B,
+    # Before a person is asked whether to fill their account from their
+    # tweets (A.202): whether a bundle or the Community Archive has them
+    # (a manifest, a row of the cached export, or one API request). The
+    # flow waits for it a few seconds at most.
+    "backend.tasks.prefill_offer.check_prefill_material": _B,
+    # After their Yes, without a bundle: their tweets from the archive, a
+    # pre-fill a person waits for ("Preparing your starting point…").
+    "backend.tasks.prefill_offer.fill_from_archive": _B,
     "backend.tasks.imports.refresh_community_archive_snapshot": _B,
     "backend.tasks.external_sync.fetch_community_archive": _B,
     "backend.tasks.external_sync.sync_twitter_bookmarks": _B,

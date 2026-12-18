@@ -1,11 +1,13 @@
 """A re-import applies its settings to every entry of a split item (#638).
 
-A Word or PDF document becomes one entry per chapter, and a file or a
-message above the per-entry cap a chain of parts; the dedup key sits on
-the last entry only. A re-import with another AI usage changed only that
-last entry, so after a re-import with None the earlier chapters stayed
-readable to AI. Every chapter and part now takes the re-import's
-settings, and the profile hand-off counts all of them.
+A file or a message above the per-entry cap becomes a chain of parts,
+and a Word or PDF document imported before 2026-12-15 became one entry
+per chapter (since then one file is one entry; "as before" below makes
+the first import the old way); the dedup key sits on the last entry
+only. A re-import with another AI usage changed only that last entry, so
+after a re-import with None the earlier chapters stayed readable to AI.
+Every chapter and part now takes the re-import's settings, and the
+profile hand-off counts all of them.
 
 Only entries certainly part of the item change. An item imported since
 #638 is the entries sharing its split_item token. One imported before it
@@ -62,6 +64,16 @@ def _confirm(client, files, ai_usage, **kw):
     return client.post("/api/import/confirm", json=body)
 
 
+def _confirm_as_before(client, files, ai_usage, **kw):
+    """The confirm as Loore made it before 2026-12-15: a Word document
+    whose headings repeat, or a PDF with bookmarks, one entry per
+    chapter."""
+    from backend.routes import import_data
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(import_data, "_file_parts", import_data._chapter_parts)
+        return _confirm(client, files, ai_usage, **kw)
+
+
 def _entries(user):
     return (Node.query.filter_by(human_owner_id=user.id)
             .order_by(Node.id).all())
@@ -106,7 +118,7 @@ LEGACY = [pytest.param(False, id="token"), pytest.param(True, id="legacy")]
 def test_word_reimport_changes_every_chapter(app, before, after, legacy):
     u, client = _user(app, f"word_{before}_{legacy}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    assert _confirm(client, [doc], before).status_code == 201
+    assert _confirm_as_before(client, [doc], before).status_code == 201
     nodes = _entries(u)
     assert len(nodes) == 4  # the text before chapter 1, then 3 chapters
     assert _usages(nodes) == [before] * 4
@@ -124,8 +136,8 @@ def test_word_reimport_changes_every_chapter(app, before, after, legacy):
 def test_pdf_reimport_changes_every_chapter(app, before, after, legacy):
     u, client = _user(app, f"pdf_{before}_{legacy}")
     doc = _analyze(client, "Paper.pdf", _paper())
-    assert _confirm(client, [doc], before,
-                    whose_writing="mine").status_code == 201
+    assert _confirm_as_before(client, [doc], before,
+                              whose_writing="mine").status_code == 201
     assert len(_entries(u)) == 4  # the title page's text, then 3 chapters
     _imported(u, legacy)
 
@@ -139,23 +151,55 @@ def test_pdf_reimport_changes_every_chapter(app, before, after, legacy):
 def test_word_reimport_in_one_thread_changes_every_chapter(app, legacy):
     u, client = _user(app, f"word_thread_{legacy}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat", import_type="single_thread")
+    _confirm_as_before(client, [doc], "chat", import_type="single_thread")
     _imported(u, legacy)
     _confirm(client, [doc], "none", import_type="single_thread")
     _db.session.expire_all()
     assert _usages(_entries(u)) == ["none"] * 4
 
 
-def test_a_document_s_entries_share_one_token(app):
+def test_an_older_document_s_entries_share_one_token(app):
     u, client = _user(app, "tokens")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
     note = {"filename_without_ext": "short note", "content": "synthetic",
             "modified_at": "2022-05-01T12:00:00"}
-    _confirm(client, [doc, note], "chat")
+    _confirm_as_before(client, [doc, note], "chat")
     nodes = _entries(u)
     tokens = {n.split_item for n in nodes[:4]}
     assert len(tokens) == 1 and None not in tokens
     assert nodes[4].split_item is None  # a file saved as one entry
+
+
+# ── a document imported as one entry (since 2026-12-15) ─────────────────
+
+@pytest.mark.parametrize("before,after", CHANGES)
+@pytest.mark.parametrize("name,data,kw", [
+    pytest.param("Thesis.docx", _thesis(3), {}, id="word"),
+    pytest.param("Paper.pdf", _paper(), {"whose_writing": "mine"}, id="pdf"),
+])
+def test_one_entry_document_reimport_is_one_item(app, before, after, name,
+                                                 data, kw):
+    """A Word document or PDF is one entry without a token: a re-import
+    changes it, and not the entry above it (dated a chapter step before
+    it, as an older import's chapter would be), and says it changed in
+    full."""
+    u, client = _user(app, f"one_entry_{name}_{before}")
+    above = _unrelated(u, before, origin=name.rsplit(".", 1)[1])
+    doc = _analyze(client, name, data)
+    assert _confirm(client, [doc], before, **kw).status_code == 201
+    entry = [n for n in _entries(u) if n.id != above.id]
+    assert len(entry) == 1 and entry[0].split_item is None
+    entry[0].parent_id = above.id
+    above.created_at = entry[0].created_at - timedelta(seconds=1)
+    _db.session.commit()
+
+    body = _confirm(client, [doc], after, **kw).get_json()
+    assert body["created"] == 0 and body["updated"] == 1
+    assert body["partly_updated"] == 0
+    assert body["entry_id"] == entry[0].id
+    _db.session.expire_all()
+    assert Node.query.get(entry[0].id).ai_usage == after
+    assert Node.query.get(above.id).ai_usage == before
 
 
 # ── every part of a file or message above the per-entry cap ─────────────
@@ -229,7 +273,7 @@ def test_unrelated_entry_above_the_document_keeps_its_setting(
     chapter, the re-imported text says the document has no more."""
     u, client = _user(app, f"unrelated_above_{legacy}_{gap.seconds}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "none")
+    _confirm_as_before(client, [doc], "none")
     first = _entries(u)[0]
     other = _unrelated(u, "none")
     other.created_at = first.created_at - gap
@@ -254,7 +298,7 @@ def test_released_copy_above_the_document_keeps_its_setting(app, legacy):
     first = _analyze(client, "First.docx", _thesis(2))
     second = dict(_analyze(client, "Second.docx", _thesis(3)),
                   modified_at="2022-01-01T00:00:00")
-    _confirm(client, [first, second], "none", import_type="single_thread")
+    _confirm_as_before(client, [first, second], "none", import_type="single_thread")
     old_first = _entries(u)[:3]
     old_first[-1].deleted_at = datetime.utcnow()
     _db.session.commit()
@@ -283,7 +327,7 @@ def test_document_above_without_a_key_keeps_its_setting(app, legacy):
     first = _analyze(client, "First.docx", _thesis(2))
     second = dict(_analyze(client, "Second.docx", _thesis(3)),
                   modified_at="2022-01-01T00:00:00")
-    _confirm(client, [first, second], "none", import_type="single_thread")
+    _confirm_as_before(client, [first, second], "none", import_type="single_thread")
     nodes = _entries(u)
     assert len(nodes) == 3 + 4
     nodes[2].source_key = None
@@ -304,7 +348,7 @@ def test_reimport_of_one_document_leaves_the_document_before_it(app, legacy):
     first = _analyze(client, "First.docx", _thesis(2))
     second = dict(_analyze(client, "Second.docx", _thesis(3)),
                   modified_at="2022-01-01T00:00:00")
-    _confirm(client, [first, second], "none", import_type="single_thread")
+    _confirm_as_before(client, [first, second], "none", import_type="single_thread")
     _imported(u, legacy)
 
     _confirm(client, [second], "chat", import_type="single_thread")
@@ -318,7 +362,7 @@ def test_own_reply_under_a_chapter_keeps_its_setting(app, legacy):
     document: every chapter changes, the reply does not."""
     u, client = _user(app, f"own_reply_{legacy}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     chapter = _entries(u)[2]
     reply = Node(user_id=u.id, human_owner_id=u.id, parent_id=chapter.id,
                  node_type="user", ai_usage="chat")
@@ -348,7 +392,7 @@ def test_chapters_before_a_deleted_last_chapter_change(app, legacy):
     and the chapters before it, still in Loore, take the setting."""
     u, client = _user(app, f"deleted_last_skip_{legacy}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     last = _delete(_entries(u)[-1])
     _imported(u, legacy)
 
@@ -366,15 +410,15 @@ def test_restore_of_a_deleted_last_chapter_changes_the_old_chapters(app):
     setting as well."""
     u, client = _user(app, "deleted_last_restore")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     _delete(_entries(u)[-1])
 
     body = _confirm(client, [doc], "none", on_deleted="restore").get_json()
-    assert body["created"] == 4
+    assert body["created"] == 1  # one file, one entry today
     _db.session.expire_all()
     alive = [n for n in _entries(u) if n.deleted_at is None]
-    assert len(alive) == 3 + 4
-    assert _usages(alive) == ["none"] * 7
+    assert len(alive) == 3 + 1
+    assert _usages(alive) == ["none"] * 4
 
 
 # ── what an import from before the token cannot prove stays as it is ────
@@ -385,14 +429,14 @@ def test_legacy_restore_leaves_the_old_chapters(app):
     not)."""
     u, client = _user(app, "legacy_restore")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     _delete(_entries(u)[-1])
     _make_legacy(u)
 
     _confirm(client, [doc], "none", on_deleted="restore")
     _db.session.expire_all()
     alive = [n for n in _entries(u) if n.deleted_at is None]
-    assert _usages(alive) == ["chat"] * 3 + ["none"] * 4
+    assert _usages(alive) == ["chat"] * 3 + ["none"]
 
 
 def test_legacy_walk_stops_at_a_deleted_chapter(app):
@@ -400,7 +444,7 @@ def test_legacy_walk_stops_at_a_deleted_chapter(app):
     updated only in part."""
     u, client = _user(app, "legacy_deleted_middle")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     nodes = _entries(u)
     _delete(nodes[2])
     _make_legacy(u)
@@ -419,7 +463,7 @@ def test_legacy_walk_stops_where_the_dates_do_not_prove_a_chapter(app):
     changes."""
     u, client = _user(app, "legacy_dates")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     nodes = _entries(u)
     nodes[1].created_at -= timedelta(microseconds=1)
     _db.session.commit()
@@ -438,7 +482,7 @@ def test_legacy_walk_compares_token_counts(app, user_edited):
     from backend.models import NodeVersion
     u, client = _user(app, f"legacy_tokens_{user_edited}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     nodes = _entries(u)
     nodes[1].token_count += 7
     if user_edited:
@@ -475,7 +519,7 @@ def test_chapter_split_into_parts_changes_too(app, legacy):
     into parts is proven too."""
     u, client = _user(app, f"long_chapter_{legacy}")
     doc = _analyze(client, "Long.docx", _thesis_with_a_long_chapter())
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     n = len(_entries(u))
     assert n == 4  # opening, the long chapter in 2 parts, closing
     _imported(u, legacy)
@@ -514,7 +558,7 @@ def test_a_reimport_leaves_chapters_published_by_hand_public(app, legacy):
     still follows the dialog)."""
     u, client = _user(app, f"public_doc_{legacy}")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "none")
+    _confirm_as_before(client, [doc], "none")
     _imported(u, legacy)
     for n in _entries(u):
         n.set_privacy_level("public")
@@ -533,7 +577,7 @@ def test_a_chapter_the_user_changed_takes_the_reimport_setting(app):
     Loore (Peter, 2026-11-10, #593), as it does for an entry not split."""
     u, client = _user(app, "chapter_edit")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "chat")
+    _confirm_as_before(client, [doc], "chat")
     chapter = _entries(u)[2]
     chapter.ai_usage = "none"
     _db.session.commit()
@@ -549,7 +593,7 @@ def test_a_chapter_the_user_changed_takes_the_reimport_setting(app):
 def test_none_to_chat_hands_off_from_the_first_chapter(app, hand_offs):
     u, client = _user(app, "word_hand_off")
     doc = _analyze(client, "Thesis.docx", _thesis(3))
-    _confirm(client, [doc], "none")
+    _confirm_as_before(client, [doc], "none")
     assert hand_offs == []
     _confirm(client, [doc], "chat")
     nodes = _entries(u)

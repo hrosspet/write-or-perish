@@ -79,3 +79,41 @@ export function formatDateTime(iso, opts = {}) {
   if (isNaN(d.getTime())) return fallback;
   return `${formatYmd(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+
+/**
+ * Date-only "Dec 14, 2026" without relative wording, for a value shown as
+ * a plain day (the X card's last sync, a clipper token's creation and last
+ * use on the References page); `fallback` for nothing or an unreadable
+ * value.
+ */
+export function formatDay(iso, fallback = '') {
+  return formatDate(iso, { relative: false, fallback });
+}
+
+// Dates inside a sentence ("Your content will be deleted forever on
+// November 5, 2026.") spell the month out, month first like every date
+// here, with English month names whatever the browser's language (Peter,
+// 2026-12-14: dates in words are month first everywhere). `timeZone`
+// ('UTC') reads a day the server counts in UTC (a subscription's period,
+// the monthly limit, the next invite) as that day; without it, the
+// viewer's local day.
+function longDate(iso, fallback, timeZone, withYear) {
+  if (!iso) return fallback;
+  const d = parseTimestamp(iso);
+  if (isNaN(d.getTime())) return fallback;
+  return d.toLocaleDateString('en-US', {
+    month: 'long', day: 'numeric',
+    ...(withYear && { year: 'numeric' }),
+    ...(timeZone && { timeZone }),
+  });
+}
+
+/** "November 5, 2026", for a date inside a sentence. */
+export function formatLongDate(iso, { fallback = '', timeZone } = {}) {
+  return longDate(iso, fallback, timeZone, true);
+}
+
+/** "November 5", where the sentence leaves the year out. */
+export function formatMonthDay(iso, { fallback = '', timeZone } = {}) {
+  return longDate(iso, fallback, timeZone, false);
+}

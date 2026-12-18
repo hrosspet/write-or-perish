@@ -68,7 +68,7 @@ test('control: a monthly cap keeps its reset date', async () => {
   await expect(rejected()({
     response: { status: 402, data: { error: 'monthly_spend_limit_reached', message: 'x', lifts_on: null } },
   })).rejects.toBeTruthy();
-  expect(spendCapToastMessage('record', NOV_20)).toMatch(/until it resets on December 1\.$/);
+  expect(spendCapToastMessage('record', NOV_20)).toMatch(/New AI requests are paused until December 1, 2026\.$/);
   notifySpendBlocked(null, undefined);
   expect(spendCapBannerMessage(NOV_20)).toMatch(/It resets at the start of next month\.$/);
 });

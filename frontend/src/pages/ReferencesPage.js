@@ -1,29 +1,61 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../api';
 import Bubble from '../components/Bubble';
 import ReferenceFooter from '../components/ReferenceFooter';
 import DeleteConfirmDialog from '../components/DeleteConfirmDialog';
-import RecordsHeader from '../components/RecordsHeader';
-import SaveLinkField, { linkFromShare, SHARE_PARAMS } from '../components/SaveLinkField';
-import ExternalImport from '../components/ExternalImport';
+import RecordsHeader, { WHAT_IS_A_REFERENCE } from '../components/RecordsHeader';
+import { linkFromShare, SHARE_PARAMS } from '../components/SaveLinkField';
+import SaveReferenceModal from '../components/SaveReferenceModal';
+import NewTokenDialog from '../components/NewTokenDialog';
 import { useToast } from '../contexts/ToastContext';
+import useReferenceSources from '../hooks/useReferenceSources';
 import { asCardNode, sourceLabel } from '../utils/references';
 import { searchShortcut } from '../utils/searchShortcut';
 
-// The page's anchors inside "Add from other sources": a link to one of
-// them opens the section (the X card, the PDF card, the clipper card, or
-// the section itself).
-export const SOURCE_ANCHORS = ['sources', 'x-bookmarks', 'pdf', 'clipper'];
+// The anchors of "Add from other sources" (in the Save a reference dialog
+// since 2026-12-16, a section of the page before): a link to one of them
+// opens the dialog with the part unfolded, at the X card, the clipper
+// card, or the part's top. X's connect comes back with `?x_connect=…`
+// and is taken as #x-bookmarks.
+export const SOURCE_ANCHORS = ['sources', 'x-bookmarks', 'clipper'];
 
-/** Does this address ask for "Add from other sources" open? */
-export function wantsSources(location) {
+// The anchor of the dialog's PDF part (the PDF card's anchor until
+// 2026-12-11; the Import page links it for a PDF someone else wrote).
+// Since 2026-12-16 the PDF part is inside "Add from other sources".
+export const PDF_ANCHOR = 'pdf';
+
+const X_CONNECT = 'x_connect';
+
+/**
+ * Does this address ask for the Save a reference dialog? A link shared
+ * into the page (`?save=…`, the manifest's share target) opens it with the
+ * field filled; `#pdf` opens it with "Add from other sources" unfolded, on
+ * the PDF part; a source's anchor or X's return opens it unfolded at that
+ * card. Else null.
+ */
+export function addRequest(location) {
+  const link = linkFromShare(location.search);
+  if (link) return { link, focus: 'link' };
   const anchor = (location.hash || '').slice(1);
-  return SOURCE_ANCHORS.includes(anchor)
-    || new URLSearchParams(location.search).has('x_connect');
+  if (anchor === PDF_ANCHOR) return { link: '', focus: 'pdf', sourcesOpen: true };
+  const card = new URLSearchParams(location.search).has(X_CONNECT) ? 'x-bookmarks' : anchor;
+  if (SOURCE_ANCHORS.includes(card)) {
+    return {
+      link: '', focus: 'sources', sourcesOpen: true, scrollTo: card === 'sources' ? null : card,
+    };
+  }
+  return null;
 }
 
-const introStyle = {
+// Each opening of the dialog has its own number, so a save that answers
+// after its dialog was closed (or closed and opened again) closes and
+// moves nothing.
+let openings = 0;
+const opening = (request) => request && { ...request, id: ++openings };
+
+// The empty page's line.
+const emptyLineStyle = {
   color: 'var(--text-muted)',
   fontFamily: 'var(--sans)',
   fontWeight: 300,
@@ -32,31 +64,21 @@ const introStyle = {
   margin: '0 0 1.5rem 0',
 };
 
-const sourcesToggleStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  background: 'none',
-  border: 'none',
-  padding: '4px 0',
-  cursor: 'pointer',
-  fontFamily: 'var(--sans)',
-  fontWeight: 300,
-  fontSize: '0.95rem',
-  color: 'var(--text-secondary)',
-};
-
 /**
  * The References log (#232): everything the user saved that someone else
  * wrote (clipped pages, tweets, archive tweets, PDFs), newest saved first,
  * shown with the Log's cards. Mirrors Log so the two read as one family
  * (one header names both, RecordsHeader); cards open the reference page
- * the way Log cards open a thread. Under "Paste a link", "Add from other
- * sources" holds the other ways in (ExternalImport), which stood on the
- * Import page until 2026-12-10: the Import page now takes the person's
- * own writing only (Peter). The section is open on a page with no
- * references yet, or when a link asks for one of its cards; otherwise
- * closed, so the list stays near the top.
+ * the way Log cards open a thread. The header's plus opens Save a
+ * reference (SaveReferenceModal; Peter, 2026-12-11): a link, and under it
+ * "Add from other sources", folded, with a PDF someone else wrote and the
+ * connections (ExternalImport: Community Archive, X Bookmarks, Chrome
+ * clipper). The connections stood on the Import page until 2026-12-10 and
+ * in a section of this page until 2026-12-16 (Peter: "Pls move this menu
+ * into the dialog that opens after clicking the plus icon"). Their state
+ * is held here (useReferenceSources), so a fetch or sync goes on when the
+ * dialog closes. What a reference is, the paragraph at the top until
+ * 2026-12-16, is behind the "?" beside the title (RecordsHeader's help).
  */
 function ReferencesPage({ onSearchClick }) {
   const [items, setItems] = useState([]);
@@ -69,23 +91,52 @@ function ReferencesPage({ onSearchClick }) {
   const { addToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
-  // null until the first page of references is in; then open when there
-  // are none or the address asks for a source, and after that only the
-  // person opens or closes it (a first save does not close it).
-  const [sourcesOpen, setSourcesOpen] = useState(null);
-  const sourcesWanted = wantsSources(location);
   const shortcut = searchShortcut();
-  // A link shared into the page (the manifest's share target) only fills
-  // the field; the person presses Save. The parameters then leave the
-  // address, so a reload does not fill it again.
-  const [sharedLink] = useState(() => linkFromShare(location.search));
+  // The Save a reference dialog: null while closed, else what it opens
+  // with ({ link, focus, sourcesOpen, scrollTo }). A link shared into the
+  // page (the manifest's share target) opens it with the field filled,
+  // and the person presses Save; #pdf, a source's anchor and X's return
+  // open it with "Add from other sources" unfolded. The parameters and the
+  // anchor then leave the address, so a reload does not open it again.
+  const [adding, setAdding] = useState(() => opening(addRequest(location)));
+  const openId = useRef(null);
+  openId.current = adding ? adding.id : null;
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (!SHARE_PARAMS.some((name) => params.has(name))) return;
+    const shared = SHARE_PARAMS.some((name) => params.has(name));
+    const anchor = (location.hash || '').slice(1);
+    const asked = anchor === PDF_ANCHOR || SOURCE_ANCHORS.includes(anchor);
+    if (!shared && !asked && !params.has(X_CONNECT)) return;
+    const request = addRequest(location);
+    if (request) setAdding(opening(request));
     SHARE_PARAMS.forEach((name) => params.delete(name));
+    params.delete(X_CONNECT);
     const rest = params.toString();
-    navigate(`${location.pathname}${rest ? `?${rest}` : ''}`, { replace: true });
-  }, [location.search, location.pathname, navigate]);
+    const hash = asked ? '' : location.hash;
+    navigate(`${location.pathname}${rest ? `?${rest}` : ''}${hash}`, { replace: true });
+  }, [location, navigate]);
+  // The plus: "Add from other sources" folded, every time (Peter,
+  // 2026-12-16: "The dialog should open with the menu collapsed").
+  const openAdding = useCallback(() => setAdding(opening({ link: '', focus: 'link' })), []);
+  // The empty page's line: unfolded, as the page showed the sources open
+  // while it had no references.
+  const openAddingAll = useCallback((focus) => setAdding(opening({
+    link: '', focus, sourcesOpen: true,
+  })), []);
+  // While a new clipper token is on screen (shown once), Escape does not
+  // close the dialog under it.
+  const tokenShown = useRef(false);
+  const closeAdding = useCallback(() => {
+    if (!tokenShown.current) setAdding(null);
+  }, []);
+  // A save's answer closes its own dialog only: true when that dialog is
+  // the one open.
+  const closeIfOpen = useCallback((id) => {
+    if (openId.current !== id) return false;
+    openId.current = null;
+    setAdding(null);
+    return true;
+  }, []);
 
   const handleSaved = useCallback((item) => {
     if (!item) return;
@@ -114,7 +165,11 @@ function ReferencesPage({ onSearchClick }) {
       .then((response) => {
         const { items: rows, has_more } = response.data;
         setItems((prev) => {
-          if (isFirst) return rows;
+          // A reference saved while the first page loaded stays on top.
+          if (isFirst) {
+            const listed = new Set(rows.map((r) => r.id));
+            return [...prev.filter((i) => !listed.has(i.id)), ...rows];
+          }
           // A link saved at the top since (handleSaved) shifts the pages
           // by one; leave out what the list already shows.
           const shown = new Set(prev.map((i) => i.id));
@@ -122,9 +177,6 @@ function ReferencesPage({ onSearchClick }) {
         });
         setHasMore(!!has_more);
         setPage(pageNum);
-        if (isFirst) {
-          setSourcesOpen((open) => (open === null ? rows.length === 0 : open));
-        }
       })
       .catch((err) => {
         console.error(err);
@@ -138,17 +190,11 @@ function ReferencesPage({ onSearchClick }) {
 
   useEffect(() => { fetchPage(1); }, [fetchPage]);
 
-  // A link to one of the sources (the X notice, the Account page, the
-  // clipper) opens the section, also when the page is already open.
-  useEffect(() => {
-    if (sourcesWanted) setSourcesOpen(true);
-  }, [sourcesWanted, location.hash]);
-
-  // New references from a source below (an archive fetch, an X sync, a
+  // New references from a source (an archive fetch, an X sync, a
   // bookmarks file, a PDF): the list starts again at the newest page, with
   // "Load more" for the rest, as on the iPhone. A fetch can add hundreds,
   // so putting one page above the old list would hide the others and mix
-  // the order. No loading state, which would close the cards.
+  // the order. No loading state, which would hide the list.
   const refreshNewest = useCallback(() => {
     api.get('/external/items', { params: { sort: 'saved', page: 1, per_page: 20 } })
       .then((response) => {
@@ -158,6 +204,13 @@ function ReferencesPage({ onSearchClick }) {
       })
       .catch(() => { /* the list stays as it is */ });
   }, []);
+
+  // The cards of "Add from other sources" keep their state here, not in
+  // the dialog: a fetch or sync goes on when the dialog closes, its new
+  // references reach the list, and its result is a toast while the cards
+  // are not shown.
+  const sources = useReferenceSources({ onItemsChanged: refreshNewest });
+  tokenShown.current = !!sources.newToken;
 
   useEffect(() => {
     document.title = 'References — Loore';
@@ -198,72 +251,102 @@ function ReferencesPage({ onSearchClick }) {
       .finally(() => setDeleteTarget(null));
   };
 
-  // The header stays while the cards load or fail, so moving between
-  // the Log and References keeps the names in their places.
-  const header = <RecordsHeader current="references" onSearchClick={onSearchClick} />;
-  const pageStyle = { padding: '3rem 2rem 4rem', maxWidth: '720px', margin: '0 auto' };
-
-  if (loading) {
-    return (
-      <div style={pageStyle}>
-        {header}
-        <div style={{ color: 'var(--text-muted)' }}>Loading references...</div>
-      </div>
-    );
-  }
-  if (error) {
-    return (
-      <div style={pageStyle}>
-        {header}
-        <div style={{ color: 'var(--accent)' }}>{error}</div>
-      </div>
-    );
-  }
-
-  const open = sourcesOpen === null ? sourcesWanted : sourcesOpen;
-
-  return (
-    <div style={pageStyle}>
-      {header}
-      {/* What a reference is, and where the person's own writing goes
-          (Peter, 2026-12-10). On a touch device without a keyboard the
-          search icon is named instead of a shortcut. */}
-      <p data-testid="references-intro" style={introStyle}>
+  // What a reference is, and where the person's own writing goes (Peter,
+  // 2026-12-10), behind the "?" beside the title since 2026-12-16 (Peter:
+  // "move this text into a popup … Do it as it's done usually"). On a
+  // touch device without a keyboard the search icon is named instead of a
+  // shortcut.
+  const help = {
+    label: WHAT_IS_A_REFERENCE,
+    content: (
+      <p data-testid="references-intro" style={{ margin: 0 }}>
         A reference is something written by someone else that you save
         here, such as a web page, a tweet or a PDF. You can read and search
         it next to your own writing ({shortcut || 'the search icon above'}),
         and it stays out of your profile. For your own writing, use the{' '}
         <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
       </p>
-      <SaveLinkField
-        initialUrl={sharedLink}
-        onSaved={handleSaved}
-        onAlreadySaved={handleAlreadySaved}
+    ),
+  };
+  // The header stays while the cards load or fail, so moving between
+  // the Log and References keeps the names in their places; its plus
+  // works in every state, and so does the dialog it opens.
+  const header = (
+    <RecordsHeader current="references" onSearchClick={onSearchClick} onAdd={openAdding} help={help} />
+  );
+  const pageStyle = { padding: '3rem 2rem 4rem', maxWidth: '720px', margin: '0 auto' };
+
+  // A save that answers closes its dialog: a new link's card is then on
+  // top of the list, a new PDF's comes with the newest page, and one saved
+  // before is scrolled to or opened (handleAlreadySaved), with the toast
+  // saying so. A refusal stays in the dialog. An answer that arrives after
+  // its dialog was closed still puts a new card on the list and the toast
+  // on screen, but closes no dialog opened since and opens no page; a
+  // late refusal is a toast (SaveLinkField, PdfReferenceUpload).
+  const dialogId = adding && adding.id;
+  const dialog = adding && (
+    <SaveReferenceModal
+      initialUrl={adding.link}
+      focus={adding.focus}
+      sourcesOpen={!!adding.sourcesOpen}
+      scrollTo={adding.scrollTo || null}
+      sources={sources}
+      onClose={closeAdding}
+      onLinkSaved={(item) => { closeIfOpen(dialogId); handleSaved(item); }}
+      onLinkAlreadySaved={(item, data) => {
+        if (closeIfOpen(dialogId)) handleAlreadySaved(item, data);
+        else if (item) setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)));
+      }}
+      onPdfSaved={() => { closeIfOpen(dialogId); refreshNewest(); }}
+      onPdfAlreadySaved={(id) => {
+        if (closeIfOpen(dialogId)) handleAlreadySaved(null, { id });
+      }}
+    />
+  );
+
+  // One frame for every state: the header and the dialog keep their
+  // places, so a dialog opened while the list loads (a shared link) stays
+  // as it is, with what was typed, when the list arrives. A clipper token
+  // just created is shown above the dialog, and stays if the dialog was
+  // closed while it was created: it is shown only this once.
+  const frame = (body) => (
+    <div style={pageStyle}>
+      {header}
+      {body}
+      {dialog}
+      <NewTokenDialog
+        token={sources.newToken ? sources.newToken.token : null}
+        onClose={sources.closeToken}
       />
-      <section id="sources" style={{ marginBottom: '2rem', scrollMarginTop: '72px' }}>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls="reference-sources"
-          onClick={() => setSourcesOpen(!open)}
-          style={sourcesToggleStyle}
-        >
-          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"
-            style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s ease' }}>
-            <path d="M4 2 L8 6 L4 10" fill="none" stroke="currentColor" strokeWidth="1.4"
-              strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Add from other sources
-        </button>
-        {open && (
-          <div id="reference-sources" style={{ marginTop: '12px' }}>
-            <ExternalImport
-              onItemsChanged={refreshNewest}
-              onAlreadySaved={handleAlreadySaved}
-            />
-          </div>
-        )}
-      </section>
+    </div>
+  );
+
+  if (loading) {
+    return frame(<div style={{ color: 'var(--text-muted)' }}>Loading references...</div>);
+  }
+  if (error) {
+    return frame(<div style={{ color: 'var(--accent)' }}>{error}</div>);
+  }
+
+  return frame(
+    <>
+      {/* No references yet: the ways to save one, both in the plus's
+          dialog. "the sources below" until 2026-12-16, when the sources
+          moved into the dialog; it opens with them unfolded here, as the
+          page showed them open while it had no references. */}
+      {items.length === 0 && (
+        <p data-testid="references-empty" style={{ ...emptyLineStyle, color: 'var(--text-secondary)' }}>
+          Nothing saved yet.{' '}
+          <button type="button" className="loore-text-button" onClick={() => openAddingAll('link')}>
+            Save a link or a PDF
+          </button>
+          , or{' '}
+          <button type="button" className="loore-text-button" onClick={() => openAddingAll('sources')}>
+            add references from other sources
+          </button>
+          .
+        </p>
+      )}
       {items.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {items.map((item) => (
@@ -306,7 +389,7 @@ function ReferencesPage({ onSearchClick }) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />
-    </div>
+    </>,
   );
 }
 

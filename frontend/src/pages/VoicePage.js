@@ -25,7 +25,7 @@ import {
   GLEAN_DAY_DONE_REFUSAL, REFUSAL_SENTENCES, primeSpeech, sayRefusal,
 } from '../utils/spokenRefusal';
 import api from '../api';
-import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
+import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 
@@ -605,7 +605,10 @@ function VoiceSession({
   const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
-  const question = threadId ? EVERYDAY_QUESTION : entryQuestion(user);
+  // Opened under an uninvited person's first question: that question.
+  const question = threadId
+    ? (questionAt(user, threadId) || EVERYDAY_QUESTION)
+    : entryQuestion(user);
 
   // Glean (#435): a session opened from the Glean card (or continuing a
   // thread started there) shows a Glean button under the record button
@@ -674,7 +677,7 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -867,15 +870,19 @@ function VoiceSession({
   // Rendered in every phase so the user can escape to Text Mode. Anchored
   // to the top of the container (position: absolute) so it scrolls with
   // content instead of overlaying notes on small screens.
+  // It continues the conversation on its thread page: the turn's reply
+  // from the moment the server names it, while it is still written and
+  // spoken (#367: speech starts before the text is done, and
+  // onLLMComplete waits for the text; that page shows it as it is
+  // written); else the thread's latest node. Only a conversation with
+  // nothing saved yet opens a fresh Text Mode (2026-12-15: Text Mode
+  // right after a reply was heard opened a fresh one).
   const textModeButton = (
     <button
       key="text-mode-btn"
       onClick={() => {
-        if (lastLlmNodeIdRef.current) {
-          navigate(`/node/${lastLlmNodeIdRef.current}`);
-        } else {
-          navigate('/textmode');
-        }
+        const target = replyNodeId ?? threadTip();
+        navigate(target ? `/node/${target}` : '/textmode');
       }}
       title="Continue in Text Mode"
       style={{

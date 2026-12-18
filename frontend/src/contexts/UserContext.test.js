@@ -107,3 +107,26 @@ describe('an account that stops being let in', () => {
     }
   });
 });
+
+// After the terms are accepted the server may offer what it could not
+// before (an uninvited account's free period, Peter 2026-12-11): App reads
+// the user again through reloadUser.
+test('reloadUser reads the user again and replaces it', async () => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  mockGet.mockResolvedValue({ data: { user: { id: 5, username: 'sam', timezone } } });
+  let reload = null;
+  function Reader() {
+    const { user, reloadUser } = useUser();
+    reload = reloadUser;
+    const state = user && user.free_period ? user.free_period.state : 'none';
+    return <span>{user ? `${user.username}:${state}` : 'nobody'}</span>;
+  }
+  render(<UserProvider><Reader /></UserProvider>);
+  await waitFor(() => expect(screen.getByText('sam:none')).toBeInTheDocument());
+  mockGet.mockClear();
+  mockGet.mockResolvedValue({ data: { user: {
+    id: 5, username: 'sam', timezone, free_period: { state: 'not_started', days: 14 } } } });
+  await reload();
+  expect(mockGet).toHaveBeenCalledWith('/dashboard', { params: { profile: 0 } });
+  await waitFor(() => expect(screen.getByText('sam:not_started')).toBeInTheDocument());
+});

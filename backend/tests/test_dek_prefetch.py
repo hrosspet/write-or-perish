@@ -21,8 +21,7 @@ def _v2(wrapped: bytes, payload: bytes = b"payload") -> str:
 def kms(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_DISABLED", "false")
     monkeypatch.setenv("GCP_KMS_KEY_NAME", "projects/t/locations/l/keyRings/r/cryptoKeys/k")
-    encryption._dek_cache.clear()
-    encryption._dek_cache_order.clear()
+    encryption._clear_dek_cache()
     calls = []
 
     def fake_unwrap(wrapped):

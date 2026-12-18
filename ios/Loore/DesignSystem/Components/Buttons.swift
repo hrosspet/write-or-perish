@@ -100,6 +100,33 @@ struct ButtonIcon: View {
     }
 }
 
+/// An icon action at the right end of a page's title: the Log's and References'
+/// search and "+" (Peter, 2026-12-11: the same "+" on both; search, then "+",
+/// the "+" in the accent colour, as on the web and Android). A light glyph that
+/// grows with Dynamic Type, in a tap area of at least 44 pt. Put a row of them
+/// in an `HStack(spacing: 0)` with `.padding(-8)`, so the glyphs line up with the
+/// page's right margin.
+struct PageHeaderIconButton: View {
+    let systemName: String
+    let label: String
+    var color: Color = LooreColor.textMuted
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .title3) private var glyph: CGFloat = 18
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: glyph, weight: .light))
+                .foregroundStyle(color)
+                // The gap between two glyphs grows with them.
+                .frame(minWidth: max(44, glyph + 26), minHeight: max(44, glyph + 26))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
 /// The stacked, left-aligned choice button of the web's dialogs: bold first line,
 /// muted subline, `bg-deep` fill, 1px border (Delete, CraftMode, Rename, …).
 struct ChoiceButton: View {
@@ -108,10 +135,13 @@ struct ChoiceButton: View {
     let title: String
     var subtitle: String?
     var tone: Tone = .normal
+    /// The button's role for VoiceOver and the system (`.destructive` on a
+    /// choice that deletes); the look stays the tone's.
+    var role: ButtonRole?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(LooreFont.sans(14.4, .medium))

@@ -39,6 +39,14 @@ MAX_ENTRIES = 5000
 SPOOL_MAX_MEMORY_BYTES = 8 * 1024 * 1024
 
 
+# A page break leaves no mark, as a PDF's pages leave none (pdf_extract_
+# worker: the pages' text runs on): one that ends a paragraph or stands
+# alone disappears, and one inside a paragraph becomes a line break, so
+# the words on either side of it stay apart (mammoth drops it otherwise,
+# gluing "page one.Page two").
+PAGE_BREAK_STYLE_MAP = "br[type='page'] => br"
+
+
 class DocxImportError(Exception):
     """The file cannot be imported; the message is shown to the user."""
 
@@ -238,6 +246,7 @@ def convert_docx(fileobj, budget=None):
         result = mammoth.convert_to_html(
             fileobj,
             convert_image=mammoth.images.img_element(_image_handler),
+            style_map=PAGE_BREAK_STYLE_MAP,
             include_embedded_style_map=False)
         md = markdownify(_clean_html(result.value), heading_style="ATX",
                          bullets="-")
@@ -254,7 +263,9 @@ _HEADING_RE = re.compile(r"^(#{1,6}) \S", re.M)
 def split_chapters(markdown):
     """Split converted Markdown at the highest heading level that appears
     more than once. Text before the first such heading is its own part.
-    Returns [markdown] when no heading level repeats."""
+    Returns [markdown] when no heading level repeats. Imports used this
+    for one entry per chapter until 2026-12-15; now it only recognises
+    the entries of such an older import (import_data._chapter_parts)."""
     matches = [(len(m.group(1)), m.start())
                for m in _HEADING_RE.finditer(markdown)]
     counts = {}

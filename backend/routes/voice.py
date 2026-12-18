@@ -511,7 +511,11 @@ def approval_announcement_info():
             or not can_user_access_node(node, current_user.id)):
         return jsonify({"error": "Node not found"}), 404
     count = announcement_count(node)
-    clip = ensure_clip(variant_for(count), current_user.id) if count else None
+    # An account set to None gets a clip already made, never a new one.
+    from backend.utils.privacy import account_allows_ai
+    clip = (ensure_clip(variant_for(count), current_user.id,
+                        make=account_allows_ai(current_user))
+            if count else None)
     return jsonify({"count": count,
                     "url": clip.url if clip else None,
                     "duration": clip.duration if clip else None})
@@ -531,7 +535,9 @@ def approval_announcement_audio(variant):
     )
     if variant not in ANNOUNCEMENT_TEXTS:
         return jsonify({"error": "Not found"}), 404
-    clip = ensure_clip(variant, current_user.id)
+    from backend.utils.privacy import account_allows_ai
+    clip = ensure_clip(variant, current_user.id,
+                       make=account_allows_ai(current_user))
     if clip is None:
         return jsonify({"error": "The announcement is not available."}), 503
     return send_file(str(clip.path), mimetype="audio/mpeg", max_age=86400)
@@ -569,7 +575,12 @@ def refusal_audio(code):
             return refused
     if code not in SPOKEN_REFUSALS:
         return jsonify({"error": "Not found"}), 404
-    clip = ensure_refusal_clip(code, current_user.id)
+    # An account set to None (the "ai_usage_none" refusal is said to it)
+    # gets the clip already made, never a new speech request: without
+    # one, the clients say the sentence with the device's speech.
+    from backend.utils.privacy import account_allows_ai
+    clip = ensure_refusal_clip(code, current_user.id,
+                               make=account_allows_ai(current_user))
     if clip is None:
         return jsonify({"error": "The sentence is not available."}), 503
     return send_file(str(clip.path), mimetype="audio/mpeg", max_age=0)

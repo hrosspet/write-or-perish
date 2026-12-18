@@ -4437,6 +4437,13 @@ def test_a_pass_over_private_writing_marks_the_user_for_good(world, consent):
     u = db.session.get(User, u.id)
     assert u.profile_private_read is True
     db.session.delete(private)                      # purged
+    # A purge leaves its record; with it the account is not one nobody
+    # used (profile_providers.prepared_and_unused, 2026-12-14), so the
+    # mark decides.
+    from backend.models import UserDataPurge
+    db.session.add(UserDataPurge(
+        user_id=u.id, source="self", scope="hidden", status="done",
+        scheduled_for=datetime.utcnow()))
     u.profile_both_providers = False
     db.session.commit()
     from backend.utils.profile_providers import entries_public_only
@@ -4833,6 +4840,265 @@ def test_a_prefill_signed_into_before_its_final_is_integrated_privately(
     [final] = _all_reqs(world, n)
     assert final[0] == "openai" and final[1]["model_id"] == "gpt-6.2-astra"
     assert "_f_" in final[1]["custom_id"]
+
+
+# ── accounts prepared in advance that nobody used (Peter, 2026-12-14) ────
+# "if the user never used the account, pls go with my choice: Luna 6 for
+# windows, Opus 5.5 for merges", whatever the public-only test says; "if
+# a user has used the account, we need to respect their choices".
+
+def _loaded(**kw):
+    """An account loaded from a bundle and never used: a pre-fill's handle
+    and time, the load's private mark (#687), a pre-filled tweet."""
+    kw.setdefault("prefilled_handle", "alice")
+    kw.setdefault("prefilled_at", datetime.utcnow())
+    kw.setdefault("profile_private_read", True)
+    u = _user(**kw)
+    _node(u, provenance="prefill_ca")
+    return u
+
+
+def _sign_in(user):
+    """The first sign-in, written as the sign-in request writes it
+    (activity.record_sign_in): a Core UPDATE, so a pass's loaded User
+    object still shows nobody."""
+    db.session.execute(User.__table__.update()
+                       .where(User.__table__.c.id == user.id)
+                       .values(last_seen_at=datetime.utcnow()))
+    db.session.commit()
+
+
+def _models_by_kind(world, since=0):
+    out = {}
+    for provider, r in _all_reqs(world, since):
+        kind = "window" if "_w" in r["custom_id"] else "merge"
+        out.setdefault(kind, set()).add((provider, r["model_id"]))
+    return out
+
+
+LUNA_OPUS = {"window": {("openai", "gpt-6-luna")},
+             "merge": {("anthropic", "claude-opus-5.5")}}
+HAIKU_OPUS = {"window": {("anthropic", "claude-haiku-5.5")},
+              "merge": {("anthropic", "claude-opus-5.5")}}
+
+
+@pytest.mark.parametrize("size", ["one_window", "many_windows"])
+def test_an_unused_loaded_account_takes_luna_and_opus(app, world, size):
+    """The load marks the account private (#687), so the public-only test
+    says no; nobody has used it, so Peter's choice applies: GPT-6 Luna
+    reads the windows and Opus 5.5 merges them, also when all of it fits
+    one window of the chat model."""
+    _one_chunk_switches(app)
+    u = _loaded(profile_needs_full_regen=True)
+    assert pw.writing_is_public_only(u) is False
+    assert pw.prepared_and_unused(u) is True
+    assert pw.cross_provider_allowed(u) is True
+    world.corpus = Corpus(50) if size == "one_window" else _windows_corpus(4)
+    _finish(world, u)
+    assert _models_by_kind(world) == LUNA_OPUS
+    assert len(_finals(u)) == 1
+
+
+@pytest.mark.parametrize("answer", ["never_answered", "one_provider",
+                                    "both_providers"])
+def test_after_the_first_sign_in_the_persons_rules_apply(world, answer):
+    """The same account once someone has signed in: the rules of
+    2026-11-05, unchanged. An Anthropic account that did not agree to
+    both providers gets Haiku 5.5 for the windows and Opus 5.5 for the
+    merges; a yes is the person's own choice of the pair."""
+    kw = {}
+    if answer != "never_answered":
+        kw = {"profile_both_providers": answer == "both_providers",
+              "profile_both_providers_answered_at": datetime.utcnow()}
+    u = _loaded(profile_needs_full_regen=True, **kw)
+    _sign_in(u)
+    assert pw.prepared_and_unused(u) is False
+    world.corpus = _windows_corpus(4)
+    _finish(world, u)
+    assert _models_by_kind(world) == (
+        LUNA_OPUS if answer == "both_providers" else HAIKU_OPUS)
+
+
+def test_an_ordinary_account_is_unchanged(world):
+    """Not prepared in advance: the rules of 2026-11-05 as before."""
+    u = _user(profile_needs_full_regen=True)
+    _node(u, provenance="prefill_ca")
+    assert pw.prepared_and_unused(u) is False
+    assert pw.cross_provider_allowed(u) is pw.writing_is_public_only(u)
+    v = _user(profile_needs_full_regen=True)
+    _node(v)                                   # one private entry
+    assert pw.cross_provider_allowed(v) is False
+    world.corpus = _windows_corpus(4)
+    _finish(world, v)
+    assert _models_by_kind(world) == HAIKU_OPUS
+
+
+def test_a_first_sign_in_while_windows_render_sends_nothing_more_to_openai(
+        world, monkeypatch):
+    """A build that began while nobody had used the account: the first
+    sign-in is read again before the next window's token count and before
+    the slice goes out, so nothing rendered before it reaches OpenAI, and
+    the next pass reads every window with the person's own provider."""
+    u = _loaded(profile_needs_full_regen=True)
+    world.corpus = _windows_corpus(4)
+    export = world.corpus.export
+    signed_in = []
+
+    def render_then_sign_in(*a, **k):
+        out = export(*a, **k)
+        if not signed_in:
+            signed_in.append(True)
+            _sign_in(u)
+        return out
+    monkeypatch.setattr(pw._exports, "build_user_export_content",
+                        render_then_sign_in)
+    assert _advance(u) == "partial"
+    assert world.provider.submits == []
+    assert not _items()
+    _finish(world, u)
+    assert _models_by_kind(world) == HAIKU_OPUS
+
+
+def test_windows_sent_before_the_first_sign_in_are_merged_on_its_provider(
+        world):
+    """Windows GPT-6 Luna read while nobody had used the account are
+    collected and kept (what they read was only what Loore put there);
+    after the first sign-in nothing more goes to OpenAI, and the merges
+    run on the merge model of the person's own provider."""
+    u = _loaded(profile_needs_full_regen=True)
+    world.corpus = _windows_corpus(4)
+    _advance(u)
+    assert _models_by_kind(world) == {"window": {("openai", "gpt-6-luna")}}
+    _poll()
+    windows = len(_rows(u, "window"))
+    assert windows >= 2
+    _sign_in(u)
+    n = len(world.provider.submits)
+    _finish(world, u)
+    assert _models_by_kind(world, n) == {
+        "merge": {("anthropic", "claude-opus-5.5")}}
+    assert len(_rows(u, "window")) == windows
+    assert len(_finals(u)) == 1
+
+
+def _used_by_accepting(u):
+    from backend.models import Cohort, CohortInvitation
+    cohort = Cohort(name="c", owner_user_id=_user(is_admin=True).id)
+    db.session.add(cohort)
+    db.session.flush()
+    db.session.add(CohortInvitation(cohort_id=cohort.id, code=f"c{u.id}",
+                                    x_handle="alice", user_id=u.id))
+
+
+def _used_row(model, **kw):
+    def add(u):
+        row = model(user_id=u.id, **kw)
+        if hasattr(row, "set_content") and "content" not in kw:
+            row.set_content("synthetic")
+        db.session.add(row)
+    return add
+
+
+def _used_by_editing(u):
+    from backend.models import NodeVersion
+    tweet = Node.query.filter_by(user_id=u.id).first()
+    version = NodeVersion(node_id=tweet.id)
+    version.set_content("the text before the edit")
+    db.session.add(version)
+
+
+def _used_set(**values):
+    return lambda u: [setattr(u, k, v) for k, v in values.items()]
+
+
+def _used_models():
+    import backend.models as m
+    return m
+
+
+# What makes an account count as used (any doubt): a sign-in or a mark
+# only a signed-in person leaves, a setting a person chose, anything in
+# it Loore did not put there.
+USED = {
+    "not_prepared": _used_set(prefilled_handle=None, prefilled_at=None),
+    "signed_in": _used_set(last_seen_at=datetime.utcnow()),
+    "terms_accepted": _used_set(accepted_terms_at=datetime.utcnow()),
+    "older_than_the_record": _used_set(created_at=datetime(2026, 8, 1)),
+    "x_sign_in": _used_set(twitter_handle="alice"),
+    "x_connected": _used_set(x_connected_at=datetime.utcnow()),
+    "sign_ins_ended": _used_set(sessions_ended_at=datetime.utcnow()),
+    "email_change": _used_set(pending_email="a@example.com"),
+    "deletion_asked": _used_set(account_deletion_token_hash="h"),
+    "deleted": _used_set(deleted_at=datetime.utcnow()),
+    "admin": _used_set(is_admin=True),
+    "came_through_an_invitation": _used_set(came_through_invitation_id=1),
+    "free_period": _used_set(free_period_source="cohort"),
+    "let_in_by_the_gate": _used_set(let_in_at=datetime.utcnow()),
+    "paid": _used_set(stripe_customer_id="cus_x"),
+    "a_trial": _used_set(subscription_status="trialing"),
+    "alpha_tester": _used_set(alpha_free_granted_at=datetime.utcnow()),
+    "tweet_answer": _used_set(prefill_consent="yes"),
+    "providers_answer": _used_set(profile_both_providers_answered_at=(
+        datetime.utcnow())),
+    "references_set": _used_set(external_content_set_at=datetime.utcnow()),
+    "glean_off": _used_set(glean_enabled=False),
+    "craft_mode": _used_set(craft_mode=True),
+    "public_sharing": _used_set(public_sharing_enabled=True),
+    "a_saved_model": _used_set(preferred_model="claude-opus-5.5"),
+    "a_time_zone": _used_set(timezone="Europe/Prague"),
+    "ai_usage_changed": _used_set(default_ai_usage="train"),
+    "privacy_changed": _used_set(default_privacy_level="public"),
+    "a_private_entry": lambda u: _node(u),
+    "a_deleted_private_entry": lambda u: _node(u, deleted=True),
+    "an_own_upload": lambda u: _node(u, provenance="archive_upload"),
+    "an_edit": _used_by_editing,
+    "a_reply_of_another_account": lambda u: _node(
+        _user(), provenance="prefill_ca",
+        parent=Node.query.filter_by(user_id=u.id).first()),
+    "a_profile_the_person_wrote": lambda u: _profile(
+        u, generated_by="user", gen_type="initial"),
+    "intentions_the_person_saved": _used_row(
+        lambda **kw: _used_models().UserArtifact(
+            kind="intentions", title="Intentions", generated_by="user",
+            tokens_used=0, **kw)),
+    "an_own_prompt": _used_row(lambda **kw: _used_models().UserPrompt(
+        prompt_key="profile_generation", title="t", generated_by="user",
+        **kw)),
+    "a_draft": _used_row(lambda **kw: _used_models().Draft(content="x", **kw)),
+    "an_accepted_invitation": _used_by_accepting,
+    "a_purge_on_record": _used_row(lambda **kw: _used_models().UserDataPurge(
+        source="admin", scope="hidden", status="done",
+        scheduled_for=datetime.utcnow(), **kw)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(USED))
+def test_what_counts_as_used(app, case):
+    u = _loaded()
+    assert pw.prepared_and_unused(u) is True
+    USED[case](u)
+    db.session.commit()
+    assert pw.prepared_and_unused(u) is False
+    assert pw.cross_provider_allowed(u) is False
+
+
+def test_loores_own_material_does_not_count_as_use(app):
+    """What preparing an account writes: pre-filled tweets (deleted ones
+    too), profile and intentions versions a model wrote, the prompt rows
+    a job copies. None is a person's."""
+    from backend.models import UserArtifact, UserPrompt
+    u = _loaded(prefilled_handle=None)        # prefilled_at alone is enough
+    _node(u, provenance="prefill_x", deleted=True)
+    _profile(u, generated_by="claude-opus-5.5")
+    art = UserArtifact(user_id=u.id, kind="intentions", title="Intentions",
+                       generated_by="claude-opus-5.5", tokens_used=0)
+    art.set_content("synthetic")
+    prompt = UserPrompt(user_id=u.id, prompt_key="profile_generation",
+                        title="t", generated_by="default")
+    prompt.set_content("synthetic")
+    db.session.add_all([art, prompt])
+    db.session.commit()
+    assert pw.prepared_and_unused(u) is True
 
 
 # ── one run per user (2026-11-07: a redelivered build and a second dispatch

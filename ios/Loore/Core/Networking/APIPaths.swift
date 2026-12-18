@@ -11,6 +11,8 @@ enum APIPath {
     static let magicLinkSend = "/auth/magic-link/send"
     static let magicLinkVerify = "/auth/magic-link/verify"
     static let logout = "/auth/logout"
+    /// Every sign-in of the account ends, this phone's too (A.153): a JSON POST.
+    static let signOutEverywhere = "/auth/sign-out-everywhere"
     static let xLogin = "/auth/login"
     static let xConnect = "/auth/x/connect"
     /// A sign-in held because the invite it came with names someone else (#439).
@@ -21,6 +23,9 @@ enum APIPath {
     static let dashboard = "/api/dashboard/"
     static let user = "/api/dashboard/user"
     static let startingPoint = "/api/dashboard/starting-point"
+    /// Home showed "Your Loore is new and empty." (A.202): not again.
+    static let emptyNotice = "/api/dashboard/empty-notice"
+    static let preparedNotice = "/api/dashboard/prepared-notice"
     static let timezone = "/api/dashboard/timezone"
     static let email = "/api/dashboard/email"
     static let emailConfirm = "/api/dashboard/email/confirm"
@@ -29,6 +34,15 @@ enum APIPath {
     static let termsAccept = "/api/terms/accept"
     /// First letters (#849): the dialog's Start of the free period.
     static let freePeriodStart = "/api/free-period/start"
+    /// An uninvited person's first question as audio: one file made once for
+    /// everyone (404 while it is not there).
+    static let freePeriodQuestionAudio = "/api/free-period/question.mp3"
+    /// Answering that question (`{mode}`): the thread made with the question
+    /// as Loore's first message, no model call. Skipping it for good.
+    static let freePeriodReflection = "/api/free-period/reflection"
+    static let freePeriodQuestionDismiss = "/api/free-period/question/dismiss"
+    /// The period and the first reflection (its letter's path, its limit).
+    static let freePeriod = "/api/free-period"
     static let health = "/api/health"
 
     // MARK: Account deletion and restore (#269)
@@ -36,8 +50,11 @@ enum APIPath {
     static let accountDeleteConfirm = "/api/account/delete/confirm"
     static let accountRestore = "/api/account/restore"
     static let accountRestoreDecline = "/api/account/restore/decline"
-    /// `user.data_deletion` on its own (the web's Account page reads it again on open).
+    /// `user.data_deletion` on its own (the web's Account page reads it again on open);
+    /// DELETE with `{"confirm": "<username>"}` is "Delete all my content" (#268).
     static let accountData = "/api/account/data"
+    /// "Restore my content": the waiting deletion is cancelled.
+    static let accountDataRestore = "/api/account/data/restore"
 
     // MARK: Updates channel
     static let updates = "/api/updates"
@@ -201,6 +218,11 @@ enum APIPath {
     static let importChatGPTConfirm = "/api/import/chatgpt/confirm"
     static let importTwitterAnalyze = "/api/import/twitter/analyze"
     static let importTwitterConfirm = "/api/import/twitter/confirm"
+    /// Your own tweets from the Community Archive (A.184): the fetch takes no
+    /// body (the server reads the account's X account); its result comes from
+    /// `importStatus`, and the confirm takes the X archive confirm's body.
+    static let importCommunityArchiveAnalyze = "/api/import/community-archive/analyze"
+    static let importCommunityArchiveConfirm = "/api/import/community-archive/confirm"
     static func importStatus(_ taskId: String) -> String { "/api/import/status/\(escape(taskId))" }
     /// The yes to an import's rebuild question (#625).
     static let importProfileRebuild = "/api/import/profile-rebuild"

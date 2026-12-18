@@ -641,6 +641,43 @@ def fetch_account_parquet(handle, snapshot_dir):
         ["account_id", "username", "account_display_name", "num_tweets"], row))
 
 
+def snapshot_holds_account(account_id, snapshot_dir):
+    """Whether the cached export holds tweets of the account with this X
+    id (A.202: what Loore knows before it asks a person whether to fill
+    their account from their tweets). The account's row in
+    profiles.parquet first (~130 KB), and only when it is there one of its
+    rows in tweets.parquet (a filtered scan of the account_id column that
+    stops at the first match). Returns True or False; reads no text and
+    counts nothing. None when no export is cached."""
+    if not snapshot_export_id(snapshot_dir):
+        return None
+    account_id = str(account_id)
+    with _snapshot_lock(snapshot_dir, shared=True):
+        con, tweets, profiles = _duckdb(snapshot_dir)
+        member = con.execute(
+            "select 1 from read_parquet(?) "
+            "where cast(account_id as varchar) = ? limit 1",
+            [profiles, account_id]).fetchone()
+        if not member:
+            return False
+        row = con.execute(
+            "select 1 from read_parquet(?) "
+            "where cast(account_id as varchar) = ? limit 1",
+            [tweets, account_id]).fetchone()
+    return bool(row)
+
+
+def v1_holds_account(account_id, timeout):
+    """Whether API v1 has tweets of the account with this X id: one
+    timeline page of one tweet (v1_account_tweets_page), within *timeout*
+    seconds for the whole call, retries included. Only whether the page
+    has a row is kept. Raises CommunityArchiveRetired without a key, and
+    urllib's errors when the archive cannot be asked."""
+    rows, _cursor = v1_account_tweets_page(account_id, limit=1,
+                                           timeout=timeout)
+    return bool(rows)
+
+
 def snapshot_read_lock(snapshot_dir):
     """Hold the cached export still while it is read (the readers' shared
     lock, _snapshot_lock): a swap to a newer export waits until the read is

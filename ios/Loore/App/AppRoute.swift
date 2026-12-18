@@ -35,8 +35,9 @@ enum AppRoute: Hashable, Sendable {
     case artifacts(kind: String?)
     /// `/artifacts?create=1`: the new-artifact form.
     case newArtifact
-    /// `anchor` is the web hash of the "Add from other sources" part:
-    /// `sources`, `x-bookmarks` or `clipper`; it opens that part.
+    /// `anchor` is the web hash of a part of the "+" sheet's "Add from other
+    /// sources": `sources`, `x-bookmarks`, `clipper` or `pdf`; it opens the
+    /// sheet with the disclosure expanded at that part (`SaveSheetTarget`).
     case references(anchor: String?)
     /// `fromNode`: the reply whose quote card opened it; the page logs its
     /// open mark against that reply (#352). nil from the list or search.
@@ -143,7 +144,9 @@ enum AppRoute: Hashable, Sendable {
         case ("confirm-email", 1): return .confirmEmail(token: query["token"])
         case ("confirm-account-deletion", 1): return .confirmAccountDeletion(token: query["token"])
         case ("beta-thank-you", 1), ("alpha-thank-you", 1): return .waitlist
-        case ("landing", 1), ("vision", 1), ("why-loore", 1), ("how-to", 1):
+        case ("landing", 1), ("vision", 1), ("why-loore", 1), ("how-to", 1), ("terms", 1), ("privacy", 1):
+            // The terms and the privacy text are a public web page, as the
+            // About pages (the sign-in screen's "Terms & privacy").
             return .webPage(path: "/" + first)
         case ("login", 1): return .home
         default:

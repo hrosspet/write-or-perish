@@ -597,6 +597,9 @@ HEAVY_TASKS = {
     "backend.tasks.imports.prefill_community_archive",
     "backend.tasks.imports.prefill_x_api",
     "backend.tasks.imports.refresh_community_archive_snapshot",
+    # The fetch of a person's tweets after their Yes (A.202): the same
+    # pre-fill as the admin's.
+    "backend.tasks.prefill_offer.fill_from_archive",
 }
 
 _PROBE = """

@@ -18,19 +18,31 @@ extension ExternalItem {
     }
 }
 
-/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1):
-/// the intro, Save a link, "Add from other sources" and the list.
+/// The saved references, newest saved first (web `ReferencesPage`, map E §4.1).
+/// Save a link is in the sheet of the "+" right of the search (Peter,
+/// 2026-12-11), the Log's "+" in the same place; "Add from other sources" is a
+/// disclosure in that sheet, and what a reference is opens from the "?" beside
+/// the title (Peter, 2026-12-16). The header names the Log and References side
+/// by side (`RecordsHeader`).
 struct ReferencesView: View {
-    /// The web hash (`sources`, `x-bookmarks`, `clipper`): opens "Add from
-    /// other sources" and scrolls to that part once the list has loaded.
+    /// The web hash (`sources`, `x-bookmarks`, `clipper`, `pdf`): opens the "+"
+    /// sheet with "Add from other sources" expanded at that part, once per
+    /// arrival (not again on coming back to the screen).
     var anchor: String? = nil
+    /// The Log tab's page (`RecordsTabRoot`), switched to from the Log's header:
+    /// no navigation bar, as the Log, and "Log" switches back in place. Pushed
+    /// (from More or a link) it keeps its bar and Back.
+    var inLogTab = false
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var items: [ExternalItem] = []
-    /// "Add from other sources": nil until the first load, then open when the
-    /// list is empty or a link named a part of it; after that only taps change it,
-    /// so a first save does not close it.
-    @State private var sourcesOpen: Bool?
+    /// "Add from other sources" (shown in the sheet): its fetches, syncs and
+    /// lines belong to this screen and go on when the sheet closes.
+    @State private var sources = ReferenceSourcesModel()
+    /// The anchor has opened the sheet.
+    @State private var anchorUsed = false
+    /// The "?" beside the title: what a reference is.
+    @State private var infoShown = false
     @State private var loading = true
     @State private var loadingMore = false
     @State private var error: String?
@@ -39,42 +51,46 @@ struct ReferencesView: View {
     @State private var deleteTarget: ExternalItem?
     @State private var searching = false
     @State private var saveLink = SaveLinkModel()
+    /// The sheet's second part: a PDF someone else wrote.
+    @State private var pdf = PdfReferenceModel()
+    /// The sheet's "Import page" link: the page opens once the sheet has closed.
+    @State private var importAfterSheet = false
+    /// "Account" in the sheet's references-off line: the switch, after the sheet closes.
+    @State private var accountAfterSheet = false
     @State private var xConnected = false
-    /// A card to scroll to: a link saved again that the list already shows.
-    @State private var scrollTarget: Int?
+    /// A card to scroll to after a save: a new one just far enough to show it,
+    /// one saved before (listed) to the centre.
+    @State private var scrollTarget: ScrollRequest?
+
+    private struct ScrollRequest: Equatable {
+        var id: Int
+        var centred: Bool
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             list
-                .onChange(of: scrollTarget) { _, id in
-                    guard let id else { return }
-                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        proxy.scrollTo(target.id, anchor: target.centred ? .center : nil)
+                    }
                     scrollTarget = nil
                 }
                 .task {
                     if loading { await fetch(1) }
-                    guard sourcesOpen == nil else { return }
-                    sourcesOpen = items.isEmpty || anchor != nil
-                    guard let anchor else { return }
-                    // The section's cards take their place first (as Import's anchor did).
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(anchor, anchor: .top) }
                 }
+                .task { await openAtAnchor() }
         }
     }
 
     private var list: some View {
         ScrollView {
-            // The top part is not lazy: the sources section keeps polling while it
-            // is scrolled out of view (a lazy stack would make it disappear).
             VStack(alignment: .leading, spacing: 16) {
                 header.padding(.bottom, 24)
-                intro
-                SaveLinkField(model: saveLink, xConnected: xConnected) {
-                    Task { await saveTheLink() }
+                if !loading && error == nil && items.isEmpty {
+                    emptyNote
                 }
-                .padding(.bottom, 8)
-                sources
                 if loading {
                     LoadingLine(text: "Loading references...")
                 } else if let error {
@@ -112,90 +128,133 @@ struct ReferencesView: View {
         .scrollDismissesKeyboard(.interactively)
         .loorePageBackground()
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(inLogTab ? .hidden : .automatic, for: .navigationBar)
         .refreshable { await fetch(1) }
         .task { await fetchXStatus() }
         .onChange(of: app.signals.referencesChanged) { _, _ in Task { await fetch(1) } }
+        // Disconnect X on Account may have ended the bookmarks connection (#815).
+        .onChange(of: app.signals.xBookmarksChanged) { _, _ in Task { await sources.refresh(app) } }
+        // A result that comes while the cards are not on screen is also a toast.
+        .onChange(of: saveLink.sheetShown && saveLink.sourcesExpanded, initial: true) { _, shown in
+            sources.cardsShown = shown
+        }
         .looreDialog(isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
             DeleteConfirmDialog(mode: .reference, onConfirm: { _ in confirmDelete() }, onCancel: { deleteTarget = nil })
+        }
+        // A new clipper token whose sheet closed under its dialog (the sheet
+        // shows it while open): shown here until "Done, I've saved it".
+        .looreDialog(isPresented: Binding(get: { sources.newToken != nil && !saveLink.sheetShown }, set: { _ in }),
+                     dismissOnBackdropTap: false) {
+            if let token = sources.newToken {
+                NewTokenDialog(token: token) { sources.closeNewToken() }
+            }
         }
         .sheet(isPresented: $searching) {
             SearchView(scope: .external)
         }
-    }
-
-    /// H2 "References" with a rule the title's width, and the search button.
-    private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 12.8) {
-                Text("References")
-                    .font(LooreFont.pageTitle)
-                    .foregroundStyle(LooreColor.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Rectangle().fill(LooreColor.accent.opacity(0.5)).frame(height: 1)
+        .sheet(isPresented: $saveLink.sheetOpen, onDismiss: {
+            sources.sheetClosed()
+            if let outcome = saveLink.sheetDismissed() { showSaveOutcome(outcome) }
+            if importAfterSheet {
+                importAfterSheet = false
+                app.open(.importData)
             }
-            .fixedSize()
-            Spacer()
-            Button { searching = true } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(LooreColor.textMuted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            if accountAfterSheet {
+                accountAfterSheet = false
+                app.open(.account(anchor: "references"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Search your references")
-            .keyboardShortcut("k", modifiers: .command)
-            .padding(-8)
+        }) {
+            SaveReferenceSheet(model: saveLink, xConnected: xConnected, onSave: {
+                Task {
+                    // Swiped away before Loore answered: shown when it does.
+                    if let outcome = await saveLink.saveFromSheet(api: app.api) { showSaveOutcome(outcome) }
+                }
+            }, pdf: pdf, onSavePdf: {
+                Task {
+                    guard let answer = await pdf.save(api: app.api) else { return }
+                    if let outcome = saveLink.sheetAnswered(answer) { showSaveOutcome(outcome) }
+                }
+            }, onOpenImport: {
+                importAfterSheet = true
+                saveLink.sheetOpen = false
+            }, referencesOff: SaveLinkCopy.referencesOff(app.user), onOpenAccount: {
+                accountAfterSheet = true
+                saveLink.sheetOpen = false
+            }, sources: sources)
         }
     }
 
-    /// What a reference is, and where the person's own writing goes (web
-    /// `ReferencesPage`'s intro; the app names the search icon, not a shortcut).
-    private var intro: some View {
-        (Text("A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your profile. For your own writing, use the ")
-         + Text("[Import page](loore-app://import)").foregroundColor(LooreColor.accent)
-         + Text("."))
+    /// A link that names a part of "Add from other sources" (Account's
+    /// "References page", an X notice, X's connect return, `#pdf`) opens the
+    /// sheet there, once per arrival.
+    private func openAtAnchor() async {
+        guard !anchorUsed, let target = SaveSheetTarget.forAnchor(anchor) else { return }
+        // After the push: a sheet asked for during it may not show.
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard !Task.isCancelled, !anchorUsed, !saveLink.sheetShown else { return }
+        anchorUsed = true
+        saveLink.openSheet(at: target)
+    }
+
+    /// "Log" and "References" side by side, then search and "+" (Save a
+    /// reference, in the accent colour), where the Log has them; the "?" beside
+    /// "References" (here only, not on the Log).
+    private var header: some View {
+        RecordsHeader(current: .references,
+                      onSwitch: { app.router.switchRecords(to: $0, inLogTab: inLogTab) },
+                      onSearch: { searching = true },
+                      onAdd: { saveLink.openSheet() },
+                      addIdentifier: "references.add",
+                      titleInfo: Self.titleInfo(isPresented: $infoShown))
+    }
+
+    static let infoLabel = "What is a reference?"
+
+    /// The "?" of the header and its popover (`ReferencesInfoText`).
+    static func titleInfo(isPresented: Binding<Bool>) -> RecordsHeader.TitleInfo {
+        RecordsHeader.TitleInfo(label: infoLabel, identifier: "references.info", isPresented: isPresented,
+                                content: AnyView(ReferencesInfoText()))
+    }
+
+    /// No references yet: where adding one starts. Both links open the "+"
+    /// sheet with "Add from other sources" expanded (the screen showed the
+    /// sources open on an empty list; the PDF is inside the disclosure): the
+    /// first at the field, the second at the disclosure's row.
+    private var emptyNote: some View {
+        (Text(Self.emptyNoteLead)
+         + Text("[\(Self.emptyNoteLink)](loore-app://save-reference)").foregroundColor(LooreColor.accent)
+         + Text(Self.emptyNoteMiddle)
+         + Text("[\(Self.emptyNoteSourcesLink)](loore-app://reference-sources)").foregroundColor(LooreColor.accent)
+         + Text(Self.emptyNoteTail))
             .font(LooreFont.sans(15.2, .light))
             .foregroundStyle(LooreColor.textMuted)
             .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
-            .environment(\.openURL, OpenURLAction { _ in
-                app.open(.importData)
+            .environment(\.openURL, OpenURLAction { url in
+                saveLink.openSheet(at: Self.emptyNoteTarget(url))
                 return .handled
             })
-            .accessibilityIdentifier("references.intro")
+            .accessibilityIdentifier("references.empty")
     }
 
-    /// "Add from other sources": a row that opens the Community Archive, X
-    /// bookmarks and clipper cards (`ReferenceSourcesSection`).
-    private var sources: some View {
-        let open = sourcesOpen ?? false
-        return VStack(alignment: .leading, spacing: 16) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { sourcesOpen = !open }
-            } label: {
-                HStack(spacing: 8) {
-                    Text("Add from other sources")
-                        .font(LooreFont.sans(15.2, .regular))
-                        .foregroundStyle(LooreColor.textSecondary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("references.sources")
-            if open {
-                ReferenceSourcesSection()
-            }
-        }
-        .id("sources")
+    static let emptyNoteLead = "Nothing saved yet. "
+    static let emptyNoteLink = "Save a link or a PDF"
+    static let emptyNoteMiddle = ", or "
+    static let emptyNoteSourcesLink = "add references from other sources"
+    static let emptyNoteTail = "."
+    static var emptyNoteText: String {
+        emptyNoteLead + emptyNoteLink + emptyNoteMiddle + emptyNoteSourcesLink + emptyNoteTail
     }
+
+    /// Where each of the empty note's links opens the sheet.
+    static func emptyNoteTarget(_ url: URL) -> SaveSheetTarget {
+        url.host == "reference-sources" ? .sources : .link
+    }
+
+    /// The intro the screen had above the list, word for word.
+    static let introLead = "A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (the search icon above), and it stays out of your profile. For your own writing, use the "
+    static let introLink = "Import page"
+    static let introTail = "."
 
     private func actions(_ item: ExternalItem) -> [BubbleAction] {
         var list: [BubbleAction] = []
@@ -206,26 +265,29 @@ struct ReferencesView: View {
         return list
     }
 
-    /// Save a link: a new reference goes to the top of the list; one saved
-    /// before is scrolled to when the list shows it, else opened.
-    private func saveTheLink() async {
-        guard let outcome = await saveLink.save(api: app.api) else { return }
+    /// The sheet has closed after a save: its toast ("Saved", "Already in your
+    /// references", …) on this screen, where it can be seen, and the list's step:
+    /// a new reference on top, one saved before scrolled to or opened.
+    private func showSaveOutcome(_ outcome: SaveLinkOutcome) {
+        if let refusal = outcome.lateRefusalToast {
+            // The sheet was closed before Loore answered: its line under the
+            // field is not on screen.
+            app.toasts.show(refusal, duration: 6)
+            return
+        }
         if let toast = outcome.toast { app.toasts.show(toast.text, duration: toast.seconds) }
-        switch outcome {
-        case .saved(let item), .savedWithoutText(let item, _):
-            guard let item else { await fetch(1); return }
-            items.removeAll { $0.id == item.id }
-            items.insert(item, at: 0)
-        case .alreadySaved, .textFilledIn, .stillWithoutText:
-            guard let before = outcome.savedBefore, let id = before.id else { return }
-            if let index = items.firstIndex(where: { $0.id == id }) {
-                if let item = before.item { items[index] = item }
-                scrollTarget = id
-            } else {
-                app.open(.reference(id: id))
+        switch outcome.apply(to: &items) {
+        case .none: break
+        case .reload(let reveal):
+            Task {
+                await fetch(1)
+                if let reveal, items.contains(where: { $0.id == reveal }) {
+                    scrollTarget = ScrollRequest(id: reveal, centred: false)
+                }
             }
-        case .refused:
-            break
+        case .reveal(let id): scrollTarget = ScrollRequest(id: id, centred: false)
+        case .scrollTo(let id): scrollTarget = ScrollRequest(id: id, centred: true)
+        case .open(let id): app.open(.reference(id: id))
         }
     }
 
@@ -272,6 +334,42 @@ struct ReferencesView: View {
                 app.toasts.show((error as? APIError)?.userMessage(fallback: "Error deleting reference.")
                                 ?? "Error deleting reference.", duration: 4)
             }
+        }
+    }
+}
+
+/// What a reference is, and where the person's own writing goes: the intro
+/// References had above its list (web `ReferencesPage`'s intro; the app names
+/// the search icon, not a shortcut), now in the popover of the "?" beside the
+/// title (Peter, 2026-12-16: "move this text into a popup displayed by clicking
+/// on the References title … Do it as it's done usually"). "Import page"
+/// closes the popover, then opens the page.
+struct ReferencesInfoText: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var openImport = false
+
+    var body: some View {
+        ScrollView {
+            (Text(ReferencesView.introLead)
+             + Text("[\(ReferencesView.introLink)](loore-app://import)").foregroundColor(LooreColor.accent)
+             + Text(ReferencesView.introTail))
+                .font(LooreFont.sans(15.2, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.openURL, OpenURLAction { _ in
+                    openImport = true
+                    dismiss()
+                    return .handled
+                })
+                .padding(16)
+                .accessibilityIdentifier("references.intro")
+        }
+        .frame(width: 300)
+        .frame(maxHeight: 420)
+        .onDisappear {
+            if openImport { app.open(.importData) }
         }
     }
 }

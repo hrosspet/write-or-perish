@@ -98,8 +98,9 @@ def _now():
 
 
 def format_day(value):
-    """5 November 2026 (UTC), for emails."""
-    return f"{value.day} {value.strftime('%B %Y')}" if value else ""
+    """November 5, 2026 (UTC), for emails: month first, as every date in
+    words (Peter, 2026-12-14)."""
+    return f"{value.strftime('%B')} {value.day}, {value.year}" if value else ""
 
 
 def session_user(user_id):
@@ -785,6 +786,10 @@ def delete_identity(user_id, *, notify=True, reserve_handles=True):
     counts["cohort.owner_user_id"] += Cohort.query.filter(
         Cohort.owner_user_id == U).update(
         {Cohort.owner_user_id: None}, synchronize_session=False)
+    # An uninvited person's first question's record (ids and times; its
+    # thread went with the account's nodes).
+    from backend.utils.signup_reflection import forget_for_purge
+    counts["signup_reflection"] += forget_for_purge(U)
 
     handles = {(user.username or "").lower()}
     handles.update(h for (h,) in db.session.query(

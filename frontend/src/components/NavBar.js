@@ -7,7 +7,7 @@ import CraftIcon from "./CraftIcon";
 import CraftModeDialog from "./CraftModeDialog";
 import { useToast } from "../contexts/ToastContext";
 import api from "../api";
-import { here, signInPath, signInPathFrom } from "../utils/destination";
+import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
@@ -16,7 +16,7 @@ const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
 const aboutPaths = ["/why-loore", "/vision", "/how-to"];
 
-function NavBar({ onNewEntryClick }) {
+function NavBar() {
   const { user, loading: userLoading, setUser } = useUser();
   const { theme, toggleTheme } = useTheme();
   const { addToast } = useToast();
@@ -74,22 +74,11 @@ function NavBar({ onNewEntryClick }) {
   const confirmCraftMode = () => {
     setCraftDialogOpen(false);
     setCraftModeValue(true);
-    // Reopen the menu the user came from: the three new items and the
-    // flipped toggle are the immediate, visible result of the choice.
+    // Reopen the menu the user came from: the new items and the flipped
+    // toggle are the immediate, visible result of the choice.
     setOverflowOpen(true);
     setCraftGlow(true);
     addToast('Craft mode on. Its controls carry the sliders icon.', 5000);
-  };
-
-  // When "Write" is clicked:
-  const handleWriteClick = (e) => {
-    e.preventDefault();
-    setOverflowOpen(false);
-    if (!user) {
-      window.location.href = signInPath(here(location));
-    } else {
-      onNewEntryClick();
-    }
   };
 
   // Export data: the browser's own download of the file (utils/dataExport).
@@ -528,7 +517,9 @@ function NavBar({ onNewEntryClick }) {
                     {/* Craft-only items, right under the toggle so switching
                         off only collapses what sits below it. Each carries the
                         toggle's icon, so a user who turned craft mode on and
-                        forgot can tie them back to the switch (alpha feedback 2026-09-05). */}
+                        forgot can tie them back to the switch (alpha feedback 2026-09-05).
+                        "Write new entry" left the menu on 2026-12-11: the
+                        Log's plus opens it now, for everyone (Peter). */}
                     {craftMode && (
                       <>
                         <div
@@ -536,9 +527,6 @@ function NavBar({ onNewEntryClick }) {
                           onAnimationEnd={() => setCraftGlow(false)}
                           style={{ margin: "0 4px" }}
                         >
-                        <button onClick={handleWriteClick} style={craftItemStyle}>
-                          <span style={craftItemLabelStyle}><CraftIcon />Write new entry</span>
-                        </button>
                         <button onClick={handleExportData} style={craftItemStyle}>
                           <span style={craftItemLabelStyle}><CraftIcon />Export data</span>
                         </button>
