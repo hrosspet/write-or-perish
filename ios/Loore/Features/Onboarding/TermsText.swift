@@ -46,7 +46,7 @@ enum TermsText {
         .sectionTitle("3. Who can use Loore"),
         .bullets([
             "You must be **18 or older**.",
-            "An invited person doesn't wait for our approval: you start with a free period (section 4). An account that signs up without an invitation may wait for our approval first. Either way, we may suspend or close an account, as section 11 says.",
+            "A new account starts with a free period (section 4). If you sign up without an invitation, you may first have to wait until we let you in. We may suspend or close an account, as section 11 says.",
             "You sign in with a link sent to your email, or with X. Whoever controls that email or X account can sign in to your Loore, so keep them secure.",
         ]),
         .sectionTitle("4. Subscriptions and payment"),
