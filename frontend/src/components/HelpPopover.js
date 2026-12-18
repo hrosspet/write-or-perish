@@ -62,7 +62,7 @@ const buttonStyle = {
  * on hover and lets clicks pass through, so it cannot hold a link; this
  * borrows its look.
  */
-export default function HelpPopover({ label, children }) {
+export default function HelpPopover({ label, children, raised = false }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState(null);
   const id = useId();
@@ -132,9 +132,15 @@ export default function HelpPopover({ label, children }) {
         data-testid="help-popover-button"
         // Muted, as the header's other quiet controls; brighter while
         // open (and on hover and keyboard focus, index.css).
-        style={{ ...buttonStyle, color: open ? 'var(--text-primary)' : 'var(--text-muted)' }}
+        // `raised`: smaller and lifted off the baseline, as an upper index
+        // after the title (Peter, 2026-12-18).
+        style={{
+          ...buttonStyle,
+          ...(raised && { position: 'relative', top: '-0.6rem' }),
+          color: open ? 'var(--text-primary)' : 'var(--text-muted)',
+        }}
       >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"
+        <svg width={raised ? 12 : 16} height={raised ? 12 : 16} viewBox="0 0 16 16" fill="none" aria-hidden="true"
           data-testid="help-popover-mark">
           <path d="M5.3 7.4a2.75 2.75 0 1 1 3.85 2.5c-.7.32-1.2.87-1.2 1.64v.6"
             stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />

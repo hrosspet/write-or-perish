@@ -128,8 +128,11 @@ struct RecordsHeader: View {
     private func infoButton(_ info: TitleInfo) -> some View {
         Button { info.isPresented.wrappedValue = true } label: {
             // A Text, so the glyph sits on the title's baseline.
+            // Smaller and lifted, as an upper index after the title
+            // (Peter, 2026-12-18).
             Text(Image(systemName: "questionmark"))
-                .font(.system(size: infoGlyph, weight: .light))
+                .font(.system(size: infoGlyph * 0.75, weight: .light))
+                .baselineOffset(infoGlyph * 0.65)
                 .foregroundStyle(info.isPresented.wrappedValue ? LooreColor.textPrimary : LooreColor.textMuted)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

@@ -202,11 +202,14 @@ describe('the help beside the current title', () => {
     expect(button.style.borderRadius).not.toBe('50%');
     expect(button.style.padding).toBe('5px');
     expect(button.style.margin).toBe('-5px');
-    expect(mark).toHaveAttribute('width', '16');
-    expect(mark).toHaveAttribute('height', '16');
+    // As an upper index after the title (Peter, 2026-12-18): smaller and lifted.
+    expect(mark).toHaveAttribute('width', '12');
+    expect(mark).toHaveAttribute('height', '12');
+    expect(button.style.position).toBe('relative');
+    expect(button.style.top).toBe('-0.6rem');
     const row = button.closest('.records-header-current');
     expect(row.style.alignItems).toBe('baseline');
-    expect(row.style.gap).toBe('4px');
+    expect(row.style.gap).toBe('2px');
   });
 
   test('a second click closes it', () => {

@@ -106,12 +106,13 @@ function CurrentName({ name, help }) {
     </div>
   );
   if (!help) return title;
-  // The "?" sits on the title's baseline, a space's width after it, as a
-  // character would (and as on the iPhone).
+  // The "?" follows the title as an upper index: smaller, lifted off the
+  // baseline, close after the last letter (Peter, 2026-12-18; and as on
+  // the iPhone and Android).
   return (
-    <div className="records-header-current" style={{ display: "flex", alignItems: "baseline", gap: "4px" }}>
+    <div className="records-header-current" style={{ display: "flex", alignItems: "baseline", gap: "2px" }}>
       {title}
-      <HelpPopover label={help.label}>{help.content}</HelpPopover>
+      <HelpPopover label={help.label} raised>{help.content}</HelpPopover>
     </div>
   );
 }

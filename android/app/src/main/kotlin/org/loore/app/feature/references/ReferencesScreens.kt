@@ -2,6 +2,7 @@ package org.loore.app.feature.references
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -276,7 +277,8 @@ private fun ReferencesInfo(onImportPage: () -> Unit) {
     val c = Loore.colors
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // The "?" keeps its size at every font scale, as an icon does.
-    val glyph = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.toSp() }
+    // Smaller and lifted, as an upper index after the title (Peter, 2026-12-18).
+    val glyph = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toSp() }
     Box {
         Box(
             Modifier.size(28.dp).clickable(role = Role.Button) { open = true }
@@ -285,9 +287,9 @@ private fun ReferencesInfo(onImportPage: () -> Unit) {
         ) {
             // TalkBack reads the button's name, not the "?" itself.
             Text(
-                "?", style = LooreType.sans(16f).copy(fontSize = glyph),
+                "?", style = LooreType.sans(12f).copy(fontSize = glyph),
                 color = if (open) c.textPrimary else c.textMuted,
-                modifier = Modifier.clearAndSetSemantics {},
+                modifier = Modifier.offset(y = (-9).dp).clearAndSetSemantics {},
             )
         }
         DropdownMenu(
