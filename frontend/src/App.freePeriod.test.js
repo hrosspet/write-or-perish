@@ -346,7 +346,7 @@ test('before the start the public prices open in their own page, without the dia
   expect(where()).toBe('/pricing');
   // Their own days, with no card: Standard's first item (A.222).
   expect(screen.getByTestId('pricing-free-days').textContent)
-    .toBe('Your 14 free days need no card');
+    .toBe('Your 14 free days need no card1');
 });
 
 test('an account not let in sees the prices there, not the subscribe page; so does someone signed out', async () => {

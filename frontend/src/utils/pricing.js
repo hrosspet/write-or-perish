@@ -166,10 +166,10 @@ export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you; when '
 // while the server's UNINVITED_FREE_PERIOD is on, the waiting list first
 // while it is off; the same free days, with no card, either way.
 export const NO_LETTER_OPEN_TEXT = 'Without an invitation, the same free '
-  + 'days start when you sign up, with no card.';
+  + 'days start when you sign up, with no card required.';
 export const NO_LETTER_WAITING_TEXT = 'Without an invitation, you can join '
   + 'the waiting list. When you are let in, you get the same free days, '
-  + 'with no card.';
+  + 'with no card required.';
 
 // The free days' sentences for someone without free days of their own,
 // from what this server gives: [[sentence, ...], ...], one list a

@@ -98,7 +98,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
     .toHaveAttribute('href', 'mailto:info@loore.org');
   // The free days: Standard's first item; the rest in its note, closed
   // until opened (Peter, 2026-12-18), and no Free days section.
-  expect(freeItem().textContent).toBe('The first 14 days are free, once per account');
+  expect(freeItem().textContent).toBe('The first 14 days are free, once per account1');
   expect(standard).toContainElement(freeItem());
   expect(screen.queryByRole('region', { name: 'Free days' })).toBeNull();
   expect(screen.queryByRole('tooltip')).toBeNull();
@@ -109,7 +109,7 @@ test('signed out: the levels, their amounts from the server, the free days', asy
     + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   // Peter's words (2026-12-14), the switch off.
   expect(note).toHaveTextContent(
-    'Without an invitation, you can join the waiting list. When you are let in, you get the same free days, with no card.');
+    'Without an invitation, you can join the waiting list. When you are let in, you get the same free days, with no card required.');
   expect(note).not.toHaveTextContent(/card is charged|once per card|trial/);
   // No letter is named on a public page (Peter, 2026-12-14).
   expect(container).not.toHaveTextContent(/letter/i);
@@ -156,7 +156,7 @@ test('other settings on the server, other amounts on the page', async () => {
   expect(screen.getByRole('region', { name: 'Supporter' }))
     .toHaveTextContent(`${eur(80, 0)} / month`);
   expect(container).not.toHaveTextContent(usd(30));
-  expect(freeItem().textContent).toBe('The first 10 days are free, once per account');
+  expect(freeItem().textContent).toBe('The first 10 days are free, once per account1');
   expect(container).toHaveTextContent('Write to prices@example.org for a code.');
 });
 
@@ -192,7 +192,7 @@ test('a person whose free days are their own sees their days, with no card', asy
   };
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
-  expect(freeItem().textContent).toBe('Your 21 free days need no card');
+  expect(freeItem().textContent).toBe('Your 21 free days need no card1');
   const note = openNote();
   expect(note.textContent).toBe(
     'Before they end, Loore tells you; when they end, it offers a subscription. '
@@ -206,7 +206,7 @@ test('signed in without free days of their own: the general words', async () => 
   mockUser = { id: 6, username: 'ana', free_period: { state: 'ended', days: 14 } };
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
-  expect(freeItem().textContent).toBe('The first 14 days are free, once per account');
+  expect(freeItem().textContent).toBe('The first 14 days are free, once per account1');
 });
 
 test('while the user is still loading, nothing shows', async () => {
@@ -248,7 +248,7 @@ test('the switch on: without an invitation, the same free days start at sign-up,
     'With an invitation, your free days need no card and start when you choose. '
     + 'Before they end, Loore tells you; when they end, it offers a subscription. Nothing is charged unless you choose it then.');
   expect(free).toHaveTextContent(
-    'Without an invitation, the same free days start when you sign up, with no card.');
+    'Without an invitation, the same free days start when you sign up, with no card required.');
   expect(free).not.toHaveTextContent(/letter/i);
   expect(free).not.toHaveTextContent('waiting list');
   expect(free).not.toHaveTextContent(/card is charged|trial/);
@@ -303,7 +303,7 @@ test("Standard's checklist: the models, then what every level includes, each wit
   expect(list).toBe(screen.getByTestId('pricing-includes'));
   const items = within(list).getAllByRole('listitem');
   expect(items.map((li) => li.textContent)).toEqual([
-    'The first 14 days are free, once per account',
+    'The first 14 days are free, once per account1',
     'Replies from the strongest models of Anthropic or OpenAI, whichever you choose, with no daily or weekly limit on messages',
     'Voice mode and Text mode: speak or write, and Loore replies',
     'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
@@ -387,9 +387,11 @@ test('payments not open yet: the cards, and "Subscriptions are not open yet." wh
 test("the free days' note: closed by default, opened by the keyboard's focus, a click or a tap, closed by Escape", async () => {
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
-  const words = within(freeItem()).getByRole('button', { name: 'The first 14 days are free, once per account' });
-  // The letter's notes' look: a dotted accent underline (.loore-note).
-  expect(words).toHaveClass('loore-note');
+  const words = within(freeItem()).getByRole('button', { name: 'Note: The first 14 days are free, once per account' });
+  // A small "1" as an upper index after the words (Peter, 2026-12-18).
+  expect(words).toHaveClass('loore-pricing-note');
+  expect(words.textContent).toBe('1');
+  expect(words.parentElement.tagName).toBe('SUP');
   expect(screen.queryByRole('tooltip')).toBeNull();
   // The keyboard: a key, then the focus on the words.
   act(() => { fireEvent.keyDown(window, { key: 'Tab' }); });

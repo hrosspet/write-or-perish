@@ -139,8 +139,9 @@ function Check() {
 }
 
 // The free days' item opens its note's card (FREE_DAYS_NOTE in the
-// table Prices gives LinkPreviews): words with a dotted accent underline,
-// a button, as the login page's "Trouble signing in?".
+// table Prices gives LinkPreviews) from a small "1" set as an upper index
+// after its words, a button (Peter, 2026-12-18: underlining the whole row
+// was too strong).
 const FREE_DAYS_NOTE = 'freeDays';
 
 function ItemWords({ item }) {
@@ -148,9 +149,19 @@ function ItemWords({ item }) {
   if (item.text !== undefined) {
     if (!item.note) return item.text;
     return (
-      <button type="button" className="loore-note loore-pricing-note" data-note={FREE_DAYS_NOTE}>
+      <>
         {item.text}
-      </button>
+        <sup className="loore-pricing-note-mark">
+          <button
+            type="button"
+            className="loore-note loore-pricing-note"
+            data-note={FREE_DAYS_NOTE}
+            aria-label={`Note: ${item.text}`}
+          >
+            1
+          </button>
+        </sup>
+      </>
     );
   }
   return (
