@@ -313,3 +313,23 @@ test('someone else\'s handle is saved at once; so is any handle without a known 
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+// The question opens inside the Save a reference dialog (since 2026-12-16),
+// whose own Escape listens on the window: the question's Escape closes the
+// question alone.
+test('Escape closes the question, not the dialog it opened in', async () => {
+  mockUser = { id: 1, own_tweets_handle: 'alice_x' };
+  const outer = jest.fn();
+  window.addEventListener('keydown', outer);
+  try {
+    renderSources();
+    typeAndFetch('alice_x');
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(outer).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('keydown', outer);
+  }
+});
