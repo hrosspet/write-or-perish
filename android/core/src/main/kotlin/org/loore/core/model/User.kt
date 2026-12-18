@@ -65,6 +65,8 @@ data class CurrentUser(
     val publicSharingEnabled: Boolean = false,
     val externalContentAvailable: Boolean = false,
     val externalContentEnabled: Boolean = false,
+    /** The clipper's Chrome Web Store page (`clipper_web_store_url`); "" while it is not in the store. */
+    val clipperWebStoreUrl: String = "",
     /** Deleting the account (#269); kept as the server sent it until Account is built (M8). */
     val accountDeletion: JsonObject? = null,
     val dataDeletion: JsonObject? = null,
@@ -179,6 +181,7 @@ data class CurrentUser(
             publicSharingEnabled = o.bool("public_sharing_enabled", false),
             externalContentAvailable = o.bool("external_content_available", false),
             externalContentEnabled = o.bool("external_content_enabled", false),
+            clipperWebStoreUrl = o.string("clipper_web_store_url") ?: "",
             accountDeletion = o.obj("account_deletion"),
             dataDeletion = o.obj("data_deletion"),
             profileBothProviders = o.bool("profile_both_providers"),

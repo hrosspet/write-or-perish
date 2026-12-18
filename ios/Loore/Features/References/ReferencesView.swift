@@ -225,7 +225,8 @@ struct ReferencesView: View {
          + Text("[\(Self.emptyNoteLink)](loore-app://save-reference)").foregroundColor(LooreColor.accent)
          + Text(Self.emptyNoteMiddle)
          + Text("[\(Self.emptyNoteSourcesLink)](loore-app://reference-sources)").foregroundColor(LooreColor.accent)
-         + Text(Self.emptyNoteTail))
+         + Text(Self.emptyNoteTail)
+         + Text(Self.clipperSentence(storeUrl: app.user?.clipperWebStoreUrl)))
             .font(LooreFont.sans(15.2, .light))
             .foregroundStyle(LooreColor.textMuted)
             .lineSpacing(5)
@@ -242,6 +243,12 @@ struct ReferencesView: View {
     static let emptyNoteMiddle = ", or "
     static let emptyNoteSourcesLink = "add references from other sources"
     static let emptyNoteTail = "."
+    /// Shown only while the clipper is in the Chrome Web Store (`clipper_web_store_url` not empty), as on the web;
+    /// plain text here, since a phone cannot install it.
+    static let clipperLine = "On a computer, the Loore Clipper for Chrome saves the page you are reading with one key press."
+    static func clipperSentence(storeUrl: String?) -> String {
+        (storeUrl ?? "").isEmpty ? "" : " " + clipperLine
+    }
     static var emptyNoteText: String {
         emptyNoteLead + emptyNoteLink + emptyNoteMiddle + emptyNoteSourcesLink + emptyNoteTail
     }
