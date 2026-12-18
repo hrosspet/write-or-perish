@@ -40,8 +40,19 @@ function columnWidth(count) {
 
 const pageStyle = {
   minHeight: '100vh', background: 'var(--bg-deep)', color: 'var(--text-primary)',
-  padding: '2rem 1.25rem 4rem', fontFamily: 'var(--sans)', fontWeight: 300,
+  padding: '0 0 4rem', fontFamily: 'var(--sans)', fontWeight: 300,
 };
+
+// The bar at the top, as the navigation bar on the home page: full width,
+// the logo and the name at its left edge (Peter, 2026-12-18).
+const barStyle = {
+  position: 'sticky', top: 0, zIndex: 10, height: '56px',
+  display: 'flex', alignItems: 'center',
+  padding: '0 clamp(14px, 4vw, 24px)',
+  backgroundColor: 'var(--bg-surface)', borderBottom: '1px solid var(--border)',
+};
+
+const bodyStyle = { padding: '1rem 1.25rem 0' };
 
 // The logo and the name, as the navigation bar shows them (Peter,
 // 2026-12-18).
@@ -295,18 +306,22 @@ export default function PricingPage() {
   const count = answer.pricing ? answer.pricing.levels.length : 1;
   return (
     <div className="loore-pricing" style={pageStyle}>
-      <div style={{ maxWidth: columnWidth(count), margin: '0 auto' }}>
+      <header style={barStyle}>
         <Link to={user ? '/' : '/landing'} style={brandStyle}>
           <img src="/loore-logo-transparent.svg" alt=""
             style={{ height: '22px', width: 'auto', opacity: 0.7 }} />
           Loore
         </Link>
+      </header>
+      <div style={bodyStyle}>
+      <div style={{ maxWidth: columnWidth(count), margin: '0 auto' }}>
         <h1 style={titleStyle}>{PAGE_TITLE}</h1>
         {answer.state === 'failed' ? (
           <p role="alert" style={textStyle}>{LOAD_FAILED}</p>
         ) : (
           <Prices pricing={answer.pricing} ownDays={ownFreeDays(user)} />
         )}
+      </div>
       </div>
     </div>
   );
