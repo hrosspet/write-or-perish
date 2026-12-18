@@ -33,7 +33,7 @@ object TermsText {
     val blocks: List<TermsBlock> = listOf(
         TermsBlock.Title("Terms of Service"),
         TermsBlock.SummaryBox(title = "The short version", items = listOf(
-            "**Loore is for finding and fulfilling your own potential.** We say what it is for and what it will not do.",
+            "**Loore is for finding and realising your own potential.** We say what it is for and what it will not do.",
             "**Loore is run by [OPERATOR NAME] in the Czech Republic.** Czech law applies, and you keep the consumer protection of the country you live in.",
             "**Your writing is yours.** We claim no rights to it beyond what we need to run Loore, unless you mark it for training.",
             "**It is private by default and encrypted at rest.** We can technically decrypt it, so this rests on trust. The [Privacy Policy](https://loore.org/privacy) says what we keep and who receives what.",
@@ -43,7 +43,7 @@ object TermsText {
         )),
         TermsBlock.Rule,
         TermsBlock.SectionTitle("What Loore is for"),
-        TermsBlock.Paragraph("**What Loore is for.** Loore exists to help you find and fulfil your own potential: what you could do and become that you have not yet seen or acted on. Reflection, your profile, your intentions and Glean are among its tools for that. They are not goals in themselves."),
+        TermsBlock.Paragraph("**What Loore is for.** Loore exists to help you find and realise your own potential: what you could do and become that you have not yet seen or acted on. Reflection, your profile, your intentions and Glean are among its tools for that. They are not goals in themselves."),
         TermsBlock.Paragraph("**What it costs you.** Every tool takes something for what it gives: what Loore does for you, you practise less yourself. It can bring you to your potential sooner or more fully, at the price of some skills you would otherwise have built alone. We want you to make that trade knowingly."),
         TermsBlock.Paragraph("**What Loore will not do.**"),
         TermsBlock.Bullets(listOf(
