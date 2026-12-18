@@ -68,7 +68,7 @@ object TermsText {
         TermsBlock.SectionTitle("3. Who can use Loore"),
         TermsBlock.Bullets(listOf(
             "You must be **18 or older**.",
-            "While Loore is free to use, we approve each new account by hand. Once subscriptions are on sale, an invited person doesn't wait for our approval: you start with a free period (section 4). An account that signs up without an invitation may wait for our approval first. Either way, we may suspend or close an account, as section 11 says.",
+            "An invited person doesn't wait for our approval: you start with a free period (section 4). An account that signs up without an invitation may wait for our approval first. Either way, we may suspend or close an account, as section 11 says.",
             "You sign in with a link sent to your email, or with X. Whoever controls that email or X account can sign in to your Loore, so keep them secure.",
         )),
         TermsBlock.SectionTitle("4. Subscriptions and payment"),
