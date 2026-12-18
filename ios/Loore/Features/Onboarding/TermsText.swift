@@ -11,7 +11,7 @@ enum TermsText {
     static let blocks: [TermsBlock] = [
         .title("Terms of Service"),
         .summaryBox(title: "The short version", items: [
-            "**Loore is for finding and fulfilling your own potential.** We say what it will not do, and that statement is part of these terms.",
+            "**Loore is for finding and fulfilling your own potential.** We say what it is for and what it will not do.",
             "**Loore is run by [OPERATOR NAME] in the Czech Republic.** Czech law applies, and you keep the consumer protection of the country you live in.",
             "**Your writing is yours.** We claim no rights to it beyond what we need to run Loore, unless you mark it for training.",
             "**It is private by default and encrypted at rest.** We can technically decrypt it, so this rests on trust. The [Privacy Policy](https://loore.org/privacy) says what we keep and who receives what.",
