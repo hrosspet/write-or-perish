@@ -230,6 +230,15 @@ class ReferencesPlusTest {
      * "Add from other sources" open (the first at the top, the second at the row).
      */
     @Test
+    fun anEmptyListNamesTheClipperOnlyWhenItIsInTheStore() {
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { EmptyReferences(onSave = {}, onSources = {}, clipperInStore = true) } }
+        compose.onNodeWithTag("references.empty").assertTextEquals(
+            "Nothing saved yet. Save a link or a PDF, or add references from other sources. " +
+                "On a computer, the Loore Clipper for Chrome saves the page you are reading with one key press.",
+        )
+    }
+
+    @Test
     fun anEmptyListSaysHowToAddOne() {
         var saved = 0
         var sources = 0

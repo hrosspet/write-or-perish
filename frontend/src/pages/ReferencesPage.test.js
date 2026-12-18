@@ -169,6 +169,30 @@ describe('the header, what references are, and the sources', () => {
     expect(screen.getByTestId('sources')).toBeInTheDocument();
   });
 
+  test('empty: the clipper is named, linked to its store page, only when the store URL is set', async () => {
+    const STORE = 'https://chromewebstore.google.com/detail/loore-clipper/abc';
+    mockUser = { id: 1, approved: true, clipper_web_store_url: STORE };
+    listOf([]);
+    renderPage();
+    const empty = await screen.findByTestId('references-empty');
+    expect(empty).toHaveTextContent(
+      'Nothing saved yet. Save a link or a PDF, or add references from other sources. '
+      + 'In Chrome, the Loore Clipper saves the page you are reading with one key press.');
+    const link = within(empty).getByRole('link', { name: 'Loore Clipper' });
+    expect(link).toHaveAttribute('href', STORE);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  test('empty: with no store URL the line is as before', async () => {
+    mockUser = { id: 1, approved: true, clipper_web_store_url: '' };
+    listOf([]);
+    renderPage();
+    const empty = await screen.findByTestId('references-empty');
+    expect(empty).toHaveTextContent(/^Nothing saved yet\. Save a link or a PDF, or add references from other sources\.$/);
+    expect(within(empty).queryByRole('link')).toBeNull();
+  });
+
   test('with references there is no such line', async () => {
     listOf([page7]);
     renderPage();

@@ -300,7 +300,12 @@ private fun SourcesToggle(open: Boolean, modifier: Modifier = Modifier, onToggle
  * [onSources]: "add references from other sources".
  */
 @Composable
-fun EmptyReferences(onSave: () -> Unit, onSources: () -> Unit, modifier: Modifier = Modifier) {
+fun EmptyReferences(
+    onSave: () -> Unit,
+    onSources: () -> Unit,
+    modifier: Modifier = Modifier,
+    clipperInStore: Boolean = false,
+) {
     val c = Loore.colors
     val links = TextLinkStyles(SpanStyle(color = c.accent))
     Text(
@@ -313,6 +318,7 @@ fun EmptyReferences(onSave: () -> Unit, onSources: () -> Unit, modifier: Modifie
             append(text.substring(save + SaveLinkCopy.EMPTY_SAVE_LINK.length, sources))
             withLink(LinkAnnotation.Clickable("sources", links) { onSources() }) { append(SaveLinkCopy.EMPTY_SOURCES_LINK) }
             append(text.substring(sources + SaveLinkCopy.EMPTY_SOURCES_LINK.length))
+            if (clipperInStore) append(" " + SaveLinkCopy.EMPTY_CLIPPER)
         },
         style = LooreType.body,
         color = c.textSecondary,
