@@ -40,8 +40,9 @@ export const LETTER_LEAD_IN = 'This is what Loore wrote to you based on your '
 export const PREPARED_NOTE_CARD = {
   kind: 'note',
   text: 'From your public tweets Loore also prepared a first profile, a list of intentions, and a special '
-    + 'question for you, so that your first reflection is better grounded. After you sign in you can read '
-    + 'them, correct them, or delete them.',
+    + 'question for you, so that your first reflection is better grounded. Once you start, you can read '
+    + 'and correct the profile and the intentions. You can also delete all your content, or your whole '
+    + 'account.',
 };
 
 /**
