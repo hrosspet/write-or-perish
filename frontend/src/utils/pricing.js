@@ -82,7 +82,7 @@ export const EVERY_LEVEL_ITEMS = [
   // Peter, 2026-12-18: say why saving helps. As built, a saved reference
   // reaches Loore's replies while External references is on: the model
   // searches the saved references and reads one's text (read_full).
-  'References: save a page, post or PDF by someone else, and think it through with Loore',
+  "References: save a page, post or PDF by someone else, and Loore's replies can draw on it",
   'iPhone and Android apps, in testing now',
   'Your writing is yours: export or delete it at any time',
 ];

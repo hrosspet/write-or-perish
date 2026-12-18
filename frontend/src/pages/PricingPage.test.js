@@ -309,7 +309,7 @@ test("Standard's checklist: the models, then what every level includes, each wit
     'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
     "Glean: from the day's tweets, news and world risks, the few items you actually care about",
     'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
-    'References: save a page, post or PDF by someone else, and think it through with Loore',
+    "References: save a page, post or PDF by someone else, and Loore's replies can draw on it",
     'iPhone and Android apps, in testing now',
     'Your writing is yours: export or delete it at any time',
   ]);
