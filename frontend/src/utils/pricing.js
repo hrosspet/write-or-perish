@@ -77,7 +77,7 @@ export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
 export const EVERY_LEVEL_ITEMS = [
   'Voice mode and Text mode: speak or write, and Loore replies',
   'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
-  'Glean: from the day's tweets, news and world risks, the few items you actually care about',
+  "Glean: from the day's tweets, news and world risks, the few items you actually care about",
   'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
   'References: pages, posts and PDFs by others that you save',
   'iPhone and Android apps, in testing now',
