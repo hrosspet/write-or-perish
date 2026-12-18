@@ -208,7 +208,9 @@ private struct ConfirmImportDialog: View {
             // One document: the number of tokens, privacy and AI usage only
             // (Peter, 2026-12-15); it is one entry, so no Import Type or Date Ordering.
             if (analysis.kind == .markdown && !model.singleDocument) || analysis.kind.isTweets {
-                if analysis.kind.isTweets {
+                // The archive file only: one's own tweets from the Community
+                // Archive always include replies (Peter, 2026-12-18).
+                if analysis.kind == .twitter {
                     Button { model.includeReplies.toggle() } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.includeReplies ? "checkmark.square" : "square")
@@ -322,15 +324,15 @@ private struct ConfirmImportDialog: View {
                     // already in Loore, and what the read did not cover.
                     line(Text(analysis.readLine))
                         .accessibilityIdentifier("import.ownTweetsRead")
-                    line(Text(analysis.newLine(includeReplies: model.includeReplies)))
+                    line(Text(analysis.newLine))
                         .accessibilityIdentifier("import.ownTweetsNew")
-                    if let inLoore = analysis.inLooreLine(includeReplies: model.includeReplies) {
+                    if let inLoore = analysis.inLooreLine {
                         line(Text(inLoore)).accessibilityIdentifier("import.ownTweetsInLoore")
                     }
                     if let withheld = analysis.withheldLine {
                         line(Text(withheld)).accessibilityIdentifier("import.ownTweetsWithheld")
                     }
-                    if let replies = analysis.repliesLine(includeReplies: model.includeReplies) {
+                    if let replies = analysis.repliesLine {
                         line(Text(replies)).accessibilityIdentifier("import.ownTweetsReplies")
                     }
                     if analysis.capped {
@@ -344,9 +346,10 @@ private struct ConfirmImportDialog: View {
                 if analysis.skippedRetweets > 0 {
                     line(Text("Skipped \(analysis.skippedRetweets) retweets"))
                 }
+                let withReplies = model.repliesIncluded(analysis.kind)
                 line(Text("Estimated tokens: ")
-                     + bold(model.includeReplies ? analysis.totalTokens : analysis.originalTokens)
-                     + Text(" (\(model.includeReplies ? analysis.totalTweets : analysis.originalCount) tweets)"))
+                     + bold(withReplies ? analysis.totalTokens : analysis.originalTokens)
+                     + Text(" (\(withReplies ? analysis.totalTweets : analysis.originalCount) tweets)"))
             }
         }
         .accessibilityElement(children: .contain)

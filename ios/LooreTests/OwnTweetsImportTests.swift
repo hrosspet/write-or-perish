@@ -14,7 +14,7 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
     {"import_token":"ca-1","source":"community_archive","handle":"alice_x",
      "total_tweets":4,"original_count":3,"reply_count":1,"skipped_retweets":1,
      "total_tokens":40,"original_tokens":30,"total_size":160,
-     "new_count":3,"new_original_count":2,"capped":false,"max_tweets":10000}
+     "new_count":3,"held_count":0,"capped":false,"max_tweets":10000}
     """#
 
     func testTheUserCarriesTheHandleLooreKnows() throws {
@@ -65,16 +65,20 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertFalse(OwnTweetsText.sameHandle("@", ""))
     }
 
-    func testTheDialogLinesCountTheWayTheRepliesChoiceSays() throws {
+    // Peter, 2026-12-18: replies are always imported, so the lines count them.
+    func testTheDialogLinesCountOriginalsAndReplies() throws {
         let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(fetched.utf8)) as? [String: Any])
         let analysis = ImportAnalysis(kind: .communityArchive, raw: data)
         XCTAssertEqual(analysis.handle, "alice_x")
-        XCTAssertEqual(analysis.newLine(includeReplies: false), "2 of them would be imported now. 1 reply is left out because Include replies is off.")
-        XCTAssertEqual(analysis.newLine(includeReplies: true), "3 of them would be imported now.")
-        let none = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 0, "new_original_count": 0])
-        XCTAssertEqual(none.newLine(includeReplies: true), "None of them would be imported now.")
-        let one = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 1, "new_original_count": 1])
-        XCTAssertEqual(one.newLine(includeReplies: false), "1 of them would be imported now.")
+        XCTAssertEqual(analysis.newLine, "3 of them would be imported now.")
+        let none = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 0])
+        XCTAssertEqual(none.newLine, "None of them would be imported now.")
+        let one = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 1])
+        XCTAssertEqual(one.newLine, "1 of them would be imported now.")
+        let held = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 2241, "held_count": 5])
+        XCTAssertEqual(held.newLine, "2,241 of them would be imported now. 5 are already in Loore.")
+        let heldOne = ImportAnalysis(kind: .communityArchive, raw: ["new_count": 0, "held_count": 1])
+        XCTAssertEqual(heldOne.newLine, "None of them would be imported now. 1 is already in Loore.")
         let capped = ImportAnalysis(kind: .communityArchive, raw: ["capped": true, "max_tweets": 10000])
         XCTAssertTrue(capped.capped)
         XCTAssertEqual(capped.capLine,
@@ -94,23 +98,23 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
                        "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies). Older tweets are already in Loore, so the read stopped there.")
         XCTAssertEqual(analysis(["stopped": "cap"]).readLine,
                        "Read the 200 newest tweets of @alice_x in the Community Archive (180 original, 20 replies).")
-        let held = analysis(["in_loore_count": 450, "in_loore_original_count": 400, "withheld_count": 450])
-        XCTAssertEqual(held.inLooreLine(includeReplies: true),
+        let held = analysis(["in_loore_count": 450, "withheld_count": 450])
+        XCTAssertEqual(held.inLooreLine,
                        "450 tweets already in Loore become part of this import and take the AI usage chosen here.")
-        XCTAssertEqual(held.inLooreLine(includeReplies: false),
-                       "400 tweets already in Loore become part of this import and take the AI usage chosen here.")
-        XCTAssertEqual(analysis(["in_loore_count": 1, "in_loore_original_count": 1]).inLooreLine(includeReplies: false),
+        XCTAssertEqual(analysis(["in_loore_count": 1]).inLooreLine,
                        "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here.")
-        XCTAssertNil(analysis([:]).inLooreLine(includeReplies: true))
+        XCTAssertNil(analysis([:]).inLooreLine)
         XCTAssertEqual(held.withheldLine,
                        "You said no to “Start from your tweets”, so the AI has not read the 450 tweets Loore prepared for you. After this import it reads them, unless AI usage is None.")
         XCTAssertNil(analysis([:]).withheldLine)
+        // The case that remains: a stop at a page without replies whose tweets
+        // an archive upload or a pre-fill brought in (the server's replies_complete).
         let partial = analysis(["stopped": "known_page", "replies_complete": false])
-        XCTAssertNil(partial.repliesLine(includeReplies: false))
-        XCTAssertEqual(partial.repliesLine(includeReplies: true),
+        XCTAssertEqual(partial.repliesLine,
                        "Replies older than the point where this read stopped were not read, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.")
-        XCTAssertNil(analysis(["stopped": "known_page", "replies_complete": true]).repliesLine(includeReplies: true))
-        XCTAssertNil(analysis(["stopped": "end"]).repliesLine(includeReplies: true))
+        XCTAssertNil(analysis(["stopped": "known_page", "replies_complete": true]).repliesLine)
+        XCTAssertNil(analysis(["stopped": "end"]).repliesLine)
+        XCTAssertNil(analysis(["stopped": "cap", "replies_complete": false]).repliesLine)
     }
 
     /// The review's point 4: the file importers wait while the fetch runs, and
@@ -198,6 +202,19 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         XCTAssertEqual(calls, ["POST /api/import/community-archive/analyze"])
     }
 
+    /// Replies are always sent as included for one's own tweets, whatever the
+    /// archive file's checkbox was left at; the archive file keeps its answer.
+    func testTheConfirmAlwaysIncludesRepliesForOnesOwnTweets() {
+        let model = ImportModel(app: app)
+        model.includeReplies = false
+        let own = ImportAnalysis(kind: .communityArchive, raw: ["import_token": "ca-1"])
+        XCTAssertEqual(model.confirmBody(own, onDeleted: nil)["include_replies"] as? Bool, true)
+        XCTAssertTrue(model.repliesIncluded(.communityArchive))
+        let file = ImportAnalysis(kind: .twitter, raw: ["import_token": "tw-1"])
+        XCTAssertEqual(model.confirmBody(file, onDeleted: nil)["include_replies"] as? Bool, false)
+        XCTAssertFalse(model.repliesIncluded(.twitter))
+    }
+
     func testTheConfirmSendsTheDialogsValuesToTheArchivesConfirm() async {
         StubURLProtocol.install { request in
             if request.url?.path == "/api/import/community-archive/confirm" {
@@ -208,7 +225,7 @@ final class OwnTweetsImportTests: StubbedAppTestCase {
         let model = ImportModel(app: app)
         model.analysis = ImportAnalysis(kind: .communityArchive, raw: ["import_token": "ca-1"])
         model.importType = "single_thread"
-        model.includeReplies = true
+        model.includeReplies = false
         model.pollInterval = 0.05
         await model.confirm()
         let sent = body(of: "POST /api/import/community-archive/confirm")

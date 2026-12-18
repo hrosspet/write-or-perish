@@ -105,6 +105,10 @@ def _import_from_stash(update_state, user_id, token, options, lock):
     provenance = (PROVENANCE_IMPORT_CA
                   if ta.stash_source(path) == own_tweets.STASH_SOURCE
                   else PROVENANCE_ARCHIVE_UPLOAD)
+    # Fetched tweets always bring their replies in (Peter, 2026-12-18),
+    # whatever the options say (the confirm sets it too).
+    include_replies = (provenance == PROVENANCE_IMPORT_CA
+                       or bool(options.get("include_replies", False)))
 
     total = ta.stash_count(path)
     from backend.tasks.profile_batch import mark_import_activity
@@ -126,7 +130,7 @@ def _import_from_stash(update_state, user_id, token, options, lock):
             rows=ta.stash_iter(path),
             total=total,
             import_type=options.get("import_type", "separate_nodes"),
-            include_replies=bool(options.get("include_replies", False)),
+            include_replies=include_replies,
             privacy_level=privacy_level,
             ai_usage=options.get("ai_usage", "none"),
             on_deleted=options.get("on_deleted"),

@@ -8,7 +8,9 @@ Peter, 2026-12-11).
 - The fetch takes the X account from the account, never from the request,
   and reads the archive's timeline by that X id.
 - The read: newest first, stops at a page of tweets the account already
-  holds from a covering read, at the timeline's end, or at MAX_TWEETS.
+  holds from a covering read, at the timeline's end, or at MAX_TWEETS. A
+  page is judged by all it would import, replies included: the import
+  always brings replies in (Peter, 2026-12-18).
 - Duplicates: tweets the account holds as entries (its archive upload, a
   pre-fill, an earlier run) are counted as held and not imported again; a
   pre-filled copy becomes this import's (#662's rule for the person's own
@@ -301,12 +303,14 @@ def test_the_fetch_stashes_the_tweets_for_the_confirm_dialog(
     assert result["user_id"] == alice.id
     assert {k: result[k] for k in (
         "source", "handle", "total_tweets", "original_count", "reply_count",
-        "skipped_retweets", "new_count", "new_original_count", "capped",
-        "max_tweets")} == {
+        "skipped_retweets", "new_count", "capped", "max_tweets")} == {
         "source": "community_archive", "handle": HANDLE, "total_tweets": 4,
         "original_count": 3, "reply_count": 1, "skipped_retweets": 1,
-        "new_count": 4, "new_original_count": 3, "capped": False,
+        "new_count": 4, "capped": False,
         "max_tweets": own_tweets.MAX_TWEETS}
+    # No counts for an answer without replies: there is no such answer.
+    assert not {"new_original_count", "held_original_count",
+                "in_loore_original_count"} & set(result)
     path = ta.stash_path(alice.id, result["import_token"])
     assert ta.stash_source(path) == "community_archive"
     # Oldest first, as the X archive's stash.
@@ -329,9 +333,8 @@ def test_the_read_stops_at_a_page_the_account_already_holds(
     assert result["total_tweets"] == 6
     assert result["new_count"] == 3
     assert result["stopped"] == "known_page"
-    # The dialog names "already in Loore" from these, apart from the replies
-    # it leaves out.
-    assert (result["held_count"], result["held_original_count"]) == (3, 3)
+    # The dialog names "already in Loore" from this.
+    assert result["held_count"] == 3
     assert result["reply_count"] == 0
 
 
@@ -339,35 +342,67 @@ def _reply(i):
     return _tweet(i, f"a reply {i}", reply_to="999")
 
 
-def test_a_default_re_run_stops_at_a_page_of_held_originals(
+def test_originals_alone_held_read_on_once_for_the_replies(
         app, v1, imports_mod):  # noqa: F811
-    """The review's probe 3a: an earlier run without replies holds the
-    originals only. A page is judged by its originals, so the re-run stops
-    on the first page instead of reading to the cap every time."""
+    """Peter, 2026-12-18: the import always includes replies. An archive
+    upload without replies holds the originals only: a page whose replies
+    are not held does not stop the read, which goes on to the end and
+    brings every reply in. The run after that stops on the first page."""
     alice = _person()
-    _held(alice, [9, 8, 6, 5, 3, 2], "import_ca")
+    _held(alice, [9, 8, 6, 5, 3, 2], "archive_upload")
     v1.routes[TIMELINE] = [_timeline(
         [_reply(10), 9, 8], [_reply(7), 6, 5], [_reply(4), 3, 2])]
     result = _analyze(imports_mod, alice)
-    assert len(v1.requests) == 1
-    assert (result["stopped"], result["replies_complete"]) == (
-        "known_page", False)
-    assert (result["new_count"], result["new_original_count"]) == (1, 0)
+    assert len(v1.requests) == 3
+    assert (result["stopped"], result["replies_complete"]) == ("end", True)
+    assert (result["new_count"], result["held_count"]) == (3, 6)
+    imported = _import(imports_mod, alice, result["import_token"])
+    assert imported["created"] == 3
+    assert {"twitter:10", "twitter:7", "twitter:4"} <= set(_entries(alice))
+
+    again = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 4
+    assert (again["stopped"], again["replies_complete"], again["new_count"]) \
+        == ("known_page", True, 0)
 
 
-def test_replies_after_a_run_without_them_are_said_to_be_partial(
+def test_a_held_page_without_replies_from_an_upload_may_miss_older_replies(
         app, v1, imports_mod):  # noqa: F811
-    """The review's probe 3b: the first page's originals are held and it has
-    no replies; the replies on the next page are not. The read stops on the
-    first page (the default's rule), and says that replies older than it may
-    be missing, so the dialog can tell a person who includes replies."""
+    """The case that remains: the first page has no replies and its tweets
+    came from an archive upload, which may have left replies out. The read
+    stops there (all it would import is held) and says that older replies
+    may be missing; the reply on the next page is not read."""
     alice = _person()
-    _held(alice, range(1, 9), "import_ca")
+    _held(alice, range(1, 9), "archive_upload")
     v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4, _reply(20)], [3, 2, 1])]
     result = _analyze(imports_mod, alice)
     assert len(v1.requests) == 1
     assert (result["stopped"], result["replies_complete"]) == (
         "known_page", False)
+
+
+def test_a_held_page_without_replies_from_this_import_is_complete(
+        app, v1, imports_mod):  # noqa: F811
+    """This import's entries came from reads that included replies: a page
+    of them proves the older replies too, with or without replies on it."""
+    alice = _person()
+    _held(alice, range(1, 9), "import_ca")
+    v1.routes[TIMELINE] = [_timeline([8, 7, 6], [5, 4], [3, 2, 1])]
+    result = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 1
+    assert (result["stopped"], result["replies_complete"]) == (
+        "known_page", True)
+
+
+def test_a_held_page_with_an_unheld_reply_does_not_stop_the_read(
+        app, v1, imports_mod):  # noqa: F811
+    alice = _person()
+    _held(alice, [9, 8, 6, 5], "prefill_ca")
+    v1.routes[TIMELINE] = [_timeline([9, _reply(7), 8], [6, 5])]
+    result = _analyze(imports_mod, alice)
+    assert len(v1.requests) == 2
+    assert result["stopped"] == "end"
+    assert result["new_count"] == 1
 
 
 def test_a_stop_page_whose_replies_are_held_says_replies_are_complete(
@@ -577,14 +612,49 @@ def test_the_dialogs_values_reach_the_entries(
     assert not list((ta.STASH_ROOT / str(alice.id)).iterdir())
 
 
-def test_replies_stay_out_unless_asked(app, v1, imports_mod):  # noqa: F811
+def test_replies_come_in_even_when_the_options_say_no(
+        app, v1, imports_mod):  # noqa: F811
+    """A job whose options leave replies out (`_import` sends
+    include_replies False) imports them all the same: the stash is a
+    fetch's."""
     alice = _person()
     v1.routes[TIMELINE] = [_timeline([_tweet(2, "a reply", reply_to="9"),
                                       1])]
     token = _analyze(imports_mod, alice)["import_token"]
     result = _import(imports_mod, alice, token)
-    assert result["created"] == 1
-    assert set(_entries(alice)) == {"twitter:1"}
+    assert result["created"] == 2
+    assert set(_entries(alice)) == {"twitter:1", "twitter:2"}
+
+
+def test_the_confirm_reads_no_include_replies_for_a_fetch(
+        app, fetch_task, redis):  # noqa: F811
+    """An older app still sends include_replies false: the fetch's confirm
+    queues the job with replies; the archive upload's confirm keeps the
+    person's answer."""
+    alice = _person()
+    client = _client(app, alice)
+    row = {"id_str": "1", "full_text": "mine", "is_reply": False,
+           "created_at": "Mon Aug 24 10:00:00 +0000 2026", "token_count": 1}
+    body = {"privacy_level": "private", "ai_usage": "chat",
+            "include_replies": False}
+    ca_token, _ = ta.stash_rows(alice.id, [row], source="community_archive")
+    resp = client.post("/api/import/community-archive/confirm",
+                       json={"import_token": ca_token, **body})
+    assert resp.status_code == 202
+    options = fetch_task.import_twitter_archive.apply_async.call_args \
+        .kwargs["args"][2]
+    assert options["include_replies"] is True
+    # The upload's own lock key: free it for the next confirm.
+    from backend.utils import run_locks
+    run_locks.free_if_held_by(ta.import_lock_key(alice.id),
+                              run_locks.holder(ta.import_lock_key(alice.id)))
+    upload_token = ta.stash_write(alice.id, [row])
+    resp = client.post("/api/import/twitter/confirm",
+                       json={"import_token": upload_token, **body})
+    assert resp.status_code == 202
+    options = fetch_task.import_twitter_archive.apply_async.call_args \
+        .kwargs["args"][2]
+    assert options["include_replies"] is False
 
 
 # ── duplicates ───────────────────────────────────────────────────────────
@@ -719,9 +789,8 @@ def test_every_pre_filled_tweet_is_taken_over_after_a_no(
     assert len(v1.requests) == 1
     assert (summary["stopped"], summary["total_tweets"],
             summary["new_count"]) == ("known_page", 200, 0)
-    assert (summary["in_loore_count"], summary["in_loore_original_count"],
-            summary["prefill_count"], summary["withheld_count"]) == (
-        450, 450, 450, 450)
+    assert (summary["in_loore_count"], summary["prefill_count"],
+            summary["withheld_count"]) == (450, 450, 450)
     result = _import(imports_mod, alice, summary["import_token"])
     assert result["created"] == 0
     entries = _entries(alice)
@@ -767,17 +836,15 @@ def test_an_x_api_copy_the_read_did_not_reach_stays_the_pre_fills(
     assert entries["twitter:3"].provenance == "import_ca"
 
 
-def test_replies_left_out_are_still_taken_over_when_pre_filled(
+def test_a_pre_filled_reply_is_taken_over(
         app, v1, imports_mod):  # noqa: F811
-    """With Include replies off, a pre-filled reply is not imported anew but
-    still becomes this import's, with the archive's text; the count
-    without replies says so."""
+    """A pre-filled reply is not imported anew; it becomes this import's,
+    with the archive's text, and the dialog counts it."""
     alice = _person()
     _held(alice, [2], "prefill_ca")
     v1.routes[TIMELINE] = [_timeline([3, _reply(2), 1])]
     summary = _analyze(imports_mod, alice)
-    assert (summary["in_loore_count"], summary["in_loore_original_count"]) \
-        == (1, 1)
+    assert (summary["in_loore_count"], summary["new_count"]) == (1, 2)
     _import(imports_mod, alice, summary["import_token"])
     reply = _entries(alice)["twitter:2"]
     assert (reply.provenance, reply.get_content()) == ("import_ca", "a reply 2")

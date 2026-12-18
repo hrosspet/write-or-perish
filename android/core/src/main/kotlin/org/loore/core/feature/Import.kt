@@ -59,7 +59,7 @@ enum class ImportKind(val raw: String) {
     val pickerTypes: Array<String>
         get() = if (this == MARKDOWN) ZIP_TYPES + TEXT_TYPES + DOCUMENT_TYPES else ZIP_TYPES
 
-    /** Tweets: the X archive's dialog (Include replies, one node per tweet). */
+    /** Tweets: the X archive's dialog (one node per tweet; Include replies for the archive file only). */
     val isTweets: Boolean get() = this == TWITTER || this == COMMUNITY_ARCHIVE
 
     val buttonTitle: String
@@ -176,13 +176,12 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
 
     // Own tweets from the Community Archive (A.184): the X handle read, how many
     // tweets are not entries yet, how the read ended, and what the confirm does
-    // to tweets already in Loore. The lines are the web's (`ImportData.js`).
+    // to tweets already in Loore. Replies are always imported (Peter,
+    // 2026-12-18), so every count includes them.
 
     val handle: String get() = raw.string("handle") ?: ""
     val newCount: Int get() = count("new_count")
-    val newOriginalCount: Int get() = count("new_original_count")
     val inLooreCount: Int get() = count("in_loore_count")
-    val inLooreOriginalCount: Int get() = count("in_loore_original_count")
     val withheldCount: Int get() = count("withheld_count")
     val capped: Boolean get() = raw.bool("capped", false)
     val maxTweets: Int get() = count("max_tweets")
@@ -201,22 +200,21 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
                 if (stopped == "known_page") " The older ones are already in Loore." else ""
         }
 
-    /** "N of them are not in Loore yet." for the replies choice (web `ownTweetsNewLine`). */
-    fun newLine(includeReplies: Boolean): String {
-        val fresh = if (includeReplies) newCount else newOriginalCount
-        if (fresh == 0) return "None of them are new to Loore."
-        return "${JsText.localeNumber(fresh)} of them ${if (fresh == 1) "is" else "are"} not in Loore yet."
-    }
+    /** "N of them are not in Loore yet.", replies included. */
+    val newLine: String
+        get() {
+            val fresh = newCount
+            if (fresh == 0) return "None of them are new to Loore."
+            return "${JsText.localeNumber(fresh)} of them ${if (fresh == 1) "is" else "are"} not in Loore yet."
+        }
 
     /** What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); null: none. */
-    fun inLooreLine(includeReplies: Boolean): String? {
-        val m = if (includeReplies) inLooreCount else inLooreOriginalCount
-        return when (m) {
+    val inLooreLine: String?
+        get() = when (val m = inLooreCount) {
             0 -> null
             1 -> "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here."
             else -> "${JsText.localeNumber(m)} tweets already in Loore become part of this import and take the AI usage chosen here."
         }
-    }
 
     /** After a no to "Start from your tweets" (web `ownTweetsWithheldLine`); null: none. */
     val withheldLine: String?
@@ -228,11 +226,16 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
                 "Loore prepared for you. After this import it reads them, unless AI usage is None."
         }
 
-    /** With replies included, when the read stopped before older replies could be shown to be in Loore (web `ownTweetsRepliesLine`). */
-    fun repliesLine(includeReplies: Boolean): String? {
-        if (!includeReplies || stopped != "known_page" || repliesComplete) return null
-        return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
-    }
+    /**
+     * When the read stopped at tweets already in Loore that cannot show the older replies are in Loore too
+     * (a page without replies, from an archive upload or a pre-fill, which may have left replies out;
+     * web `ownTweetsRepliesLine`); null otherwise.
+     */
+    val repliesLine: String?
+        get() {
+            if (stopped != "known_page" || repliesComplete) return null
+            return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
+        }
 
     /** Web `ownTweetsCapLine`; shown when [capped]. */
     val capLine: String
@@ -566,8 +569,9 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
      * "Fetch my tweets": `POST /api/import/community-archive/analyze` (no body:
      * the server reads the account's X account), then `GET
      * /api/import/status/<task>` every [pollIntervalMillis] until the read
-     * ends. Completed, its result opens the X archive's confirm dialog with
-     * Include replies off; failed, the server's sentence shows on the card.
+     * ends. Completed, its result opens the X archive's confirm dialog, without
+     * its Include replies (replies are always imported, Peter, 2026-12-18);
+     * failed, the server's sentence shows on the card.
      * Five failed polls in a row, or no change for [stallLimitMillis]: "Lost
      * track of the fetch. Please try again."
      */
@@ -663,6 +667,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
     fun setImportType(value: String) = _state.update { if (it.busy) it else it.copy(importType = value) }
     fun setDateOrdering(value: String) = _state.update { if (it.busy) it else it.copy(dateOrdering = value) }
     fun setIncludeReplies(value: Boolean) = _state.update { if (it.busy) it else it.copy(includeReplies = value) }
+
+    /**
+     * Whether the import brings replies in: always for one's own tweets from the Community Archive
+     * (Peter, 2026-12-18, as the accounts Loore prepares from it), the checkbox for the archive file.
+     */
+    fun repliesIncluded(kind: ImportKind): Boolean = kind == ImportKind.COMMUNITY_ARCHIVE || _state.value.includeReplies
+
     fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
 
     fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null, singleDocument = false) }
@@ -690,7 +701,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                 ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> {
                     put("import_token", analysis.importToken ?: "")
                     put("import_type", s.importType)
-                    put("include_replies", s.includeReplies)
+                    put("include_replies", repliesIncluded(analysis.kind))
                 }
             }
             if (onDeleted != null) put("on_deleted", onDeleted)

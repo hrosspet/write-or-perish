@@ -114,19 +114,15 @@ export function ownTweetsReadLine(data) {
     + (data.stopped === "known_page" ? " Older tweets are already in Loore, so the read stopped there." : "");
 }
 
-// What becomes of the tweets read, for the replies choice the dialog shows:
-// how many would be imported now, and the reasons for the rest, each named
-// only when its count is above zero.
-export function ownTweetsNewLine(data, includeReplies) {
-  const fresh = (includeReplies ? data.new_count : data.new_original_count) || 0;
-  const left = includeReplies ? 0 : (data.reply_count || 0);
-  const held = (includeReplies ? data.held_count : data.held_original_count) || 0;
+// What becomes of the tweets read: how many would be imported now, and how
+// many are already in Loore, named only when above zero. Replies are always
+// imported (Peter, 2026-12-18), so the counts include them.
+export function ownTweetsNewLine(data) {
+  const fresh = data.new_count || 0;
+  const held = data.held_count || 0;
   let line = fresh
     ? `${fresh.toLocaleString()} of them would be imported now.`
     : "None of them would be imported now.";
-  if (left) {
-    line += ` ${left.toLocaleString()} ${left === 1 ? "reply is" : "replies are"} left out because Include replies is off.`;
-  }
   if (held) {
     line += ` ${held.toLocaleString()} ${held === 1 ? "is" : "are"} already in Loore.`;
   }
@@ -135,8 +131,8 @@ export function ownTweetsNewLine(data, includeReplies) {
 
 // What the confirm does to entries already in Loore (the review of #890):
 // they become part of this import and take its AI usage. Null: none.
-export function ownTweetsInLooreLine(data, includeReplies) {
-  const m = (includeReplies ? data.in_loore_count : data.in_loore_original_count) || 0;
+export function ownTweetsInLooreLine(data) {
+  const m = data.in_loore_count || 0;
   if (!m) return null;
   return m === 1
     ? "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here."
@@ -153,10 +149,11 @@ export function ownTweetsWithheldLine(data) {
     : `You said no to “Start from your tweets”, so the AI has not read the ${w.toLocaleString()} tweets Loore prepared for you. After this import it reads them, unless AI usage is None.`;
 }
 
-// With Include replies on, when the read stopped before older replies could
-// be shown to be in Loore. Null otherwise.
-export function ownTweetsRepliesLine(data, includeReplies) {
-  if (!includeReplies || data.stopped !== "known_page" || data.replies_complete) return null;
+// When the read stopped at tweets already in Loore that cannot show the older
+// replies are in Loore too (a page without replies, from an archive upload or
+// a pre-fill, which may have left replies out). Null otherwise.
+export function ownTweetsRepliesLine(data) {
+  if (data.stopped !== "known_page" || data.replies_complete) return null;
   return "Replies older than the point where this read stopped were not read, "
     + "so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.";
 }
@@ -757,7 +754,9 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
       body: {
         import_token: twitterImportData.import_token,
         import_type: importType,
-        include_replies: includeReplies,
+        // A fetch of one's own tweets always brings the replies in (Peter,
+        // 2026-12-18); the archive file keeps its checkbox.
+        include_replies: twitterImportData.source === OWN_TWEETS_SOURCE || includeReplies,
         privacy_level: "private",
         ai_usage: importAiUsage,
         ...(onDeleted ? { on_deleted: onDeleted } : {})
@@ -1584,12 +1583,12 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               the read did not cover everything. */}
           {fromArchive && (
             <p data-testid="own-tweets-new" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              {ownTweetsNewLine(twitterImportData, includeReplies)}
+              {ownTweetsNewLine(twitterImportData)}
             </p>
           )}
-          {fromArchive && ownTweetsInLooreLine(twitterImportData, includeReplies) && (
+          {fromArchive && ownTweetsInLooreLine(twitterImportData) && (
             <p data-testid="own-tweets-in-loore" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              {ownTweetsInLooreLine(twitterImportData, includeReplies)}
+              {ownTweetsInLooreLine(twitterImportData)}
             </p>
           )}
           {fromArchive && ownTweetsWithheldLine(twitterImportData) && (
@@ -1597,9 +1596,9 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
               {ownTweetsWithheldLine(twitterImportData)}
             </p>
           )}
-          {fromArchive && ownTweetsRepliesLine(twitterImportData, includeReplies) && (
+          {fromArchive && ownTweetsRepliesLine(twitterImportData) && (
             <p data-testid="own-tweets-replies" style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.9rem" }}>
-              {ownTweetsRepliesLine(twitterImportData, includeReplies)}
+              {ownTweetsRepliesLine(twitterImportData)}
             </p>
           )}
           {fromArchive && twitterImportData.capped && (
@@ -1614,25 +1613,30 @@ export default function ImportData({ buttonStyle: customButtonStyle, buttonLabel
           )}
           <p style={{ color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
             Estimated tokens: <strong style={{ color: "var(--text-primary)" }}>
-              {(includeReplies
+              {(fromArchive || includeReplies
                 ? twitterImportData.total_tokens
                 : twitterImportData.original_tokens
               ).toLocaleString()}
             </strong>
-            {" "}({includeReplies ? twitterImportData.total_tweets : twitterImportData.original_count} tweets)
+            {" "}({fromArchive || includeReplies ? twitterImportData.total_tweets : twitterImportData.original_count} tweets)
           </p>
 
-          <div style={{ marginTop: "15px", marginBottom: "15px" }}>
-            <label style={{ display: "block", cursor: "pointer", color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
-              <input
-                type="checkbox"
-                checked={includeReplies}
-                onChange={(e) => setIncludeReplies(e.target.checked)}
-                style={{ marginRight: "8px" }}
-              />
-              Include replies ({twitterImportData.reply_count})
-            </label>
-          </div>
+          {/* The archive file only: a fetch of one's own tweets always
+              includes replies (Peter, 2026-12-18), as the accounts Loore
+              prepares from the Community Archive do. */}
+          {!fromArchive && (
+            <div style={{ marginTop: "15px", marginBottom: "15px" }}>
+              <label style={{ display: "block", cursor: "pointer", color: "var(--text-secondary)", fontFamily: "var(--sans)", fontWeight: 300 }}>
+                <input
+                  type="checkbox"
+                  checked={includeReplies}
+                  onChange={(e) => setIncludeReplies(e.target.checked)}
+                  style={{ marginRight: "8px" }}
+                />
+                Include replies ({twitterImportData.reply_count})
+              </label>
+            </div>
+          )}
 
           <div style={{ marginTop: "15px", marginBottom: "15px" }}>
             <label style={{

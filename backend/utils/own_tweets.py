@@ -23,12 +23,14 @@ another person's tweets in as their writing. The handle is only shown.
 
 The read (``read_own_tweets``): newest first, V1_TWEET_PAGE_LIMIT tweets
 a request, until the timeline ends, until a page on which every tweet
-that would become an entry already is one from a read that covered
-everything older (KNOWN_PROVENANCES; #712's rule for the pre-fill), or
-until MAX_TWEETS tweets are read. The tweets go to the X archive
-import's stash, marked as from the archive (twitter_archive.stash_rows),
-and the same confirm dialog and import job bring them in, with
-provenance import_ca (routes/import_data.PROVENANCE_IMPORT_CA).
+that would become an entry, original or reply, already is one from a
+read that covered everything older (known_tweet_keys; #712's rule for the
+pre-fill), or until MAX_TWEETS tweets are read. The tweets go to the X
+archive import's stash, marked as from the archive
+(twitter_archive.stash_rows), and the same confirm dialog and import job
+bring them in, replies always included (Peter, 2026-12-18: as the
+accounts Loore prepares from the archive), with provenance import_ca
+(routes/import_data.PROVENANCE_IMPORT_CA).
 """
 import http.client
 import logging
@@ -116,23 +118,25 @@ def offered_handle(user):
 
 
 def known_tweet_keys(user_id):
-    """The source keys (``twitter:<id>``) of the account's entries that
-    came from a read covering everything older than them: a Community
-    Archive pre-fill, the person's own archive upload, or this import
-    (soft-deleted ones included). A page of only these stops the read
-    (#712's rule); a pre-fill through the X API reads only the newest
-    ~3,200 posts, so its entries never stop it. Scoped like the importer's
-    dedup, on the importing human. Metadata only."""
+    """``{source_key: provenance}`` (``twitter:<id>``) of the account's
+    entries that came from a read covering everything older than them: a
+    Community Archive pre-fill, the person's own archive upload, or this
+    import (soft-deleted ones included). A page of only these stops the
+    read (#712's rule); a pre-fill through the X API reads only the newest
+    ~3,200 posts, so its entries never stop it. The provenance tells
+    whether that read surely included replies (this import's, see
+    read_own_tweets). Scoped like the importer's dedup, on the importing
+    human. Metadata only."""
     from backend.models import Node
     from backend.routes.import_data import (
         PROVENANCE_ARCHIVE_UPLOAD, PROVENANCE_IMPORT_CA,
         PROVENANCE_PREFILL_CA)
-    rows = db.session.query(Node.source_key).filter(
+    rows = db.session.query(Node.source_key, Node.provenance).filter(
         Node.human_owner_id == user_id,
         Node.source_key.like("twitter:%"),
         Node.provenance.in_((PROVENANCE_PREFILL_CA, PROVENANCE_ARCHIVE_UPLOAD,
                              PROVENANCE_IMPORT_CA)))
-    return {key for (key,) in rows}
+    return {key: provenance for key, provenance in rows}
 
 
 def _compact(raw):
@@ -160,24 +164,29 @@ def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
     """Read the X account *x_id*'s tweets from the archive, newest first.
 
     Stops at the timeline's end ("end"); at the first page holding at
-    least one original tweet that would become an entry and on which
-    every such original's key is in *known_keys* ("known_page"); or after
-    *max_tweets* tweets ("cap", when more pages follow). The page is
-    judged by its originals, what the dialog imports by default (Include
-    replies off): an earlier import without replies held no replies, and
-    a page judged by them too would never stop a later run. Retweets and
+    least one tweet that would become an entry and on which every such
+    tweet, original or reply, is in *known_keys* (known_tweet_keys:
+    {source_key: provenance}) ("known_page"); or after *max_tweets*
+    tweets ("cap", when more pages follow). The import always includes
+    replies (Peter, 2026-12-18), so a page is judged by all it would
+    import: after an import without replies (an archive upload with the
+    box unticked, a pre-fill without them) a page with replies is not
+    held, and the read goes on, once, to bring them in. Retweets and
     tweets without text never become entries and prove nothing.
-    ``replies_complete`` says whether the stopping page had replies and
-    all of them were held too (always true at the end of the timeline):
-    when not, replies older than the read may be missing, and the dialog
-    says so when the person includes replies. Reading on for them would
-    read to the cap on every run of a person who leaves replies out (a
-    known limit, in the PR). ``on_page(read)`` after each page.
+
+    ``replies_complete`` (always true at the end of the timeline): false
+    when the read stopped at a held page that had no replies, and not
+    every tweet on it came from this import. Such a page cannot tell
+    whether the read that brought its tweets in (an upload or a pre-fill,
+    which may leave replies out) held the older replies, so they may be
+    missing, and the dialog says so. This import's own entries came from
+    reads that included replies. ``on_page(read)`` after each page.
 
     Returns {"rows": compact rows, each tweet once, "retweets": n,
     "read": tweets read, "requests": pages asked for, "stopped": reason,
     "replies_complete": bool}. Raises the archive's errors (no key, no
     answer) as they come."""
+    from backend.routes.import_data import PROVENANCE_IMPORT_CA
     from backend.utils import community_archive as ca
     ca.require_key()
     limit = max(1, min(ca.V1_TWEET_PAGE_LIMIT, int(max_tweets)))
@@ -192,8 +201,9 @@ def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
         page, cursor = ca.v1_account_tweets_page(
             x_id, cursor=cursor, order="desc", limit=limit)
         requests += 1
-        # [originals, replies] that would become entries, and those held.
-        importable, known = [0, 0], [0, 0]
+        # Tweets that would become entries, the replies among them, those
+        # already held, and those held from this import.
+        importable = replies = held = held_here = 0
         for raw in page:
             tweet_id = str(raw.get("tweet_id") or "")
             if not tweet_id or tweet_id in seen:
@@ -206,20 +216,22 @@ def read_own_tweets(x_id, known_keys, on_page=None, max_tweets=MAX_TWEETS):
                 continue
             rows.append(row)
             if _importable(row):
-                kind = 1 if row["is_reply"] else 0
-                importable[kind] += 1
-                if f"twitter:{row['id_str']}" in known_keys:
-                    known[kind] += 1
+                importable += 1
+                replies += bool(row["is_reply"])
+                provenance = known_keys.get(f"twitter:{row['id_str']}")
+                if provenance is not None:
+                    held += 1
+                    held_here += provenance == PROVENANCE_IMPORT_CA
         if on_page:
             on_page(read)
         if not cursor:
             stopped, replies_complete = "end", True
             break
-        if importable[0] and known[0] == importable[0]:
+        if importable and held == importable:
             stopped = "known_page"
-            # Only a page with replies, all held, says that older replies
-            # are held too (an earlier import may have left them out).
-            replies_complete = bool(importable[1]) and known[1] == importable[1]
+            # Held replies on the page show that the older ones are held
+            # too; without any, only this import's entries show it.
+            replies_complete = bool(replies) or held_here == held
             break
         if read >= max_tweets or requests >= max_requests:
             stopped = "cap"
@@ -261,8 +273,8 @@ def taken_over(copies, archive_keys):
 
 def summarize(rows, retweets, key_index, deleted_keys=(), copies=None):
     """The confirm dialog's numbers, as the X archive's analyze gives them,
-    and what the confirm will do, for each answer to Include replies
-    (the ``*_original_*`` count is the one without replies):
+    and what the confirm will do. It always imports replies (Peter,
+    2026-12-18), so every count includes them:
 
     - ``new_count``: tweets that become new entries, not yet among the
       account's entries (``key_index``: _load_source_key_index's map, so
@@ -272,22 +284,19 @@ def summarize(rows, retweets, key_index, deleted_keys=(), copies=None):
       this import and take its AI usage: the alive ones among the tweets
       read (a re-import applies its settings to them, #593), and the
       pre-fill copies it takes over (``taken_over``, also ones it did not
-      read and replies left out).
-    - ``prefill_count``: those pre-fill copies (the same for both
-      answers).
+      read).
+    - ``prefill_count``: those pre-fill copies.
     - ``held_count``: of the tweets read, those already alive entries
-      (not new, not deleted); ``held_original_count``: the originals
-      among them. The dialog names them as the reason tweets read are not
-      imported now, apart from replies left out.
+      (not new, not deleted). The dialog names them as the reason tweets
+      read are not imported now.
 
     *deleted_keys*: keys whose entry is deleted (the confirm asks about
     them first). *copies*: prefill_copies of the account."""
     copies = copies or {}
     summary = {"total_tweets": 0, "original_count": 0, "reply_count": 0,
                "skipped_retweets": retweets, "total_tokens": 0,
-               "original_tokens": 0, "total_size": 0,
-               "new_count": 0, "new_original_count": 0}
-    read_keys, held_all, held_originals = set(), set(), set()
+               "original_tokens": 0, "total_size": 0, "new_count": 0}
+    read_keys, held = set(), set()
     for row in rows:
         summary["total_tweets"] += 1
         summary["total_tokens"] += row["token_count"]
@@ -304,18 +313,12 @@ def summarize(rows, retweets, key_index, deleted_keys=(), copies=None):
         read_keys.add(key)
         if key not in key_index:
             summary["new_count"] += 1
-            if not reply:
-                summary["new_original_count"] += 1
         elif key not in deleted_keys:
-            held_all.add(key)
-            if not reply:
-                held_originals.add(key)
+            held.add(key)
     taken = taken_over(copies, read_keys)
     summary.update({
-        "in_loore_count": len(held_all | taken),
-        "in_loore_original_count": len(held_originals | taken),
-        "held_count": len(held_all),
-        "held_original_count": len(held_originals),
+        "in_loore_count": len(held | taken),
+        "held_count": len(held),
         "prefill_count": len(taken),
     })
     return summary
@@ -372,7 +375,8 @@ def analyze(user_id, on_page=None):
         "handle": handle,
         # How the read ended: "end" (the whole timeline), "known_page"
         # (older tweets are entries already) or "cap" (the newest
-        # MAX_TWEETS only); the dialog says which.
+        # MAX_TWEETS only); the dialog says which, and when older replies
+        # may be missing (replies_complete false, read_own_tweets).
         "stopped": read["stopped"],
         "replies_complete": read["replies_complete"],
         "capped": read["stopped"] == "cap",

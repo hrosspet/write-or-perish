@@ -2320,8 +2320,8 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     uploaded_texts = {}
     skipped_alive_ids = []  # for the result's kept_from_train (#689)
     # The person's own Community Archive import (A.184): {source_key:
-    # (text, token_count)} of every tweet it read, replies left out
-    # included, for taking over the account's pre-fill copies.
+    # (text, token_count)} of every tweet it read (replies included: it
+    # always imports them), for taking over the account's pre-fill copies.
     archive_texts = {}
 
     for tweet_data in rows:
@@ -2865,7 +2865,11 @@ def _confirm_tweet_stash(source):
     (*source* None) or their own tweets fetched from the Community Archive
     (*source* own_tweets.STASH_SOURCE). A stash is confirmed only by the
     route of its own source; the job reads the entries' provenance from
-    the stash itself (twitter_archive.stash_source)."""
+    the stash itself (twitter_archive.stash_source).
+
+    The fetched tweets always include replies (Peter, 2026-12-18): the
+    body's ``include_replies`` is read for an upload only, so an app that
+    still sends false for a fetch imports the replies all the same."""
     from backend.utils import own_tweets, run_locks
     from backend.utils import twitter_archive as ta
 
@@ -2875,7 +2879,8 @@ def _confirm_tweet_stash(source):
         return jsonify({"error": "No data provided"}), 400
 
     import_type = data.get('import_type', 'separate_nodes')
-    include_replies = bool(data.get('include_replies', False))
+    include_replies = (source == own_tweets.STASH_SOURCE
+                       or bool(data.get('include_replies', False)))
     privacy_level, refusal = _import_privacy(data)
     if refusal:
         return refusal
@@ -2995,9 +3000,11 @@ def analyze_own_community_archive():
     The fetch runs in the background; poll GET /import/status/<task_id>.
     Completed, its result is the confirm dialog's numbers, as
     /import/twitter/analyze answers, with "import_token", "handle",
-    "new_count", "new_original_count", "capped" and "max_tweets";
-    failed, its error is a sentence for the person. Confirm with
-    POST /import/community-archive/confirm (the X archive confirm's body).
+    "new_count", "held_count", "in_loore_count", "prefill_count",
+    "withheld_count", "stopped", "replies_complete", "capped" and
+    "max_tweets" (own_tweets.analyze); failed, its error is a sentence
+    for the person. Confirm with POST /import/community-archive/confirm
+    (the X archive confirm's body; replies are always imported).
 
     One fetch per account at a time: a second press while one is queued
     or running answers 202 with that fetch's task id ("already_running").
@@ -3062,8 +3069,10 @@ def analyze_own_community_archive():
 def confirm_own_community_archive():
     """Import the tweets /import/community-archive/analyze fetched, as the
     person's own entries: the body, the checks, the job and its result are
-    the X archive confirm's (/import/twitter/confirm), and the entries get
-    provenance import_ca. Only a stash that fetch wrote is taken."""
+    the X archive confirm's (/import/twitter/confirm), except that replies
+    are always imported (``include_replies`` in the body is not read), and
+    the entries get provenance import_ca. Only a stash that fetch wrote is
+    taken."""
     from backend.utils import own_tweets
     return _confirm_tweet_stash(source=own_tweets.STASH_SOURCE)
 

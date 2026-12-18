@@ -1110,17 +1110,20 @@ phone apps mirror the web. **Needs the server from
   connect X on your Account page." (the link opens Account; Android's
   Account does not scroll to its X row, which is near the top). Import
   screen only; Welcome's importers have neither.
-- **The dialog:** "Confirm Twitter Import" (the X archive's), with Include
-  replies off, separate entries, private, AI usage at the account's
-  default. Its lines for this source, in the web's words and order: the
-  read line ("Found N tweets of @h in the Community Archive (…)", or "Read
-  the N newest …" with "The older ones are already in Loore." when it
-  stopped at known tweets), how many are not in Loore yet, the tweets
-  already in Loore that become part of this import and take its AI usage,
-  the prepared tweets after a no to "Start from your tweets", the older
-  replies that may be missing, the cap; then Skipped retweets, Estimated
-  tokens, Include replies, Import Type, AI usage. The counts follow
-  Include replies. Confirm posts the X archive confirm's body to
+- **The dialog:** "Confirm Twitter Import" (the X archive's), without its
+  Include replies: replies are always imported (Peter, 2026-12-18, as the
+  accounts Loore prepares from the archive), separate entries, private, AI
+  usage at the account's default. Its lines for this source, in the web's
+  order: the read line ("Found N tweets of @h in the Community Archive
+  (…)", or "Read the N newest …" with "The older ones are already in
+  Loore." when it stopped at known tweets), how many are not in Loore yet,
+  the tweets already in Loore that become part of this import and take
+  its AI usage, the prepared tweets after a no to "Start from your
+  tweets", the older replies that may be missing (only when the read
+  stopped at a page without replies whose tweets an upload or a pre-fill
+  brought in), the cap; then Skipped retweets, Estimated tokens (all
+  tweets), Import Type, AI usage. Confirm posts the X archive confirm's
+  body with `include_replies: true` to
   `/api/import/community-archive/confirm`; the job, "Import Finished" and
   the deleted-content question are the X archive's. An expired stash: the
   server's "These tweets are no longer waiting to be imported. Please
