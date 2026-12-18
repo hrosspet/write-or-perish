@@ -200,6 +200,10 @@ REFUSED = {
     "free_period_bp.open_signup_reflection": (None, "free_period"),
     # Another account's posts, fetched into this one.
     "external_bp.fetch_community_archive_route": (None, "fetch"),
+    # Its own tweets from the Community Archive (A.184): a fetch from the
+    # archive too, and the confirm imports only what that fetch read.
+    "import_bp.analyze_own_community_archive": (None, "fetch"),
+    "import_bp.confirm_own_community_archive": (None, "fetch"),
 }
 
 # Import routes: a review account's request body may be at most

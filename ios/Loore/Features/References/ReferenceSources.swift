@@ -253,6 +253,8 @@ struct ReferenceSourcesSection: View {
     /// The Community Archive card's "Import page": the sheet closes first.
     var onOpenImport: () -> Void
     @Environment(AppState.self) private var app
+    /// The typed handle is the person's own X account: references or entries? (A.184)
+    @State private var ownChoiceOpen = false
     @State private var addressCopied = false
 
     var body: some View {
@@ -285,7 +287,7 @@ struct ReferenceSourcesSection: View {
 
     private var communityArchiveCard: some View {
         card("Community Archive") {
-            (Text("Save someone's tweets from the open Community Archive, which holds the tweets of every account that donated its archive. They are saved as references. To bring in your own tweets as your writing, use Import Tweets on the ")
+            (Text("Save someone's tweets from the open Community Archive, which holds the tweets of every account that donated its archive. They are saved as references. To bring in your own tweets as your writing, use the ")
              + Text("[Import page](loore-app://import)").foregroundColor(LooreColor.accent)
              + Text("."))
                 .font(LooreFont.sans(12.8, .light))
@@ -303,12 +305,36 @@ struct ReferenceSourcesSection: View {
                     .autocorrectionDisabled()
                     .modifier(SmallFieldStyle())
                     .accessibilityIdentifier("references.caUsername")
-                Button("Fetch tweets") { model.fetchCommunityArchive(app) }
+                Button("Fetch tweets") { fetchCommunityArchive() }
                     .buttonStyle(FilledSmallButtonStyle())
                     .disabled(model.busy)
                     .accessibilityIdentifier("references.caFetch")
             }
             if let caStatus = model.caStatus { status(caStatus) }
+        }
+        // The person's own X handle (A.184): references or entries, asked
+        // before anything is saved. The backdrop and Cancel save nothing.
+        .looreDialog(isPresented: $ownChoiceOpen) {
+            LooreDialogCard(title: OwnTweetsText.choiceTitle) {
+                if let handle = app.user?.ownTweetsHandle {
+                    DialogBodyText(text: "@\(handle)")
+                }
+                DialogBodyText(text: OwnTweetsText.choiceText)
+                ChoiceButton(title: OwnTweetsText.saveAsReferences, subtitle: OwnTweetsText.saveAsReferencesSub) {
+                    ownChoiceOpen = false
+                    model.fetchCommunityArchive(app)
+                }
+                .accessibilityIdentifier("references.ownSaveAsReferences")
+                ChoiceButton(title: OwnTweetsText.importAsEntries, subtitle: OwnTweetsText.importAsEntriesSub) {
+                    ownChoiceOpen = false
+                    // After the dialog has closed: the "+" sheet closes, then
+                    // the Import page opens at its card.
+                    Task { @MainActor in onOpenImport() }
+                }
+                .accessibilityIdentifier("references.ownImportAsEntries")
+                ChoiceButton(title: "Cancel") { ownChoiceOpen = false }
+                    .accessibilityIdentifier("references.ownCancel")
+            }
         }
     }
 
@@ -491,6 +517,19 @@ struct ReferenceSourcesSection: View {
     }
 
     private func day(_ date: Date?) -> String? { Self.dayText(date) }
+
+    /// "Fetch tweets": the person's own X account (`ownTweetsHandle`, the one
+    /// Loore knows is theirs) gets the choice first (A.184); any other handle
+    /// is saved as references at once, as before.
+    private func fetchCommunityArchive() {
+        let username = model.caUsername.jsTrimmed
+        guard !username.isEmpty else { return }
+        if OwnTweetsText.sameHandle(username, app.user?.ownTweetsHandle) {
+            ownChoiceOpen = true
+            return
+        }
+        model.fetchCommunityArchive(app)
+    }
 }
 
 /// The one moment a clipper token's plaintext exists on screen (web

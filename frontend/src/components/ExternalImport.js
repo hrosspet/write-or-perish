@@ -1,7 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useUser } from '../contexts/UserContext';
-import { Link } from 'react-router-dom';
+import OwnTweetsChoiceDialog from './OwnTweetsChoiceDialog';
+import { Link, useNavigate } from 'react-router-dom';
 import { formatDay } from '../utils/date';
+
+// A handle as typed or stored, for comparing: no "@", no case.
+const sameHandle = (a, b) => !!a && !!b
+  && a.trim().replace(/^@/, '').toLowerCase() === b.trim().replace(/^@/, '').toLowerCase();
 
 /**
  * The cards under "Add from other sources" (#155 / Download substrate):
@@ -112,8 +117,33 @@ export default function ExternalImport({ sources, scrollTo = null }) {
   const {
     caUsername, setCaUsername, caStatus, xStatus, xSyncMsg, syncing,
     importing, importMsg, busy, tokens, tokenMsg, newToken, show,
-    fetchCA, importBookmarksFile, syncX, createToken, revokeToken,
+    fetchCA: saveCA, importBookmarksFile, syncX, createToken, revokeToken,
   } = sources;
+  const navigate = useNavigate();
+  // The person's own X handle typed into the Community Archive card
+  // (A.184): ask whether references or entries before saving anything.
+  const [ownChoiceOpen, setOwnChoiceOpen] = useState(false);
+
+  // "Fetch tweets": the person's own X account (user.own_tweets_handle,
+  // the one Loore knows is theirs) gets the choice first; any other
+  // handle is saved as references at once, as before.
+  const fetchCA = () => {
+    if (!caUsername.trim()) return;
+    if (sameHandle(caUsername, user && user.own_tweets_handle)) {
+      setOwnChoiceOpen(true);
+      return;
+    }
+    saveCA();
+  };
+
+  const chooseOwnTweets = (choice) => {
+    setOwnChoiceOpen(false);
+    if (choice === 'entries') {
+      navigate('/import#own-tweets');
+      return;
+    }
+    saveCA();
+  };
   const [addressCopied, setAddressCopied] = useState(false);
   const fileRef = useRef(null);
 
@@ -172,7 +202,7 @@ export default function ExternalImport({ sources, scrollTo = null }) {
           Save someone's tweets from the open Community Archive, which holds
           the tweets of every account that donated its archive. They are
           saved as references. To bring in your own tweets as your writing,
-          use Import Tweets on the{' '}
+          use the{' '}
           <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
         </p>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -362,6 +392,12 @@ export default function ExternalImport({ sources, scrollTo = null }) {
         )}
       </div>
       )}
+      <OwnTweetsChoiceDialog
+        open={ownChoiceOpen}
+        handle={user && user.own_tweets_handle}
+        onChoose={chooseOwnTweets}
+        onClose={() => setOwnChoiceOpen(false)}
+      />
     </div>
   );
 }

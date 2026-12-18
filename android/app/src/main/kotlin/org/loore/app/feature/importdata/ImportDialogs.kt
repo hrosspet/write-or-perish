@@ -101,9 +101,11 @@ private fun ConfirmImportDialog(model: ImportModel, s: ImportModel.State, analys
         // One document: the number of tokens, privacy and AI usage only (Peter, 2026-12-15); it is one
         // entry, so no Import Type or Date Ordering.
         val single = s.singleDocument
-        Summary(analysis, s.includeReplies, single)
+        Summary(analysis, analysis.kind == ImportKind.COMMUNITY_ARCHIVE || s.includeReplies, single)
         if (analysis.kind == ImportKind.MARKDOWN && !single) DocumentLines(analysis)
-        if (analysis.kind.isTweets) {
+        // The archive file only: one's own tweets from the Community Archive always include replies
+        // (Peter, 2026-12-18).
+        if (analysis.kind == ImportKind.TWITTER) {
             Row(
                 Modifier.fillMaxWidth()
                     .toggleable(s.includeReplies, enabled = !s.busy, role = Role.Checkbox, onValueChange = model::setIncludeReplies)
@@ -181,15 +183,14 @@ internal fun progressLabel(kind: ImportKind, progress: ImportModel.Progress?): S
  * Own tweets from the Community Archive (A.184), after the read line: how many
  * are new, what happens to those already in Loore, the prepared tweets after a
  * no to "Start from your tweets", and when the read did not cover everything.
- * They follow Include replies where they depend on it.
+ * Replies are always imported, so the counts include them.
  */
-private fun ownTweetsLines(analysis: ImportAnalysis, includeReplies: Boolean): List<AnnotatedString> {
+private fun ownTweetsLines(analysis: ImportAnalysis): List<AnnotatedString> {
     if (analysis.kind != ImportKind.COMMUNITY_ARCHIVE) return emptyList()
     return listOfNotNull(
-        analysis.newLine(includeReplies),
-        analysis.inLooreLine(includeReplies),
+        analysis.newLine,
+        analysis.inLooreLine,
         analysis.withheldLine,
-        analysis.repliesLine(includeReplies),
         if (analysis.capped) analysis.capLine else null,
     ).map(::AnnotatedString)
 }
@@ -239,7 +240,7 @@ private fun Summary(analysis: ImportAnalysis, includeReplies: Boolean, singleDoc
             } else {
                 line { append("Found "); bold(analysis.totalTweets); append(" tweets (${analysis.originalCount} original, ${analysis.replyCount} replies)") }
             },
-        ) + ownTweetsLines(analysis, includeReplies) + listOfNotNull(
+        ) + ownTweetsLines(analysis) + listOfNotNull(
             if (analysis.skippedRetweets > 0) AnnotatedString("Skipped ${analysis.skippedRetweets} retweets") else null,
             line {
                 append("Estimated tokens: ")
