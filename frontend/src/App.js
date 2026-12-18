@@ -63,6 +63,7 @@ import FreePeriodNotice from "./components/FreePeriodNotice";
 import useFreePeriodGate from "./hooks/useFreePeriodGate";
 import { freePeriodEnded } from "./utils/freePeriod";
 import BothProvidersDialog from "./components/BothProvidersDialog";
+import { AppDialogProvider } from "./contexts/AppDialogContext";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
 import SearchModal from "./components/SearchModal";
@@ -201,6 +202,11 @@ function App() {
     quiet ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
 
+  // One of the dialogs above is open: a page's dialog that opens by itself
+  // (Home's empty-account notice) waits until none is (AppDialogContext).
+  const appDialogOpen = !!(showTerms || updates || askProviders || freePeriod.open
+    || showNewEntry || showSearch || openingNode);
+
   const openSearch = (scope) => {
     setSearchScope(scope);
     setShowSearch(true);
@@ -303,6 +309,7 @@ function App() {
 
   return (
     <AudioProvider>
+      <AppDialogProvider value={appDialogOpen}>
       <div>
         <NavBar />
         <SpendCapBanner />
@@ -468,6 +475,7 @@ function App() {
         )}
         </div>
       </div>
+      </AppDialogProvider>
     </AudioProvider>
   );
 }

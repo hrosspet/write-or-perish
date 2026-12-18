@@ -1826,12 +1826,15 @@ a.records-header-link:focus-visible {
   outline-offset: 2px;
 }
 
-/* The dialog that starts the free period (#849, FreePeriodDialog.js): a
-   short fade, none with reduced motion. */
-.loore-free-period-veil {
+/* The dialog that starts the free period (#849, FreePeriodDialog.js), and
+   Home's empty-account dialog in its look (EmptyAccountNotice.js): a short
+   fade, none with reduced motion. */
+.loore-free-period-veil,
+.loore-empty-notice-veil {
   animation: looreFreePeriodIn 180ms ease-out;
 }
-.loore-free-period-card {
+.loore-free-period-card,
+.loore-empty-notice-card {
   animation: looreFreePeriodCardIn 220ms ease-out;
 }
 @keyframes looreFreePeriodIn {
@@ -1844,9 +1847,18 @@ a.records-header-link:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .loore-free-period-veil,
-  .loore-free-period-card {
+  .loore-free-period-card,
+  .loore-empty-notice-veil,
+  .loore-empty-notice-card {
     animation: none;
   }
+}
+/* The empty-account dialog's two choices: the app's accent focus ring (as
+   .loore-text-button's), not the browser's own, on the first one it focuses. */
+.loore-empty-notice-card a:focus-visible,
+.loore-empty-notice-card button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* The dialog's "See pricing": a quiet underlined link in the text's own
    colour, the same visited or not, with a visible keyboard focus. */
