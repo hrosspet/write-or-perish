@@ -344,9 +344,9 @@ test('before the start the public prices open in their own page, without the dia
   expect(await screen.findByRole('heading', { level: 1, name: 'Pricing' })).toBeInTheDocument();
   expect(dialog()).toBeNull();
   expect(where()).toBe('/pricing');
-  // Their own days, with no card.
-  expect(screen.getByRole('region', { name: 'Free days' }))
-    .toHaveTextContent('Your 14 free days need no card.');
+  // Their own days, with no card: Standard's first item (A.222).
+  expect(screen.getByTestId('pricing-free-days').textContent)
+    .toBe('Your 14 free days need no card');
 });
 
 test('an account not let in sees the prices there, not the subscribe page; so does someone signed out', async () => {
