@@ -102,7 +102,16 @@ export function useSessionUpdates(user, pathname) {
         setBeforeTermsDone(true);
         return;
       }
+      // Past the limit the terms show; an answer after it changes nothing
+      // (the ask after the terms then has the changelog too).
+      let expired = false;
+      const limit = setTimeout(() => {
+        expired = true;
+        setBeforeTermsDone(true);
+      }, BEFORE_TERMS_TIMEOUT_MS);
       api.get('/updates', { timeout: BEFORE_TERMS_TIMEOUT_MS }).then((res) => {
+        clearTimeout(limit);
+        if (expired) return;
         const changelog = (res.data && res.data.changelog) || [];
         // Answered after the terms were accepted some other way: the ask
         // after them has the whole picture.
@@ -113,7 +122,10 @@ export function useSessionUpdates(user, pathname) {
           });
         }
         setBeforeTermsDone(true);
-      }).catch(() => setBeforeTermsDone(true));
+      }).catch(() => {
+        clearTimeout(limit);
+        setBeforeTermsDone(true);
+      });
       return;
     }
     if (!user || !user.approved || !user.terms_up_to_date) return;

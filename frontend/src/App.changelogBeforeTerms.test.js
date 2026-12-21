@@ -76,6 +76,7 @@ import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
+import { BEFORE_TERMS_TIMEOUT_MS } from './hooks/useSessionUpdates';
 
 const BETA = {
   id: 'beta-starts', title: 'Loore enters its Beta', date: '2026-12-21',
@@ -192,6 +193,28 @@ test('no changelog unread: the terms first, as before', async () => {
   await waitFor(() => expect(termsDialog()).toBeInTheDocument());
   expect(changelogWindow()).toBeNull();
   expect(screen.queryByTestId('before-terms-cover')).toBeNull();
+});
+
+test('the ask takes longer than 10 seconds: the terms, without the changelog', async () => {
+  jest.useFakeTimers();
+  try {
+    let answer;
+    mockGet.mockImplementation((url) => (url === '/updates'
+      ? new Promise((resolve) => { answer = resolve; })
+      : new Promise(() => {})));
+    mockUser = member();
+    renderAt('/log');
+    expect(screen.getByTestId('before-terms-cover')).toBeInTheDocument();
+    act(() => { jest.advanceTimersByTime(BEFORE_TERMS_TIMEOUT_MS); });
+    expect(screen.queryByTestId('before-terms-cover')).toBeNull();
+    expect(termsDialog()).toBeInTheDocument();
+    // A late answer does not put the changelog over the terms.
+    await act(async () => { answer({ data: UNREAD }); });
+    expect(changelogWindow()).toBeNull();
+    expect(termsDialog()).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('the ask fails: the terms', async () => {

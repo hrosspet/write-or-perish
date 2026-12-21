@@ -7,7 +7,9 @@ jest.mock('../api', () => ({
 }));
 
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { useSessionUpdates, skipUpdatesOnce, QUIET_FLAG } from './useSessionUpdates';
+import {
+  useSessionUpdates, skipUpdatesOnce, QUIET_FLAG, BEFORE_TERMS_TIMEOUT_MS,
+} from './useSessionUpdates';
 
 const READY = { id: 1, approved: true, terms_up_to_date: true };
 const UNREAD = {
@@ -156,6 +158,26 @@ describe('before the terms', () => {
     const { result } = renderAt('/', NOT_ACCEPTED);
     await waitFor(() => expect(result.current[2]).toBe(false));
     expect(result.current[0]).toBeNull();
+  });
+
+  test('the ask takes longer than the limit: the terms without the changelog, a late answer changes nothing', async () => {
+    jest.useFakeTimers();
+    try {
+      let answer;
+      mockGet.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const { result } = renderAt('/', NOT_ACCEPTED);
+      expect(result.current[2]).toBe(true);
+      act(() => { jest.advanceTimersByTime(BEFORE_TERMS_TIMEOUT_MS - 1); });
+      expect(result.current[2]).toBe(true);
+      act(() => { jest.advanceTimersByTime(1); });
+      expect(result.current[2]).toBe(false);
+      expect(result.current[0]).toBeNull();
+      await act(async () => { answer({ data: EVERYTHING }); });
+      expect(result.current[0]).toBeNull();
+      expect(result.current[2]).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('the ask fails: the terms come without it', async () => {
