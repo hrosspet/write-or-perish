@@ -73,23 +73,23 @@
       "rows": [
         ["AI replies", "The thread, the documents the AI may read (such as your profile) and what it finds in your entries and saved references", "The provider of the model you use"],
         ["Background work: your profile, intentions, recent context, todo list", "Entries and documents the AI may read", "Your model's provider, or both if you chose \"Anthropic and OpenAI\" under Background tasks"],
-        ["A nightly summary of your saved references", "The title and the first lines of each saved reference: tweets, bookmarks, clipped pages and documents", "Your model's provider, or OpenAI if you chose \"Anthropic and OpenAI\" under Background tasks"],
+        ["A nightly summary of your saved references", "The title and the first lines of each saved reference: tweets, bookmarks, clipped pages and documents", "The provider of your model. One exception: if your model is Anthropic's and you chose \"Anthropic and OpenAI\" under Background tasks, it is OpenAI"],
         ["A draft answer to a poll, only if you ask for one", "Your profile, recent context and intentions, or your recent writing the AI may read, as the poll says", "Your model's provider"],
         ["Turning a recording into text", "The audio", "OpenAI"],
         ["Reading text aloud", "The text", "OpenAI"],
         ["Search by meaning", "**The words you search for**, entries the AI may read, and saved references while External references is on", "OpenAI; nothing, if you chose \"Anthropic only\" under Background tasks"],
         ["Glean", "The thread, your profile and intentions, and the day's public tweets from the Community Archive", "OpenAI by default, Anthropic if you keep to Anthropic, or the model you pick"],
-        ["Training, only for content marked Train", "That content", "The provider of the model you use, with our training key for it where we have one"]
+        ["Training, only for content marked Train", "That content", "The provider of the model you use"]
       ]
     },
     {
       "type": "bullets",
       "items": [
-        "Nothing set to None is sent to AI. While your account's AI usage is None, that holds for everything in your account, whatever single entries are marked: no new AI request starts for you, other people see your entries as None, and when someone else asks the AI in a thread you wrote in, your entries are left out.",
+        "No content set to None is ever sent to AI. While your account's AI usage is None, that holds for everything in your account, whatever single entries are marked: no new AI request starts for you. For your public content, other people see your entries as None, and when someone else asks the AI in a thread you wrote in, your entries are left out.",
         "Saved references are covered by your account's AI usage, not by a setting of their own. Loore's AI may read them unless your account's AI usage is set to None. If you turn off External references on the Account page, Loore stops indexing them, stops the nightly summary, and the AI no longer searches them. A reference you quoted in an entry still goes to the AI with that entry, in replies and in background work that reads the entry, such as your profile. They stay on your References page.",
         "OpenAI turns every recording into text, so Loore records and uploads audio only for entries the AI may read, and refuses it for an entry set to None. If you set an entry to None while its recording is still being turned into text, Loore keeps the audio and sends no more of it to OpenAI. While your account's AI usage is None, Loore accepts no new recording; one that was under way when you changed the setting keeps its audio and is not turned into text, also not later by itself.",
         "Search uses AI: the words you search for are sent to OpenAI to search by meaning. So search is not available when your account's AI usage is set to None, or when you chose \"Anthropic only\" under Background tasks.",
-        "Under OpenAI's and Anthropic's API terms, they don't train their models on what we send, except content you mark Train. Where we have a separate training key for a provider, content set to Chat is never sent with it.",
+        "Under OpenAI's and Anthropic's API terms, they don't train their models on what we send, except content you mark Train.",
         "With each request, OpenAI receives a code that stands for your account, so that it can act on one account's requests if its safety filter flags them. The code is not your name, email or account number, and nobody without our key can tell whose it is.",
         "Background work often goes through the providers' batch services. As soon as Loore has saved what a batch returned, it deletes the batch's files at OpenAI and the batch itself at Anthropic. A batch Loore gives up on, or whose delete fails, is deleted at Anthropic later; at OpenAI, its files may stay. How long a provider keeps anything, deleted or not, is set by its own terms."
       ]
@@ -121,10 +121,10 @@
       "type": "bullets",
       "items": [
         "Nobody can see the account. It holds only posts that were already public. Posts fetched from X's API are also kept as files on our server, unencrypted, until the account's content is deleted.",
-        "We do this so that the person can start from their own words instead of a blank page. Our legal basis is our legitimate interest in that, weighed against theirs.",
+        "We do this as a convenience for the person: they can set up their account faster and start from their own words instead of a blank page.",
         "If nobody signs in to such an account within 90 days after we prepared it, we delete it, with everything in it. If we prepare it again, the 90 days start again.",
         "If you sign in to an account we prepared and no letter had told you about it, Loore tells you once, on Home, that it started your account from your public tweets and how to remove them. We keep the time of your first sign-in to such an account and the time the note was shown.",
-        "When you sign in with X, Loore checks in the background whether it holds public tweets for your X user ID: in material we prepared, in our copy of the Community Archive and, if they are not there, with one request to the Community Archive. This happens at the sign-in, before you accept the Terms, with or without an invitation, until you have answered the question below; it does not happen for an account whose AI usage is None. The check reads no tweet and sends nothing to an AI. We keep only whether tweets were found and where, until you delete your content or your account.", "If tweets were found, Loore asks whether to fill your account with them. If you answer **Yes**, your tweets and replies come into your account as private entries with AI usage Chat, and Loore drafts your profile from them with the provider of the model you use (with both providers only if you agreed to that). A profile or intentions we had prepared are loaded with them; from tweets alone, Loore makes no intentions. If your account already holds writing of your own, only the tweets come in: what we had prepared is not loaded, tweets already in your account are not stored a second time and keep their AI usage, and Loore takes the new ones into account when it next updates your profile. If you answer **Not now**, we import and build nothing more, and load nothing we prepared.",
+        "When you sign in with X, Loore checks in the background whether it holds public tweets for your X user ID: in material we prepared, in our copy of the Community Archive and, if they are not there, with one request to the Community Archive. This happens at the sign-in, before you accept the Terms, with or without an invitation, until you have answered the question below; it does not happen for an account whose AI usage is None. The check reads no tweet and sends nothing to an AI. We keep only whether tweets were found and where, until you delete your content or your account.", "If tweets were found, Loore asks whether to fill your account with them. If you answer **Yes**, your tweets and replies come into your account as private entries with AI usage Chat, and Loore drafts your profile from them with the provider of the model you use (with both providers only if you agreed to that). A profile or intentions we had prepared are loaded with them. If your account already holds writing of your own, only the tweets come in: what we had prepared is not loaded, tweets already in your account are not stored a second time and keep their AI usage, and Loore takes the new ones into account when it next updates your profile. If you answer **Not now**, we import and build nothing more, and load nothing we prepared.",
         "To remove what was already built, use **Delete all my content** on the Account page, or delete your account.",
         "Material we prepared without opening an account stays in our storage until you ask us to delete it. If you haven't signed up and want us to delete such an account or such material, or not to prepare any, write to [info@loore.org](mailto:info@loore.org) with your X handle. We delete it.",
         "We also keep our own copy of the Community Archive's public tweets, for this and for Glean."
@@ -151,7 +151,7 @@
         "**An entry you delete:** its text and recording are wiped 30 days later.",
         "**Delete all my content:** you can restore it for 30 days; then it is deleted forever.",
         "**Your account:** if you delete it, you can recover it within 30 days by signing in; after that it is deleted forever, with everything in it.",
-        "**Backups:** daily copies are kept for 28 days and server snapshots for 14 days, so what is deleted forever leaves the backups within another 30 days. A weekly copy kept outside Google follows the same limit.",
+        "**Backups:** daily copies are kept for 28 days and server snapshots for 14 days, so what is deleted forever leaves the backups within another 30 days.",
         "**What stays after an account is deleted:** a record of what your AI use cost, without your name; an empty placeholder where other people replied under your entries; your username, reserved for a year so that nobody else can take it over; bug reports and ideas filed on GitHub through Loore, which stay public with the label loore:<your username>; if you used a reduced-price code, the record of that use with the subscription's Stripe reference number but without your account; and the reference numbers of the payment events Stripe sent us.",
         "**Invitations:** the handle or address an invite names, until the invite is used, withdrawn or expires. Who invited whom and the free week, until one of the two accounts is deleted; after that the record stays without the deleted account.",
         "**A prefilled account nobody signed in to:** we delete it 90 days after we prepared it (section 7), or sooner if you ask us to.",
@@ -189,10 +189,10 @@
     },
 
     { "type": "sectionTitle", "id": "age", "text": "12. Age" },
-    { "type": "paragraph", "text": "Loore is for people aged 18 and older. If you believe someone younger uses Loore, write to us and we delete the account." },
+    { "type": "paragraph", "text": "Loore is for people aged 18 and older. If you believe someone younger uses Loore, write to us. We look into it, and if we find that the person is under 18, we close the account and delete its data." },
 
     { "type": "sectionTitle", "id": "changes", "text": "13. Changes to this policy" },
-    { "type": "paragraph", "text": "When we change this policy in a way that matters, we tell you in Loore. The date below shows the last change." },
+    { "type": "paragraph", "text": "When we change how your data is handled, we tell you in Loore before the change applies. A correction of wording that changes nothing for you is made without a notice. The date below shows the last change." },
 
     { "type": "rule" },
     { "type": "footnote", "text": "*Privacy Policy, version 1.0. Last updated: [EFFECTIVE DATE].*" }
