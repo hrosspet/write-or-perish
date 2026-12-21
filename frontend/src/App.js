@@ -159,6 +159,17 @@ function RootRoute() {
   return <HomePage />;
 }
 
+// Where the terms dialog stands while the changelog is asked for before
+// it (A.226): its dimmed backdrop, without the dialog, over everything.
+const BEFORE_TERMS_COVER = {
+  position: "fixed",
+  top: 0, left: 0, right: 0, bottom: 0,
+  backgroundColor: "rgba(0, 0, 0, 0.7)",
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  zIndex: 10000,
+};
+
 function App() {
   const [showNewEntry, setShowNewEntry] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -200,8 +211,14 @@ function App() {
   // dialog that starts the period instead (useFreePeriodGate).
   const freePeriod = useFreePeriodGate(user, setUser, showTerms);
   const quiet = noSubscription || freePeriod.notStarted;
-  const [updates, clearUpdates] = useSessionUpdates(
+  const [updates, clearUpdates, waitingBeforeTerms] = useSessionUpdates(
     quiet ? null : user, pathname);
+  // Before the terms (A.226; Peter, 2026-12-21): unread changelog sections
+  // first, in place of the terms dialog, which follows however they are
+  // closed. Until the ask for them answers, a plain cover stands there
+  // instead of either dialog. Either way nothing of the app can be used.
+  const changelogBeforeTerms = showTerms && !!(updates && updates.beforeTerms);
+  const termsWait = showTerms && (changelogBeforeTerms || !!waitingBeforeTerms);
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
@@ -358,11 +375,20 @@ function App() {
         <SearchModal scope={searchScope} onClose={() => setShowSearch(false)} onOpenNode={openThread} />
       )}
 
+      {/* Before the terms: the changelog, or the cover while it is asked
+          for (A.226). Not over the pages the Terms dialog leaves alone. */}
+      {changelogBeforeTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
+        <UpdatesModal data={updates} onClose={clearUpdates} overTerms />
+      )}
+      {termsWait && !changelogBeforeTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
+        <div data-testid="before-terms-cover" style={BEFORE_TERMS_COVER} />
+      )}
+
       {/* Render the Terms Modal if the user hasn't accepted the terms yet.
           Not over the pages of an account deletion started from the dialog
           (#440), so a person who doesn't accept can confirm it from the
           emailed link (/terms and /privacy are rendered above). */}
-      {showTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
+      {showTerms && !termsWait && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });

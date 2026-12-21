@@ -109,8 +109,15 @@ final class AppState {
     var subscriptionBannerMessage: String?
     /// Unread dev updates to show in the Updates sheet (fetched once per launch).
     var pendingUpdates: UpdatesPayload?
+    /// The sheet holds changelog sections asked for before the terms (A.226):
+    /// it shows over the Terms screen, which is there when it closes.
+    private(set) var updatesBeforeTerms = false
 
     private var updatesFetched = false
+    private var changelogBeforeTermsFetched = false
+    /// Sections shown before the terms this launch: the ask after them leaves
+    /// them out ("Later" brings one back at a later launch).
+    private var changelogShownBeforeTerms: Set<String> = []
     #if DEBUG
     private var launchRouteHandled = false
     #endif
@@ -465,16 +472,51 @@ final class AppState {
     }
 
     /// Once per launch, when approved and the terms are current: `GET /api/updates`.
+    /// Before the terms, the changelog only (`fetchChangelogBeforeTerms`).
     func fetchUpdatesIfNeeded() {
-        guard let user, user.approved, !user.notLetIn, user.termsUpToDate, !updatesFetched else { return }
+        guard let user, user.approved, !user.notLetIn, !updatesFetched else { return }
         #if DEBUG
         if launch.skipUpdates { return }
         #endif
+        guard user.termsUpToDate else {
+            fetchChangelogBeforeTerms(user)
+            return
+        }
         updatesFetched = true
         Task {
-            guard let payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
-            if !payload.isEmpty { self.pendingUpdates = payload }
+            guard var payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
+            let shown = changelogShownBeforeTerms
+            payload.changelog.removeAll { shown.contains($0.id) }
+            if !payload.isEmpty {
+                self.updatesBeforeTerms = false
+                self.pendingUpdates = payload
+            }
         }
+    }
+
+    /// Before the terms (A.226; Peter, 2026-12-21; the web's `useSessionUpdates`):
+    /// once per launch, the unread changelog sections, shown in the Updates sheet
+    /// over the Terms screen, so an announcement that explains new terms comes
+    /// first. Only the changelog: notifications and polls wait for the terms (a
+    /// poll's "Draft with AI" is a model call). Not for a blocked account.
+    private func fetchChangelogBeforeTerms(_ user: CurrentUser) {
+        guard !user.accountBlocked, !changelogBeforeTermsFetched else { return }
+        changelogBeforeTermsFetched = true
+        Task {
+            guard let payload: UpdatesPayload = try? await api.get(APIPath.updates) else { return }
+            // Accepted meanwhile: the ask after the terms has everything.
+            guard self.needsTerms, !self.updatesFetched, !payload.changelog.isEmpty else { return }
+            self.changelogShownBeforeTerms = Set(payload.changelog.map(\.id))
+            self.updatesBeforeTerms = true
+            self.pendingUpdates = UpdatesPayload(changelog: payload.changelog)
+        }
+    }
+
+    /// The Updates sheet closed, however: before the terms, the Terms screen is
+    /// what is left.
+    func updatesClosed() {
+        pendingUpdates = nil
+        updatesBeforeTerms = false
     }
 
     private func openLaunchRouteIfReady() {
@@ -648,6 +690,8 @@ final class AppState {
         pendingLandingPath = landing
         phase = .launching
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = []
         await loadUser()
     }
 
@@ -760,7 +804,10 @@ final class AppState {
         SpendCap.liftsOn = nil
         SpendCap.freePeriodMessage = nil
         pendingUpdates = nil
+        updatesBeforeTerms = false
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = []
         gleanWaitingTask?.cancel()
         gleanWaitingTask = nil
         gleanWaiting = nil
