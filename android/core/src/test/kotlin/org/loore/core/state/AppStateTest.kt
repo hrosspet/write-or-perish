@@ -385,6 +385,30 @@ class AppStateTest {
     }
 
     @Test
+    fun aSignOutForgetsTheAskBeforeTheTermsAndTheNextSignInAsksAgain() = runBlocking {
+        app.skipUpdates = false
+        signInCookie()
+        var fetched = 0
+        serveUpdates({ false }, onUpdates = { fetched += 1 })
+        app.start()
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertTrue(app.updatesBeforeTerms.value)
+
+        // Signed out with the sheet still open: nothing of it stays.
+        app.signOutLocally()
+        assertNull(app.pendingUpdates.value)
+        assertFalse(app.updatesBeforeTerms.value)
+
+        // The next sign-in (perhaps another account) is asked again, and sees the section again.
+        signInCookie()
+        app.signInCompleted()
+        assertTrue(eventually { app.pendingUpdates.value != null })
+        assertEquals(2, fetched)
+        assertTrue(app.updatesBeforeTerms.value)
+        assertEquals(listOf("beta-starts"), app.pendingUpdates.value?.changelog?.map { it.id })
+    }
+
+    @Test
     fun aBlockedOrWaitingAccountIsNotAskedBeforeTheTerms() = runBlocking {
         app.skipUpdates = false
         signInCookie()

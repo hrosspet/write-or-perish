@@ -566,6 +566,8 @@ class AppState(
         pendingLandingPath = landing
         _phase.value = Phase.Launching
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         loadUser()
     }
 
@@ -670,7 +672,10 @@ class AppState(
         sharedLink.value = null
         stacksBeforeProcessEnded = null
         pendingUpdates.value = null
+        updatesBeforeTerms.value = false
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
         profileWatcher.stop()
         router.reset()
