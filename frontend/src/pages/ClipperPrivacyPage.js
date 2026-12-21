@@ -1,6 +1,5 @@
 import React, { useEffect } from 'react';
-import PublicTextPage from '../components/PublicTextPage';
-import { termsSectionTitleStyle, termsTextStyle } from '../components/TermsText';
+import PublicTextPage, { termsSectionTitleStyle, termsTextStyle } from '../components/PublicTextPage';
 import clipperPrivacy, { CONTACT_EMAIL } from '../legal/clipperPrivacy';
 
 // The contact address and addresses on loore.org, inside a block of text.

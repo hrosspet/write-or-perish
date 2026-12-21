@@ -43,6 +43,9 @@ import backend.models as _real_backend_models  # noqa: E402
 
 WAITING = "Your account is not approved. Please wait for approval."
 HOLD = 20
+# Accepting the Terms names the version shown (#440); routes/terms.
+# CURRENT_TERMS_VERSION, which test_terms_version.py ties to terms.json.
+_ACCEPT = {"version": "3.0"}
 
 
 def _affected(k):
@@ -266,11 +269,11 @@ class TestTheNextAccountWaits:
         first = _add(username="twentieth")
         c = _client(real_app, first)
         _me(c)
-        assert c.post("/api/terms/accept").status_code == 200
+        assert c.post("/api/terms/accept", json=_ACCEPT).status_code == 200
         second = _add(username="twentyfirst")
         c = _client(real_app, second)
         _me(c)
-        assert c.post("/api/terms/accept").status_code == 200
+        assert c.post("/api/terms/accept", json=_ACCEPT).status_code == 200
         # Let in: the information email. Waiting: the approval request.
         assert told == ["twentieth"]
         assert asked == ["twentyfirst"]
