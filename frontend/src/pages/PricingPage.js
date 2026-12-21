@@ -76,6 +76,13 @@ const cardStyle = {
   borderRadius: '12px', padding: 'clamp(1.35rem, 4vw, 1.75rem)',
 };
 
+// Supporter glows slightly, with the glow of the Home page's cards
+// (Peter, 2026-12-21): always on, since this card has no hover action.
+const supporterCardStyle = {
+  ...cardStyle, borderColor: 'var(--accent-glow)',
+  boxShadow: '0 0 40px var(--accent-glow)',
+};
+
 const levelNameStyle = {
   fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.75rem',
   lineHeight: 1.2, margin: '0 0 0.4rem', color: 'var(--text-primary)',
@@ -233,7 +240,8 @@ function LevelCard({ level, amountCents, currency, first }) {
   // free days and the subscribe page's sentence on the models).
   const testId = level === 'standard' ? 'pricing-includes' : `pricing-list-${level}`;
   return (
-    <section className="loore-pricing-card" style={cardStyle}
+    <section className="loore-pricing-card"
+      style={level === 'supporter' ? supporterCardStyle : cardStyle}
       aria-labelledby={`pricing-${level}`} data-testid={`pricing-card-${level}`}>
       <h2 id={`pricing-${level}`} className="loore-pricing-name" style={levelNameStyle}>
         {LEVEL_NAMES[level] || level}
