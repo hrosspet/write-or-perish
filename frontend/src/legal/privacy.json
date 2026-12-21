@@ -58,7 +58,7 @@
         "embeddings;",
         "metadata, such as dates, privacy settings and which entry replies to which;",
         "your email address, username and X handle;",
-        "a few short texts: the titles, links and authors of saved references, the titles of your prompts, the headings of text read aloud (kept so the player can list its chapters), and the words the AI searched for while replying;",
+        "a few short texts: the titles, links and authors of saved references, the headings of text read aloud (kept so the player can list its chapters), and the words the AI searched for while replying;",
         "an X archive you are importing, for up to 24 hours, until you confirm the import."
       ]
     },
