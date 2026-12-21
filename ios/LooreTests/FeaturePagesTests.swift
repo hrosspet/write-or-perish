@@ -341,6 +341,11 @@ final class AccountModelTests: StubbedAppTestCase {
                        "Loore can start from them. Your tweets come into your account as private entries that only "
                        + "you can read, and Loore drafts your profile from them. Should Loore fill your account with "
                        + "them?")
+        // The tweets alone into an account with a profile (Peter, 2026-12-15).
+        XCTAssertEqual(PrefillText.body(PrefillOffer(state: "ask", kind: "tweets", hasProfile: true)),
+                       "Loore can start from them. Your tweets come into your account as private entries that only "
+                       + "you can read. Loore takes them into account when it next updates your profile. Should "
+                       + "Loore fill your account with them?")
         XCTAssertEqual(PrefillText.accountLabel, "Fill your account from your tweets")
         XCTAssertEqual(PrefillText.refused("nothing_found"),
                        "Loore did not find your tweets in the Community Archive. To bring them in, upload your X "
@@ -598,6 +603,19 @@ final class StartingPointTests: StubbedAppTestCase {
         let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertTrue(shown)
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        // Decided while the Terms (or another modal) are showing: not marked, server not told.
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(calls.contains("POST /api/dashboard/empty-notice"))
+        // Presented: marked and told, once.
+        EmptyAccountNotice.present(app, defaults: defaults)
+        EmptyAccountNotice.present(app, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/empty-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(calls.filter { $0 == "POST /api/dashboard/empty-notice" }.count, 1)
         let again = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertFalse(again, "once")
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")
@@ -649,6 +667,75 @@ final class StartingPointTests: StubbedAppTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
+    }
+
+    /// Peter, 17 December 2026: "the card's text is good, but it should be a
+    /// modal". The dialog keeps the card's words (its title and its text),
+    /// offers Import and Not now, and waits while another modal of the app is
+    /// on screen: the Terms, the Updates sheet, a web page's sheet.
+    func testTheEmptyNoticeDialogKeepsTheWordsAndWaitsForOtherModals() throws {
+        XCTAssertEqual(PrefillText.emptyNoticeTitle, "Your Loore is new and empty.")
+        XCTAssertEqual(PrefillText.emptyNoticeBody,
+                       "You can bring what you have already written: an export of your ChatGPT or Claude "
+                       + "conversations, your X archive, or notes as Markdown, Word or PDF.")
+        XCTAssertEqual(PrefillText.emptyNotice, PrefillText.emptyNoticeTitle + " " + PrefillText.emptyNoticeBody)
+        XCTAssertEqual(PrefillText.emptyNoticeLink, "Import")
+        XCTAssertEqual(PrefillText.emptyNoticeNotNow, "Not now")
+
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = nil
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app), "nothing else on screen")
+        try signIn(["approved": true, "terms_up_to_date": false, "empty_account_notice": true])
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Terms first")
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = UpdatesPayload()
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Updates sheet first")
+        app.pendingUpdates = nil
+        app.router.presentedWeb = WebPresentation(url: URL(string: "https://loore.test/terms")!, kind: .safari)
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "a web page's sheet first")
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app))
+    }
+
+    /// Peter, 2026-12-15: a prepared account whose owner got no letter is told
+    /// once on Home; the words are the web's (PreparedAccountNotice.test.js).
+    func testThePreparedNoticeHasTheWebsWords() {
+        let rest = "so that you begin with your own words. Only you can read them. If you do not want them, "
+            + "\"Delete all my content\" on the Account page removes them."
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice(profile: true, intentions: true)),
+                       "Loore started your account from your public tweets and drafted a profile and a list of "
+                       + "intentions from them, " + rest)
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice(profile: true)),
+                       "Loore started your account from your public tweets and drafted a profile from them, " + rest)
+        XCTAssertEqual(PrefillText.preparedNotice(PreparedNotice()),
+                       "Loore started your account from your public tweets, " + rest)
+        XCTAssertEqual(PrefillText.preparedLink, "Account")
+        XCTAssertEqual(PrefillText.preparedDismiss, "Got it")
+    }
+
+    /// The user carries the notice; Home shows it once on this phone, and the
+    /// server is told.
+    func testThePreparedNoticeShowsOnceAndTellsTheServer() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PreparedNoticeTests"))
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
+        try signIn(["approved": true, "prepared_account_notice": ["profile": true, "intentions": false]])
+        XCTAssertEqual(app.user?.preparedAccountNotice, PreparedNotice(profile: true, intentions: false))
+        XCTAssertEqual(PreparedAccountNotice.shows(app, defaults: defaults), PreparedNotice(profile: true))
+        XCTAssertTrue(PreparedAccountNotice.seenHere(5, defaults: defaults))
+        XCTAssertFalse(PreparedAccountNotice.seenHere(8, defaults: defaults))
+        XCTAssertNil(PreparedAccountNotice.shows(app, defaults: defaults), "once")
+        try signIn(["approved": true])
+        XCTAssertNil(app.user?.preparedAccountNotice)
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
+        XCTAssertNil(PreparedAccountNotice.shows(app, defaults: defaults), "the server does not say so")
+        StubURLProtocol.install { _ in .json(200, #"{"user":{"id":5,"username":"seowriter","approved":true}}"#) }
+        PreparedAccountNotice.tellServer(app)
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/prepared-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(calls.contains("POST /api/dashboard/prepared-notice"))
+        defaults.removePersistentDomain(forName: "PreparedNoticeTests")
     }
 
     func testTheTextIsTheWebsText() {
@@ -1391,7 +1478,8 @@ final class ImportTests: StubbedAppTestCase {
         StubURLProtocol.install { _ in
             .json(200, #"{"files":[{"name":"a.md"}],"total_files":1,"total_tokens":2,"total_size":6,"errors":[]}"#)
         }
-        let file = dir.appendingPathComponent("a.md")
+        // A zip of notes: one document is imported without the dialog.
+        let file = dir.appendingPathComponent("a.zip")
         try Data("# a".utf8).write(to: file)
         await model.picked(file, kind: .markdown)
         XCTAssertNotNil(model.analysis)

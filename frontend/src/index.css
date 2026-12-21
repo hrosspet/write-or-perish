@@ -1755,6 +1755,36 @@ a.records-header-link:focus-visible {
   .records-header-name { font-size: 1.75rem !important; }
   .records-header-names { gap: 1.25rem !important; }
 }
+/* References only (RecordsHeader's `help`): the "?" beside the title
+   takes 20px (measured with the 24px it took with its circle), so the
+   names get smaller sooner there, and once more on the narrowest phones
+   (measured in Chrome, RecordsHeader.js). */
+@media (max-width: 371px) {
+  .records-header-names-help .records-header-name { font-size: 1.75rem !important; }
+  .records-header-names.records-header-names-help { gap: 1.25rem !important; }
+}
+@media (max-width: 341px) {
+  .records-header-names-help .records-header-name { font-size: 1.5rem !important; }
+  .records-header-names.records-header-names-help { gap: 1rem !important; }
+}
+
+/* The "?" beside the References title (HelpPopover.js): a plain mark in
+   the muted text colour, brighter on hover, on keyboard focus and while
+   open (inline), as the other name in the header is; the focus ring only
+   for the keyboard, drawn inside the target so it stays off the title. */
+.help-popover-button:hover,
+.help-popover-button:focus-visible {
+  color: var(--text-primary) !important;
+}
+.help-popover-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.help-popover a:focus-visible,
+.new-token-dialog button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* Keyboard focus in the Save a reference dialog (SaveReferenceModal.js)
    and on the dialogs' close button (NodeFormModal.js): the global rule
@@ -1796,12 +1826,15 @@ a.records-header-link:focus-visible {
   outline-offset: 2px;
 }
 
-/* The dialog that starts the free period (#849, FreePeriodDialog.js): a
-   short fade, none with reduced motion. */
-.loore-free-period-veil {
+/* The dialog that starts the free period (#849, FreePeriodDialog.js), and
+   Home's empty-account dialog in its look (EmptyAccountNotice.js): a short
+   fade, none with reduced motion. */
+.loore-free-period-veil,
+.loore-empty-notice-veil {
   animation: looreFreePeriodIn 180ms ease-out;
 }
-.loore-free-period-card {
+.loore-free-period-card,
+.loore-empty-notice-card {
   animation: looreFreePeriodCardIn 220ms ease-out;
 }
 @keyframes looreFreePeriodIn {
@@ -1814,9 +1847,18 @@ a.records-header-link:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .loore-free-period-veil,
-  .loore-free-period-card {
+  .loore-free-period-card,
+  .loore-empty-notice-veil,
+  .loore-empty-notice-card {
     animation: none;
   }
+}
+/* The empty-account dialog's two choices: the app's accent focus ring (as
+   .loore-text-button's), not the browser's own, on the first one it focuses. */
+.loore-empty-notice-card a:focus-visible,
+.loore-empty-notice-card button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* The dialog's "See pricing": a quiet underlined link in the text's own
    colour, the same visited or not, with a visible keyboard focus. */
@@ -1846,4 +1888,91 @@ a.records-header-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 2px;
+}
+/* Its levels as cards (Peter, 2026-12-18): one under the other on a
+   narrow screen; side by side from 720px for two levels and from 960px
+   for three. Side by side, the cards share the rows of the grid
+   (subgrid): name, line, price, tax note, lead line, checklist. So the
+   prices stand on one baseline, the checklists start at the same height
+   and the cards are equally tall. Only the last row grows: a list without
+   a lead line (Standard's) starts in the lead line's row and stretches
+   the last row, never the lead line's. A browser without subgrid lays
+   each card out on its own. */
+/* Standard's free-days item: a small "1" as an upper index after its
+   words, a button that opens the note's card (LinkPreviews). */
+.loore-pricing-note-mark {
+  font-size: 0.7em;
+  line-height: 1;
+  vertical-align: top;
+  position: relative;
+  top: -0.15em;
+  margin-left: 0.1em;
+}
+.loore-pricing-note,
+.loore-pricing-note:hover,
+.loore-pricing-note:active {
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 0.15em 0.35em;
+  font: inherit;
+  line-height: 1;
+  color: var(--accent);
+  cursor: default;
+  text-decoration: none;
+}
+/* A larger area to tap than the mark itself (about 36px square), without
+   changing how it looks. */
+.loore-pricing-note {
+  position: relative;
+}
+.loore-pricing-note::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+.loore-pricing-note:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.loore-pricing-levels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.loore-pricing-name { grid-row: 1; }
+.loore-pricing-line { grid-row: 2; }
+.loore-pricing-price { grid-row: 3; }
+.loore-pricing-tax { grid-row: 4; }
+.loore-pricing-lead { grid-row: 5; }
+.loore-pricing-list { grid-row: 6; }
+.loore-pricing-list--from-lead { grid-row: 5 / span 2; }
+@media (min-width: 720px) {
+  .loore-pricing-levels[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto) 1fr;
+    row-gap: 0;
+    column-gap: 1.25rem;
+  }
+  .loore-pricing-levels[data-count="2"] > .loore-pricing-card {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    align-content: start;
+  }
+}
+@media (min-width: 960px) {
+  .loore-pricing-levels[data-count="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto) 1fr;
+    row-gap: 0;
+    column-gap: 1.25rem;
+  }
+  .loore-pricing-levels[data-count="3"] > .loore-pricing-card {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    align-content: start;
+  }
 }

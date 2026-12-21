@@ -2,6 +2,7 @@ package org.loore.app.feature.log
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,10 +43,19 @@ enum class Records(val title: String, val tag: String) {
  * right [trailing] (Search and the plus), centred on the names. One
  * composable, so the two headers cannot drift apart. Below 300 dp of width
  * the names and their gap get smaller, as the web's below a 360 px phone, so
- * Search and the plus stay in the row.
+ * Search and the plus stay in the row. [info] goes right after the current
+ * name: References' "?" (Peter, 2026-12-16: "the explanation should show
+ * only when References are open"); the Log passes none, and its header is
+ * as before.
  */
 @Composable
-fun RecordsHeader(app: AppState, current: Records, modifier: Modifier = Modifier, trailing: @Composable () -> Unit) {
+fun RecordsHeader(
+    app: AppState,
+    current: Records,
+    modifier: Modifier = Modifier,
+    info: (@Composable () -> Unit)? = null,
+    trailing: @Composable () -> Unit,
+) {
     val c = Loore.colors
     val rule = c.accent.copy(alpha = 0.5f)
     // The rule hangs 10 dp below the current name (drawn, not laid out, so Search and the plus centre on
@@ -61,16 +71,28 @@ fun RecordsHeader(app: AppState, current: Records, modifier: Modifier = Modifier
             ) {
                 Records.entries.forEach { r ->
                     if (r == current) {
-                        Text(
-                            r.title, style = style, color = c.textPrimary, maxLines = 1, softWrap = false,
-                            modifier = Modifier
-                                .drawBehind {
-                                    // The rule runs the width of the current name.
-                                    drawRect(rule, Offset(0f, size.height + 10.dp.toPx()), Size(size.width, 1.dp.toPx()))
-                                }
-                                .semantics { heading(); selected = true }
-                                .testTag(r.tag),
-                        )
+                        val name = @Composable {
+                            Text(
+                                r.title, style = style, color = c.textPrimary, maxLines = 1, softWrap = false,
+                                modifier = Modifier
+                                    .drawBehind {
+                                        // The rule runs the width of the current name.
+                                        drawRect(rule, Offset(0f, size.height + 10.dp.toPx()), Size(size.width, 1.dp.toPx()))
+                                    }
+                                    .semantics { heading(); selected = true }
+                                    .testTag(r.tag),
+                            )
+                        }
+                        if (info == null) {
+                            name()
+                        } else {
+                            // The plain "?" sits on the name's baseline, close after it, as a character would
+                            // (web, iPhone; 2026-12-17, when it lost its ring).
+                            Row {
+                                Box(Modifier.alignByBaseline()) { name() }
+                                Box(Modifier.alignByBaseline()) { info() }
+                            }
+                        }
                     } else {
                         Text(
                             r.title, style = style, color = c.textMuted, maxLines = 1, softWrap = false,

@@ -5019,8 +5019,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             news_step_one_done = False
             if needs_news:
                 news_user = User.query.get(user_id)
-                if not news_glean.news_turn_allowed(news_user, news_node):
-                    raise UserMessageError(news_glean.NEWS_DENIED_MESSAGE)
+                if not news_glean.news_turn_allowed(news_user, news_node,
+                                                    source=news_source):
+                    raise UserMessageError(
+                        world_risks.DENIED_MESSAGE if is_world_risks
+                        else news_glean.NEWS_DENIED_MESSAGE)
                 if is_world_risks and not world_risks.available(news_user):
                     raise UserMessageError(world_risks.DENIED_MESSAGE)
                 gleaned = news_glean.gleaned_news_ids(
@@ -5707,11 +5710,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 from backend.utils.cost import calculate_llm_cost_microdollars
                 estimate += calculate_llm_cost_microdollars(
                     model_id, budget or 0, 2000) / 1e6
+                # Every ceiling of the account (a trial's or a free
+                # period's too, not only the month's or the period's).
                 if _capped(user_id) or not news_glean.scoring_fits_spend_limit(
                         User.query.get(user_id), flask_app.config, estimate):
                     raise UserMessageError(
-                        "This glean would go over your monthly AI spend "
-                        "limit.")
+                        "This glean would go over your AI spend limit.")
                 logger.info("Node %s: news scoring, %d batches of %d, "
                             "estimated $%.4f with step 2", llm_node_id,
                             batches, batch, estimate)

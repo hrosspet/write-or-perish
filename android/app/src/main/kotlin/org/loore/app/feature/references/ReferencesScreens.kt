@@ -2,6 +2,7 @@ package org.loore.app.feature.references
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,12 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,17 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import org.loore.core.feature.ReferencesCopy
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.loore.app.designsystem.ButtonKind
 import org.loore.app.designsystem.ChoiceButton
@@ -53,12 +52,18 @@ import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.importdata.ExternalImportCards
+import org.loore.app.feature.importdata.ExternalImportOverlays
+import org.loore.app.feature.importdata.rememberBookmarksPicker
+import org.loore.app.feature.importdata.rememberImportReferences
 import org.loore.app.feature.log.BubbleAction
 import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
 import org.loore.app.state.rememberKept
+import org.loore.app.state.rememberKeptState
 import org.loore.core.feature.ExternalItem
 import org.loore.core.feature.ReferenceModel
+import org.loore.core.feature.ReferencesCopy
 import org.loore.core.feature.ReferencesModel
 import org.loore.core.feature.SaveFollowUp
 import org.loore.core.feature.SaveLinkCopy
@@ -69,16 +74,20 @@ import org.loore.core.text.LooreDateFormat
 
 /**
  * References (port of `ReferencesView.swift`, web `ReferencesPage`): saved
- * references as cards, paged; a card opens its page. The header has Search
- * (references only) and the plus that opens "Save a reference" (Peter,
- * 2026-12-11); a save puts its card on top, or scrolls to or opens one saved
- * before. Under the intro, "Add from other sources" holds the Community
- * Archive, X bookmarks and the clipper (#870; the Import page until
- * 2026-12-10): open when there are no references yet or when [anchor] asks
- * for one of its cards (`sources`, `x-bookmarks`, `clipper`), else closed
- * so the list stays near the top. A link shared into the app opens the
- * sheet with the field filled; `#pdf` opens it too (Import's PDF sentence). The list and the sheet are kept for the
- * sign-in session, so a rotation keeps a typed link and a save answers
+ * references as cards, paged; a card opens its page. The header has the "?"
+ * beside the name, which shows what a reference is (Peter, 2026-12-16; the
+ * intro was a paragraph on the page until then), Search (references only)
+ * and the plus that opens "Save a reference" (Peter, 2026-12-11); a save puts
+ * its card on top, or scrolls to or opens one saved before. The sheet's "Add
+ * from other sources" holds the PDF part and the Community Archive, X
+ * bookmarks and share sheet cards (#870, on this screen until 2026-12-16):
+ * closed when the plus opens the sheet, open at its part when [anchor] asks
+ * for one (`sources`, `x-bookmarks`, `clipper`, `pdf`; once per arrival) or
+ * the empty list's links are used. The cards' state is this screen's, not
+ * the sheet's: closing the sheet stops no fetch or sync, and what they open
+ * over the sheet stays ([ExternalImportOverlays]). A link shared into the app
+ * opens the sheet with the field filled. The list and the sheet are kept for
+ * the sign-in session, so a rotation keeps a typed link and a save answers
  * into the same list.
  */
 @Composable
@@ -98,50 +107,33 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
         val search = rememberKept("references/search") { s -> org.loore.core.feature.SearchModel(app, s, external = true) }
         org.loore.app.feature.search.SearchSheet(app, search, onOpenNode = { app.open(AppRoute.Thread(it)) }) { searching = false }
     }
-    // "Add from other sources": null until the first page is in; then open with no references or when the
-    // address asks for a source, and after that only the person opens or closes it (web `sourcesOpen`).
-    val wantsSources = anchor in ReferencesCopy.SOURCE_ANCHORS
-    var sourcesOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(state.loading, state.error) {
-        if (sourcesOpen == null && !state.loading && state.error == null) sourcesOpen = state.items.isEmpty() || wantsSources
-    }
-    val open = sourcesOpen ?: wantsSources
-    // The anchor's card (x-bookmarks, clipper) inside the section, once laid out: scrolled to once per visit.
-    val cards = remember { mutableMapOf<String, androidx.compose.ui.layout.LayoutCoordinates>() }
-    var section by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-    var anchorShown by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    // Not while the first page loads: the section and its cards are not in the list yet.
-    LaunchedEffect(open, anchor, state.loading) {
-        if (state.loading || !open || anchorShown || !wantsSources) return@LaunchedEffect
-        kotlinx.coroutines.delay(500)
-        val sectionIndex = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "sources" }?.index ?: 2
-        val box = section
-        val card = cards[anchor]
-        val offset = if (box != null && card != null && box.isAttached && card.isAttached) {
-            box.localPositionOf(card, androidx.compose.ui.geometry.Offset.Zero).y.toInt()
-        } else {
-            0
-        }
-        list.animateScrollToItem(sectionIndex, offset)
-        anchorShown = true
+    // The source cards' state, held here and shown in the sheet: a fetch, a sync or an import goes on, and
+    // keeps its line, when the sheet closes; Connect X and the bookmarks picker belong to the screen too.
+    val sources = rememberImportReferences(app)
+    val sourcesState by sources.state.collectAsState()
+    var connectingX by rememberKeptState("import/connectingX") { false }
+    val pickBookmarks = rememberBookmarksPicker(sources)
+    // "Import as entries" and the Community Archive help's link leave References: the sheet closes first.
+    val toOwnTweets = {
+        save.close()
+        app.open(AppRoute.ImportData("own-tweets"))
     }
     LaunchedEffect(model) { model.fetch(1) }
     // New references from a source (an archive fetch, an X sync, a bookmarks file): the newest page again.
-    val sources = rememberKept("import/references") { s ->
-        org.loore.core.feature.ImportReferencesModel(app, s, org.loore.app.feature.importdata.importWorkRoot(context))
-    }
-    val total = sources.state.collectAsState().value.total
+    val total = sourcesState.total
     var lastTotal by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(total) {
         if (lastTotal != null && lastTotal != total) model.refresh()
         lastTotal = total
     }
-    // `/references#pdf` (Import's PDF sentence, web `PDF_ANCHOR`): Save a reference opens, with its PDF part; once per visit.
-    var pdfAsked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // An arrival for a source or the PDF part (Account's "References page", Import's own tweets card and PDF
+    // sentence, X notices, the X connect's return): the sheet with "Add from other sources" open at that
+    // part; once per arrival, not again on coming back to this screen.
+    var anchorUsed by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(anchor) {
-        if (anchor != "pdf" || pdfAsked) return@LaunchedEffect
-        pdfAsked = true
-        save.open()
+        if (anchorUsed || !ReferencesCopy.opensSources(anchor)) return@LaunchedEffect
+        anchorUsed = true
+        save.openSources(anchor)
     }
     // A link shared from another app (web `?save=`): the sheet with the field filled; nothing is saved before Save.
     val shared by app.sharedLink.collectAsState()
@@ -151,7 +143,7 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
         save.open(link)
     }
     // After a save: the new card on top, a card saved before scrolled to, or its page opened.
-    // The cards follow the header, the intro and the sources ([FIRST_CARD]).
+    // The cards follow the header ([FIRST_CARD]).
     LaunchedEffect(saving.followUp) {
         when (val f = saving.followUp) {
             is SaveFollowUp.Reveal -> list.animateScrollToItem(FIRST_CARD)
@@ -178,8 +170,19 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
                 save.close()
                 app.open(AppRoute.Account("references"))
             },
-        )
+            holdOpen = sourcesState.newToken != null,
+        ) { onCardPlaced ->
+            ExternalImportCards(
+                app, sources,
+                onConnectX = { connectingX = true },
+                onPickBookmarks = pickBookmarks,
+                onOwnTweets = toOwnTweets,
+                onCardPlaced = onCardPlaced,
+            )
+        }
     }
+    // After the sheet, so each shows above it and stays when it closes.
+    ExternalImportOverlays(app, sources, connectingX, onConnectXEnded = { connectingX = false }, onOwnTweets = toOwnTweets)
     deleteTarget?.let { target ->
         LooreDialog(ReferencesModel.DELETE_TITLE, { deleteTarget = null }) {
             DialogBodyText(ReferencesModel.DELETE_BODY)
@@ -202,6 +205,8 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
             org.loore.app.feature.log.RecordsHeader(
                 app, org.loore.app.feature.log.Records.REFERENCES,
                 Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp),
+                // What a reference is, only here (not in the Log's header).
+                info = { ReferencesInfo(onImportPage = { app.open(AppRoute.ImportData()) }) },
             ) {
                 // Search and the same plus as the Log's, in the same places; both work in every state of the list.
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -219,34 +224,15 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
         when {
             state.loading -> item { LoadingLine("Loading references...") }
             state.error != null -> item { Text(state.error ?: "", style = LooreType.body, color = c.accent) }
-            else -> {
-                // What a reference is, and where the person's own writing goes (Peter, 2026-12-10).
-                item(key = "intro") {
-                    ReferencesLink(
-                        ReferencesCopy.INTRO_LEAD, ReferencesCopy.INTRO_LINK, ReferencesCopy.INTRO_TAIL, "references.intro",
-                        { app.open(AppRoute.ImportData()) }, c.textMuted,
-                        Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-                    )
-                }
-                if (state.items.isEmpty()) {
-                    item(key = "empty") {
-                        EmptyReferences(onSave = { save.open() }, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth())
-                    }
-                }
-                item(key = "sources") {
-                    Column(
-                        Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(bottom = 16.dp)
-                            .onGloballyPositioned { section = it }.testTag("references.sources"),
-                    ) {
-                        SourcesToggle(open) { sourcesOpen = !open }
-                        if (open) {
-                            org.loore.app.feature.importdata.ExternalImportSection(
-                                app, Modifier.padding(top = 12.dp),
-                                onCardPlaced = { key, coordinates -> cards[key] = coordinates },
-                            )
-                        }
-                    }
-                }
+            state.items.isEmpty() -> item(key = "empty") {
+                // Both links open the sheet with "Add from other sources" open, as the screen showed the sources
+                // open on an empty list; the second at its row.
+                EmptyReferences(
+                    onSave = { save.openSources() },
+                    onSources = { save.openSources("sources") },
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                    clipperInStore = app.user.collectAsState().value?.clipperWebStoreUrl?.isNotEmpty() == true,
+                )
             }
         }
         when {
@@ -272,46 +258,64 @@ fun ReferencesScreen(app: AppState, anchor: String? = null) {
     }
 }
 
-/** The list's index of the first card: after the header, the intro and "Add from other sources". */
-private const val FIRST_CARD = 3
+/** The list's index of the first card: after the header. */
+private const val FIRST_CARD = 1
 
-/** A line with one link in it (the intro's "Import page"). */
+/**
+ * The "?" beside the References heading (Peter, 2026-12-16: "move this text
+ * into a popup … Do it as it's done usually"): a tap opens what a reference
+ * is, word for word the page's old intro, in a menu anchored under the
+ * button; Back or a tap outside closes it, and its "Import page" opens
+ * Import. A plain "?" with no ring around it (Peter, 2026-12-17: "make the
+ * question mark icon subtler? No circle around it"), muted, in the primary
+ * text colour while the menu shows (web `HelpPopover`), in a 28 dp box,
+ * which keeps "Log", "References", Search and the plus in one row on a
+ * 360 dp phone; Compose widens the touch area of a target that small to
+ * 48 dp (as the cards' ⋮). The header puts its "?" on the name's baseline.
+ */
 @Composable
-private fun ReferencesLink(
-    lead: String, link: String, tail: String, tag: String, onLink: () -> Unit,
-    color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier,
-) {
+private fun ReferencesInfo(onImportPage: () -> Unit) {
     val c = Loore.colors
-    Text(
-        androidx.compose.ui.text.buildAnnotatedString {
-            append(lead)
-            withLink(
-                androidx.compose.ui.text.LinkAnnotation.Clickable(
-                    tag, androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = c.accent)),
-                ) { onLink() },
-            ) { append(link) }
-            append(tail)
-        },
-        style = LooreType.sans(15.2f).copy(lineHeight = 24.sp), color = color,
-        modifier = modifier.testTag(tag),
-    )
-}
-
-/** "Add from other sources" with its chevron, turned when open (web `sourcesToggleStyle`). */
-@Composable
-private fun SourcesToggle(open: Boolean, onToggle: () -> Unit) {
-    val c = Loore.colors
-    Row(
-        Modifier.clickable(role = Role.Button, onClick = onToggle).padding(vertical = 4.dp)
-            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.testTag("references.sourcesToggle"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        androidx.compose.material3.Icon(
-            org.loore.app.designsystem.LooreGlyphs.chevronRight, contentDescription = null, tint = c.textSecondary,
-            modifier = Modifier.size(12.dp).rotate(if (open) 90f else 0f),
-        )
-        Text(ReferencesCopy.SOURCES, style = LooreType.sans(15.2f), color = c.textSecondary)
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // The "?" keeps its size at every font scale, as an icon does.
+    // Smaller and lifted, as an upper index after the title (Peter, 2026-12-18).
+    val glyph = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toSp() }
+    Box {
+        Box(
+            Modifier.size(28.dp).clickable(role = Role.Button) { open = true }
+                .semantics { contentDescription = ReferencesCopy.INFO }.testTag("references.info"),
+            contentAlignment = Alignment.Center,
+        ) {
+            // TalkBack reads the button's name, not the "?" itself.
+            Text(
+                "?", style = LooreType.sans(12f).copy(fontSize = glyph),
+                color = if (open) c.textPrimary else c.textMuted,
+                modifier = Modifier.offset(y = (-9).dp).clearAndSetSemantics {},
+            )
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = c.bgCard,
+            modifier = Modifier.widthIn(max = 300.dp).testTag("references.infoMenu"),
+        ) {
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    append(ReferencesCopy.INTRO_LEAD)
+                    withLink(
+                        androidx.compose.ui.text.LinkAnnotation.Clickable(
+                            "import", androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = c.accent)),
+                        ) {
+                            open = false
+                            onImportPage()
+                        },
+                    ) { append(ReferencesCopy.INTRO_LINK) }
+                    append(ReferencesCopy.INTRO_TAIL)
+                },
+                style = LooreType.sans(15.2f).copy(lineHeight = 24.sp), color = c.textSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("references.intro"),
+            )
+        }
     }
 }
 

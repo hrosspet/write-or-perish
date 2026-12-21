@@ -16,8 +16,11 @@ struct HomeView: View {
         ScrollView {
             VStack(spacing: 0) {
                 Spacer(minLength: 24)
-                // A new account with no entries at all, once (A.202).
-                EmptyAccountNotice()
+                // An account Loore prepared ahead of its owner, whose owner got
+                // no letter: Loore started it from their tweets, once (Peter,
+                // 2026-12-15). Never together with the empty-account dialog
+                // (below): this one needs entries, that one none.
+                PreparedAccountNotice()
                 Text(greeting)
                     .font(LooreFont.serif(20, .light, relativeTo: .title3))
                     .foregroundStyle(LooreColor.textMuted)
@@ -49,6 +52,9 @@ struct HomeView: View {
         .loorePageBackground(glow: true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { greeting = LooreDateFormat.greeting() }
+        // A new account with no entries at all, once (A.202): a dialog over
+        // Home, after any other modal of the app.
+        .modifier(EmptyAccountNotice())
     }
 
     /// Without Glean: today's mode cards.

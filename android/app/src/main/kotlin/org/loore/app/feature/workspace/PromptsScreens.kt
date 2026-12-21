@@ -174,7 +174,7 @@ fun PromptDetailScreen(app: AppState, key: String, onLink: (String) -> Unit) {
     }
     val prompt = s.prompt
     if (showHistory && prompt != null) {
-        val source = remember(key) { model.historySource(prompt.title) }
+        val source = remember(key, prompt.editable) { model.historySource(prompt.title, prompt.editable) }
         VersionHistorySheet(app, source, onClose = { showHistory = false })
     }
 }

@@ -92,10 +92,12 @@ MSG_TOO_MANY_FILES = (
 FILE_IMPORT_LOCK_KEY = "loore:file_import:{user_id}"
 FILE_IMPORT_LOCK_TTL = 10 * 60
 
-# Analyzed formats that become one entry per chapter (see _file_parts).
+# Analyzed formats that were saved as one entry per chapter until
+# 2026-12-15 (_chapter_parts); since then every file is one entry
+# (_file_parts). A re-import still recognises the old chapters.
 CHAPTER_FORMATS = ("docx", "pdf")
-# Each chapter of an imported document is dated this long after the one
-# before it, which keeps the chain in order (_import_file_nodes).
+# Each chapter of a document imported before then was dated this long
+# after the one before it, which kept the chain in order.
 CHAPTER_STEP = timedelta(seconds=1)
 # The confirm step's answer to "Whose writing is this?" for a PDF.
 WHOSE_WRITING = ("mine", "someone_else")
@@ -107,8 +109,17 @@ WHOSE_WRITING = ("mine", "someone_else")
 PROVENANCE_ARCHIVE_UPLOAD = "archive_upload"  # the user's own export
 PROVENANCE_PREFILL_CA = "prefill_ca"          # Loore fetched, Community Archive
 PROVENANCE_PREFILL_X = "prefill_x"            # Loore fetched, X API
+# The person asked Loore to fetch their own tweets from the Community
+# Archive, by the X account they proved is theirs (A.184, utils/own_tweets).
+PROVENANCE_IMPORT_CA = "import_ca"
 PROVENANCES = (PROVENANCE_ARCHIVE_UPLOAD, PROVENANCE_PREFILL_CA,
-               PROVENANCE_PREFILL_X)
+               PROVENANCE_PREFILL_X, PROVENANCE_IMPORT_CA)
+# The imports a person starts with their own tweets: their own archive
+# upload, and their own tweets fetched from the Community Archive. Each
+# takes over a pre-fill's copy of a tweet it also holds (#662,
+# _claim_prefilled_tweets): the person's own input wins over the pre-fill.
+OWN_TWEET_IMPORT_PROVENANCES = (PROVENANCE_ARCHIVE_UPLOAD,
+                                PROVENANCE_IMPORT_CA)
 
 
 def approximate_token_count(text):
@@ -447,9 +458,10 @@ def _item_shape(parts):
     """The entries one imported item was saved as, worked out from its
     text: for each entry, its date's offset from the item's first entry
     and its token_count, as _import_file_nodes and
-    _add_imported_message_nodes write them. A message or Markdown file is
-    one part; a Word or PDF document one per chapter. Reads no stored
-    content: the text is the one this import brought."""
+    _add_imported_message_nodes write them. A message or a file is one
+    part; a Word or PDF document imported before 2026-12-15 one per
+    chapter (_chapter_parts). Reads no stored content: the text is the
+    one this import brought."""
     from backend.utils.node_split import PART_STEP, split_text_at_cap
     shape = []
     for k, part in enumerate(parts):
@@ -466,26 +478,32 @@ def _split_item_nodes(tip_ids, shapes=None):
     entries before the keyed one could not be proven, so only the keyed
     one is taken.
 
-    A Word or PDF document is saved as one entry per chapter, and an
-    entry or message above the per-entry cap as a chain of parts; the
+    An entry or message above the per-entry cap is saved as a chain of
+    parts (and a Word or PDF document imported before 2026-12-15 as one
+    entry per chapter); the
     dedup key sits on the last entry only. Every entry of such an item
     holds the same split_item token, so the item is exactly the entries
     of the tip's owner with the tip's token.
 
-    An item imported before the token existed is compared with
-    ``shapes[tip id]``: the entries the re-imported text is saved as
-    (_item_shape). Walking up from the keyed entry, every entry of that
-    shape must be found: a parent that is alive, has no key and no
-    token, the same author, owner, type and origin, is dated exactly the
-    shape's step earlier, and has the shape's token_count (unless the
-    user edited its text). If any step fails, no entry before the keyed
-    one is taken. A tip without a shape is taken alone. Reads no
-    content."""
+    An item imported before the token existed is compared with a shape:
+    the entries the re-imported text is saved as (_item_shape).
+    ``shapes[tip id]`` lists the shapes the text may have been saved in,
+    today's first (a Word or PDF document: one entry today, one per
+    chapter before 2026-12-15); the first whose last entry has the keyed
+    entry's token_count is the one compared, else the last (the oldest).
+    Walking up from the keyed entry, every entry of that shape must be
+    found: a parent that is alive, has no key and no token, the same
+    author, owner, type and origin, is dated exactly the shape's step
+    earlier, and has the shape's token_count (unless the user edited its
+    text). If any step fails, no entry before the keyed one is taken. A
+    tip without a shape, or whose shape is one entry, is taken alone.
+    Reads no content."""
     from backend.models import NodeVersion
     cols = (Node.id, Node.parent_id, Node.source_key, Node.split_item,
             Node.user_id, Node.human_owner_id, Node.node_type, Node.origin,
             Node.created_at, Node.deleted_at, Node.token_count)
-    shapes = shapes or {}
+    layouts = shapes or {}
+    shapes = {}
 
     def rows(column, values):
         values = list(values)
@@ -520,6 +538,12 @@ def _split_item_nodes(tip_ids, shapes=None):
             or (parent.token_count != shape[i - 1][1] and not was_edited))
 
     tips = rows(Node.id, {i for i in tip_ids if i is not None})
+    for tip in tips.values():
+        candidates = layouts.get(tip.id) or []
+        if candidates:
+            shapes[tip.id] = next(
+                (s for s in candidates if s[-1][1] == tip.token_count),
+                candidates[-1])
     item_of = {i: i for i in tips}
     by_token = {t.split_item: t for t in tips.values() if t.split_item}
     for r in rows(Node.split_item, by_token).values():
@@ -626,8 +650,10 @@ class _Matched:
     their items (#638). ``skip`` and ``restore`` take a keyed node's id
     and, for a file or message, the parts of the re-imported text, from
     which an item imported before split_item existed is checked
-    (_item_shape). ``apply`` runs before the commit and returns
-    ``updated``; ``partial`` keeps the items only partly updated."""
+    (_item_shape); ``older_parts``: the parts the same text was saved as
+    by an older import (a document's chapters, _chapter_parts). ``apply``
+    runs before the commit and returns ``updated``; ``partial`` keeps the
+    items only partly updated."""
 
     def __init__(self):
         self.skipped = []
@@ -635,19 +661,24 @@ class _Matched:
         self.shapes = {}
         self.partial = set()
 
-    def _shape(self, node_id, parts):
-        if node_id is not None and parts is not None:
-            shape = _item_shape(parts)
-            if len(shape) > 1:
-                self.shapes[node_id] = shape
+    def _shape(self, node_id, parts, older_parts=None):
+        if node_id is None or parts is None:
+            return
+        layouts = [_item_shape(parts)]
+        if older_parts is not None:
+            older = _item_shape(older_parts)
+            if older != layouts[0]:
+                layouts.append(older)
+        if any(len(shape) > 1 for shape in layouts):
+            self.shapes[node_id] = layouts
 
-    def skip(self, node_id, parts=None):
+    def skip(self, node_id, parts=None, older_parts=None):
         self.skipped.append(node_id)
-        self._shape(node_id, parts)
+        self._shape(node_id, parts, older_parts)
 
-    def restore(self, node_id, parts=None):
+    def restore(self, node_id, parts=None, older_parts=None):
         self.restored.append(node_id)
-        self._shape(node_id, parts)
+        self._shape(node_id, parts, older_parts)
 
     def apply(self, ai_usage, changes=None):
         kw = dict(changes=changes, shapes=self.shapes, partial=self.partial)
@@ -662,11 +693,16 @@ class _Matched:
         return bool(self.skipped or self.restored)
 
 
-def _claim_prefilled_tweets(user_id, uploaded, changes):
+def _claim_prefilled_tweets(user_id, uploaded, changes,
+                            provenance=PROVENANCE_ARCHIVE_UPLOAD):
     """The person's own archive upload holds tweets a pre-fill already
     brought in (#662): skipped as duplicates, they become the upload's
     (provenance archive_upload), since the person gave them to Loore
-    themselves; the user's own input wins over the pre-fill's. After a
+    themselves; the user's own input wins over the pre-fill's. The same
+    holds for the person's own import from the Community Archive (A.184,
+    *provenance* import_ca): they asked for their tweets as their writing,
+    and its copy is the archive's text of a tweet of the X account they
+    proved is theirs. After a
     no to the tweet seed this is what brings them back into what AI reads
     (utils/privacy.withheld_prefill_clauses), so each such tweet counts
     as an entry this import added when the import lets AI read it, and
@@ -687,6 +723,8 @@ def _claim_prefilled_tweets(user_id, uploaded, changes):
     from backend.utils.encryption import new_dek
     from backend.utils.privacy import (
         PREFILL_PROVENANCES, withheld_prefill_clauses)
+    if provenance not in OWN_TWEET_IMPORT_PROVENANCES:
+        raise ValueError(f"Not an own import: {provenance!r}")
     withheld = bool(withheld_prefill_clauses(user_id))
     ids = [i for i in uploaded if i is not None]
     was_withheld = set()
@@ -706,7 +744,7 @@ def _claim_prefilled_tweets(user_id, uploaded, changes):
             node.set_content(text, dek=dek)
             node.token_count = (token_count if token_count is not None
                                 else approximate_token_count(text))
-            node.provenance = PROVENANCE_ARCHIVE_UPLOAD
+            node.provenance = provenance
             if withheld:
                 was_withheld.add(node.id)
                 changes.entry_added(node.created_at, node.token_count)
@@ -714,11 +752,73 @@ def _claim_prefilled_tweets(user_id, uploaded, changes):
     return was_withheld
 
 
+def _take_over_prefill_copies(user_id, archive_texts, ai_usage, changes):
+    """The person's own Community Archive import (A.184) takes over the
+    account's pre-fill copies of its tweets, all of them, not only those
+    on the pages it read (the read stops where the account already holds
+    everything older; Peter's coordinator, 2026-12-11, under the rule that
+    the person's own input wins over the pre-fill's, #662).
+
+    Which: own_tweets.taken_over of own_tweets.prefill_copies: alive,
+    never edited (an edit wins, and the tweet stays the pre-fill's), and
+    either read by this import (*archive_texts*: {source_key: (text,
+    token_count)}, its own copy, which replaces the stored text) or from
+    the Community Archive pre-fill, whose text is the archive's already.
+    An X API copy it did not read keeps its pre-fill: its text is X's
+    API's, which never trains (#689).
+
+    Each becomes this import's (provenance import_ca) and takes its AI
+    usage. That provenance says nothing about replies: a copy taken over
+    without being read may come from a pre-fill made without them, so the
+    next fetch's read does not count on it (own_tweets.read_own_tweets
+    stops only at a held page with a held reply). After a no to the tweet seed it was left out of what AI reads
+    (utils/privacy.withheld_prefill_clauses), so it counts as an entry
+    this import added when the import lets AI read it; otherwise it counts
+    only when its AI usage moves into or out of what AI reads (#625).
+
+    Returns {node_id: whether its AI usage changed}."""
+    from backend.utils.encryption import new_dek
+    from backend.utils.own_tweets import prefill_copies, taken_over
+    from backend.utils.privacy import (
+        PREFILL_PROVENANCES, withheld_prefill_clauses)
+    copies = prefill_copies(user_id)
+    keys = taken_over(copies, set(archive_texts))
+    key_of = {copies[key][0]: key for key in keys}
+    withheld = bool(withheld_prefill_clauses(user_id))
+    ids = sorted(key_of)
+    result = {}
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start:start + 1000]
+        dek = None
+        for node in Node.query.filter(
+                Node.id.in_(chunk), Node.deleted_at.is_(None),
+                Node.provenance.in_(PREFILL_PROVENANCES)).all():
+            key = key_of[node.id]
+            if key in archive_texts:
+                text, token_count = archive_texts[key]
+                if node.privacy_level != "public" and dek is None:
+                    dek = new_dek()  # one KMS call per chunk; None when off
+                node.set_content(text, dek=dek)
+                node.token_count = token_count
+            node.provenance = PROVENANCE_IMPORT_CA
+            changed = node.ai_usage != ai_usage
+            if withheld:
+                changes.entry_added(node.created_at, node.token_count)
+            elif changed:
+                changes.setting_changed(node)
+            node.ai_usage = ai_usage
+            result[node.id] = changed
+        db.session.flush()
+    return result
+
+
 def _release_deleted_docx_key(file_data, source_key, key_index,
                               deleted_keys, on_deleted):
     """Re-importing a deleted Word document or PDF with "restore" is a new
-    import: the dedup key sits on the last node of its chapter chain, so
-    refilling that node would bring back only the last chapter. The
+    import: the dedup key sits on the last node of its chain (its parts
+    above the per-entry cap, or its chapters when it was imported before
+    2026-12-15), so refilling that node would bring back only the last
+    part or chapter. The
     deleted tip gives up the key and the document is imported again in
     full. Returns the old tip's id when its split_item token names the
     old copy's chapters (still alive ones take this import's settings,
@@ -754,7 +854,8 @@ def _errors_summary(errors, max_names=3):
 
 def _docx_file_entry(filename, content, modified):
     """Analyze-step entry for a converted Word document. source_format
-    tells the confirm step to split it into chapter nodes."""
+    names the entry's origin and lets a re-import recognise one saved as
+    chapters before 2026-12-15 (_chapter_parts)."""
     return {
         "name": filename,
         "filename_without_ext": filename.rsplit('.', 1)[0],
@@ -1049,12 +1150,29 @@ def _save_pdf_reference(file_data):
     }), 201
 
 
+def _with_file_heading(parts, filename):
+    """The filename heading on the first text unless it starts with an H1."""
+    if not parts[0].lstrip().startswith('# '):
+        parts[0] = f"# {filename}\n\n{parts[0]}"
+    return parts
+
+
 def _file_parts(file_data, filename, content):
-    """Node texts for one analyzed file. Markdown: one text. Word
-    documents whose headings repeat, and PDFs with a usable outline: one
-    text per chapter. The filename heading goes on the first text unless
-    it starts with an H1. A PDF never gets more entries per chapter than
-    analyze allows (MAX_CHAPTERS); above that it is split by size."""
+    """Entry texts for one analyzed file: one file is one entry (Peter,
+    2026-12-15: "one file = one node"), whatever its format, with its
+    whole text in order; a Word document's headings and a PDF's
+    bookmarked chapters stay headings inside it. Above the per-entry cap
+    the entry is split by size like any other (split_text_at_cap, in
+    _add_imported_message_nodes)."""
+    return _with_file_heading([content], filename)
+
+
+def _chapter_parts(file_data, filename, content):
+    """The texts the same file was saved as before 2026-12-15: a Word
+    document whose headings repeat, or a PDF with a usable outline, one
+    text per chapter (never more than MAX_CHAPTERS for a PDF). Used only
+    to recognise the entries of such an older import when the file is
+    imported again (_Matched, _split_item_nodes)."""
     if file_data.get('source_format') in CHAPTER_FORMATS:
         parts = docx_import.split_chapters(content)
         if (file_data.get('source_format') == 'pdf'
@@ -1062,18 +1180,16 @@ def _file_parts(file_data, filename, content):
             parts = [content]
     else:
         parts = [content]
-    if not parts[0].lstrip().startswith('# '):
-        parts[0] = f"# {filename}\n\n{parts[0]}"
-    return parts
+    return _with_file_heading(parts, filename)
 
 
 def _import_file_nodes(file_data, parts, parent_id, source_key, created_at,
                        privacy_level, ai_usage):
     """Create the node(s) for one analyzed file: a chain with one entry
-    per part (each part itself splits above the per-node cap). The
-    source_key lands on the last node, and every node of a document with
-    several chapters holds the same split_item token (#638). Returns
-    (tip_node, nodes_created)."""
+    per part (today one part, _file_parts; each part itself splits above
+    the per-node cap). The source_key lands on the last node, and every
+    node of an item saved as several entries holds the same split_item
+    token (#638). Returns (tip_node, nodes_created, first_node)."""
     source_format = file_data.get('source_format')
     origin = source_format if source_format in CHAPTER_FORMATS else "markdown"
     split_item = uuid.uuid4().hex if len(parts) > 1 else None
@@ -1096,7 +1212,12 @@ def _import_file_nodes(file_data, parts, parent_id, source_key, created_at,
             split_item=split_item,
         )
         created += n
-    return tip, created
+    # The chain's first entry, the one a link to the new entry opens
+    # (flushed rows: the session's identity map answers these).
+    first = tip
+    for _ in range(created - 1):
+        first = Node.query.get(first.parent_id)
+    return tip, created, first
 
 
 @import_bp.route("/import/analyze", methods=["POST"])
@@ -1506,6 +1627,9 @@ def _confirm_notes_import():
         matched = _Matched()  # keyed nodes skipped or restored (#638)
         changes = _ProfileChanges(ai_usage)
         key_index, deleted_keys = _load_source_key_index(current_user.id)
+        # Each file's entry (new, restored or already in Loore): the
+        # result's way to it when the import was one file
+        entry_ids = []
 
         def _file_source_key(filename, content, source_format=None):
             """sha256 of (filename, content) for markdown-zip dedup; a
@@ -1533,7 +1657,8 @@ def _confirm_notes_import():
                 filename = file_data.get('filename_without_ext', 'Untitled')
                 content = file_data.get('content', '')
 
-                # Add filename as markdown headline only if content doesn't have H1
+                # One entry per file, with the filename as its H1 unless
+                # the text starts with one
                 parts = _file_parts(file_data, filename, content)
                 node_content = parts[-1]  # the tip: what a restore refills
 
@@ -1554,10 +1679,17 @@ def _confirm_notes_import():
                                             restored.token_count)
                         deleted_keys.discard(source_key)
                         nodes_restored += 1
-                        matched.restore(restored.id, parts)
+                        matched.restore(
+                            restored.id, parts,
+                            _chapter_parts(file_data, filename, content))
+                        entry_ids.append(restored.id)
                     else:
                         nodes_skipped += 1
-                        matched.skip(key_index[source_key], parts)
+                        matched.skip(
+                            key_index[source_key], parts,
+                            _chapter_parts(file_data, filename, content))
+                        if source_key not in deleted_keys:
+                            entry_ids.append(key_index[source_key])
                     parent_id = key_index[source_key]
                     continue
 
@@ -1572,9 +1704,10 @@ def _confirm_notes_import():
 
                 # Create node(s) — files above the per-node cap split
                 # into a serial chain
-                tip, created_count = _import_file_nodes(
+                tip, created_count, first = _import_file_nodes(
                     file_data, parts, parent_id, source_key,
                     node_created_at, privacy_level, ai_usage)
+                entry_ids.append(first.id)
                 changes.entry_added(node_created_at,
                                     approximate_token_count(content))
 
@@ -1592,7 +1725,8 @@ def _confirm_notes_import():
                 filename = file_data.get('filename_without_ext', 'Untitled')
                 content = file_data.get('content', '')
 
-                # Add filename as markdown headline only if content doesn't have H1
+                # One entry per file, with the filename as its H1 unless
+                # the text starts with one
                 parts = _file_parts(file_data, filename, content)
                 node_content = parts[-1]  # the tip: what a restore refills
 
@@ -1611,10 +1745,17 @@ def _confirm_notes_import():
                                             restored.token_count)
                         deleted_keys.discard(source_key)
                         nodes_restored += 1
-                        matched.restore(restored.id, parts)
+                        matched.restore(
+                            restored.id, parts,
+                            _chapter_parts(file_data, filename, content))
+                        entry_ids.append(restored.id)
                     else:
                         nodes_skipped += 1
-                        matched.skip(key_index[source_key], parts)
+                        matched.skip(
+                            key_index[source_key], parts,
+                            _chapter_parts(file_data, filename, content))
+                        if source_key not in deleted_keys:
+                            entry_ids.append(key_index[source_key])
                     continue
                 key_index[source_key] = None  # id not needed: no chaining
 
@@ -1629,9 +1770,10 @@ def _confirm_notes_import():
 
                 # Create top-level node (parent_id=None); files above the
                 # per-node cap split into a serial chain under the root
-                _, created_count = _import_file_nodes(
+                _, created_count, first = _import_file_nodes(
                     file_data, parts, None, source_key,
                     node_created_at, privacy_level, ai_usage)
+                entry_ids.append(first.id)
                 changes.entry_added(node_created_at,
                                     approximate_token_count(content))
 
@@ -1663,6 +1805,9 @@ def _confirm_notes_import():
             "restored": nodes_restored,
             "updated": nodes_updated,
             "partly_updated": len(matched.partial),
+            # One file: its entry, which the result opens
+            "entry_id": (entry_ids[0] if len(files_sorted) == 1
+                         and len(entry_ids) == 1 else None),
         }), 201
 
     except Exception as e:
@@ -2123,7 +2268,8 @@ def _parse_tweet_ts(raw_ts):
 
 def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                          privacy_level, ai_usage, on_deleted, *, provenance,
-                         batch_size=500, on_progress=None):
+                         batch_size=500, on_progress=None,
+                         settings_to_matched=True):
     """Create nodes for analyzed tweets. Runs inside the Celery import
     task (backend/tasks/imports.py); ``rows`` is any iterable of compact
     tweet rows sorted by created_at (the analyze step sorts the stash).
@@ -2137,6 +2283,12 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     never holds one giant transaction, and reports ``done`` rows through
     ``on_progress`` after each batch. Dedup/restore/skip semantics are the
     same as the other importers (see _load_source_key_index).
+
+    ``settings_to_matched=False`` (a pre-fill, Loore's own fetch): tweets
+    the account already holds keep their settings. Re-importing is how a
+    person changes their mind about AI usage (_apply_settings_to_skipped),
+    but a fetch nobody chose settings for must not set a tweet the person
+    marked None to Chat, nor one at Train to Chat.
 
     Returns the dict the frontend renders as the import result.
     """
@@ -2170,9 +2322,19 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     # person's own upload: a pre-fill's copy it claims takes this text.
     uploaded_texts = {}
     skipped_alive_ids = []  # for the result's kept_from_train (#689)
+    # The person's own Community Archive import (A.184): {source_key:
+    # (text, token_count)} of every tweet it read (replies included: it
+    # always imports them), for taking over the account's pre-fill copies.
+    archive_texts = {}
 
     for tweet_data in rows:
         done += 1
+        if provenance == PROVENANCE_IMPORT_CA:
+            text = tweet_data.get('full_text', '') or ''
+            if text.strip() and len(text) <= NODE_CHAR_CAP:
+                archive_texts[_tweet_source_key(tweet_data)] = (
+                    text, tweet_data.get(
+                        'token_count', approximate_token_count(text)))
         if not include_replies and tweet_data.get('is_reply', False):
             continue
 
@@ -2267,7 +2429,7 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
     withheld_claimed = set()
     if provenance == PROVENANCE_ARCHIVE_UPLOAD:
         withheld_claimed = _claim_prefilled_tweets(
-            user_id, uploaded_texts, changes)
+            user_id, uploaded_texts, changes, provenance=provenance)
     claimed_updated = 0
     if withheld_claimed:
         # Counted as added by the claim (#662): they take this import's
@@ -2276,8 +2438,28 @@ def create_twitter_nodes(user_id, rows, total, import_type, include_replies,
                            if i not in withheld_claimed]
         claimed_updated = _apply_settings_to_skipped(
             sorted(withheld_claimed), ai_usage)
-    nodes_updated = claimed_updated + matched.apply(ai_usage, changes=changes)
-    nodes_skipped -= nodes_updated
+    # The person's own Community Archive import takes over every pre-fill
+    # copy of the account (A.184), not only the ones it read: they take
+    # its AI usage here and are not applied again below. Those it skipped
+    # are in nodes_skipped; the others were not counted yet.
+    taken_updated_skipped = taken_updated_other = 0
+    if provenance == PROVENANCE_IMPORT_CA:
+        taken = _take_over_prefill_copies(
+            user_id, archive_texts, ai_usage, changes)
+        skipped_set = set(matched.skipped)
+        matched.skipped = [i for i in matched.skipped if i not in taken]
+        for node_id, changed in taken.items():
+            if not changed:
+                continue
+            if node_id in skipped_set:
+                taken_updated_skipped += 1
+            else:
+                taken_updated_other += 1
+    matched_updated = (
+        matched.apply(ai_usage, changes=changes) if settings_to_matched else 0)
+    nodes_updated = (claimed_updated + matched_updated
+                     + taken_updated_skipped + taken_updated_other)
+    nodes_skipped -= claimed_updated + matched_updated + taken_updated_skipped
     db.session.commit()
     if on_progress:
         on_progress(total)
@@ -2672,16 +2854,36 @@ def confirm_twitter_import():
 
     Returns 202 {"task_id": "...", "total": N}.
     """
-    from backend.utils import run_locks
+    return _confirm_tweet_stash(source=None)
+
+
+# The confirm's answer when the analyzed tweets are gone (the stash is
+# swept after a day, or replaced by a newer analyze).
+_ARCHIVE_EXPIRED_MESSAGE = (
+    "Import data expired — please upload the archive again.")
+
+
+def _confirm_tweet_stash(source):
+    """The confirm of analyzed tweets: the person's own X archive upload
+    (*source* None) or their own tweets fetched from the Community Archive
+    (*source* own_tweets.STASH_SOURCE). A stash is confirmed only by the
+    route of its own source; the job reads the entries' provenance from
+    the stash itself (twitter_archive.stash_source).
+
+    The fetched tweets always include replies (Peter, 2026-12-18): the
+    body's ``include_replies`` is read for an upload only, so an app that
+    still sends false for a fetch imports the replies all the same."""
+    from backend.utils import own_tweets, run_locks
     from backend.utils import twitter_archive as ta
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data:
+    if not data or not isinstance(data, dict):
         return jsonify({"error": "No data provided"}), 400
 
     import_type = data.get('import_type', 'separate_nodes')
-    include_replies = bool(data.get('include_replies', False))
+    include_replies = (source == own_tweets.STASH_SOURCE
+                       or bool(data.get('include_replies', False)))
     privacy_level, refusal = _import_privacy(data)
     if refusal:
         return refusal
@@ -2691,11 +2893,14 @@ def confirm_twitter_import():
     if invalid:
         return invalid
 
-    path = ta.stash_path(current_user.id, data.get('import_token'))
-    if path is None or not path.exists():
-        return jsonify({
-            "error": "Import data expired — please upload the archive again."
-        }), 400
+    token = data.get('import_token')
+    path = ta.stash_path(current_user.id,
+                         token if isinstance(token, str) else None)
+    if (path is None or not path.exists()
+            or ta.stash_source(path) != source):
+        return jsonify({"error": (
+            own_tweets.EXPIRED_MESSAGE if source == own_tweets.STASH_SOURCE
+            else _ARCHIVE_EXPIRED_MESSAGE)}), 400
 
     if import_type not in ['single_thread', 'separate_nodes']:
         return jsonify({
@@ -2703,7 +2908,6 @@ def confirm_twitter_import():
                      "Must be 'single_thread' or 'separate_nodes'"
         }), 400
 
-    token = data['import_token']
     running = ta.running_import(current_user.id)
     if running and ta.import_job_over(current_user.id, running):
         # Its job ended or was stopped without freeing the key (a deploy).
@@ -2732,14 +2936,19 @@ def confirm_twitter_import():
             return _running_twitter_import_response(running, token, path)
         return jsonify({"error": IMPORT_RUNNING_MESSAGE,
                         "code": "import_running"}), 409
+    options = {
+        "import_type": import_type,
+        "include_replies": include_replies,
+        "privacy_level": privacy_level,
+        "ai_usage": ai_usage,
+        "on_deleted": on_deleted,
+    }
+    if source is not None:
+        # The words of the job's own failures; the entries' provenance
+        # comes from the stash.
+        options["source"] = source
     try:
-        _dispatch_twitter_import(current_user.id, token, task_id, {
-            "import_type": import_type,
-            "include_replies": include_replies,
-            "privacy_level": privacy_level,
-            "ai_usage": ai_usage,
-            "on_deleted": on_deleted,
-        })
+        _dispatch_twitter_import(current_user.id, token, task_id, options)
     except Exception as e:
         lock.release()
         current_app.logger.exception(
@@ -2777,6 +2986,98 @@ def _running_twitter_import_response(running, token, path):
         "error": IMPORT_RUNNING_MESSAGE, "code": "import_running",
         "task_id": running["task_id"],
     }), 409
+
+
+@import_bp.route("/import/community-archive/analyze", methods=["POST"])
+@login_required
+def analyze_own_community_archive():
+    """Fetch the person's own tweets from the Community Archive for the
+    import (A.184, utils/own_tweets): the step that the X archive's upload
+    and analyze are for a file.
+
+    Takes no input. The X account is the one Loore knows is the person's
+    (own_tweets.verified_x_account), read from the account; nothing in the
+    request names a handle or an id, so nobody can bring in someone else's
+    tweets as their own writing.
+
+    The fetch runs in the background; poll GET /import/status/<task_id>.
+    Completed, its result is the confirm dialog's numbers, as
+    /import/twitter/analyze answers, with "import_token", "handle",
+    "new_count", "held_count", "in_loore_count", "prefill_count",
+    "withheld_count", "stopped", "capped" and "max_tweets"
+    (own_tweets.analyze); failed, its error is a sentence
+    for the person. Confirm with POST /import/community-archive/confirm
+    (the X archive confirm's body; replies are always imported).
+
+    One fetch per account at a time: a second press while one is queued
+    or running answers 202 with that fetch's task id ("already_running").
+    Counted with the References page's fetches against
+    CA_FETCHES_PER_DAY (429 "too_many_fetches"). 400 "no_x_account" when
+    Loore knows no X account of the person's.
+
+    Returns 202 {"task_id", "status": "queued", "handle"}."""
+    from backend.routes.external import (
+        CA_FETCH_BEAT_SECONDS, CA_FETCH_COUNT_KEY, CA_FETCH_QUEUED_TTL,
+        CA_FETCH_RUNNING_TTL, CA_FETCHES_PER_DAY, CA_FETCHES_PER_DAY_MESSAGE)
+    from backend.utils import own_tweets
+    from backend.utils.task_owner import record_task_owner
+
+    account = own_tweets.verified_x_account(current_user)
+    if account is None:
+        return jsonify({"error": own_tweets.NO_X_ACCOUNT_MESSAGE,
+                        "code": "no_x_account"}), 400
+    key = own_tweets.lock_key(current_user.id)
+    held = run_locks.holder(key)
+    if held and run_locks.job_over(key, held, CA_FETCH_RUNNING_TTL,
+                                   3 * CA_FETCH_BEAT_SECONDS):
+        # Its job ended or was stopped without freeing it (a deploy).
+        run_locks.free_if_held_by(key, held)
+        held = None
+    if held:
+        return jsonify({"task_id": held, "status": "running",
+                        "handle": account["handle"],
+                        "already_running": True}), 202
+    started = run_locks.count(
+        CA_FETCH_COUNT_KEY.format(user_id=current_user.id), 24 * 3600)
+    if started is not None and started > CA_FETCHES_PER_DAY:
+        return jsonify({"error": CA_FETCHES_PER_DAY_MESSAGE,
+                        "code": "too_many_fetches"}), 429
+
+    task_id = str(uuid.uuid4())
+    lock = run_locks.RunLock(key, task_id, CA_FETCH_QUEUED_TTL)
+    if not lock.acquire():  # another press got there first
+        held = run_locks.holder(key)
+        return jsonify({"task_id": held, "status": "running",
+                        "handle": account["handle"],
+                        "already_running": True}), 202
+    try:
+        from backend.tasks.imports import analyze_own_community_archive \
+            as fetch_task
+        fetch_task.apply_async(args=(current_user.id,), task_id=task_id)
+    except Exception as e:
+        lock.release()
+        current_app.logger.exception(
+            "Could not queue the own Community Archive fetch: %s",
+            describe_exception(e))
+        return jsonify({"error": "Could not start the fetch. Please try "
+                                 "again."}), 500
+    # /import/status answers for this task id to this user only.
+    record_task_owner(task_id, current_user.id, current_app.config)
+    return jsonify({"task_id": task_id, "status": "queued",
+                    "handle": account["handle"]}), 202
+
+
+@import_bp.route("/import/community-archive/confirm", methods=["POST"])
+@login_required
+def confirm_own_community_archive():
+    """Import the tweets /import/community-archive/analyze fetched, as the
+    person's own entries: the body, the checks, the job and its result are
+    the X archive confirm's (/import/twitter/confirm), except that replies
+    are always imported (``include_replies`` in the body is not read), and
+    the entries get provenance import_ca. Only a stash that fetch wrote is
+    taken."""
+    from backend.utils import own_tweets
+    return _confirm_tweet_stash(source=own_tweets.STASH_SOURCE)
 
 
 @import_bp.route("/import/status/<task_id>", methods=["GET"])

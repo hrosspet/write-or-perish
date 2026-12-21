@@ -207,6 +207,9 @@ PERSON_PATHS = {
     ("routes/admin.py", "whitelist_x_handle"),
     ("utils/prefill_bundle_load.py", "_new_account"),
     ("scripts/load_user.py", "_run"),
+    # The review account (utils/review_account): External references are
+    # turned on by the command whatever the switch says.
+    ("review_account_cli.py", "create_command"),
 }
 # Where User(...) is called directly, and why it is not a person's account.
 # (scripts/clone_node_to_staging.py also calls it, inside the import script

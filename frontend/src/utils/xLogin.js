@@ -15,6 +15,8 @@ export const X_LOGIN_MESSAGES = {
   // An account set up for that X account and never signed in to, which is
   // being deleted or was blocked by the admin. One that is neither is
   // offered at /prepared-account instead (#714).
+  // A review account connects no X account (backend/utils/review_account.py).
+  review_account: { type: "error", text: "A review account can't connect an X account." },
   taken_placeholder: {
     type: "error",
     text: "An account was set up for that X account, but it can't be opened now. Write to info@loore.org.",

@@ -136,11 +136,15 @@ def leave_alpha_at_sign_in(user):
     """Every sign-in finisher asks this before ``login_user`` and before
     the sign-in is recorded (which ends "nobody has signed in"): X, the
     email link (web and iPhone, the invite question's email branch
-    included) and a restore. Commits when the account moved. Then, with
-    UNINVITED_FREE_PERIOD off, a prepared account without a letter joins
-    the waiting list (free_period.hold_prepared_at_sign_in; Peter,
-    2026-12-14)."""
-    if leave_alpha(user):
+    included) and a restore. Commits when the account moved. The owner's
+    first sign-in to a prepared account is recorded too, so Home may tell
+    them where its tweets came from (prefill_offer.mark_prepared_claimed,
+    A.210). Then, with UNINVITED_FREE_PERIOD off, a prepared account
+    without a letter joins the waiting list (free_period.
+    hold_prepared_at_sign_in; Peter, 2026-12-14)."""
+    from backend.utils.prefill_offer import mark_prepared_claimed
+    claimed = mark_prepared_claimed(user)
+    if leave_alpha(user) or claimed:
         db.session.commit()
     from backend.utils.free_period import hold_prepared_at_sign_in
     hold_prepared_at_sign_in(user)

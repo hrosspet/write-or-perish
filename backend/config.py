@@ -176,9 +176,24 @@ class Config:
     # reads the last day of them against the user's profile and
     # intentions (utils/news_glean.py). Off by default: off, the beat job
     # fetches nothing, the routes answer 404 and no page shows it. On, it
-    # is for admins only in this experiment.
+    # is for admins only unless NEWS_GLEAN_FOR_ALL is on.
     NEWS_GLEAN_V1 = os.environ.get(
         "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # Who gleans News and World risks while NEWS_GLEAN_V1 is on (Peter,
+    # 2026-12-16: open to everyone when the Beta opens). Off: admins only,
+    # as in the experiment. On: every account inside Glean's rollout gate
+    # (GLEAN_FOR_ALL / GLEAN_USER_IDS), with every check a glean already
+    # has (AI usage None, the spend ceiling and the subscription rules,
+    # the account's Glean switch and its source switches, the Glean model
+    # rule). Glean is then on by default for an account without X or
+    # Community Archive data too (utils/glean.glean_default_on); People
+    # stays ticked by default only with that data. World risks has its
+    # own switch, separate from News. Both default off, so a merge
+    # changes nothing; the owner switches them on.
+    NEWS_GLEAN_FOR_ALL = os.environ.get(
+        "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    WORLD_RISKS_FOR_ALL = os.environ.get(
+        "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one
@@ -316,18 +331,20 @@ class Config:
     # Signing secret of the webhook endpoint (/api/webhooks/stripe). Unset:
     # the endpoint answers 404 while the switch is off, 503 while it is on.
     STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET") or None
-    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY (Peter,
-    # 2026-11-12): Standard about 30 USD, "that most people will choose";
-    # Supporter 99 USD, "mostly as an anchor", the same product for now;
-    # a discounted 12 USD opened by a code, shown nowhere. `flask
-    # stripe-sync-catalog` writes them to Stripe; a changed amount makes a
-    # new price there, and subscriptions already running keep theirs.
+    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY. Set 2026-11-12,
+    # when Standard was about 30 USD, Supporter an anchor and the discounted
+    # level opened by a code; changed 2026-12-16 (Peter: "I'm deciding for
+    # now: Standard, 30 dollars a month; Supporter, 60 dollars a month;
+    # Reduced, 15 dollars a month; prices are without tax, that would come
+    # on top."). `flask stripe-sync-catalog` writes them to Stripe; a
+    # changed amount makes a new price there, and subscriptions already
+    # running keep theirs.
     SUBSCRIPTION_PRICE_CENTS_STANDARD = int(
         os.environ.get("SUBSCRIPTION_PRICE_CENTS_STANDARD") or "3000")
     SUBSCRIPTION_PRICE_CENTS_SUPPORTER = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "9900")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "6000")
     SUBSCRIPTION_PRICE_CENTS_DISCOUNTED = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1200")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1500")
     SUBSCRIPTION_CURRENCY = (
         os.environ.get("SUBSCRIPTION_CURRENCY") or "usd").lower()
     # "exclusive" (Peter, 2026-11-12: "tax should be on top of our
@@ -355,10 +372,13 @@ class Config:
     # over the subscription's paid period, not the calendar month
     # (utils/spend.ceiling_period_start); an admin's limit and
     # PER_USER_MONTHLY_LIMIT_USD are counted over the calendar month.
+    # 2026-12-16 (Peter, on "I recommend setting Supporter's ceiling to
+    # 50": "yes"): Supporter has the same ceiling as Standard, "same
+    # functionality and limits".
     SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER = float_from_env(
-        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
+        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
     # Model cost a free period may use in all (an invited person's, and the
@@ -704,6 +724,14 @@ class Config:
     # changes anything else.
     COHORT_V1 = os.environ.get(
         "COHORT_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- The review sign-in (backend/utils/review_account.py) ---
+    # Default off. Off: POST /auth/review-sign-in answers 404 and the web
+    # shows no /review-sign-in page. On: an account at the level "test"
+    # (`flask review-account`) signs in with its username and the code the
+    # command printed, for a store's reviewer, without a mailbox.
+    REVIEW_SIGNIN_ENABLED = os.environ.get(
+        "REVIEW_SIGNIN_ENABLED", "false").lower() in ("1", "true", "yes")
     # For trying it locally only: an invitation without an X handle, which
     # any signed-in account holding the link may accept (local accounts
     # sign in by email). Off, the founder's route requires a handle: such

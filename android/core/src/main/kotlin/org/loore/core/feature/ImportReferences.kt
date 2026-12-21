@@ -85,6 +85,12 @@ data class ApiTokenRow(
  * Community Archive, X bookmarks (sync, connect, JSON import) and the Chrome
  * clipper's tokens. Kept for the sign-in session, so the typed handle and a
  * new token's one showing survive a rotation. Calls are expected on one thread.
+ *
+ * The cards are in "Save a reference" since 2026-12-16 (Peter: "Pls move
+ * this menu into the dialog that opens after clicking the plus icon"), but
+ * their state is the References screen's: closing the sheet stops no fetch,
+ * sync or import, and a card's line that arrives while no card is on screen
+ * ([cardsShown]) is also a toast; the line stays in its card.
  */
 class ImportReferencesModel(private val app: AppState, private val scope: CoroutineScope, private val workRoot: File) {
     data class State(
@@ -126,6 +132,28 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
     var archivePollMillis: Long = 5_000
     var syncPollMillis: Long = 3_000
     private var archivePoll: Job? = null
+
+    /** How many places show the cards now (the sheet's open "Add from other sources"). */
+    private var shown = 0
+
+    /** The cards are on screen; [cardsHidden] when they leave it. */
+    fun cardsShown() {
+        shown += 1
+    }
+
+    fun cardsHidden() {
+        shown = (shown - 1).coerceAtLeast(0)
+    }
+
+    /**
+     * A card's line, put in the state by [update]: it stays in its card, and
+     * while no card is on screen (the sheet closed, or its sources closed) it
+     * is also a toast, [toast] where the line's words would be false there.
+     */
+    private fun announce(line: String, toast: String = line, update: (State) -> State) {
+        _state.update(update)
+        if (shown == 0) app.toasts.show(toast, TOAST_SECONDS)
+    }
 
     fun setCAUsername(text: String) = _state.update { it.copy(caUsername = text) }
 
@@ -195,7 +223,7 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
         scope.launch {
             try {
                 app.api.send(ApiRequest.json("POST", ApiPath.COMMUNITY_ARCHIVE_FETCH, buildJsonObject { put("username", username) }))
-                _state.update { it.copy(caStatus = "Fetching in the background. The tweets appear in your references below as they arrive.") }
+                announce(FETCHING) { it.copy(caStatus = FETCHING) }
                 archivePoll?.cancel()
                 archivePoll = scope.launch {
                     repeat(12) {
@@ -205,7 +233,8 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                     app.signals.postReferencesChanged()
                 }
             } catch (e: ApiError) {
-                _state.update { it.copy(caStatus = e.serverMessage ?: "Fetch failed.") }
+                val line = e.serverMessage ?: "Fetch failed."
+                announce(line) { it.copy(caStatus = line) }
             } finally {
                 _state.update { it.copy(busy = false) }
             }
@@ -221,7 +250,8 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
             try {
                 app.api.send(ApiRequest("POST", ApiPath.TWITTER_SYNC))
             } catch (e: ApiError) {
-                _state.update { it.copy(xSyncMessage = e.serverMessage ?: "Sync failed.", syncing = false, busy = false) }
+                val line = e.serverMessage ?: "Sync failed."
+                announce(line) { it.copy(xSyncMessage = line, syncing = false, busy = false) }
                 return@launch
             }
             try {
@@ -233,11 +263,11 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                     if (synced != null && synced != baseline) {
                         val created = x.lastSyncCreated ?: 0
                         val message = if (created > 0) "Synced — $created new bookmark${if (created == 1) "" else "s"}." else "Synced — no new bookmarks."
-                        _state.update { it.copy(xSyncMessage = message) }
+                        announce(message) { it.copy(xSyncMessage = message) }
                         app.signals.postReferencesChanged()
                         break
                     } else if (x?.revoked == true) {
-                        _state.update { it.copy(xSyncMessage = "X access was revoked — reconnect below.") }
+                        announce(REVOKED, REVOKED_TOAST) { it.copy(xSyncMessage = REVOKED) }
                         break
                     }
                 }
@@ -268,7 +298,7 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                     ImportFiles.copyPicked(open(), directory, ImportFiles.safeName(displayName, "bookmarks.json"), limit)
                 }
                 if (!withContext(Dispatchers.IO) { startsAsJson(copy) }) {
-                    _state.update { it.copy(importMessage = IMPORT_FAILED) }
+                    importAnswered(IMPORT_FAILED)
                     return@launch
                 }
                 val body = ImportFiles.multipartBody("file", "application/json", listOf(copy.name to copy))
@@ -276,22 +306,24 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                 val (created, skipped) = app.api.decode(response.body, ApiPath.BOOKMARKS_IMPORT) { o ->
                     (o.int("created") ?: 0) to (o.int("skipped") ?: 0)
                 }
-                _state.update { it.copy(importMessage = "Imported $created bookmark${if (created == 1) "" else "s"} ($skipped already known).") }
+                importAnswered("Imported $created bookmark${if (created == 1) "" else "s"} ($skipped already known).")
                 refresh()
                 app.signals.postReferencesChanged()
             } catch (e: ApiError) {
-                _state.update { it.copy(importMessage = e.serverMessage ?: IMPORT_FAILED) }
+                importAnswered(e.serverMessage ?: IMPORT_FAILED)
             } catch (e: ImportFiles.FailureException) {
-                _state.update { it.copy(importMessage = TOO_LARGE_MESSAGE) }
+                importAnswered(TOO_LARGE_MESSAGE)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                _state.update { it.copy(importMessage = IMPORT_FAILED) }
+                importAnswered(IMPORT_FAILED)
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 _state.update { it.copy(importingJSON = false, busy = false) }
             }
         }
     }
+
+    private fun importAnswered(line: String) = announce(line) { it.copy(importMessage = line) }
 
     /** The file's first character after any byte-order mark and spaces is `[` or `{`. */
     private fun startsAsJson(file: java.io.File): Boolean = file.inputStream().buffered().use { input ->
@@ -311,7 +343,8 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                 _state.update { it.copy(newToken = created.token) }
                 refreshTokens()
             } catch (e: ApiError) {
-                _state.update { it.copy(tokenMessage = e.serverMessage ?: "Could not create a token.") }
+                val line = e.serverMessage ?: "Could not create a token."
+                announce(line) { it.copy(tokenMessage = line) }
             } finally {
                 _state.update { it.copy(busy = false) }
             }
@@ -330,7 +363,8 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
                 app.api.send(ApiRequest("DELETE", ApiPath.apiToken(id)))
                 _state.update { s -> s.copy(tokens = s.tokens.filterNot { it.id == id }) }
             } catch (e: ApiError) {
-                _state.update { it.copy(tokenMessage = e.serverMessage ?: "Could not revoke the token.") }
+                val line = e.serverMessage ?: "Could not revoke the token."
+                announce(line) { it.copy(tokenMessage = line) }
             } finally {
                 _state.update { it.copy(busy = false) }
             }
@@ -338,6 +372,18 @@ class ImportReferencesModel(private val app: AppState, private val scope: Corout
     }
 
     companion object {
+        /** The Community Archive card's line after the fetch started ("below" left out on 2026-12-16: the list is not below the card). */
+        const val FETCHING = "Fetching in the background. The tweets appear in your references as they arrive."
+
+        /** The X card's line when a sync found the access revoked. */
+        const val REVOKED = "X access was revoked — reconnect below."
+
+        /** [REVOKED] as a toast, where "below" would be false (the web's and the iPhone's words). */
+        const val REVOKED_TOAST = "X access was revoked. To reconnect, press the plus and open Add from other sources."
+
+        /** How long a card's line stays as a toast. */
+        const val TOAST_SECONDS = 6.0
+
         const val IMPORT_FAILED = "Import failed — is it valid JSON?"
         const val TOO_LARGE_MESSAGE = "This file is larger than 200 MB, the most Loore accepts in one upload."
 

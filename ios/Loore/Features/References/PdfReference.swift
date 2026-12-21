@@ -222,18 +222,17 @@ final class PdfReferenceModel {
     }
 }
 
-/// Under the link field, after a hairline: the sentence, then "Choose a PDF",
-/// or what was read with "Save as a reference" and Cancel; the line under it.
+/// First inside the sheet's "Add from other sources" (since 2026-12-16; under
+/// the link field before): the sentence, then "Choose a PDF", or what was read
+/// with "Save as a reference" and Cancel; the line under it. The sheet holds
+/// the file importer (`SaveReferenceSheet`), shared with the bookmarks JSON.
 struct PdfReferencePart: View {
     @Bindable var model: PdfReferenceModel
     let onSave: () -> Void
     let onOpenImport: () -> Void
-    @Environment(AppState.self) private var app
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Rectangle().fill(LooreColor.border).frame(height: 1).accessibilityHidden(true)
-                .padding(.bottom, 8)
             intro
             if let pdf = model.analyzed {
                 Text(PdfReferenceCopy.summary(pdf))
@@ -265,9 +264,6 @@ struct PdfReferencePart: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("pdfReference.error")
             }
-        }
-        .fileImporter(isPresented: $model.choosing, allowedContentTypes: [.pdf]) { result in
-            Task { await model.picked(result, api: app.api) }
         }
     }
 

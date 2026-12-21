@@ -2,10 +2,12 @@ package org.loore.app
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import android.view.KeyEvent
+import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,9 +70,29 @@ class ScreensTest {
         // The first-visit stories (2026-12-14, the web's PR 910): a newcomer from a letter is not "back".
         compose.onNodeWithText("Sign in to Loore").assertIsDisplayed()
         compose.onNodeWithText("With X, or with a link sent to your email.").assertIsDisplayed()
-        compose.onNodeWithTag("signin.xProvidersNote").performScrollTo()
-            .assertTextContains("Signing in to X with Apple or Google does not work inside the app yet.")
         compose.onNodeWithText("Welcome back").assertDoesNotExist()
+
+        // Under Sign in with X one line (Peter, 2026-12-15); the two notes are in the card it opens.
+        compose.onNodeWithTag("signin.help").performScrollTo()
+            .assertTextEquals("Trouble signing in?").assertHasClickAction()
+        compose.onNodeWithText(SignInModel.X_NEW_ACCOUNT_NOTE).assertDoesNotExist()
+        compose.onNodeWithText(SignInModel.X_PROVIDERS_NOTE).assertDoesNotExist()
+        compose.onNodeWithTag("signin.help").performClick()
+        compose.onNodeWithTag("signin.helpCard").assertIsDisplayed()
+            .assertTextContains(
+                "Sign in with X makes a new account unless your X is already connected to one. To add X to an email " +
+                    "account, sign in with email, then use Connect X under Account.",
+            )
+            .assertTextContains("Signing in to X with Apple or Google does not work inside the app yet.")
+        assertEquals(listOf(SignInModel.X_NEW_ACCOUNT_NOTE, SignInModel.X_PROVIDERS_NOTE), SignInModel.HELP_NOTES)
+        // Back, pressed in the card's own window, closes it, and the screen is as before.
+        val card = popupWindowRoot()
+        compose.runOnUiThread {
+            card.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+            card.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+        }
+        compose.onNodeWithTag("signin.helpCard").assertDoesNotExist()
+        compose.onNodeWithTag("signin.help").assertIsDisplayed()
 
         // The card is taller by the X line: the test's small screen scrolls to what follows it.
         compose.onNodeWithTag("signin.email").performScrollTo().performClick()
@@ -176,6 +200,20 @@ class ScreensTest {
 
     /** The app state behind a sign-in model made by [signInModel]. */
     private fun modelApp(model: SignInModel): AppState = apps.getValue(model)
+
+    /**
+     * The root view of the open Compose `Popup`'s own window (its PopupLayout),
+     * which handles Back: the window list is the platform's (hidden API, read
+     * by reflection; Robolectric runs the real class).
+     */
+    private fun popupWindowRoot(): View {
+        val globalClass = Class.forName("android.view.WindowManagerGlobal")
+        val global = globalClass.getMethod("getInstance").invoke(null)
+        @Suppress("UNCHECKED_CAST")
+        val names = globalClass.getMethod("getViewRootNames").invoke(global) as Array<String>
+        val roots = names.map { globalClass.getMethod("getRootView", String::class.java).invoke(global, it) as View }
+        return roots.last { it.javaClass.name.contains("PopupLayout") }
+    }
 
     @Test
     fun aLogCardShowsItsTitleBodyFooterAndTags() {

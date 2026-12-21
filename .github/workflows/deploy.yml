@@ -35,8 +35,16 @@ env:
   PYTHON_VERSION: '3.12'
 
 jobs:
+  # The backend tests run as five parallel jobs, as on a pull request
+  # (ci.yml): each a fifth of the test files by weight
+  # (backend/scripts/ci_test_shard.py). The deploy needs all five.
   test-backend:
+    name: test-backend (${{ matrix.shard }}/5)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -78,11 +86,18 @@ jobs:
           # installs, and the test tools
           pip install --require-hashes -r backend/requirements-dev.lock.txt
 
+      # Once, in shard 1 only: the other shards would repeat it.
       - name: Lint
+        if: matrix.shard == 1
         run: flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
 
-      - name: Test
-        run: pytest backend/tests
+      - name: Test (shard ${{ matrix.shard }} of 5)
+        run: |
+          # The list on its own line: a failing script must fail the step,
+          # and an empty list must not let pytest run with no paths.
+          files=$(python backend/scripts/ci_test_shard.py ${{ matrix.shard }} 5)
+          test -n "$files"
+          pytest $files
 
   test-frontend:
     runs-on: ubuntu-latest

@@ -134,6 +134,12 @@ def _connect_x(user, twitter_id, screen_name):
     account would move that account's X sign-in away from its owner.
     A refused connect forgets the X token, so the next try asks X again
     (possibly for a different X account)."""
+    from backend.utils.review_account import REFUSED_CODE, is_test_account
+    if is_test_account(user):
+        # A review account connects no X account (utils/review_account;
+        # Connect X itself is refused to it before it starts).
+        _drop_x_token()
+        return _account_redirect(REFUSED_CODE)
     if user.twitter_id == twitter_id:
         user.twitter_handle = screen_name
         db.session.commit()
@@ -758,18 +764,88 @@ def _finish_email_sign_in(user, email, next_url, invite):
     # A.180), before the sign-in is recorded.
     from backend.utils.prepared_accounts import leave_alpha_at_sign_in
     leave_alpha_at_sign_in(user)
-    # Record the sign-in itself before its session starts, as the X sign-in
-    # does: whether anyone ever signed in decides whether a pre-filled
-    # account is deleted after its period (#685) and which models build a
-    # prepared account's profile (Peter, 2026-12-14), and must not depend
-    # on the app loading afterwards (activity.record_sign_in).
-    from backend.utils.activity import record_sign_in
-    record_sign_in(user)
-    login_user(user, remember=True)
+    _start_session(user)
 
     if next_url and is_safe_redirect_url(next_url):
         return f"{frontend_url}{next_url}"
     return f"{frontend_url}/dashboard"
+
+
+def _start_session(user):
+    """Start the session of an email or review sign-in: the sign-in is
+    recorded first, as the X sign-in does: whether anyone ever signed in
+    decides whether a pre-filled account is deleted after its period
+    (#685) and which models build a prepared account's profile (Peter,
+    2026-12-14), and must not depend on the app loading afterwards
+    (activity.record_sign_in). Then flask-login's session and its "stay
+    signed in" cookie, which carry the account's session token
+    (utils/session_tokens)."""
+    from backend.utils.activity import record_sign_in
+    record_sign_in(user)
+    login_user(user, remember=True)
+
+
+# ── The review sign-in (utils/review_account) ────────────────────────────
+# A store's reviewer signs in to the review account with its username and
+# the code `flask review-account set-code` printed. 404 while
+# REVIEW_SIGNIN_ENABLED is off. Every failure (no such username, an
+# account that is not a review account or has no code, a wrong code) gets
+# the same answer after the same hash check. A JSON POST: a form posted
+# from another site is refused (415), and a script on another site cannot
+# send JSON here (CORS allows only FRONTEND_URL).
+
+@auth_bp.route("/review-sign-in", methods=["GET"])
+def review_sign_in_status():
+    """Whether the review sign-in page may show: 200 {} while the switch
+    is on, 404 otherwise. Says nothing about any account."""
+    from backend.utils import review_account
+    if not review_account.sign_in_enabled():
+        return jsonify({"error": "Not found"}), 404
+    return jsonify({}), 200
+
+
+@auth_bp.route("/review-sign-in", methods=["POST"])
+def review_sign_in():
+    """Body {"username", "code"}. On success the session starts as for an
+    email sign-in (_start_session) and the answer is {"redirect": url}:
+    References (review_account.LANDING_PATH), where the reviewer of the
+    Chrome clipper sees what it saved. 401 for every failure, 429 over a
+    limit, 400 for an empty field."""
+    from backend.utils import review_account, send_limits
+    if not review_account.sign_in_enabled():
+        return jsonify({"error": "Not found"}), 404
+    if not request.is_json:
+        return jsonify({"error": "Expected a JSON request."}), 415
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    username = data.get("username")
+    code = data.get("code")
+    username = (username.strip()[:review_account.MAX_NAME_CHARS]
+                if isinstance(username, str) else "")
+    code = (code.strip()[:review_account.MAX_CODE_CHARS]
+            if isinstance(code, str) else "")
+    client = send_limits.client_bucket(request.remote_addr)
+    if not username or not code:
+        return jsonify({"error": review_account.SIGN_IN_MISSING}), 400
+    if not review_account.attempt_allowed(request.remote_addr):
+        logger.info("Review sign-in over the limit from %s", client)
+        return jsonify({"error": review_account.SIGN_IN_WAIT}), 429
+    user = review_account.find_account(username)
+    if not review_account.check_code(user, code):
+        logger.info("Review sign-in refused from %s (%s)", client,
+                    f"user {user.id}" if user is not None else "no account")
+        return jsonify({"error": review_account.SIGN_IN_FAILED}), 401
+    # This browser may be signed in to another account: that sign-in ends
+    # first, as Sign in with the link does after its question.
+    if current_user.is_authenticated and current_user.id != user.id:
+        _sign_out_this_browser()
+    _forget_unanswered_offers()
+    user.review_signed_in_at = datetime.utcnow()
+    _start_session(user)
+    logger.info("Review sign-in of user %s from %s", user.id, client)
+    frontend_url = current_app.config.get("FRONTEND_URL", "")
+    return jsonify(
+        {"redirect": f"{frontend_url}{review_account.LANDING_PATH}"}), 200
 
 
 # ── A sign-in link opened in a browser signed in to another account ──────

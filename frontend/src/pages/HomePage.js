@@ -4,6 +4,7 @@ import { useUser } from '../contexts/UserContext';
 import { entryQuestion } from '../utils/entryPrompt';
 import { TextIcon, VoiceIcon } from '../components/ModeIcons';
 import EmptyAccountNotice from '../components/EmptyAccountNotice';
+import PreparedAccountNotice from '../components/PreparedAccountNotice';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
@@ -462,8 +463,13 @@ export default function HomePage() {
       padding: "40px 24px",
       background: "radial-gradient(ellipse at 50% 40%, rgba(196,149,106,0.06) 0%, transparent 70%)",
     }}>
-      {/* A new account with no entries at all, once (A.202). */}
+      {/* A new account with no entries at all, once (A.202): a dialog over
+          Home, after any other dialog of the app has closed. */}
       <EmptyAccountNotice />
+      {/* An account Loore prepared ahead of its owner, whose owner got no
+          letter: Loore started it from their tweets, once (Peter,
+          2026-12-15). Never together with the one above. */}
+      <PreparedAccountNotice />
       <p
         ref={greetingRef}
         style={{

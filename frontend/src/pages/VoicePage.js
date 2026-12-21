@@ -677,7 +677,7 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -870,15 +870,19 @@ function VoiceSession({
   // Rendered in every phase so the user can escape to Text Mode. Anchored
   // to the top of the container (position: absolute) so it scrolls with
   // content instead of overlaying notes on small screens.
+  // It continues the conversation on its thread page: the turn's reply
+  // from the moment the server names it, while it is still written and
+  // spoken (#367: speech starts before the text is done, and
+  // onLLMComplete waits for the text; that page shows it as it is
+  // written); else the thread's latest node. Only a conversation with
+  // nothing saved yet opens a fresh Text Mode (2026-12-15: Text Mode
+  // right after a reply was heard opened a fresh one).
   const textModeButton = (
     <button
       key="text-mode-btn"
       onClick={() => {
-        if (lastLlmNodeIdRef.current) {
-          navigate(`/node/${lastLlmNodeIdRef.current}`);
-        } else {
-          navigate('/textmode');
-        }
+        const target = replyNodeId ?? threadTip();
+        navigate(target ? `/node/${target}` : '/textmode');
       }}
       title="Continue in Text Mode"
       style={{

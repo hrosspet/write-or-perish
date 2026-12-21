@@ -7,8 +7,10 @@ function show(text, cls) {
   el.className = cls || '';
 }
 
-// The token card is on the References page, under "Add from other
-// sources" (the Import page until 2026-12-10); #clipper opens it there.
+// The token card is on the References page, in the plus's Save a
+// reference dialog under "Add from other sources" (the Import page until
+// 2026-12-10, the page itself until 2026-12-16); #clipper opens the
+// dialog there, at the card.
 function syncReferencesLink() {
   $('referencesLink').href = `${$('baseUrl').value}/references#clipper`;
 }

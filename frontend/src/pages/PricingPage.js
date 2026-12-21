@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
+import { LinkPreviews } from '../components/cohort/LinkPreviews';
 import {
-  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
-  LOWER_PRICE_BEFORE, formatPrice,
+  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LOWER_PRICE_AFTER, LOWER_PRICE_BEFORE, formatPrice,
 } from '../utils/subscription';
 import {
-  BEFORE_THEY_END_TEXT, FREE_DAYS_HEADING, LOAD_FAILED, MONTHLY_LIMIT_TEXT,
-  PAGE_TITLE, PAYING_HEADING, PRICE_AFTER, fetchPricing, payingText,
-  freeDaysParagraphs, ownFreeDays, ownFreeDaysText, readPricing,
+  LOAD_FAILED, MODELS_ITEM, MONTHLY_LIMIT_TEXT, PAGE_TITLE, PAYING_HEADING,
+  PRICE_PER_MONTH, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
+  ownFreeDays, payingText, readPricing,
 } from '../utils/pricing';
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
@@ -20,17 +20,48 @@ import {
 // server has no such route, and the page goes where an unknown address
 // goes ("/"). The free period's dialog links here (web only); no other
 // page does.
+//
+// The levels are cards side by side on a wide screen and one under the
+// other on a narrow one (Peter, 2026-12-18: "I was expecting a side by
+// side … that's how it's usually done"); the layout is in index.css
+// (.loore-pricing-levels). The text under the cards keeps the reading
+// column's width. The free days are Standard's first item; what else the
+// page says of them opens from it in a card, as a note on the invitation
+// letter does (Peter, 2026-12-18), and there is no Free days section.
+
+// The column: as wide as the cards need side by side; the text under them
+// keeps TEXT_WIDTH. More than three levels would stack (index.css).
+const TEXT_WIDTH = 620;
+const COLUMN_WIDTHS = { 1: TEXT_WIDTH, 2: 880, 3: 1100 };
+
+function columnWidth(count) {
+  return COLUMN_WIDTHS[Math.min(Math.max(count, 1), 3)];
+}
 
 const pageStyle = {
   minHeight: '100vh', background: 'var(--bg-deep)', color: 'var(--text-primary)',
-  padding: '2rem 1.25rem 4rem', fontFamily: 'var(--sans)', fontWeight: 300,
+  padding: '0 0 4rem', fontFamily: 'var(--sans)', fontWeight: 300,
 };
 
-const columnStyle = { maxWidth: 620, margin: '0 auto' };
+// The bar at the top, as the navigation bar on the home page: full width,
+// the logo and the name at its left edge (Peter, 2026-12-18).
+const barStyle = {
+  position: 'sticky', top: 0, zIndex: 10, height: '56px',
+  display: 'flex', alignItems: 'center',
+  padding: '0 clamp(14px, 4vw, 24px)',
+  backgroundColor: 'var(--bg-surface)', borderBottom: '1px solid var(--border)',
+};
 
+const bodyStyle = { padding: '1rem 1.25rem 0' };
+
+// The logo and the name, as the navigation bar shows them (Peter,
+// 2026-12-18).
 const brandStyle = {
-  fontFamily: 'var(--serif)', fontSize: '1.4rem', fontWeight: 300,
-  color: 'var(--accent)', textDecoration: 'none',
+  fontFamily: 'var(--serif)', fontSize: '1.15rem', fontWeight: 300,
+  color: 'var(--text-secondary)', textDecoration: 'none',
+  textTransform: 'uppercase', letterSpacing: '0.3em',
+  display: 'inline-flex', alignItems: 'center', gap: '10px',
+  whiteSpace: 'nowrap',
 };
 
 const titleStyle = {
@@ -39,30 +70,59 @@ const titleStyle = {
   margin: '1.5rem 0 2rem',
 };
 
-const levelsStyle = { borderBottom: '1px solid var(--border)' };
-
-const levelStyle = {
-  borderTop: '1px solid var(--border)', padding: '1.5rem 0 1.4rem',
+const cardStyle = {
+  boxSizing: 'border-box', minWidth: 0,
+  background: 'var(--bg-surface)', border: '1px solid var(--border)',
+  borderRadius: '12px', padding: 'clamp(1.35rem, 4vw, 1.75rem)',
 };
 
 const levelNameStyle = {
-  fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.6rem',
-  lineHeight: 1.2, margin: '0 0 0.35rem', color: 'var(--text-primary)',
+  fontFamily: 'var(--serif)', fontWeight: 400, fontSize: '1.75rem',
+  lineHeight: 1.2, margin: '0 0 0.4rem', color: 'var(--text-primary)',
+};
+
+const lineStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
+  lineHeight: 1.6, color: 'var(--text-secondary)', margin: '0 0 1.4rem',
 };
 
 const priceStyle = {
-  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
-  lineHeight: 1.6, color: 'var(--text-secondary)', margin: '0 0 0.6rem',
+  fontFamily: 'var(--sans)', fontWeight: 300, lineHeight: 1.1,
+  color: 'var(--text-secondary)', margin: 0,
 };
 
 const amountStyle = {
-  fontWeight: 400, fontSize: '1.15rem', color: 'var(--accent)',
+  fontSize: '2.25rem', fontWeight: 300, color: 'var(--text-primary)',
+  letterSpacing: '-0.01em',
 };
 
-const noteStyle = {
-  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
-  lineHeight: 1.7, color: 'var(--text-secondary)', margin: 0,
+const perMonthStyle = { fontSize: '0.95rem' };
+
+const taxStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.82rem',
+  lineHeight: 1.5, color: 'var(--text-secondary)', margin: '0.35rem 0 1.4rem',
+  paddingBottom: '1.4rem', borderBottom: '1px solid var(--border)',
 };
+
+const leadStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 400, fontSize: '0.95rem',
+  lineHeight: 1.55, color: 'var(--text-primary)', margin: '0 0 0.8rem',
+};
+
+const listStyle = { listStyle: 'none', margin: 0, padding: 0 };
+
+const itemStyle = {
+  display: 'flex', alignItems: 'flex-start', gap: '0.65rem',
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
+  lineHeight: 1.55, color: 'var(--text-primary)', margin: '0 0 0.7rem',
+};
+
+// The check mark sits on the middle of an item's first line.
+const checkStyle = {
+  flex: '0 0 auto', color: 'var(--accent)', marginTop: 'calc((1.55em - 14px) / 2)',
+};
+
+const textColumnStyle = { maxWidth: TEXT_WIDTH };
 
 const lowerStyle = {
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.92rem',
@@ -84,49 +144,126 @@ const linkStyle = {
   textUnderlineOffset: '3px', textDecorationThickness: '1px',
 };
 
-function Prices({ pricing, ownDays }) {
+function Check() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" style={checkStyle}
+      aria-hidden="true" focusable="false">
+      <path d="M2.5 7.4l3 3L11.5 3.8" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+// The free days' item opens its note's card (FREE_DAYS_NOTE in the
+// table Prices gives LinkPreviews) from a small "1" set as an upper index
+// after its words, a button (Peter, 2026-12-18: underlining the whole row
+// was too strong).
+const FREE_DAYS_NOTE = 'freeDays';
+
+function ItemWords({ item }) {
+  if (typeof item === 'string') return item;
+  if (item.text !== undefined) {
+    if (!item.note) return item.text;
+    return (
+      <>
+        {item.text}
+        <sup className="loore-pricing-note-mark">
+          <button
+            type="button"
+            className="loore-note loore-pricing-note"
+            data-note={FREE_DAYS_NOTE}
+            aria-label={`Note: ${item.text}`}
+          >
+            1
+          </button>
+        </sup>
+      </>
+    );
+  }
   return (
     <>
-      <div style={levelsStyle}>
-        {pricing.levels.map((l) => (
-          <section key={l.level} style={levelStyle} aria-labelledby={`pricing-${l.level}`}>
-            <h2 id={`pricing-${l.level}`} style={levelNameStyle}>
-              {LEVEL_NAMES[l.level] || l.level}
-            </h2>
-            <p style={priceStyle}>
-              <span style={amountStyle}>{formatPrice(l.amount_cents, pricing.currency)}</span>
-              {PRICE_AFTER}
-            </p>
-            {LEVEL_NOTES[l.level] && <p style={noteStyle}>{LEVEL_NOTES[l.level]}</p>}
-          </section>
-        ))}
-      </div>
-      {/* Under the levels: that each has a monthly limit, no amounts. */}
-      <p style={lowerStyle} data-testid="pricing-monthly-limit">{MONTHLY_LIMIT_TEXT}</p>
-      {pricing.contact && (
-        <p style={lowerStyle}>
-          {LOWER_PRICE_BEFORE}
-          <a href={`mailto:${pricing.contact}`} style={linkStyle}>{pricing.contact}</a>
-          {LOWER_PRICE_AFTER}
-        </p>
+      {item.before}
+      <Link to={VISION_PATH} style={linkStyle}>{item.link}</Link>
+      {item.after}
+    </>
+  );
+}
+
+function Item({ item }) {
+  // The models' item keeps the test id of the sentence it was.
+  let testId;
+  if (item === MODELS_ITEM) testId = 'pricing-levels-include';
+  else if (item && item.note !== undefined) testId = 'pricing-free-days';
+  return (
+    <li style={itemStyle} data-testid={testId}>
+      <Check />
+      <span><ItemWords item={item} /></span>
+    </li>
+  );
+}
+
+function LevelCard({ level, amountCents, currency, first }) {
+  const { line, lead, items } = levelCard(level, first);
+  // Standard's list is what every level includes (its first items the
+  // free days and the subscribe page's sentence on the models).
+  const testId = level === 'standard' ? 'pricing-includes' : `pricing-list-${level}`;
+  return (
+    <section className="loore-pricing-card" style={cardStyle}
+      aria-labelledby={`pricing-${level}`} data-testid={`pricing-card-${level}`}>
+      <h2 id={`pricing-${level}`} className="loore-pricing-name" style={levelNameStyle}>
+        {LEVEL_NAMES[level] || level}
+      </h2>
+      <p className="loore-pricing-line" style={lineStyle}>{line}</p>
+      <p className="loore-pricing-price" style={priceStyle} data-testid={`pricing-price-${level}`}>
+        <span style={amountStyle}>{formatPrice(amountCents, currency)}</span>
+        <span style={perMonthStyle}>{PRICE_PER_MONTH}</span>
+      </p>
+      <p className="loore-pricing-tax" style={taxStyle}>{TAX_NOTE}</p>
+      {lead && <p className="loore-pricing-lead" style={leadStyle}>{lead}</p>}
+      {items.length > 0 && (
+        <ul className={lead ? 'loore-pricing-list' : 'loore-pricing-list loore-pricing-list--from-lead'}
+          style={listStyle} data-testid={testId}>
+          {items.map((item) => (
+            <Item key={itemText(item)} item={item} />
+          ))}
+        </ul>
       )}
-      {(ownDays || pricing.freeDays) ? (
-        <section aria-labelledby="pricing-free-days">
-          <h2 id="pricing-free-days" style={sectionHeadingStyle}>{FREE_DAYS_HEADING}</h2>
-          {ownDays ? (
-            <p style={textStyle}>{`${ownFreeDaysText(ownDays)} ${BEFORE_THEY_END_TEXT}`}</p>
-          ) : (
-            freeDaysParagraphs(pricing).map((sentences) => (
-              <p key={sentences[0]} style={textStyle}>{sentences.join(' ')}</p>
-            ))
-          )}
+    </section>
+  );
+}
+
+function Prices({ pricing, ownDays }) {
+  // The free days: Standard's first item, the rest of what is said of them
+  // in its note (Peter, 2026-12-18); none without free days.
+  const free = freeDaysItem(pricing, ownDays);
+  const notes = free && free.note ? { [FREE_DAYS_NOTE]: { kind: 'note', text: free.note } } : {};
+  return (
+    <>
+      <LinkPreviews scope=".loore-pricing-levels" notes={notes}>
+        <div className="loore-pricing-levels" data-count={pricing.levels.length}>
+          {pricing.levels.map((l) => (
+            <LevelCard key={l.level} level={l.level} amountCents={l.amount_cents}
+              currency={pricing.currency} first={free} />
+          ))}
+        </div>
+      </LinkPreviews>
+      {/* Under the levels: that each has a monthly limit (no amounts), and
+          how to ask for a lower price. */}
+      <div style={textColumnStyle}>
+        <p style={lowerStyle} data-testid="pricing-monthly-limit">{MONTHLY_LIMIT_TEXT}</p>
+        {pricing.contact && (
+          <p style={lowerStyle}>
+            {LOWER_PRICE_BEFORE}
+            <a href={`mailto:${pricing.contact}`} style={linkStyle}>{pricing.contact}</a>
+            {LOWER_PRICE_AFTER}
+          </p>
+        )}
+        <section aria-labelledby="pricing-paying">
+          <h2 id="pricing-paying" style={sectionHeadingStyle}>{PAYING_HEADING}</h2>
+          <p style={textStyle}>{payingText(pricing)}</p>
+          <p style={textStyle}>{LEVEL_CHANGES_TEXT}</p>
         </section>
-      ) : null}
-      <section aria-labelledby="pricing-paying">
-        <h2 id="pricing-paying" style={sectionHeadingStyle}>{PAYING_HEADING}</h2>
-        <p style={textStyle}>{payingText(pricing)}</p>
-        <p style={textStyle}>{LEVEL_CHANGES_TEXT}</p>
-      </section>
+      </div>
     </>
   );
 }
@@ -166,16 +303,25 @@ export default function PricingPage() {
   // off the page never shows.
   if (!shown || userLoading) return null;
 
+  const count = answer.pricing ? answer.pricing.levels.length : 1;
   return (
     <div className="loore-pricing" style={pageStyle}>
-      <div style={columnStyle}>
-        <Link to={user ? '/' : '/landing'} style={brandStyle}>Loore</Link>
+      <header style={barStyle}>
+        <Link to={user ? '/' : '/landing'} style={brandStyle}>
+          <img src="/loore-logo-transparent.svg" alt=""
+            style={{ height: '22px', width: 'auto', opacity: 0.7 }} />
+          Loore
+        </Link>
+      </header>
+      <div style={bodyStyle}>
+      <div style={{ maxWidth: columnWidth(count), margin: '0 auto' }}>
         <h1 style={titleStyle}>{PAGE_TITLE}</h1>
         {answer.state === 'failed' ? (
           <p role="alert" style={textStyle}>{LOAD_FAILED}</p>
         ) : (
           <Prices pricing={answer.pricing} ownDays={ownFreeDays(user)} />
         )}
+      </div>
       </div>
     </div>
   );

@@ -28,6 +28,7 @@ from backend.utils.approval import (
     user_payload_fields as approval_payload_fields)
 from backend.utils.llm_nodes import effective_preferred_model, is_chat_model
 from backend.utils.own_entries import has_own_entries
+from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
@@ -42,8 +43,8 @@ from backend.utils.profile_providers import (
     search_kept_to_provider, set_both_providers)
 from backend.utils.prefill_offer import (
     empty_notice, ensure_check, mark_empty_notice_seen,
-    offer_payload as prefill_offer_payload, on_yes as on_prefill_yes,
-    prefill_refused)
+    mark_prepared_notice_seen, offer_payload as prefill_offer_payload,
+    on_yes as on_prefill_yes, prefill_refused, prepared_notice)
 
 logger = logging.getLogger(__name__)
 dashboard_bp = Blueprint("dashboard_bp", __name__)
@@ -124,6 +125,11 @@ def _serialize_current_user():
         "default_ai_usage": current_user.default_ai_usage,
         "twitter_login": bool(current_user.twitter_id),
         "twitter_handle": current_user.twitter_handle,
+        # The X account Loore knows is the person's (an X sign-in, Connect
+        # X or the X bookmarks connection; utils/own_tweets): the Import
+        # page offers its tweets from the Community Archive, and References
+        # asks before saving them as references. Null: no such account.
+        "own_tweets_handle": own_tweets_offered_handle(current_user),
         "pending_email": current_user.pending_email,
         "pending_email_expired": _pending_email_expired(current_user),
         "prefill_consent": current_user.prefill_consent,
@@ -177,8 +183,9 @@ def _serialize_current_user():
         # shows the switch); enabled = the switch's effective value,
         # which every Glean card and button keys off.
         **glean_user_fields(current_user),
-        # The news glean (NEWS_GLEAN_V1, experimental): true where the
-        # switch is on and, in this experiment, for an admin.
+        # The news glean (NEWS_GLEAN_V1): true where the switch is on, for
+        # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
+        # Glean's rollout gate (news_glean.source_granted).
         "news_glean_available": news_glean_available(current_user),
         # Glean's sources (NEWS_GLEAN_V1): the enabled ones, the chosen
         # one and the Account page's tick boxes; none of it with the
@@ -226,6 +233,11 @@ def _serialize_current_user():
         # Home tells an account with no entries, once, that it is new and
         # empty and where to import what the person already wrote.
         "empty_account_notice": empty_notice(current_user),
+        # Home tells an account Loore prepared ahead of its owner, whose
+        # owner got no letter, once, that Loore started it from their
+        # public tweets and how to remove them (Peter, 2026-12-15): null,
+        # or {"profile", "intentions"}, which pick the sentence.
+        "prepared_account_notice": prepared_notice(current_user),
         # The Beta's wording (BETA_WORDING): the Welcome page says Beta
         # instead of alpha. The same for every account; pages shown
         # before sign-in read it from GET /api/public/status.
@@ -275,6 +287,15 @@ def empty_notice_seen():
     """Home showed "Your Loore is new and empty." (A.202): it is not shown
     again. Answers with the user."""
     mark_empty_notice_seen(current_user)
+    return jsonify({"user": _serialize_current_user()}), 200
+
+
+@dashboard_bp.route("/prepared-notice", methods=["POST"])
+@login_required
+def prepared_notice_seen():
+    """Home showed "Loore started your account from your public tweets…"
+    (Peter, 2026-12-15): it is not shown again. Answers with the user."""
+    mark_prepared_notice_seen(current_user)
     return jsonify({"user": _serialize_current_user()}), 200
 
 
@@ -652,6 +673,13 @@ def disconnect_x():
 @login_required
 def update_user():
     data = request.get_json()
+    # A review account keeps its username, a private default, no public
+    # page and Default AI usage None (utils/review_account).
+    from backend.utils.review_account import (
+        refused_response, settings_refusal)
+    refused = settings_refusal(current_user, data)
+    if refused is not None:
+        return refused_response(refused)
     new_username = data.get("username")
     # `email` is deliberately NOT accepted here any more (#260): binding an
     # address to a logged-in session without proving control of it would

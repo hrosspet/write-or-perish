@@ -20,10 +20,38 @@ enum PrefillText {
     static let stillPreparing = "Your starting point is still being prepared. It will appear when it is ready."
     static let failedLine = "Your starting point isn't ready yet. Something went wrong while bringing it in. "
         + "We've been alerted and will set it up for you."
-    /// Home, once, for an account with no entries at all.
-    static let emptyNotice = "Your Loore is new and empty. You can bring what you have already written: an export "
-        + "of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF."
+    /// Home, once, for an account with no entries at all: a dialog (Peter, 17
+    /// December 2026: "the card's text is good, but it should be a modal"), the
+    /// card's first sentence its title and the rest its text; together, the
+    /// card's words (web `EMPTY_NOTICE_TITLE`, `EMPTY_NOTICE_BODY`).
+    static let emptyNoticeTitle = "Your Loore is new and empty."
+    static let emptyNoticeBody = "You can bring what you have already written: an export of your ChatGPT or "
+        + "Claude conversations, your X archive, or notes as Markdown, Word or PDF."
+    static let emptyNotice = emptyNoticeTitle + " " + emptyNoticeBody
     static let emptyNoticeLink = "Import"
+    static let emptyNoticeNotNow = "Not now"
+
+    /// A prepared account whose owner got no letter (Peter, 15 December 2026:
+    /// "yes pls" to "one sentence shown once to such a person, saying that Loore
+    /// started their account from their public tweets and that they can remove
+    /// them on the Account page"), on Home, once (web `PreparedAccountNotice`,
+    /// `utils/tweetSeed.js`).
+    private static let preparedStart = "Loore started your account from your public tweets"
+    private static let preparedRest = "so that you begin with your own words. Only you can read them. If you do "
+        + "not want them, \"Delete all my content\" on the Account page removes them."
+    static let preparedLink = "Account"
+    static let preparedDismiss = "Got it"
+
+    /// The sentence for what Loore drafted (web `preparedNoticeText`).
+    static func preparedNotice(_ notice: PreparedNotice?) -> String {
+        if let notice, notice.profile, notice.intentions {
+            return "\(preparedStart) and drafted a profile and a list of intentions from them, \(preparedRest)"
+        }
+        if let notice, notice.profile {
+            return "\(preparedStart) and drafted a profile from them, \(preparedRest)"
+        }
+        return "\(preparedStart), \(preparedRest)"
+    }
 
     private static let start = "Loore can start from them. Your tweets come into your account as private "
         + "entries that only you can read"
@@ -36,6 +64,11 @@ enum PrefillText {
         }
         if let offer, offer.kind == "bundle", offer.profile {
             return "\(start), together with a profile Loore has drafted from them. \(ask)"
+        }
+        // The tweets alone into an account that has a profile already (it holds writing of its own;
+        // Peter, 2026-12-15): the import's hand-off rebuilds the profile, reading them with the rest.
+        if let offer, offer.hasProfile {
+            return "\(start). Loore takes them into account when it next updates your profile. \(ask)"
         }
         return "\(start), and Loore drafts your profile from them. \(ask)"
     }

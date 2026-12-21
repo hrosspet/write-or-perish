@@ -51,6 +51,28 @@ final class M5ParityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["signin.haveLink"].isHittable, "the Vision page did not cover the sign-in screen")
     }
 
+    /// Signed out, "Trouble signing in?" under Sign in with X opens a card with the
+    /// two notes, and a tap elsewhere closes it (2026-12-15). Needs no input.
+    func testSignedOutSignInHelpOpensItsCard() {
+        let app = launch(["-LooreResetState", "YES"])
+        let line = app.buttons["signin.help"]
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+        XCTAssertEqual(line.label, "Trouble signing in?")
+        let card = app.descendants(matching: .any)["signin.helpCard"]
+        XCTAssertFalse(card.exists, "the notes show only in the card")
+        sleep(2) // the fade-ins
+        snapshot("signin-help-closed")
+        line.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.label.contains("Sign in with X makes a new account unless your X is already connected to one."))
+        XCTAssertTrue(card.label.contains("Signing in to X with Apple or Google does not work inside the app yet."))
+        sleep(1)
+        snapshot("signin-help-open")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["signin.email"].isHittable)
+    }
+
     /// A pasted sign-in link whose `next_url` is `/welcome` (the Activate & Welcome
     /// email) lands on Welcome, as the web does.
     func testWelcomeLinkLandsOnWelcome() throws {

@@ -38,8 +38,8 @@ class OwnTweetsImportTest : StubbedAppTest() {
 
     private val result = """{"import_token":"tok-1","source":"community_archive","handle":"ada","total_tweets":120,""" +
         """"original_count":80,"reply_count":40,"skipped_retweets":5,"total_tokens":3000,"original_tokens":2000,""" +
-        """"total_size":9000,"new_count":100,"new_original_count":70,"in_loore_count":20,"in_loore_original_count":10,""" +
-        """"prefill_count":0,"withheld_count":0,"stopped":"end","replies_complete":true,"capped":false,"max_tweets":10000}"""
+        """"total_size":9000,"new_count":100,"held_count":20,"in_loore_count":20,""" +
+        """"prefill_count":0,"withheld_count":0,"stopped":"end","capped":false,"max_tweets":10000}"""
 
     /** The routes as the server answers them. [statuses] are the fetch's status answers in order (the last repeats). */
     private fun stub(
@@ -140,7 +140,7 @@ class OwnTweetsImportTest : StubbedAppTest() {
         assertEquals("Confirm Twitter Import", analysis.kind.confirmTitle)
         assertEquals("tok-1", analysis.importToken)
         assertEquals("separate_nodes", s.importType)
-        assertFalse("Include replies starts off", s.includeReplies)
+        assertTrue("replies are always imported (Peter, 2026-12-18)", model.repliesIncluded(analysis.kind))
         assertEquals("the account's AI usage", AIUsage.TRAIN, s.aiUsage)
     }
 
@@ -224,12 +224,13 @@ class OwnTweetsImportTest : StubbedAppTest() {
     // The confirm
 
     @Test
-    fun theConfirmSendsTheXArchivesBodyToItsOwnRoute() = test {
+    fun theConfirmSendsTheXArchivesBodyToItsOwnRouteRepliesIncluded() = test {
         signedIn("ada", AIUsage.CHAT)
         stub()
         val model = model()
         model.fetchOwnTweets()
-        model.setIncludeReplies(true)
+        // The archive file's checkbox left off: one's own tweets still bring their replies in.
+        model.setIncludeReplies(false)
         model.setAIUsage(AIUsage.OFF)
         model.confirm()
         val body = body("POST /api/import/community-archive/confirm")!!
@@ -289,7 +290,8 @@ class OwnTweetsImportTest : StubbedAppTest() {
             analysis("\"x\":0").readLine,
         )
         assertEquals(
-            "Read the 120 newest tweets of @ada in the Community Archive (80 original, 40 replies). The older ones are already in Loore.",
+            "Read the 120 newest tweets of @ada in the Community Archive (80 original, 40 replies). " +
+                "Older tweets are already in Loore, so the read stopped there.",
             analysis("\"stopped\":\"known_page\"").readLine,
         )
         assertEquals(
@@ -298,23 +300,41 @@ class OwnTweetsImportTest : StubbedAppTest() {
         )
     }
 
+    /** The web's and the iPhone's words (the second review of #890). */
     @Test
-    fun theNewAndInLooreLinesFollowIncludeReplies() {
+    fun theNewAndInLooreLinesCountOriginalsAndReplies() {
         val a = analysis("\"x\":0")
-        assertEquals("70 of them are not in Loore yet.", a.newLine(includeReplies = false))
-        assertEquals("100 of them are not in Loore yet.", a.newLine(includeReplies = true))
-        assertEquals("10 tweets already in Loore become part of this import and take the AI usage chosen here.", a.inLooreLine(false))
-        assertEquals("20 tweets already in Loore become part of this import and take the AI usage chosen here.", a.inLooreLine(true))
-        val one = analysis("\"new_original_count\":1,\"in_loore_original_count\":1,\"new_count\":0,\"in_loore_count\":0")
-        assertEquals("1 of them is not in Loore yet.", one.newLine(false))
-        assertEquals("1 tweet already in Loore becomes part of this import and takes the AI usage chosen here.", one.inLooreLine(false))
-        assertEquals("None of them are new to Loore.", one.newLine(true))
-        assertNull(one.inLooreLine(true))
-        assertEquals("1,234 of them are not in Loore yet.", analysis("\"new_original_count\":1234").newLine(false))
+        assertEquals("100 of them would be imported now. 20 are already in Loore.", a.newLine)
+        assertEquals("20 tweets already in Loore become part of this import and take the AI usage chosen here.", a.inLooreLine)
+        val one = analysis("\"new_count\":1,\"held_count\":1,\"in_loore_count\":1")
+        assertEquals("1 of them would be imported now. 1 is already in Loore.", one.newLine)
+        assertEquals("1 tweet already in Loore becomes part of this import and takes the AI usage chosen here.", one.inLooreLine)
+        val none = analysis("\"new_count\":0,\"held_count\":0,\"in_loore_count\":0")
+        assertEquals("None of them would be imported now.", none.newLine)
+        assertNull(none.inLooreLine)
+        assertEquals(
+            "1,234 of them would be imported now.",
+            analysis("\"new_count\":1234,\"held_count\":0").newLine,
+        )
+        assertEquals(
+            "None of them would be imported now. 200 are already in Loore.",
+            analysis("\"new_count\":0,\"held_count\":200").newLine,
+        )
     }
 
     @Test
-    fun theWithheldRepliesAndCapLines() {
+    fun theArchiveFileKeepsItsIncludeReplies() = test {
+        signedIn("ada")
+        val model = model()
+        assertFalse(model.repliesIncluded(ImportKind.TWITTER))
+        model.setIncludeReplies(true)
+        assertTrue(model.repliesIncluded(ImportKind.TWITTER))
+        model.setIncludeReplies(false)
+        assertTrue(model.repliesIncluded(ImportKind.COMMUNITY_ARCHIVE))
+    }
+
+    @Test
+    fun theWithheldAndCapLines() {
         assertNull(analysis("\"x\":0").withheldLine)
         assertEquals(
             "You said no to “Start from your tweets”, so the AI has not read the tweet Loore prepared for you. " +
@@ -326,19 +346,18 @@ class OwnTweetsImportTest : StubbedAppTest() {
                 "After this import it reads them, unless AI usage is None.",
             analysis("\"withheld_count\":7").withheldLine,
         )
-        val partial = analysis("\"stopped\":\"known_page\",\"replies_complete\":false")
-        assertNull(partial.repliesLine(includeReplies = false))
-        assertEquals(
-            "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file.",
-            partial.repliesLine(includeReplies = true),
-        )
-        assertNull(analysis("\"stopped\":\"known_page\",\"replies_complete\":true").repliesLine(true))
-        assertNull(analysis("\"stopped\":\"end\",\"replies_complete\":false").repliesLine(true))
+        // The cap line names retweets only when some were skipped (the fixture skipped 5).
         val capped = analysis("\"capped\":true,\"stopped\":\"cap\"")
         assertTrue(capped.capped)
         assertEquals(
-            "These are your newest 10,000 tweets, the most Loore reads from the archive at once. For older ones, use Import Tweets with your X archive file.",
+            "Loore reads up to your newest 10,000 tweets from the archive at once, and this read reached that limit. " +
+                "Retweets count toward it but are not imported. For older ones, use Import Tweets with your X archive file.",
             capped.capLine,
+        )
+        assertEquals(
+            "Loore reads up to your newest 10,000 tweets from the archive at once, and this read reached that limit. " +
+                "For older ones, use Import Tweets with your X archive file.",
+            analysis("\"capped\":true,\"stopped\":\"cap\",\"skipped_retweets\":0").capLine,
         )
     }
 

@@ -3,7 +3,7 @@
 // current page is the h2 with aria-current; the other is a link; the
 // order is always Log, then References.
 import React from 'react';
-import { render, screen, within, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, within, fireEvent, cleanup, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import RecordsHeader from './RecordsHeader';
 
@@ -133,5 +133,137 @@ describe('the plus', () => {
   test('no plus without a handler', () => {
     render(<MemoryRouter><RecordsHeader current="references" onSearchClick={jest.fn()} /></MemoryRouter>);
     expect(screen.queryByTestId('records-add')).toBeNull();
+  });
+});
+
+// "What is a reference?" (Peter, 2026-12-16: the References intro "into a
+// popup … Do it as it's done usually"): a "?" beside the current title,
+// only where the page passes `help` (References); it opens on a click.
+describe('the help beside the current title', () => {
+  const help = {
+    label: 'What is a reference?',
+    content: <p data-testid="help-text">Something someone else wrote. <a href="/import">Import page</a></p>,
+  };
+  function renderWithHelp(current = 'references') {
+    render(
+      <MemoryRouter>
+        <RecordsHeader current={current} onSearchClick={jest.fn()} help={help} />
+        <button type="button">elsewhere</button>
+      </MemoryRouter>,
+    );
+    return screen.getByRole('button', { name: 'What is a reference?' });
+  }
+
+  test('no "?" without `help`, on either page', () => {
+    renderHeader('log');
+    expect(screen.queryByRole('button', { name: 'What is a reference?' })).toBeNull();
+    cleanup();
+    renderHeader('references');
+    expect(screen.queryByRole('button', { name: 'What is a reference?' })).toBeNull();
+  });
+
+  test('beside the current title, outside the heading; the text shows only after a click', () => {
+    const button = renderWithHelp();
+    const heading = screen.getByRole('heading', { level: 2, name: 'References' });
+    expect(heading).not.toContainElement(button);
+    expect(heading.parentElement.parentElement).toContainElement(button);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('help-text')).toBeNull();
+    // The heading itself opens nothing.
+    fireEvent.click(heading);
+    expect(screen.queryByTestId('help-text')).toBeNull();
+
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    const popover = screen.getByTestId('help-popover');
+    expect(button).toHaveAttribute('aria-controls', popover.id);
+    expect(within(popover).getByTestId('help-text')).toBeInTheDocument();
+    expect(within(popover).getByRole('link', { name: 'Import page' })).toHaveAttribute('href', '/import');
+    // The names' text is unchanged: the button has no text of its own.
+    expect(screen.getByRole('navigation', { name: 'Your records' }).textContent)
+      .toBe('LogReferencesSomething someone else wrote. Import page');
+  });
+
+  // Peter, 2026-12-17: "make the question mark icon subtler? No circle
+  // around it." A plain "?" (a stroke and its dot) on the title's
+  // baseline; the 26px target and its 16px box stay as they were. (Its
+  // colours, var(--text-muted) and var(--text-primary) while open, jsdom
+  // does not keep in .style.)
+  test('a plain "?" with no circle, on the title\'s baseline, in the same target', () => {
+    const button = renderWithHelp();
+    const mark = screen.getByTestId('help-popover-mark');
+    expect(button).toContainElement(mark);
+    // The dot is the only circle, filled and small; nothing is drawn round the mark.
+    const circles = mark.querySelectorAll('circle');
+    expect(circles).toHaveLength(1);
+    expect(circles[0]).not.toHaveAttribute('stroke');
+    expect(Number(circles[0].getAttribute('r'))).toBeLessThan(2);
+    expect(mark.querySelectorAll('path')).toHaveLength(1);
+    expect(button.style.borderRadius).not.toBe('50%');
+    expect(button.style.padding).toBe('5px');
+    expect(button.style.margin).toBe('-5px');
+    // As an upper index after the title (Peter, 2026-12-18): smaller and lifted.
+    expect(mark).toHaveAttribute('width', '12');
+    expect(mark).toHaveAttribute('height', '12');
+    expect(button.style.position).toBe('relative');
+    expect(button.style.top).toBe('-0.6rem');
+    const row = button.closest('.records-header-current');
+    expect(row.style.alignItems).toBe('baseline');
+    expect(row.style.gap).toBe('2px');
+  });
+
+  test('a second click closes it', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('Escape closes it and puts the focus back on the button', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    act(() => screen.getByRole('link', { name: 'Import page' }).focus());
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  test('a click outside closes it; a click inside does not', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    fireEvent.mouseDown(screen.getByTestId('help-text'));
+    expect(screen.getByTestId('help-popover')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'elsewhere' }));
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+  });
+
+  test('the focus moving out of it closes it; into its link does not', () => {
+    const button = renderWithHelp();
+    fireEvent.click(button);
+    act(() => screen.getByRole('link', { name: 'Import page' }).focus());
+    expect(screen.getByTestId('help-popover')).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'elsewhere' }).focus());
+    expect(screen.queryByTestId('help-popover')).toBeNull();
+  });
+
+  // The names get smaller sooner on References alone (index.css,
+  // .records-header-names-help), so the "?" keeps its room before the
+  // search button down to a 320px phone; the Log's header is untouched.
+  test('only the header with the "?" gets the narrower names\' class', () => {
+    renderWithHelp();
+    expect(screen.getByRole('navigation', { name: 'Your records' })).toHaveClass('records-header-names-help');
+    cleanup();
+    renderHeader('log');
+    const nav = screen.getByRole('navigation', { name: 'Your records' });
+    expect(nav).toHaveClass('records-header-names');
+    expect(nav).not.toHaveClass('records-header-names-help');
+  });
+
+  test('on the Log the option is not used: "References" stays a link with no "?"', () => {
+    renderHeader('log');
+    const nav = within(screen.getByRole('navigation', { name: 'Your records' }));
+    expect(nav.getByRole('link', { name: 'References' })).toBeInTheDocument();
+    expect(nav.queryAllByRole('button')).toHaveLength(0);
   });
 });

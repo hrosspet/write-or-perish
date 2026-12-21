@@ -1,6 +1,7 @@
 package org.loore.core.model
 
 import kotlinx.serialization.json.JsonObject
+import org.loore.core.json.bool
 import org.loore.core.json.string
 
 /** One source the Glean menus offer: `{key, name}` in `glean_sources`. */
@@ -10,6 +11,34 @@ data class GleanSourceRow(val key: String, val name: String = GleanSources.names
             val key = o.string("key", "")
             val name = o.string("name")?.takeIf { it.isNotEmpty() }
             return GleanSourceRow(key, name ?: GleanSources.names[key] ?: key)
+        }
+    }
+}
+
+/**
+ * One of Account's "What Glean reads" switches (`glean_source_choices`,
+ * iPhone `GleanSourceChoice`): a source, whether Loore can offer it now
+ * ([available]; World risks needs a Sentinel sign-in), whether it is on, and
+ * why it is not offered ([note], an admin's only).
+ */
+data class GleanSourceChoice(
+    val key: String,
+    val name: String = GleanSources.names[key] ?: key,
+    val available: Boolean = true,
+    val ticked: Boolean = false,
+    val note: String? = null,
+) {
+    companion object {
+        fun from(o: JsonObject): GleanSourceChoice {
+            val key = o.string("key", "")
+            val name = o.string("name")?.takeIf { it.isNotEmpty() }
+            return GleanSourceChoice(
+                key = key,
+                name = name ?: GleanSources.names[key] ?: key,
+                available = o.bool("available", false),
+                ticked = o.bool("ticked", false),
+                note = o.string("note")?.takeIf { it.isNotEmpty() },
+            )
         }
     }
 }
@@ -27,6 +56,13 @@ object GleanSources {
     val order = listOf(PEOPLE, NEWS, WORLD_RISKS)
 
     val names = mapOf(PEOPLE to "People", NEWS to "News", WORLD_RISKS to "World risks")
+
+    /** What each source is, in one line (web `SOURCE_ABOUT`, iPhone `GleanSources.about`). */
+    val about = mapOf(
+        PEOPLE to "Today's tweets from the Community Archive, where people share their Twitter archives.",
+        NEWS to "The last day of articles from news sites, blogs and forums.",
+        WORLD_RISKS to "The Sentinel monitor's selection: the news its forecasters flag as bearing on large-scale risks.",
+    )
 
     /** The prompt a glean of each source attaches (web `SOURCE_OF_PROMPT_KEY`). */
     val sourceOfPromptKey = mapOf(

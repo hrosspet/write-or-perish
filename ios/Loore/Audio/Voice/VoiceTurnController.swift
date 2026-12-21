@@ -153,6 +153,21 @@ final class VoiceTurnController {
 
     /// A node of the conversation's thread, to ask the server with.
     var approvalsNodeId: Int? { threadParentId ?? lastReplyNodeId ?? approvalsListedNode }
+
+    /// Where the Voice screen's "Text Mode" continues this conversation, on its
+    /// thread page (web VoicePage): the turn's reply from the moment the server
+    /// names it, also while it is still written and already spoken (#367: its
+    /// audio starts before its text is done, and `lastReplyNodeId` waits for the
+    /// text; the page shows it as it is written); else the last finished reply;
+    /// else the thread the screen opened on. Nil only while nothing of the
+    /// conversation is saved: Text mode starts afresh then. (2026-12-15: Text Mode
+    /// right after a reply was heard opened a fresh Text mode.)
+    var textModeNodeId: Int? { textModeReplyId ?? lastReplyNodeId ?? threadParentId }
+    /// The turn's reply for Text Mode: named with `currentNodeId`, but dropped when
+    /// the reply fails or is refused and when the next recording starts, so a
+    /// failed reply is never what Text Mode opens (review of PR 931).
+    @ObservationIgnored private var textModeReplyId: Int?
+
     /// The node the last list was asked with.
     @ObservationIgnored private var approvalsListedNode: Int?
 
@@ -337,6 +352,9 @@ final class VoiceTurnController {
         }
         threadParentId = parentId
         lastReplyNodeId = nil
+        // A turn that ended in an error leaves its reply named: it belongs to
+        // the last conversation, not to this one's Text Mode.
+        textModeReplyId = nil
         // The screen's availability says how long the thread is (#648).
         lengthNotice = false
         resetGlean(session: glean)
@@ -407,6 +425,8 @@ final class VoiceTurnController {
         // A refusal's sentence still being said stops first: the new
         // recording must not hear it (#648).
         stopSpeech()
+        // The last turn's reply (a failed one too) is not this turn's.
+        textModeReplyId = nil
         generation += 1
         let gen = generation
         state = .starting
@@ -929,6 +949,7 @@ final class VoiceTurnController {
     private func beginReply(_ nodeId: Int, _ gen: Int) {
         state = .awaitingAudio
         currentNodeId = nodeId
+        textModeReplyId = nodeId
         nodes[nodeId] = NodeTrack()
         audio.refreshNowPlaying()
         pollReply(nodeId, gen)
@@ -1057,6 +1078,7 @@ final class VoiceTurnController {
             // Terminal (the web ignores it and stays on "Thinking…", C §10.13).
             // No error sound: nobody on this phone is waiting for a cancelled reply.
             closeStream()
+            textModeReplyId = nil
             if turnHasAudio {
                 finishGenerating()
             } else {
@@ -1287,6 +1309,7 @@ final class VoiceTurnController {
         awaitingNextNode = true
         audio.queue.generatingTTS = true
         currentNodeId = next
+        textModeReplyId = next
         nodes[next] = NodeTrack()
         pollReply(next, gen)
         if state == .awaitingAudio || state == .draining {
@@ -1338,6 +1361,7 @@ final class VoiceTurnController {
             return
         }
         nodes[nodeId]?.failureHandled = true
+        textModeReplyId = nil
         closeStream()
         if turnHasAudio {
             if let message { notices.toast(message, duration: 8) }
@@ -1851,6 +1875,7 @@ final class VoiceTurnController {
         endInterruption()
         sessionId = nil
         currentNodeId = nil
+        textModeReplyId = nil
         nodes = [:]
         receivedChunks = []
         turnHasAudio = false
@@ -1875,6 +1900,7 @@ final class VoiceTurnController {
     /// a new thread. Not a failure: no error sound and no red dot.
     private func threadTooLong(_ block: VoiceAIBlock) {
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         aiBlock = block
@@ -1888,6 +1914,7 @@ final class VoiceTurnController {
     /// refusal's sentence says why (#651). Not a failure: no error sound.
     private func refused(_ refusal: SpokenRefusal) {
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         state = .idle
@@ -2000,6 +2027,7 @@ final class VoiceTurnController {
     private func endTurnWithError(_ message: String?, sound: Bool) {
         if let message { notices.toast(message, duration: 8) }
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         state = .idle

@@ -284,6 +284,6 @@ The app follows this design; the significant differences:
 4. **Navigation (§5, §6).** `/@user/slug` permalinks open the native thread for a signed-in member (resolved through `GET /api/commons/permalink`), as the web does; Commons cards open the thread by id. A pasted sign-in link opens its landing page (`/welcome`, `/confirm-email`). Search opens from the Log and References magnifiers (⌘K there with a hardware keyboard), not app-wide. Logout asks for confirmation.
 5. **Feature pages (§10).** Version history is a sheet (list, then detail) instead of a side drawer; Profile, Todo and artifacts switch in place under the bubble row; Import refuses files over 200 MB before uploading and explains a confirm that outlives nginx's 60 s.
 6. **Design system (§7).** Colours are code-defined dynamic colours rather than asset-catalog sets; Outfit ships as the upstream static TTFs (the variable file's instances have no PostScript names iOS can select).
-7. **Not built:** the admin-only `SemanticNeighbors` rail and read rerun controls in the thread (admins can use the web for those).
+7. **Not built:** the admin read rerun controls in the thread (admins can use the web for those; the web's `SemanticNeighbors` rail was removed 2026-12-15, A.209).
 
 Verification so far is the simulator against the local backend (334 unit tests, XCUITest flows, side-by-side screenshots with the web). The device checklist and the staging checklist are in `ios/README.md`.

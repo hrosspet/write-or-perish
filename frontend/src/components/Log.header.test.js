@@ -83,3 +83,17 @@ test('empty: the Log keeps its own line', async () => {
   renderLog();
   expect(await screen.findByText(/Your private entries will appear here/)).toBeInTheDocument();
 });
+
+// The "?" with what a reference is shows only on References (Peter,
+// 2026-12-16: "When Log is open, References should behave as it behaves
+// now, without the question mark info").
+test('the Log has no help button, and "References" stays a plain link', async () => {
+  api.get.mockResolvedValue({ data: { nodes: [{ id: 3, preview: 'x' }], has_more: false } });
+  renderLog();
+  await screen.findByTestId('card');
+  expect(screen.queryByRole('button', { name: 'What is a reference?' })).toBeNull();
+  expect(screen.queryByTestId('help-popover-button')).toBeNull();
+  const nav = within(screen.getByRole('navigation', { name: 'Your records' }));
+  expect(nav.getByRole('link', { name: 'References' })).toHaveAttribute('href', '/references');
+  expect(nav.queryAllByRole('button')).toHaveLength(0);
+});

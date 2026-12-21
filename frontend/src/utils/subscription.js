@@ -128,14 +128,23 @@ export const LEVEL_NAMES = {
   discounted: 'Reduced',
 };
 
-// What each level is, under its name: Settings' levels and the public
-// pricing page (pages/PricingPage) say the same.
+// What each level is, under its name: Settings' levels. The public
+// pricing page's cards say the same, except Supporter's, which says the
+// first sentence and lists the rest (utils/pricing, levelCard).
 export const LEVEL_NOTES = {
   standard: "Loore with AI replies, Voice mode and your profile kept up to date.",
-  supporter: "The same Loore. What you pay above Standard keeps a lower price open for people who can't afford it.",
+  supporter: "The same Loore, with the same limits. You support Loore's larger vision and pay for the reduced subscriptions of people who can't afford the Standard price.",
   // Offered without a code only to alpha testers (#438).
   discounted: "The same Loore, at the price for alpha testers.",
 };
+
+// True of every level (Peter, 2026-12-16, the exact words): under the
+// levels on the subscribe page, web only; the public pricing page has it
+// as the first item of Standard's checklist (utils/pricing, MODELS_ITEM).
+// No amounts; the phone apps name no price and have no such page.
+export const LEVELS_INCLUDE_TEXT = 'Replies come from the strongest models '
+  + 'of Anthropic or OpenAI, whichever you choose, with no daily or weekly '
+  + 'limit on messages.';
 
 // "Need a lower price? Write to <address> for a code. No proof needed."
 // (Settings and the pricing page; the address is SUBSCRIPTION_CONTACT_EMAIL.)

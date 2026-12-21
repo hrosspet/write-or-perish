@@ -36,6 +36,11 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var profileProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
+    /// The X account Loore knows is the person's (an X sign-in, Connect X or
+    /// the X bookmarks connection; A.184): Import shows "Your tweets from the
+    /// Community Archive" for it, and References asks before saving its tweets
+    /// as references. Nil: neither.
+    var ownTweetsHandle: String?
     var pendingEmail: String?
     var pendingEmailExpired: Bool
     var prefillConsent: PrefillConsent?
@@ -58,6 +63,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var publicSharingEnabled: Bool
     var externalContentAvailable: Bool
     var externalContentEnabled: Bool
+    /// The clipper's Chrome Web Store page (`clipper_web_store_url`); "" while it is not in the store.
+    var clipperWebStoreUrl: String
     /// Deleting the account (#269); nil when the server has no account deletion.
     var accountDeletion: AccountDeletionInfo?
     /// "Delete all my content" (#268), which an account deletion replaces.
@@ -85,6 +92,10 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Home tells an account with no entries at all, once, that it is new and
     /// empty and where to import what the person already wrote (A.202).
     var emptyAccountNotice: Bool
+    /// Home tells an account Loore prepared ahead of its owner, whose owner got
+    /// no letter, once, that Loore started it from their public tweets (Peter,
+    /// 2026-12-15): nil, or what Loore drafted from them, which picks the words.
+    var preparedAccountNotice: PreparedNotice?
     /// Payments (#438): true only while the server has the Beta's rules on
     /// (payments on, or the Beta before the payment provider is live: the
     /// server keeps the key's name); `subscription` is sent with it. Settings
@@ -124,6 +135,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case profileProvider = "profile_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
+        case ownTweetsHandle = "own_tweets_handle"
         case pendingEmail = "pending_email"
         case pendingEmailExpired = "pending_email_expired"
         case prefillConsent = "prefill_consent"
@@ -138,6 +150,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case publicSharingEnabled = "public_sharing_enabled"
         case externalContentAvailable = "external_content_available"
         case externalContentEnabled = "external_content_enabled"
+        case clipperWebStoreUrl = "clipper_web_store_url"
         case accountDeletion = "account_deletion"
         case dataDeletion = "data_deletion"
         case gleanAvailable = "glean_available"
@@ -149,6 +162,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case prefillOffer = "prefill_offer"
         case prefillRefused = "prefill_refused"
         case emptyAccountNotice = "empty_account_notice"
+        case preparedAccountNotice = "prepared_account_notice"
         case paymentsEnabled = "payments_enabled"
         case paymentsOpen = "payments_open"
         case subscription
@@ -180,6 +194,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         profileProvider = c.tolerant(.profileProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
+        ownTweetsHandle = c.tolerant(.ownTweetsHandle)
         pendingEmail = c.tolerant(.pendingEmail)
         pendingEmailExpired = c.tolerant(.pendingEmailExpired, default: false)
         prefillConsent = c.tolerant(.prefillConsent)
@@ -195,6 +210,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         publicSharingEnabled = c.tolerant(.publicSharingEnabled, default: false)
         externalContentAvailable = c.tolerant(.externalContentAvailable, default: false)
         externalContentEnabled = c.tolerant(.externalContentEnabled, default: false)
+        clipperWebStoreUrl = c.tolerant(.clipperWebStoreUrl, default: "")
         accountDeletion = c.tolerant(.accountDeletion)
         dataDeletion = c.tolerant(.dataDeletion)
         gleanAvailable = c.tolerant(.gleanAvailable, default: false)
@@ -206,6 +222,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         prefillOffer = c.tolerant(.prefillOffer)
         prefillRefused = c.tolerant(.prefillRefused)
         emptyAccountNotice = c.tolerant(.emptyAccountNotice, default: false)
+        preparedAccountNotice = c.tolerant(.preparedAccountNotice)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
         paymentsOpen = c.tolerant(.paymentsOpen, default: paymentsEnabled)
         subscription = c.tolerant(.subscription)
@@ -495,26 +512,53 @@ extension StartingPoint: Decodable {
     }
 }
 
+/// `prepared_account_notice` (Peter, 2026-12-15): what Loore drafted from the
+/// tweets of an account it prepared ahead of its owner.
+struct PreparedNotice: Decodable, Equatable, Sendable {
+    var profile: Bool = false
+    var intentions: Bool = false
+
+    enum CodingKeys: String, CodingKey { case profile, intentions }
+
+    init(profile: Bool = false, intentions: Bool = false) {
+        self.profile = profile
+        self.intentions = intentions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = c.tolerant(.profile, default: false)
+        intentions = c.tolerant(.intentions, default: false)
+    }
+}
+
 /// `prefill_offer` in the user (A.202): asked only when Loore found the
 /// person's tweets. `state` "checking" (still looking, a few seconds) or
 /// "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
-/// intentions) or "tweets".
+/// intentions) or "tweets" (`hasProfile`: the account has a profile already,
+/// which takes the tweets in when it is next updated).
 struct PrefillOffer: Decodable, Equatable, Sendable {
     var state: String
     var kind: String? = nil
     var profile: Bool = false
     var intentions: Bool = false
+    var hasProfile: Bool = false
 
     var asks: Bool { state == "ask" }
     var checking: Bool { state == "checking" }
 
-    enum CodingKeys: String, CodingKey { case state, kind, profile, intentions }
+    enum CodingKeys: String, CodingKey {
+        case state, kind, profile, intentions
+        case hasProfile = "has_profile"
+    }
 
-    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false) {
+    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false,
+         hasProfile: Bool = false) {
         self.state = state
         self.kind = kind
         self.profile = profile
         self.intentions = intentions
+        self.hasProfile = hasProfile
     }
 
     init(from decoder: Decoder) throws {
@@ -523,6 +567,7 @@ struct PrefillOffer: Decodable, Equatable, Sendable {
         kind = c.tolerant(.kind)
         profile = c.tolerant(.profile, default: false)
         intentions = c.tolerant(.intentions, default: false)
+        hasProfile = c.tolerant(.hasProfile, default: false)
     }
 }
 

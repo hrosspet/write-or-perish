@@ -135,8 +135,12 @@ final class AppRouteTests: XCTestCase {
     func testTheSignInCardSpeaksToNewcomersAndNamesBothWays() {
         XCTAssertEqual(SignInView.heading, "Sign in to Loore")
         XCTAssertEqual(SignInView.subline, "With X, or with a link sent to your email.")
+        // Under the X button one line (2026-12-15); the notes are in the card it
+        // opens (`SignInHelpTests`).
+        XCTAssertEqual(SignInView.helpLine, "Trouble signing in?")
         XCTAssertEqual(SignInView.xProvidersNote, "Signing in to X with Apple or Google does not work inside the app yet.")
         XCTAssertTrue(SignInView.xNewAccountNote.hasPrefix("Sign in with X makes a new account"))
+        XCTAssertEqual(SignInView.helpNotes, [SignInView.xNewAccountNote, SignInView.xProvidersNote])
     }
 
     /// Review M16: `SFSafariViewController` throws for anything but http(s).

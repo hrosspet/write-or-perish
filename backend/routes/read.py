@@ -235,6 +235,20 @@ def start_read_from_node(node_id):
             "error": "Glean is off for your account. You can turn it on "
                      "in Account settings.",
         }), 403
+    # People's tick on the Account page, where the account has a choice of
+    # sources (utils/glean_sources), as the News and World risks routes
+    # check theirs. With News open to everyone, Glean is on by default for
+    # an account without X data and People is unticked there: an app that
+    # predates the sources would glean tweets with its plain Glean button.
+    # An admin's experiments keep the route.
+    from backend.utils import glean_sources
+    if (getattr(current_user, "is_admin", False) is not True
+            and glean_sources.PEOPLE not in glean_sources.enabled(
+                current_user)):
+        return jsonify({
+            "error": "People is not among your Glean sources. You can "
+                     "tick it in Account settings.",
+        }), 403
     node = Node.query.get(node_id)
     if node is None or node.deleted_at is not None:
         return jsonify({"error": "Node not found"}), 404
@@ -320,7 +334,8 @@ def start_news_from_node(node_id):
     (NEWS_FURTHER_MARKER), no second prompt. Live, on the model a Glean
     would use (the request's, for a user who may choose one; else the
     glean model set for the user's provider). 404 while the switch is
-    off; admins only while the experiment runs."""
+    off; admins only unless NEWS_GLEAN_FOR_ALL is on, then every account
+    inside Glean's rollout gate (news_glean.source_granted)."""
     return _news_like_from_node(node_id, "news")
 
 
@@ -332,8 +347,8 @@ def start_world_risks_from_node(node_id):
     so the Sentinel monitor's newest digest is read against the
     conversation above, the profile and the intentions; inside a thread
     that has the user's World risks prompt, a read turn under the node
-    (WORLD_RISKS_FURTHER_MARKER). As Glean news, and only while a Sentinel
-    sign-in is stored."""
+    (WORLD_RISKS_FURTHER_MARKER). As Glean news, with its own switch
+    (WORLD_RISKS_FOR_ALL), and only while a Sentinel sign-in is stored."""
     return _news_like_from_node(node_id, "world_risks")
 
 

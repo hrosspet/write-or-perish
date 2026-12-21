@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -11,6 +12,8 @@ import kotlinx.serialization.json.put
 import org.loore.core.json.bool
 import org.loore.core.json.string
 import org.loore.core.model.CurrentUser
+import org.loore.core.model.GleanSourceChoice
+import org.loore.core.model.GleanSources
 import org.loore.core.model.PrefillConsent
 import org.loore.core.net.ApiError
 import org.loore.core.net.ApiPath
@@ -331,6 +334,8 @@ class AccountModel(private val app: AppState) {
      */
     suspend fun saveSwitch(setting: Switch, on: Boolean) {
         if (on == isOn(setting) || setting.field in _state.value.savingFields) return
+        // Glean waits for its source switches, as they wait for it (iPhone `gleanSaving`).
+        if (setting == Switch.GLEAN && gleanSaving) return
         _state.update { it.copy(savingFields = it.savingFields + setting.field, switchErrors = it.switchErrors - setting.field) }
         val error = try {
             app.updateUser(buildJsonObject { put(setting.field, on) })
@@ -343,6 +348,73 @@ class AccountModel(private val app: AppState) {
                 savingFields = it.savingFields - setting.field,
                 switchErrors = if (error == null) it.switchErrors else it.switchErrors + (setting.field to error),
             )
+        }
+    }
+
+    // What Glean reads (NEWS_GLEAN_V1; web AccountPage, iPhone AccountModel)
+
+    /**
+     * A switch per source the app knows, in the server's order; only where the
+     * server sends `glean_source_choices` (the account has a choice of sources:
+     * an admin, or everyone once News is open to all) and while Glean is on.
+     */
+    val gleanSourceChoices: List<GleanSourceChoice>?
+        get() = allGleanSourceChoices?.filter { it.key in GleanSources.order }?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Every source the server listed, those the app does not know included: a
+     * save sends all the ticked ones, so it never switches off a source the app
+     * cannot show, and the last-source lock counts them as the server does.
+     */
+    private val allGleanSourceChoices: List<GleanSourceChoice>?
+        get() {
+            val u = user ?: return null
+            if (!u.gleanEnabled) return null
+            return u.gleanSourceChoices?.filter { it.key.isNotEmpty() }?.takeIf { it.isNotEmpty() }
+        }
+
+    /**
+     * The Glean row's helper: with the sources listed it names them, not the
+     * tweets (an account without X data may glean News only; the web's words).
+     */
+    val gleanHelper: String
+        get() = if (gleanSourceChoices != null) GLEAN_SOURCES_HELPER else Switch.GLEAN.helper.orEmpty()
+
+    /** Whether [choice]'s switch is locked on ([isLastSource] over every listed source). */
+    fun isLastGleanSource(choice: GleanSourceChoice): Boolean = isLastSource(choice, allGleanSourceChoices.orEmpty())
+
+    /** The Glean switch or a source switch is saving: every Glean switch waits. */
+    val gleanSaving: Boolean
+        get() = _state.value.savingFields.let { Switch.GLEAN.field in it || GLEAN_SOURCES_FIELD in it }
+
+    /**
+     * `PUT /api/dashboard/user {glean_sources: [...]}` with [key] switched [on];
+     * the answer replaces the user, so every Glean control follows. A refusal
+     * keeps the saved ticks and says why under the list.
+     */
+    suspend fun saveGleanSources(key: String, on: Boolean) {
+        val choices = allGleanSourceChoices ?: return
+        if (gleanSaving) return
+        val ticked = tickedSources(choices, key, on)
+        _state.update {
+            it.copy(
+                savingFields = it.savingFields + GLEAN_SOURCES_FIELD,
+                switchErrors = it.switchErrors - GLEAN_SOURCES_FIELD - Switch.GLEAN.field,
+            )
+        }
+        var error: String? = null
+        try {
+            app.updateUser(buildJsonObject { put(GLEAN_SOURCES_FIELD, JsonArray(ticked.map { JsonPrimitive(it) })) })
+        } catch (e: ApiError) {
+            error = e.userMessage(SAVE_FAILED)
+        } finally {
+            val failed = error
+            _state.update {
+                it.copy(
+                    savingFields = it.savingFields - GLEAN_SOURCES_FIELD,
+                    switchErrors = if (failed == null) it.switchErrors else it.switchErrors + (GLEAN_SOURCES_FIELD to failed),
+                )
+            }
         }
     }
 
@@ -438,6 +510,27 @@ class AccountModel(private val app: AppState) {
     companion object {
         const val SAVE_FAILED = "Couldn't save your choice. Please try again."
 
+        /** The field of "What Glean reads". */
+        const val GLEAN_SOURCES_FIELD = "glean_sources"
+
+        /** The web's helper in the Glean panel, above "What Glean reads". */
+        const val GLEAN_SOURCES_HELPER = "When you ask, Loore reads the sources below against what you said and shows " +
+            "you the few items worth your time. With Glean off, Loore shows no Glean card or button."
+
+        /** The web's words under the last source that is on (iPhone `lastGleanSourceHint`). */
+        const val LAST_GLEAN_SOURCE_HINT = "At least one source stays on while Glean is on. To stop gleaning, turn Glean off."
+
+        /** The sources that stay on when [key] is switched [on] or off (what is sent). */
+        fun tickedSources(choices: List<GleanSourceChoice>, key: String, on: Boolean): List<String> =
+            choices.filter { if (it.key == key) on else it.ticked }.map { it.key }
+
+        /**
+         * The last source Loore can offer that is on stays on while Glean is on:
+         * Glean with nothing to glean is Glean off (the server's `parse_ticked`).
+         */
+        fun isLastSource(choice: GleanSourceChoice, choices: List<GleanSourceChoice>): Boolean =
+            choice.ticked && choice.available && choices.count { it.ticked && it.available } == 1
+
         /**
          * Sign out everywhere's helper: the web's first sentence; the second
          * names the phone's Logout, in More, where the web's names the
@@ -465,6 +558,14 @@ class AccountModel(private val app: AppState) {
         /** The provider of the user's default model (web `ownProviderName`). */
         fun ownProviderName(user: CurrentUser?): String =
             user?.profileProvider?.let { PROVIDER_NAMES[it] } ?: "your default model's provider"
+
+        /** What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers. */
+        const val OPENAI_PATHS_NOTE =
+            "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+
+        /** The note under the helper: only when the account's own provider is Anthropic. */
+        fun backgroundTasksNote(user: CurrentUser?): String? =
+            if (ownProviderName(user) == PROVIDER_NAMES["anthropic"]) OPENAI_PATHS_NOTE else null
 
         /** The web's helper under Background tasks. */
         fun backgroundTasksHelper(user: CurrentUser?): String {

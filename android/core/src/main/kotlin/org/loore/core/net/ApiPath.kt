@@ -37,6 +37,7 @@ object ApiPath {
     const val STARTING_POINT = "/api/dashboard/starting-point"
     /** Home showed "Your Loore is new and empty." (A.202): not again. */
     const val EMPTY_NOTICE = "/api/dashboard/empty-notice"
+    const val PREPARED_NOTICE = "/api/dashboard/prepared-notice"
     const val TIMEZONE = "/api/dashboard/timezone"
     const val EMAIL = "/api/dashboard/email"
     const val EMAIL_CONFIRM = "/api/dashboard/email/confirm"

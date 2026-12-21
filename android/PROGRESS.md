@@ -1110,17 +1110,22 @@ phone apps mirror the web. **Needs the server from
   connect X on your Account page." (the link opens Account; Android's
   Account does not scroll to its X row, which is near the top). Import
   screen only; Welcome's importers have neither.
-- **The dialog:** "Confirm Twitter Import" (the X archive's), with Include
-  replies off, separate entries, private, AI usage at the account's
-  default. Its lines for this source, in the web's words and order: the
-  read line ("Found N tweets of @h in the Community Archive (…)", or "Read
-  the N newest …" with "The older ones are already in Loore." when it
-  stopped at known tweets), how many are not in Loore yet, the tweets
-  already in Loore that become part of this import and take its AI usage,
-  the prepared tweets after a no to "Start from your tweets", the older
-  replies that may be missing, the cap; then Skipped retweets, Estimated
-  tokens, Include replies, Import Type, AI usage. The counts follow
-  Include replies. Confirm posts the X archive confirm's body to
+- **The dialog:** "Confirm Twitter Import" (the X archive's), without its
+  Include replies: replies are always imported (Peter, 2026-12-18, as the
+  accounts Loore prepares from the archive), separate entries, private, AI
+  usage at the account's default. Its lines for this source, in the web's
+  words and order (since the second review of #890): the read line
+  ("Found N tweets of @h in the Community Archive (…)", or "Read the N
+  newest …" with "Older tweets are already in Loore, so the read stopped
+  there." when it stopped at known tweets), "N of them would be imported
+  now." with " M are already in Loore.", the tweets already in Loore that
+  become part of this import and take its AI usage, the prepared tweets
+  after a no to "Start from your tweets", the cap ("Loore reads up to
+  your newest 10,000 tweets …", with "Retweets count toward it but are not
+  imported." when some were skipped); no line about missing replies (the
+  server stops only at a page with a held reply); then Skipped retweets, Estimated tokens (all
+  tweets), Import Type, AI usage. Confirm posts the X archive confirm's
+  body with `include_replies: true` to
   `/api/import/community-archive/confirm`; the job, "Import Finished" and
   the deleted-content question are the X archive's. An expired stash: the
   server's "These tweets are no longer waiting to be imported. Please
@@ -1497,6 +1502,19 @@ the iPhone's (and the web's); no price anywhere.
   start dialog and screen), `PinnedSendTest` +1 (the status bar and the
   pinned row).
 
+## Sign-in help card (2026-12-15)
+
+Under Sign in with X the two notes (the new-account note and `X_PROVIDERS_NOTE`)
+are now behind one line, `SignInModel.HELP_LINE` "Trouble signing in?" (Peter:
+the notes were a wall of text). A tap opens them in a Compose `Popup` drawn as
+the web letter's note card (`.loore-link-preview`: card surface, hairline
+border, radius 8, shadow, the reading serif at 16 sp, placed below the line
+or above it as `LinkPreviews` places it); a tap outside or Back closes it.
+The same sentences as before, in the same order (`HELP_NOTES`). Tests:
+`ScreensTest` (the line, then both notes after the tap, Back closes),
+`WebFlowShellTest`, `SignInHelpRenderTest` (draws closed and open under
+native graphics; images to `LOORE_SNAPSHOT_DIR` when set).
+
 ## First-visit fixes (2026-12-14)
 
 The texts the web's draft PR 910 and the iPhone's draft PR 912 fixed
@@ -1737,6 +1755,112 @@ place to buy; dates in words are month first.
   replaced; +9), `AccountTest` +1, `AppStateTest` (the terms read the user
   again), `WriteNewEntryTest` (Record's reason with the account at None);
   app `NodeAudioButtonsTest` +5, `FirstVisitScreensTest` (5).
+
+## Add from other sources in Save a reference; References' "?" (2026-12-16)
+
+Peter, 2026-12-16, on the web's References: "Pls move this menu into the
+dialog that opens after clicking the plus icon. The dialog should open with
+the menu collapsed. The choose a pdf should be part of the collapsed menu";
+the intro "into a popup displayed by clicking on the References title … Do it
+as it's done usually"; "the explanation should show only when References are
+open. When Log is open, References should behave as it behaves now". The
+web, the iPhone and Android in the same PR, from one shared design. No server
+change.
+
+- **Save a reference** (`SaveReferenceSheet`): the title row with Close
+  stays while the rest scrolls inside the sheet; the link part, its refusal,
+  the X bookmarks note and the references-off line as before; then a
+  hairline and one row "Add from other sources" with its chevron (the
+  screen's old row, now the sheet's width and at least 48 dp high; TalkBack
+  reads Collapsed / Expanded). Open, in this order: the PDF part ("Or save a
+  PDF someone else wrote …", "Choose a PDF", the summary, Save as a
+  reference, Cancel, as before), the Community Archive card, X Bookmarks and
+  "Save from Chrome or another app" with the clipper tokens. The open state
+  is in `SaveReferenceModel` (`sourcesOpen`, kept with the sheet): the plus
+  and a shared link open it closed every time (`open`); an arrival opens it
+  at a part (`openSources`, `sourcesTarget`), once, 0.5 s after it opened:
+  a card is scrolled to the top, the row and the PDF part (near the top)
+  only into view, so the link field stays visible.
+- **Arrivals** (`ReferencesCopy.opensSources`): `/references#sources` (the
+  row), `#x-bookmarks` (also `/import#x-bookmarks` and the X connect's
+  `/import?x_connect=…`), `#clipper` and `#pdf` (the PDF part; a link
+  from the web, since Android's Import has no PDF sentence any more) open
+  the sheet with the sources open, once per arrival (a saveable flag:
+  coming back to the screen, from a reference's page or another tab, does
+  not open it again). Account's "References page" and Import's own tweets
+  card's "References page" keep their routes (`#sources`).
+- **The screen:** "Add from other sources" and the intro paragraph are gone;
+  the first card follows the header. The empty list says "Nothing saved
+  yet. Save a link or a PDF, or add references from other sources." with two
+  links, both opening the sheet with the sources open (the first at the
+  top, the second at the row).
+- **"?" beside References** (`RecordsHeader`'s `info`, passed only by
+  References; the Log's header is unchanged): a 20 dp ring with "?" (its
+  size fixed at every font scale) in a 28 dp box, content description "What
+  is a reference?"; Compose widens a target that small to 48 dp of touch
+  (as the cards' ⋮), and 28 dp keeps "Log", "References", the "?", Search
+  and the plus in one row on a 360 dp phone, where a 48 dp box would push
+  them out. A tap opens the intro word for word in a menu anchored under it
+  (Material `DropdownMenu`, card colour, at most 300 dp wide); Back or a tap
+  outside closes it; "Import page" closes it and opens Import. Never on a
+  long press or hover.
+- **The cards' state is the screen's.** The model stays
+  `ImportReferencesModel` under `import/references`, kept for the sign-in
+  session, made by the screen (`rememberImportReferences`) and shown by the
+  sheet (`ExternalImportCards`); the screen also holds the bookmarks JSON
+  picker (`rememberBookmarksPicker`) and Connect X's state, so closing the
+  sheet cancels no fetch, sync, poll or import, the typed handle and every
+  line stay for the next opening, and a running sync shows "Syncing…"
+  again. Connect X's web view, "Your clipper token" (no Back, no tap
+  outside) and "These are your own tweets" are composed by the screen after
+  the sheet (`ExternalImportOverlays`), so they show above it and stay when
+  it closes; while the token dialog shows, the sheet does not close by a
+  swipe or Back (`holdOpen`). The links in the cards that leave References
+  ("Import page" in the Community Archive help, "Import as entries") close
+  the sheet first. New references still read the list's newest page when
+  the counts change.
+- **A line while no card is shown is a toast too** (6 s): the cards tell the
+  model while they are composed (`cardsShown` / `cardsHidden`); a line that
+  arrives while none is (the sheet closed, its sources closed, or another
+  screen) is also a toast, in the card's words, and stays in its card: the
+  Community Archive's fetch line or refusal, the sync's result, refusal or
+  revocation, the bookmarks file's answer, a token's refusal. The revoked
+  line stays "X access was revoked — reconnect below." in the card; its
+  toast says "X access was revoked. To reconnect, press the plus and open
+  Add from other sources."
+- **Texts changed:** the empty list (above); the Community Archive line
+  "Fetching in the background. The tweets appear in your references below
+  as they arrive." → "… in your references as they arrive."
+  (`ImportReferencesModel.FETCHING`); the revoked toast (new). Checked and
+  left, true as they are: Account's "… on the References page." (both),
+  "Loore saves them on this page." in the own tweets question (it shows on
+  References), "you can connect X again on the References page" (Delete
+  my content), Import's "For things written by someone else, use
+  References.", the share sheet card's "References opens with “Save a
+  reference” …".
+- **Tests:** core `SaveReferenceTest` +1 (closed at every plus and shared
+  link, open at an arrival's part, the target taken once, which addresses
+  open it), `ImportReferencesTest` +1 and changed (the line without
+  "below"; a line shown in the card is no toast, the same line with no card
+  shown is a toast too and stays in the state, for a sync, a fetch and a
+  bookmarks file; the revoked toast's words; two places showing, one
+  leaving); app `ReferencesPlusTest` (the plus opens the sources closed, the
+  order inside, Close in view when scrolled, closed again at the next plus;
+  `#pdf`, `#sources` and `#x-bookmarks` open them, not again after the
+  saved state is restored; the empty line and its two links; the "?": its
+  name, its place, a tap 8 dp beside it, the words, the link to Import; a
+  line that arrives after the sheet closed is a toast and stays in its card,
+  with the model kept in `SessionModels`), `LogPlusTest` (no "?" on the
+  Log), `ImportScreensTest`, `OwnTweetsScreenTest` (the question above the
+  sheet; "Import as entries" closes the sheet and opens Import's card) and
+  `BetaWalkScreensTest` (the share sheet card from `#clipper`) through the
+  sheet.
+- **Not tried on the emulator or a phone:** the sheet's scrolling with the
+  sources open and the keyboard up, the scroll to an arrival's card, the
+  "?" menu's look in light and dark, TalkBack on the row and the "?", the
+  largest font. The new-token dialog above the sheet cannot be reached from
+  Android's UI (the phone has no Create token, #899); its place is unit
+  tested only through the model.
 
 ## Differences from the iPhone app
 

@@ -203,7 +203,8 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
             // both ways. Until the user answers nothing is selected (no answer is not a no); the helper says what
             // each choice does before it is made, as on the web.
             AccountRow(
-                "Background tasks", helper = AccountModel.backgroundTasksHelper(u),
+                "Background tasks", helper = listOfNotNull(AccountModel.backgroundTasksHelper(u), AccountModel.backgroundTasksNote(u))
+                    .joinToString("\n\n"),
                 message = state.backgroundTasksError?.let { AccountModel.Message(AccountModel.Kind.ERROR, it) },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -218,6 +219,8 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     ) { choice -> if (choice != current) session.launch { model.saveBackgroundTasks(both = choice == "both") } }
                 }
             }
+            // The two defaults of a new entry stand together, Glean right after them (Peter, 2026-12-15;
+            // web AccountPage); the other rows keep their order.
             AccountRow("Default privacy", helper = "Default visibility for new entries.") {
                 Choices(
                     options = listOf("private" to "Private", "public" to "Public"),
@@ -225,18 +228,29 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     enabled = "default_privacy_level" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_privacy_level", JsonPrimitive(it)) } }
             }
-            listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
-                // External references' "References page" opens References with its sources (web `/references#sources`).
-                SettingSwitch(model, state, setting, onHelperLink = { app.open(AppRoute.References("sources")) }) { on ->
-                    scope.launch { model.saveSwitch(setting, on) }
-                }
-            }
             AccountRow("Default AI usage", helper = "Controls how AI can use your new entries by default.") {
                 Choices(
                     options = listOf("none" to "None", "chat" to "Chat", "train" to "Train"),
                     selected = u.defaultAIUsage.raw,
                     enabled = "default_ai_usage" !in state.savingFields,
                 ) { scope.launch { model.saveField("default_ai_usage", JsonPrimitive(it)) } }
+            }
+            if (model.shows(AccountModel.Switch.GLEAN)) {
+                // With its sources listed, the helper names them, not the tweets.
+                SettingSwitch(model, state, AccountModel.Switch.GLEAN, helper = model.gleanHelper) { on ->
+                    scope.launch { model.saveSwitch(AccountModel.Switch.GLEAN, on) }
+                }
+                // What Glean reads (NEWS_GLEAN_V1; web AccountPage, iPhone AccountView): only where the server
+                // sends the choices, while Glean is on.
+                model.gleanSourceChoices?.let { choices ->
+                    GleanSourceList(model, state, choices) { key, on -> scope.launch { model.saveGleanSources(key, on) } }
+                }
+            }
+            listOf(AccountModel.Switch.EXTERNAL_REFERENCES, AccountModel.Switch.PUBLIC_SHARING).filter(model::shows).forEach { setting ->
+                // External references' "References page" opens References with its sources (web `/references#sources`).
+                SettingSwitch(model, state, setting, onHelperLink = { app.open(AppRoute.References("sources")) }) { on ->
+                    scope.launch { model.saveSwitch(setting, on) }
+                }
             }
             if (model.showsTweetSeed) {
                 // A.202: a Yes that brought nothing in says why (`prefill_refused`).
@@ -276,9 +290,6 @@ fun AccountScreen(app: AppState, onSwitchEnvironment: (() -> Unit)?) {
                     Text(if (craft) "On" else "Off", style = LooreType.sans(15f), color = c.textPrimary, modifier = Modifier.weight(1f))
                     PillSwitch(craft)
                 }
-            }
-            if (model.shows(AccountModel.Switch.GLEAN)) {
-                SettingSwitch(model, state, AccountModel.Switch.GLEAN) { on -> scope.launch { model.saveSwitch(AccountModel.Switch.GLEAN, on) } }
             }
             state.fieldError?.let { Text(it.text, style = helperStyle(), color = c.error, modifier = Modifier.padding(bottom = 12.dp)) }
             AccountRow("AI Preferences", helper = "Tone, style, boundaries. Updated automatically during Voice sessions.") {
@@ -390,7 +401,7 @@ fun DisconnectXDialog(busy: Boolean, onChoose: (endBookmarkSync: Boolean) -> Uni
     }
 }
 
-/** An on/off setting: the switch shows the saved value; a refusal says why under it. */
+/** An on/off setting: the switch shows the saved value; a refusal says why under it. [helper] replaces the setting's own. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SettingSwitch(
@@ -398,13 +409,14 @@ private fun SettingSwitch(
     state: AccountModel.State,
     setting: AccountModel.Switch,
     onHelperLink: (() -> Unit)? = null,
+    helper: String? = setting.helper,
     onChange: (Boolean) -> Unit,
 ) {
     val c = Loore.colors
     val on = model.isOn(setting)
     val saving = setting.field in state.savingFields
     val link = setting.helperLink?.let { words -> onHelperLink?.let { words to it } }
-    AccountRow(setting.title, helper = setting.helper, helperLink = link, helperTag = "account.${setting.name.lowercase()}.helper") {
+    AccountRow(setting.title, helper = helper, helperLink = link, helperTag = "account.${setting.name.lowercase()}.helper") {
         Column {
             Row(
                 Modifier.fillMaxWidth().combinedClickable(enabled = !saving, role = Role.Switch, onClick = { onChange(!on) })
@@ -416,6 +428,51 @@ private fun SettingSwitch(
             }
             state.switchErrors[setting.field]?.let { Text(it, style = helperStyle(), color = c.error) }
         }
+    }
+}
+
+/**
+ * "What Glean reads" (web AccountPage, iPhone AccountView `gleanSourceList`):
+ * a switch per source, each with what it is. Off, a source is absent from
+ * every Glean menu. One Loore cannot offer yet is dimmed, with the server's
+ * reason (an admin's). The last one on stays on while Glean is on (the server
+ * refuses an empty list), with the line that says so under it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GleanSourceList(
+    model: AccountModel,
+    state: AccountModel.State,
+    choices: List<org.loore.core.model.GleanSourceChoice>,
+    onChange: (String, Boolean) -> Unit,
+) {
+    val c = Loore.colors
+    val saving = AccountModel.Switch.GLEAN.field in state.savingFields || AccountModel.GLEAN_SOURCES_FIELD in state.savingFields
+    Column(
+        Modifier.fillMaxWidth().padding(top = 0.dp, bottom = 24.dp).testTag("account.gleanSources"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("What Glean reads", style = LooreType.sans(13.6f), color = c.textSecondary)
+        choices.forEach { choice ->
+            val last = model.isLastGleanSource(choice)
+            Column(Modifier.fillMaxWidth().alpha(if (choice.available) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .combinedClickable(enabled = choice.available && !saving && !last, role = Role.Switch, onClick = { onChange(choice.key, !choice.ticked) })
+                        .padding(vertical = 4.dp).testTag("account.gleanSource.${choice.key}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(choice.name, style = LooreType.sans(15f), color = if (choice.available) c.textPrimary else c.textMuted)
+                        org.loore.core.model.GleanSources.about[choice.key]?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+                    }
+                    PillSwitch(choice.ticked)
+                }
+                choice.note?.let { Text(it, style = helperStyle(), color = c.textMuted) }
+                if (last) Text(AccountModel.LAST_GLEAN_SOURCE_HINT, style = helperStyle(), color = c.textMuted)
+            }
+        }
+        state.switchErrors[AccountModel.GLEAN_SOURCES_FIELD]?.let { Text(it, style = helperStyle(), color = c.error) }
     }
 }
 

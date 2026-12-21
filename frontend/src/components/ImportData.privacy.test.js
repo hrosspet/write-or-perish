@@ -39,11 +39,11 @@ const noPrivacyChoice = () => {
 
 beforeEach(() => mockPost.mockReset());
 
-test('the Markdown import dialog has no privacy choice and shows the note', async () => {
+test('the Markdown import dialog (a zip of notes) has no privacy choice and shows the note', async () => {
   mockPost.mockResolvedValue({ data: mdAnalyzed });
   render(<MemoryRouter><ImportData inline /></MemoryRouter>);
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
-    target: { files: [new File(['# a'], 'a.md', { type: 'text/markdown' })] },
+    target: { files: [new File(['zip'], 'notes.zip', { type: 'application/zip' })] },
   });
   await screen.findByText('Confirm Import', { selector: 'h3' });
   noPrivacyChoice();
@@ -72,7 +72,7 @@ test('a result that was imported private after an older request says so', async 
       private_note: 'Imported entries are private. You can share or publish the ones you choose afterwards.' } })));
   render(<MemoryRouter><ImportData inline /></MemoryRouter>);
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
-    target: { files: [new File(['# a'], 'a.md', { type: 'text/markdown' })] },
+    target: { files: [new File(['zip'], 'notes.zip', { type: 'application/zip' })] },
   });
   await screen.findByText('Confirm Import', { selector: 'h3' });
   fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));

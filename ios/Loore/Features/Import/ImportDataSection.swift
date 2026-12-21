@@ -25,7 +25,10 @@ struct ImportDataSection: View {
     var body: some View {
         Group {
             if let model {
-                ImportOptions(model: model, close: close)
+                // The own-tweets offer is on the Import page only, not the
+                // Welcome sheet (web: `inline`).
+                ImportOptions(model: model, compact: compact, close: close, ownTweets: OwnTweetsText.offer(
+                    handle: app.user?.ownTweetsHandle, signedIn: app.user != nil, compact: compact))
             } else {
                 Color.clear.frame(height: 1)
             }
@@ -49,10 +52,26 @@ extension ImportKind {
 
 private struct ImportOptions: View {
     @Bindable var model: ImportModel
+    /// Welcome's sheet: no Import page intro above, so the documents line shows.
+    var compact = false
     var close: (() -> Void)?
+    /// Above the file importers (A.184): the card for the X account Loore knows
+    /// is the person's, or the line pointing to Connect X.
+    var ownTweets: OwnTweetsText.Offer = .nothing
+    @Environment(AppState.self) private var app
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9.6) {
+            switch ownTweets {
+            case .card(let handle):
+                OwnTweetsCard(model: model, handle: handle)
+                    .padding(.bottom, 9.6)
+            case .hint:
+                OwnTweetsHint()
+                    .padding(.bottom, 9.6)
+            case .nothing:
+                EmptyView()
+            }
             if let error = model.error {
                 Text(error)
                     .font(LooreFont.sans(13.6, .light))
@@ -79,11 +98,12 @@ private struct ImportOptions: View {
                     Button("Debug: import \((path as NSString).lastPathComponent)") {
                         Task { await model.picked(URL(fileURLWithPath: path), kind: kind) }
                     }
+                    .disabled(!model.fileImportersEnabled)
                     .font(LooreFont.meta)
                     .accessibilityIdentifier("import.debugFile")
                 }
                 #endif
-                ForEach(ImportKind.allCases) { kind in
+                ForEach(ImportKind.fileKinds) { kind in
                     Button { model.openPicker(kind) } label: {
                         Text(kind.buttonTitle)
                             .font(LooreFont.sans(14.7, .light))
@@ -95,7 +115,13 @@ private struct ImportOptions: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Not while "Fetch my tweets" runs (web parity, A.184).
+                    .disabled(!model.fileImportersEnabled)
+                    .opacity(model.fileImportersEnabled ? 1 : 0.6)
                     .accessibilityIdentifier("import.\(kind.rawValue)")
+                    if kind == .markdown && compact {
+                        documentsOwnWriting
+                    }
                 }
             }
         }
@@ -113,7 +139,13 @@ private struct ImportOptions: View {
                      dismissOnBackdropTap: model.result != nil) {
             if let result = model.result {
                 ImportFinishedDialog(result: result, rebuildAnswer: model.rebuildAnswer,
-                                     onRebuild: { yes in Task { await model.answerRebuild(yes) } }) {
+                                     onRebuild: { yes in Task { await model.answerRebuild(yes) } },
+                                     onOpenEntry: { id in
+                                         let app = app
+                                         Task {
+                                             await model.openEntry(id, close: close) { app.open(.thread(id: $0, awaitLLM: nil)) }
+                                         }
+                                     }) {
                     Task { await model.acknowledgeResult() }
                 }
             } else if let count = model.deletedMatches {
@@ -121,9 +153,32 @@ private struct ImportOptions: View {
                     Task { await model.resolveDeleted(choice) }
                 }
             } else if let analysis = model.analysis {
-                ConfirmImportDialog(model: model, analysis: analysis, close: close)
+                ConfirmImportDialog(model: model, analysis: analysis)
             }
         }
+    }
+
+    /// Under the documents button in Welcome's sheet (web: the Welcome picker's
+    /// line): a single document's dialog does not say whose writing it is, so it
+    /// is said where it is picked. "References" closes the sheet, then opens
+    /// References.
+    private var documentsOwnWriting: some View {
+        (Text(ImportModel.documentsOwnWritingLead)
+         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
+         + Text(ImportModel.documentsOwnWritingTail))
+            .font(LooreFont.sans(13, .light))
+            .foregroundStyle(LooreColor.textMuted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { _ in
+                let app = app
+                // At the PDF part of the "+" sheet, inside "Add from other
+                // sources" since 2026-12-16 (web `/references#pdf`).
+                model.leaveForReferences(close: close) { app.open(.references(anchor: "pdf")) }
+                return .handled
+            })
+            .accessibilityIdentifier("import.documentsOwnWriting")
     }
 }
 
@@ -145,14 +200,16 @@ private struct ImportDialogTitle: View {
 private struct ConfirmImportDialog: View {
     @Bindable var model: ImportModel
     let analysis: ImportAnalysis
-    var close: (() -> Void)?
-    @Environment(AppState.self) private var app
 
     var body: some View {
         LooreDialogCard {
             ImportDialogTitle(text: title)
             summary
-            if analysis.kind == .markdown || analysis.kind == .twitter {
+            // One document: the number of tokens, privacy and AI usage only
+            // (Peter, 2026-12-15); it is one entry, so no Import Type or Date Ordering.
+            if (analysis.kind == .markdown && !model.singleDocument) || analysis.kind.isTweets {
+                // The archive file only: one's own tweets from the Community
+                // Archive always include replies (Peter, 2026-12-18).
                 if analysis.kind == .twitter {
                     Button { model.includeReplies.toggle() } label: {
                         HStack(spacing: 8) {
@@ -169,10 +226,10 @@ private struct ConfirmImportDialog: View {
                     .accessibilityValue(model.includeReplies ? "Checked" : "Not checked")
                 }
                 radioGroup("Import Type", selection: $model.importType, options: [
-                    ("separate_nodes", analysis.kind == .twitter
+                    ("separate_nodes", analysis.kind.isTweets
                         ? "Import as separate top-level nodes (one node per tweet)"
                         : "Import as separate top-level nodes (one thread per file)"),
-                    ("single_thread", analysis.kind == .twitter
+                    ("single_thread", analysis.kind.isTweets
                         ? "Import as a single thread (all tweets connected sequentially)"
                         : "Import as a single thread (all files connected sequentially)"),
                 ])
@@ -225,14 +282,14 @@ private struct ConfirmImportDialog: View {
         case .markdown: return "Confirm Import"
         case .claude: return "Confirm Claude Import"
         case .chatgpt: return "Confirm ChatGPT Import"
-        case .twitter: return "Confirm Twitter Import"
+        case .twitter, .communityArchive: return "Confirm Twitter Import"
         }
     }
 
     private var progressLabel: String {
         guard let progress = model.progress, progress.total > 0 else { return "Importing…" }
         switch analysis.kind {
-        case .twitter:
+        case .twitter, .communityArchive:
             return "Importing… \(progress.done) / \(progress.total)"
         case .claude, .chatgpt:
             return "Importing… \(jsLocaleNumber(progress.done)) of \(jsLocaleNumber(progress.total)) messages"
@@ -245,17 +302,14 @@ private struct ConfirmImportDialog: View {
         VStack(alignment: .leading, spacing: 6) {
             switch analysis.kind {
             case .markdown:
-                line(Text("Found ") + bold(analysis.totalFiles)
-                     + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                if !model.singleDocument {
+                    line(Text("Found ") + bold(analysis.totalFiles)
+                         + Text(" document\(analysis.totalFiles == 1 ? "" : "s") (\(jsLocaleNumber(analysis.totalSize)) bytes)"))
+                }
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
                 if !analysis.errorLines.isEmpty {
                     line(Text("These files could not be imported and are left out:"))
                     ForEach(analysis.errorLines, id: \.self) { line(Text("•  \($0)")) }
-                }
-                if analysis.pdfFile != nil {
-                    line(Text("\(analysis.pdfPages) page\(analysis.pdfPages == 1 ? "" : "s")"
-                              + (analysis.pdfChapters > 0 ? ", \(analysis.pdfChapters) chapters from its bookmarks" : "")))
-                    pdfOwnWriting
                 }
             case .claude, .chatgpt:
                 line(Text("Found ") + bold(analysis.totalConversations) + Text(" conversation(s) with ")
@@ -263,37 +317,40 @@ private struct ConfirmImportDialog: View {
                 line(Text("Estimated tokens: ") + bold(analysis.totalTokens))
                 line(Text("Each conversation will be imported as a separate thread."))
                 ForEach(analysis.notices, id: \.self) { line(Text($0)) }
-            case .twitter:
-                line(Text("Found ") + bold(analysis.totalTweets)
-                     + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+            case .twitter, .communityArchive:
+                if analysis.kind == .communityArchive {
+                    // Own tweets from the Community Archive (A.184): whose and how
+                    // far the read went, how many are new, what happens to those
+                    // already in Loore, and what the read did not cover.
+                    line(Text(analysis.readLine))
+                        .accessibilityIdentifier("import.ownTweetsRead")
+                    line(Text(analysis.newLine))
+                        .accessibilityIdentifier("import.ownTweetsNew")
+                    if let inLoore = analysis.inLooreLine {
+                        line(Text(inLoore)).accessibilityIdentifier("import.ownTweetsInLoore")
+                    }
+                    if let withheld = analysis.withheldLine {
+                        line(Text(withheld)).accessibilityIdentifier("import.ownTweetsWithheld")
+                    }
+                    if analysis.capped {
+                        line(Text(analysis.capLine))
+                            .accessibilityIdentifier("import.ownTweetsCapped")
+                    }
+                } else {
+                    line(Text("Found ") + bold(analysis.totalTweets)
+                         + Text(" tweets (\(analysis.originalCount) original, \(analysis.replyCount) replies)"))
+                }
                 if analysis.skippedRetweets > 0 {
                     line(Text("Skipped \(analysis.skippedRetweets) retweets"))
                 }
+                let withReplies = model.repliesIncluded(analysis.kind)
                 line(Text("Estimated tokens: ")
-                     + bold(model.includeReplies ? analysis.totalTokens : analysis.originalTokens)
-                     + Text(" (\(model.includeReplies ? analysis.totalTweets : analysis.originalCount) tweets)"))
+                     + bold(withReplies ? analysis.totalTokens : analysis.originalTokens)
+                     + Text(" (\(withReplies ? analysis.totalTweets : analysis.originalCount) tweets)"))
             }
         }
         .accessibilityElement(children: .contain)
             .accessibilityIdentifier("import.summary")
-    }
-
-    /// Said where the person confirms (web): the PDF goes in as their own
-    /// writing; one by someone else is saved on References, which the link
-    /// opens after closing this dialog (nothing is imported).
-    private var pdfOwnWriting: some View {
-        (Text(ImportModel.pdfOwnWritingLead)
-         + Text("[References](loore-app://references)").foregroundColor(LooreColor.accent)
-         + Text(ImportModel.pdfOwnWritingTail))
-            .font(LooreFont.sans(14.4, .light))
-            .foregroundStyle(LooreColor.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .environment(\.openURL, OpenURLAction { _ in
-                let app = app
-                model.leaveForReferences(close: close) { app.open(.references(anchor: nil)) }
-                return .handled
-            })
-            .accessibilityIdentifier("import.pdfOwnWriting")
     }
 
     private func bold(_ n: Int) -> Text {
@@ -360,6 +417,8 @@ private struct ImportFinishedDialog: View {
     let result: ImportResult
     var rebuildAnswer: ImportModel.RebuildAnswer?
     var onRebuild: (Bool) -> Void = { _ in }
+    /// One file's import: "Open the entry" (web: the result's link to it).
+    var onOpenEntry: (Int) -> Void = { _ in }
     let onOK: () -> Void
 
     var body: some View {
@@ -389,9 +448,20 @@ private struct ImportFinishedDialog: View {
             if let question = result.rebuildQuestion {
                 rebuildQuestion(question)
             }
-            Button("OK", action: onOK)
-                .buttonStyle(.loorePrimary)
-                .accessibilityIdentifier("import.ok")
+            HStack(spacing: 10) {
+                if let entryId = result.entryId {
+                    Button("Open the entry") { onOpenEntry(entryId) }
+                        .buttonStyle(.loorePrimary)
+                        .accessibilityIdentifier("import.openEntry")
+                    Button("OK", action: onOK)
+                        .buttonStyle(.looreOutline)
+                        .accessibilityIdentifier("import.ok")
+                } else {
+                    Button("OK", action: onOK)
+                        .buttonStyle(.loorePrimary)
+                        .accessibilityIdentifier("import.ok")
+                }
+            }
         }
     }
 

@@ -4,10 +4,12 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -83,17 +85,16 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.xCard").assertDoesNotExist()
     }
 
-    /** References' "Add from other sources" (#870): the Community Archive, X bookmarks and the share sheet's card. */
+    /**
+     * "Add from other sources" (#870; in "Save a reference" since 2026-12-16, which
+     * `/references#x-bookmarks` opens at the X card): the Community Archive, X
+     * bookmarks and the share sheet's card.
+     */
     @Test
     fun theSourcesOfferTheReferenceCards() {
         val app = app()
-        compose.setContent {
-            LooreTheme(ThemeChoice.DARK) {
-                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    org.loore.app.feature.importdata.ExternalImportSection(app)
-                }
-            }
-        }
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { org.loore.app.feature.references.ReferencesScreen(app, anchor = "x-bookmarks") } }
+        compose.onNodeWithTag("saveReference").assertExists()
         compose.onNodeWithText("Import References").assertDoesNotExist()
         compose.onNodeWithTag("import.caCard").assertExists()
         compose.onNodeWithTag("import.xCard").assertExists()
@@ -131,32 +132,96 @@ class ImportScreensTest {
         compose.onNodeWithTag("import.cancel").assertExists()
     }
 
-    /** A PDF (web `ImportData`): its pages and chapters, and the sentence that it goes in as their own writing. */
+    /** One's own tweets from the Community Archive always include replies (Peter, 2026-12-18): no checkbox, every tweet counted. */
     @Test
-    fun aPdfsConfirmDialogSaysItIsTheirOwnWriting() {
+    fun theOwnTweetsDialogHasNoIncludeRepliesAndCountsEveryTweet() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val state = ImportModel.State(
+            analysis = analysis(
+                ImportKind.COMMUNITY_ARCHIVE,
+                """{"import_token":"t","handle":"ada","total_tweets":12,"original_count":9,"reply_count":3,""" +
+                    """"total_tokens":120,"original_tokens":90,"new_count":12,"held_count":0,"stopped":"end"}""",
+            ),
+            aiUsage = AIUsage.CHAT,
+        )
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, state) } }
+        compose.onNodeWithText("Found 12 tweets of @ada in the Community Archive (9 original, 3 replies)").assertExists()
+        compose.onNodeWithText("12 of them would be imported now.").assertExists()
+        compose.onNodeWithText("Estimated tokens: 120 (12 tweets)").assertExists()
+        compose.onNodeWithText("Include replies (3)").assertDoesNotExist()
+        compose.onNodeWithTag("import.includeReplies").assertDoesNotExist()
+    }
+
+    /** A zip of notes (web `ImportData`): its counts and the files left out; a PDF never reaches this dialog. */
+    @Test
+    fun aZipsConfirmDialogListsTheFilesLeftOut() {
         val app = app()
         val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
         val state = ImportModel.State(
             analysis = analysis(
                 ImportKind.MARKDOWN,
-                """{"files":[{"name":"essay.pdf","source_format":"pdf","pages":12,"chapters":3}],"total_files":1,"total_size":16800,""" +
-                    """"total_tokens":4200,"errors":[{"name":"b.doc","error":"Old Word."}]}""",
+                """{"files":[{"name":"a.md"},{"name":"b.docx","source_format":"docx"}],"total_files":2,"total_size":16800,""" +
+                    """"total_tokens":4200,"errors":[{"name":"c.doc","error":"Old Word."}]}""",
             ),
             aiUsage = AIUsage.CHAT,
         )
-        var references = 0
-        compose.setContent { LooreTheme(ThemeChoice.LIGHT) { ImportDialogs(model, state, onReferencesPdf = { references += 1 }) } }
+        compose.setContent { LooreTheme(ThemeChoice.LIGHT) { ImportDialogs(model, state) } }
         compose.onNodeWithTag("import.confirmDialog").assertExists()
-        compose.onNodeWithText("Found 1 document (16,800 bytes)").assertExists()
+        compose.onNodeWithText("Found 2 documents (16,800 bytes)").assertExists()
         compose.onNodeWithText("Estimated tokens: 4,200").assertExists()
         compose.onNodeWithText("These files could not be imported and are left out:").assertExists()
-        compose.onNodeWithText("• b.doc: Old Word.").assertExists()
-        compose.onNodeWithTag("import.pdfPages").assertTextContains("12 pages, 3 chapters from its bookmarks")
-        compose.onNodeWithTag("import.pdfOwnWriting").assertTextContains(
-            "Loore imports this PDF as your own writing. If someone else wrote it, save it on References instead.",
-        )
+        compose.onNodeWithText("• c.doc: Old Word.").assertExists()
+        compose.onNodeWithTag("import.pdfPages").assertDoesNotExist()
+        compose.onNodeWithTag("import.pdfOwnWriting").assertDoesNotExist()
+        compose.onNodeWithText("Order by creation date").assertExists()
         compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
         compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+    }
+
+    /** One document (Peter, 2026-12-15: "yes, number of tokens, privacy and AI usage"): the short dialog. */
+    @Test
+    fun aSingleDocumentsDialogShowsTokensPrivacyAndAIUsageOnly() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val one = analysis(
+            ImportKind.MARKDOWN,
+            """{"files":[{"name":"essay.pdf","source_format":"pdf","pages":6,"chapters":2}],"total_files":1,"total_size":16800,"total_tokens":4200}""",
+        )
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, ImportModel.State(analysis = one, singleDocument = true, aiUsage = AIUsage.CHAT)) }
+        }
+        compose.onNodeWithTag("import.confirmDialog").assertExists()
+        compose.onNodeWithText("Estimated tokens: 4,200").assertExists()
+        compose.onNodeWithTag("privacy.note").assertTextContains(ImportModel.PRIVACY_NOTE)
+        compose.onNodeWithTag("aiUsage.select").assertTextContains("Chat · AI can use for responses", substring = true)
+        compose.onNodeWithTag("import.confirm").assertTextContains("Confirm Import")
+        compose.onNodeWithTag("import.cancel").assertExists()
+        // Gone for one document.
+        compose.onNodeWithText("Found 1 document (16,800 bytes)").assertDoesNotExist()
+        compose.onNodeWithText("IMPORT TYPE").assertDoesNotExist()
+        compose.onNodeWithText("DATE ORDERING").assertDoesNotExist()
+        compose.onNodeWithText("Order by creation date").assertDoesNotExist()
+        compose.onNodeWithTag("import.pdfOwnWriting").assertDoesNotExist()
+    }
+
+    /** One file's result: "Open the entry" (web: the result's link to it), and OK. */
+    @Test
+    fun theResultOfOneFileOffersItsEntry() {
+        val app = app()
+        val model = ImportModel(app, CoroutineScope(SupervisorJob() + Dispatchers.Main), importWorkRoot(context))
+        val one = org.loore.core.feature.ImportResult.from(LooreJson.parseObject("""{"created":1,"entry_id":41}"""))
+        val several = org.loore.core.feature.ImportResult.from(LooreJson.parseObject("""{"created":3,"entry_id":null}"""))
+        assertEquals(41, one.entryId)
+        assertEquals(null, several.entryId)
+        var result by mutableStateOf(one)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { ImportDialogs(model, ImportModel.State(result = result)) } }
+        compose.onNodeWithTag("import.openEntry").assertTextContains("Open the entry")
+        compose.onNodeWithTag("import.ok").assertExists()
+        result = several
+        compose.waitForIdle()
+        compose.onNodeWithTag("import.openEntry").assertDoesNotExist()
+        compose.onNodeWithTag("import.ok").assertExists()
     }
 
     @Test

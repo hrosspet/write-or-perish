@@ -3,6 +3,7 @@ package org.loore.app
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -12,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +34,7 @@ import org.loore.core.model.FirstQuestionText
 import org.loore.core.model.FreePeriodState
 import org.loore.core.model.FreePeriodText
 import org.loore.core.model.PrefillOffer
+import org.loore.core.model.PreparedNotice
 import org.loore.core.model.SubscriptionState
 import org.loore.core.nav.AppRoute
 import org.loore.core.net.ApiClient
@@ -144,16 +147,80 @@ class FirstVisitScreensTest {
         compose.onNodeWithTag("firstQuestion.question").assertTextContains("Q?")
     }
 
-    /** Home, once, for an account with no entries: the sentence, Import, and close. */
+    /**
+     * Home, once, for an account with no entries: a dialog (Peter, 17 December
+     * 2026: "it should be a modal"), the card's words as its title and text,
+     * and "Not now", which closes it.
+     */
     @Test
     fun anEmptyAccountMeetsTheNoticeOnHomeOnce() {
         val app = app(base.copy(emptyAccountNotice = true))
         compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
-        compose.onNodeWithTag("home.emptyNotice.text").assertTextContains(PrefillText.EMPTY_NOTICE)
+        waitForTheNotice()
+        compose.onNodeWithText(PrefillText.EMPTY_NOTICE_TITLE).assertExists()
+        compose.onNodeWithTag("home.emptyNotice.text").assertTextContains(PrefillText.EMPTY_NOTICE_BODY)
+        compose.onNodeWithText(PrefillText.EMPTY_NOTICE_LINK).assertExists()
+        compose.onNodeWithText(PrefillText.EMPTY_NOTICE_NOT_NOW).performClick()
+        compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        assertTrue(app.router.paths.value.values.flatten().none { it is AppRoute.ImportData })
+        assertTrue(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
+    }
+
+    /** The dialog's Import opens More → Import data, and the dialog goes. */
+    @Test
+    fun theEmptyNoticeImportOpensImport() {
+        val app = app(base.copy(emptyAccountNotice = true))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        waitForTheNotice()
         compose.onNodeWithTag("home.emptyNotice.import").performClick()
         assertTrue(app.router.paths.value.values.flatten().any { it is AppRoute.ImportData })
-        compose.onNodeWithContentDescription("Close").performClick()
         compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
-        assertTrue(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
+    }
+
+    /** While the Terms are open the dialog waits, and shows once they are accepted. */
+    @Test
+    fun theEmptyNoticeWaitsForTheTerms() {
+        val app = app(base.copy(emptyAccountNotice = true, termsUpToDate = false))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        // Decided while the Terms are open: not shown, and not marked seen.
+        compose.waitForIdle()
+        Thread.sleep(300)
+        compose.waitForIdle()
+        compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        assertFalse(org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs))
+        app.useForTesting(base.copy(emptyAccountNotice = true))
+        waitForTheNotice()
+        compose.waitUntil(5_000) { org.loore.core.feature.EmptyAccountNotice.seenHere(5, prefs) }
+    }
+
+    /** Home decides after reading the user again (a closed port here: it keeps the one it had). */
+    private fun waitForTheNotice() {
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("home.emptyNotice").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    /**
+     * Peter, 15 December 2026: a prepared account whose owner got no letter is
+     * told once on Home: the sentence, Account, and "Got it".
+     */
+    @Test
+    fun aPreparedAccountMeetsTheNoticeOnHomeOnce() {
+        val notice = PreparedNotice(profile = true, intentions = true)
+        val app = app(base.copy(preparedAccountNotice = notice))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.preparedNotice.text").assertTextContains(PrefillText.preparedNotice(notice))
+        compose.onNodeWithTag("home.emptyNotice").assertDoesNotExist()
+        compose.onNodeWithTag("home.preparedNotice.account").performClick()
+        assertTrue(app.router.paths.value.values.flatten().any { it is AppRoute.Account })
+        compose.onNodeWithText(PrefillText.PREPARED_DISMISS).performClick()
+        compose.onNodeWithTag("home.preparedNotice").assertDoesNotExist()
+        assertTrue(org.loore.core.feature.PreparedAccountNotice.seenHere(5, prefs))
+    }
+
+    /** No notice from the server: nothing on Home. */
+    @Test
+    fun noPreparedNoticeWithoutTheServersWord() {
+        val app = app(base)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.preparedNotice").assertDoesNotExist()
     }
 }

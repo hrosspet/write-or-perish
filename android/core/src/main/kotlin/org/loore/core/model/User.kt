@@ -65,6 +65,8 @@ data class CurrentUser(
     val publicSharingEnabled: Boolean = false,
     val externalContentAvailable: Boolean = false,
     val externalContentEnabled: Boolean = false,
+    /** The clipper's Chrome Web Store page (`clipper_web_store_url`); "" while it is not in the store. */
+    val clipperWebStoreUrl: String = "",
     /** Deleting the account (#269); kept as the server sent it until Account is built (M8). */
     val accountDeletion: JsonObject? = null,
     val dataDeletion: JsonObject? = null,
@@ -80,6 +82,8 @@ data class CurrentUser(
     val gleanEnabled: Boolean = false,
     val gleanSources: List<GleanSourceRow>? = null,
     val gleanSource: String? = null,
+    /** Account's "What Glean reads" switches; null where the server sends none (no choice of sources). */
+    val gleanSourceChoices: List<GleanSourceChoice>? = null,
     /**
      * A load of the material Loore prepared for the person's X account (#698),
      * or the fetch of their tweets from the Community Archive (A.202), after
@@ -95,6 +99,12 @@ data class CurrentUser(
     val prefillRefused: String? = null,
     /** Home tells an account with no entries at all, once, that it is new and empty and where to import (A.202). */
     val emptyAccountNotice: Boolean = false,
+    /**
+     * Home tells an account Loore prepared ahead of its owner, whose owner got
+     * no letter, once, that Loore started it from their public tweets (Peter,
+     * 2026-12-15): null, or what Loore drafted from them, which picks the words.
+     */
+    val preparedAccountNotice: PreparedNotice? = null,
     /**
      * Payments (#438): true while the server has the Beta's rules on (payments
      * on, or the Beta before the payment provider is live: the server keeps
@@ -171,6 +181,7 @@ data class CurrentUser(
             publicSharingEnabled = o.bool("public_sharing_enabled", false),
             externalContentAvailable = o.bool("external_content_available", false),
             externalContentEnabled = o.bool("external_content_enabled", false),
+            clipperWebStoreUrl = o.string("clipper_web_store_url") ?: "",
             accountDeletion = o.obj("account_deletion"),
             dataDeletion = o.obj("data_deletion"),
             profileBothProviders = o.bool("profile_both_providers"),
@@ -179,10 +190,14 @@ data class CurrentUser(
             gleanEnabled = o.bool("glean_enabled", false),
             gleanSources = o.array("glean_sources")?.let { _ -> o.objects("glean_sources").map(GleanSourceRow::from) },
             gleanSource = o.string("glean_source"),
+            gleanSourceChoices = o.array("glean_source_choices")?.let { _ ->
+                o.objects("glean_source_choices").map(GleanSourceChoice::from)
+            },
             startingPoint = o.obj("starting_point")?.let(StartingPoint::from),
             prefillOffer = o.obj("prefill_offer")?.let(PrefillOffer::from),
             prefillRefused = o.string("prefill_refused"),
             emptyAccountNotice = o.bool("empty_account_notice", false),
+            preparedAccountNotice = o.obj("prepared_account_notice")?.let(PreparedNotice::from),
             paymentsEnabled = paymentsEnabled,
             paymentsOpen = o.bool("payments_open", paymentsEnabled),
             subscription = o.obj("subscription")?.let(SubscriptionState::from),
@@ -305,17 +320,29 @@ data class StartingPoint(
     }
 }
 
+/** `prepared_account_notice` (Peter, 2026-12-15): what Loore drafted from the tweets of an account it prepared. */
+data class PreparedNotice(
+    val profile: Boolean = false,
+    val intentions: Boolean = false,
+) {
+    companion object {
+        fun from(o: JsonObject): PreparedNotice = PreparedNotice(o.bool("profile", false), o.bool("intentions", false))
+    }
+}
+
 /**
  * `prefill_offer` in the user (A.202): asked only when Loore found the
  * person's tweets. `state` "checking" (still looking, a few seconds) or
  * "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
- * intentions) or "tweets".
+ * intentions) or "tweets" ([hasProfile]: the account has a profile already,
+ * which takes the tweets in when it is next updated).
  */
 data class PrefillOffer(
     val state: String,
     val kind: String? = null,
     val profile: Boolean = false,
     val intentions: Boolean = false,
+    val hasProfile: Boolean = false,
 ) {
     val asks: Boolean get() = state == "ask"
     val checking: Boolean get() = state == "checking"
@@ -323,7 +350,10 @@ data class PrefillOffer(
     companion object {
         fun from(o: JsonObject): PrefillOffer? {
             val state = o.string("state") ?: return null
-            return PrefillOffer(state, o.string("kind"), o.bool("profile", false), o.bool("intentions", false))
+            return PrefillOffer(
+                state, o.string("kind"), o.bool("profile", false), o.bool("intentions", false),
+                o.bool("has_profile", false),
+            )
         }
     }
 }

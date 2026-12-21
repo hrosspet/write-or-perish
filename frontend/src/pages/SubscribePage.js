@@ -8,6 +8,7 @@ import DeleteAccountDialog from "../components/DeleteAccountDialog";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { SUBSCRIBE_X_LOGIN_MESSAGES, xLoginOutcome } from "../utils/xLogin";
 import { forgetCohortOnSignOut } from "../utils/cohort";
+import { LEVELS_INCLUDE_TEXT } from "../utils/subscription";
 import { ENDED_LINE, ENDED_TITLE, freePeriodEnded } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
@@ -104,7 +105,7 @@ export default function SubscribePage() {
       <PrefillConsentCard delayHint="Already on X?"
         style={{ maxWidth: "none", marginBottom: "2rem" }} />
 
-      <SubscriptionSection user={user} setUser={setUser} />
+      <SubscriptionSection user={user} setUser={setUser} underLevels={LEVELS_INCLUDE_TEXT} />
 
       {linkSent && (
         <p role="status" style={{ ...quiet, cursor: "default", lineHeight: 1.6 }}>

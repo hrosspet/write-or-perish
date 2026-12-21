@@ -46,7 +46,9 @@ export const PREFILL_LATER = "You can change your answer later on your Account p
 
 // The server's `prefill_offer` when the question is to be asked: kind
 // "bundle" (the lab drafted a profile, perhaps intentions) or "tweets"
-// (the archive has the tweets; the profile is drafted from them here).
+// (the archive has the tweets; the profile is drafted from them here, or,
+// with `has_profile`, the account's profile takes them in when it is next
+// updated).
 export function prefillAsks(user) {
   const offer = user && user.prefill_offer;
   return !!(offer && offer.state === "ask");
@@ -67,6 +69,13 @@ export function prefillQuestionBody(offer) {
   if (offer && offer.kind === "bundle" && offer.profile) {
     return `${START}, together with a profile Loore has drafted from them. ${ASK}`;
   }
+  // The tweets alone into an account that has a profile already (it holds
+  // writing of its own, so a bundle gave way to the tweets alone; Peter,
+  // 2026-12-15): the import's hand-off rebuilds the profile, reading them
+  // with the rest of the writing.
+  if (offer && offer.has_profile) {
+    return `${START}. Loore takes them into account when it next updates your profile. ${ASK}`;
+  }
   return `${START}, and Loore drafts your profile from them. ${ASK}`;
 }
 
@@ -84,7 +93,9 @@ export function tweetSeedNoted(user, answer) {
 }
 
 // A Yes that brought nothing in, said where the person gave it (the
-// server's `prefill_refused`).
+// server's `prefill_refused`). "own_writing": a bundle refused for the
+// account's own writing, and the tweets alone could not come instead
+// either (the Community Archive does not hold them, or cannot be asked).
 export function prefillRefusedText(code) {
   if (code === "own_writing") {
     return "Your account already holds your own writing, so Loore did not fill it from the Community Archive. To bring in your tweets, upload your X archive on the Import page.";
@@ -101,6 +112,34 @@ export function prefillRefusedText(code) {
 export const PROFILE_LATER = "Your profile is being drafted from your tweets. It will be ready later today.";
 export const STILL_PREPARING = "Your starting point is still being prepared. It will appear when it is ready.";
 
-// The empty account (Home, once).
-export const EMPTY_NOTICE = "Your Loore is new and empty. You can bring what you have already written: an export of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF.";
+// The empty account (Home, once), as a dialog (Peter, 17 December 2026:
+// "the card's text is good, but it should be a modal"): the card's first
+// sentence is the dialog's title, the rest its text; together, the card's
+// words. Import, and "Not now" as the app's other dialogs say it.
+export const EMPTY_NOTICE_TITLE = "Your Loore is new and empty.";
+export const EMPTY_NOTICE_BODY = "You can bring what you have already written: an export of your ChatGPT or Claude conversations, your X archive, or notes as Markdown, Word or PDF.";
+export const EMPTY_NOTICE = `${EMPTY_NOTICE_TITLE} ${EMPTY_NOTICE_BODY}`;
 export const EMPTY_NOTICE_LINK = "Import";
+export const EMPTY_NOTICE_NOT_NOW = "Not now";
+
+// ── A prepared account whose owner got no letter (Peter, 15 December
+// 2026: "yes pls" to "one sentence shown once to such a person, saying that
+// Loore started their account from their public tweets and that they can
+// remove them on the Account page"). Home, once (PreparedAccountNotice);
+// the server's `prepared_account_notice` says what Loore drafted, which
+// picks the sentence. An invited person is not told: their letter did.
+const PREPARED_START = "Loore started your account from your public tweets";
+const PREPARED_REST = 'so that you begin with your own words. Only you can read them. If you do not want them, "Delete all my content" on the Account page removes them.';
+
+export function preparedNoticeText(notice) {
+  if (notice && notice.profile && notice.intentions) {
+    return `${PREPARED_START} and drafted a profile and a list of intentions from them, ${PREPARED_REST}`;
+  }
+  if (notice && notice.profile) {
+    return `${PREPARED_START} and drafted a profile from them, ${PREPARED_REST}`;
+  }
+  return `${PREPARED_START}, ${PREPARED_REST}`;
+}
+
+export const PREPARED_NOTICE_LINK = "Account";
+export const PREPARED_NOTICE_DISMISS = "Got it";

@@ -245,9 +245,18 @@ the emulator"). The list for the first device run (the iPhone's list in
   `train/2026-12-11-clipper-free-period`): a page, a tweet, a page Loore
   cannot read (the toast, then the card's page offers the paste), a link
   saved before (scrolled to), a private address (the refusal under the
-  field); a PDF from Downloads and one from Drive, Save as a reference and
-  Cancel; close the sheet while a save runs (the toast, no sheet closed
-  later); TalkBack and the largest font on the sheet.
+  field); "Add from other sources" closed at every plus, then opened: a PDF
+  from Downloads and one from Drive, Save as a reference and Cancel; close
+  the sheet while a save runs (the toast, no sheet closed later); with the
+  sources open, the sheet scrolls inside itself, with the keyboard up too,
+  and Close stays in view; TalkBack (the row's Collapsed / Expanded) and the
+  largest font on the sheet. References' "?" beside the name: the menu with
+  the words and its Import page link, Back and a tap outside close it; the
+  Log has none.
+- With the sources open, Fetch tweets on the Community Archive card or Sync
+  bookmarks, then close the sheet at once: the toast with the card's line
+  arrives, the new references come into the list, and the line (or
+  "Syncing…") is in the card when the sheet is opened again.
 - Import's "Your tweets from the Community Archive" (needs the server from
   `feat/own-tweets-from-community-archive`): signed in with X, Fetch my
   tweets (the count while it reads, the file importers held back), the
@@ -259,18 +268,18 @@ the emulator"). The list for the first device run (the iPhone's list in
   opens with "Save a reference" and the link filled in; signed out, the
   sign-in comes first, then the sheet; text without a link gives the
   sentence. Back out of Loore after the share, then open it from Recents:
-  the sheet does not open again. References' "Add from other sources"
-  (closed with references, open without), a link to
-  `/references#x-bookmarks` from Account's notice (at a cold start too,
-  the list scrolls to the X card). Account's External references:
-  "References page" opens References' sources.
+  the sheet does not open again. A link to `/references#x-bookmarks`
+  from Account's notice (at a cold start too): "Save a reference" opens
+  with "Add from other sources" open and scrolled to the X card, once
+  (not again after Back from a reference's page). Account's External
+  references: "References page" opens the sheet with the sources open.
+  The empty list's two links open it with the sources open.
 - A reference card in a reply (owner): ⊕/⊖, Mark as read, Twitter ↗ marks
   it read, the card opens the reference page; on a gleaning's pick the
   verdict pair opening into two and the bookmark.
 - Import Markdown, Word (.docx) or PDF: a PDF and a .docx with pictures
   from Downloads and from Drive (the dialog's pages and chapters, Confirm,
-  the entries in the Log); a .doc (the sentence, nothing sent); the PDF
-  sentence's "References" (the dialog closes, Save a reference opens).
+  the entries in the Log); a .doc (the sentence, nothing sent).
   One .md and one .txt from Downloads and from Drive: the picker offers
   them, "Found 1 document", and the entry in the Log dated by the file's
   own time (a provider that gives no time: the upload's).

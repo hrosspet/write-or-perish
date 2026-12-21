@@ -123,6 +123,18 @@ struct AccountView: View {
     }
 }
 
+/// The settings under "Settings", in the order they stand (the web's
+/// AccountPage). Peter, 2026-12-15: "Privacy and AI usage settings should be
+/// together. There is now Glean settings in between": Default AI usage right
+/// under Default privacy, Glean right after it; the others kept their order.
+/// A setting the account does not have shows nothing in its place.
+enum AccountSetting: CaseIterable {
+    case model, backgroundTasks, privacy, aiUsage, glean, externalReferences, publicSharing, tweetSeed, craftMode,
+         aiPreferences
+
+    static let order: [AccountSetting] = allCases
+}
+
 /// The rows, in the web's order.
 private struct AccountForm: View {
     @Bindable var model: AccountModel
@@ -164,6 +176,17 @@ private struct AccountForm: View {
                 .padding(.top, 12)
                 .padding(.bottom, 20)
 
+            ForEach(AccountSetting.order, id: \.self) { setting in
+                settingRow(setting)
+            }
+        }
+    }
+
+    /// One setting's row (`AccountSetting.order` sets where it stands).
+    @ViewBuilder
+    private func settingRow(_ setting: AccountSetting) -> some View {
+        switch setting {
+        case .model:
             AccountRow(label: "Default model", helper: "Used for profile generation and LLM responses.") {
                 ModelPicker(nodeId: nil, selectedModel: $preferredModel)
                     .onChange(of: preferredModel) { old, new in
@@ -173,12 +196,18 @@ private struct AccountForm: View {
             }
             .id("model")
             .onAppear { if preferredModel == nil { preferredModel = user.preferredModel } }
-
+        case .backgroundTasks:
             backgroundTasksRow.id("background-tasks")
-
+        case .privacy:
             selectRow("Default privacy", field: "default_privacy_level", helper: "Default visibility for new entries.",
                       options: [("private", "Private"), ("public", "Public")],
                       value: user.defaultPrivacyLevel.rawString) { .string($0) }
+        case .aiUsage:
+            selectRow("Default AI usage", field: "default_ai_usage", helper: "Controls how AI can use your new entries by default.",
+                      options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
+                      value: user.defaultAIUsage.rawString) { .string($0) }
+                .id(VoiceAIBlock.accountAnchor)
+        case .glean:
             if model.showsGlean {
                 Group {
                     if let choices = model.gleanSourceChoices {
@@ -189,22 +218,23 @@ private struct AccountForm: View {
                 }
                 .id("glean")
             }
+        case .externalReferences:
             if model.shows(.externalReferences) {
                 switchRow(.externalReferences) { externalHelper }
                     .id("references")
             }
+        case .publicSharing:
             if model.shows(.publicSharing) {
                 switchRow(.publicSharing)
             }
-            selectRow("Default AI usage", field: "default_ai_usage", helper: "Controls how AI can use your new entries by default.",
-                      options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
-                      value: user.defaultAIUsage.rawString) { .string($0) }
-                .id(VoiceAIBlock.accountAnchor)
+        case .tweetSeed:
             if model.showsTweetSeed {
                 tweetSeedRow.id("tweets")
             }
+        case .craftMode:
             switchRow(.craftMode)
                 .id("craft")
+        case .aiPreferences:
             AccountRow(label: "AI Preferences", helper: "Tone, style, boundaries. Updated automatically during Voice sessions.") {
                 Button { app.open(.artifacts(kind: "ai_preferences")) } label: {
                     HStack {
@@ -341,7 +371,7 @@ private struct AccountForm: View {
     /// is selected (no answer is not a no), and "Not answered yet" cannot be chosen.
     private var backgroundTasksRow: some View {
         let current = model.backgroundTasksChoice
-        return AccountRow(label: "Background tasks", helper: AccountModel.backgroundTasksHelper(user),
+        return AccountRow(label: "Background tasks", helper: ([AccountModel.backgroundTasksHelper(user), AccountModel.backgroundTasksNote(user)].compactMap { $0 }).joined(separator: "\n\n"),
                           message: model.backgroundTasksError.map { AccountModel.Message(kind: .error, text: $0) }) {
             SelectField(options: model.backgroundTasksOptions,
                         selection: Binding(get: { current }, set: { new in
@@ -414,7 +444,7 @@ private struct AccountForm: View {
             if let gleanMessage {
                 AccountMessageLine(message: gleanMessage)
             }
-            Text(AccountModel.gleanHelper).helperStyle()
+            Text(AccountModel.gleanSourcesHelper).helperStyle()
             HStack(spacing: 8) {
                 Text("What Glean reads")
                     .font(LooreFont.sans(12.5, .regular))

@@ -546,7 +546,7 @@ doc §6. **parity** = same behaviour (a web view where §6 says so); **deviation
 | 28a | `/confirm-account-deletion` | `ConfirmAccountDeletionView` (paste sheet on Account) | deviation | the link is pasted, as for `/confirm-email` (#269) |
 | 28b | `/account-restore`, `/account-deleted` | `AccountRestoreView`, `AccountDeletedView` (root screens) | parity | the restore question follows a sign-in by link or X (#269) |
 | 29 | `/node/:id` (member) | `ThreadView` | deviation | iOS menus, narrower indents (Deviations, M2); visitors sign in first |
-| 29a | `/node/:id` admin extras | — | **gap** | `SemanticNeighbors` rail and read rerun controls not built (admin only) |
+| 29a | `/node/:id` admin extras | — | **gap** | read rerun controls not built (admin only); the web's `SemanticNeighbors` rail was removed 2026-12-15 (A.209) |
 | 30 | `/admin` | authenticated web view (More, admins) | parity | opened M5 as a non-admin (signed in, data refused); unseen as an admin |
 | 31 | `/@username` | Safari view (More → My public page) | parity | the page is public; Safari has no session |
 | 32 | `/@user/:slug` | member: `ThreadView` (M5); else Safari view | parity | checked M5 |
@@ -766,7 +766,7 @@ Sign-out does not warn about unsent chunks (the review's optional logout warning
   intentions (fixture render only), `{quote_ext:N}` bubbles in a thread.
 - Real X OAuth (Connect X; only the immediate local landing was seen), X bookmarks connect and sync.
 - Admin: the web view is built but unseen as an admin (user 5 is not one; admin pages show other users'
-  data). Not built: the admin rerun controls and the `SemanticNeighbors` rail.
+  data). Not built: the admin rerun controls.
 - Glean (#475): built against #473/#474's API and seen in the simulator against canned answers only (the
   local backend runs `main`); the Voice glean, the Live Activity's Glean button and the ⋯ menu entry need
   the device and staging checklists.
@@ -1440,6 +1440,44 @@ from its share target (A.162); the Chrome clipper is the desktop's. A new target
   Loore answers) and `ShareSafariPageTests.swift` (Safari's page, its fallbacks, a page that lies about its address,
   `SafariPage.js` in JavaScriptCore on a page that replaced the built-ins first).
 
+## Your own tweets from the Community Archive (Peter, 2026-12-11, A.184)
+
+The web's feature, mirrored ("we want the phone apps to mirror the web apps").
+
+- Import: above the four file importers, the card "Your tweets from the Community Archive" (`OwnTweetsCard.swift`) when
+  `user.own_tweets_handle` is set (new `CurrentUser.ownTweetsHandle`), on the Import screen only (not the Welcome sheet,
+  as the web shows it only inline). Its two paragraphs and the button are the web's words (`OwnTweetsText`); the
+  References link opens References at "Add from other sources".
+- **Fetch my tweets** (`ImportModel.fetchOwnTweets`): `POST /api/import/community-archive/analyze` with no body, then
+  `GET /api/import/status/<task>` every 1.5 s ("Reading your tweets… N" on the button); the result opens the X
+  archive's confirm dialog as a new `ImportKind.communityArchive` (not among the file pickers: `ImportKind.fileKinds`),
+  with "Found N tweets of @h in the Community Archive (…)", "k of them are not in Loore yet." (follows Include replies)
+  or "All of them are already in Loore.", and the cap line past 10,000. A failure shows the server's sentence under
+  the button. Confirm posts the Twitter body to `/api/import/community-archive/confirm`; polling, 409 and "Import
+  Finished" are the Twitter import's. Nothing new had to be built for the kind of import: the Twitter import already ran
+  as analyze → confirm → task polling.
+- References: the Community Archive card's sentence now ends "use the Import page."; typing the person's own handle
+  (no "@", any case) opens the question "These are your own tweets" with **Save as references**, **Import as
+  entries** (opens Import) and **Cancel**, before anything is saved.
+- Tests: `OwnTweetsImportTests.swift` (the user field, the file kinds, the words against the web's, the handle
+  comparison, the dialog lines, the fetch with no body and its dialog, a failed and a refused fetch, the confirm's
+  route and body). Not run on a device.
+- Without a known X account (Peter, 2026-12-11: "yes pls"): `OwnTweetsHint` in the card's place, the same title and
+  "Loore can bring in your tweets as entries once it knows your X account: connect X on your Account page.", whose
+  link opens Account at its X row (`OwnTweetsText.offer` decides card, line or nothing).
+- After the review of #890: the dialog's lines for how far the read went, tweets already in Loore, a no to "Start
+  from your tweets" and older replies (`ImportAnalysis.readLine`, `inLooreLine`, `withheldLine`, `repliesLine`, the
+  web's words); the file importers are disabled while the fetch runs (`fileImportersEnabled`, `openPicker` refuses)
+  and a finished fetch never replaces an open dialog.
+- Replies always included (Peter, 2026-12-18: "could we just always include replies instead?" — yes, as the
+  accounts Loore prepares from the Community Archive): the dialog for these tweets has no Include replies
+  (`ConfirmImportDialog` shows it for `.twitter` only), its lines and "Estimated tokens" count every tweet
+  (`newLine`, `inLooreLine` take no replies answer), and the confirm sends `include_replies: true`
+  (`ImportModel.repliesIncluded`). The server imports replies for this route whatever the body says. The X archive
+  file keeps its checkbox, off by default. After the second review of #890 the older-replies line (`repliesLine`) is
+  gone: the server's read stops at tweets already in Loore only on a page with a held reply, so replies older than
+  the stop are held. Not run on a device or simulator; CI runs the unit tests.
+
 ## Web views on Loore's and X's addresses; no sign-in cookie after sign-out (2026-12-11, A.181)
 
 Found while porting the app to Android: the Android app's `WebFlow.kt` and `AuthService.kt` (branch
@@ -1697,14 +1735,29 @@ already.
     stay in the scrolling content; without focus the row is back in the form. Below the scroll view, not in a
     safe-area inset over it: the text view keeps its caret inside the scroll view's frame, and with an inset the line
     being typed sat behind the row (seen in the simulator).
-  - While it has focus the text is never taller than the visible part of the scroll view (`focusedLines`,
-    `focusedMinHeight`: the lines that fit, from the body font's line height at the current text size); beyond that it
-    scrolls inside itself and keeps its own caret in view. The scroll view around a vertical `TextField` does not follow
-    a caret that moves below its frame (seen in the simulator: unbounded, the 22nd line was typed under the keyboard).
+  - While it has focus the text is never taller than the visible part of the scroll view (`focusedBoxMaxHeight`,
+    `boxMinHeight`, `textMaxHeight`); beyond that it scrolls inside itself and keeps its own caret in view. The scroll
+    view around a vertical `TextField` does not follow a caret that moves below its frame (seen in the simulator:
+    unbounded, the 22nd line was typed under the keyboard).
+  - 2026-12-17 (A.216, the owner's report "There's an unnecessary cutoff of text on the iPhone app"): in Text mode on
+    a phone the size of an iPhone 11 a long text stopped about one and a half lines above the end of its box, cut
+    through a line, and the box's bottom ran under the pinned row. SwiftUI gives a vertical `TextField` at its upper
+    line limit the height of its lines without their line spacing (9 lines: 193 points where they take 233), so the
+    text's greatest height is a height in points (`textMaxHeight`), never less than the box's least height inside its
+    padding, and only the least lines stay a line limit. In Text mode and the form sheets the box ends a margin above
+    the pinned row from where it stood when the text got focus (`NodeFormBody.boxTop`), so the question or the
+    title stays in view, when the usual 6 least lines fit there; otherwise (Text mode on an iPhone SE's screen with
+    the keyboard up), and in a thread's reply form, it takes the visible part less its margins. When the form scrolls
+    the box into view itself, the box is measured from where that scroll puts it (`boxTopAfterScroll`): CI's run on
+    an iPhone SE read the box's top again while that scroll still moved it, and the box's height differed per run. The
+    scroll target is the box with an 8-point margin above and below it, so a scroll leaves its border clear of the top
+    bar and the pinned row. `ComposerLayoutTests` draws the four forms with a long text and finds the box's bottom
+    border in the pixels.
   - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
     height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
-    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`) and written
-    only while it has focus, so a scroll of the content redraws nothing and asks for nothing.
+    no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`), so a scroll
+    of the content redraws nothing and asks for nothing; since A.216 it is written also before focus, so the box's top
+    is known when the text gains focus.
   - The dictation is the form's (`DictationSlot`: controller, its `DictationLifetime`, "Save audio"'s file and sheet),
     not the Record button's, so the button moves between the form and the pinned row without ending a recording; the
     form's release still ends it (#753).
@@ -1716,7 +1769,10 @@ already.
     goes away its pinned row goes too (`containerDisappeared`): the row's actions hold the form and its dictation.
   - The visible part (`MeasuredFrame.visible`) takes off only the part of the bottom safe-area inset that overlaps
     the frame: a view laid out above the keyboard still reported the keyboard's height as its bottom inset (seen in the
-    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout.
+    simulator: 142 points left instead of 477), and the keyboard's notifications arrive after SwiftUI's layout. The
+    same for the top inset since 2026-12-17 (A.216): Text mode's and a thread's scroll view, laid out below the top
+    bar, still reported the bar's height as its top inset (102 points on an iPhone 11's screen), and the visible part
+    started that much too low.
   - Left as it is: the form may scroll the text back into view when a dictation changes the text's height, or when
     the row's own height changes (a recording notice).
   - The first version (scroll the row above the keyboard whenever it was covered) pushed the line being typed off the
@@ -1880,3 +1936,16 @@ The app follows it in Keyword mode only; search by meaning is unchanged.
   cancelled request, reset, the page-based search by dates, the request path through `APIClient`;
   `KeywordSearchRenderingTests`: seven states drawn light and dark). Seen in those renders; not run against a
   backend and not on a phone.
+
+## Sign-in help card (2026-12-15, A.204)
+
+Under Sign in with X the two notes are now behind one line, `SignInView.helpLine`
+"Trouble signing in?" (Peter: the notes were a wall of text). A tap opens them in a
+card drawn as the web letter's note card (`.loore-link-preview`: card surface,
+hairline border, radius 8, shadow, the reading serif at 1rem, placed below the line or
+above it as `LinkPreviews` places it), over the whole screen so a tap anywhere else
+closes it. VoiceOver reads the card first, then a Close element; the escape gesture
+closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
+`SignInHelpTests` (draws closed and open, light and dark, to
+`TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
+`M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).

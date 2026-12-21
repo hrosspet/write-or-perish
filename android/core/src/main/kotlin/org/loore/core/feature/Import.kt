@@ -59,7 +59,7 @@ enum class ImportKind(val raw: String) {
     val pickerTypes: Array<String>
         get() = if (this == MARKDOWN) ZIP_TYPES + TEXT_TYPES + DOCUMENT_TYPES else ZIP_TYPES
 
-    /** Tweets: the X archive's dialog (Include replies, one node per tweet). */
+    /** Tweets: the X archive's dialog (one node per tweet; Include replies for the archive file only). */
     val isTweets: Boolean get() = this == TWITTER || this == COMMUNITY_ARCHIVE
 
     val buttonTitle: String
@@ -161,14 +161,6 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
 
     /** The analyzed PDF (always a single upload): everything imported here is the person's own writing. */
     val pdfFile: JsonObject? get() = raw.objects("files").firstOrNull { it.string("source_format") == "pdf" }
-    val pdfPages: Int get() = pdfFile?.int("pages") ?: 0
-    val pdfChapters: Int get() = pdfFile?.int("chapters") ?: 0
-
-    /** "N pages, M chapters from its bookmarks" (web `ImportData`). */
-    val pdfLine: String?
-        get() = pdfFile?.let {
-            "$pdfPages page${if (pdfPages == 1) "" else "s"}" + if (pdfChapters > 0) ", $pdfChapters chapters from its bookmarks" else ""
-        }
 
     /** The files the server left out, one line per message ("a.pdf, c.pdf: …"), as the web groups them. */
     val leftOutLines: List<String>
@@ -184,20 +176,20 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
 
     // Own tweets from the Community Archive (A.184): the X handle read, how many
     // tweets are not entries yet, how the read ended, and what the confirm does
-    // to tweets already in Loore. The lines are the web's (`ImportData.js`).
+    // to tweets already in Loore. Replies are always imported (Peter,
+    // 2026-12-18), so every count includes them. The lines are the web's
+    // (`ImportData.js`) and the iPhone's, word for word.
 
     val handle: String get() = raw.string("handle") ?: ""
     val newCount: Int get() = count("new_count")
-    val newOriginalCount: Int get() = count("new_original_count")
+    val heldCount: Int get() = count("held_count")
     val inLooreCount: Int get() = count("in_loore_count")
-    val inLooreOriginalCount: Int get() = count("in_loore_original_count")
     val withheldCount: Int get() = count("withheld_count")
     val capped: Boolean get() = raw.bool("capped", false)
     val maxTweets: Int get() = count("max_tweets")
 
     /** How the read ended: "end", "known_page" or "cap". */
     val stopped: String get() = raw.string("stopped") ?: "end"
-    val repliesComplete: Boolean get() = raw.bool("replies_complete", true)
 
     /** The first line (web `ownTweetsReadLine`): "Found" at the end of the timeline, "Read the N newest" when it stopped earlier. */
     val readLine: String
@@ -206,25 +198,30 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
             val n = JsText.localeNumber(totalTweets)
             if (stopped == "end") return "Found $n tweets of @$handle in the Community Archive $counts"
             return "Read the $n newest tweets of @$handle in the Community Archive $counts." +
-                if (stopped == "known_page") " The older ones are already in Loore." else ""
+                if (stopped == "known_page") " Older tweets are already in Loore, so the read stopped there." else ""
         }
 
-    /** "N of them are not in Loore yet." for the replies choice (web `ownTweetsNewLine`). */
-    fun newLine(includeReplies: Boolean): String {
-        val fresh = if (includeReplies) newCount else newOriginalCount
-        if (fresh == 0) return "None of them are new to Loore."
-        return "${JsText.localeNumber(fresh)} of them ${if (fresh == 1) "is" else "are"} not in Loore yet."
-    }
+    /** How many would be imported now, and how many are already in Loore, named only when above zero (web `ownTweetsNewLine`). */
+    val newLine: String
+        get() {
+            val fresh = newCount
+            val held = heldCount
+            var line = if (fresh == 0) {
+                "None of them would be imported now."
+            } else {
+                "${JsText.localeNumber(fresh)} of them would be imported now."
+            }
+            if (held > 0) line += " ${JsText.localeNumber(held)} ${if (held == 1) "is" else "are"} already in Loore."
+            return line
+        }
 
     /** What the confirm does to tweets already in Loore (web `ownTweetsInLooreLine`); null: none. */
-    fun inLooreLine(includeReplies: Boolean): String? {
-        val m = if (includeReplies) inLooreCount else inLooreOriginalCount
-        return when (m) {
+    val inLooreLine: String?
+        get() = when (val m = inLooreCount) {
             0 -> null
             1 -> "1 tweet already in Loore becomes part of this import and takes the AI usage chosen here."
             else -> "${JsText.localeNumber(m)} tweets already in Loore become part of this import and take the AI usage chosen here."
         }
-    }
 
     /** After a no to "Start from your tweets" (web `ownTweetsWithheldLine`); null: none. */
     val withheldLine: String?
@@ -236,15 +233,11 @@ class ImportAnalysis(val kind: ImportKind, val raw: JsonObject) {
                 "Loore prepared for you. After this import it reads them, unless AI usage is None."
         }
 
-    /** With replies included, when the read stopped before older replies could be shown to be in Loore (web `ownTweetsRepliesLine`). */
-    fun repliesLine(includeReplies: Boolean): String? {
-        if (!includeReplies || stopped != "known_page" || repliesComplete) return null
-        return "Loore did not read older pages, so older replies may be missing. To bring in all your replies, use Import Tweets with your X archive file."
-    }
-
     /** Web `ownTweetsCapLine`; shown when [capped]. */
     val capLine: String
-        get() = "These are your newest ${JsText.localeNumber(maxTweets)} tweets, the most Loore reads from the archive at once. " +
+        get() = "Loore reads up to your newest ${JsText.localeNumber(maxTweets)} tweets from the archive at once, " +
+            "and this read reached that limit. " +
+            (if (skippedRetweets > 0) "Retweets count toward it but are not imported. " else "") +
             "For older ones, use Import Tweets with your X archive file."
 }
 
@@ -306,6 +299,8 @@ data class ImportResult(
     val rebuildQuestion: ProfileRebuildQuestion? = null,
     /** Tweets Loore fetched through the X API that stay at Chat although the import asked for Train (#689). */
     val keptFromTrain: Int = 0,
+    /** A one-file import's entry (`entry_id`): "Open the entry" opens it. */
+    val entryId: Int? = null,
 ) {
     data class Stat(val label: String, val value: Int, val highlight: Boolean)
 
@@ -349,6 +344,7 @@ data class ImportResult(
             privateNote = o.string("private_note"),
             profileUpdateTaskId = o.string("profile_update_task_id"),
             rebuildQuestion = ProfileRebuildQuestion.from(o["ask_profile_rebuild"]),
+            entryId = o.int("entry_id"),
         )
 
         /** The line for the X posts kept at Chat (web `keptFromTrainNote`). */
@@ -363,7 +359,8 @@ data class ImportResult(
 /**
  * The import flow (port of `ImportModel.swift`): pick → copy to the cache →
  * (extract) → analyze → confirm dialog → confirm (→ task polling for Twitter,
- * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". Kept for the
+ * Claude and ChatGPT) → 409 restore-or-skip → "Import Finished". One document
+ * that is not an archive gets the short confirm dialog ([State.singleDocument]). Kept for the
  * sign-in session, so a rotation or a tab switch keeps the dialog and its
  * choices, and an upload on its way runs in the session's [scope]. Calls are
  * expected on one thread. [workRoot] is `cacheDir/import`: every import's
@@ -406,6 +403,12 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         val rebuildAnswer: RebuildAnswer? = null,
         /** A queued background import is being polled: the dialog can be closed meanwhile. */
         val pollingTask: Boolean = false,
+        /**
+         * One document that is not an archive (Markdown, text, Word, PDF): its confirm dialog shows only
+         * the number of tokens, privacy and AI usage (Peter, 2026-12-15: "yes, number of tokens, privacy
+         * and AI usage"). It is one entry, so no Import Type or Date Ordering is shown or sent.
+         */
+        val singleDocument: Boolean = false,
         /** "Fetch my tweets" (A.184): under way, the tweets read so far, and the card's sentence when it fails. */
         val fetchingOwnTweets: Boolean = false,
         val ownTweetsRead: Int = 0,
@@ -546,14 +549,16 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
             return
         }
         _state.update { it.copy(stage = Stage.ANALYZING) }
-        try {
+        val analysis = try {
             val body = ImportFiles.multipartBody(field, mime, parts, fields)
             val response = app.api.upload(ApiRequest("POST", kind.analyzePath, timeoutSeconds = ANALYZE_TIMEOUT), body)
             val raw = app.api.decode(response.body, kind.analyzePath) { it }
-            opened(ImportAnalysis(kind, raw))
+            ImportAnalysis(kind, raw)
         } catch (e: ApiError) {
             fail(if (kind == ImportKind.MARKDOWN) ImportFiles.documentAnalyzeMessage(e, ImportFiles.isPdf(name)) else analyzeMessage(e, kind))
+            return
         }
+        opened(analysis, singleDocument = kind == ImportKind.MARKDOWN && ImportFiles.isSingleDocument(name))
     }
 
     // Own tweets from the Community Archive (A.184)
@@ -562,8 +567,9 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
      * "Fetch my tweets": `POST /api/import/community-archive/analyze` (no body:
      * the server reads the account's X account), then `GET
      * /api/import/status/<task>` every [pollIntervalMillis] until the read
-     * ends. Completed, its result opens the X archive's confirm dialog with
-     * Include replies off; failed, the server's sentence shows on the card.
+     * ends. Completed, its result opens the X archive's confirm dialog, without
+     * its Include replies (replies are always imported, Peter, 2026-12-18);
+     * failed, the server's sentence shows on the card.
      * Five failed polls in a row, or no change for [stallLimitMillis]: "Lost
      * track of the fetch. Please try again."
      */
@@ -628,9 +634,13 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
         }
     }
 
-    /** The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593). */
-    internal fun opened(analysis: ImportAnalysis) =
-        _state.update { it.copy(analysis = analysis, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null) }
+    /**
+     * The confirm dialog opens on [analysis]: separate entries, and the account's AI usage again (#593);
+     * [singleDocument]: the short dialog of one document.
+     */
+    internal fun opened(analysis: ImportAnalysis, singleDocument: Boolean = false) = _state.update {
+        it.copy(analysis = analysis, singleDocument = singleDocument, importType = "separate_nodes", aiUsage = accountAIUsage, stage = null)
+    }
 
     /** ChatGPT's richer analyze errors; the others use the server text or a fallback. */
     fun analyzeMessage(error: ApiError, kind: ImportKind): String {
@@ -655,22 +665,21 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
     fun setImportType(value: String) = _state.update { if (it.busy) it else it.copy(importType = value) }
     fun setDateOrdering(value: String) = _state.update { if (it.busy) it else it.copy(dateOrdering = value) }
     fun setIncludeReplies(value: Boolean) = _state.update { if (it.busy) it else it.copy(includeReplies = value) }
-    fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
-
-    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null) }
 
     /**
-     * The PDF sentence's "References": nothing is imported, the dialog
-     * closes, and the caller opens References at Save a reference's PDF part.
-     * False while the confirm runs.
+     * Whether the import brings replies in: always for one's own tweets from the Community Archive
+     * (Peter, 2026-12-18, as the accounts Loore prepares from it), the checkbox for the archive file.
      */
-    fun leaveForReferences(): Boolean {
-        if (_state.value.busy) return false
-        _state.update { it.copy(analysis = null, error = null) }
-        return true
-    }
+    fun repliesIncluded(kind: ImportKind): Boolean = kind == ImportKind.COMMUNITY_ARCHIVE || _state.value.includeReplies
 
-    /** The confirm body the web sends for this importer. Privacy is always private (#677). */
+    fun setAIUsage(value: AIUsage) = _state.update { if (it.busy) it else it.copy(aiUsage = value) }
+
+    fun cancel() = _state.update { if (it.busy) it else it.copy(analysis = null, singleDocument = false) }
+
+    /**
+     * The confirm body the web sends for this importer. Privacy is always private (#677). One document
+     * sends no Import Type or Date Ordering (it is one entry).
+     */
     fun confirmBody(analysis: ImportAnalysis, onDeleted: String?): JsonObject {
         val s = _state.value
         return buildJsonObject {
@@ -680,15 +689,17 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                 ImportKind.CLAUDE, ImportKind.CHATGPT -> put("import_token", analysis.importToken ?: "")
                 ImportKind.MARKDOWN -> {
                     put("files", analysis.raw["files"] ?: JsonArray(emptyList()))
-                    put("import_type", s.importType)
-                    put("date_ordering", s.dateOrdering)
+                    if (!s.singleDocument) {
+                        put("import_type", s.importType)
+                        put("date_ordering", s.dateOrdering)
+                    }
                     // The server asks every PDF whose writing it is; here it is the person's own (also on a 409 retry).
                     if (analysis.pdfFile != null) put("whose_writing", "mine")
                 }
                 ImportKind.TWITTER, ImportKind.COMMUNITY_ARCHIVE -> {
                     put("import_token", analysis.importToken ?: "")
                     put("import_type", s.importType)
-                    put("include_replies", s.includeReplies)
+                    put("include_replies", repliesIncluded(analysis.kind))
                 }
             }
             if (onDeleted != null) put("on_deleted", onDeleted)
@@ -854,7 +865,7 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
                     if (analysis.totalMessages > 0) " with ${JsText.localeNumber(analysis.totalMessages)} messages." else ".",
             )
         }
-        _state.update { it.copy(analysis = null, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
+        _state.update { it.copy(analysis = null, singleDocument = false, stage = null, progress = null, error = null, rebuildAnswer = null, result = result) }
     }
 
     private fun fail(message: String) = _state.update { it.copy(error = message, stage = null, progress = null) }
@@ -883,11 +894,6 @@ class ImportModel(private val app: AppState, private val scope: CoroutineScope, 
 
         /** The files the server left out of a Markdown, Word or PDF import (web `ImportData`). */
         const val LEFT_OUT = "These files could not be imported and are left out:"
-
-        /** Said where the person confirms a PDF (web `pdf-own-writing`): it goes in as their own writing. */
-        const val PDF_OWN_WRITING_LEAD = "Loore imports this PDF as your own writing. If someone else wrote it, save it on "
-        const val PDF_OWN_WRITING_LINK = "References"
-        const val PDF_OWN_WRITING_TAIL = " instead."
 
         /** Imports are always private (#677): no choice, this line in its place. Same wording as the web. */
         const val PRIVACY_NOTE = "Imported entries are private. You can share or publish the ones you choose afterwards."

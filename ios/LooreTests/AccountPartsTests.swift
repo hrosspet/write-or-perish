@@ -31,17 +31,24 @@ class AccountPartsTestCase: StubbedAppTestCase {
         app.useForTesting(api: app.api, user: try decode(CurrentUser.self, jsonText(user)))
     }
 
-    /// Waits for work the code started without awaiting it (the user read again
-    /// in the background; a 401's sign-out has its own wait,
-    /// `waitForTheSignOutA401Started`): at most 10 s (500 × 20 ms).
-    /// 2 s was too short on the CI's simulator, which runs the suite about
-    /// three times slower than a Mac (the combined train of 14 December).
-    func waitUntil(_ condition: @escaping () -> Bool) async {
-        for _ in 0..<500 {
+    /// Waits for work the code started without awaiting it (a 401's sign-out,
+    /// the user read again in the background): at most `timeout` seconds,
+    /// checked every 20 ms. 10 s by default: 2 s was too short on the CI's
+    /// simulator, which runs the suite about three times slower than a Mac
+    /// (the combined train of 14 December).
+    func waitUntil(timeout: TimeInterval = 10, _ condition: @escaping () -> Bool) async {
+        for _ in 0..<Int(timeout / 0.02) {
             if condition() { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
+
+    /// How long a 401's sign-out may take: it ends only once WebKit has
+    /// cleared the web views' data (`AuthService.clearLocalSession`), which
+    /// on the CI's simulator takes from under a second to minutes. On 18
+    /// December a sign-out another test awaits directly took 297 s, and 10 s
+    /// lost the race in both runs. Only a sign-out that never ends reaches this.
+    static let signOutCeiling: TimeInterval = 600
 
     func request(_ call: String) -> URLRequest? {
         StubURLProtocol.requests.last { "\($0.httpMethod ?? "") \($0.url?.path(percentEncoded: true) ?? "")" == call }
@@ -137,7 +144,7 @@ final class SignOutEverywhereTests: AccountPartsTestCase {
         StubURLProtocol.install { _ in .json(401, #"{"error":"Unauthorized"}"#) }
         let model = AccountModel(app: app)
         await model.signOutEverywhere()
-        await waitForTheSignOutA401Started()
+        await waitUntil(timeout: Self.signOutCeiling) { [self] in app.phase == .signedOut }
         XCTAssertEqual(app.phase, .signedOut)
         XCTAssertNil(app.user)
     }
@@ -168,6 +175,15 @@ final class BackgroundTasksTests: AccountPartsTestCase {
                         + "In our tests, using both gave the best results. With both, your writing can be read by "
                         + "OpenAI's and Anthropic's models. With Anthropic only, all of it stays with Anthropic, as "
                         + "it does until you answer.")
+    }
+
+    func testOnlyAnAnthropicAccountIsToldWhatStillUsesOpenAI() throws {
+        let sentence = "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        try signIn(["profile_both_providers": false, "profile_provider": "anthropic"])
+        XCTAssertEqual(AccountModel.backgroundTasksNote(app.user), sentence)
+        XCTAssertEqual(AccountModel.openAIPathsNote, sentence)
+        try signIn(["profile_both_providers": false, "profile_provider": "openai"])
+        XCTAssertNil(AccountModel.backgroundTasksNote(app.user))
     }
 
     func testAnOpenAIUserIsOfferedOpenAIOnly() throws {
@@ -478,7 +494,7 @@ final class DeleteContentTests: AccountPartsTestCase {
         let model = model()
         model.typed = "seowriter"
         _ = await model.requestDeletion()
-        await waitForTheSignOutA401Started()
+        await waitUntil(timeout: Self.signOutCeiling) { [self] in app.phase == .signedOut }
         XCTAssertEqual(app.phase, .signedOut)
     }
 
