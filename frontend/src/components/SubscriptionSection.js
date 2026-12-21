@@ -269,7 +269,12 @@ function OpenSubscriptionSection({ user, setUser, underLevels }) {
             </button>
           </div>
           <div style={helperStyle}>
-            {`Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. ${LEVEL_CHANGES_TEXT}`}
+            {/* A period a referral's free week made longer: no change of
+                level on Stripe's page until it ends (the server's
+                level_change_after). */}
+            {sub.level_change_after
+              ? `Change your card, see invoices or cancel on Stripe's page. You can change your level after ${formatDay(sub.level_change_after)}.`
+              : `Switch between Standard and Supporter, change your card, see invoices or cancel on Stripe's page. ${LEVEL_CHANGES_TEXT}`}
           </div>
         </>
       ) : alpha && sub.free_month_upcoming ? (

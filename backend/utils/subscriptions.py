@@ -633,14 +633,130 @@ def level_spend_limit_usd(level, config=None):
 ALPHA_UNPAID_CEILING_LEVEL = "standard"
 
 
-def subscription_spend_limit_usd(user, config=None):
+# ── A period a referral's free weeks made longer (REFERRAL_REWARD "week") ─
+# Its usage ceiling grows in proportion (the owner, 2026-12-13): the
+# ceiling × (the length with the weeks) / (the length before them), from
+# the actual dates, for that period only, rounded up to the cent (the
+# person's favour). A paid period (utils/stripe_billing: the end it had
+# before, User.subscription_period_base_end), a card trial
+# (User.subscription_trial_base_end) and a free period (its days,
+# User.free_period_days, against its start and end) each have theirs,
+# over the stretch the ceiling counts: a week adds 7 days' worth of it.
+# What a card trial's weeks added is kept by the first paid period, whose
+# ceiling counts from the trial's start (spend.ceiling_period_start): it
+# is not taken from that period (trial_week_extra_usd).
+
+def _longer_by(start, end, base_end):
+    """(end - start) / (base_end - start), or 1.0 unless start < base_end
+    < end (not made longer, or dates missing)."""
+    if not all(isinstance(d, datetime) for d in (start, end, base_end)):
+        return 1.0
+    if not start < base_end < end:
+        return 1.0
+    return (end - start).total_seconds() / (base_end - start).total_seconds()
+
+
+def period_week_scale(user):
+    """How much longer referral weeks made the current paid period."""
+    return _longer_by(getattr(user, "subscription_period_start", None),
+                      getattr(user, "subscription_period_end", None),
+                      getattr(user, "subscription_period_base_end", None))
+
+
+def trial_week_scale(user):
+    """How much longer referral weeks made the card trial, over the
+    stretch its ceiling counts: from the trial's start, or for an alpha
+    tester (#438) from the free month's start, whichever is earlier (that
+    ceiling covers the month and the trial together: spend.
+    alpha_unpaid_since), to the trial's end."""
+    start = getattr(user, "subscription_trial_start", None)
+    month_start = getattr(user, "alpha_free_start", None)
+    if (getattr(user, "alpha_free_granted_at", None) is not None
+            and isinstance(month_start, datetime)):
+        start = min(start, month_start) if isinstance(start, datetime) \
+            else month_start
+    return _longer_by(start, getattr(user, "subscription_trial_end", None),
+                      getattr(user, "subscription_trial_base_end", None))
+
+
+def trial_ceiling_usd(user, config=None):
+    """A card trial's ceiling before referral weeks: an alpha tester's is
+    the Standard level's over the month and the trial
+    (ALPHA_UNPAID_CEILING_LEVEL), anyone else's
+    SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD."""
+    if getattr(user, "alpha_free_granted_at", None) is not None:
+        return float(level_spend_limit_usd(ALPHA_UNPAID_CEILING_LEVEL,
+                                           config) or 0)
+    return float(_config(config).get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD")
+                 or 0)
+
+
+def trial_week_extra_usd(user, config=None):
+    """What referral weeks added to the card trial's ceiling (0 for a
+    trial not made longer)."""
+    base = trial_ceiling_usd(user, config)
+    longer = scaled_limit(base, trial_week_scale(user))
+    return round(longer - base, 2) if longer and longer > base else 0
+
+
+def _counts_from_trial(user):
+    """The subscription's ceiling counts from the trial's start: the
+    trial itself, or the paid period that began when it ended
+    (spend.ceiling_period_start)."""
+    start = getattr(user, "subscription_period_start", None)
+    trial_start = getattr(user, "subscription_trial_start", None)
+    trial_end = getattr(user, "subscription_trial_end", None)
+    return (all(isinstance(d, datetime)
+                for d in (start, trial_start, trial_end))
+            and trial_start <= start <= trial_end)
+
+
+def level_change_after(user, now=None):
+    """The end of a paid period a referral's free week made longer, while
+    it runs: Stripe holds the subscription as trialing until then, and a
+    change of level there would not be charged as in a normal period, so
+    the portal offers none (stripe_billing.create_portal) and Account
+    says when it can be made. None otherwise."""
+    end = getattr(user, "subscription_period_end", None)
+    if (getattr(user, "subscription_period_base_end", None) is None
+            or not isinstance(end, datetime)
+            or getattr(user, "subscription_status", None) != "active"):
+        return None
+    return end if end > (now or datetime.utcnow()) else None
+
+
+def free_period_week_scale(user):
+    """How much longer referral weeks made the free period (#849): its
+    start to its end, against its own days."""
+    start = getattr(user, "free_period_started_at", None)
+    days = getattr(user, "free_period_days", None)
+    if not isinstance(start, datetime) or not days:
+        return 1.0
+    return _longer_by(start, getattr(user, "free_period_ends_at", None),
+                      start + timedelta(days=int(days)))
+
+
+def scaled_limit(limit_usd, scale):
+    """*limit_usd* × *scale*, rounded up to the cent; as it is for a
+    scale of 1 (or no limit)."""
+    if limit_usd is None or scale <= 1.0 or limit_usd <= 0:
+        return limit_usd
+    import math
+    return math.ceil(round(limit_usd * scale * 100, 6)) / 100
+
+
+def subscription_spend_limit_usd(user, config=None, scaled=True):
     """The monthly ceiling an account's subscription gives it, or None:
     for an account set by hand (its cap stays what it was) and for one
     whose subscription gives nothing. An alpha tester has the Standard
     level's ceiling until a first invoice is paid: during the month
     without a subscription, and with one started during the month (at any
     level) whose first payment has not gone through. The chosen level's
-    ceiling applies from then."""
+    ceiling applies from then; for a paid period a referral's free weeks
+    made longer, in proportion (period_week_scale), and the paid period
+    after a card trial they made longer keeps what they added to the
+    trial (trial_week_extra_usd), unless *scaled* is False (the ceiling
+    of a normal period)."""
     if user is None or getattr(user, "plan_set_by_hand", True):
         return None
     alpha_unpaid = (getattr(user, "alpha_free_granted_at", None) is not None
@@ -648,7 +764,13 @@ def subscription_spend_limit_usd(user, config=None):
     if getattr(user, "subscription_grants_access", False):
         if alpha_unpaid:
             return level_spend_limit_usd(ALPHA_UNPAID_CEILING_LEVEL, config)
-        return level_spend_limit_usd(user.subscription_level, config)
+        limit = level_spend_limit_usd(user.subscription_level, config)
+        if not scaled or limit is None:
+            return limit
+        limit = scaled_limit(limit, period_week_scale(user))
+        if limit > 0 and _counts_from_trial(user):
+            limit = round(limit + trial_week_extra_usd(user, config), 2)
+        return limit
     if getattr(user, "alpha_free_month_active", False):
         return level_spend_limit_usd(ALPHA_UNPAID_CEILING_LEVEL, config)
     return None
@@ -979,7 +1101,7 @@ def subscription_state(user, config=None):
     cfg = _config(config)
     state = access_state(user, cfg)
     alpha = bool(user.is_alpha_tester)
-    return {
+    out = {
         # "set_by_hand" (also admins), "active", "lapsed", "none".
         "state": "set_by_hand" if state == "full" else state,
         "level": user.subscription_level,
@@ -1013,6 +1135,12 @@ def subscription_state(user, config=None):
         "access": bool(user.subscription_grants_access),
         "has_customer": bool(user.stripe_customer_id),
     }
+    # A period a referral's free week made longer: no change of level until
+    # it ends (level_change_after). Only then, so nothing differs otherwise.
+    waits = level_change_after(user)
+    if waits is not None:
+        out["level_change_after"] = iso_utc(waits)
+    return out
 
 
 def user_payload_fields(user, config=None):

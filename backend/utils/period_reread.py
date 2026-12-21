@@ -217,7 +217,9 @@ def _read(gateway, sub_id, user_id):
 def _payment_unrecorded(user, sub):
     """Stripe has the account's subscription active and the account has
     no payment recorded: the one state in which the latest invoice is
-    read."""
+    read. A subscription on a referral's free week is active here, as
+    settle_subscription records it (stripe_billing.free_weeks_as_paid)."""
+    sub = stripe_billing.free_weeks_as_paid(sub)
     return (sub.get("status") == "active"
             and sub.get("id") == user.stripe_subscription_id
             and not user.subscription_ever_paid)

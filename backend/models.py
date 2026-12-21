@@ -235,6 +235,14 @@ class User(db.Model, UserMixin):
     # (no subscription event since the column exists), and the ceiling
     # is counted over the calendar month.
     subscription_period_start = db.Column(db.DateTime, nullable=True)
+    # A referral's free weeks (REFERRAL_REWARD "week") made the current
+    # paid period, or the card trial, longer: the end it had before them.
+    # The period's usage ceiling (the trial's) grows in proportion
+    # (utils/subscriptions.period_week_scale, trial_week_scale). NULL: not
+    # made longer. Written from Stripe, as the columns around them
+    # (stripe_billing.free_weeks_as_paid).
+    subscription_period_base_end = db.Column(db.DateTime, nullable=True)
+    subscription_trial_base_end = db.Column(db.DateTime, nullable=True)
     subscription_trial_end = db.Column(db.DateTime, nullable=True)
     subscription_cancel_at_period_end = db.Column(
         db.Boolean, nullable=False, default=False,
@@ -3844,8 +3852,16 @@ class Referral(db.Model):
     rewarded_at = db.Column(db.DateTime, nullable=True)
     reward_invoice_id = db.Column(db.String(255), nullable=True)
     # Per side: "granted", "failed" (Stripe refused; give it by hand),
-    # "skipped_deleted", "skipped_no_account" or "skipped_self"; NULL
-    # before the reward. The credit as Stripe made it.
+    # "owed" (REFERRAL_REWARD "week": the inviter had nothing running when
+    # the friend first paid; added to the first paid period of a later
+    # subscription, gone with the account), "skipped_not_paying" (the
+    # friend's week, when its subscription did not run on to a next
+    # payment), "skipped_low_payment" (the inviter's week, when the
+    # friend's first payment was worth less than the credit would have
+    # been),
+    # "skipped_deleted", "skipped_no_account" or "skipped_self";
+    # NULL before the reward. The credit as Stripe made it, or, for a
+    # week, the day the side's next payment moved to (*_week_until).
     inviter_reward = db.Column(db.String(32), nullable=True)
     inviter_credit_cents = db.Column(db.Integer, nullable=True)
     inviter_credit_currency = db.Column(db.String(8), nullable=True)
@@ -3854,6 +3870,8 @@ class Referral(db.Model):
     friend_credit_cents = db.Column(db.Integer, nullable=True)
     friend_credit_currency = db.Column(db.String(8), nullable=True)
     friend_credit_txn = db.Column(db.String(255), nullable=True)
+    inviter_week_until = db.Column(db.DateTime, nullable=True)
+    friend_week_until = db.Column(db.DateTime, nullable=True)
 
 
 class DiscountCodeAttempt(db.Model):

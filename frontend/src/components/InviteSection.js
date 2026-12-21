@@ -63,6 +63,18 @@ const inputStyle = {
   minWidth: 0,
 };
 
+// What a free week does for this account now (REFERRAL_REWARD "week"; the
+// server's week_effect): a subscription or a card trial; a payment that is
+// not through yet; a subscription set to end; a free period; nothing
+// running.
+const WEEK_EFFECTS = {
+  payment: " Your next payment moves one week later.",
+  payment_due: " Your week is added once your current payment goes through.",
+  cancelling: " Your week is kept and added if you continue your subscription or subscribe again.",
+  free_period: " Your free period gets one week longer.",
+  kept: " Your week is kept and added when you subscribe.",
+};
+
 // While the server lets nobody without a letter in at sign-up
 // (UNINVITED_FREE_PERIOD off; Peter, 2026-12-14), the invite's friend
 // waits too; the server says so (friend_waits).
@@ -129,7 +141,12 @@ export default function InviteSection() {
 
   // Only whether a credit is on offer; the amount is named on no page but
   // the pricing page (Peter, 2026-12-13), and that page does not state it.
-  const hasCredit = !!(state && state.credit);
+  // Under REFERRAL_REWARD "week" the free week is time, not money (the
+  // owner, 2026-12-13), and the page says what it does for this account now
+  // (the server's week_effect).
+  const weekly = !!(state && state.reward === "week");
+  const hasCredit = !weekly && !!(state && state.credit);
+  const weekEffect = weekly ? WEEK_EFFECTS[state.week_effect] || "" : "";
   const invite = state && state.invite;
   const who = invite ? (invite.kind === "x" ? `@${invite.to}` : invite.to) : null;
 
@@ -138,6 +155,7 @@ export default function InviteSection() {
       <div style={labelStyle}>Invite a friend</div>
       <div style={textStyle}>
         You can invite one person a month: someone you think Loore is right for.
+        {weekly ? ` When they make their first payment, you both get a free week.${weekEffect}` : ""}
         {hasCredit ? " When they make their first payment, you both get a free week." : ""}
       </div>
       {state && state.friend_waits && (

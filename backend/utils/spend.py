@@ -251,6 +251,12 @@ def signup_limit_usd(config):
 
 
 def trial_limit_usd(user, config):
+    """The ceiling over the whole trial (or free month, or free period).
+    A card trial or a free period a referral's free weeks made longer has
+    it in proportion (subscriptions.trial_week_scale,
+    free_period_week_scale)."""
+    from backend.utils.subscriptions import (
+        free_period_week_scale, scaled_limit, trial_week_scale)
     if not under_trial_ceiling(user):
         return 0
     if getattr(user, "monthly_spend_limit_usd", None) is not None:
@@ -260,24 +266,31 @@ def trial_limit_usd(user, config):
         # access, and has the trial's ceiling (Peter, 2026-11-30). The
         # uninvited sign-up's has its own setting, the trial's unless it is
         # set (Peter, 2026-12-11: the 30-dollar ceiling per person stays;
-        # a lower one for uninvited people is not decided).
+        # a lower one for uninvited people is not decided). Either is in
+        # proportion when referral weeks made the period longer.
         trial = float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
         if getattr(user, "free_period_source", None) == "signup":
-            return signup_limit_usd(config)
-        return trial
+            return scaled_limit(signup_limit_usd(config),
+                                free_period_week_scale(user))
+        return scaled_limit(trial, free_period_week_scale(user))
     if getattr(user, "plan_set_by_hand", True):
         return 0
     if alpha_unpaid_since(user) is not None:
         # An alpha tester (#438): from the free month's start to the first
         # paid invoice, Standard's ceiling once in all (Peter, 2026-11-13:
         # "the standard limit"), however many calendar months it spans.
+        # A card trial made longer by referral weeks: in proportion over
+        # the month and the trial together (trial_week_scale).
         from backend.utils.subscriptions import (
             ALPHA_UNPAID_CEILING_LEVEL, level_spend_limit_usd)
-        return float(level_spend_limit_usd(ALPHA_UNPAID_CEILING_LEVEL,
-                                           config) or 0)
+        return scaled_limit(
+            float(level_spend_limit_usd(ALPHA_UNPAID_CEILING_LEVEL, config)
+                  or 0), trial_week_scale(user))
     if getattr(user, "alpha_free_granted_at", None) is not None:
         return 0
-    return float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0)
+    return scaled_limit(
+        float(config.get("SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD") or 0),
+        trial_week_scale(user))
 
 
 def trial_ceiling_start(user):
@@ -578,7 +591,10 @@ def _period_lift_date(user, config, start):
     """The date (UTC) the period's block lifts if nothing more is spent:
     the day the next period starts, or a later period's when what is
     counted exceeds the ceiling by a whole ceiling or more. None for a
-    subscription that ends with this period (nothing starts again)."""
+    subscription that ends with this period (nothing starts again). A
+    period a referral's free weeks made longer ends on the moved date and
+    has its ceiling in proportion; the later periods have the normal
+    ceiling."""
     end = getattr(user, "subscription_period_end", None)
     if end is None or getattr(user, "subscription_cancel_at_period_end",
                               False):
@@ -586,10 +602,12 @@ def _period_lift_date(user, config, start):
     limit = _usd_to_microdollars(get_user_spend_limit_usd(user, config))
     if limit <= 0:
         return end.date()
+    normal = _usd_to_microdollars(
+        get_user_spend_limit_usd(user, config, scaled=False)) or limit
     counted = (rolled_period_carry(user, config, start)
                + user_spend_since_microdollars(user.id, start))
     overflow = counted - limit
-    return _add_months(end.date(), overflow // limit if overflow > 0 else 0)
+    return _add_months(end.date(), overflow // normal if overflow > 0 else 0)
 
 
 def _period_state(user, config, start):
@@ -808,13 +826,16 @@ def spend_cap_lift_date(user, config, now=None):
     return _month_first_day(month, months)
 
 
-def get_user_spend_limit_usd(user, config):
+def get_user_spend_limit_usd(user, config, scaled=True):
     """Effective monthly spend cap for a user, in USD.
 
     The per-user override (User.monthly_spend_limit_usd) wins when set — note a
     stored 0 means "uncapped" for that user, distinct from NULL ("use default").
     NULL falls back to the global PER_USER_MONTHLY_LIMIT_USD. A return of 0 (or
-    less) means no cap is in force for this user.
+    less) means no cap is in force for this user. A subscription's paid period
+    that a referral's free weeks made longer has its level's ceiling in
+    proportion (subscriptions.period_week_scale); *scaled* False gives a
+    normal period's.
     """
     override = getattr(user, "monthly_spend_limit_usd", None)
     if override is not None:
@@ -822,7 +843,7 @@ def get_user_spend_limit_usd(user, config):
     # An account whose access comes from its subscription has the level's
     # ceiling (#438); one set by hand keeps the global default.
     from backend.utils.subscriptions import subscription_spend_limit_usd
-    level_limit = subscription_spend_limit_usd(user, config)
+    level_limit = subscription_spend_limit_usd(user, config, scaled=scaled)
     if level_limit is not None:
         return level_limit
     return config.get("PER_USER_MONTHLY_LIMIT_USD") or 0
