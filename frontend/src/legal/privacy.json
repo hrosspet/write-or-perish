@@ -148,7 +148,7 @@
       "type": "bullets",
       "items": [
         "**Your account and content:** until you delete them.",
-        "**An entry you delete:** its text and recording are wiped 30 days later.",
+        "**An entry you delete:** it is hidden at once, from you and from everyone else. Its text and recording are wiped 30 days later.",
         "**Delete all my content:** you can restore it for 30 days; then it is deleted forever.",
         "**Your account:** if you delete it, you can recover it within 30 days by signing in; after that it is deleted forever, with everything in it.",
         "**Backups:** daily copies are kept for 28 days and server snapshots for 14 days, so what is deleted forever leaves the backups within another 30 days.",
