@@ -78,7 +78,7 @@
         ["Turning a recording into text", "The audio", "OpenAI"],
         ["Reading text aloud", "The text", "OpenAI"],
         ["Search by meaning", "**The words you search for**, entries the AI may read, and saved references while External references is on", "OpenAI; nothing, if you chose \"Anthropic only\" under Background tasks"],
-        ["Glean", "The thread, your profile and intentions, and the day's public tweets from the Community Archive", "OpenAI by default, or the model you pick"],
+        ["Glean", "The thread, your profile and intentions, and the day's public tweets from the Community Archive", "OpenAI by default, Anthropic if you keep to Anthropic, or the model you pick"],
         ["Training, only for content marked Train", "That content", "The provider of the model you use, with our training key for it where we have one"]
       ]
     },
