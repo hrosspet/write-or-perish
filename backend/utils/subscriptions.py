@@ -6,13 +6,15 @@ the 14 day counter must work for Beta independent of Stripe"):
 * "Do the Beta's access rules apply?" (beta_rules_apply):
   FREE_PERIODS_ENABLED with COHORT_V1, or PAYMENTS_ENABLED. Who is let in,
   the plan a new account gets, the free period's dialog, its days and its
-  ceiling, the first reflection's limits, the waiting list and every rule
-  below ask this.
+  ceiling, the first reflection's limits, the waiting list, the alpha
+  testers' month and the alpha accounts' waiting list (A.225) and every
+  rule below ask this.
 * "Can a payment be taken now?" (payments_enabled): PAYMENTS_ENABLED
   alone, in production only with a live key (check_payments_config).
   Checkout, the billing portal, the payment provider's customers and
-  webhooks, the hourly re-read of periods, referrals' credit, the alpha
-  testers' month and the admin's subscription lists ask this.
+  webhooks, the hourly re-read of periods, referrals' credit and the
+  admin's subscription lists ask this; and whether an ended alpha month
+  is kept open (models.User.alpha_free_month_kept_open).
 
 With both off, nothing here changes what an account can do. With the
 rules on:
@@ -162,7 +164,17 @@ def access_state(user, config=None):
     from backend.utils.review_account import is_test_account
     if is_test_account(user):
         return "full"
-    return user.subscription_access_state
+    state = user.subscription_access_state
+    # An alpha account moved to the Beta's waiting list (A.225) holds its
+    # own writing: it reads, writes and exports it as a lapsed account
+    # does, with no AI. Not before the start of a free period an
+    # invitation offered it: then it is held at its letter, as any
+    # invited person (utils/alpha_waiting_list.reads_own_writing).
+    if state == "none":
+        from backend.utils.alpha_waiting_list import reads_own_writing
+        if reads_own_writing(user):
+            return "lapsed"
+    return state
 
 
 # State "none" (#438; Peter, 2026-11-12: "people shouldn't be let in until
@@ -556,7 +568,12 @@ def paused_message(reason, kind="reply"):
 def subscription_required_message(user=None, kind="reply"):
     """Why the call is refused, for the web and the iPhone alike: it
     names the state, never where or how to pay (the iPhone app shows it
-    as it is). The web adds its link to Settings."""
+    as it is). The web adds its link to Settings. An account on the
+    Beta's waiting list (A.225) gets its own text, whatever the call."""
+    from backend.utils.alpha_waiting_list import (
+        WAITING_LIST_MESSAGE, on_waiting_list)
+    if user is not None and on_waiting_list(user):
+        return WAITING_LIST_MESSAGE
     return paused_message(paused_reason(user), kind)
 
 
@@ -668,6 +685,16 @@ def subscription_spend_limit_usd(user, config=None):
 # at any time, at the discounted price without a code; the first payment
 # is due when the month ends. After it, without a subscription, the
 # account is lapsed: reading, writing and export stay.
+#
+# Before the payment provider is live (A.225; Peter, 2026-12-21: "pls make
+# it run without payments on and take a list of accounts for which it will
+# apply"): the command runs whenever the Beta's rules apply, and --ids
+# names the accounts. A month given then follows the rule of an invited
+# person's free period (utils/free_period): nothing offers a way to pay,
+# a month that ends while no payment can be taken stays open
+# (User.alpha_free_month_kept_open), and the day payments go on it runs
+# free_period.SWITCH_GRACE_DAYS more (User.alpha_free_unpaid,
+# free_period.settle_when_payments_open).
 
 # Stripe refuses a Checkout trial that ends less than 48 hours ahead (one
 # hour of margin on top). A tester who subscribes in the month's last 49
@@ -704,7 +731,7 @@ def alpha_checkout_trial_end(user, config=None, now=None):
     return max(user.alpha_free_until, now + CHECKOUT_TRIAL_MIN)
 
 
-def alpha_paths(usernames=None):
+def alpha_paths(usernames=None, ids=None):
     """Every approved account on the hand-set "alpha" plan without the
     month (not an admin, not being deleted), on exactly one path, so that
     nobody keeps open-ended access silently and nobody loses an offer it
@@ -730,11 +757,12 @@ def alpha_paths(usernames=None):
       invitation (a "signup" period offered), whose "alpha" was set by
       hand later.
 
-    *usernames* narrows the lists. Returns a dict of the four lists."""
+    *usernames* or *ids* (account ids) narrow the lists. Returns a dict of
+    the four lists."""
     from backend.utils.cohort import came_in_by_invitation
     from backend.utils.prepared_accounts import is_prepared
     out = {"prepared": [], "invited": [], "month": [], "left_out": []}
-    for u in _approved_alpha(usernames):
+    for u in _approved_alpha(usernames, ids):
         if is_prepared(u):
             out["prepared"].append(u)
         elif came_in_by_invitation(u):
@@ -777,7 +805,7 @@ def invited_alpha_accounts(usernames=None):
     return alpha_paths(usernames)["invited"]
 
 
-def _approved_alpha(usernames=None):
+def _approved_alpha(usernames=None, ids=None):
     from backend.models import User
     q = User.query.filter(User.approved.is_(True),
                           User.is_admin.isnot(True),
@@ -786,7 +814,67 @@ def _approved_alpha(usernames=None):
                           User.alpha_free_granted_at.is_(None))
     if usernames:
         q = q.filter(User.username.in_(list(usernames)))
+    if ids:
+        q = q.filter(User.id.in_(list(ids)))
     return q.order_by(User.id).all()
+
+
+def parse_ids(raw):
+    """Account ids from "27,31, 33" (a comma list; spaces allowed), in the
+    order given, each once. Raises ValueError for anything else, an empty
+    list included."""
+    ids = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit():
+            raise ValueError(part)
+        value = int(part)
+        if value not in ids:
+            ids.append(value)
+    if not ids:
+        raise ValueError(raw)
+    return ids
+
+
+def why_not_alpha_listed(user_id, paths, list_name="month"):
+    """Why the account *user_id* is not on the alpha_paths list
+    *list_name* (the alpha-month command's "month", or the same list for
+    the waiting-list command): one plain clause, for the commands' --ids.
+    *paths* is alpha_paths for those ids."""
+    from backend.extensions import db
+    from backend.models import User
+    from backend.utils.approval import is_blocked
+    user = db.session.get(User, user_id)
+    if user is None:
+        return "no account has this id"
+    if user.is_admin:
+        return "an admin account; the commands never change one"
+    if user.deleted_at is not None:
+        return "it is being deleted"
+    if user.alpha_free_granted_at is not None:
+        return "it has the alpha testers' month already"
+    if getattr(user, "alpha_waitlisted_at", None) is not None:
+        return ("it is on the Beta's waiting list already "
+                "(flask alpha-to-waiting-list)")
+    if user.plan != "alpha":
+        return f"its plan is {user.plan}, not alpha"
+    if is_blocked(user):
+        return "it is blocked"
+    if not user.approved:
+        return "it is not approved: it waits for approval"
+    for name, why in (("prepared", "prepared ahead of its owner and nobody "
+                                   "has signed in to it: it leaves alpha "
+                                   "for its own rule at the first sign-in"),
+                      ("invited", "it came in by its invitation: its "
+                                  "invitation's free period applies")):
+        if name != list_name and user_id in {u.id for u in paths[name]}:
+            return why
+    for u, why in paths["left_out"]:
+        if u.id == user_id:
+            return why
+    return "it is not on this list"
 
 
 def current_free_month():
@@ -822,7 +910,16 @@ def convert_if_alpha(user, config=None, now=None, was_waiting=False):
     only; an account approved before (an alpha tester, one deactivated
     and activated again) keeps its rule. Asks whether the Beta's rules
     apply (the month itself exists only once the alpha-month command gave
-    it, and that command needs payments)."""
+    it).
+
+    Once the waiting-list command moved the other alpha accounts (A.225;
+    Peter, 2026-12-21: "make all other alpha accounts Beta, but on waiting
+    list"), the month went to the accounts the owner named, and such a late
+    account (unblocked, restored from a deletion, found by an invitation
+    for its X handle) joins the waiting list instead, as the command
+    would have put it (utils/alpha_waiting_list.put_on). Not one the
+    admin's Activate lets in from the waiting for approval
+    (*was_waiting*): that keeps its rule above."""
     if user is None or not beta_rules_apply(config):
         return False
     if (user.plan != "alpha" or not user.approved or user.is_admin
@@ -840,22 +937,38 @@ def convert_if_alpha(user, config=None, now=None, was_waiting=False):
         if periods_without_letter(config):
             user.plan = "free"
             return False
+    from backend.utils import alpha_waiting_list
+    if not was_waiting and alpha_waiting_list.given():
+        alpha_waiting_list.put_on(user, now)
+        return False
     month = current_free_month()
     if month is None:
         return False
     user.plan = "free"
     user.alpha_free_granted_at = now or datetime.utcnow()
     user.alpha_free_start, user.alpha_free_until = month
+    user.alpha_free_unpaid = month_unpaid_mark(config)
     return True
 
 
-def alpha_testers(usernames=None):
-    """Accounts given the free month already (*usernames* narrows)."""
+def alpha_testers(usernames=None, ids=None):
+    """Accounts given the free month already (*usernames* or *ids*
+    narrow)."""
     from backend.models import User
     q = User.query.filter(User.alpha_free_granted_at.isnot(None))
     if usernames:
         q = q.filter(User.username.in_(list(usernames)))
+    if ids:
+        q = q.filter(User.id.in_(list(ids)))
     return q.order_by(User.id).all()
+
+
+def month_unpaid_mark(config=None):
+    """User.alpha_free_unpaid for a month given, moved or copied now: True
+    while no payment can be taken, so the day payments go on it gets the
+    switch's days (free_period.settle_when_payments_open); None with
+    payments on."""
+    return None if payments_enabled(config) else True
 
 
 def grant_alpha_free_month(users, start, config=None, now=None):
@@ -864,11 +977,13 @@ def grant_alpha_free_month(users, start, config=None, now=None):
     from backend.extensions import db
     now = now or datetime.utcnow()
     begin, end = free_month_dates(start, config)
+    unpaid = month_unpaid_mark(config)
     for user in users:
         user.plan = "free"
         user.alpha_free_granted_at = now
         user.alpha_free_start = begin
         user.alpha_free_until = end
+        user.alpha_free_unpaid = unpaid
     db.session.commit()
     return len(users)
 
@@ -879,14 +994,17 @@ def move_alpha_free_month(users, start, config=None):
     Commits. Returns how many changed."""
     from backend.extensions import db
     begin, end = free_month_dates(start, config)
+    unpaid = month_unpaid_mark(config)
     for user in users:
         user.alpha_free_start = begin
         user.alpha_free_until = end
+        if unpaid:
+            user.alpha_free_unpaid = True
     db.session.commit()
     return len(users)
 
 
-def undo_alpha_free_month(usernames=None):
+def undo_alpha_free_month(usernames=None, ids=None):
     """Put alpha testers back on the hand-set "alpha" plan and forget
     their free month. Left as they are: an account whose plan was changed
     since (an admin's choice), and one with a live subscription (it would
@@ -895,7 +1013,7 @@ def undo_alpha_free_month(usernames=None):
     from backend.extensions import db
     from backend.models import SUBSCRIPTION_GRANTING_STATUSES
     done, skipped = 0, []
-    for user in alpha_testers(usernames):
+    for user in alpha_testers(usernames, ids):
         if user.plan != "free":
             skipped.append((user.username, f"its plan is {user.plan} now"))
             continue
@@ -906,6 +1024,7 @@ def undo_alpha_free_month(usernames=None):
         user.alpha_free_granted_at = None
         user.alpha_free_start = None
         user.alpha_free_until = None
+        user.alpha_free_unpaid = None
         done += 1
     db.session.commit()
     return done, skipped
@@ -981,6 +1100,9 @@ def subscription_state(user, config=None):
     cfg = _config(config)
     state = access_state(user, cfg)
     alpha = bool(user.is_alpha_tester)
+    from backend.utils.alpha_waiting_list import (
+        WAITING_LIST_MESSAGE, on_waiting_list)
+    waiting = on_waiting_list(user, cfg)
     return {
         # "set_by_hand" (also admins), "active", "lapsed", "none".
         "state": "set_by_hand" if state == "full" else state,
@@ -1008,6 +1130,15 @@ def subscription_state(user, config=None):
         "free_month_active": bool(user.alpha_free_month_active),
         "free_month_start": iso_utc(user.alpha_free_start) if alpha else None,
         "free_month_until": iso_utc(user.alpha_free_until) if alpha else None,
+        # The month ended while no payment can be taken: the account stays
+        # open until payments go on (A.225; ``free_month_active`` is true
+        # then too, so older clients show nothing paused).
+        "free_month_kept_open": bool(user.alpha_free_month_kept_open),
+        # On the Beta's waiting list (A.225): the clients show
+        # ``waiting_list_message`` where the subscription's state is, and
+        # nothing to choose or buy.
+        "waiting_list": waiting,
+        "waiting_list_message": WAITING_LIST_MESSAGE if waiting else None,
         "plan_set_by_hand": bool(user.plan_set_by_hand),
         "ai_replies": ai_replies_allowed(user, cfg),
         # Live at Stripe (it renews) but giving nothing: a failed payment

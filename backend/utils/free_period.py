@@ -452,13 +452,18 @@ def settle_when_payments_open(now=None):
     period (the source, the days and the start stay; free_run_used is
     untouched).
 
+    The alpha testers' month follows the same rule (A.225): a month given
+    while no payment could be taken (``alpha_free_unpaid``) that ended, or
+    ends within SWITCH_GRACE_DAYS, runs until then; one that runs longer,
+    or has not started, keeps its dates; the mark is cleared.
+
     Asked by the request gate before anything reads a period
     (subscriptions.refuse_not_let_in), once per process while payments
     are on: the switch is a restart with PAYMENTS_ENABLED and a live key,
     and after it no period is started unpaid. Seen again while no payment
     can be taken, the memo is cleared, so a later switch settles again.
     A failure is logged and asked again at the next request. Returns how
-    many periods were moved."""
+    many periods and alpha months were moved."""
     memo = _settle_memo()
     if memo is None:
         return 0
@@ -471,18 +476,25 @@ def settle_when_payments_open(now=None):
     now = now or _now()
     until = now + timedelta(days=SWITCH_GRACE_DAYS)
     try:
-        if db.session.query(User.id).filter(
-                User.free_period_started_unpaid.is_(True)).first() is None:
+        periods = db.session.query(User.id).filter(
+            User.free_period_started_unpaid.is_(True)).first() is not None
+        months = db.session.query(User.id).filter(
+            User.alpha_free_unpaid.is_(True)).first() is not None
+        if not periods and not months:
             memo["done"] = True
             return 0
-        moved = User.query.filter(
-            User.free_period_started_unpaid.is_(True)).update(
-            {User.free_period_ends_at: case(
-                (User.free_period_ends_at.is_(None), until),
-                (User.free_period_ends_at < until, until),
-                else_=User.free_period_ends_at),
-             User.free_period_started_unpaid: None},
-            synchronize_session=False)
+        moved = months_moved = 0
+        if periods:
+            moved = User.query.filter(
+                User.free_period_started_unpaid.is_(True)).update(
+                {User.free_period_ends_at: case(
+                    (User.free_period_ends_at.is_(None), until),
+                    (User.free_period_ends_at < until, until),
+                    else_=User.free_period_ends_at),
+                 User.free_period_started_unpaid: None},
+                synchronize_session=False)
+        if months:
+            months_moved = _settle_alpha_months(until)
         db.session.commit()
     except Exception:  # noqa: BLE001 - the gate must answer; asked again
         logger.exception("Settling the free periods after payments went "
@@ -496,6 +508,27 @@ def settle_when_payments_open(now=None):
         logger.info("Payments are on: %s free periods started while no "
                     "payment could be taken run until at least %s", moved,
                     until.isoformat())
+    if months_moved:
+        logger.info("Payments are on: %s alpha testers' months given while "
+                    "no payment could be taken run until at least %s",
+                    months_moved, until.isoformat())
+    return moved + months_moved
+
+
+def _settle_alpha_months(until):
+    """settle_when_payments_open for the alpha testers' month: every month
+    marked ``alpha_free_unpaid`` that ends before *until* ends then; every
+    mark is cleared. Does not commit. Returns how many months moved."""
+    moved = User.query.filter(
+        User.alpha_free_unpaid.is_(True),
+        User.alpha_free_granted_at.isnot(None),
+        User.alpha_free_start.isnot(None),
+        User.alpha_free_until.isnot(None),
+        User.alpha_free_until < until).update(
+        {User.alpha_free_until: until, User.alpha_free_unpaid: None},
+        synchronize_session=False)
+    User.query.filter(User.alpha_free_unpaid.is_(True)).update(
+        {User.alpha_free_unpaid: None}, synchronize_session=False)
     return moved
 
 
@@ -576,6 +609,10 @@ def offer_to_uninvited(user):
     if getattr(user, "deleted_at", None) is not None:
         return False
     if own_access(user) or free_run_used(user):
+        return False
+    # An alpha account moved to the Beta's waiting list waits for an
+    # invitation (A.225; utils/alpha_waiting_list).
+    if getattr(user, "alpha_waitlisted_at", None) is not None:
         return False
     from backend.utils.approval import counts_as_approved
     if not counts_as_approved(user):

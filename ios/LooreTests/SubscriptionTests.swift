@@ -117,6 +117,47 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(older.statusText(plan: "free"), "No subscription.")
     }
 
+    /// Alpha accounts into the Beta (A.225): a month that ended before the
+    /// payment provider is live is kept open; an account on the Beta's waiting
+    /// list shows the server's sentence. Nothing to buy in either.
+    func testAlphaAccountsIntoTheBeta() throws {
+        let kept = try decode(CurrentUser.self, #"""
+        {"id": 1, "plan": "free", "payments_enabled": true, "payments_open": false,
+         "subscription": {"state": "active", "status": "none", "ai_replies": true,
+           "alpha_tester": true, "free_month_active": true, "free_month_kept_open": true,
+           "free_month_until": "2026-12-01T00:00:00Z"}}
+        """#)
+        let keptSub = try XCTUnwrap(kept.subscription)
+        XCTAssertTrue(keptSub.freeMonthKeptOpen)
+        XCTAssertFalse(kept.aiRepliesPaused)
+        let keptText = keptSub.statusText(plan: "free", paymentsOpen: false)
+        XCTAssertEqual(keptText, "Your free month as an alpha tester has ended. Subscriptions are not open "
+                       + "yet, so Loore stays open for you until they are.")
+        let message = "Loore is now in its Beta, and your account is on the waiting list. Your writing is "
+            + "saved: you can read it, export it or delete it. AI replies are paused until you are invited."
+        let waiting = try decode(CurrentUser.self, #"""
+        {"id": 2, "plan": "free", "approved": true, "payments_enabled": true, "payments_open": true,
+         "subscription": {"state": "lapsed", "status": "none", "ai_replies": false,
+           "waiting_list": true, "waiting_list_message": "\#(message)"}}
+        """#)
+        let waitingSub = try XCTUnwrap(waiting.subscription)
+        XCTAssertTrue(waitingSub.waitingList)
+        XCTAssertFalse(waiting.notLetIn)
+        let waitingText = waitingSub.statusText(plan: "free")
+        XCTAssertEqual(waitingText, message)
+        XCTAssertEqual(waitingSub.statusText(plan: "free", paymentsOpen: false), message)
+        for text in [keptText, waitingText] {
+            let lower = text.lowercased()
+            for word in ["subscribe", "buy", "price", "$", "usd", "http", "loore.org", "stripe", "manage"] {
+                XCTAssertFalse(lower.contains(word), "\(text) mentions \(word)")
+            }
+        }
+        // An older server without the fields: as before.
+        let older = try decode(SubscriptionState.self, #"{"status": "none", "state": "lapsed", "ai_replies": false}"#)
+        XCTAssertFalse(older.waitingList || older.freeMonthKeptOpen)
+        XCTAssertEqual(older.statusText(plan: "free"), "No subscription.")
+    }
+
     /// The Beta walk of 2026-12-12: during the free days Account said "Included
     /// with your plan (Free)." (they let the account in as a plan set by hand).
     /// It says what the web's Account says for each state, with no price and no

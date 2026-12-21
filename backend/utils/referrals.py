@@ -299,11 +299,16 @@ def _month_used(user_id, month):
 def may_invite(user, config=None):
     """An account let in (a trial included; a lapsed one too) may make
     invites; one not let in yet, being deleted, or never let in may
-    not."""
+    not, nor one on the Beta's waiting list (A.225): it is not in the
+    Beta itself."""
+    from backend.utils.alpha_waiting_list import on_waiting_list
     from backend.utils.subscriptions import access_state
     if user is None or not user.approved or user.deleted_at is not None:
         return False
-    return access_state(user, _config(config)) != "none"
+    cfg = _config(config)
+    if on_waiting_list(user, cfg):
+        return False
+    return access_state(user, cfg) != "none"
 
 
 def invite_url(invite, config=None):
