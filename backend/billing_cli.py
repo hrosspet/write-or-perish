@@ -6,11 +6,19 @@
                                   lookup key) and the customer-portal
                                   configuration. Safe to run again: what
                                   matches is left alone.
-    flask alpha-free-month --start YYYY-MM-DD
+    flask alpha-free-month --start YYYY-MM-DD [--ids 1,2,3]
                                   the alpha testers' free month from that
                                   day (00:00 UTC): shows the accounts and
                                   dates; --apply gives it, --change-date
-                                  moves it, --undo takes it back.
+                                  moves it, --undo takes it back. Runs
+                                  while the Beta's rules apply, payments
+                                  on or not (A.225); --ids names the
+                                  accounts.
+    flask alpha-to-waiting-list [--ids 1,2] [--except-ids 3,4]
+                                  the other alpha accounts someone used go
+                                  on the Beta's waiting list (A.225):
+                                  shows them; --apply moves them, --undo
+                                  takes it back.
     flask stripe-forget-customer --user ID
                                   one account's stored Stripe customer id,
                                   which Stripe no longer has (#718): shows
@@ -109,40 +117,61 @@ def _change_date_consequences(users, given, begin, now):
               help="Put alpha testers back on the alpha plan.")
 @click.option("--user", "usernames", multiple=True,
               help="Only this username (repeatable).")
+@click.option("--ids", "ids_raw", metavar="1,2,3",
+              help="Only these account ids (a comma list). An id that is "
+                   "not on the month's list is named with why and left "
+                   "alone.")
 @with_appcontext
 def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
-                             undo, usernames):
+                             undo, usernames, ids_raw):
     """The alpha free month (#438): every approved account on the "alpha"
-    plan moves to "free" with a free month from --start (00:00 UTC) for
-    ALPHA_FREE_MONTH_DAYS days, the same dates for everyone, then the
-    discounted price without a code. Until the start nothing changes for
-    them. Shows what it would do unless --apply is given. --change-date
-    moves the month of accounts that have it; --undo reverses it all."""
+    plan that someone used (or, with --ids, those named) moves to "free"
+    with a free month from --start (00:00 UTC) for ALPHA_FREE_MONTH_DAYS
+    days, the same dates for everyone, then the discounted price without a
+    code. Until the start nothing changes for them. Runs whenever the
+    Beta's rules apply, payments on or not (A.225): while no payment can
+    be taken nothing offers a way to pay, and a month that ends then stays
+    open until payments go on. Shows what it would do unless --apply is
+    given. --change-date moves the month of accounts that have it; --undo
+    reverses it."""
     from datetime import datetime
 
     from backend.utils.subscriptions import (
-        alpha_testers, current_free_month,
+        alpha_testers, beta_rules_apply, current_free_month,
         free_month_dates, grant_alpha_free_month, move_alpha_free_month,
         parse_start_date, payments_enabled, undo_alpha_free_month)
+    ids = _ids_option(ids_raw, "--ids")
+    if ids and usernames:
+        raise click.ClickException("Give --ids or --user, not both.")
     if undo:
-        # Works with payments off too: it is the way back after turning
-        # them off.
+        # Works with the Beta's rules off too: it is the way back after
+        # turning them off.
         if not apply_:
             raise click.ClickException("--undo needs --apply as well.")
-        n, skipped = undo_alpha_free_month(usernames or None)
+        n, skipped = undo_alpha_free_month(usernames or None, ids)
         click.echo(f"{n} account(s) back on the alpha plan.")
         for name, why in skipped:
             click.echo(f"  left as it is: {name} ({why})")
         return
-    # Asks whether a payment can be taken now, not whether the Beta's rules
-    # apply: the month ends in the discounted price, which needs payments
-    # (FREE_PERIODS_ENABLED alone is not enough). Its list never holds an
-    # account that came in under the Beta's rules
+    # Asks whether the Beta's rules apply, not whether a payment can be
+    # taken (Peter, 2026-12-21: "pls make it run without payments on"):
+    # before the payment provider is live the month follows the rule of an
+    # invited person's free period (models.User.alpha_free_month_kept_open,
+    # free_period.settle_when_payments_open). With no Beta rule at all an
+    # "alpha" plan is everyone's, and the month means nothing. Its list
+    # never holds an account that came in under the Beta's rules
     # (subscriptions.alpha_paths).
-    if not payments_enabled():
+    if not beta_rules_apply():
         raise click.ClickException(
-            "Payments are off: set PAYMENTS_ENABLED=true and restart "
-            "first. The free month only means something while they are on.")
+            "The Beta's rules are off: set FREE_PERIODS_ENABLED=true with "
+            "COHORT_V1=true (or PAYMENTS_ENABLED=true) and restart first. "
+            "The free month only means something while they apply.")
+    from backend.utils.free_period import SWITCH_GRACE_DAYS
+    paying = payments_enabled()
+    click.echo("Payments are on." if paying else
+               "Payments are off: nothing offers a way to pay. A month that "
+               "ends before they go on stays open until then, and runs "
+               f"{SWITCH_GRACE_DAYS} more days from the day they go on.")
     given = current_free_month()
     if not start_raw and (change_date or given is None):
         raise click.ClickException(
@@ -153,9 +182,10 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
     except ValueError:
         raise click.ClickException(
             f"--start {start_raw!r} is not a date like 2026-12-01.")
-    if usernames and change_date:
+    if (usernames or ids) and change_date:
         raise click.ClickException(
-            "--change-date moves every tester's month; it takes no --user.")
+            "--change-date moves every tester's month; it takes no --user "
+            "or --ids.")
     if given is not None and not change_date and start != given[0]:
         raise click.ClickException(
             f"The free month was given from {given[0]:%Y-%m-%d}. To move "
@@ -173,6 +203,11 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
         left = (end - now).days
         click.echo(f"It started already: about {left} day(s) of it are "
                    "left.")
+    elif not paying:
+        click.echo("It has ended already: while payments are off these "
+                   "accounts stay open; the day they go on, "
+                   f"{SWITCH_GRACE_DAYS} more days, then lapsed (reading, "
+                   "writing and export; no AI).")
     else:
         click.echo("It has ended already: these accounts are lapsed at "
                    "once (reading, writing and export; no AI).")
@@ -204,11 +239,22 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
     # Every account on "alpha" is on exactly one path (alpha_paths), and
     # every one the month leaves out is named with why.
     from backend.utils.subscriptions import alpha_paths
-    paths = alpha_paths(usernames or None)
+    paths = alpha_paths(usernames or None, ids)
     users = paths["month"]
     click.echo(f"{len(users)} account(s) on the alpha plan get it:")
     for u in users:
-        click.echo(f"  {u.username}")
+        click.echo(f"  {u.id} {u.username}" if ids else f"  {u.username}")
+    if ids:
+        # Only the accounts named: every other one is left as it is, and
+        # each named one not on the list is said with why.
+        _echo_not_listed(ids, paths, users)
+        if not apply_:
+            click.echo("Nothing changed. Run again with --apply.")
+            return
+        n = grant_alpha_free_month(users, start)
+        click.echo(f"Done: {n} account(s) moved to the free plan with this "
+                   "free month.")
+        return
     # Accounts prepared ahead of their owner that nobody has signed in to
     # are no alpha testers (#849, A.180): to the free plan, no month.
     prepared = paths["prepared"]
@@ -246,6 +292,126 @@ def alpha_free_month_command(start_raw, apply_, change_date, started_ok,
                f"free month, {len(prepared)} prepared account(s) and "
                f"{len(invited)} invited account(s) to the free plan "
                "without it.")
+
+
+def _ids_option(raw, name):
+    """The account ids of a --ids-like option, or None when it is not
+    given."""
+    if raw is None:
+        return None
+    from backend.utils.subscriptions import parse_ids
+    try:
+        return parse_ids(raw)
+    except ValueError:
+        raise click.ClickException(
+            f"{name} {raw!r} is not a comma list of account ids like "
+            "27,31,33.")
+
+
+def _echo_not_listed(ids, paths, listed, list_name="month"):
+    """Name each of *ids* that is not in *listed*, with why
+    (subscriptions.why_not_alpha_listed). Changes nothing."""
+    from backend.utils.subscriptions import why_not_alpha_listed
+    on_list = {u.id for u in listed}
+    left = [i for i in ids if i not in on_list]
+    if not left:
+        return
+    click.echo(f"{len(left)} id(s) given are not on this list and are left "
+               "as they are:")
+    for i in left:
+        click.echo(f"  {i}: {why_not_alpha_listed(i, paths, list_name)}")
+
+
+@click.command("alpha-to-waiting-list")
+@click.option("--apply", "apply_", is_flag=True,
+              help="Make the change; without it, only show what it would "
+                   "be.")
+@click.option("--ids", "ids_raw", metavar="1,2,3",
+              help="Only these account ids (a comma list). An id that is "
+                   "not on the list is named with why and left alone.")
+@click.option("--except-ids", "except_raw", metavar="1,2,3",
+              help="Leave these account ids as they are.")
+@click.option("--undo", is_flag=True,
+              help="Put accounts this command moved back on the alpha "
+                   "plan.")
+@with_appcontext
+def alpha_to_waiting_list_command(apply_, ids_raw, except_raw, undo):
+    """The other alpha accounts go on the Beta's waiting list (A.225;
+    Peter, 2026-12-21: "make all other alpha accounts Beta, but on waiting
+    list"). The list is the one the alpha month is for: approved accounts
+    on the "alpha" plan that someone used, not admins, not being deleted,
+    without the month. Each moves to "free" and waits for an invitation:
+    it keeps reading, writing, exporting and deleting its own writing,
+    with no AI and nothing billed (utils/alpha_waiting_list). Accounts
+    prepared ahead that nobody signed in to, and accounts that came in by
+    their invitation, move to "free" for their own rule, as the alpha
+    month command moves them; with --ids they are named and left alone.
+    Run `flask alpha-free-month --ids ...` first for the accounts that get
+    the month. Shows what it would do unless --apply is given."""
+    from backend.extensions import db
+    from backend.utils import alpha_waiting_list as wl
+    from backend.utils.subscriptions import alpha_paths, beta_rules_apply
+    ids = _ids_option(ids_raw, "--ids")
+    excepted = _ids_option(except_raw, "--except-ids") or []
+    if undo:
+        if not apply_:
+            raise click.ClickException("--undo needs --apply as well.")
+        n, skipped = wl.undo(ids, except_ids=excepted)
+        click.echo(f"{n} account(s) back on the alpha plan.")
+        for u, why in skipped:
+            click.echo(f"  left as it is: {u.id} {u.username} ({why})")
+        return
+    if not beta_rules_apply():
+        raise click.ClickException(
+            "The Beta's rules are off: set FREE_PERIODS_ENABLED=true with "
+            "COHORT_V1=true (or PAYMENTS_ENABLED=true) and restart first. "
+            "Without them an alpha account has nothing to wait for.")
+    paths = alpha_paths(ids=ids)
+
+    def kept(users):
+        return [u for u in users if u.id not in excepted]
+    users = kept(paths["month"])
+    click.echo(f"{len(users)} account(s) on the alpha plan go on the "
+               "Beta's waiting list (plan free; reading, writing, export "
+               "and deletion stay; no AI until invited):")
+    for u in users:
+        click.echo(f"  {u.id} {u.username}")
+    if excepted:
+        click.echo(f"Left as they are (--except-ids): "
+                   f"{', '.join(str(i) for i in excepted)}")
+    prepared, invited = [], []
+    if ids:
+        _echo_not_listed(ids, paths, paths["month"])
+    else:
+        prepared = kept(paths["prepared"])
+        click.echo(f"{len(prepared)} prepared account(s) nobody has signed "
+                   "in to move to the free plan, for their own rule at the "
+                   "first sign-in:")
+        for u in prepared:
+            click.echo(f"  {u.id} {u.username}")
+        invited = kept(paths["invited"])
+        click.echo(f"{len(invited)} account(s) that came in by their "
+                   "invitation move to the free plan for their invitation's "
+                   "free period:")
+        for u in invited:
+            click.echo(f"  {u.id} {u.username}")
+        left_out = [(u, why) for u, why in paths["left_out"]
+                    if u.id not in excepted]
+        if left_out:
+            click.echo(f"{len(left_out)} account(s) on the alpha plan are "
+                       "left as they are (set their plan by hand):")
+            for u, why in left_out:
+                click.echo(f"  {u.id} {u.username}: {why}")
+    if not apply_:
+        click.echo("Nothing changed. Run again with --apply.")
+        return
+    n = wl.move(users)
+    for u in prepared + invited:
+        u.plan = "free"
+    db.session.commit()
+    click.echo(f"Done: {n} account(s) on the Beta's waiting list, "
+               f"{len(prepared)} prepared account(s) and {len(invited)} "
+               "invited account(s) to the free plan.")
 
 
 def _ask_stripe(user):

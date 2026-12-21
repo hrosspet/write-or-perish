@@ -30,6 +30,14 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
     var freeMonthActive: Bool
     var freeMonthStart: Date?
     var freeMonthUntil: Date?
+    /// The free month ended before the payment provider is live (A.225): the
+    /// account stays open until subscriptions open (`freeMonthActive` is true
+    /// then too).
+    var freeMonthKeptOpen: Bool
+    /// An alpha account on the Beta's waiting list (A.225): the row is the
+    /// server's `waitingListMessage`, which names no price and no place to buy.
+    var waitingList: Bool
+    var waitingListMessage: String?
 
     enum CodingKeys: String, CodingKey {
         case level, status, state
@@ -43,12 +51,16 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         case freeMonthActive = "free_month_active"
         case freeMonthStart = "free_month_start"
         case freeMonthUntil = "free_month_until"
+        case freeMonthKeptOpen = "free_month_kept_open"
+        case waitingList = "waiting_list"
+        case waitingListMessage = "waiting_list_message"
     }
 
     init(level: String? = nil, status: String = "none", state: String? = nil, currentPeriodEnd: Date? = nil,
          trialEnd: Date? = nil, cancelAtPeriodEnd: Bool = false, planSetByHand: Bool = false,
          aiReplies: Bool = true, alphaTester: Bool = false, freeMonthUpcoming: Bool = false,
-         freeMonthActive: Bool = false, freeMonthStart: Date? = nil, freeMonthUntil: Date? = nil) {
+         freeMonthActive: Bool = false, freeMonthStart: Date? = nil, freeMonthUntil: Date? = nil,
+         freeMonthKeptOpen: Bool = false, waitingList: Bool = false, waitingListMessage: String? = nil) {
         self.level = level
         self.status = status
         self.state = state
@@ -62,6 +74,9 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         self.freeMonthActive = freeMonthActive
         self.freeMonthStart = freeMonthStart
         self.freeMonthUntil = freeMonthUntil
+        self.freeMonthKeptOpen = freeMonthKeptOpen
+        self.waitingList = waitingList
+        self.waitingListMessage = waitingListMessage
     }
 
     init(from decoder: Decoder) throws {
@@ -79,7 +94,14 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         freeMonthActive = c.tolerant(.freeMonthActive, default: false)
         freeMonthStart = c.tolerant(.freeMonthStart)
         freeMonthUntil = c.tolerant(.freeMonthUntil)
+        freeMonthKeptOpen = c.tolerant(.freeMonthKeptOpen, default: false)
+        waitingList = c.tolerant(.waitingList, default: false)
+        waitingListMessage = c.tolerant(.waitingListMessage)
     }
+
+    /// The web's `FREE_MONTH_KEPT_OPEN_TEXT` (utils/subscription.js).
+    static let freeMonthKeptOpenText = "Your free month as an alpha tester has ended. Subscriptions are not open "
+        + "yet, so Loore stays open for you until they are."
 
     var levelName: String? {
         switch level {
@@ -103,6 +125,14 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         // A live subscription is shown also on a plan set by hand: it still
         // renews until it is cancelled on the web.
         let live = ["trialing", "active", "past_due"].contains(status)
+        // On the Beta's waiting list (A.225): the server's sentence.
+        if waitingList, !live, let waitingListMessage, !waitingListMessage.isEmpty {
+            return waitingListMessage
+        }
+        // An alpha tester's month ended before subscriptions open: kept open.
+        if alphaTester, freeMonthKeptOpen, !live {
+            return Self.freeMonthKeptOpenText
+        }
         if !paymentsOpen, !live {
             if let freePeriod, freePeriod.state == "running", planSetByHand {
                 return FreePeriodText.accountRunningNotOpen(endsAt: freePeriod.endsAt, timeZone: timeZone)
