@@ -200,7 +200,7 @@
         "You can export your threads at any time (with craft mode on, **Export data** in the menu), and ask us for a copy of everything else we hold about you.",
         "You can delete your account on the Account page. If you change your mind, you can still recover your account within 30 days by signing in; after that it is deleted forever, with everything in it. Copies in our backups are erased within another 30 days. Loore keeps a record of what your AI use cost, without your name.",
         "Deleting your account asks Stripe to stop your subscription from renewing. If that fails, we try again when the account is deleted forever. If you recover your account, the subscription still ends when the billing period you paid for ends.",
-        "We may suspend or close an account that seriously or repeatedly breaks these terms."
+        "We may suspend or close an account that seriously or repeatedly breaks these terms. If we do, we tell you why."
       ]
     },
 

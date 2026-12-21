@@ -17,7 +17,7 @@
 
     { "type": "sectionTitle", "id": "who", "text": "1. Who is responsible" },
     { "type": "paragraph", "text": "Loore is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. We decide what happens to the personal data described here: we are its controller." },
-    { "type": "paragraph", "text": "For anything about your data, write to [info@loore.org](mailto:info@loore.org)." },
+    { "type": "paragraph", "text": "For anything about your data, write to [info@loore.org](mailto:info@loore.org). We answer within one month." },
 
     { "type": "sectionTitle", "id": "what", "text": "2. What we keep, and why" },
     { "type": "subheading", "text": "Your account" },
@@ -175,7 +175,7 @@
         "**Complain** to the Czech data protection authority, Úřad pro ochranu osobních údajů (ÚOOÚ), or to the authority in the country where you live."
       ]
     },
-    { "type": "paragraph", "text": "To use any of these rights, write to [info@loore.org](mailto:info@loore.org) from your account's email address." },
+    { "type": "paragraph", "text": "To use any of these rights, write to [info@loore.org](mailto:info@loore.org) from your account's email address. We answer within one month." },
 
     { "type": "sectionTitle", "id": "cookies", "text": "11. Cookies and your device" },
     {
