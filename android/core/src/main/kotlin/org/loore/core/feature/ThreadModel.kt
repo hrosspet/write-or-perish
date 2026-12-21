@@ -774,6 +774,29 @@ class ThreadModel(
     /** The Glean button's own model (read models only); null until its picker fills it in. */
     val readModel = MutableStateFlow<String?>(null)
 
+    /** The read model the person picked in that picker on this page, else null. */
+    private var pickedReadModel: String? = null
+
+    /** The Glean picker filled in its default by itself (not a pick). */
+    fun readModelSuggested(id: String) {
+        readModel.value = id
+    }
+
+    /** The Glean picker's row was chosen. */
+    fun readModelPicked(id: String) {
+        readModel.value = id
+        pickedReadModel = id
+    }
+
+    /**
+     * The model a Glean asked for on this page names: the one picked here, while the
+     * picker still shows it. Otherwise none, and the server takes the default at that
+     * moment, which follows the both-providers answer, also one given after the page
+     * opened (second review of PR 960; LLM Response does the same, #791).
+     */
+    val gleanRequestModel: String?
+        get() = pickedReadModel?.takeIf { it == readModel.value }
+
     /** A source chosen in the list beside Glean on this page. */
     private var pickedSource: String? = null
 
@@ -845,8 +868,8 @@ class ThreadModel(
             return nodeId
         }
 
-    /** The action row's Glean: on the model picked beside it, of the source it names. */
-    fun gleanHere() = glean(gleanTarget, readModel.value, groupSource)
+    /** The action row's Glean: on the model picked beside it (none unpicked: the server's default), of the source it names. */
+    fun gleanHere() = glean(gleanTarget, gleanRequestModel, groupSource)
 
     /** "Glean for this reflection": the user's own source, on the server's default model. */
     fun gleanFromMenu(targetId: Int) = glean(targetId, null, userSource)
@@ -863,7 +886,14 @@ class ThreadModel(
         _readLoading.value = true
         scope.launch {
             try {
-                val body = buildJsonObject { if (!model.isNullOrEmpty()) put("model", model) }
+                // A picked model goes with `model_picked`: for an account that keeps
+                // to one provider, a model of the other provider runs only then.
+                val body = buildJsonObject {
+                    if (!model.isNullOrEmpty()) {
+                        put("model", model)
+                        put("model_picked", true)
+                    }
+                }
                 val openId = app.api.post(org.loore.core.model.GleanSources.path(source, targetId), body) {
                     it.int("llm_node_id") ?: it.int("prompt_node_id")
                 }

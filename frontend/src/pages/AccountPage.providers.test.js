@@ -61,7 +61,7 @@ test.each([[true, 'both'], [false, 'one']])(
   });
 
 test('an Anthropic account is told what still uses OpenAI, an OpenAI account is not', () => {
-  const sentence = 'Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model.';
+  const sentence = "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI.";
   const { unmount } = renderPage({ profile_both_providers: false });
   expect(screen.getByText(sentence)).toBeInTheDocument();
   unmount();

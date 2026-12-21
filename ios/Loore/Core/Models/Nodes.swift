@@ -882,11 +882,15 @@ struct ModelInfo: Decodable, Identifiable, Hashable, Sendable {
     /// "openai" | "anthropic"
     var provider: String
     var featured: Bool
-    /// May be used for a Read.
+    /// May be used for a Read: this account's Glean choices (Peter, 2026-12-21: every
+    /// read model for an admin, Luna and Haiku for everyone else).
     var read: Bool
     /// May be used for anything other than a Read (a reply, the account default).
     /// False for a read-only model; a server without the field means true.
     var chat: Bool
+    /// The name the Glean picker shows ("Luna", "Haiku" for everyone but an admin);
+    /// nil from a server without it, which shows `name`.
+    var gleanName: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -896,9 +900,18 @@ struct ModelInfo: Decodable, Identifiable, Hashable, Sendable {
         featured = c.tolerant(.featured, default: false)
         read = c.tolerant(.read, default: false)
         chat = c.tolerant(.chat, default: true)
+        gleanName = c.tolerant(.gleanName)
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, provider, featured, read, chat }
+    /// The name a picker of [purpose] shows (web `modelName`).
+    func displayName(for purpose: ModelPurpose) -> String {
+        purpose == .read ? (gleanName ?? name) : name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, provider, featured, read, chat
+        case gleanName = "glean_name"
+    }
 }
 
 /// `GET /api/nodes/default-model` and `/api/nodes/<id>/suggested-model`.

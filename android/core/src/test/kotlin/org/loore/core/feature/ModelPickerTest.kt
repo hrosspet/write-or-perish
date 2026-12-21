@@ -57,6 +57,24 @@ class ModelPickerTest {
     }
 
     @Test
+    fun theGleanPickerShowsTheServersGleanNames() {
+        // Peter, 2026-12-21: everyone but an admin picks Luna or Haiku, named without
+        // versions; the server flags them `read` and names them `glean_name`.
+        val theirs = decode("""
+            [{"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","featured":true,"read":false,"chat":true},
+             {"id":"gpt-5.6-luna","name":"GPT-5.6 Luna","provider":"openai","featured":false,"read":true,"chat":true,"glean_name":"Luna"},
+             {"id":"claude-haiku-5.5","name":"Haiku 5.5","provider":"anthropic","featured":false,"read":true,"chat":false,"glean_name":"Haiku"},
+             {"id":"claude-sonnet-5.5","name":"Sonnet 5.5","provider":"anthropic","featured":false,"read":false,"chat":false}]
+        """.trimIndent())
+        val offered = ModelPickerOptions.make(theirs, null, ModelPurpose.READ, expanded = false).allModels
+        assertEquals(listOf("gpt-5.6-luna", "claude-haiku-5.5"), offered.map { it.id })
+        assertEquals(listOf("Luna", "Haiku"), offered.map { it.displayName(ModelPurpose.READ) })
+        // Every other picker keeps the full name; a server without `glean_name` too.
+        assertEquals(listOf("GPT-5.6 Luna", "Haiku 5.5"), offered.map { it.displayName(ModelPurpose.CHAT) })
+        assertEquals("GPT-6.2 Astra", theirs[0].displayName(ModelPurpose.READ))
+    }
+
+    @Test
     fun readOffersOnlyReadModelsWithoutMore() {
         val o = ModelPickerOptions.make(models, "gpt-6-luna", ModelPurpose.READ, expanded = false)
         assertEquals(listOf("gpt-6-luna", "gpt-5.6-luna"), ids(o))
@@ -118,7 +136,10 @@ class ModelPickerTest {
     fun suggestionRulesForReadOnlyModels() {
         assertEquals("claude-opus-5.5", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("claude-opus-5.5", "default"), "claude-sonnet-5.5", ModelPurpose.CHAT))
         assertEquals("gpt-6-astra", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-astra", "user_preference"), "gpt-6.1-sol", ModelPurpose.CHAT))
-        assertNull(ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ))
+        // The Glean picker keeps a selection the person picked there; one it did not
+        // pick follows the default, which a Glean without a pick runs on (review of PR 960).
+        assertNull(ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ, picked = "gpt-6.1-sol"))
+        assertEquals("gpt-6-luna", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ))
         assertEquals("claude-sonnet-5.5", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("claude-sonnet-5.5", "default"), "claude-opus-5.5", ModelPurpose.READ))
     }
 }

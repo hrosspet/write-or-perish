@@ -35,6 +35,10 @@ def dash(app, monkeypatch):  # noqa: F811
     monkeypatch.setitem(app.config, "GLEAN_FOR_ALL", True)
     monkeypatch.setitem(app.config, "NEWS_GLEAN_FOR_ALL", False)
     monkeypatch.setitem(app.config, "WORLD_RISKS_FOR_ALL", False)
+    # The test app's one read model as the Glean model, so the model these
+    # tests name is among a person's choices (glean.glean_choices; Peter,
+    # 2026-12-21: anyone but an admin picks the Glean models alone).
+    monkeypatch.setitem(app.config, "GLEAN_MODEL_OPENAI", "gpt-5")
     return app
 
 

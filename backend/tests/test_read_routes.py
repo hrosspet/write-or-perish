@@ -1367,8 +1367,10 @@ def app_ro(app):
 
 class TestReadOnlyModels:
     def test_the_list_flags_them_read_and_not_chat(self, app_ro):
+        """An admin's list: every read model flagged ``read`` (what anyone
+        else may pick for a Glean is TestGleanChoices')."""
         client = app_ro.test_client()
-        alice = _make_user("alice")
+        alice = _make_user("alice", is_admin=True)
         _db.session.commit()
         _login(client, alice.id)
         models = {m["id"]: m for m in
@@ -2020,20 +2022,34 @@ class TestGleanIsLiveOnTheUsersProvider:
         data = client.post(f"/api/read/from-node/{entry.id}", json={}).get_json()
         assert Node.query.get(data["llm_node_id"]).llm_model == "gpt-5.6-luna"
 
-    @pytest.mark.parametrize("named", ["gpt-6-luna", "claude-sonnet-5.5"])
+    @pytest.mark.parametrize("named", ["gpt-6-luna", "claude-haiku-5.5"])
     def test_a_user_who_gleans_names_the_model(self, app_glean, named):
-        """Peter, 2026-10-09: everyone on Glean picks from the same read
-        models as admins. An Anthropic user's pick runs as picked, another
-        provider's model or a pricier one of their own."""
+        """An Anthropic user's pick among their choices runs as picked,
+        another provider's model too (Peter, 2026-12-21: Luna or Haiku for
+        everyone who is not an admin; here GPT-6 Luna is the OpenAI
+        default this fixture sets)."""
+        client, _, entry = self._entry(app_glean, preferred_model="claude-opus-4.6")
+        resp = client.post(f"/api/read/from-node/{entry.id}", json={"model": named})
+        assert resp.status_code == 202, resp.get_json()
+        assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model == named
+
+    def test_a_read_model_outside_the_choices_is_refused(self, app_glean):
+        """Peter, 2026-12-21: the many models stay for admins. A person
+        who is not one naming another read model gets 400, nothing
+        created, and the names their picker shows."""
         app_glean.config["SUPPORTED_MODELS"] = {
             **MODELS_GLEAN,
             "claude-sonnet-5.5": {"provider": "anthropic", "display_name": "Sonnet 5.5",
                                   "read": True, "chat": False},
         }
         client, _, entry = self._entry(app_glean, preferred_model="claude-opus-4.6")
-        resp = client.post(f"/api/read/from-node/{entry.id}", json={"model": named})
-        assert resp.status_code == 202, resp.get_json()
-        assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model == named
+        before = Node.query.count()
+        resp = client.post(f"/api/read/from-node/{entry.id}",
+                           json={"model": "claude-sonnet-5.5"})
+        assert resp.status_code == 400
+        assert resp.get_json() == {
+            "error": "Glean runs on Luna or Haiku; not on Sonnet."}
+        assert Node.query.count() == before
 
     def test_a_named_model_must_be_a_read_model(self, app_glean):
         client, _, entry = self._entry(app_glean, preferred_model="claude-opus-4.6")
@@ -2041,7 +2057,8 @@ class TestGleanIsLiveOnTheUsersProvider:
         resp = client.post(f"/api/read/from-node/{entry.id}",
                            json={"model": "claude-opus-4.6"})
         assert resp.status_code == 400
-        assert "Haiku 5.5" in resp.get_json()["error"]
+        assert resp.get_json()["error"] == (
+            "Glean runs on Luna or Haiku; not on Opus.")
         assert Node.query.count() == before
 
     def test_glean_again_on_the_named_model(self, app_glean):
@@ -2543,8 +2560,13 @@ class TestGleanModelFailsClosed:
                             "read": True, "chat": False},
         }
         ana = _glean_user(app_glean, glean_enabled=True, preferred_model="gpt-6-sol")
-        t = _read_thread(ana, read_model="gpt-6.1-sol", chat_model="gpt-6-sol")
-        assert resolve_read_model(t["note2"], user=ana) == ("gpt-6.1-sol", "predecessor")
+        t = _read_thread(ana, read_model="gpt-6-luna", chat_model="gpt-6-sol")
+        assert resolve_read_model(t["note2"], user=ana) == ("gpt-6-luna", "predecessor")
+        # A read on a model that is not among a non-admin's choices (Peter,
+        # 2026-12-21: Luna or Haiku) is never their default again.
+        s = _read_thread(ana, read_model="gpt-6.1-sol", chat_model="gpt-6-sol")
+        assert resolve_read_model(s["note2"], user=ana) == (
+            "gpt-6-luna", "provider_default")
         boss = _make_user("boss", is_admin=True, preferred_model="gpt-6-sol")
         b = _read_thread(boss, read_model="gpt-6.1-sol", chat_model="gpt-6-sol")
         assert resolve_read_model(b["note2"], user=boss) == ("gpt-6.1-sol", "predecessor")
@@ -2895,6 +2917,8 @@ def app_shipped(app):
     app.config["READ_DEFAULT_MODEL"] = Config.READ_DEFAULT_MODEL
     app.config["GLEAN_MODEL_ANTHROPIC"] = Config.GLEAN_MODEL_ANTHROPIC
     app.config["GLEAN_MODEL_OPENAI"] = Config.GLEAN_MODEL_OPENAI
+    app.config["GLEAN_MODEL_ANTHROPIC_ONLY"] = Config.GLEAN_MODEL_ANTHROPIC_ONLY
+    app.config["GLEAN_MODEL_OPENAI_ONLY"] = Config.GLEAN_MODEL_OPENAI_ONLY
     app.config["CHAT_MODEL_ANTHROPIC"] = Config.CHAT_MODEL_ANTHROPIC
     app.config["CHAT_MODEL_OPENAI"] = Config.CHAT_MODEL_OPENAI
     from backend.routes.dashboard import dashboard_bp
@@ -3092,17 +3116,24 @@ class TestGpt6AstraAndSolRetired:
         models = {m["id"]: m for m in
                   client.get("/api/nodes/models").get_json()["models"]}
         assert "gpt-6-astra" not in models and "gpt-6-sol" not in models
-        # GPT-6.2 Sol takes GPT-6 Sol's flags: chat and Read, not in the
-        # short list. GPT-6.2 Astra stays a featured chat model.
+        # GPT-6.2 Sol takes GPT-6 Sol's flags: chat and Read (in an
+        # admin's Glean picker; Alice's has Luna and Haiku, Peter,
+        # 2026-12-21), not in the short list. GPT-6.2 Astra stays a
+        # featured chat model.
         assert models["gpt-6.2-sol"] == {
             "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "provider": "openai",
-            "featured": False, "read": True, "chat": True}
+            "featured": False, "read": False, "chat": True}
+        assert app_shipped.config["SUPPORTED_MODELS"]["gpt-6.2-sol"]["read"]
         assert models["gpt-6.2-astra"]["featured"] is True
         assert models["gpt-6.2-astra"]["chat"] is True
         assert models["gpt-6.2-astra"]["read"] is False
-        # Luna 6 and Luna 5.6 stay, both chat and Read.
+        # Luna 6 and Luna 5.6 stay, both chat models and Read models; Luna
+        # 5.6 is Alice's "Luna".
         for luna in ("gpt-6-luna", "gpt-5.6-luna"):
-            assert models[luna]["read"] is True and models[luna]["chat"], luna
+            assert models[luna]["chat"], luna
+            assert app_shipped.config["SUPPORTED_MODELS"][luna]["read"], luna
+        assert (models["gpt-5.6-luna"]["read"],
+                models["gpt-5.6-luna"]["glean_name"]) == (True, "Luna")
         # The short list's OpenAI model is GPT-6.2 Astra alone.
         assert [m for m, cfg in models.items()
                 if cfg["featured"] and cfg["provider"] == "openai"] == [

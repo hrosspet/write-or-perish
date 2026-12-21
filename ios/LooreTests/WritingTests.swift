@@ -1066,9 +1066,13 @@ final class ModelPickerTests: XCTestCase {
                                                             selected: "claude-sonnet-5.5", purpose: .chat), "claude-opus-5.5")
         XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-astra", "user_preference"),
                                                             selected: "gpt-6.1-sol", purpose: .chat), "gpt-6-astra")
-        // The Read picker keeps a read-only selection over a non-thread default.
+        // The Read picker keeps a read-only selection the person picked there over a
+        // non-thread default; one it did not pick follows the default, which is what a
+        // Glean without a pick runs on (second review of PR 960).
         XCTAssertNil(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-luna", "default"),
-                                                          selected: "gpt-6.1-sol", purpose: .read))
+                                                          selected: "gpt-6.1-sol", purpose: .read, picked: "gpt-6.1-sol"))
+        XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-luna", "default"),
+                                                            selected: "gpt-6.1-sol", purpose: .read), "gpt-6-luna")
         // A chat model is still replaced in the Read picker.
         XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("claude-sonnet-5.5", "default"),
                                                             selected: "claude-opus-5.5", purpose: .read), "claude-sonnet-5.5")
