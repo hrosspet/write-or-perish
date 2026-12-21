@@ -807,8 +807,9 @@ def review_sign_in_status():
 @auth_bp.route("/review-sign-in", methods=["POST"])
 def review_sign_in():
     """Body {"username", "code"}. On success the session starts as for an
-    email sign-in (_start_session) and the answer is {"redirect": url},
-    where a person signing in lands. 401 for every failure, 429 over a
+    email sign-in (_start_session) and the answer is {"redirect": url}:
+    References (review_account.LANDING_PATH), where the reviewer of the
+    Chrome clipper sees what it saved. 401 for every failure, 429 over a
     limit, 400 for an empty field."""
     from backend.utils import review_account, send_limits
     if not review_account.sign_in_enabled():
@@ -843,7 +844,8 @@ def review_sign_in():
     _start_session(user)
     logger.info("Review sign-in of user %s from %s", user.id, client)
     frontend_url = current_app.config.get("FRONTEND_URL", "")
-    return jsonify({"redirect": f"{frontend_url}/dashboard"}), 200
+    return jsonify(
+        {"redirect": f"{frontend_url}{review_account.LANDING_PATH}"}), 200
 
 
 # ── A sign-in link opened in a browser signed in to another account ──────

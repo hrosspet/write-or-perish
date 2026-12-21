@@ -5,7 +5,9 @@ reflection to its limit before the start, through the real app's gate.
   it has (deleted ones included), so a thread made again starts where the
   last one ended.
 - Before the start, the reflection's entries cannot be edited, deleted or
-  published; withdrawing one from the AI stays possible.
+  published; withdrawing one from the AI stays possible. The text of its
+  prompt can be edited in the thread, as any thread's prompt (Peter,
+  2026-12-18).
 - A recording's calls name the thread they were started in; a Voice turn
   names the reflection; a draft's every id is in it.
 - Speech is made once a node before the start; a run that failed is
@@ -92,9 +94,17 @@ def test_entries_cannot_be_edited_deleted_or_published(real_app):
                  {"content": "my words", "regenerate_tts": True}):
         assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{w.id}",
                               json=body)), body
-    assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
-                          json={"content": "a new prompt",
+    # An entry's text stays as it is, also when the request says to detach
+    # a prompt (only the thread's own prompt node may change its text).
+    assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{w.id}",
+                          json={"content": "other words",
                                 "detach_prompt": True}))
+    # The prompt node's privacy, Train and speech keep the rule.
+    for body in ({"content": "a new prompt", "privacy_level": "public"},
+                 {"content": "a new prompt", "ai_usage": "train"},
+                 {"content": "a new prompt", "regenerate_tts": True}):
+        assert _refused(_gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
+                              json={**body, "detach_prompt": True})), body
     assert _refused(_gate(real_app, mara, "DELETE", f"/api/nodes/{w.id}"))
     assert _refused(_gate(real_app, mara, "GET",
                           f"/api/nodes/{w.id}/delete-impact"))
@@ -107,6 +117,123 @@ def test_entries_cannot_be_edited_deleted_or_published(real_app):
     # Withdrawing an entry from the AI stays possible.
     assert _gate(real_app, mara, "PUT", f"/api/nodes/{w.id}",
                  json={"content": "my words", "ai_usage": "none"}) is None
+
+
+def test_her_prompt_is_edited_in_the_thread_before_the_start(real_app):
+    """Peter, 2026-12-18: the first reflection's prompt is edited in its
+    thread like any thread's prompt, for that thread only; before the
+    start too, with its privacy and AI usage under the gate's rule. The
+    thread stays her first reflection: its limit and its calls go on."""
+    from backend.utils import free_period
+    from backend.utils.cohort import forget_cohort_cache
+    mara, root, opening = _held()
+    body = {"content": "My own prompt. Ask me about boats.",
+            "privacy_level": "private", "ai_usage": "chat",
+            "detach_prompt": True}
+    assert _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
+                 json=body) is None
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json=body)
+    assert r.status_code == 200, r.get_json()
+    forget_cohort_cache()
+    _db.session.expire_all()
+    edited = _db.session.get(Node, root.id)
+    assert edited.get_content() == "My own prompt. Ask me about boats."
+    assert edited.get_prompt_key() == "cohort_first_reflection"
+    mara = _db.session.get(User, mara.id)
+    refl = free_period.first_reflection(mara)
+    assert refl is not None and refl.root_id == root.id
+    # Edited again (no prompt version is linked any more): the same rule.
+    again = {"content": "Shorter.", "privacy_level": "private",
+             "ai_usage": "chat"}
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json=again)
+    assert r.status_code == 200, r.get_json()
+    # Her turns there are counted as before: the prompt is not one.
+    usage = free_period.reflection_usage(mara)
+    assert usage.turns == 0 and usage.writes == 0
+    # The reply under the opening is still asked for in her thread.
+    assert _gate(real_app, mara, "POST", "/api/nodes/",
+                 json={"parent_id": opening.id, "content": "Yes.",
+                       "privacy_level": "private"}) is None
+
+
+def test_her_prompt_edit_before_the_start_brings_in_nothing_beyond_loores(
+        real_app):
+    """Before the start, an edit of the prompt in the thread may hold the
+    tokens Loore's filled prompt holds ({user_profile} and
+    {user_intentions}, once each) and no other: nothing it would expand
+    into other text (a quote, an export, the archive's tweets, the to-do
+    list), in any form, nor Loore's own tokens more often."""
+    from collections import Counter
+    from backend.utils.cohort import reflection_prompt_tokens
+    assert reflection_prompt_tokens() == Counter(
+        {"{user_profile}": 1, "{user_intentions}": 1})
+    mara, root, _opening = _held()
+
+    def edit(text):
+        return _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}",
+                     json={"content": text, "privacy_level": "private",
+                           "ai_usage": "chat", "detach_prompt": True})
+    for token in ("{quote:1}", "{quote_ext:1}", "{user_export}",
+                  "{user_export?max_export_tokens=100}", "{ca_tweets}",
+                  "{ca_tweets?days=3}", "{user_todo}", "{user_recent}",
+                  "{ user_profile }", "{User_Profile}",
+                  "{user_profile} and again {user_profile}",
+                  "{user_intentions}{user_intentions}", "{share_guidance}",
+                  "{quote:{user_profile}}"):
+        body = edit(f"My prompt. {token}")
+        assert body is not None, token
+        assert body["code"] == "first_reflection_prompt_placeholders", token
+        assert "{user_profile}" in body["error"]
+    assert edit("Mine. {user_profile}\n{user_intentions}") is None
+    assert edit("Mine, without them.") is None
+    # Through the real app: nothing changed.
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json={
+        "content": "Mine. {user_export}", "privacy_level": "private",
+        "ai_usage": "chat", "detach_prompt": True})
+    assert r.status_code == 400
+    _db.session.expire_all()
+    assert _db.session.get(Node, root.id).get_content() == (
+        "the reflection's prompt")
+
+
+def test_her_edited_prompt_counts_in_the_conversation_before_the_start(
+        real_app):
+    """Loore's prompt is left out of the conversation's cap; once its text
+    is hers (an edit in the thread) it counts as her writing does, and an
+    edit that would take the conversation at the thread's newest node to
+    the cap is refused with a sentence."""
+    from backend.utils import free_period
+    mara, root, opening = _held()
+    before = free_period.conversation_tokens(opening)
+    assert not free_period.prompt_is_theirs(root.id)
+    text = "Ask me about boats. " * 20          # 400 characters
+    r = _client(real_app, mara).put(f"/api/nodes/{root.id}", json={
+        "content": text, "privacy_level": "private", "ai_usage": "chat",
+        "detach_prompt": True})
+    assert r.status_code == 200, r.get_json()
+    _db.session.expire_all()
+    assert free_period.prompt_is_theirs(root.id)
+    after = free_period.conversation_tokens(_db.session.get(Node, opening.id))
+    assert after >= before + 100
+    # Her next write is measured with it.
+    real_app.config["FIRST_REFLECTION_CONVERSATION_TOKENS"] = after + 20
+    mara = _db.session.get(User, mara.id)
+    assert _refused(_gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "x" * 200,
+        "privacy_level": "private"}), "first_reflection_limit")
+    assert _gate(real_app, mara, "POST", "/api/nodes/", json={
+        "parent_id": opening.id, "content": "Yes.",
+        "privacy_level": "private"}) is None
+    # A longer prompt that would take it to the cap is refused; a shorter
+    # one passes.
+    body = _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}", json={
+        "content": text + "And more. " * 20, "privacy_level": "private",
+        "ai_usage": "chat"})
+    assert body["code"] == "first_reflection_prompt_too_long"
+    assert "Shorten it" in body["error"]
+    assert _gate(real_app, mara, "PUT", f"/api/nodes/{root.id}", json={
+        "content": "Ask me about boats.", "privacy_level": "private",
+        "ai_usage": "chat"}) is None
 
 
 def _session(user, parent_id, sid, status="recording", chunks=0,

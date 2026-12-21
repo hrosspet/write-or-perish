@@ -603,6 +603,19 @@ final class StartingPointTests: StubbedAppTestCase {
         let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertTrue(shown)
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "read again before it shows")
+        // Decided while the Terms (or another modal) are showing: not marked, server not told.
+        XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(calls.contains("POST /api/dashboard/empty-notice"))
+        // Presented: marked and told, once.
+        EmptyAccountNotice.present(app, defaults: defaults)
+        EmptyAccountNotice.present(app, defaults: defaults)
+        XCTAssertTrue(EmptyAccountNotice.seenHere(5, defaults: defaults))
+        for _ in 0..<50 where !calls.contains("POST /api/dashboard/empty-notice") {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(calls.filter { $0 == "POST /api/dashboard/empty-notice" }.count, 1)
         let again = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertFalse(again, "once")
         XCTAssertEqual(calls.filter { $0 == "GET /api/dashboard/" }.count, 1, "seen: not read again")
@@ -654,6 +667,35 @@ final class StartingPointTests: StubbedAppTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertTrue(calls.contains("POST /api/dashboard/empty-notice"))
+    }
+
+    /// Peter, 17 December 2026: "the card's text is good, but it should be a
+    /// modal". The dialog keeps the card's words (its title and its text),
+    /// offers Import and Not now, and waits while another modal of the app is
+    /// on screen: the Terms, the Updates sheet, a web page's sheet.
+    func testTheEmptyNoticeDialogKeepsTheWordsAndWaitsForOtherModals() throws {
+        XCTAssertEqual(PrefillText.emptyNoticeTitle, "Your Loore is new and empty.")
+        XCTAssertEqual(PrefillText.emptyNoticeBody,
+                       "You can bring what you have already written: an export of your ChatGPT or Claude "
+                       + "conversations, your X archive, or notes as Markdown, Word or PDF.")
+        XCTAssertEqual(PrefillText.emptyNotice, PrefillText.emptyNoticeTitle + " " + PrefillText.emptyNoticeBody)
+        XCTAssertEqual(PrefillText.emptyNoticeLink, "Import")
+        XCTAssertEqual(PrefillText.emptyNoticeNotNow, "Not now")
+
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = nil
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app), "nothing else on screen")
+        try signIn(["approved": true, "terms_up_to_date": false, "empty_account_notice": true])
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Terms first")
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true])
+        app.pendingUpdates = UpdatesPayload()
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "the Updates sheet first")
+        app.pendingUpdates = nil
+        app.router.presentedWeb = WebPresentation(url: URL(string: "https://loore.test/terms")!, kind: .safari)
+        XCTAssertTrue(EmptyAccountNotice.waits(app), "a web page's sheet first")
+        app.router.presentedWeb = nil
+        XCTAssertFalse(EmptyAccountNotice.waits(app))
     }
 
     /// Peter, 2026-12-15: a prepared account whose owner got no letter is told

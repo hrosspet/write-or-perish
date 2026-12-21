@@ -73,6 +73,8 @@ object SaveLinkCopy {
      * open.
      */
     const val EMPTY = "Nothing saved yet. Save a link or a PDF, or add references from other sources."
+    /** Follows [EMPTY] only while the user payload's `clipper_web_store_url` is not empty; plain text on a phone. */
+    const val EMPTY_CLIPPER = "On a computer, the Loore Clipper for Chrome saves the page you are reading with one key press."
     const val EMPTY_SAVE_LINK = "Save a link or a PDF"
     const val EMPTY_SOURCES_LINK = "add references from other sources"
 

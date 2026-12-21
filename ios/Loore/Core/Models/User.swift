@@ -36,6 +36,11 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var profileProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
+    /// The X account Loore knows is the person's (an X sign-in, Connect X or
+    /// the X bookmarks connection; A.184): Import shows "Your tweets from the
+    /// Community Archive" for it, and References asks before saving its tweets
+    /// as references. Nil: neither.
+    var ownTweetsHandle: String?
     var pendingEmail: String?
     var pendingEmailExpired: Bool
     var prefillConsent: PrefillConsent?
@@ -58,6 +63,8 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     var publicSharingEnabled: Bool
     var externalContentAvailable: Bool
     var externalContentEnabled: Bool
+    /// The clipper's Chrome Web Store page (`clipper_web_store_url`); "" while it is not in the store.
+    var clipperWebStoreUrl: String
     /// Deleting the account (#269); nil when the server has no account deletion.
     var accountDeletion: AccountDeletionInfo?
     /// "Delete all my content" (#268), which an account deletion replaces.
@@ -128,6 +135,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case profileProvider = "profile_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
+        case ownTweetsHandle = "own_tweets_handle"
         case pendingEmail = "pending_email"
         case pendingEmailExpired = "pending_email_expired"
         case prefillConsent = "prefill_consent"
@@ -142,6 +150,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case publicSharingEnabled = "public_sharing_enabled"
         case externalContentAvailable = "external_content_available"
         case externalContentEnabled = "external_content_enabled"
+        case clipperWebStoreUrl = "clipper_web_store_url"
         case accountDeletion = "account_deletion"
         case dataDeletion = "data_deletion"
         case gleanAvailable = "glean_available"
@@ -185,6 +194,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         profileProvider = c.tolerant(.profileProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
+        ownTweetsHandle = c.tolerant(.ownTweetsHandle)
         pendingEmail = c.tolerant(.pendingEmail)
         pendingEmailExpired = c.tolerant(.pendingEmailExpired, default: false)
         prefillConsent = c.tolerant(.prefillConsent)
@@ -200,6 +210,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         publicSharingEnabled = c.tolerant(.publicSharingEnabled, default: false)
         externalContentAvailable = c.tolerant(.externalContentAvailable, default: false)
         externalContentEnabled = c.tolerant(.externalContentEnabled, default: false)
+        clipperWebStoreUrl = c.tolerant(.clipperWebStoreUrl, default: "")
         accountDeletion = c.tolerant(.accountDeletion)
         dataDeletion = c.tolerant(.dataDeletion)
         gleanAvailable = c.tolerant(.gleanAvailable, default: false)

@@ -87,6 +87,13 @@ MAX_CODE_CHARS = 128
 
 LIMIT_SCOPE = "review-sign-in"
 
+# Where the review sign-in lands: References, where the Loore Clipper's
+# clips arrive (Peter, 2026-12-17: after the review sign-in "navigate
+# right to /references … So that the review of the chrome extension goes
+# smoother"). The terms dialog opens over it as over any page. Every
+# other sign-in keeps its own destination.
+LANDING_PATH = "/references"
+
 # ── Sentences (drafts; the session lead words them) ───────────────────────
 REFUSED_CODE = "review_account"
 _SENTENCES = {
@@ -193,6 +200,10 @@ REFUSED = {
     "free_period_bp.open_signup_reflection": (None, "free_period"),
     # Another account's posts, fetched into this one.
     "external_bp.fetch_community_archive_route": (None, "fetch"),
+    # Its own tweets from the Community Archive (A.184): a fetch from the
+    # archive too, and the confirm imports only what that fetch read.
+    "import_bp.analyze_own_community_archive": (None, "fetch"),
+    "import_bp.confirm_own_community_archive": (None, "fetch"),
 }
 
 # Import routes: a review account's request body may be at most

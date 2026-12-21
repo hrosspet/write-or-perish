@@ -158,7 +158,9 @@ export default function PromptDetailPage() {
   const formatDate = (iso) => formatDateShared(iso, { fallback: 'default' });
 
   const generatedByLabel = (g) => {
-    if (g === 'default') return 'default';
+    // 'cohort': the first letters' reflection prompt as Loore made it for
+    // the person (their letter and question filled in), their default.
+    if (g === 'default' || g === 'cohort') return 'default';
     if (g === 'user') return 'edited manually';
     if (g === 'revert') return 'reverted';
     return g;
@@ -209,8 +211,9 @@ export default function PromptDetailPage() {
         </h1>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          {/* A prompt the server marks as not editable (first letters'
-              reflection prompt): read only, no way into edit mode. */}
+          {/* A prompt the server marks as not editable (the first
+              letters' reflection prompt for the founder, who reads the
+              template): read only, no way into edit mode. */}
           <button
             disabled={prompt.editable === false}
             onClick={() => {

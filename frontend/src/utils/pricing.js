@@ -12,7 +12,7 @@
 // goes. Neither phone app has this page or a link to it.
 import api from '../api';
 import { freePeriodOf } from './freePeriod';
-import { SUBSCRIPTIONS_NOT_OPEN_TEXT } from './subscription';
+import { LEVEL_NOTES, SUBSCRIPTIONS_NOT_OPEN_TEXT } from './subscription';
 
 export const PRICING_PATH = '/pricing';
 
@@ -56,8 +56,10 @@ export function ownFreeDays(user) {
 // ── The page's words ────────────────────────────────────────────────────
 export const PAGE_TITLE = 'Pricing';
 
-// After a level's amount, as Settings says it.
-export const PRICE_AFTER = ' a month, plus tax where it applies.';
+// A level's card (Peter, 2026-12-18: the levels side by side, "that's how
+// it's usually done"): the amount, then this; the tax note under it.
+export const PRICE_PER_MONTH = ' / month';
+export const TAX_NOTE = 'plus tax where it applies';
 
 // Under the levels (the first-visit stories, 2026-12-14; public wording,
 // live only on Peter's word): that a limit exists, without amounts. Only
@@ -69,21 +71,74 @@ export const MONTHLY_LIMIT_TEXT = 'Each level has a monthly limit on AI use, '
   + 'set well above everyday use. If you reach it, new AI requests pause '
   + 'until the limit resets, and Loore tells you the date.';
 
-// What every level includes (Peter, 2026-12-16, the exact items): a plain
-// list between the title and the levels, on this page only. No amounts;
-// the phone apps and the subscribe page do not have it.
-export const EVERY_LEVEL_HEADING = 'Every level includes';
+// What every level includes (Peter, 2026-12-16, the exact items): since
+// 2026-12-18 Standard's checklist on its card, on this page only. No
+// amounts; the phone apps and the subscribe page do not have it.
 export const EVERY_LEVEL_ITEMS = [
   'Voice mode and Text mode: speak or write, and Loore replies',
   'A profile of you, your intentions and your to-dos, kept up to date from what you say, for you to read and correct',
-  'Glean: a few posts worth your attention from the Community Archive',
+  "Glean: from the day's tweets, news and world risks, the few items you actually care about",
   'Your past brought in: notes, tweets, earlier AI conversations, PDFs',
-  'References: pages, posts and PDFs by others that you save',
+  // Peter, 2026-12-18: say why saving helps. As built, a saved reference
+  // reaches Loore's replies while External references is on: the model
+  // searches the saved references and reads one's text (read_full).
+  "References: save a page, post or PDF by someone else, and Loore's replies can draw on it",
   'iPhone and Android apps, in testing now',
   'Your writing is yours: export or delete it at any time',
 ];
 
-export const FREE_DAYS_HEADING = 'Free days';
+// LEVELS_INCLUDE_TEXT (utils/subscription, the subscribe page's sentence)
+// as one checklist item: the first of Standard's.
+export const MODELS_ITEM = 'Replies from the strongest models of Anthropic '
+  + 'or OpenAI, whichever you choose, with no daily or weekly limit on messages';
+
+export const STANDARD_ITEMS = [MODELS_ITEM, ...EVERY_LEVEL_ITEMS];
+
+// The line under a level's name on its card: LEVEL_NOTES (what Settings
+// says), except Supporter's, whose card says only its first sentence; what
+// Supporter adds is its own checklist.
+const CARD_LINES = {
+  supporter: 'The same Loore, with the same limits.',
+};
+
+export const EVERYTHING_IN_STANDARD_AND = 'Everything in Standard, and:';
+export const EVERYTHING_IN_STANDARD = 'Everything in Standard';
+
+// Step 04 of the vision page, "Find your people." (Peter, 2026-12-18);
+// the id is VisionPage's FIND_YOUR_PEOPLE_ID.
+export const VISION_PATH = '/vision#find-your-people';
+
+// What Supporter adds (Peter, 2026-12-18, the exact items). An item is
+// plain text; { before, link, after } with `link` a link to VISION_PATH;
+// or { text, note }: words that open a card with `note` in it, as the
+// notes on the invitation letter do (components/cohort/LinkPreviews).
+export const SUPPORTER_ITEMS = [
+  { before: "You make Loore's ", link: 'larger vision', after: ' more likely' },
+  "You support the reduced subscriptions of people who can't afford the Standard price",
+];
+
+export function itemText(item) {
+  if (typeof item === 'string') return item;
+  if (item.text !== undefined) return item.text;
+  return `${item.before}${item.link}${item.after}`;
+}
+
+// A level's card, apart from its name and amount: { line, lead, items }.
+// Standard lists what every level includes, after `first` when there is
+// one (freeDaysItem); Supporter, "Everything in Standard, and:" with its
+// own items; any other level (none is served today) its LEVEL_NOTES line
+// and "Everything in Standard", no items.
+export function levelCard(level, first = null) {
+  const line = CARD_LINES[level] || LEVEL_NOTES[level] || null;
+  if (level === 'standard') {
+    return { line, lead: null, items: first ? [first, ...STANDARD_ITEMS] : STANDARD_ITEMS };
+  }
+  if (level === 'supporter') {
+    return { line, lead: EVERYTHING_IN_STANDARD_AND, items: SUPPORTER_ITEMS };
+  }
+  return { line, lead: EVERYTHING_IN_STANDARD, items: [] };
+}
+
 export const PAYING_HEADING = 'Paying and cancelling';
 
 export function ownFreeDaysText(days) {
@@ -111,10 +166,10 @@ export const BEFORE_THEY_END_TEXT = 'Before they end, Loore tells you; when '
 // while the server's UNINVITED_FREE_PERIOD is on, the waiting list first
 // while it is off; the same free days, with no card, either way.
 export const NO_LETTER_OPEN_TEXT = 'Without an invitation, the same free '
-  + 'days start when you sign up, with no card.';
+  + 'days start when you sign up, with no card required.';
 export const NO_LETTER_WAITING_TEXT = 'Without an invitation, you can join '
   + 'the waiting list. When you are let in, you get the same free days, '
-  + 'with no card.';
+  + 'with no card required.';
 
 // The free days' sentences for someone without free days of their own,
 // from what this server gives: [[sentence, ...], ...], one list a
@@ -127,6 +182,26 @@ export function freeDaysParagraphs(pricing) {
     out.push([pricing.openSignUp ? NO_LETTER_OPEN_TEXT : NO_LETTER_WAITING_TEXT]);
   }
   return out;
+}
+
+// A sentence as a checklist item: without its full stop, as the others.
+function asItem(sentence) {
+  return sentence.replace(/\.$/, '');
+}
+
+// The free days as Standard's first item (Peter, 2026-12-18), with the
+// rest of what the page said of them in its note: { text, note }, note
+// null when there is nothing more to say; null without free days. A
+// person with free days of their own: their days, and that Loore tells
+// them before the days end. Anyone else: this server's free days, and
+// how they are had here (freeDaysParagraphs), the paragraphs apart by an
+// empty line (the card keeps line breaks).
+export function freeDaysItem(pricing, ownDays) {
+  if (ownDays) return { text: asItem(ownFreeDaysText(ownDays)), note: BEFORE_THEY_END_TEXT };
+  if (!pricing || !pricing.freeDays) return null;
+  const [first, ...rest] = freeDaysParagraphs(pricing);
+  const note = rest.map((sentences) => sentences.join(' ')).join('\n\n');
+  return { text: asItem(first.join(' ')), note: note || null };
 }
 
 export const PAYING_TEXT = 'A subscription is paid monthly and renews '

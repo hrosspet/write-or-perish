@@ -184,6 +184,34 @@ describe('the help beside the current title', () => {
       .toBe('LogReferencesSomething someone else wrote. Import page');
   });
 
+  // Peter, 2026-12-17: "make the question mark icon subtler? No circle
+  // around it." A plain "?" (a stroke and its dot) on the title's
+  // baseline; the 26px target and its 16px box stay as they were. (Its
+  // colours, var(--text-muted) and var(--text-primary) while open, jsdom
+  // does not keep in .style.)
+  test('a plain "?" with no circle, on the title\'s baseline, in the same target', () => {
+    const button = renderWithHelp();
+    const mark = screen.getByTestId('help-popover-mark');
+    expect(button).toContainElement(mark);
+    // The dot is the only circle, filled and small; nothing is drawn round the mark.
+    const circles = mark.querySelectorAll('circle');
+    expect(circles).toHaveLength(1);
+    expect(circles[0]).not.toHaveAttribute('stroke');
+    expect(Number(circles[0].getAttribute('r'))).toBeLessThan(2);
+    expect(mark.querySelectorAll('path')).toHaveLength(1);
+    expect(button.style.borderRadius).not.toBe('50%');
+    expect(button.style.padding).toBe('5px');
+    expect(button.style.margin).toBe('-5px');
+    // As an upper index after the title (Peter, 2026-12-18): smaller and lifted.
+    expect(mark).toHaveAttribute('width', '12');
+    expect(mark).toHaveAttribute('height', '12');
+    expect(button.style.position).toBe('relative');
+    expect(button.style.top).toBe('-0.6rem');
+    const row = button.closest('.records-header-current');
+    expect(row.style.alignItems).toBe('baseline');
+    expect(row.style.gap).toBe('2px');
+  });
+
   test('a second click closes it', () => {
     const button = renderWithHelp();
     fireEvent.click(button);

@@ -280,6 +280,28 @@ def test_a_link_counts_only_in_the_parts_the_reader_may_read(tapp):
     assert len(_events(code)) == 8
 
 
+def test_the_pages_own_note_counts_where_the_letter_has_a_part_for_the_person(tapp):
+    """The note on the letter page's own line before the part written for
+    the person (A.218) is never in the letter's text: its opening is kept
+    for a letter with that part, and refused for one without it (the page
+    shows neither the line nor its note there)."""
+    from backend.utils import letter_tracking as lt
+    cid = _cohort(tapp)
+    with_part = _invite(tapp, cid, opening=(
+        "Dear @mara,\n\n[Reflection](#note-reflection) helps."))
+    without = _invite(tapp, cid, handle="ben", letter="   ",
+                      opening="Dear @ben, [Reflection](#note-reflection).")
+    opened = [{"kind": "note_opened", "detail": {"note": lt.PREPARED_NOTE}},
+              {"kind": "note_opened", "detail": {"note": "reflection"}}]
+    anon = tapp.test_client()
+    for code in (with_part, without):
+        r = _post(anon, code, opened)
+        assert (r.status_code, r.data) == (204, b"")
+    assert [e.detail["note"] for e in _events(with_part)] == [
+        "prepared", "reflection"]
+    assert [e.detail["note"] for e in _events(without)] == ["reflection"]
+
+
 def test_after_the_founders_reopen_the_line_says_so(tapp):
     cid = _cohort(tapp)
     code = _invite(tapp, cid)

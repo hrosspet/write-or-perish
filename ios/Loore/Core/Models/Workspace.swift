@@ -359,9 +359,12 @@ struct PromptDoc: Decodable, Equatable, Sendable {
     var createdAt: Date?
     var versionNumber: Int
     var defaultUpdated: Bool
+    /// False: read only (the web's `editable`; the first letters' reflection
+    /// prompt for the founder, who reads its template). Absent: editable.
+    var editable: Bool
 
     enum CodingKeys: String, CodingKey {
-        case title, content
+        case title, content, editable
         case rowId = "id"
         case promptKey = "prompt_key"
         case generatedBy = "generated_by"
@@ -380,6 +383,7 @@ struct PromptDoc: Decodable, Equatable, Sendable {
         createdAt = c.tolerant(.createdAt)
         versionNumber = c.flexibleInt(.versionNumber) ?? 0
         defaultUpdated = c.tolerant(.defaultUpdated, default: false)
+        editable = c.tolerant(.editable, default: true)
     }
 }
 

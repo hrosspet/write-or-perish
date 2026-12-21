@@ -22,7 +22,9 @@ export default function PromptsPage() {
   const formatDate = (iso) => formatDateShared(iso, { fallback: 'default' });
 
   const generatedByLabel = (g) => {
-    if (g === 'default') return 'default';
+    // 'cohort': the first letters' reflection prompt as Loore made it for
+    // the person, their default.
+    if (g === 'default' || g === 'cohort') return 'default';
     if (g === 'user') return 'edited manually';
     if (g === 'revert') return 'reverted';
     return g;

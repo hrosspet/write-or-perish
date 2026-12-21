@@ -10,6 +10,7 @@ import { LetterQuotes, splitQuotes } from '../components/cohort/LetterQuotes';
 import { ReflectionChoice } from '../components/cohort/ReflectionChoice';
 import { ChoiceCard } from '../components/cohort/ChoiceCards';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
+import { leadInPart, withPreparedNote } from '../components/cohort/letterLinks';
 import { useLetterTracking } from '../components/cohort/letterTracking';
 import { replyFailed } from '../components/cohort/sessions';
 import { ConfirmDialog, plainButton } from '../components/cohort/cohortUi';
@@ -772,14 +773,22 @@ export default function InvitationPage() {
   // The quotes in the opening show as a row of cards (Peter, 2026-12-04);
   // the text around them as it is.
   const split = splitQuotes(shared);
+  // Right before the part written for the person, the page's own line
+  // with its note on "public tweets" (A.218, letterLinks.js); none
+  // without that part.
+  const leadIn = leadInPart(letter, 'loore-invitation-part');
+  const personal = [
+    ...(leadIn ? [leadIn] : []),
+    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+  ];
   const publicParts = split ? [
     { key: 'shared', text: split.before, className: 'loore-invitation-part' },
     { key: 'quotes', node: <LetterQuotes quotes={split.quotes} />, className: 'loore-invitation-part' },
     { key: 'shared-after', text: split.after, className: 'loore-invitation-part' },
-    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+    ...personal,
   ] : [
     { key: 'shared', text: shared, className: 'loore-invitation-part' },
-    { key: 'personal', text: letter, className: 'loore-invitation-part' },
+    ...personal,
   ];
   const thread = (mine && mine.reflection) || {};
   trackInfo.current = {
@@ -922,8 +931,8 @@ export default function InvitationPage() {
   // 2026-12-04).
   return (
     <Frame hidden={restoring}>
-      <LinkPreviews table={previews && previews.links} notes={previews && previews.notes}
-        onShow={onPreview}>
+      <LinkPreviews table={previews && previews.links}
+        notes={withPreparedNote(previews && previews.notes)} onShow={onPreview}>
         <h1>A letter from {founder}</h1>
         <div className="loore-invitation-letter" ref={publicRef}>
           <RevealMarkdown testId="letter-public" parts={publicParts}

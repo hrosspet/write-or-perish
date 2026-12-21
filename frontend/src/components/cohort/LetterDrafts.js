@@ -4,6 +4,7 @@ import CopyButton from '../CopyButton';
 import MarkdownBody from '../MarkdownBody';
 import MarkdownEditor from './MarkdownEditor';
 import { LinkPreviews } from './LinkPreviews';
+import { withPreparedNote } from './letterLinks';
 import { ConfirmDialog, accentButton, plainButton, quietButton } from './cohortUi';
 import { errorSentence } from '../../utils/cohort';
 import { FIRST_MESSAGE_TEXT, FirstMessageField } from './firstMessage';
@@ -426,7 +427,7 @@ function Review({ draft, cohort, Preview, onChanged, isMobile }) {
           </div>
           {preview && Preview && (
             <LinkPreviews scope=".loore-letter-draft-preview"
-              table={cards && cards.links} notes={cards && cards.notes}>
+              table={cards && cards.links} notes={withPreparedNote(cards && cards.notes)}>
               <div className="loore-letter-draft-preview">
                 <Preview cohort={cohort} handle={draft.handle} opening={form.parts.opening}
                   letter={form.parts.public} letterPrivate={privatePart(form.parts.covered, form.parts.closing)} />
