@@ -17,7 +17,7 @@
 
     { "type": "sectionTitle", "id": "who", "text": "1. Who is responsible" },
     { "type": "paragraph", "text": "Loore is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. We decide what happens to the personal data described here: we are its controller." },
-    { "type": "paragraph", "text": "For anything about your data, write to [info@loore.org](mailto:info@loore.org). We answer within one month." },
+    { "type": "paragraph", "text": "For anything about your data, write to [info@loore.org](mailto:info@loore.org)." },
 
     { "type": "sectionTitle", "id": "what", "text": "2. What we keep, and why" },
     { "type": "subheading", "text": "Your account" },
@@ -28,7 +28,7 @@
     { "type": "subheading", "text": "Search data" },
     { "type": "paragraph", "text": "Embeddings: lists of numbers that describe the meaning of a text. We make them for every entry the AI may read and, while External references is on, for every saved reference, so that you and the AI can search by meaning. We make none for an account whose AI usage is set to None, or that chose \"Anthropic only\" under Background tasks. Those made before stay stored until the entry or reference is deleted." },
     { "type": "subheading", "text": "Use and cost" },
-    { "type": "paragraph", "text": "For each AI request: the model, the amount of text, the cost and the time. When you were last active and on which page. Which documents and references you opened, and what you said about Glean's picks. We use this to apply usage limits, to see what works and to fix what doesn't." },
+    { "type": "paragraph", "text": "For each AI request: the model, the amount of text, the cost and the time. When you were last active and on which page. Which documents and references you opened, and whether you marked one of Glean's picks as good or bad. We use this to apply usage limits, to see what works and to fix what doesn't." },
     { "type": "subheading", "text": "Messages you send us" },
     { "type": "paragraph", "text": "Feedback and answers to polls. We read them, with your username, because they are written to us. Bug reports and ideas you ask the AI to file go to GitHub (section 5)." },
     { "type": "subheading", "text": "Your subscription" },
@@ -58,7 +58,7 @@
         "embeddings;",
         "metadata, such as dates, privacy settings and which entry replies to which;",
         "your email address, username and X handle;",
-        "a few short texts: the titles, links and authors of saved references, the titles and one-line descriptions of your documents, the headings of text read aloud, and the words the AI searched for while replying;",
+        "a few short texts: the titles, links and authors of saved references, the titles of your prompts, the headings of text read aloud (kept so the player can list its chapters), and the words the AI searched for while replying;",
         "an X archive you are importing, for up to 24 hours, until you confirm the import."
       ]
     },
@@ -66,7 +66,7 @@
     { "type": "paragraph", "text": "Backups hold the data as it is stored: what is encrypted stays encrypted." },
 
     { "type": "sectionTitle", "id": "ai", "text": "4. What AI providers receive" },
-    { "type": "paragraph", "text": "Loore works with two AI providers, OpenAI and Anthropic, through their APIs. You choose your model, and with it the provider for your replies. Some work always goes to OpenAI:" },
+    { "type": "paragraph", "text": "Loore works with two AI providers, OpenAI and Anthropic, through their APIs. You choose your model, and with it the provider for your replies. The table shows what is sent, when, and to whom. Two kinds of work always go to OpenAI: turning recordings into text and reading text aloud." },
     {
       "type": "table",
       "header": ["When", "What is sent", "To whom"],
@@ -175,7 +175,7 @@
         "**Complain** to the Czech data protection authority, Úřad pro ochranu osobních údajů (ÚOOÚ), or to the authority in the country where you live."
       ]
     },
-    { "type": "paragraph", "text": "To use any of these rights, write to [info@loore.org](mailto:info@loore.org) from your account's email address. We answer within one month." },
+    { "type": "paragraph", "text": "To use any of these rights, write to [info@loore.org](mailto:info@loore.org) from your account's email address." },
 
     { "type": "sectionTitle", "id": "cookies", "text": "11. Cookies and your device" },
     {
