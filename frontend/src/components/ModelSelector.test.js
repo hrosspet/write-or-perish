@@ -98,15 +98,58 @@ describe('ModelSelector', () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('claude-opus-4.6'));
   });
 
-  it('keeps a read-only model in the Read picker', async () => {
+  it('offers a read-only model in the Read picker and keeps it once picked', async () => {
     mockApi({ suggested_model: 'gpt-6-luna', source: 'default' });
     const onChange = jest.fn();
-    render(<ModelSelector nodeId={3} purpose="read" selectedModel="claude-sonnet-5.5"
+    const { rerender } = render(<ModelSelector nodeId={3} purpose="read"
+      selectedModel="gpt-6-luna" onModelChange={onChange} />);
+    await waitFor(() => expect(trigger(/GPT-6 Luna/)).not.toBeDisabled());
+    fireEvent.click(trigger(/GPT-6 Luna/));
+    expect(optionNames()).toEqual(['GPT-6.1 Sol', 'GPT-6 Luna', 'GPT-5.6 Luna', 'Sonnet 5.5']);
+    fireEvent.click(screen.getByRole('option', { name: 'Sonnet 5.5' }));
+    expect(onChange).toHaveBeenLastCalledWith('claude-sonnet-5.5', { picked: true });
+    rerender(<ModelSelector nodeId={3} purpose="read" selectedModel="claude-sonnet-5.5"
       onModelChange={onChange} />);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Glean selection the person did not pick follows the server, also after a refresh', async () => {
+    // The default is what a Glean without a pick runs on (second review of
+    // PR 960): a selection the picker filled in, or one from another page,
+    // follows it; a new answer to the both-providers question asks again.
+    let suggestion = { suggested_model: 'gpt-5.6-luna', source: 'provider_default' };
+    api.get.mockImplementation((url) => Promise.resolve({
+      data: url === '/nodes/models' ? { models: MODELS } : suggestion,
+    }));
+    const onChange = jest.fn();
+    const { rerender } = render(<ModelSelector nodeId={3} purpose="read"
+      selectedModel="claude-sonnet-5.5" onModelChange={onChange} refreshKey="never" />);
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('gpt-5.6-luna'));
+    suggestion = { suggested_model: 'claude-sonnet-5.5', source: 'provider_default' };
+    rerender(<ModelSelector nodeId={3} purpose="read" selectedModel="gpt-5.6-luna"
+      onModelChange={onChange} refreshKey="one" />);
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('claude-sonnet-5.5'));
+    expect(onChange.mock.calls.every((c) => c.length === 1)).toBe(true);
+  });
+
+  it('a Glean pick stays when the default changes', async () => {
+    let suggestion = { suggested_model: 'claude-sonnet-5.5', source: 'provider_default' };
+    api.get.mockImplementation((url) => Promise.resolve({
+      data: url === '/nodes/models' ? { models: MODELS } : suggestion,
+    }));
+    const onChange = jest.fn();
+    const { rerender } = render(<ModelSelector nodeId={3} purpose="read"
+      selectedModel="claude-sonnet-5.5" onModelChange={onChange} refreshKey="never" />);
     await waitFor(() => expect(trigger(/Sonnet 5.5/)).not.toBeDisabled());
     fireEvent.click(trigger(/Sonnet 5.5/));
-    expect(optionNames()).toEqual(['GPT-6.1 Sol', 'GPT-6 Luna', 'GPT-5.6 Luna', 'Sonnet 5.5']);
-    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-5.6 Luna' }));
+    rerender(<ModelSelector nodeId={3} purpose="read" selectedModel="gpt-5.6-luna"
+      onModelChange={onChange} refreshKey="never" />);
+    suggestion = { suggested_model: 'gpt-6-luna', source: 'provider_default' };
+    rerender(<ModelSelector nodeId={3} purpose="read" selectedModel="gpt-5.6-luna"
+      onModelChange={onChange} refreshKey="one" />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+    expect(onChange).toHaveBeenLastCalledWith('gpt-5.6-luna', { picked: true });
   });
 
   it('shows the Glean names the server gives, and the full names elsewhere', async () => {

@@ -47,11 +47,14 @@ enum ModelPickerOptions: Equatable {
     /// The default the backend suggests replaces the selection when it is a
     /// thread predecessor, or when the picker cannot offer the selection (a
     /// deprecated model, a chat model in the Read picker, a read-only model in a
-    /// chat picker). Returns the new selection, or nil to keep the current one.
+    /// chat picker). In the Glean picker it also replaces a selection the person did
+    /// not pick there (`picked`): that default is what a Glean without a pick runs
+    /// on. Returns the new selection, or nil to keep the current one.
     static func appliedSuggestion(models: [ModelInfo], suggestion: SuggestedModel, selected: String?,
-                                  purpose: ModelPurpose) -> String? {
+                                  purpose: ModelPurpose, picked: String? = nil) -> String? {
         let selectable = offered(models, purpose: purpose).contains { $0.id == selected }
-        guard suggestion.source == "predecessor" || !selectable else { return nil }
+        let unpickedGlean = purpose == .read && selected != picked
+        guard suggestion.source == "predecessor" || !selectable || unpickedGlean else { return nil }
         guard let suggested = suggestion.suggestedModel, suggested != selected else { return nil }
         return suggested
     }
@@ -94,6 +97,8 @@ struct ModelPicker: View {
     @State private var suggestionLoaded = false
     @State private var open = false
     @State private var expanded = false
+    /// The row the person chose in this picker, else nil.
+    @State private var pickedId: String?
 
     var body: some View {
         let models = catalog.models
@@ -125,7 +130,9 @@ struct ModelPicker: View {
                 .presentationCompactAdaptation(.popover)
                 .onDisappear { expanded = false }
         }
-        .task(id: nodeId) { await loadSuggestion() }
+        // The Glean default follows the both-providers answer: asked for again
+        // when it, or the account's own provider, changes.
+        .task(id: "\(nodeId.map(String.init) ?? "")|\(answerKey)") { await loadSuggestion() }
     }
 
     private var list: some View {
@@ -170,6 +177,7 @@ struct ModelPicker: View {
 
     private func row(_ model: ModelInfo) -> some View {
         Button {
+            pickedId = model.id
             if model.id != selectedModel {
                 selectedModel = model.id
                 onPick?(model.id)
@@ -194,6 +202,12 @@ struct ModelPicker: View {
         .accessibilityAddTraits(model.id == selectedModel ? .isSelected : [])
     }
 
+    private var answerKey: String {
+        guard purpose == .read else { return "" }
+        let answer = app.user?.profileBothProviders.map { $0 ? "both" : "one" } ?? "none"
+        return "\(answer)|\(app.user?.profileProvider ?? "")"
+    }
+
     private func loadSuggestion() async {
         await catalog.load(app.api, userId: app.user?.id)
         let path = nodeId.map(APIPath.suggestedModel) ?? APIPath.defaultModel
@@ -202,7 +216,8 @@ struct ModelPicker: View {
         suggestionLoaded = true
         if let suggestion, let models = catalog.models,
            let applied = ModelPickerOptions.appliedSuggestion(models: models, suggestion: suggestion,
-                                                              selected: selectedModel, purpose: purpose) {
+                                                              selected: selectedModel, purpose: purpose,
+                                                              picked: pickedId) {
             selectedModel = applied
         }
     }

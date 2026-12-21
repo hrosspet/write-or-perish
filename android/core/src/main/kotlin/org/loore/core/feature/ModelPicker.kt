@@ -87,12 +87,18 @@ sealed interface ModelPickerOptions {
 
         /**
          * The server's suggestion replaces the selection when it is the thread's
-         * own model (`predecessor`) or when the selection is not offered here.
+         * own model (`predecessor`) or when the selection is not offered here. In the
+         * Glean picker it also replaces a selection the person did not pick there
+         * ([picked]): that default is what a Glean without a pick runs on.
          * Null: keep the selection.
          */
-        fun appliedSuggestion(models: List<ModelInfo>, suggestion: SuggestedModel, selected: String?, purpose: ModelPurpose): String? {
+        fun appliedSuggestion(
+            models: List<ModelInfo>, suggestion: SuggestedModel, selected: String?, purpose: ModelPurpose,
+            picked: String? = null,
+        ): String? {
             val selectable = offered(models, purpose).any { it.id == selected }
-            if (suggestion.source != "predecessor" && selectable) return null
+            val unpickedGlean = purpose == ModelPurpose.READ && selected != picked
+            if (suggestion.source != "predecessor" && selectable && !unpickedGlean) return null
             val suggested = suggestion.suggestedModel ?: return null
             return suggested.takeIf { it != selected }
         }
@@ -119,7 +125,7 @@ class ModelCatalog(private val api: ApiClient) {
      * without a node): the server's suggestion when [ModelPickerOptions.appliedSuggestion]
      * takes it, else [selected].
      */
-    suspend fun suggestion(nodeId: Int?, selected: String?, purpose: ModelPurpose): String? {
+    suspend fun suggestion(nodeId: Int?, selected: String?, purpose: ModelPurpose, picked: String? = null): String? {
         val models = load() ?: return selected
         val path = nodeId?.let(ApiPath::suggestedModel) ?: ApiPath.DEFAULT_MODEL
         val query = if (purpose == ModelPurpose.READ) listOf("purpose" to "read") else emptyList()
@@ -128,6 +134,6 @@ class ModelCatalog(private val api: ApiClient) {
         } catch (e: ApiError) {
             return selected
         }
-        return ModelPickerOptions.appliedSuggestion(models, suggestion, selected, purpose) ?: selected
+        return ModelPickerOptions.appliedSuggestion(models, suggestion, selected, purpose, picked) ?: selected
     }
 }

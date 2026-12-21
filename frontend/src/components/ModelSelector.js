@@ -86,11 +86,15 @@ const MENU_MAX_HEIGHT = 320;
  * A thread predecessor overrides whatever was selected; otherwise the
  * default only fills an empty selection or replaces one this picker
  * cannot offer (a deprecated preference, a chat model in the Read picker,
- * a read-only model in a chat picker).
+ * a read-only model in a chat picker). The Glean picker ('read') shows
+ * the server's default whenever the person has not picked the selection
+ * in it, since that default is what a Glean without a pick runs on.
+ * `refreshKey` asks for the default again when it changes (the
+ * both-providers answer, which decides the Glean default).
  */
 const ModelSelector = ({
   nodeId, selectedModel, onModelChange, purpose = 'chat', disabled = false,
-  style: styleProp,
+  style: styleProp, refreshKey,
 }) => {
   const [loading, setLoading] = useState(true);
   const [models, setModels] = useState(null);
@@ -104,6 +108,8 @@ const ModelSelector = ({
   const triggerRef = useRef(null);
   const listRef = useRef(null);
   const appliedFor = useRef(null);
+  // The model the person picked in this picker, else null.
+  const pickedRef = useRef(null);
   const listId = useId();
   const optionDomId = (id) => `${listId}-${id}`;
 
@@ -123,21 +129,22 @@ const ModelSelector = ({
       .catch((error) => console.error('Error fetching model:', error))
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [nodeId, purpose]);
+  }, [nodeId, purpose, refreshKey]);
 
   // Apply the suggestion once per node, when both lists are in.
   useEffect(() => {
     if (!suggestion || !models) return;
-    const key = `${nodeId}:${purpose}`;
+    const key = `${nodeId}:${purpose}:${refreshKey}:${suggestion.suggested_model}`;
     if (appliedFor.current === key) return;
     appliedFor.current = key;
     const selectable = offeredModels(models, purpose).some((m) => m.id === selectedModel);
-    if (suggestion.source === 'predecessor' || !selectable) {
+    const unpickedGlean = purpose === 'read' && selectedModel !== pickedRef.current;
+    if (suggestion.source === 'predecessor' || !selectable || unpickedGlean) {
       if (suggestion.suggested_model !== selectedModel) {
         onModelChange(suggestion.suggested_model);
       }
     }
-  }, [suggestion, models, nodeId, purpose, selectedModel, onModelChange]);
+  }, [suggestion, models, nodeId, purpose, refreshKey, selectedModel, onModelChange]);
 
   const inactive = loading || disabled || !models;
   const options = pickerOptions(models || [], selectedModel, purpose, expanded);
@@ -178,6 +185,7 @@ const ModelSelector = ({
     // in by itself (the Account page asks the both-providers question
     // only after a pick, #599; the thread page names a model in its
     // reply requests only after one, #791).
+    pickedRef.current = id;
     if (id !== selectedModel) onModelChange(id, { picked: true });
     closeMenu();
   };

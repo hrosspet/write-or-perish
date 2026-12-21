@@ -364,6 +364,23 @@ def kept_glean_model(provider):
     return model_id
 
 
+def crosses_without_pick(user, model_id, picked):
+    """Whether *model_id*, named for a glean of *user*, would take an
+    account that keeps to one provider to the other provider without the
+    person having picked it (*picked*: the request says the picker was
+    used, ``model_picked``). Loore itself never sends such an account's
+    writing to the provider it refused; only the person's own pick does
+    (Peter, 2026-12-21: "they should still be able to select Luna -
+    that's their own choice"). A model sent without the flag (a
+    preselected default an older app sends, the thread's chat model a
+    reply route passes) is then not a pick: the account's default runs.
+    False for every other account and every other case."""
+    if picked or not model_id:
+        return False
+    provider = kept_provider(user)
+    return bool(provider) and model_provider(model_id) != provider
+
+
 def glean_choices(user):
     """The models *user* may run a glean on, in the order of
     SUPPORTED_MODELS (the order /nodes/models lists them in):

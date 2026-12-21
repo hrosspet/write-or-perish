@@ -66,7 +66,8 @@ final class GleanModelTests: XCTestCase {
     func testGleanRequestSendsTheModelOnlyWhenPicked() {
         XCTAssertEqual(GleanRequest.body(model: nil), .object([:]), "no pick: the server's default")
         XCTAssertEqual(GleanRequest.body(model: ""), .object([:]))
-        XCTAssertEqual(GleanRequest.body(model: "claude-sonnet-5.5"), .object(["model": .string("claude-sonnet-5.5")]))
+        XCTAssertEqual(GleanRequest.body(model: "claude-sonnet-5.5"),
+                       .object(["model": .string("claude-sonnet-5.5"), "model_picked": .bool(true)]))
     }
 
     func testPickerDefaultWhenTheProviderHasNoGleanModel() throws {
@@ -322,6 +323,21 @@ final class GleanReworkTests: StubbedAppTestCase {
         """)
         XCTAssertFalse(model.isGleanEntry)
         XCTAssertFalse(model.readActions(craftMode: false))
+    }
+
+    func testAGleanNamesAModelOnlyAfterAPickThePickerStillShows() {
+        // Second review of PR 960: the default the picker fills in by itself is not
+        // sent, so the server takes the default at the time of the Glean, which follows
+        // the both-providers answer, also one given after the page opened.
+        let model = ThreadModel(nodeId: 20, awaitLLM: nil, app: app)
+        model.readModel = "gpt-5.6-luna"
+        XCTAssertNil(model.gleanRequestModel, "a default filled in, not picked")
+        model.readModelPicked("claude-haiku-5.5")
+        XCTAssertEqual(model.gleanRequestModel, "claude-haiku-5.5")
+        XCTAssertEqual(GleanRequest.body(model: model.gleanRequestModel),
+                       .object(["model": .string("claude-haiku-5.5"), "model_picked": .bool(true)]))
+        model.readModel = "gpt-5.6-luna"
+        XCTAssertNil(model.gleanRequestModel, "the picker no longer shows the pick")
     }
 
     func testAFailedGleaningSaysWhyAndTheRetryStartsWhereItDid() async {

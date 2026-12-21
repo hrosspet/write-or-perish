@@ -48,6 +48,8 @@ def shipped(app):  # noqa: F811
     app.config["DEFAULT_LLM_MODEL"] = OPUS
     app.config["GLEAN_FOR_ALL"] = True
     app.config["GLEAN_USER_IDS"] = set()
+    from backend.routes.dashboard import dashboard_bp
+    app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
     return app
 
 
@@ -198,9 +200,10 @@ def test_the_chat_pickers_keep_their_names(shipped):
     (ASTRA, "both", LUNA),
 ])
 def test_either_choice_runs_as_picked(shipped, model, answer, named):
+    """As the apps send a pick: the model with ``model_picked``."""
     ana = _user("ana", model, answer)
     client = _client(shipped, ana)
-    resp = _glean(client, _entry(ana).id, model=named)
+    resp = _glean(client, _entry(ana).id, model=named, model_picked=True)
     assert resp.status_code == 202, resp.get_json()
     assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model == named
 
@@ -220,7 +223,7 @@ def test_any_other_model_is_refused_for_everyone_but_an_admin(
     client = _client(shipped, ana)
     entry = _entry(ana)
     before = Node.query.count()
-    resp = _glean(client, entry.id, model=named)
+    resp = _glean(client, entry.id, model=named, model_picked=True)
     assert resp.status_code == 400
     assert resp.get_json() == {
         "error": f"Glean runs on Luna or Haiku; not on {said}."}
@@ -230,7 +233,7 @@ def test_any_other_model_is_refused_for_everyone_but_an_admin(
 def test_an_admin_may_pick_any_read_model(shipped):
     boss = _user("boss", OPUS, "one", is_admin=True)
     resp = _glean(_client(shipped, boss), _entry(boss).id,
-                  model="gpt-6.2-sol")
+                  model="gpt-6.2-sol", model_picked=True)
     assert resp.status_code == 202, resp.get_json()
     assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model \
         == "gpt-6.2-sol"
@@ -246,13 +249,92 @@ def test_the_news_and_world_risks_routes_take_the_same_rule(shipped):
     with shipped.test_request_context(json={}):
         g._login_user = ana
         assert read_routes._resolve_model(entry) == (HAIKU, None)
-    with shipped.test_request_context(json={"model": LUNA}):
+    with shipped.test_request_context(json={"model": LUNA,
+                                            "model_picked": True}):
         g._login_user = ana
         assert read_routes._resolve_model(entry) == (LUNA, None)
-    with shipped.test_request_context(json={"model": "gpt-6.2-sol"}):
+    with shipped.test_request_context(json={"model": LUNA}):
+        g._login_user = ana
+        assert read_routes._resolve_model(entry) == (HAIKU, None)
+    with shipped.test_request_context(json={"model": "gpt-6.2-sol",
+                                            "model_picked": True}):
         g._login_user = ana
         model, (resp, status) = read_routes._resolve_model(entry)
         assert (model, status) == (None, 400)
+
+
+# ── A preselected default is not a pick (second review of PR 960) ─────
+
+@pytest.mark.parametrize("model,sent,runs", [
+    (OPUS, LUNA, HAIKU),          # kept to Anthropic: a stale Luna
+    (OPUS, "gpt-6.2-sol", HAIKU),  # any OpenAI model, offered or not
+    (OPUS, HAIKU, HAIKU),         # its own provider's model: as sent
+    (ASTRA, HAIKU, LUNA),         # kept to OpenAI: a stale Haiku
+    (ASTRA, LUNA, LUNA),
+])
+def test_an_unpicked_model_of_the_other_provider_runs_as_the_default(
+        shipped, model, sent, runs):
+    """An app installed before ``model_picked`` sends its preselected
+    default with every Glean. For an account that keeps to one provider
+    a model of the other provider sent so is not the person's pick: the
+    account's default runs, and the reply names the model that ran."""
+    ana = _user("ana", model, "one")
+    client = _client(shipped, ana)
+    resp = _glean(client, _entry(ana).id, model=sent)
+    assert resp.status_code == 202, resp.get_json()
+    assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model == runs
+
+
+@pytest.mark.parametrize("answer", [None, "both"])
+@pytest.mark.parametrize("sent", [LUNA, HAIKU])
+def test_for_everyone_else_an_unpicked_model_runs_as_before(
+        shipped, answer, sent):
+    """An older app's request from an account that does not keep to one
+    provider: a choice sent without the flag runs as sent, as before."""
+    ana = _user("ana", OPUS, answer)
+    resp = _glean(_client(shipped, ana), _entry(ana).id, model=sent)
+    assert resp.status_code == 202, resp.get_json()
+    assert Node.query.get(resp.get_json()["llm_node_id"]).llm_model == sent
+
+
+def test_an_answer_given_while_a_thread_is_open_reaches_its_next_glean(shipped):
+    """Ana's Anthropic account never answered: the picker on the open
+    thread shows Luna, the default then. She answers "Keep to Anthropic"
+    in the dialog over the page and presses Glean without touching the
+    picker. A new app sends no model; an older one sends the Luna it
+    still shows. Both Gleans run on Haiku. Picking Luna afterwards, with
+    the flag, runs Luna: her own choice."""
+    ana = _user("ana", OPUS)
+    client = _client(shipped, ana)
+    entry = _entry(ana)
+    assert client.get(
+        f"/api/nodes/{entry.id}/suggested-model?purpose=read"
+    ).get_json()["suggested_model"] == LUNA
+
+    resp = client.put("/api/dashboard/user",
+                      json={"profile_both_providers": False})
+    assert resp.status_code == 200, resp.get_json()
+
+    new_app = _glean(client, entry.id)
+    old_app = _glean(client, entry.id, model=LUNA)
+    picked = _glean(client, entry.id, model=LUNA, model_picked=True)
+    assert [Node.query.get(r.get_json()["llm_node_id"]).llm_model
+            for r in (new_app, old_app, picked)] == [HAIKU, HAIKU, LUNA]
+
+
+def test_glean_again_keeps_the_rule(shipped):
+    """A second Glean in the thread: an unpicked Luna still runs Haiku
+    for an account kept to Anthropic; a picked one runs Luna."""
+    ana = _user("ana", OPUS, "one")
+    client = _client(shipped, ana)
+    first = _glean(client, _entry(ana).id).get_json()["llm_node_id"]
+    reply = Node.query.get(first)
+    reply.llm_task_status = "completed"
+    _db.session.commit()
+    again = _glean(client, reply.id, model=LUNA)
+    assert Node.query.get(again.get_json()["llm_node_id"]).llm_model == HAIKU
+    again = _glean(client, reply.id, model=LUNA, model_picked=True)
+    assert Node.query.get(again.get_json()["llm_node_id"]).llm_model == LUNA
 
 
 # ── The predecessor ──────────────────────────────────────────────────────
@@ -309,7 +391,18 @@ def test_a_read_turn_never_runs_on_a_model_outside_the_choices(shipped):
     assert _read_turn_model(prompt, ana, "gpt-6.2-sol", chain) == HAIKU
     assert _read_turn_model(prompt, ana, "gpt-6-luna", chain) == HAIKU
     assert _read_turn_model(prompt, ana, OPUS, chain) == HAIKU
-    assert _read_turn_model(prompt, ana, LUNA, chain) == LUNA
+    assert _read_turn_model(prompt, ana, HAIKU, chain) == HAIKU
+    # Ana keeps to Anthropic: Luna from a reply route (the thread's chat
+    # model, never a pick) does not run; from the Glean routes, which
+    # checked her pick (read_model_checked), it does.
+    assert _read_turn_model(prompt, ana, LUNA, chain) == HAIKU
+    assert _read_turn_model(prompt, ana, LUNA, chain, checked=True) == LUNA
+    # Anyone else: one of their choices runs as named from any route.
+    bob = _user("bob", OPUS)
+    root = _make_node(bob, content="a thought")
+    prompt = _make_prompt_node(bob, "read_thread", parent_id=root.id)
+    _db.session.commit()
+    assert _read_turn_model(prompt, bob, LUNA, _Chain(prompt)) == LUNA
 
 
 # ── The price step's sentence names the model as the picker does ─────────

@@ -100,14 +100,30 @@ def _resolve_model(anchor_node):
     provider of the user's chat model (GLEAN_MODEL_*; GPT-5.6 Luna for
     both, Peter, 2026-10-14). Never the chat default: a conversation on
     Opus does not carry into a read. A model named by a user who may not
-    choose is ignored."""
+    choose is ignored.
+
+    ``model_picked`` (true): the person picked *model* in the picker; the
+    apps send a model only then. For an account that keeps to one
+    provider, a model of the other provider sent without it (an app
+    installed before the flag sends its preselected default) is not a
+    pick, and the account's default runs (glean.crosses_without_pick):
+    Loore never sends such an account's writing to the other provider on
+    its own."""
     from backend.utils.glean import (
-        GleanModelUnavailable, glean_model_refusal, may_choose_glean_model,
+        GleanModelUnavailable, crosses_without_pick, glean_model_refusal,
+        may_choose_glean_model,
     )
     data = request.get_json(silent=True) or {}
     # The request's user (Flask-Login loads it per request).
     model_id = data.get("model") if may_choose_glean_model(
         current_user) else None
+    if model_id and crosses_without_pick(
+            current_user, current_read_model(model_id) or model_id,
+            data.get("model_picked") is True):
+        current_app.logger.info(
+            "Glean for user %s: %s sent without a pick; the account keeps "
+            "to one provider, its default runs", current_user.id, model_id)
+        model_id = None
     if not model_id:
         try:
             return resolve_read_model(anchor_node, user=current_user)[0], None
@@ -170,6 +186,7 @@ def _start(prompt_key, parent, model_id, auto_generate=True, read_live=True):
         llm_node, task_id = create_llm_placeholder(
             prompt_node.id, model_id, current_user.id,
             ai_usage=FEED_AI_USAGE, read_live=read_live,
+            read_model_checked=True,
         )
     except (UserExportValidationError, GleanModelUnavailable) as e:
         db.session.rollback()
@@ -300,6 +317,7 @@ def _glean_again(node, model_id):
             node.id, model_id, current_user.id,
             ai_usage=FEED_AI_USAGE,
             meta=[{"name": READ_FURTHER_MARKER}],
+            read_model_checked=True,
         )
     except (UserExportValidationError, GleanModelUnavailable) as e:
         db.session.rollback()
@@ -429,6 +447,7 @@ def _glean_news_again(node, model_id, source="news"):
             node.id, model_id, current_user.id,
             ai_usage=FEED_AI_USAGE,
             meta=[{"name": marker}],
+            read_model_checked=True,
         )
     except (UserExportValidationError, GleanModelUnavailable) as e:
         db.session.rollback()

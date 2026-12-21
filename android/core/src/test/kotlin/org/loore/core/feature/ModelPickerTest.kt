@@ -136,7 +136,10 @@ class ModelPickerTest {
     fun suggestionRulesForReadOnlyModels() {
         assertEquals("claude-opus-5.5", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("claude-opus-5.5", "default"), "claude-sonnet-5.5", ModelPurpose.CHAT))
         assertEquals("gpt-6-astra", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-astra", "user_preference"), "gpt-6.1-sol", ModelPurpose.CHAT))
-        assertNull(ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ))
+        // The Glean picker keeps a selection the person picked there; one it did not
+        // pick follows the default, which a Glean without a pick runs on (review of PR 960).
+        assertNull(ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ, picked = "gpt-6.1-sol"))
+        assertEquals("gpt-6-luna", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("gpt-6-luna", "default"), "gpt-6.1-sol", ModelPurpose.READ))
         assertEquals("claude-sonnet-5.5", ModelPickerOptions.appliedSuggestion(withReadOnly, suggestion("claude-sonnet-5.5", "default"), "claude-opus-5.5", ModelPurpose.READ))
     }
 }

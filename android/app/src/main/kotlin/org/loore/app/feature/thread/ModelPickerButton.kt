@@ -45,14 +45,18 @@ fun ModelPickerButton(
     onPick: (String) -> Unit,
     purpose: ModelPurpose = ModelPurpose.CHAT,
     enabled: Boolean = true,
+    /** Asks for the default again when it changes (the both-providers answer, which decides Glean's). */
+    refreshKey: Any? = null,
 ) {
     val c = Loore.colors
     var loaded by remember(nodeId) { mutableStateOf(false) }
     var models by remember { mutableStateOf(catalog.models) }
     var open by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(nodeId) {
-        val suggested = catalog.suggestion(nodeId, selected, purpose)
+    /** The row the person chose in this picker, else null. */
+    var pickedId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(nodeId, refreshKey) {
+        val suggested = catalog.suggestion(nodeId, selected, purpose, pickedId)
         models = catalog.models
         if (suggested != null && suggested != selected) onSuggested(suggested)
         loaded = true
@@ -79,6 +83,7 @@ fun ModelPickerButton(
             expanded = false
         }, containerColor = c.bgCard) {
             fun pick(model: ModelInfo) {
+                pickedId = model.id
                 if (model.id != selected) onPick(model.id)
                 open = false
                 expanded = false

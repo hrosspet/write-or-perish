@@ -898,7 +898,7 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
     return None
 
 
-def _read_turn_model(parent, owner, model_id, chain):
+def _read_turn_model(parent, owner, model_id, chain, checked=False):
     """The model a read turn under *parent* runs on (#435): the read model
     the request named, when the owner may choose it (an admin or anyone
     who gleans, glean.may_choose_glean_model) and it is one of their
@@ -907,9 +907,14 @@ def _read_turn_model(parent, owner, model_id, chain):
     resolve_read_model for the owner. A model that is not among the
     choices is never run: the reply routes pass the thread's chat model
     when nothing was picked, so it is not refused here; the Glean routes
-    refuse a picked one (routes/read.py)."""
+    refuse a picked one (routes/read.py). For an account that keeps to
+    one provider, a model of the other provider counts only when the
+    Glean routes passed it (*checked*: the person's own pick there); from
+    any other route it is not a pick, and the account's default runs
+    (glean.crosses_without_pick)."""
     from backend.utils.glean import (
-        glean_choices, may_choose_glean_model, model_provider,
+        crosses_without_pick, glean_choices, may_choose_glean_model,
+        model_provider,
     )
     # The choice holds only for a reply of the owner's own under a node of
     # their own: nobody picks a model for someone else's thread.
@@ -919,7 +924,8 @@ def _read_turn_model(parent, owner, model_id, chain):
     # as the one named to replace it (current_read_model).
     named = current_read_model(model_id)
     if (owns_parent and named and may_choose_glean_model(owner)
-            and named in glean_choices(owner)):
+            and named in glean_choices(owner)
+            and not crosses_without_pick(owner, named, checked)):
         return named
     new_model_id = resolve_read_model(parent, chain=chain, user=owner)[0]
     if new_model_id != model_id:
@@ -1090,7 +1096,8 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
                            ai_usage="chat",
                            placeholder_text="[LLM response generation pending...]",
                            enqueue=True, source_mode=None, meta=None,
-                           client=None, read_live=True):
+                           client=None, read_live=True,
+                           read_model_checked=False):
     """Create an LLM placeholder node, optionally enqueue generation task.
 
     Returns (llm_node, task_id) -- task_id is None if enqueue=False, and
@@ -1112,6 +1119,11 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     runs on the read model the owner named when they may choose
     one (an admin or anyone who gleans; another provider's too), else on
     the glean model set for their provider (_read_turn_model).
+    *read_model_checked*: the Glean routes resolved *model_id* by the
+    Glean rules already (routes/read._resolve_model: the account's
+    default, or the person's own pick), so a pick of the other provider
+    by an account that keeps to one provider runs as picked; from any
+    other route such a model is not a pick (glean.crosses_without_pick).
 
     *client* ('ios' / 'web', utils/client_platform) is the app the user
     is talking from. It defaults to the current request's; a caller with
@@ -1260,7 +1272,8 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
         turn = news_turn
     is_read_turn = turn in ("read", "read_again")
     if is_read_turn:
-        model_id = _read_turn_model(parent, owner, model_id, chain)
+        model_id = _read_turn_model(parent, owner, model_id, chain,
+                                    checked=read_model_checked)
     elif is_active_model(model_id) and not is_chat_model(model_id):
         raise ReadOnlyModelRefused(model_id)
     elif not is_chat_model(model_id):
