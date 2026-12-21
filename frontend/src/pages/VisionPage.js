@@ -234,14 +234,14 @@ export default function VisionPage() {
         title="Effortless"
         accent="journaling."
         body="Capture your thoughts the moment they arrive — by typing, by voice, or by importing what you've already written. Loore transcribes, organizes, and preserves everything in a branching tree of conversations you can explore, fork, and revisit. No friction. No lost threads."
-        detail="Voice notes are transcribed instantly. Conversations branch naturally — follow one thread of thought, then return to explore another. Import your existing journals, Obsidian notes, even tweets. Your lore begins wherever you already are."
+        detail="In Voice mode you speak and Loore answers aloud; every turn is transcribed. Conversations branch naturally — follow one thread of thought, then return to explore another. Import your existing journals and notes, your tweets, even your earlier conversations with ChatGPT or Claude. Your lore begins wherever you already are."
       />
       <FeatureStep
         number="02"
         title="AI that helps you"
         accent="see yourself."
         body="This isn't a chatbot that answers questions. It's a mirror that gets sharper over time. As your lore grows, Loore's reflections become deeply personal — surfacing patterns you couldn't see, naming what was vague, connecting threads across weeks and months of your life."
-        detail="Loore builds a living understanding of who you are — your values, patterns, blind spots, recurring themes. Every reflection draws on this growing understanding. You can use multiple AI models within the same conversation and choose the voice that resonates."
+        detail="Loore builds a living understanding of who you are — your values, patterns, blind spots, recurring themes. Every reflection draws on this growing understanding. It keeps track of the intentions you set, and you can read and correct what it knows about you. You can use multiple AI models within the same conversation and choose the voice that resonates."
       />
       <FeatureStep
         number="03"
