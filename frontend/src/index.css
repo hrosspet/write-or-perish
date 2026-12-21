@@ -1948,6 +1948,9 @@ a.records-header-link:focus-visible {
 .loore-pricing-lead { grid-row: 5; }
 .loore-pricing-list { grid-row: 6; }
 .loore-pricing-list--from-lead { grid-row: 5 / span 2; }
+/* The Reduced card from an older server has no amount: its list starts
+   where the amount does. */
+.loore-pricing-list--no-amount { grid-row: 3 / span 4; }
 @media (min-width: 720px) {
   .loore-pricing-levels[data-count="2"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));

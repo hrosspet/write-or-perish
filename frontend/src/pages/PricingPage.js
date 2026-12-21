@@ -2,12 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
-import {
-  LEVEL_CHANGES_TEXT, LEVEL_NAMES, LOWER_PRICE_AFTER, LOWER_PRICE_BEFORE, formatPrice,
-} from '../utils/subscription';
+import { LEVEL_CHANGES_TEXT, LEVEL_NAMES } from '../utils/subscription';
 import {
   LOAD_FAILED, MODELS_ITEM, MONTHLY_LIMIT_TEXT, PAGE_TITLE, PAYING_HEADING,
-  PRICE_PER_MONTH, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
+  PRICES_MAY_CHANGE_TEXT, PRICE_PER_MONTH, REDUCED_ITEMS, REDUCED_LINE,
+  REDUCED_NAME, formatCardPrice, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
   ownFreeDays, payingText, readPricing,
 } from '../utils/pricing';
 
@@ -29,8 +28,9 @@ import {
 // page says of them opens from it in a card, as a note on the invitation
 // letter does (Peter, 2026-12-18), and there is no Free days section.
 
-// The column: as wide as the cards need side by side; the text under them
-// keeps TEXT_WIDTH. More than three levels would stack (index.css).
+// The column: as wide as the cards need side by side (the Reduced card
+// counts); the text under them keeps TEXT_WIDTH. More than three cards
+// would stack (index.css).
 const TEXT_WIDTH = 620;
 const COLUMN_WIDTHS = { 1: TEXT_WIDTH, 2: 880, 3: 1100 };
 
@@ -74,6 +74,13 @@ const cardStyle = {
   boxSizing: 'border-box', minWidth: 0,
   background: 'var(--bg-surface)', border: '1px solid var(--border)',
   borderRadius: '12px', padding: 'clamp(1.35rem, 4vw, 1.75rem)',
+};
+
+// Supporter glows slightly, with the glow of the Home page's cards
+// (Peter, 2026-12-21): always on, since this card has no hover action.
+const supporterCardStyle = {
+  ...cardStyle, borderColor: 'var(--accent-glow)',
+  boxShadow: '0 0 40px var(--accent-glow)',
 };
 
 const levelNameStyle = {
@@ -124,6 +131,26 @@ const checkStyle = {
 
 const textColumnStyle = { maxWidth: TEXT_WIDTH };
 
+// The Reduced card is paler than the others (Peter, 2026-12-21): no filled
+// surface, a dashed border, muted text, no accent.
+const reducedCardStyle = {
+  ...cardStyle, background: 'transparent', border: '1px dashed var(--border)',
+};
+
+const reducedNameStyle = { ...levelNameStyle, color: 'var(--text-secondary)' };
+
+// The amount, the tax note and the items in muted tones.
+const reducedAmountStyle = { ...amountStyle, color: 'var(--text-secondary)' };
+const reducedItemStyle = { ...itemStyle, color: 'var(--text-secondary)' };
+
+const reducedLinkStyle = { ...linkStyleBase(), color: 'var(--text-secondary)' };
+
+const footnoteStyle = {
+  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
+  lineHeight: 1.6, color: 'var(--text-secondary)', margin: '1.25rem 0 0',
+  opacity: 0.85,
+};
+
 const lowerStyle = {
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.92rem',
   lineHeight: 1.7, color: 'var(--text-secondary)', margin: '1.25rem 0 0',
@@ -139,14 +166,19 @@ const textStyle = {
   lineHeight: 1.75, color: 'var(--text-secondary)', margin: '0 0 0.9rem',
 };
 
-const linkStyle = {
-  color: 'var(--accent)', textDecoration: 'underline',
-  textUnderlineOffset: '3px', textDecorationThickness: '1px',
-};
+function linkStyleBase() {
+  return {
+    textDecoration: 'underline', textUnderlineOffset: '3px',
+    textDecorationThickness: '1px',
+  };
+}
 
-function Check() {
+const linkStyle = { ...linkStyleBase(), color: 'var(--accent)' };
+
+function Check({ muted = false }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 14 14" style={checkStyle}
+    <svg width="14" height="14" viewBox="0 0 14 14"
+      style={muted ? { ...checkStyle, color: 'var(--text-secondary)' } : checkStyle}
       aria-hidden="true" focusable="false">
       <path d="M2.5 7.4l3 3L11.5 3.8" fill="none" stroke="currentColor"
         strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -208,14 +240,15 @@ function LevelCard({ level, amountCents, currency, first }) {
   // free days and the subscribe page's sentence on the models).
   const testId = level === 'standard' ? 'pricing-includes' : `pricing-list-${level}`;
   return (
-    <section className="loore-pricing-card" style={cardStyle}
+    <section className="loore-pricing-card"
+      style={level === 'supporter' ? supporterCardStyle : cardStyle}
       aria-labelledby={`pricing-${level}`} data-testid={`pricing-card-${level}`}>
       <h2 id={`pricing-${level}`} className="loore-pricing-name" style={levelNameStyle}>
         {LEVEL_NAMES[level] || level}
       </h2>
       <p className="loore-pricing-line" style={lineStyle}>{line}</p>
       <p className="loore-pricing-price" style={priceStyle} data-testid={`pricing-price-${level}`}>
-        <span style={amountStyle}>{formatPrice(amountCents, currency)}</span>
+        <span style={amountStyle}>{formatCardPrice(amountCents, currency)}</span>
         <span style={perMonthStyle}>{PRICE_PER_MONTH}</span>
       </p>
       <p className="loore-pricing-tax" style={taxStyle}>{TAX_NOTE}</p>
@@ -232,6 +265,53 @@ function LevelCard({ level, amountCents, currency, first }) {
   );
 }
 
+// Reduced: the first card, built as the others and paler. No button; the
+// contact address (the server's) opens a mail to ask for a code, plain
+// words without it. Without an amount (an older server) no amount row.
+function ReducedCard({ contact, amountCents, currency }) {
+  const hasAmount = amountCents > 0;
+  return (
+    <section className="loore-pricing-card loore-pricing-card--reduced"
+      style={reducedCardStyle} aria-labelledby="pricing-reduced"
+      data-testid="pricing-reduced">
+      <h2 id="pricing-reduced" className="loore-pricing-name" style={reducedNameStyle}>
+        {REDUCED_NAME}
+      </h2>
+      <p className="loore-pricing-line" style={lineStyle}>{REDUCED_LINE}</p>
+      {hasAmount && (
+        <>
+          <p className="loore-pricing-price" style={priceStyle}
+            data-testid="pricing-price-reduced">
+            <span style={reducedAmountStyle}>{formatCardPrice(amountCents, currency)}</span>
+            <span style={perMonthStyle}>{PRICE_PER_MONTH}</span>
+          </p>
+          <p className="loore-pricing-tax" style={taxStyle}>{TAX_NOTE}</p>
+        </>
+      )}
+      <ul className={hasAmount ? 'loore-pricing-list loore-pricing-list--from-lead'
+        : 'loore-pricing-list loore-pricing-list--no-amount'}
+      style={listStyle} data-testid="pricing-list-reduced">
+        {REDUCED_ITEMS.map((item) => (
+          <li key={typeof item === 'string' ? item : item.link} style={reducedItemStyle}>
+            <Check muted />
+            <span>
+              {typeof item === 'string' ? item : (
+                <>
+                  {item.before}
+                  {contact
+                    ? <a href={`mailto:${contact}`} style={reducedLinkStyle}>{item.link}</a>
+                    : item.link}
+                  {item.after}
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Prices({ pricing, ownDays }) {
   // The free days: Standard's first item, the rest of what is said of them
   // in its note (Peter, 2026-12-18); none without free days.
@@ -240,24 +320,19 @@ function Prices({ pricing, ownDays }) {
   return (
     <>
       <LinkPreviews scope=".loore-pricing-levels" notes={notes}>
-        <div className="loore-pricing-levels" data-count={pricing.levels.length}>
+        <div className="loore-pricing-levels" data-count={pricing.levels.length + 1}>
+          <ReducedCard contact={pricing.contact} amountCents={pricing.reducedAmountCents}
+            currency={pricing.currency} />
           {pricing.levels.map((l) => (
             <LevelCard key={l.level} level={l.level} amountCents={l.amount_cents}
               currency={pricing.currency} first={free} />
           ))}
         </div>
       </LinkPreviews>
-      {/* Under the levels: that each has a monthly limit (no amounts), and
-          how to ask for a lower price. */}
       <div style={textColumnStyle}>
+        <p style={footnoteStyle} data-testid="pricing-footnote">{PRICES_MAY_CHANGE_TEXT}</p>
+        {/* That each level has a monthly limit (no amounts). */}
         <p style={lowerStyle} data-testid="pricing-monthly-limit">{MONTHLY_LIMIT_TEXT}</p>
-        {pricing.contact && (
-          <p style={lowerStyle}>
-            {LOWER_PRICE_BEFORE}
-            <a href={`mailto:${pricing.contact}`} style={linkStyle}>{pricing.contact}</a>
-            {LOWER_PRICE_AFTER}
-          </p>
-        )}
         <section aria-labelledby="pricing-paying">
           <h2 id="pricing-paying" style={sectionHeadingStyle}>{PAYING_HEADING}</h2>
           <p style={textStyle}>{payingText(pricing)}</p>
@@ -303,7 +378,7 @@ export default function PricingPage() {
   // off the page never shows.
   if (!shown || userLoading) return null;
 
-  const count = answer.pricing ? answer.pricing.levels.length : 1;
+  const count = answer.pricing ? answer.pricing.levels.length + 1 : 1;
   return (
     <div className="loore-pricing" style={pageStyle}>
       <header style={barStyle}>
