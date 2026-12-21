@@ -953,9 +953,10 @@ def public_prices(config=None):
     (SUBSCRIPTION_TRIAL_DAYS) while there are free periods (COHORT_V1),
     else 0: no checkout carries trial days (Peter, 2026-12-14), so a
     server without letters gives no free days.
-    The same answer for everyone: nothing of any account. The discounted
-    level is left out: its price is opened by a code and shown nowhere
-    (Peter, 2026-11-12)."""
+    The same answer for everyone: nothing of any account. ``levels`` are
+    the two offered levels. The reduced (discounted) price is shown on the
+    pricing page (Peter, 2026-12-21), as the separate key
+    ``reduced_amount_cents``; it is still opened only by a code."""
     from backend.utils.free_period import open_sign_up
     cfg = _config(config)
     letters = bool(cfg.get("COHORT_V1"))
@@ -964,6 +965,7 @@ def public_prices(config=None):
         "levels": [{"level": level,
                     "amount_cents": level_price_cents(level, cfg)}
                    for level in OFFERED_LEVELS],
+        "reduced_amount_cents": level_price_cents("discounted", cfg),
         "free_days": (int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0)
                       if letters else 0),
         "contact_email": cfg.get("SUBSCRIPTION_CONTACT_EMAIL"),

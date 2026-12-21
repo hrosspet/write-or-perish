@@ -12,7 +12,7 @@
 // goes. Neither phone app has this page or a link to it.
 import api from '../api';
 import { freePeriodOf } from './freePeriod';
-import { LEVEL_NOTES, SUBSCRIPTIONS_NOT_OPEN_TEXT } from './subscription';
+import { LEVEL_NOTES, SUBSCRIPTIONS_NOT_OPEN_TEXT, formatPrice } from './subscription';
 
 export const PRICING_PATH = '/pricing';
 
@@ -29,6 +29,10 @@ export function readPricing(data) {
   return {
     currency: typeof data.currency === 'string' && data.currency ? data.currency : 'usd',
     levels,
+    // The reduced level's monthly amount (a code opens it); null from an
+    // older server, and the card then shows no amount.
+    reducedAmountCents: Number(data.reduced_amount_cents) > 0
+      ? Number(data.reduced_amount_cents) : null,
     freeDays: Number(data.free_days) > 0 ? Number(data.free_days) : 0,
     contact: typeof data.contact_email === 'string' && data.contact_email
       ? data.contact_email : null,
@@ -100,6 +104,46 @@ export const STANDARD_ITEMS = [MODELS_ITEM, ...EVERY_LEVEL_ITEMS];
 const CARD_LINES = {
   supporter: 'The same Loore, with the same limits.',
 };
+
+// The Reduced card, the first of the cards and a paler one (Peter,
+// 2026-12-21: "I'd like to add Reduced as the first of all of them, but it
+// should be more pale than the other cards"). It has the other cards'
+// structure: its amount comes from the server's `reduced_amount_cents`
+// (Peter, 2026-12-21, reversing 2026-11-12); there is no checkout button,
+// the price is opened by a code. "write to us" is a link to the server's
+// contact address. One sentence per item.
+export const REDUCED_NAME = 'Reduced';
+export const REDUCED_LINE = 'The same Loore as Standard, with the same limits.';
+export const REDUCED_LINK = 'write to us';
+export const REDUCED_ITEMS = [
+  'Loore exists to help people find and realise their own potential',
+  'That should not depend on what you can afford',
+  { before: 'If the Standard price is too much for you, ', link: REDUCED_LINK,
+    after: ' for a code', mail: true },
+  'No proof needed',
+];
+
+// Amounts on this page without "US" before the dollar sign (Peter,
+// 2026-12-21: "drop the US in all cards' prices"); other pages keep
+// formatPrice's output.
+export function formatCardPrice(cents, currency = 'usd') {
+  const amount = (cents || 0) / 100;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: currency.toUpperCase(),
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: amount % 1 ? 2 : 0,
+    }).format(amount);
+  } catch (e) {
+    return formatPrice(cents, currency);
+  }
+}
+
+// Under the cards, small (Peter, 2026-12-21). Its second sentence is a
+// promise to subscribers.
+export const PRICES_MAY_CHANGE_TEXT = 'Prices may change. If you subscribe, '
+  + 'the price you pay changes only after we have told you by email.';
 
 export const EVERYTHING_IN_STANDARD_AND = 'Everything in Standard, and:';
 export const EVERYTHING_IN_STANDARD = 'Everything in Standard';
