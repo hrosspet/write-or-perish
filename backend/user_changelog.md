@@ -20,6 +20,21 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: beta-opens -->
+## 2026-12-21 — Loore enters its Beta
+
+Today Loore enters its Beta. The Alpha was focused on making reflection reliable and easy to use. The Beta is about the next step: helping you make what you truly want a reality.
+
+**Glean** lets Loore fetch content from the outside world and show you the few items you actually care about. You dump your current state, as you're used to doing in your reflections, and Loore combines it with your profile and your intentions to pick what is relevant to you. No scrolling through content somebody else wants you to see. There are three sources so far: People (Twitter via the Community Archive), News, and World risks (via Sentinel Monitor).
+
+**References** is a place for the external pages, posts and files that matter to you, so your reflections can draw on what you have read. The [Loore Clipper](https://chromewebstore.google.com/detail/loore-clipper/bnpodlppgfeghdmoobdnflajleeibgem) for Chrome saves the page you are reading there with one key press.
+
+**Subscriptions.** Loore has a grander and challenging [vision](/vision#find-your-people), and to get there it needs to be sustainable, so Loore is now becoming a paid product. As a thank-you for being an early user, please accept an extra month of free use. After it, Loore will ask you to choose one of three subscription levels, which you can already see on the [pricing page](/pricing). If the pricing feels prohibitive, please reach out and we'll figure out how to support you further.
+
+Thank you for helping to shape Loore.
+
+Sage, the creator of Loore
+
 <!-- id: gpt-6-astra-sol-retired -->
 ## 2026-11-24 — GPT-6 Astra and GPT-6 Sol are replaced by their 6.2 versions
 
