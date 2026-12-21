@@ -87,6 +87,16 @@ def on_waiting_list(user, config=None):
     return free_period.state(user) is None
 
 
+def held_at_letter(user):
+    """*user* was offered the free period of an invitation it accepted
+    (one used before, so still on "alpha" while the rules were off) and
+    has not started it: once moved it is not on the waiting list but held
+    at its letter and first reflection until Start (free_period.
+    before_start). The waiting-list command lists such accounts apart."""
+    from backend.utils import free_period
+    return free_period.state(user) == "not_started"
+
+
 def reads_own_writing(user):
     """A moved account that would otherwise not be let in (subscriptions.
     access_state "none") reads, writes and exports its own writing as a

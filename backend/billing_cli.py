@@ -371,11 +371,25 @@ def alpha_to_waiting_list_command(apply_, ids_raw, except_raw, undo):
     def kept(users):
         return [u for u in users if u.id not in excepted]
     users = kept(paths["month"])
-    click.echo(f"{len(users)} account(s) on the alpha plan go on the "
+    # Moved as the others, but not on the waiting list: an invitation
+    # they accepted earlier offers them its free period, so they are held
+    # at their letter until Start (alpha_waiting_list.held_at_letter).
+    lettered = [u for u in users if wl.held_at_letter(u)]
+    waiting = [u for u in users if u not in lettered]
+    click.echo(f"{len(waiting)} account(s) on the alpha plan go on the "
                "Beta's waiting list (plan free; reading, writing, export "
                "and deletion stay; no AI until invited):")
-    for u in users:
+    for u in waiting:
         click.echo(f"  {u.id} {u.username}")
+    if lettered:
+        click.echo(f"{len(lettered)} account(s) on the alpha plan that "
+                   "accepted an invitation earlier move to the free plan "
+                   "too, but not onto the waiting list: they get their "
+                   "invitation's free period and are held at their letter "
+                   "until Start (a tester among them belongs in "
+                   "alpha-free-month --ids instead):")
+        for u in lettered:
+            click.echo(f"  {u.id} {u.username}")
     if excepted:
         click.echo(f"Left as they are (--except-ids): "
                    f"{', '.join(str(i) for i in excepted)}")
@@ -409,7 +423,8 @@ def alpha_to_waiting_list_command(apply_, ids_raw, except_raw, undo):
     for u in prepared + invited:
         u.plan = "free"
     db.session.commit()
-    click.echo(f"Done: {n} account(s) on the Beta's waiting list, "
+    click.echo(f"Done: {n - len(lettered)} account(s) on the Beta's "
+               f"waiting list, {len(lettered)} held at their letter, "
                f"{len(prepared)} prepared account(s) and {len(invited)} "
                "invited account(s) to the free plan.")
 

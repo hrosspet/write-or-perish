@@ -689,8 +689,12 @@ def test_the_announcement_of_the_day_it_came_in_is_hidden(
         inv.claimed_at = datetime.utcnow().replace(hour=hour, minute=minute)
         _db.session.commit()
         assert _unread(ben, path) == [], (hour, minute)
-    # Accepted the day before: the day's announcement shows.
+    # Moved two days ago and accepted the day before: the day's
+    # announcement shows.
     inv.claimed_at = datetime.utcnow() - timedelta(days=1)
+    _db.session.commit()
+    moved = _fresh(ben)
+    moved.alpha_waitlisted_at = datetime.utcnow() - timedelta(days=2)
     _db.session.commit()
     assert _unread(ben, path) == ["d0"]
 
@@ -738,3 +742,84 @@ def test_an_alpha_tester_keeps_todays_rule(app, tmp_path):  # noqa: F811
     eve.created_at = datetime.utcnow() - timedelta(days=1)
     _db.session.commit()
     assert _unread(eve, path) == ["d1", "d0"]
+
+
+# ── Review of PR 961 ────────────────────────────────────────────────────
+
+def test_a_sign_up_waiting_for_approval_invited_later_is_no_alpha_account(
+        app):  # noqa: F811
+    """After the waiting-list command ran, an invitation for the X handle
+    of a sign-up that was only waiting for approval (made on "alpha"
+    before the rules, never used) approves it as Activate does: on
+    "free", not on the waiting list, no month; held at its letter."""
+    _rules_on(app)
+    ben = _signed_in("ben")
+    out = _waitlist(app, "--ids", str(ben.id), "--apply")
+    assert out.exit_code == 0, out.output
+    # She signed up with X and accepted the terms, then waited.
+    dana = User(username="dana", twitter_id="903", twitter_handle="dana",
+                plan="alpha", approved=False,
+                accepted_terms_at=datetime.utcnow() - timedelta(days=40),
+                accepted_terms_version=TERMS,
+                last_seen_at=datetime.utcnow() - timedelta(days=40))
+    _db.session.add(dana)
+    _db.session.commit()
+    code = _invite(app, _cohort(app), handle="dana")
+    dana = _fresh(dana)
+    assert dana.approved and dana.plan == "free"
+    assert dana.alpha_waitlisted_at is None
+    assert dana.alpha_free_granted_at is None
+    assert not wl.on_waiting_list(dana)
+    assert _claim(app, "dana", code).status_code == 200
+    dana = _fresh(dana)
+    assert free_period.before_start(dana)
+    assert subs.access_state(dana) == "none"
+
+
+def test_an_account_held_at_its_letter_is_listed_apart(middle):
+    """A used alpha account that accepted an invitation while the rules
+    were off is moved as before, but listed apart: it gets its
+    invitation's period and is held at its letter, not on the waiting
+    list."""
+    from backend.tests.test_free_period_without_payments import (
+        _alpha_with_letter)
+    bo = _used_alpha("bo")
+    bea = _alpha_with_letter("b")
+    dry = _waitlist(middle)
+    assert dry.exit_code == 0, dry.output
+    assert (f"1 account(s) on the alpha plan go on the Beta's waiting "
+            f"list (plan free; reading, writing, export and deletion "
+            f"stay; no AI until invited):\n  {bo.id} bo\n") in dry.output
+    assert ("1 account(s) on the alpha plan that accepted an invitation "
+            "earlier") in dry.output
+    assert f"  {bea.id} bea" in dry.output
+    out = _waitlist(middle, "--apply")
+    assert out.exit_code == 0, out.output
+    assert "Done: 1 account(s) on the Beta's waiting list, 1 held at their " \
+        "letter" in out.output
+    bea = _fresh(bea)
+    # What happens to it is unchanged: moved, held at its letter.
+    assert bea.plan == "free" and bea.alpha_waitlisted_at is not None
+    assert not wl.on_waiting_list(bea) and free_period.before_start(bea)
+    assert wl.on_waiting_list(_fresh(bo))
+
+
+def test_a_waiting_account_let_in_by_hand_sees_no_backlog(
+        middle, tmp_path):
+    """Let in by setting its plan by hand, not by an invitation: nothing
+    dated on or before the day it was moved."""
+    path = _changelog(tmp_path, 30, 0, -1)
+    bo = _used_alpha("bo", created_at=datetime.utcnow() - timedelta(days=300))
+    _waitlist(middle, "--apply")
+    assert _unread(bo, path) == []
+    bo = _fresh(bo)
+    bo.plan = "alpha"
+    _db.session.commit()
+    bo = _fresh(bo)
+    assert not wl.on_waiting_list(bo)
+    assert subs.access_state(bo) == "full"
+    assert _unread(bo, path) == ["d-1"]
+    # Moved yesterday: today's announcement shows.
+    bo.alpha_waitlisted_at = datetime.utcnow() - timedelta(days=1)
+    _db.session.commit()
+    assert _unread(bo, path) == ["d0", "d-1"]

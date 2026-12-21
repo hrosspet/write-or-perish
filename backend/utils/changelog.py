@@ -139,27 +139,36 @@ def counts_from(user):
       the latest one when there were several. It covers an alpha account
       on the Beta's waiting list invited later, and a prospective
       person's account prepared ahead (made the day it was prepared);
+    * an alpha account moved to the Beta's waiting list (A.225): also the
+      day after the move (User.alpha_waitlisted_at), however it is let in
+      later (an invitation, a plan set by hand), so the announcements of
+      the opening day and before stay hidden; the latest of the days that
+      apply counts;
     * an alpha tester given the free month, invited or not, and every
-      account that did not come in by an invitation: the day the account
-      was made, as always (the Beta's announcement is the testers').
+      account that did not come in by an invitation and was not moved:
+      the day the account was made, as always (the Beta's announcement is
+      the testers').
 
     None: no date known (every dated section shows)."""
     made = user.created_at.date() if user.created_at else None
-    if getattr(user, "is_alpha_tester", False) is True:
-        return made
+    days = [made]
+    moved_at = getattr(user, "alpha_waitlisted_at", None)
+    if isinstance(moved_at, datetime):
+        days.append(moved_at.date() + timedelta(days=1))
     user_id = getattr(user, "id", None)
-    if not isinstance(user_id, int):
-        return made
-    from sqlalchemy import func
-    from backend.extensions import db
-    from backend.models import CohortInvitation
-    accepted = db.session.query(func.max(CohortInvitation.claimed_at)).filter(
-        CohortInvitation.user_id == user_id,
-        CohortInvitation.claimed_at.isnot(None)).scalar()
-    if accepted is None:
-        return made
-    after = accepted.date() + timedelta(days=1)
-    return max(made, after) if made else after
+    if getattr(user, "is_alpha_tester", False) is not True \
+            and isinstance(user_id, int):
+        from sqlalchemy import func
+        from backend.extensions import db
+        from backend.models import CohortInvitation
+        accepted = db.session.query(
+            func.max(CohortInvitation.claimed_at)).filter(
+            CohortInvitation.user_id == user_id,
+            CohortInvitation.claimed_at.isnot(None)).scalar()
+        if accepted is not None:
+            days.append(accepted.date() + timedelta(days=1))
+    known = [d for d in days if d is not None]
+    return max(known) if known else None
 
 
 def unread_sections_for(user, read_states, path=None):

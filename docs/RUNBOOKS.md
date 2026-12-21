@@ -1350,31 +1350,54 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
      "alpha" and meets no dialog;
    - an invited test account gets the start dialog, and Account says
      "Subscriptions are not open yet." once its days run.
-4. The alpha accounts (A.225). Each command shows what it would do; run
-   it again with `--apply` to act. First the month for the alpha testers
-   who stay (ids from the admin's Users tab; these are made-up):
+4. The alpha accounts (A.225), in this order. Each command shows what it
+   would do; run it again with `--apply` to act. The ids below are
+   made-up; take the real ones from the admin's Users tab.
 
-   ```sh
-   flask alpha-free-month --start 2027-01-04 --ids 101,102,103
-   flask alpha-free-month --start 2027-01-04 --ids 101,102,103 --apply
-   ```
+   1. The free month for the alpha testers who stay, dry run first:
 
-   It names every id it leaves out and why (an admin, not on "alpha",
-   prepared ahead, came in by an invitation, already on the waiting
-   list, no such account). Then every other alpha account someone used
-   goes on the Beta's waiting list:
+      ```sh
+      flask alpha-free-month --start 2027-01-04 --ids 101,102,103
+      flask alpha-free-month --start 2027-01-04 --ids 101,102,103 --apply
+      ```
 
-   ```sh
-   flask alpha-to-waiting-list
-   flask alpha-to-waiting-list --apply
-   ```
+      It names every id it leaves out and why (an admin, not on "alpha",
+      prepared ahead, came in by an invitation, already on the waiting
+      list, no such account).
+   2. Then every other alpha account someone used goes on the Beta's
+      waiting list, dry run first:
+
+      ```sh
+      flask alpha-to-waiting-list
+      flask alpha-to-waiting-list --apply
+      ```
+
+      The dry run lists every account it would move. That list must not
+      contain a tester: if it does, stop, and give that id the month
+      first (step 1). Accounts that accepted an invitation earlier are
+      listed apart: they move to "free" too, but get their invitation's
+      free period and are held at their letter until Start; a tester
+      among them belongs in step 1.
 
    `--except-ids 104,105` leaves accounts as they are; `--ids` moves only
    those named. Without `--ids` it also moves accounts prepared ahead that
    nobody signed in to, and accounts that came in by their invitation, to
    "free" for their own rule, as the month command does. Admin accounts
-   are never changed. `--undo --apply` puts the accounts it moved back on
-   "alpha" (not one that accepted an invitation since).
+   are never changed.
+
+   If the order was wrong (the waiting list first, so testers 101 and 102
+   were moved; the month command then names them "on the Beta's waiting
+   list already" and gives nothing), take them off the waiting list and
+   give the month again:
+
+   ```sh
+   flask alpha-to-waiting-list --undo --apply --ids 101,102
+   flask alpha-free-month --start 2027-01-04 --ids 101,102 --apply
+   ```
+
+   `--undo` leaves an account that accepted an invitation since. Until the
+   waiting-list command has run, nobody is moved to the waiting list by
+   anything else, so the testers are safe between the deploy and step 1.
 
 What it changes for accounts that exist: an alpha tester (plan "alpha"
 on an account someone signed in to) keeps the alpha plan's access until
@@ -1407,12 +1430,16 @@ An alpha account that comes in later (unblocked, restored from a
 deletion) joins the waiting list once the command has been run, else it
 gets the month.
 
-The announcement of the Beta in What's new is seen only by accounts that
-existed before it and are not on the waiting list: the alpha testers
-given the month among them. An account that comes in by an invitation is
-shown no announcement dated on or before the day it accepted it (UTC), so
-one invited on the opening day does not see the Beta's announcement (an
-account on the waiting list invited later included).
+Who sees the Beta's announcement in What's new (it is dated the opening
+day): accounts made on or before that day that were not moved to the
+waiting list and did not come in by an invitation, the alpha testers
+given the month among them (also one that accepted an invitation). An
+account made on the opening day itself without an invitation sees it
+too. An account that comes in by an invitation is shown nothing dated on
+or before the UTC day it accepted it, so one invited on the opening day
+does not see it. An account moved to the waiting list sees nothing while
+it waits, and, however it is let in later (an invitation, a plan set by
+hand), nothing dated on or before the day it was moved.
 
 While payments are off, a period that ends keeps the account open (its
 usage ceiling still counts from its start), and the person is told that
