@@ -353,7 +353,7 @@ final class AccountModel {
 
     /// What still goes to OpenAI for an account whose own provider is Anthropic, whatever it answers.
     static let openAIPathsNote =
-        "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI."
 
     /// The note under the helper: only when the account's own provider is Anthropic.
     static func backgroundTasksNote(_ user: CurrentUser?) -> String? {

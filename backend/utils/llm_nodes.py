@@ -543,13 +543,24 @@ def resolve_read_model(anchor_node, chain=None, user=None):
     During Glean's testing both settings are GPT-5.6 Luna, so an
     Anthropic user's default is an OpenAI model (Peter, 2026-10-14); the
     per-provider settings remain for later. Only a user who may choose
-    the model (glean.may_choose_glean_model) gets the predecessor; anyone
-    else always the provider's glean model. Raises GleanModelUnavailable
+    the model (glean.may_choose_glean_model) gets the predecessor, and
+    only one of their own choices (glean.glean_choices); anyone else
+    always the provider's glean model. Raises GleanModelUnavailable
     when the provider can't be resolved or has no glean model: never
     READ_DEFAULT_MODEL in its place. Without a user, READ_DEFAULT_MODEL
-    ("default")."""
+    ("default").
+
+    An account that keeps to one provider (glean.kept_provider; Peter,
+    2026-12-21) has that provider in place of the thread's: its earlier
+    read on a model of that provider, else that provider's glean model
+    for such accounts (glean.kept_glean_model: Haiku 5.5 for Anthropic,
+    GPT-5.6 Luna for OpenAI). It may pick the other provider's model for
+    a run (glean.glean_choices: "that's their own choice"), but such a
+    run never becomes its default: neither the thread nor an earlier
+    read carries it to the provider it refused."""
     from backend.utils.glean import (
-        GleanModelUnavailable, glean_model_for_provider,
+        GleanModelUnavailable, glean_choices, glean_model_for_provider,
+        kept_glean_model, kept_provider, keeps_to_one_provider,
         may_choose_glean_model, model_provider,
     )
     chain = chain or _Chain(anchor_node)
@@ -564,10 +575,13 @@ def resolve_read_model(anchor_node, chain=None, user=None):
                 return read_model, "predecessor"
             break
         return current_app.config["READ_DEFAULT_MODEL"], "default"
-    provider = glean_provider(anchor_node, user, chain=chain)
+    kept = keeps_to_one_provider(user)
+    provider = (kept_provider(user) if kept
+                else glean_provider(anchor_node, user, chain=chain))
     if not provider:
         raise GleanModelUnavailable(provider)
     if may_choose_glean_model(user):
+        choices = glean_choices(user)
         for node in chain.llm_replies():
             # The user's own earlier read only: a read made for someone
             # else higher up a public thread is not their choice.
@@ -577,9 +591,12 @@ def resolve_read_model(anchor_node, chain=None, user=None):
             # Also the user's read on a retired read model: the one named
             # to replace it (GPT-6 Sol → GPT-6.2 Sol, current_read_model).
             read_model = current_read_model(node.llm_model)
-            if read_model and model_provider(read_model) == provider:
+            if (read_model and model_provider(read_model) == provider
+                    and read_model in choices):
                 return read_model, "predecessor"
             break
+    if kept:
+        return kept_glean_model(provider), "provider_default"
     return glean_model_for_provider(provider), "provider_default"
 
 
@@ -881,14 +898,24 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
     return None
 
 
-def _read_turn_model(parent, owner, model_id, chain):
+def _read_turn_model(parent, owner, model_id, chain, checked=False):
     """The model a read turn under *parent* runs on (#435): the read model
     the request named, when the owner may choose it (an admin or anyone
-    who gleans, glean.may_choose_glean_model; any read model, another
-    provider's too: the user's own choice); otherwise, or when the named
-    model is not a read model, the default, resolve_read_model for the
-    owner — the glean model set for their provider."""
-    from backend.utils.glean import may_choose_glean_model, model_provider
+    who gleans, glean.may_choose_glean_model) and it is one of their
+    choices (glean.glean_choices; Peter, 2026-12-21: an admin any read
+    model, everyone else Luna or Haiku); otherwise the default,
+    resolve_read_model for the owner. A model that is not among the
+    choices is never run: the reply routes pass the thread's chat model
+    when nothing was picked, so it is not refused here; the Glean routes
+    refuse a picked one (routes/read.py). For an account that keeps to
+    one provider, a model of the other provider counts only when the
+    Glean routes passed it (*checked*: the person's own pick there); from
+    any other route it is not a pick, and the account's default runs
+    (glean.crosses_without_pick)."""
+    from backend.utils.glean import (
+        crosses_without_pick, glean_choices, may_choose_glean_model,
+        model_provider,
+    )
     # The choice holds only for a reply of the owner's own under a node of
     # their own: nobody picks a model for someone else's thread.
     owns_parent = owner is not None and (
@@ -896,7 +923,9 @@ def _read_turn_model(parent, owner, model_id, chain):
     # A retired read model (a page opened before it was retired) counts
     # as the one named to replace it (current_read_model).
     named = current_read_model(model_id)
-    if owns_parent and named and may_choose_glean_model(owner):
+    if (owns_parent and named and may_choose_glean_model(owner)
+            and named in glean_choices(owner)
+            and not crosses_without_pick(owner, named, checked)):
         return named
     new_model_id = resolve_read_model(parent, chain=chain, user=owner)[0]
     if new_model_id != model_id:
@@ -1067,7 +1096,8 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
                            ai_usage="chat",
                            placeholder_text="[LLM response generation pending...]",
                            enqueue=True, source_mode=None, meta=None,
-                           client=None, read_live=True):
+                           client=None, read_live=True,
+                           read_model_checked=False):
     """Create an LLM placeholder node, optionally enqueue generation task.
 
     Returns (llm_node, task_id) -- task_id is None if enqueue=False, and
@@ -1089,6 +1119,11 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     runs on the read model the owner named when they may choose
     one (an admin or anyone who gleans; another provider's too), else on
     the glean model set for their provider (_read_turn_model).
+    *read_model_checked*: the Glean routes resolved *model_id* by the
+    Glean rules already (routes/read._resolve_model: the account's
+    default, or the person's own pick), so a pick of the other provider
+    by an account that keeps to one provider runs as picked; from any
+    other route such a model is not a pick (glean.crosses_without_pick).
 
     *client* ('ios' / 'web', utils/client_platform) is the app the user
     is talking from. It defaults to the current request's; a caller with
@@ -1237,7 +1272,8 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
         turn = news_turn
     is_read_turn = turn in ("read", "read_again")
     if is_read_turn:
-        model_id = _read_turn_model(parent, owner, model_id, chain)
+        model_id = _read_turn_model(parent, owner, model_id, chain,
+                                    checked=read_model_checked)
     elif is_active_model(model_id) and not is_chat_model(model_id):
         raise ReadOnlyModelRefused(model_id)
     elif not is_chat_model(model_id):

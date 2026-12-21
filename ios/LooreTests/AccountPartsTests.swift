@@ -178,7 +178,7 @@ final class BackgroundTasksTests: AccountPartsTestCase {
     }
 
     func testOnlyAnAnthropicAccountIsToldWhatStillUsesOpenAI() throws {
-        let sentence = "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model."
+        let sentence = "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI."
         try signIn(["profile_both_providers": false, "profile_provider": "anthropic"])
         XCTAssertEqual(AccountModel.backgroundTasksNote(app.user), sentence)
         XCTAssertEqual(AccountModel.openAIPathsNote, sentence)

@@ -1899,17 +1899,33 @@ def get_models():
     Response, the Account default). A read-only model (read, not chat)
     stays in the list so the Read picker can offer it; a client that
     ignores ``chat`` still cannot chat with it (a reply that is not a
-    read is refused with 400 ``code: model_read_only``)."""
+    read is refused with 400 ``code: model_read_only``).
+
+    ``read`` is this user's: the models they may run a Glean on
+    (glean.glean_choices; Peter, 2026-12-21): every read model for an
+    admin, Luna and Haiku for everyone else, an account that keeps to one
+    provider too. ``glean_name`` is the name the Glean picker shows
+    for such a model: the display name for an admin, the name without its
+    version for everyone else ("Luna", "Haiku"). The routes refuse any
+    other model for a Glean (routes/read.py), so the list is for display
+    only, and an older app that reads ``read`` alone already shows the
+    person's own choices."""
+    from backend.utils.glean import glean_choices, glean_labels
     supported = current_app.config["SUPPORTED_MODELS"]
-    models = [
-        {"id": model_id, "name": cfg["display_name"],
-         "provider": cfg["provider"],
-         "featured": bool(cfg.get("featured")),
-         "read": bool(cfg.get("read")),
-         "chat": bool(cfg.get("chat", True))}
-        for model_id, cfg in supported.items()
-        if "provider" in cfg and not cfg.get("deprecated")
-    ]
+    choices = glean_choices(current_user)
+    labels = glean_labels(current_user, choices)
+    models = []
+    for model_id, cfg in supported.items():
+        if "provider" not in cfg or cfg.get("deprecated"):
+            continue
+        entry = {"id": model_id, "name": cfg["display_name"],
+                 "provider": cfg["provider"],
+                 "featured": bool(cfg.get("featured")),
+                 "read": model_id in labels,
+                 "chat": bool(cfg.get("chat", True))}
+        if model_id in labels:
+            entry["glean_name"] = labels[model_id]
+        models.append(entry)
     return jsonify({"models": models}), 200
 
 

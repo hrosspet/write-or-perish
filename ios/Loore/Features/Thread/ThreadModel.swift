@@ -74,6 +74,24 @@ final class ThreadModel {
     /// The Glean button's own model (read models only, #355): the picker beside
     /// it, for everyone who gleans (#435, Peter 2026-10-09); nil until it loads.
     var readModel: String?
+    /// The read model the person picked in that picker on this page, else nil.
+    private(set) var pickedReadModel: String?
+
+    /// The Glean picker's row was chosen (not the default it fills in by itself).
+    func readModelPicked(_ id: String) {
+        readModel = id
+        pickedReadModel = id
+    }
+
+    /// The model a Glean asked for on this page names: the one picked here, while
+    /// the picker still shows it. Otherwise none, and the server takes the default at
+    /// that moment (`resolve_read_model`), which follows the both-providers answer,
+    /// also one given after the page opened (second review of PR 960; LLM Response
+    /// does the same, #791).
+    var gleanRequestModel: String? {
+        guard let pickedReadModel, pickedReadModel == readModel else { return nil }
+        return pickedReadModel
+    }
     /// The Glean source chosen in the list beside Glean on this page
     /// (NEWS_GLEAN_V1); it is remembered on the server too. Nil: Glean's own
     /// default here (the reply's source, else the user's choice).
@@ -881,10 +899,10 @@ final class ThreadModel {
         return nodeId
     }
 
-    /// The action row's Glean: on the model picked beside it, from `gleanTarget`,
-    /// of the source it names.
+    /// The action row's Glean: on the model picked beside it (none unpicked: the
+    /// server's default), from `gleanTarget`, of the source it names.
     func gleanHere() {
-        glean(under: gleanTarget, model: readModel, source: groupSource)
+        glean(under: gleanTarget, model: gleanRequestModel, source: groupSource)
     }
 
     /// "Glean for this reflection" in an entry's ⋯ menu: the user's own source,

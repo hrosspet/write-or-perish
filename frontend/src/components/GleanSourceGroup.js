@@ -54,7 +54,7 @@ function useKeyboardRing() {
  */
 const GleanSourceGroup = ({
   sources, source, onSourceChange, onGlean, busy = false, starting = false,
-  title, nodeId, readModel, onReadModelChange,
+  title, nodeId, readModel, onReadModelChange, readDefaultKey,
   groupStyle, buttonStyle, caretStyle, pickerStyle, nameStyle, inActionRow = true,
 }) => {
   const [open, setOpen] = useState(false);
@@ -310,6 +310,7 @@ const GleanSourceGroup = ({
         purpose="read"
         selectedModel={readModel}
         onModelChange={onReadModelChange}
+        refreshKey={readDefaultKey}
         disabled={busy}
         style={pickerStyle}
       />

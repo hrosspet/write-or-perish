@@ -5582,6 +5582,24 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     'reason': code,
                 }
 
+            def _refuse_glean_without_room(rest):
+                """A Glean's list (tweets, news articles, World risks
+                items) has no room for one entry: the thread itself is
+                too long, or, where the model's price step sets the
+                budget and the thread limit would leave room, too long
+                for a Glean on this model (#733), which the sentence says
+                so as not to send the person away from a thread that
+                works with another model, named as their picker names it
+                (ca_feed.glean_too_long_for_model)."""
+                too_long_here = glean_too_long_for_model(
+                    model_id, flask_app.config, rest.tokens,
+                    user=db.session.get(User, user_id))
+                if too_long_here:
+                    return _refuse_thread_too_long(
+                        rest, message=too_long_here,
+                        code=GLEAN_TOO_LONG_FOR_MODEL_CODE)
+                return _refuse_thread_too_long(rest)
+
             def _read_on_hold():
                 """The Read's owner pressed "Delete all my content" after it
                 was asked for (#590), the Read's node is hidden, or the
@@ -6477,19 +6495,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             reads=ca_reply_ids, whole=True))
                     if fit.text is None:
                         # The rest of the prompt leaves no room for even
-                        # one tweet: the thread itself is too long, or,
-                        # where the model's price step sets the budget
-                        # and the thread limit would leave room, too long
-                        # for a Glean on this model (#733), which the
-                        # sentence says so as not to send the person away
-                        # from a thread that works with another model.
-                        too_long_here = glean_too_long_for_model(
-                            model_id, flask_app.config, fit.rest.tokens)
-                        if too_long_here:
-                            return _refuse_thread_too_long(
-                                fit.rest, message=too_long_here,
-                                code=GLEAN_TOO_LONG_FOR_MODEL_CODE)
-                        return _refuse_thread_too_long(fit.rest)
+                        # one tweet (_refuse_glean_without_room).
+                        return _refuse_glean_without_room(fit.rest)
                     if fit.text is not ca_tweets_content:
                         logger.info(
                             "Node %s: read the newest %d of %d tweets to "
@@ -6515,7 +6522,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         fit=news_glean.newest_news_that_fit,
                         prior="threads")
                     if fit.text is None:
-                        return _refuse_thread_too_long(fit.rest)
+                        return _refuse_glean_without_room(fit.rest)
                     if fit.text is not news_content:
                         logger.info(
                             "Node %s: listed the newest %d of %d news "
@@ -6729,7 +6736,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         fit=news_glean.fit_step_two,
                         prior="threads")
                     if fit.text is None:
-                        return _refuse_thread_too_long(fit.rest)
+                        return _refuse_glean_without_room(fit.rest)
                     news_content, news_stats, news_refs = (
                         fit.text, fit.stats, fit.refs)
                     if news_stats.get("cut_count"):
