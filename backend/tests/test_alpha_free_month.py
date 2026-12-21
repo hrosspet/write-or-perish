@@ -573,10 +573,14 @@ class TestCommand:
         assert r.exit_code == 0, r.output
         assert _db.session.get(User, a["alpha"].id).plan == "alpha"
 
-    def test_refused_while_payments_are_off(self, app_off):
+    def test_refused_while_no_beta_rule_applies(self, app_off):
+        """Payments off and no FREE_PERIODS_ENABLED: no Beta rule applies,
+        so the month means nothing (A.225: the Beta's rules are enough,
+        payments are not needed; test_alpha_into_beta.py)."""
         _user("al", plan="alpha")
         r = self._run(app_off, "--apply", "--start", "2026-12-01")
         assert r.exit_code != 0
+        assert "The Beta's rules are off" in r.output
         assert _db.session.query(User).filter_by(
             username="al").one().plan == "alpha"
 

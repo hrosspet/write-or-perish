@@ -9,7 +9,8 @@ import {
 import {
   LEVEL_CHANGES_TEXT, LEVEL_NAMES, LEVEL_NOTES, LOWER_PRICE_AFTER,
   LOWER_PRICE_BEFORE, SUBSCRIPTIONS_NOT_OPEN_TEXT, formatDay, formatPrice,
-  freeMonthLine, paymentsOpen, rememberSubscription, subscriptionStatusLine,
+  freeMonthLine, onWaitingList, paymentsOpen, rememberSubscription,
+  subscriptionStatusLine,
 } from "../utils/subscription";
 
 // The Subscription section of Settings (#438). Rendered only while the
@@ -111,8 +112,22 @@ const noticeColor = {
 // helper style (the subscribe page passes what every level includes;
 // Settings passes nothing).
 export default function SubscriptionSection({ user, setUser, underLevels }) {
+  if (onWaitingList(user)) return <WaitingListSection user={user} />;
   if (!paymentsOpen(user)) return <SubscriptionsNotOpen user={user} />;
   return <OpenSubscriptionSection user={user} setUser={setUser} underLevels={underLevels} />;
+}
+
+// An alpha account on the Beta's waiting list (A.225): the server's text,
+// and nothing to choose or buy, payments open or not (it comes in by an
+// invitation; the server refuses its checkout).
+export function WaitingListSection({ user }) {
+  const text = (user.subscription && user.subscription.waiting_list_message) || null;
+  return (
+    <div id="subscription" style={{ marginBottom: "1.25rem", scrollMarginTop: "72px" }}>
+      <div style={labelStyle}>Subscription</div>
+      {text && <div style={textStyle}>{text}</div>}
+    </div>
+  );
 }
 
 // Before the payment provider is live: the state, and no way to pay.
@@ -142,11 +157,14 @@ export function SubscriptionsNotOpen({ user }) {
   } else if (!sub.plan_set_by_hand) {
     lead = statusLine;
   }
+  // An alpha tester's month kept open (A.225): its sentence says that
+  // subscriptions are not open yet already.
+  const keptOpen = !live && sub.alpha_tester && sub.free_month_kept_open;
   return (
     <div id="subscription" style={{ marginBottom: "1.25rem", scrollMarginTop: "72px" }}>
       <div style={labelStyle}>Subscription</div>
-      {lead && <div style={{ ...textStyle, marginBottom: "6px" }}>{lead}</div>}
-      <div style={textStyle}>{SUBSCRIPTIONS_NOT_OPEN_TEXT}</div>
+      {lead && <div style={{ ...textStyle, marginBottom: keptOpen ? 0 : "6px" }}>{lead}</div>}
+      {!keptOpen && <div style={textStyle}>{SUBSCRIPTIONS_NOT_OPEN_TEXT}</div>}
     </div>
   );
 }
