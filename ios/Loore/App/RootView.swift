@@ -112,12 +112,19 @@ struct RootView: View {
         user?.approved == true && user?.freePeriod?.questionPending == true
     }
 
-    /// The Updates sheet shows only when nothing blocks it (never over Terms).
+    /// The Updates sheet shows only when nothing blocks it. Over the Terms
+    /// screen only with the changelog asked for before the terms (A.226): the
+    /// announcement first, and the Terms screen, still underneath, when it closes.
     private var updatesBinding: Binding<Bool> {
         Binding(
-            get: { app.pendingUpdates != nil && app.phase == .signedIn && !app.needsTerms && app.isApproved },
-            set: { if !$0 { app.pendingUpdates = nil } }
+            get: { Self.showsUpdates(app) },
+            set: { if !$0 { app.updatesClosed() } }
         )
+    }
+
+    static func showsUpdates(_ app: AppState) -> Bool {
+        app.pendingUpdates != nil && app.phase == .signedIn && app.isApproved
+            && (!app.needsTerms || app.updatesBeforeTerms)
     }
 }
 

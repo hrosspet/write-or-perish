@@ -173,6 +173,17 @@ class AppState(
     val pendingUpdates = MutableStateFlow<UpdatesPayload?>(null)
     private var updatesFetched = false
 
+    /**
+     * The sheet holds changelog sections asked for before the terms (A.226):
+     * it shows over the Terms screen, which is there when it closes.
+     */
+    val updatesBeforeTerms = MutableStateFlow(false)
+    private var changelogBeforeTermsFetched = false
+
+    /** Sections shown before the terms this launch: the ask after them leaves them out. */
+    @Volatile
+    private var changelogShownBeforeTerms: Set<String> = emptySet()
+
     /** Debug builds: do not fetch the updates at launch (screenshots). */
     @Volatile
     var skipUpdates = false
@@ -373,19 +384,61 @@ class AppState(
         }
     }
 
-    /** Once per launch, when approved, let in and the terms are current: `GET /api/updates`. */
+    /**
+     * Once per launch, when approved, let in and the terms are current: `GET /api/updates`.
+     * Before the terms, the changelog only ([fetchChangelogBeforeTerms]).
+     */
     fun fetchUpdatesIfNeeded() {
         val user = _user.value ?: return
-        if (!user.approved || user.notLetIn || !user.termsUpToDate || updatesFetched || skipUpdates) return
+        if (!user.approved || user.notLetIn || updatesFetched || skipUpdates) return
+        if (!user.termsUpToDate) {
+            fetchChangelogBeforeTerms(user)
+            return
+        }
         updatesFetched = true
         scope.launch {
-            val payload = try {
+            val fetched = try {
                 api.get(ApiPath.UPDATES, read = UpdatesPayload::from)
             } catch (_: ApiError) {
                 return@launch
             }
-            if (!payload.isEmpty) pendingUpdates.value = payload
+            val shown = changelogShownBeforeTerms
+            val payload = fetched.copy(changelog = fetched.changelog.filterNot { it.id in shown })
+            if (!payload.isEmpty) {
+                updatesBeforeTerms.value = false
+                pendingUpdates.value = payload
+            }
         }
+    }
+
+    /**
+     * Before the terms (A.226; Peter, 2026-12-21; the web's `useSessionUpdates`):
+     * once per launch, the unread changelog sections, shown in the Updates sheet
+     * over the Terms screen, so an announcement that explains new terms comes
+     * first. Only the changelog: notifications and polls wait for the terms (a
+     * poll's "Draft with AI" is a model call). Not for a blocked account.
+     */
+    private fun fetchChangelogBeforeTerms(user: CurrentUser) {
+        if (user.accountBlocked || changelogBeforeTermsFetched) return
+        changelogBeforeTermsFetched = true
+        scope.launch {
+            val fetched = try {
+                api.get(ApiPath.UPDATES, read = UpdatesPayload::from)
+            } catch (_: ApiError) {
+                return@launch
+            }
+            // Accepted meanwhile: the ask after the terms has everything.
+            if (!needsTerms || updatesFetched || fetched.changelog.isEmpty()) return@launch
+            changelogShownBeforeTerms = fetched.changelog.map { it.id }.toSet()
+            updatesBeforeTerms.value = true
+            pendingUpdates.value = UpdatesPayload(changelog = fetched.changelog)
+        }
+    }
+
+    /** The Updates sheet closed, however: before the terms, the Terms screen is what is left. */
+    fun updatesClosed() {
+        pendingUpdates.value = null
+        updatesBeforeTerms.value = false
     }
 
     private fun openLandingIfReady() {
@@ -513,6 +566,8 @@ class AppState(
         pendingLandingPath = landing
         _phase.value = Phase.Launching
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         loadUser()
     }
 
@@ -617,7 +672,10 @@ class AppState(
         sharedLink.value = null
         stacksBeforeProcessEnded = null
         pendingUpdates.value = null
+        updatesBeforeTerms.value = false
         updatesFetched = false
+        changelogBeforeTermsFetched = false
+        changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
         profileWatcher.stop()
         router.reset()

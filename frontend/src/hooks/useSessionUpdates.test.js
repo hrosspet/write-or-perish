@@ -7,7 +7,9 @@ jest.mock('../api', () => ({
 }));
 
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { useSessionUpdates, skipUpdatesOnce, QUIET_FLAG } from './useSessionUpdates';
+import {
+  useSessionUpdates, skipUpdatesOnce, QUIET_FLAG, BEFORE_TERMS_TIMEOUT_MS,
+} from './useSessionUpdates';
 
 const READY = { id: 1, approved: true, terms_up_to_date: true };
 const UNREAD = {
@@ -69,12 +71,143 @@ test('nothing unread opens nothing', async () => {
   expect(result.current[0]).toBeNull();
 });
 
-test('waits for an approved user with current terms', async () => {
-  const { rerender } = renderAt('/', null);
+test('waits for an approved user with current terms (no changelog unread before them)', async () => {
+  mockGet.mockResolvedValue({ data: { changelog: [], notifications: [], polls: [] } });
+  const { result, rerender } = renderAt('/', null);
+  expect(result.current[2]).toBe(false);
   rerender({ u: { ...READY, terms_up_to_date: false }, path: '/' });
-  expect(mockGet).not.toHaveBeenCalled();
-  rerender({ u: READY, path: '/' });
+  // Before the terms: one ask, for the changelog only (A.226).
   expect(mockGet).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(result.current[2]).toBe(false));
+  expect(result.current[0]).toBeNull();
+  mockGet.mockResolvedValue({ data: UNREAD });
+  rerender({ u: READY, path: '/' });
+  expect(mockGet).toHaveBeenCalledTimes(2);
+  expect(mockGet).toHaveBeenLastCalledWith('/updates');
+  await waitFor(() => expect(result.current[0]).toEqual(UNREAD));
+});
+
+// A.226 (Peter, 2026-12-21): the changelog before the terms.
+const NOT_ACCEPTED = { ...READY, terms_up_to_date: false };
+const BETA = { id: 'beta', title: 'Loore enters its Beta', date: '2026-12-21', body: 'Why the terms change.' };
+const OLDER = { id: 'older', title: 'Something older', date: '2026-12-01', body: 'Text.' };
+const EVERYTHING = {
+  changelog: [BETA, OLDER],
+  notifications: [{ id: 7, type: 'profile_ready', title: 'Profile updated' }],
+  polls: [{ id: 3, question: "What's one thing you wish Loore did?" }],
+};
+
+describe('before the terms', () => {
+  test('asks once, waits until answered, keeps only the changelog', async () => {
+    mockGet.mockResolvedValue({ data: EVERYTHING });
+    const { result, rerender } = renderAt('/log', NOT_ACCEPTED);
+    // Due from the first render: no terms dialog for a moment before it.
+    expect(result.current[2]).toBe(true);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(mockGet.mock.calls[0][0]).toBe('/updates');
+    await waitFor(() => expect(result.current[2]).toBe(false));
+    expect(result.current[0]).toEqual({
+      changelog: [BETA, OLDER], notifications: [], polls: [], beforeTerms: true,
+    });
+    // Moving about does not ask again.
+    rerender({ u: { ...NOT_ACCEPTED }, path: '/' });
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
+  test('after the terms, the usual ask leaves out what was shown before them', async () => {
+    mockGet.mockResolvedValue({ data: EVERYTHING });
+    const { result, rerender } = renderAt('/log', NOT_ACCEPTED);
+    await waitFor(() => expect(result.current[0]).not.toBeNull());
+    act(() => { result.current[1](); });
+    // "Later" on both: the server still has them unread.
+    rerender({ u: READY, path: '/log' });
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current[0]).toEqual({
+      changelog: [], notifications: EVERYTHING.notifications, polls: EVERYTHING.polls,
+    }));
+    expect(result.current[2]).toBe(false);
+  });
+
+  test('a section marked read is not shown again, and nothing else unread opens nothing', async () => {
+    mockGet.mockResolvedValueOnce({ data: { changelog: [BETA], notifications: [], polls: [] } });
+    const { result, rerender } = renderAt('/', NOT_ACCEPTED);
+    await waitFor(() => expect(result.current[0]).not.toBeNull());
+    act(() => { result.current[1](); });
+    // "Got it": the server no longer lists it.
+    mockGet.mockResolvedValueOnce({ data: { changelog: [], notifications: [], polls: [] } });
+    rerender({ u: READY, path: '/' });
+    await act(async () => {});
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(result.current[0]).toBeNull();
+  });
+
+  test('a section closed before the terms (Later, Escape) stays out of the ask after them', async () => {
+    mockGet.mockResolvedValueOnce({ data: { changelog: [BETA], notifications: [], polls: [] } });
+    const { result, rerender } = renderAt('/', NOT_ACCEPTED);
+    await waitFor(() => expect(result.current[0]).not.toBeNull());
+    act(() => { result.current[1](); });
+    mockGet.mockResolvedValueOnce({ data: { changelog: [BETA], notifications: [], polls: [] } });
+    rerender({ u: READY, path: '/' });
+    await act(async () => {});
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(result.current[0]).toBeNull();
+  });
+
+  test('no changelog unread: nothing before the terms', async () => {
+    mockGet.mockResolvedValue({ data: UNREAD });
+    const { result } = renderAt('/', NOT_ACCEPTED);
+    await waitFor(() => expect(result.current[2]).toBe(false));
+    expect(result.current[0]).toBeNull();
+  });
+
+  test('the ask takes longer than the limit: the terms without the changelog, a late answer changes nothing', async () => {
+    jest.useFakeTimers();
+    try {
+      let answer;
+      mockGet.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const { result } = renderAt('/', NOT_ACCEPTED);
+      expect(result.current[2]).toBe(true);
+      act(() => { jest.advanceTimersByTime(BEFORE_TERMS_TIMEOUT_MS - 1); });
+      expect(result.current[2]).toBe(true);
+      act(() => { jest.advanceTimersByTime(1); });
+      expect(result.current[2]).toBe(false);
+      expect(result.current[0]).toBeNull();
+      await act(async () => { answer({ data: EVERYTHING }); });
+      expect(result.current[0]).toBeNull();
+      expect(result.current[2]).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('the ask fails: the terms come without it', async () => {
+    mockGet.mockRejectedValue(new Error('offline'));
+    const { result } = renderAt('/', NOT_ACCEPTED);
+    expect(result.current[2]).toBe(true);
+    await waitFor(() => expect(result.current[2]).toBe(false));
+    expect(result.current[0]).toBeNull();
+  });
+
+  test.each([
+    ['not approved', { ...NOT_ACCEPTED, approved: false }],
+    ['blocked', { ...NOT_ACCEPTED, account_blocked: true }],
+  ])('%s: no ask, nothing to wait for', async (_, user) => {
+    const { result } = renderAt('/', user);
+    expect(result.current[2]).toBe(false);
+    await act(async () => {});
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  test.each(['/welcome', '/invitation/abc', '/confirm-account-deletion', '/account-restore', '/prepared-account'])(
+    'a session that starts on %s asks neither before the terms nor after them', async (path) => {
+      const { result, rerender } = renderAt(path, NOT_ACCEPTED);
+      await act(async () => {});
+      expect(result.current[2]).toBe(false);
+      rerender({ u: READY, path: '/' });
+      await act(async () => {});
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(result.current[0]).toBeNull();
+    });
 });
 
 test.each(['/confirm-account-deletion', '/account-restore'])(

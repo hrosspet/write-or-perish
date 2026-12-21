@@ -61,6 +61,7 @@ fun RootScreen(container: AppContainer) {
     val subscription by app.subscriptionBannerMessage.collectAsState()
     val web by app.router.presentedWeb.collectAsState()
     val pendingUpdates by app.pendingUpdates.collectAsState()
+    val beforeTerms by app.updatesBeforeTerms.collectAsState()
     val context = LocalContext.current
 
     LaunchedEffect(web) {
@@ -93,11 +94,12 @@ fun RootScreen(container: AppContainer) {
         }
         val terms = Gates.needsTerms(phase, user)
         if (terms) TermsScreen(app, onLink = { app.openLink(it) })
-        // The Updates sheet: once per launch, never over the Terms.
+        // The Updates sheet: once per launch. Over the Terms only with the changelog asked for
+        // before them (A.226): the announcement first, then the Terms screen, still underneath.
         val updates = pendingUpdates
-        if (updates != null && !terms && screen == Screen.TABS) {
+        if (updates != null && (!terms || beforeTerms) && screen == Screen.TABS) {
             val model = models.keep("updates/${System.identityHashCode(updates)}") { UpdatesModel(updates, app.api, models.scope) }
-            UpdatesSheet(app, model, onClose = { app.pendingUpdates.value = null })
+            UpdatesSheet(app, model, onClose = app::updatesClosed)
         }
         BottomNotices(
             toasts = toasts,

@@ -405,7 +405,11 @@ function PollItem({ poll, onDone }) {
   );
 }
 
-function UpdatesModal({ data, onClose }) {
+// overTerms (A.226): shown before the terms dialog, in its place, so it
+// stands over everything the dialog would cover (the navigation bar sits
+// above the usual 1000), and its backdrop stays until the dialog takes
+// over, also for the moment after the last item is done.
+function UpdatesModal({ data, onClose, overTerms = false }) {
   const isMobile = useIsMobile();
   // Real visible height: iOS Safari's `vh` pretends the collapsing
   // toolbars don't exist, so a vh-sized card overflows the screen and
@@ -436,7 +440,8 @@ function UpdatesModal({ data, onClose }) {
     if (remaining === 0) onClose();
   }, [remaining, onClose]);
 
-  if (remaining === 0) return null;
+  const overlay = overTerms ? { ...overlayStyle, zIndex: 10000 } : overlayStyle;
+  if (remaining === 0) return overTerms ? <div style={overlay} /> : null;
 
   const removeFrom = (setter) => (id, key) =>
     setter((items) => items.filter((item) => item[key] !== id));
@@ -458,7 +463,7 @@ function UpdatesModal({ data, onClose }) {
   return (
     <div
       style={{
-        ...overlayStyle,
+        ...overlay,
         padding: isMobile ? "36px 12px" : "12px",
         boxSizing: "border-box",
       }}

@@ -32,10 +32,35 @@ export function skipUpdatesOnce() {
 
 const storage = (fn) => { try { return fn(window.sessionStorage); } catch (e) { return null; } };
 
+// How long the ask before the terms may take before the terms show
+// without it (A.226): until it answers, a plain cover stands where the
+// terms dialog would be.
+export const BEFORE_TERMS_TIMEOUT_MS = 10000;
+
+// An account that gets the terms dialog (App's showTerms), approved: it
+// is asked once for unread changelog sections before the dialog (A.226).
+function asksBeforeTerms(user) {
+  return !!(user && user.approved && !user.terms_up_to_date
+    && !user.account_blocked);
+}
+
 /**
  * The dev-update channel (#207): once per session, after terms are
- * settled, ask what's unread. Returns [updates, clearUpdates]; updates
- * stays null when nothing is unread, and then no modal is shown.
+ * settled, ask what's unread. Returns [updates, clearUpdates,
+ * waitingBeforeTerms]; updates stays null when nothing is unread, and
+ * then no modal is shown.
+ *
+ * Before the terms (A.226; Peter, 2026-12-21): an approved account whose
+ * terms are not current is asked once per session for its unread
+ * changelog sections, so an announcement that explains new terms comes
+ * before them. Only the changelog: notifications and polls wait for the
+ * terms (a poll's "Draft with AI" is a model call). updates then carries
+ * `beforeTerms: true`, and App shows it in place of the terms dialog,
+ * which follows when it closes. waitingBeforeTerms is true while that ask
+ * is due or running, so App shows neither dialog for a moment rather than
+ * the terms and then the changelog over them. A section shown before the
+ * terms is not shown again in this session's ask after them, whatever
+ * button closed it ("Later" brings it back at a later visit).
  *
  * A session that starts on /welcome doesn't ask at all (#392): not on
  * /welcome, and not on the next page either, since that is where
@@ -50,6 +75,10 @@ export function useSessionUpdates(user, pathname) {
   const [updates, setUpdates] = useState(null);
   const asked = useRef(false);
   const started = useRef(false);
+  // The ask before the terms: made (or decided against) once per session.
+  const askedBeforeTerms = useRef(false);
+  const [beforeTermsDone, setBeforeTermsDone] = useState(false);
+  const shownBeforeTerms = useRef([]);
 
   useEffect(() => {
     if (!started.current) {
@@ -63,18 +92,57 @@ export function useSessionUpdates(user, pathname) {
         storage((s) => s.removeItem(QUIET_FLAG));
       }
     }
+    if (asksBeforeTerms(user)) {
+      if (askedBeforeTerms.current) return;
+      askedBeforeTerms.current = true;
+      // A quiet session, /welcome or a letter's page: no ask, before the
+      // terms or after them, as before (#392).
+      if (asked.current || pathname === WELCOME_PATH || isLetterPath(pathname)) {
+        asked.current = true;
+        setBeforeTermsDone(true);
+        return;
+      }
+      // Past the limit the terms show; an answer after it changes nothing
+      // (the ask after the terms then has the changelog too).
+      let expired = false;
+      const limit = setTimeout(() => {
+        expired = true;
+        setBeforeTermsDone(true);
+      }, BEFORE_TERMS_TIMEOUT_MS);
+      api.get('/updates', { timeout: BEFORE_TERMS_TIMEOUT_MS }).then((res) => {
+        clearTimeout(limit);
+        if (expired) return;
+        const changelog = (res.data && res.data.changelog) || [];
+        // Answered after the terms were accepted some other way: the ask
+        // after them has the whole picture.
+        if (changelog.length > 0 && !asked.current) {
+          shownBeforeTerms.current = changelog.map((s) => s.id);
+          setUpdates({
+            changelog, notifications: [], polls: [], beforeTerms: true,
+          });
+        }
+        setBeforeTermsDone(true);
+      }).catch(() => {
+        clearTimeout(limit);
+        setBeforeTermsDone(true);
+      });
+      return;
+    }
     if (!user || !user.approved || !user.terms_up_to_date) return;
     if (asked.current) return;
     asked.current = true;
     if (pathname === WELCOME_PATH || isLetterPath(pathname)) return;
     api.get('/updates').then((res) => {
       const d = res.data || {};
-      const count = (d.changelog?.length || 0) +
+      const changelog = (d.changelog || []).filter(
+        (s) => !shownBeforeTerms.current.includes(s.id));
+      const count = changelog.length +
         (d.notifications?.length || 0) + (d.polls?.length || 0);
-      if (count > 0) setUpdates(d);
+      if (count > 0) setUpdates({ ...d, changelog });
     }).catch(() => {});
   }, [user, pathname]);
 
   const clearUpdates = useCallback(() => setUpdates(null), []);
-  return [updates, clearUpdates];
+  const waitingBeforeTerms = asksBeforeTerms(user) && !beforeTermsDone;
+  return [updates, clearUpdates, waitingBeforeTerms];
 }
