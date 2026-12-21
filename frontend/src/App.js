@@ -8,7 +8,6 @@ import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
-import TermsPage from "./pages/TermsPage";
 import ClipperPrivacyPage from "./pages/ClipperPrivacyPage";
 import { CLIPPER_PRIVACY_PATH } from "./utils/clipperConnect";
 import PricingPage from "./pages/PricingPage";
@@ -30,6 +29,7 @@ import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./com
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
+import LegalPage, { LEGAL_PATHS } from "./pages/LegalPage";
 import AlphaThankYouPage from "./pages/AlphaThankYouPage";
 import WelcomePage from "./pages/WelcomePage";
 import FirstReflectionPage from "./pages/FirstReflectionPage";
@@ -145,6 +145,12 @@ function AtRoute() {
   return <PublicSharePage usernameOverride={username} />;
 }
 
+// Pages the Terms dialog stays off (#440): the legal pages, and the
+// signed-out pages of an account deletion (#269).
+export const TERMS_DIALOG_EXEMPT_PATHS = [
+  ...LEGAL_PATHS, "/confirm-account-deletion", "/account-deleted", "/account-restore",
+];
+
 function RootRoute() {
   const { user, loading } = useUser();
   if (loading) return null;
@@ -244,10 +250,11 @@ function App() {
     );
   }
 
-  // The terms and the privacy text: a public page for everyone, with no
-  // navigation bar and no acceptance dialog over it.
-  if (pathname === '/terms' || pathname === '/privacy') {
-    return <TermsPage />;
+  // The Terms and the Privacy Policy (#440): public pages for everyone,
+  // with no navigation bar and no acceptance dialog over them (the
+  // dialog's links open them in a new tab, to be read before agreeing).
+  if (LEGAL_PATHS.includes(pathname)) {
+    return <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} />;
   }
 
   // The Loore Clipper's privacy page (its Chrome Web Store listing links
@@ -275,7 +282,7 @@ function App() {
   if (noSubscription) {
     return (
       <>
-        {showTerms && (
+        {showTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
           <TermsModal
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
@@ -351,8 +358,11 @@ function App() {
         <SearchModal scope={searchScope} onClose={() => setShowSearch(false)} onOpenNode={openThread} />
       )}
 
-      {/* Render the Terms Modal if the user hasn't accepted the terms yet */}
-      {showTerms && (
+      {/* Render the Terms Modal if the user hasn't accepted the terms yet.
+          Not over the pages of an account deletion started from the dialog
+          (#440), so a person who doesn't accept can confirm it from the
+          emailed link (/terms and /privacy are rendered above). */}
+      {showTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });

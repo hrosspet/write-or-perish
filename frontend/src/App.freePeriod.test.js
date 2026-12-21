@@ -317,7 +317,7 @@ test('no notice before the last three days', () => {
 
 test('before the start the public terms and privacy pages open; the clipper Connect page does not', () => {
   mockUser = held();
-  for (const [path, heading] of [['/terms', 'Terms & Conditions'], ['/privacy', 'Privacy']]) {
+  for (const [path, heading] of [['/terms', 'Terms of Service'], ['/privacy', 'Privacy Policy']]) {
     const { unmount } = renderAt(path);
     expect(dialog()).toBeNull();
     expect(screen.getByRole('heading', { level: 1, name: heading })).toBeInTheDocument();

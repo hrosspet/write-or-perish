@@ -145,8 +145,8 @@ enum AppRoute: Hashable, Sendable {
         case ("confirm-account-deletion", 1): return .confirmAccountDeletion(token: query["token"])
         case ("beta-thank-you", 1), ("alpha-thank-you", 1): return .waitlist
         case ("landing", 1), ("vision", 1), ("why-loore", 1), ("how-to", 1), ("terms", 1), ("privacy", 1):
-            // The terms and the privacy text are a public web page, as the
-            // About pages (the sign-in screen's "Terms & privacy").
+            // The Terms and the Privacy Policy are public web pages, as the
+            // About pages (the sign-in screen's "Terms" and "Privacy", #440).
             return .webPage(path: "/" + first)
         case ("login", 1): return .home
         default:

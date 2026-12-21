@@ -37,7 +37,7 @@ from backend.tests.test_free_period_gate import (  # noqa: F401
 QUESTION_START = "What brought you here, at this point in your life?"
 
 
-TERMS = "2.0"   # routes/terms.CURRENT_TERMS_VERSION
+TERMS = "3.0"   # routes/terms.CURRENT_TERMS_VERSION
 
 
 @pytest.fixture

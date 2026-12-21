@@ -362,5 +362,6 @@ def test_the_new_routes_of_merge_train_2(real_app):
     assert ApiToken.query.filter_by(
         user_id=mara.id, made_by_connect=True).count() == 0
     # The terms API stays open: accepting the terms (the only terms route).
-    r = c.post("/api/terms/accept", json={})
+    from backend.routes.terms import CURRENT_TERMS_VERSION
+    r = c.post("/api/terms/accept", json={"version": CURRENT_TERMS_VERSION})
     assert r.status_code == 200, r.get_json()
