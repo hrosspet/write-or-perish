@@ -1572,7 +1572,8 @@ class TestReadOnlyModels:
         assert not cfg.get("read") and not cfg.get("deprecated")
         openai_ids = [k for k, c in Config.SUPPORTED_MODELS.items()
                       if c.get("provider") == "openai"]
-        assert openai_ids[0] == "gpt-6.2-astra"
+        # GPT-6.3 Astra heads the list since 2026-12-21 (Peter).
+        assert openai_ids[:2] == ["gpt-6.3-astra", "gpt-6.2-astra"]
         old = Config.SUPPORTED_MODELS["gpt-6-astra"]
         assert old["deprecated"] and not old.get("featured")
         assert old["replaced_by"] == "gpt-6.2-astra"
@@ -1592,7 +1593,8 @@ class TestReadOnlyModels:
             1_050_000, 922_000)
         openai_ids = [k for k, c in Config.SUPPORTED_MODELS.items()
                       if c.get("provider") == "openai"]
-        assert openai_ids[:2] == ["gpt-6.2-astra", "gpt-6.2-sol"]
+        assert openai_ids[:3] == [
+            "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]
         old = Config.SUPPORTED_MODELS["gpt-6-sol"]
         assert old["deprecated"] and old["replaced_by"] == "gpt-6.2-sol"
 
@@ -3134,10 +3136,11 @@ class TestGpt6AstraAndSolRetired:
             assert app_shipped.config["SUPPORTED_MODELS"][luna]["read"], luna
         assert (models["gpt-5.6-luna"]["read"],
                 models["gpt-5.6-luna"]["glean_name"]) == (True, "Luna")
-        # The short list's OpenAI model is GPT-6.2 Astra alone.
+        # The short list's OpenAI models: GPT-6.2 Astra and, since
+        # 2026-12-21 (Peter), GPT-6.3 Astra before it.
         assert [m for m, cfg in models.items()
                 if cfg["featured"] and cfg["provider"] == "openai"] == [
-            "gpt-6.2-astra"]
+            "gpt-6.3-astra", "gpt-6.2-astra"]
         # A retired model can't be saved any more; the saved one stays.
         for retired, _ in RETIRED_TO_6_2:
             assert client.put("/api/dashboard/user", json={

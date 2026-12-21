@@ -498,6 +498,7 @@ def test_the_flag_marks_exactly_the_gpt_5_6_and_later_models():
     takes = sorted(m for m, cfg in Config.SUPPORTED_MODELS.items()
                    if takes_prompt_cache_options(cfg))
     assert takes == sorted([
+        "gpt-6.3-astra",
         "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra",
         "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-luna"])
     for model_id in takes:

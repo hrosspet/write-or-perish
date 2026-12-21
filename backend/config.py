@@ -980,8 +980,8 @@ class Config:
     # Sources:
     #   Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
     #   OpenAI:    https://developers.openai.com/api/docs/pricing
-    PRICING_VERSION = "11"
-    PRICING_UPDATED_AT = "2026-11-24"
+    PRICING_VERSION = "12"
+    PRICING_UPDATED_AT = "2026-12-21"
 
     # Supported models configuration (single source of truth for all model metadata)
     #
@@ -1057,6 +1057,41 @@ class Config:
     # The picker's full list follows this dict's order: newest first
     # within each provider.
     SUPPORTED_MODELS = {
+        "gpt-6.3-astra": {
+            # ASSUMED o200k, as for gpt-6.2-astra: OpenAI names no
+            # tokenizer. Only selects the cap-check prior until the user's
+            # first chunk is measured.
+            "tokenizer_family": "o200k",
+            "provider": "openai",
+            # The model page lists low, medium, high, xhigh and max.
+            "lowest_effort": "low",
+            "api_model": "gpt-6.3-astra",
+            # OpenAI's diagnostics guide: "GPT-5.6 and later".
+            "cache_diagnostics": True,
+            # Model page (2026-12-21): 1.05M window, 922k max input, 128k
+            # max output. Loore sends no effort on a live call.
+            "max_input_tokens": 922000,
+            "display_name": "GPT-6.3 Astra",
+            # Added at Peter's request (2026-12-21: "add Astra 6.3 and
+            # Opus 5.6 to the list of available models"); featured beside
+            # GPT-6.2 Astra. An offer only: OpenAI's chat default
+            # (CHAT_MODEL_OPENAI) stays GPT-6.2 Astra, which stays active,
+            # and no saved choice moves.
+            "featured": True,
+            "context_window": 1050000,
+            # Verified 2026-12-21 on the OpenAI pricing + model pages, the
+            # same as gpt-6.2-astra: $8.00 / $40.00, cached input $0.40
+            # (0.05x), 30-minute cache writes $10.00 (the default 1.25x;
+            # Loore sets no 12-hour ttl); >272k input: $16.00 / $60.00,
+            # cached $0.80, writes $20.00 (2x input and cache, 1.5x output
+            # for the whole request); batch half.
+            "input_price_per_mtok": 8.00,
+            "output_price_per_mtok": 40.00,
+            "cached_input_multiplier": 0.05,
+            "long_context_threshold": 272000,
+            "long_context_input_multiplier": 2.0,
+            "long_context_output_multiplier": 1.5,
+        },
         "gpt-6.2-astra": {
             # ASSUMED o200k, as for gpt-6-sol: OpenAI names no tokenizer.
             # Only selects the cap-check prior until the user's first chunk
@@ -1398,6 +1433,29 @@ class Config:
             "input_price_per_mtok": 3.00,
             "output_price_per_mtok": 15.00,
             "deprecated": True,
+        },
+        "claude-opus-5.6": {
+            "tokenizer_family": "claude_new",
+            "provider": "anthropic",
+            # Effort: low, medium (the default), high, xhigh, max.
+            "lowest_effort": "low",
+            "api_model": "claude-opus-5-6",
+            "display_name": "Opus 5.6",
+            # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
+            # featured beside Opus 5.5. An offer only: Anthropic's chat
+            # default (CHAT_MODEL_ANTHROPIC) and LLM_NAME stay as they
+            # are, Opus 5.5 stays active, and no saved choice moves.
+            # Requests are the same as Opus 5.5's (no thinking setting,
+            # no forced tool choice, no sampling parameters, no thinking
+            # blocks sent back).
+            "featured": True,
+            "context_window": 1000000,
+            # Verified 2026-12-21 on the Anthropic model page, the same as
+            # Opus 5.5: $4/$20, 5m cache writes $5 (the standard 1.25x),
+            # cache hits $0.20 (0.05x), batch 50%, 128k max output.
+            "input_price_per_mtok": 4.00,
+            "output_price_per_mtok": 20.00,
+            "cache_read_multiplier": 0.05,
         },
         "claude-opus-5.5": {
             "tokenizer_family": "claude_new",
