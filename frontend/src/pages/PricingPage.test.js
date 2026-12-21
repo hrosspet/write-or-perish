@@ -32,6 +32,7 @@ const ANSWER = {
   currency: 'usd',
   levels: [{ level: 'standard', amount_cents: 3000 },
     { level: 'supporter', amount_cents: 9900 }],
+  reduced_amount_cents: 1500,
   free_days: 14,
   contact_email: 'info@loore.org',
   letters: true,
@@ -418,26 +419,50 @@ test('three cards: Reduced first, then Standard, then Supporter', async () => {
   expect(cardOrder(container)).toEqual(['Reduced', 'Standard', 'Supporter']);
 });
 
-test('the Reduced card: its words, a mail link, no price figure, no button', async () => {
+test('the Reduced card: built as the others, with its amount, a checklist and a mail link, no button', async () => {
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
   const card = screen.getByRole('region', { name: 'Reduced' });
   expect(card).toHaveTextContent('The same Loore as Standard, with the same limits.');
-  expect(card).toHaveTextContent(
-    'Loore exists to help people find and realise their own potential, and that should not depend on what you can afford. If the Standard price is too much for you, '
-    + 'write to us and we send you a code for a reduced price. No proof needed.');
+  expect(screen.getByTestId('pricing-price-reduced').textContent).toBe(`${usd(15)} / month`);
+  expect(card).toHaveTextContent('plus tax where it applies');
+  const items = within(screen.getByTestId('pricing-list-reduced')).getAllByRole('listitem');
+  expect(items.map((li) => li.textContent)).toEqual([
+    'Loore exists to help people find and realise their own potential',
+    'That should not depend on what you can afford',
+    'If the Standard price is too much for you, write to us for a code',
+    'No proof needed',
+  ]);
   expect(within(card).getByRole('link', { name: 'write to us' }))
     .toHaveAttribute('href', 'mailto:info@loore.org');
-  expect(card.textContent).not.toMatch(/\d|\$|€|\/ month|plus tax/);
   expect(within(card).queryByRole('button')).toBeNull();
+});
+
+test('no "US" before the dollar sign on any card', async () => {
+  mockAnswer = ok(ANSWER);
+  const { container } = page();
+  await screen.findByRole('heading', { level: 1, name: 'Pricing' });
+  ['reduced', 'standard', 'supporter'].forEach((level) => {
+    expect(screen.getByTestId(`pricing-price-${level}`).textContent).not.toMatch(/US/);
+  });
+  expect(container).toHaveTextContent(`${usd(15)} / month`);
+});
+
+test('the Reduced card from a server without its amount: no amount row', async () => {
+  const { reduced_amount_cents: omitted, ...older } = ANSWER;
+  mockAnswer = ok(older);
+  await act(async () => { page(); });
+  const card = screen.getByRole('region', { name: 'Reduced' });
   expect(screen.queryByTestId('pricing-price-reduced')).toBeNull();
+  expect(card).not.toHaveTextContent('plus tax');
+  expect(within(card).getAllByRole('listitem')).toHaveLength(4);
 });
 
 test('the Reduced card without a contact address: plain words, no link', async () => {
   mockAnswer = ok({ ...ANSWER, contact_email: null });
   await act(async () => { page(); });
   const card = screen.getByRole('region', { name: 'Reduced' });
-  expect(card).toHaveTextContent('If the Standard price is too much for you, write to us and we send you');
+  expect(card).toHaveTextContent('If the Standard price is too much for you, write to us for a code');
   expect(within(card).queryByRole('link')).toBeNull();
 });
 

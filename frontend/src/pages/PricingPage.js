@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { LinkPreviews } from '../components/cohort/LinkPreviews';
-import { LEVEL_CHANGES_TEXT, LEVEL_NAMES, formatPrice } from '../utils/subscription';
+import { LEVEL_CHANGES_TEXT, LEVEL_NAMES } from '../utils/subscription';
 import {
   LOAD_FAILED, MODELS_ITEM, MONTHLY_LIMIT_TEXT, PAGE_TITLE, PAYING_HEADING,
-  PRICES_MAY_CHANGE_TEXT, PRICE_PER_MONTH, REDUCED_AFTER, REDUCED_BEFORE, REDUCED_LINE,
-  REDUCED_LINK, REDUCED_NAME, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
+  PRICES_MAY_CHANGE_TEXT, PRICE_PER_MONTH, REDUCED_ITEMS, REDUCED_LINE,
+  REDUCED_NAME, formatCardPrice, TAX_NOTE, VISION_PATH, fetchPricing, freeDaysItem, itemText, levelCard,
   ownFreeDays, payingText, readPricing,
 } from '../utils/pricing';
 
@@ -132,10 +132,9 @@ const reducedCardStyle = {
 
 const reducedNameStyle = { ...levelNameStyle, color: 'var(--text-secondary)' };
 
-const reducedBodyStyle = {
-  fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.95rem',
-  lineHeight: 1.6, color: 'var(--text-secondary)', margin: 0,
-};
+// The amount, the tax note and the items in muted tones.
+const reducedAmountStyle = { ...amountStyle, color: 'var(--text-secondary)' };
+const reducedItemStyle = { ...itemStyle, color: 'var(--text-secondary)' };
 
 const reducedLinkStyle = { ...linkStyleBase(), color: 'var(--text-secondary)' };
 
@@ -169,9 +168,10 @@ function linkStyleBase() {
 
 const linkStyle = { ...linkStyleBase(), color: 'var(--accent)' };
 
-function Check() {
+function Check({ muted = false }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 14 14" style={checkStyle}
+    <svg width="14" height="14" viewBox="0 0 14 14"
+      style={muted ? { ...checkStyle, color: 'var(--text-secondary)' } : checkStyle}
       aria-hidden="true" focusable="false">
       <path d="M2.5 7.4l3 3L11.5 3.8" fill="none" stroke="currentColor"
         strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -240,7 +240,7 @@ function LevelCard({ level, amountCents, currency, first }) {
       </h2>
       <p className="loore-pricing-line" style={lineStyle}>{line}</p>
       <p className="loore-pricing-price" style={priceStyle} data-testid={`pricing-price-${level}`}>
-        <span style={amountStyle}>{formatPrice(amountCents, currency)}</span>
+        <span style={amountStyle}>{formatCardPrice(amountCents, currency)}</span>
         <span style={perMonthStyle}>{PRICE_PER_MONTH}</span>
       </p>
       <p className="loore-pricing-tax" style={taxStyle}>{TAX_NOTE}</p>
@@ -257,9 +257,11 @@ function LevelCard({ level, amountCents, currency, first }) {
   );
 }
 
-// Reduced: the first card. No amount and no button; the contact address
-// (the server's) opens a mail to ask for a code, plain words without it.
-function ReducedCard({ contact }) {
+// Reduced: the first card, built as the others and paler. No button; the
+// contact address (the server's) opens a mail to ask for a code, plain
+// words without it. Without an amount (an older server) no amount row.
+function ReducedCard({ contact, amountCents, currency }) {
+  const hasAmount = amountCents > 0;
   return (
     <section className="loore-pricing-card loore-pricing-card--reduced"
       style={reducedCardStyle} aria-labelledby="pricing-reduced"
@@ -268,13 +270,36 @@ function ReducedCard({ contact }) {
         {REDUCED_NAME}
       </h2>
       <p className="loore-pricing-line" style={lineStyle}>{REDUCED_LINE}</p>
-      <p className="loore-pricing-reduced-body" style={reducedBodyStyle}>
-        {REDUCED_BEFORE}
-        {contact
-          ? <a href={`mailto:${contact}`} style={reducedLinkStyle}>{REDUCED_LINK}</a>
-          : REDUCED_LINK}
-        {REDUCED_AFTER}
-      </p>
+      {hasAmount && (
+        <>
+          <p className="loore-pricing-price" style={priceStyle}
+            data-testid="pricing-price-reduced">
+            <span style={reducedAmountStyle}>{formatCardPrice(amountCents, currency)}</span>
+            <span style={perMonthStyle}>{PRICE_PER_MONTH}</span>
+          </p>
+          <p className="loore-pricing-tax" style={taxStyle}>{TAX_NOTE}</p>
+        </>
+      )}
+      <ul className={hasAmount ? 'loore-pricing-list loore-pricing-list--from-lead'
+        : 'loore-pricing-list loore-pricing-list--no-amount'}
+      style={listStyle} data-testid="pricing-list-reduced">
+        {REDUCED_ITEMS.map((item) => (
+          <li key={typeof item === 'string' ? item : item.link} style={reducedItemStyle}>
+            <Check muted />
+            <span>
+              {typeof item === 'string' ? item : (
+                <>
+                  {item.before}
+                  {contact
+                    ? <a href={`mailto:${contact}`} style={reducedLinkStyle}>{item.link}</a>
+                    : item.link}
+                  {item.after}
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -288,7 +313,8 @@ function Prices({ pricing, ownDays }) {
     <>
       <LinkPreviews scope=".loore-pricing-levels" notes={notes}>
         <div className="loore-pricing-levels" data-count={pricing.levels.length + 1}>
-          <ReducedCard contact={pricing.contact} />
+          <ReducedCard contact={pricing.contact} amountCents={pricing.reducedAmountCents}
+            currency={pricing.currency} />
           {pricing.levels.map((l) => (
             <LevelCard key={l.level} level={l.level} amountCents={l.amount_cents}
               currency={pricing.currency} first={free} />
