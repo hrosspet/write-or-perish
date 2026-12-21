@@ -157,20 +157,38 @@ class Config:
         os.environ.get("GLEAN_USER_IDS", "").replace(" ", "").split(",")
         if x
     }
-    # The read model a glean runs on by default, one setting per provider
+    # The read model a glean runs on by default for an account that did
+    # not answer "keep to one provider" (an account that did gets
+    # GLEAN_MODEL_<PROVIDER>_ONLY below), one setting per provider
     # of the user's chat model (llm_nodes.glean_provider). During Glean's
     # testing both default to GPT-5.6 Luna, also for Anthropic users: it
     # is the best model for Glean so far (Peter, 2026-10-14; Haiku 5.5 is
     # among the models still to be tested). The per-provider settings
     # stay, so each provider can get its own default again without a code
-    # change. The user may pick another read model, another provider's
-    # too, in the Glean picker (Peter, 2026-10-09). Each must be an
-    # active "read" model, of any provider (checked at boot,
-    # validate_default_model).
+    # change. Each must be an active "read" model, of any provider
+    # (checked at boot, validate_default_model). Who may pick which model
+    # in the Glean picker: utils/glean.glean_choices (Peter, 2026-12-21:
+    # an admin every read model, everyone else Luna or Haiku).
     GLEAN_MODEL_ANTHROPIC = (os.environ.get("GLEAN_MODEL_ANTHROPIC")
                              or "gpt-5.6-luna")
     GLEAN_MODEL_OPENAI = (os.environ.get("GLEAN_MODEL_OPENAI")
                           or "gpt-5.6-luna")
+    # The default Glean model of an account that answered the
+    # both-providers question with "keep to one" (Peter, 2026-12-21: "We
+    # should make Haiku the Glean default model for users who want only
+    # Ant"), one per provider it keeps to: Haiku 5.5 for Anthropic,
+    # GPT-5.6 Luna for OpenAI. The two are also the choices of everyone
+    # who is not an admin, such an account too, labelled "Haiku" and
+    # "Luna" (utils/glean.glean_choices; Peter, 2026-12-21: "they should
+    # still be able to select Luna - that's their own choice"). An account
+    # that never answered, or answered "both", keeps GLEAN_MODEL_ANTHROPIC
+    # / GLEAN_MODEL_OPENAI above as its default. Each must be an active
+    # "read" model of its own provider (checked at boot,
+    # validate_default_model).
+    GLEAN_MODEL_ANTHROPIC_ONLY = (
+        os.environ.get("GLEAN_MODEL_ANTHROPIC_ONLY") or "claude-haiku-5.5")
+    GLEAN_MODEL_OPENAI_ONLY = (
+        os.environ.get("GLEAN_MODEL_OPENAI_ONLY") or "gpt-5.6-luna")
     # News glean (experimental): a shared collector stores articles from
     # public RSS / Atom feeds (backend/news_feeds.py) and a "Glean news"
     # reads the last day of them against the user's profile and

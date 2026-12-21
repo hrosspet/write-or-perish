@@ -62,7 +62,7 @@ fun ModelPickerButton(
     val shape = RoundedCornerShape(topEnd = LooreRadius.control, bottomEnd = LooreRadius.control)
     Box {
         Text(
-            (if (loaded && models != null) current?.name ?: "" else "…") + "  ▾",
+            (if (loaded && models != null) current?.displayName(purpose) ?: "" else "…") + "  ▾",
             style = LooreType.button,
             color = c.textSecondary,
             maxLines = 1,
@@ -71,7 +71,7 @@ fun ModelPickerButton(
                 .border(1.dp, c.border, shape)
                 .clickable(enabled = !inactive, role = Role.DropdownList) { open = true }
                 .padding(vertical = 10.dp, horizontal = 14.dp)
-                .semantics { contentDescription = "${if (purpose == ModelPurpose.READ) "Model for Glean" else "Model"}: ${current?.name ?: ""}" }
+                .semantics { contentDescription = "${if (purpose == ModelPurpose.READ) "Model for Glean" else "Model"}: ${current?.displayName(purpose) ?: ""}" }
                 .testTag("thread.modelPicker"),
         )
         DropdownMenu(expanded = open, onDismissRequest = {
@@ -85,7 +85,7 @@ fun ModelPickerButton(
             }
             when (val options = ModelPickerOptions.make(models ?: emptyList(), selected, purpose, expanded)) {
                 is ModelPickerOptions.Flat -> {
-                    options.models.forEach { ModelRow(it, selected, ::pick) }
+                    options.models.forEach { ModelRow(it, selected, purpose, ::pick) }
                     if (options.more) {
                         DropdownMenuItem(
                             text = { Text("More models…", style = LooreType.sans(14f, FontWeight.Normal), color = c.textSecondary) },
@@ -96,7 +96,7 @@ fun ModelPickerButton(
                 is ModelPickerOptions.Grouped -> options.groups.forEach { group ->
                     Text(group.label, style = LooreType.serif(16f, FontWeight.Normal), color = c.accent,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                    group.models.forEach { ModelRow(it, selected, ::pick) }
+                    group.models.forEach { ModelRow(it, selected, purpose, ::pick) }
                 }
             }
         }
@@ -104,12 +104,12 @@ fun ModelPickerButton(
 }
 
 @Composable
-private fun ModelRow(model: ModelInfo, selected: String?, onPick: (ModelInfo) -> Unit) {
+private fun ModelRow(model: ModelInfo, selected: String?, purpose: ModelPurpose, onPick: (ModelInfo) -> Unit) {
     val c = Loore.colors
     DropdownMenuItem(
         text = {
             Text(
-                model.name + if (model.id == selected) "  ✓" else "",
+                model.displayName(purpose) + if (model.id == selected) "  ✓" else "",
                 style = LooreType.sans(14f, FontWeight.Normal),
                 color = if (model.id == selected) c.textPrimary else c.textSecondary,
             )

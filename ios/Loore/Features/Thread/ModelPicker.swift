@@ -59,7 +59,8 @@ enum ModelPickerOptions: Equatable {
 
 enum ModelPurpose { case chat, read }
 
-/// `GET /api/nodes/models`, fetched once per session and backend.
+/// `GET /api/nodes/models`, fetched once per session, backend and account: the
+/// Glean choices (`read`, `glean_name`) are the account's own (Peter, 2026-12-21).
 @MainActor
 @Observable
 final class ModelCatalog {
@@ -67,8 +68,8 @@ final class ModelCatalog {
     private(set) var models: [ModelInfo]?
     @ObservationIgnored private var loadedFor: String?
 
-    func load(_ api: APIClient) async {
-        let key = api.environment.rawValue
+    func load(_ api: APIClient, userId: Int? = nil) async {
+        let key = "\(api.environment.rawValue)#\(userId.map(String.init) ?? "")"
         if models != nil && loadedFor == key { return }
         if let answer: ModelsResponse = try? await api.get(APIPath.nodeModels) {
             models = answer.models
@@ -102,7 +103,7 @@ struct ModelPicker: View {
             open = true
         } label: {
             HStack(spacing: 10) {
-                Text(suggestionLoaded && models != nil ? (selected?.name ?? "") : "…")
+                Text(suggestionLoaded && models != nil ? (selected?.displayName(for: purpose) ?? "") : "…")
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(LooreColor.textMuted)
@@ -118,7 +119,7 @@ struct ModelPicker: View {
         .buttonStyle(.plain)
         .disabled(inactive)
         .opacity(inactive && suggestionLoaded ? 0.45 : 1)
-        .accessibilityLabel("\(purpose == .read ? "Model for Glean" : "Model"): \(selected?.name ?? "")")
+        .accessibilityLabel("\(purpose == .read ? "Model for Glean" : "Model"): \(selected?.displayName(for: purpose) ?? "")")
         .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
             list
                 .presentationCompactAdaptation(.popover)
@@ -176,7 +177,7 @@ struct ModelPicker: View {
             open = false
         } label: {
             HStack(spacing: 16) {
-                Text(model.name)
+                Text(model.displayName(for: purpose))
                 Spacer()
                 if model.id == selectedModel {
                     Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
@@ -194,7 +195,7 @@ struct ModelPicker: View {
     }
 
     private func loadSuggestion() async {
-        await catalog.load(app.api)
+        await catalog.load(app.api, userId: app.user?.id)
         let path = nodeId.map(APIPath.suggestedModel) ?? APIPath.defaultModel
         let query = purpose == .read ? [URLQueryItem(name: "purpose", value: "read")] : []
         let suggestion: SuggestedModel? = try? await app.api.get(path, query: query)

@@ -17,15 +17,22 @@ data class ModelInfo(
     /** "openai" | "anthropic" */
     val provider: String = "",
     val featured: Boolean = false,
+    /** This account's Glean choices (Peter, 2026-12-21: every read model for an admin, Luna and Haiku for everyone else). */
     val read: Boolean = false,
     val chat: Boolean = true,
+    /** The name the Glean picker shows ("Luna", "Haiku" for everyone but an admin); null from a server without it. */
+    val gleanName: String? = null,
 ) {
+    /** The name a picker of [purpose] shows (web `modelName`). */
+    fun displayName(purpose: ModelPurpose): String = if (purpose == ModelPurpose.READ) gleanName ?: name else name
+
     companion object {
         fun from(o: JsonObject): ModelInfo {
             val id = o.string("id") ?: throw IllegalArgumentException("model without id")
             return ModelInfo(
                 id = id, name = o.string("name", id), provider = o.string("provider", ""),
                 featured = o.bool("featured", false), read = o.bool("read", false), chat = o.bool("chat", true),
+                gleanName = o.string("glean_name"),
             )
         }
     }

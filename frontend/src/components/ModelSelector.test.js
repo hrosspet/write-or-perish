@@ -109,6 +109,32 @@ describe('ModelSelector', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('shows the Glean names the server gives, and the full names elsewhere', async () => {
+    // A person who is not an admin (Peter, 2026-12-21): the server flags
+    // Luna and Haiku alone as theirs and names them without versions.
+    const theirs = [
+      { id: 'gpt-6-astra', name: 'GPT-6 Astra', provider: 'openai', featured: true, read: false },
+      { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', provider: 'openai', featured: false, read: true, glean_name: 'Luna' },
+      { id: 'claude-haiku-5.5', name: 'Haiku 5.5', provider: 'anthropic', featured: false, read: true, chat: false, glean_name: 'Haiku' },
+      { id: 'claude-sonnet-5.5', name: 'Sonnet 5.5', provider: 'anthropic', featured: false, read: false, chat: false },
+    ];
+    api.get.mockImplementation((url) => Promise.resolve({
+      data: url === '/nodes/models' ? { models: theirs }
+        : { suggested_model: 'claude-haiku-5.5', source: 'provider_default' },
+    }));
+    const onChange = jest.fn();
+    const { rerender } = render(<ModelSelector nodeId={3} purpose="read"
+      selectedModel={null} onModelChange={onChange} />);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('claude-haiku-5.5'));
+    rerender(<ModelSelector nodeId={3} purpose="read" selectedModel="claude-haiku-5.5"
+      onModelChange={onChange} />);
+    await waitFor(() => expect(trigger(/^Model for Glean: Haiku$/)).not.toBeDisabled());
+    fireEvent.click(trigger(/^Model for Glean: Haiku$/));
+    expect(optionNames()).toEqual(['Luna', 'Haiku']);
+    fireEvent.click(screen.getByRole('option', { name: 'Luna' }));
+    expect(onChange).toHaveBeenLastCalledWith('gpt-5.6-luna', { picked: true });
+  });
+
   it('keeps an offered selection over a non-thread default', async () => {
     mockApi({ suggested_model: 'claude-opus-4.6', source: 'user_preference' });
     const onChange = jest.fn();

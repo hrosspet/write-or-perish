@@ -87,6 +87,26 @@ final class GleanModelTests: XCTestCase {
         XCTAssertEqual(Set(offered.map(\.provider)), Set(models.filter(\.read).map(\.provider)))
     }
 
+    func testTheGleanPickerShowsTheServersGleanNames() throws {
+        // Peter, 2026-12-21: everyone but an admin picks Luna or Haiku, named without
+        // versions; the server flags them `read` and names them `glean_name`.
+        let json = #"""
+        {"models": [
+          {"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "provider": "openai", "featured": true, "read": false, "chat": true},
+          {"id": "gpt-5.6-luna", "name": "GPT-5.6 Luna", "provider": "openai", "featured": false, "read": true, "chat": true, "glean_name": "Luna"},
+          {"id": "claude-haiku-5.5", "name": "Haiku 5.5", "provider": "anthropic", "featured": false, "read": true, "chat": false, "glean_name": "Haiku"},
+          {"id": "claude-sonnet-5.5", "name": "Sonnet 5.5", "provider": "anthropic", "featured": false, "read": false, "chat": false}
+        ]}
+        """#
+        let models = try decode(ModelsResponse.self, json).models
+        let offered = ModelPickerOptions.offered(models, purpose: .read)
+        XCTAssertEqual(offered.map(\.id), ["gpt-5.6-luna", "claude-haiku-5.5"])
+        XCTAssertEqual(offered.map { $0.displayName(for: .read) }, ["Luna", "Haiku"])
+        // Every other picker keeps the full name; a server without `glean_name` too.
+        XCTAssertEqual(offered.map { $0.displayName(for: .chat) }, ["GPT-5.6 Luna", "Haiku 5.5"])
+        XCTAssertEqual(models[0].displayName(for: .read), "GPT-6.2 Astra")
+    }
+
     func testSpendCapToastForAGlean() {
         let now = Date(timeIntervalSince1970: 1_791_000_000) // 2026-10-03
         XCTAssertEqual(SpendCap.toastMessage(.glean, now: now),

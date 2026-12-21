@@ -267,6 +267,9 @@ MODEL_SETTINGS = (
     ("READ_DEFAULT_MODEL", "READ_DEFAULT_MODEL", None, "read"),
     ("GLEAN_MODEL_ANTHROPIC", "GLEAN_MODEL_ANTHROPIC", None, "read"),
     ("GLEAN_MODEL_OPENAI", "GLEAN_MODEL_OPENAI", None, "read"),
+    ("GLEAN_MODEL_ANTHROPIC_ONLY", "GLEAN_MODEL_ANTHROPIC_ONLY", "anthropic",
+     "read"),
+    ("GLEAN_MODEL_OPENAI_ONLY", "GLEAN_MODEL_OPENAI_ONLY", "openai", "read"),
     *((key, key, provider, None) for key, provider in PROFILE_MODEL_KEYS),
     *((key, key, None, None) for key in PROFILE_CROSS_PROVIDER_KEYS),
     *((key, key, provider, None) for key, provider in DIGEST_MODEL_KEYS),
@@ -397,6 +400,21 @@ def validate_default_model(config, warn=None):
                 raise RuntimeError(
                     f"{key}={glean_model!r} is not an active model "
                     f"flagged 'read'.")
+        # The default Glean model of an account that keeps to one provider
+        # (Peter, 2026-12-21): of that provider and nothing else, since
+        # Loore must not send such an account's profile to the provider it
+        # refused unless the person picks it. Unset on the server, each
+        # takes its default (Haiku 5.5, GPT-5.6 Luna).
+        for provider, key in (("anthropic", "GLEAN_MODEL_ANTHROPIC_ONLY"),
+                              ("openai", "GLEAN_MODEL_OPENAI_ONLY")):
+            glean_model = config.get(key)
+            cfg = supported.get(glean_model) or {}
+            if glean_model and (cfg.get("provider") != provider
+                                or not cfg.get("read")
+                                or cfg.get("deprecated")):
+                raise RuntimeError(
+                    f"{key}={glean_model!r} is not an active {provider} "
+                    f"model flagged 'read'.")
         # Each provider's default chat model (#487): a saved model no
         # longer offered moves to it. Another provider's model here would
         # move the user to that provider, which is never acceptable.

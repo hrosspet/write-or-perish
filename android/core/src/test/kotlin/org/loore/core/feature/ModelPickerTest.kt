@@ -57,6 +57,24 @@ class ModelPickerTest {
     }
 
     @Test
+    fun theGleanPickerShowsTheServersGleanNames() {
+        // Peter, 2026-12-21: everyone but an admin picks Luna or Haiku, named without
+        // versions; the server flags them `read` and names them `glean_name`.
+        val theirs = decode("""
+            [{"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","featured":true,"read":false,"chat":true},
+             {"id":"gpt-5.6-luna","name":"GPT-5.6 Luna","provider":"openai","featured":false,"read":true,"chat":true,"glean_name":"Luna"},
+             {"id":"claude-haiku-5.5","name":"Haiku 5.5","provider":"anthropic","featured":false,"read":true,"chat":false,"glean_name":"Haiku"},
+             {"id":"claude-sonnet-5.5","name":"Sonnet 5.5","provider":"anthropic","featured":false,"read":false,"chat":false}]
+        """.trimIndent())
+        val offered = ModelPickerOptions.make(theirs, null, ModelPurpose.READ, expanded = false).allModels
+        assertEquals(listOf("gpt-5.6-luna", "claude-haiku-5.5"), offered.map { it.id })
+        assertEquals(listOf("Luna", "Haiku"), offered.map { it.displayName(ModelPurpose.READ) })
+        // Every other picker keeps the full name; a server without `glean_name` too.
+        assertEquals(listOf("GPT-5.6 Luna", "Haiku 5.5"), offered.map { it.displayName(ModelPurpose.CHAT) })
+        assertEquals("GPT-6.2 Astra", theirs[0].displayName(ModelPurpose.READ))
+    }
+
+    @Test
     fun readOffersOnlyReadModelsWithoutMore() {
         val o = ModelPickerOptions.make(models, "gpt-6-luna", ModelPurpose.READ, expanded = false)
         assertEquals(listOf("gpt-6-luna", "gpt-5.6-luna"), ids(o))

@@ -14,9 +14,22 @@ const PROVIDERS = [
  * The models a picker of this purpose may offer: the read models for
  * 'read', the chat models otherwise. A read-only model (`chat: false`)
  * is in the Read picker only. A missing `chat` counts as true.
+ *
+ * `read` is the person's own (Peter, 2026-12-21): the server flags every
+ * read model for an admin and only Luna and Haiku for everyone else.
  */
 export const offeredModels = (models, purpose) => models.filter(
   (m) => (purpose === 'read' ? m.read : m.chat !== false),
+);
+
+/**
+ * The name a picker of this purpose shows for a model: the Glean picker
+ * shows the server's `glean_name` ("Luna", "Haiku" for everyone but an
+ * admin; Peter, 2026-12-21), every other picker the model's name. A
+ * server without `glean_name` gets the name.
+ */
+export const modelName = (m, purpose) => (
+  purpose === 'read' && m.glean_name ? m.glean_name : m.name
 );
 
 /**
@@ -131,6 +144,7 @@ const ModelSelector = ({
   const rows = optionModels(options);
   const navIds = [...rows.map((m) => m.id), ...(options.more ? [MORE] : [])];
   const selected = (models || []).find((m) => m.id === selectedModel);
+  const selectedName = selected ? modelName(selected, purpose) : null;
   const label = purpose === 'read' ? 'Model for Glean' : 'Model';
 
   const closeMenu = (refocus = true) => {
@@ -269,7 +283,7 @@ const ModelSelector = ({
       onClick={() => choose(m.id)}
       style={rowStyle(m.id)}
     >
-      <span>{m.name}</span>
+      <span>{modelName(m, purpose)}</span>
       {m.id === selectedModel && (
         <FaCheck aria-hidden="true" size={10} style={{ color: 'var(--accent)' }} />
       )}
@@ -285,7 +299,7 @@ const ModelSelector = ({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        aria-label={`${label}: ${selected ? selected.name : 'loading'}`}
+        aria-label={`${label}: ${selectedName || 'loading'}`}
         disabled={inactive}
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onTriggerKeyDown}
@@ -307,7 +321,7 @@ const ModelSelector = ({
         }}
       >
         {/* A name wider than a fixed-width trigger ends in "…" and keeps the arrow. */}
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selected ? selected.name : '…'}</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedName || '…'}</span>
         <FaChevronDown aria-hidden="true" size={10} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
       </button>
       {open && (
