@@ -12,7 +12,7 @@ enum TermsText {
         .title("Terms of Service"),
         .summaryBox(title: "The short version", items: [
             "**Loore is for finding and realising your own potential.** We say what it is for and what it will not do.",
-            "**Loore is run by [OPERATOR NAME] in the Czech Republic.** Czech law applies, and you keep the consumer protection of the country you live in.",
+            "**Loore is run by Peter Hroššo in the Czech Republic.** Czech law applies, and you keep the consumer protection of the country you live in.",
             "**Your writing is yours.** We claim no rights to it beyond what we need to run Loore, unless you mark it for training.",
             "**It is private by default and encrypted at rest.** We can technically decrypt it, because our server must do so to show it to you and to send it to the AI provider you chose. No person at Loore decrypts or reads your content. This rests on trust. The [Privacy Policy](https://loore.org/privacy) says what we keep and who receives what.",
             "**AI reads what you allow, and new entries and saved references allow it by default.** You can set the AI usage of any entry to None. Setting your account's Default AI usage to None stops every new AI request for your account: replies, recording and dictation, read-aloud, Voice, search and background work, also in threads and entries marked Chat or Train. Those marks stay, and they apply again when you change the setting back. What is already stored stays too: you can still read earlier replies and play earlier recordings and speech. AI requests go to OpenAI and Anthropic. Content you mark for training can't be taken back out of models already trained on it.",
@@ -33,7 +33,7 @@ enum TermsText {
         ]),
         .paragraph("**If we fall short.** Tell us. You can leave with everything you wrote at any time."),
         .sectionTitle("1. Who runs Loore"),
-        .paragraph("Loore (loore.org and the Loore iPhone and Android apps) is run by [OPERATOR NAME], a private individual, [ADDRESS], Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator."),
+        .paragraph("Loore (loore.org and the Loore iPhone and Android apps) is run by Peter Hroššo, a private individual, Sušická 852/32, 160 00 Praha, Czech Republic. In these terms, \"we\" and \"Loore\" mean the operator."),
         .paragraph("Write to us at [info@loore.org](mailto:info@loore.org)."),
         .sectionTitle("2. What Loore is"),
         .paragraph("Loore is a journal you write or speak into, with an AI that reads what you allow and reflects with you. By using Loore, you agree to these terms."),
@@ -166,7 +166,7 @@ enum TermsText {
         .sectionTitle("15. Contact"),
         .paragraph("For questions, requests about your account or your data, or a complaint: [info@loore.org](mailto:info@loore.org)."),
         .rule,
-        .footnote("*Terms version 3.0. Last updated: [EFFECTIVE DATE].*"),
+        .footnote("*Terms version 3.0. Last updated: 21 December 2026.*"),
     ]
 
     /// Shown under the text, above "I Agree" (not on the public page).
