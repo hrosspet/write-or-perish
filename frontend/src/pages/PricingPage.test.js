@@ -422,9 +422,9 @@ test('the Reduced card: its words, a mail link, no price figure, no button', asy
   mockAnswer = ok(ANSWER);
   await act(async () => { page(); });
   const card = screen.getByRole('region', { name: 'Reduced' });
-  expect(card).toHaveTextContent('The same Loore, with the same limits.');
+  expect(card).toHaveTextContent('The same Loore as Standard, with the same limits.');
   expect(card).toHaveTextContent(
-    'Loore should not depend on what you can afford. If the Standard price is too much for you, '
+    'Loore exists to help people find and realise their own potential, and that should not depend on what you can afford. If the Standard price is too much for you, '
     + 'write to us and we send you a code for a reduced price. No proof needed.');
   expect(within(card).getByRole('link', { name: 'write to us' }))
     .toHaveAttribute('href', 'mailto:info@loore.org');

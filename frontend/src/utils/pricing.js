@@ -107,8 +107,8 @@ const CARD_LINES = {
 // out of GET /api/pricing on purpose, so the card has no amount and no
 // button; "write to us" is a link to the server's contact address.
 export const REDUCED_NAME = 'Reduced';
-export const REDUCED_LINE = 'The same Loore, with the same limits.';
-export const REDUCED_BEFORE = 'Loore should not depend on what you can afford. '
+export const REDUCED_LINE = 'The same Loore as Standard, with the same limits.';
+export const REDUCED_BEFORE = 'Loore exists to help people find and realise their own potential, and that should not depend on what you can afford. '
   + 'If the Standard price is too much for you, ';
 export const REDUCED_LINK = 'write to us';
 export const REDUCED_AFTER = ' and we send you a code for a reduced price. '
