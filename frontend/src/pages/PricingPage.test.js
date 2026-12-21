@@ -92,9 +92,9 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(supporter).toHaveTextContent('The same Loore, with the same limits.');
   expect(supporter).not.toHaveTextContent('pay for the reduced subscriptions');
   expect(supporter).toHaveTextContent('Everything in Standard, and:');
-  expect(container).toHaveTextContent(
-    'Need a lower price? Write to info@loore.org for a code. No proof needed.');
-  expect(screen.getByRole('link', { name: 'info@loore.org' }))
+  // The old line is gone from the page; the Reduced card replaces it.
+  expect(container).not.toHaveTextContent('Need a lower price?');
+  expect(screen.getByRole('link', { name: 'write to us' }))
     .toHaveAttribute('href', 'mailto:info@loore.org');
   // The free days: Standard's first item; the rest in its note, closed
   // until opened (Peter, 2026-12-18), and no Free days section.
@@ -135,8 +135,8 @@ test('signed out: the levels, their amounts from the server, the free days', asy
   expect(limit.textContent).not.toMatch(/\d|\$/);
   expect(supporter.compareDocumentPosition(limit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(limit.compareDocumentPosition(paying) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // The lower price is asked for, never named; no badge, no "popular".
-  expect(container).not.toHaveTextContent('Reduced');
+  // The reduced price is asked for, never named; no badge, no "popular".
+  expect(screen.getByRole('region', { name: 'Reduced' })).toBeInTheDocument();
   expect(container).not.toHaveTextContent('$12');
   expect(container).not.toHaveTextContent(/popular/i);
   expect(screen.getByRole('link', { name: 'Loore' })).toHaveAttribute('href', '/landing');
@@ -157,7 +157,8 @@ test('other settings on the server, other amounts on the page', async () => {
     .toHaveTextContent(`${eur(80, 0)} / month`);
   expect(container).not.toHaveTextContent(usd(30));
   expect(freeItem().textContent).toBe('The first 10 days are free, once per account1');
-  expect(container).toHaveTextContent('Write to prices@example.org for a code.');
+  expect(screen.getByRole('link', { name: 'write to us' }))
+    .toHaveAttribute('href', 'mailto:prices@example.org');
 });
 
 test('a failed load says so in one sentence, with no prices', async () => {
@@ -270,7 +271,7 @@ test('the levels are cards, one per level the server sends, in its order', async
   expect(cards[0].parentElement).toBe(cards[1].parentElement);
   // The layout (index.css) reads the count: side by side on a wide screen.
   expect(cards[0].parentElement).toHaveClass('loore-pricing-levels');
-  expect(cards[0].parentElement).toHaveAttribute('data-count', '2');
+  expect(cards[0].parentElement).toHaveAttribute('data-count', '3');
   // Each card: its name as a heading, the line, the price, the tax note.
   cards.forEach((card) => {
     expect(within(card).getByRole('heading', { level: 2 })).toBeInTheDocument();
@@ -353,7 +354,7 @@ test('one level only: one card, the column as wide as the text', async () => {
   await act(async () => { page(); });
   const cards = screen.getAllByTestId(/^pricing-card-/);
   expect(cards).toHaveLength(1);
-  expect(cards[0].parentElement).toHaveAttribute('data-count', '1');
+  expect(cards[0].parentElement).toHaveAttribute('data-count', '2');
   expect(screen.queryByRole('region', { name: 'Supporter' })).toBeNull();
   expect(screen.queryByText(/Everything in/)).toBeNull();
   expect(screen.getByTestId('pricing-includes').querySelectorAll('li')).toHaveLength(9);
@@ -367,7 +368,7 @@ test('another level, were one served: its note and "Everything in Standard", no 
   expect(card).toHaveTextContent(LEVEL_NOTES.discounted);
   expect(within(card).getByText('Everything in Standard')).toBeInTheDocument();
   expect(within(card).queryByRole('list')).toBeNull();
-  expect(card.parentElement).toHaveAttribute('data-count', '3');
+  expect(card.parentElement).toHaveAttribute('data-count', '4');
 });
 
 test('payments not open yet: the cards, and "Subscriptions are not open yet." where it was', async () => {
@@ -405,4 +406,47 @@ test("the free days' note: closed by default, opened by the keyboard's focus, a 
   // A click (or a tap) opens it too.
   act(() => { fireEvent.click(words); });
   expect(screen.getByRole('tooltip')).toBeInTheDocument();
+});
+
+const cardOrder = (container) => Array.from(container.querySelectorAll('.loore-pricing-card'))
+  .map((c) => within(c).getByRole('heading', { level: 2 }).textContent);
+
+test('three cards: Reduced first, then Standard, then Supporter', async () => {
+  mockAnswer = ok(ANSWER);
+  const { container } = page();
+  await screen.findByRole('heading', { level: 1, name: 'Pricing' });
+  expect(cardOrder(container)).toEqual(['Reduced', 'Standard', 'Supporter']);
+});
+
+test('the Reduced card: its words, a mail link, no price figure, no button', async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const card = screen.getByRole('region', { name: 'Reduced' });
+  expect(card).toHaveTextContent('The same Loore, with the same limits.');
+  expect(card).toHaveTextContent(
+    'Loore should not depend on what you can afford. If the Standard price is too much for you, '
+    + 'write to us and we send you a code for a reduced price. No proof needed.');
+  expect(within(card).getByRole('link', { name: 'write to us' }))
+    .toHaveAttribute('href', 'mailto:info@loore.org');
+  expect(card.textContent).not.toMatch(/\d|\$|€|\/ month|plus tax/);
+  expect(within(card).queryByRole('button')).toBeNull();
+  expect(screen.queryByTestId('pricing-price-reduced')).toBeNull();
+});
+
+test('the Reduced card without a contact address: plain words, no link', async () => {
+  mockAnswer = ok({ ...ANSWER, contact_email: null });
+  await act(async () => { page(); });
+  const card = screen.getByRole('region', { name: 'Reduced' });
+  expect(card).toHaveTextContent('If the Standard price is too much for you, write to us and we send you');
+  expect(within(card).queryByRole('link')).toBeNull();
+});
+
+test('a footnote says that prices may change', async () => {
+  mockAnswer = ok(ANSWER);
+  await act(async () => { page(); });
+  const note = screen.getByTestId('pricing-footnote');
+  expect(note.textContent).toBe('Prices may change. If you subscribe, the price you pay '
+    + 'changes only after we have told you by email.');
+  const supporter = screen.getByRole('region', { name: 'Supporter' });
+  expect(supporter.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

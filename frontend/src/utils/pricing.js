@@ -101,6 +101,24 @@ const CARD_LINES = {
   supporter: 'The same Loore, with the same limits.',
 };
 
+// The Reduced card, the first of the cards and a paler one (Peter,
+// 2026-12-21: "I'd like to add Reduced as the first of all of them, but it
+// should be more pale than the other cards"). The server leaves this level
+// out of GET /api/pricing on purpose, so the card has no amount and no
+// button; "write to us" is a link to the server's contact address.
+export const REDUCED_NAME = 'Reduced';
+export const REDUCED_LINE = 'The same Loore, with the same limits.';
+export const REDUCED_BEFORE = 'Loore should not depend on what you can afford. '
+  + 'If the Standard price is too much for you, ';
+export const REDUCED_LINK = 'write to us';
+export const REDUCED_AFTER = ' and we send you a code for a reduced price. '
+  + 'No proof needed.';
+
+// Under the cards, small (Peter, 2026-12-21). Its second sentence is a
+// promise to subscribers.
+export const PRICES_MAY_CHANGE_TEXT = 'Prices may change. If you subscribe, '
+  + 'the price you pay changes only after we have told you by email.';
+
 export const EVERYTHING_IN_STANDARD_AND = 'Everything in Standard, and:';
 export const EVERYTHING_IN_STANDARD = 'Everything in Standard';
 
