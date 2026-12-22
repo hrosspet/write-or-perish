@@ -288,8 +288,10 @@ def import_rows(rows):
         if not account_id.isdigit():
             counts["skipped"] += 1
             continue
+        # Locked: they may ask to be left out at this moment.
         person = PublicPerson.query.filter_by(
-            source=SOURCE_COMMUNITY_ARCHIVE, account_id=account_id).first()
+            source=SOURCE_COMMUNITY_ARCHIVE, account_id=account_id
+        ).populate_existing().with_for_update(key_share=True).first()
         if person is not None and person.excluded_at is not None:
             counts["excluded"] += 1
             continue
@@ -338,7 +340,13 @@ def exclude(person, why, introduction_id=None):
     "left_out" (Introduction), so that the user knows. The one page that
     asked for it keeps its link, which then shows the confirmation only.
     Of the person only the account's id and handle are left. The caller
-    commits."""
+    holds the person's row and commits.
+
+    The introductions are locked and read as they are now: a user may be
+    saving a message or a page about the person at this moment. The order
+    is always the person, then the introductions; and a person is locked
+    with key_share, because saving an introduction checks that its person
+    exists, which a full lock would make wait for this transaction."""
     from backend.extensions import db
     from backend.models import Introduction
     from backend.utils.hidden_rows import including_hidden_rows
@@ -350,8 +358,9 @@ def exclude(person, why, introduction_id=None):
     # Also the ones a waiting "Delete all my content" hides: a restore
     # must not bring them back.
     with including_hidden_rows():
-        shown = Introduction.query.filter_by(
-            public_person_id=person.id).all()
+        shown = (Introduction.query.filter_by(public_person_id=person.id)
+                 .order_by(Introduction.id).populate_existing()
+                 .with_for_update(of=Introduction).all())
     for introduction in shown:
         if introduction.state not in ("written", "left_out"):
             db.session.delete(introduction)
@@ -359,7 +368,7 @@ def exclude(person, why, introduction_id=None):
         introduction.state, introduction.state_at = "left_out", datetime.utcnow()
         for field in ("content", "message", "message_state", "message_error",
                       "message_started_at", "page", "page_made_at", "reason",
-                      "note", "answer_note"):
+                      "note", "answer_note", "posts_export_id"):
             setattr(introduction, field, None)
         if introduction.answer != "leave_out":
             introduction.page_token = None
@@ -390,9 +399,8 @@ def posts_held(tweet_ids):
     be looked up. A copy that cannot be read raises: a post that could
     not be looked up is not taken for a public one."""
     from flask import current_app
-    from backend.tasks.imports import snapshot_dir_for
     from backend.utils import community_archive as ca
-    snapshot = snapshot_dir_for(current_app.config)
+    snapshot = ca.snapshot_dir_for(current_app.config)
     export_id = ca.snapshot_export_id(snapshot)
     if export_id is None:
         return None, None
@@ -402,9 +410,8 @@ def posts_held(tweet_ids):
 def current_export_id():
     """Which export the server's cached copy is, or None without one."""
     from flask import current_app
-    from backend.tasks.imports import snapshot_dir_for
     from backend.utils import community_archive as ca
-    return ca.snapshot_export_id(snapshot_dir_for(current_app.config))
+    return ca.snapshot_export_id(ca.snapshot_dir_for(current_app.config))
 
 
 def drop_gone_facts(people):
@@ -445,7 +452,7 @@ def refresh_pool():
     # that somebody left out meanwhile does not get their facts back.
     _drop_facts(pool_query().filter(PublicPerson.id.in_(
         [i for i, ids in posts.items() if gone.intersection(ids)]))
-        .order_by(PublicPerson.id).populate_existing().with_for_update(),
-        gone)
+        .order_by(PublicPerson.id).populate_existing()
+        .with_for_update(key_share=True), gone)
     db.session.commit()
     return len(gone)

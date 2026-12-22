@@ -23,6 +23,8 @@ from sqlalchemy.exc import IntegrityError
 from celery.utils.log import get_task_logger
 
 from backend.celery_app import celery, flask_app
+# snapshot_dir_for: used below, and imported from here by other modules.
+from backend.utils.community_archive import snapshot_dir_for
 from backend.utils.heavy_slot import HeavyTask
 
 logger = get_task_logger(__name__)
@@ -209,17 +211,6 @@ def analyze_own_community_archive_impl(update_state, user_id, task_id=None):
             lock.release()
     result["user_id"] = user_id
     return result
-
-
-def snapshot_dir_for(config):
-    """Where the Community Archive parquet snapshot lives: configured dir, or
-    ``<data>/community-archive`` next to the audio/import stashes."""
-    import pathlib
-    configured = config.get("COMMUNITY_ARCHIVE_SNAPSHOT_DIR")
-    if configured:
-        return pathlib.Path(configured)
-    from backend.utils.twitter_archive import STASH_ROOT
-    return STASH_ROOT.parent / "community-archive"
 
 
 @celery.task(base=HeavyTask,

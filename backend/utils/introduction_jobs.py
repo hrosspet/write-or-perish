@@ -531,8 +531,12 @@ def next_search_at(user):
 
 def people_for(user):
     """The query of the people a search of *user*'s reads: the pool
-    without themselves and without anyone who was shown to them before."""
+    without themselves and without anyone who was shown to them before.
+    Themselves: by the X account, and by the handle the account was
+    pre-filled from, which is all Loore knows of whoever signs in by
+    email."""
     from backend.utils.own_tweets import verified_x_account
+    from backend.utils.referrals import normalise_handle
     shown = db.session.query(Introduction.public_person_id).filter(
         Introduction.user_id == user.id)
     query = pool.pool_query().filter(
@@ -545,6 +549,9 @@ def people_for(user):
         query = query.filter(db.not_(db.and_(
             PublicPerson.source == pool.SOURCE_COMMUNITY_ARCHIVE,
             PublicPerson.account_id.in_(own))))
+    handle = normalise_handle(user.prefilled_handle)
+    if handle:
+        query = query.filter(db.func.lower(PublicPerson.handle) != handle)
     return query
 
 
@@ -602,6 +609,18 @@ def _search_run(search_id, states=ACTIVE):
     return search
 
 
+def _check_export(people):
+    """Look one post up before anything is spent: the search ends with
+    looking up the posts of the chosen, and without that nothing of it
+    can be shown."""
+    try:
+        pool.posts_held([people[0]["facts"][0]["tweet_id"]])
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with it
+        log.warning("The archive's export cannot be read (%s)",
+                    type(e).__name__)
+        raise IntroductionError(POSTS_UNCHECKED)
+
+
 def run_search(search_id, rng=None):
     """The task's work. The rows' progress is committed after every group
     of people. Returns a short status."""
@@ -636,6 +655,7 @@ def run_search(search_id, rng=None):
                   for p in people_for(user).order_by(PublicPerson.id)]
         if not people:
             raise IntroductionError(EMPTY_POOL)
+        _check_export(people)
         # In a new order each time: among equal ones the first is taken.
         rng.shuffle(people)
         progress(people_total=len(people))
@@ -682,14 +702,20 @@ def fail_search(search_id, sentence=SEARCH_FAILED):
 
 def _store(search_id, lines, people, picks):
     """The chosen introductions, each with the posts that are still
-    public. One without any is left out, and nobody takes its place."""
+    public. One without any is left out, and nobody takes its place. A
+    post counts only while the pool has its fact: a new export or an
+    import during the search may have dropped it already, and then the
+    lookup here does not ask about it."""
     chosen = {people[p["person"]]["id"] for p in picks}
     # Locked, so that a person who asks to be left out meanwhile
     # (public_people.exclude) finds these introductions too.
     rows = {r.id: r for r in pool.pool_query().filter(
         PublicPerson.id.in_(chosen)).order_by(PublicPerson.id)
-        .populate_existing().with_for_update()} if chosen else {}
+        .populate_existing().with_for_update(key_share=True)
+    } if chosen else {}
+    current = {f["tweet_id"] for r in rows.values() for f in r.facts}
     gone, export_id = pool.drop_gone_facts(list(rows.values()))
+    current -= gone
     search = _search_run(search_id)
     kept = 0
     for pick in picks:
@@ -697,7 +723,7 @@ def _store(search_id, lines, people, picks):
         facts = [entry["facts"][n - 1] for n in pick["facts"]]
         posts = [{"tweet_id": f["tweet_id"], "text": f["quote"],
                   "date": f["date"]} for f in facts
-                 if f["tweet_id"] not in gone]
+                 if f["tweet_id"] in current]
         # A person left out while the search ran is not in the pool now.
         if not posts or entry["id"] not in rows:
             continue
@@ -720,6 +746,12 @@ def _store(search_id, lines, people, picks):
 
 # ── One introduction ────────────────────────────────────────────────────
 
+def _left_out(row):
+    """The person asked to be left out: nothing of the introduction may be
+    used or shown, whatever is still in the row."""
+    return row.state == "left_out" or row.content is None
+
+
 def own_introduction(user, introduction_id, lock=False):
     """*user*'s introduction, to change it. IntroductionError when there
     is none, or when the person asked to be left out: nothing is left of
@@ -731,7 +763,7 @@ def own_introduction(user, introduction_id, lock=False):
     row = query.first()
     if row is None:
         raise IntroductionError("Not found", 404, "not_found")
-    if row.state == "left_out":
+    if _left_out(row):
         raise IntroductionError(LEFT_OUT, 409, "left_out")
     return row
 
@@ -742,12 +774,18 @@ def _message_stale(row):
             > DRAFT_TIMEOUT)
 
 
-def settle_message(row):
-    """Fail a message's draft when its worker is gone. Returns *row*."""
-    if _message_stale(row):
-        row.message_state, row.message_error = "failed", MESSAGE_FAILED
+def settle_messages(user):
+    """Fail the drafts of *user*'s whose worker is gone. One statement on
+    the rows as they are now: the person may be asking to be left out."""
+    if Introduction.query.filter(
+            Introduction.user_id == user.id,
+            Introduction.message_state == "drafting",
+            db.func.coalesce(Introduction.message_started_at,
+                             Introduction.created_at)
+            < _now() - DRAFT_TIMEOUT).update(
+                {"message_state": "failed", "message_error": MESSAGE_FAILED},
+                synchronize_session=False):
         db.session.commit()
-    return row
 
 
 def _usable(row):
@@ -924,8 +962,8 @@ def take_page_down(row):
 
 def page_by_token(token, lock=False):
     """The introduction behind a link that works, or None: an unknown or
-    withdrawn token, or a sender whose account is deleted, blocked or
-    hidden."""
+    withdrawn token, a person who asked to be left out on another page,
+    or a sender whose account is deleted, blocked or hidden."""
     from backend.utils.approval import counts_as_approved
     if not token or len(token) > MAX_TOKEN_CHARS:
         return None
@@ -935,8 +973,10 @@ def page_by_token(token, lock=False):
     row = query.first()
     if row is None or row.answer == "leave_out":
         return row
+    if _left_out(row) or row.page is None:
+        return None
     sender = db.session.get(User, row.user_id)
-    if (row.page is None or sender is None or sender.deleted_at is not None
+    if (sender is None or sender.deleted_at is not None
             or not counts_as_approved(sender)):
         return None
     return row
@@ -949,18 +989,16 @@ def owns_page(row, reader):
 
 def page_json(row, reader):
     """What the person written to sees: nothing of the sender beyond what
-    they put there and their username (as it is now), and no id. The
-    sender, who holds the link too, gets "own": the page shows itself to
-    them without the answers."""
+    they put there and their username, as it was when they made or updated
+    the page, and no id. The sender, who holds the link too, gets "own":
+    the page shows itself to them without the answers."""
     own = {"own": True} if owns_page(row, reader) else {}
     if row.answer == "leave_out":
         return {"sender": {"name": "", "username": "", "handle": ""},
                 "title": "",
                 "message": "", "for_them": "", "posts": [],
                 "answered": "leave_out", **own}
-    page = row.get_json("page")
-    page["sender"]["username"] = db.session.get(User, row.user_id).username
-    return {**page, "answered": row.answer, **own}
+    return {**row.get_json("page"), "answered": row.answer, **own}
 
 
 def answer_page(token, kind, note, reader):
@@ -978,9 +1016,10 @@ def answer_page(token, kind, note, reader):
     if owns_page(row, reader):
         raise IntroductionError(OWN_PAGE, 403, "own_page")
     # The person before the introduction, always in this order: they may
-    # answer on two pages at once, and a search may be storing them.
+    # answer on two pages at once, and a search may be storing them. Why
+    # key_share: public_people.exclude.
     PublicPerson.query.filter_by(
-        id=row.public_person_id).with_for_update().one()
+        id=row.public_person_id).with_for_update(key_share=True).one()
     row = page_by_token(token, lock=True)
     if row is None:
         return None
@@ -1006,9 +1045,9 @@ def introduction_json(row):
     """An introduction as docs/INTRODUCTIONS.md gives it. After the person
     asked to be left out: that, and nothing about them."""
     from backend.utils.public_html import base_url
-    if row.state == "left_out":
+    if _left_out(row):
         return {"id": row.id, "search_id": row.search_id,
-                "position": row.position, "state": row.state,
+                "position": row.position, "state": "left_out",
                 "created_at": iso_utc(row.created_at)}
     content = row.get_json("content")
     message = row.get_json("message") or {}
@@ -1042,6 +1081,7 @@ def overview(user):
     search = latest_search(user.id)
     why = refusal(user)
     blocked = search_blocked(user, lines_row, search)
+    settle_messages(user)
     # The newest search first, each in the order the model gave.
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.search_id.desc(), Introduction.position)
@@ -1054,8 +1094,7 @@ def overview(user):
         "can_search": why is None and blocked is None,
         "next_search_at": iso_utc(next_search_at(user)),
         "refusal": {"code": why[0], "text": why[1]} if why else None,
-        "introductions": [introduction_json(settle_message(r))
-                          for r in rows],
+        "introductions": [introduction_json(r) for r in rows],
         "sender": sender_of(user),
     }
 
@@ -1086,7 +1125,7 @@ def iter_export_part(user):
             f"{'' if x['on'] else ', left out'}) {x['text']}"
             for x in lines) + "\n\n---\n\n"
     for number, row in enumerate(rows, 1):
-        if row.state == "left_out":
+        if _left_out(row):
             yield (f"## Introduction {number}\n\n**Found:** "
                    f"{row.created_at:%Y-%m-%d %H:%M:%S UTC}\n\n"
                    f"{_LEFT_OUT_PART}\n\n---\n\n")

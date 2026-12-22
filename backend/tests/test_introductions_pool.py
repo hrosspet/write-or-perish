@@ -4,6 +4,10 @@ people who are left out, posts that are no longer public, and the CLI.
 The people and their posts are made up.
 """
 import json
+import os
+import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -194,6 +198,39 @@ def test_without_an_export_nothing_is_looked_up(app):  # noqa: F811
     assert pool.refresh_pool() is None
     assert pool.pool_query().count() == 2
     assert pool.current_export_id() is None
+
+
+def test_the_posts_are_looked_up_without_the_tasks(tmp_path):
+    """In a process that has loaded no task (a web request, the CLI): the
+    first task module it loaded could not be tasks/imports, which imports
+    itself in a circle then. A process of its own, because here the tasks
+    are loaded and Celery is a stand-in."""
+    code = (
+        "import sys\n"
+        "from flask import Flask\n"
+        "from backend.utils import public_people as pool\n"
+        "app = Flask('x')\n"
+        "app.config['COMMUNITY_ARCHIVE_SNAPSHOT_DIR'] = sys.argv[1]\n"
+        "with app.app_context():\n"
+        "    print(pool.current_export_id(), pool.posts_held(['1']))\n"
+        "print([m for m in sys.modules if m.startswith('backend.tasks')])\n")
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=pathlib.Path(__file__).parents[2], capture_output=True,
+        text=True, timeout=120, env={
+            **os.environ, "ENCRYPTION_DISABLED": "true",
+            "DATABASE_URL": "sqlite:///:memory:", "SECRET_KEY": "test"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.splitlines()[-2:] == ["None (None, None)", "[]"]
+
+
+def test_the_folder_of_the_export_has_one_rule():
+    from backend.tasks import imports
+    from backend.utils import community_archive as ca
+    assert imports.snapshot_dir_for is ca.snapshot_dir_for
+    assert ca.snapshot_dir_for({"COMMUNITY_ARCHIVE_SNAPSHOT_DIR": "/a"}
+                               ) == pathlib.Path("/a")
+    assert ca.snapshot_dir_for({}).name == "community-archive"
 
 
 def _refresh(monkeypatch, export, new_id):  # noqa: F811

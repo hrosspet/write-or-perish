@@ -448,6 +448,17 @@ def fetch_latest_manifest():
         return json.load(resp)
 
 
+def snapshot_dir_for(config):
+    """Where the cached export lives: the configured folder, or
+    ``<data>/community-archive`` next to the audio/import stashes. Here,
+    so that a web request or a command need not load a tasks module."""
+    configured = config.get("COMMUNITY_ARCHIVE_SNAPSHOT_DIR")
+    if configured:
+        return pathlib.Path(configured)
+    from backend.utils.twitter_archive import STASH_ROOT
+    return STASH_ROOT.parent / "community-archive"
+
+
 def snapshot_export_id(snapshot_dir):
     """export_id of the snapshot cached in ``snapshot_dir`` (None if absent
     or incomplete)."""

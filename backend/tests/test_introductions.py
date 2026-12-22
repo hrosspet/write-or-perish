@@ -173,9 +173,11 @@ def _fact(person, n, **kw):
 
 
 def _row(person, facts=4, **kw):
+    if isinstance(facts, int):
+        facts = [_fact(person, n) for n in range(1, facts + 1)]
     return {"account_id": str(person), "handle": f"someone{person}",
             "display_name": f"Someone {person}", "model": "m",
-            "facts": [_fact(person, n) for n in range(1, facts + 1)], **kw}
+            "facts": facts, **kw}
 
 
 def _pool(n=5):
@@ -794,6 +796,63 @@ def test_the_posts_are_looked_up_again_only_in_a_newer_export(
     assert _db.session.get(Introduction, second.id) is None
 
 
+def _during_the_choice(app, model, meanwhile):
+    """A search of one person (five facts; the introduction rests on the
+    first two), with *meanwhile* called while the model chooses. Returns
+    the posts of what was stored, by person."""
+    ann = _ann(app)
+    pool.import_rows([_row(1, facts=5), _row(2, facts=5)])
+    _lines(ann)
+    search = jobs.start_search(ann)
+    model.before["introduction_choice"] = meanwhile
+    assert jobs.run_search(search.id) == "done"
+    return {r.person.account_id: [p["tweet_id"] for p in
+                                  r.get_json("content")["posts"]]
+            for r in Introduction.query}
+
+
+def test_a_new_export_arrives_during_a_search(app, model, queued, export):
+    """The refresh has dropped the fact already: the lookup at the end
+    has nothing to say about its post."""
+    def refreshed():
+        export.id, export.gone = "export-2", {"1001"}
+        jobs.after_new_export()
+        assert len(PublicPerson.query.filter_by(
+            account_id="1").one().facts) == 4
+    assert _during_the_choice(app, model, refreshed) == {
+        "1": ["1002"], "2": ["2001", "2002"]}
+
+
+def test_an_import_during_a_search_drops_facts(app, model, queued):
+    """Also on a server without a copy of the export. Both posts of the
+    first person's introduction are gone: it is not stored."""
+    def imported():
+        pool.import_rows([
+            _row(1, facts=[_fact(1, n) for n in (3, 4, 5, 6)]),
+            _row(2, facts=[_fact(2, n) for n in (2, 3, 4, 5)])])
+    assert _during_the_choice(app, model, imported) == {"2": ["2002"]}
+
+
+def test_an_export_that_cannot_be_read_stops_a_search_at_the_start(
+        app, model, queued, export, monkeypatch):
+    from backend.utils import community_archive as ca
+    ann = _ann(app)
+    _pool(3), _lines(ann)
+    asked = []
+
+    def broken(directory, ids):
+        asked.append(list(ids))
+        raise OSError("the file is damaged")
+    monkeypatch.setattr(ca, "fetch_tweets_by_id", broken)
+    search = jobs.start_search(ann)
+    assert jobs.run_search(search.id) == "failed"
+    search = _db.session.get(IntroductionSearch, search.id)
+    assert (search.state, search.error) == ("failed", jobs.POSTS_UNCHECKED)
+    # One post was asked for, and the model nothing.
+    assert [len(ids) for ids in asked] == [1]
+    assert model.calls == [] and APICostLog.query.count() == 0
+
+
 def test_posts_that_cannot_be_looked_up(app, model, queued, export,
                                         monkeypatch):
     from backend.utils import community_archive as ca
@@ -929,13 +988,12 @@ def test_the_name_on_the_page(app, model, queued):
     ann = _ann(app)
     row = _found(app, ann, model, queued)[0]
 
-    def named(token):
+    def named(token, username="ann"):
         shown = next(i for i in _client(app, ann).get(API).get_json()[
             "introductions"] if i["id"] == row.id)["page"]["name"]
         # The account's name is there whatever the chosen one is.
         assert _stranger(app).get(f"{API}/page/{token}").get_json()[
-            "sender"] == {"name": shown, "username": ann.username,
-                          "handle": ""}
+            "sender"] == {"name": shown, "username": username, "handle": ""}
         return shown
     token = _page(app, ann, row)
     assert named(token) == "ann"
@@ -960,9 +1018,15 @@ def test_the_name_on_the_page(app, model, queued):
     assert _client(app, ann).post(f"{API}/{row.id}/page", json={
         "message": "Dear you", "name": "\uff21nn Lo O\u2019Re"}
     ).get_json()["page"]["name"] == "Ann Lo O\u2019Re"
+    # A page shows what the user read when they made it. The account's
+    # new name comes with their next update; before that they see it.
     ann.username = "ann2"
     _db.session.commit()
     assert named(token) == "Ann Lo O\u2019Re"
+    assert _client(app, ann).get(API).get_json()["sender"][
+        "username"] == "ann2"
+    _page(app, ann, row)
+    assert named(token, "ann2") == "Ann Lo O\u2019Re"
     ann.username = "ann"
     _db.session.commit()
     # A page made again starts from the username.
@@ -1166,6 +1230,48 @@ def test_leave_me_out(app, model, queued):
             assert res.get_json() == {"code": "left_out",
                                       "error": jobs.LEFT_OUT}
         assert person.id not in [p.id for p in jobs.people_for(user)]
+
+
+@pytest.mark.parametrize("state, content", [
+    ("left_out", "kept"), ("new", None), ("written", None)])
+def test_a_row_that_was_not_emptied_whole(app, model, queued, state, content):
+    """Whatever two transactions left of an introduction with somebody who
+    asked to be left out: the user's page works, the link does not."""
+    ann = _ann(app)
+    rows = _found(app, ann, model, queued)
+    row, number = rows[0], rows[0].id
+    token = _page(app, ann, row)
+    row.state = state
+    if content is None:
+        row.content = None
+    _db.session.commit()
+    res = _client(app, ann).get(API)
+    assert res.status_code == 200
+    assert next(i for i in res.get_json()["introductions"]
+                if i["id"] == number) == {
+        "id": number, "search_id": row.search_id, "position": 1,
+        "state": "left_out", "created_at": row.created_at.isoformat() + "Z"}
+    assert "asked to be left out" in "".join(jobs.iter_export_part(ann))
+    for method, path in _every_route()[4:]:
+        assert _client(app, ann).open(
+            API + path.replace("/1", f"/{number}", 1), method=method,
+            json={"message": "Please"}).status_code == 409, path
+    assert _stranger(app).get(f"{API}/page/{token}").status_code == 404
+    for kind in ("yes", "leave_out"):
+        assert _stranger(app).post(f"{API}/page/{token}/answer", json={
+            "kind": kind}).status_code == 404
+
+
+def test_the_user_is_not_shown_to_themselves(app):
+    """By the X account, and by the handle the account was pre-filled
+    from: whoever signs in by email has only that."""
+    people = _pool(3)
+    ann = _ann(app, prefilled_handle="@SomeOne1000")
+    bea = _ann(app, "bea", twitter_id="1001", twitter_handle="other")
+    assert [p.id for p in jobs.people_for(ann)] == [
+        p.id for p in people[1:]]
+    assert [p.id for p in jobs.people_for(bea)] == [people[0].id,
+                                                    people[2].id]
 
 
 def test_left_out_while_a_search_runs(app, model, queued):
