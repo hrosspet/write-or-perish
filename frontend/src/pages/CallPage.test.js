@@ -125,6 +125,25 @@ test('the words as they are understood, the sentence Loore says, and the state i
   expect(screen.getByRole('alert')).toHaveTextContent('Go on speaking');
 });
 
+test("a sentence of Loore's that grows longer stays, a new one comes in anew", async () => {
+  open();
+  await started();
+  view({ state: 'speaking', loore: 'You said the evening was free,' });
+  const first = screen.getByText('You said the evening was free,');
+  view({ state: 'speaking', loore: "You said the evening was free, so it wasn't time." });
+  expect(screen.getByText("You said the evening was free, so it wasn't time.")).toBe(first);
+  view({ state: 'speaking', loore: 'What was it?' });
+  expect(first).not.toBeInTheDocument();
+});
+
+test('an answer without a voice can be read as a whole, also a long one', async () => {
+  open();
+  await started();
+  const answer = `It begins here. ${'And it goes on for a while. '.repeat(40)}It ends here.`;
+  view({ loore: answer, note: 'You can read the answer here, and go on speaking.' });
+  expect(screen.getByText(/^It begins here.*It ends here\.$/)).toBeInTheDocument();
+});
+
 test('mute and unmute, then End opens the thread', async () => {
   open();
   await started();

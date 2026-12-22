@@ -34,11 +34,11 @@ const EXPLANATIONS = {
     + 'using it. The call goes on when it is back.',
 };
 
-// How many characters of a long entry are shown: about six lines.
+// How many characters of a long entry are shown: about six lines, the newest.
+// What Loore says is shown whole.
 const SHOWN = 280;
-// A sentence of Loore's longer than this is set smaller, so that it is seen
-// whole. It appears at once; the person's words grow and keep their size.
-const LONG_SENTENCE = 180;
+// A sentence of Loore's longer than this is set smaller.
+const LONG_SENTENCE = 260;
 
 const threadPath = (node) => (node ? `/node/${node}` : null);
 
@@ -54,35 +54,41 @@ function Round({ name, children, ...button }) {
   );
 }
 
+// Above the sound: what is said, down to the sound's edge.
+const Above = ({ children }) => (
+  <div className="call-above"><div className="call-room">{children}</div></div>
+);
+
 function Before({ call, onStart, question }) {
   const { problem, phase } = call;
   const starting = phase === 'starting';
   return (
     <>
-      <div className="call-words">
-        <h1 className="call-title">{problem ? "The call hasn't started" : question}</h1>
-      </div>
-      <div className="call-sound">
-        <EcgAnimation active={starting} dim={!starting} showScanline={false} />
-      </div>
-      <div className="call-below">
+      <Above>
         {problem ? (
-          <div className="call-text">
-            <p role="alert">{problem.message}</p>
+          <>
+            <h1 className="call-title">The call hasn&apos;t started</h1>
+            <p role="alert" className="call-text">{problem.message}</p>
             {problem.code === AI_USAGE_NONE_CODE && (
-              <p><Link to="/account#ai-usage" className="call-link">Account settings</Link></p>
+              <Link to="/account#ai-usage" className="call-link">Account settings</Link>
             )}
-          </div>
+          </>
         ) : (
-          <div className="call-text call-first">
-            <div className="call-explained">
+          <>
+            <div className="call-text call-explained">
               <p>Speak as you would on the phone. When you pause, Loore answers aloud.</p>
               <p>You can speak over it at any time: it stops and listens.</p>
               <p>Headphones work best. What you both say is saved as a thread.</p>
             </div>
-            <p role="status">{starting ? STARTING_TEXT : ''}</p>
-          </div>
+            <h1 className="call-title">{question}</h1>
+          </>
         )}
+      </Above>
+      <div className="call-sound">
+        <EcgAnimation active={starting} dim={!starting} showScanline={false} />
+      </div>
+      <div className="call-below">
+        <p role="status" className="call-state call-starting">{starting ? STARTING_TEXT : ''}</p>
         <div className="call-foot">
           <Round name="Start the call" onClick={onStart} disabled={starting}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -93,6 +99,18 @@ function Before({ call, onStart, question }) {
       </div>
     </>
   );
+}
+
+// Loore's sentence comes in parts. The one that has only grown longer keeps
+// its key, so that nothing but a new sentence fades in.
+function useSentenceKey(sentence) {
+  const last = useRef({ text: '', key: 0 });
+  if (sentence) {
+    const { text, key } = last.current;
+    const same = sentence.startsWith(text) || text.startsWith(sentence);
+    last.current = { text: sentence, key: same ? key : key + 1 };
+  }
+  return last.current.key;
 }
 
 function Live({
@@ -106,24 +124,27 @@ function Live({
   const aloud = useRef('');
   if (SAID_ALOUD.has(state)) aloud.current = STATES[state];
   const ending = call.phase === 'ending';
+  const sentence = useSentenceKey(words ? null : loore);
   return (
     <>
-      <div className="call-words">
+      <Above>
         <h1 className="sr-only">Call with Loore</h1>
         {!words && !loore && !explanation && <p className="call-title">{question}</p>}
         {words && (
-          <p className="call-said" data-who="you">
-            <span className="sr-only">You: </span>{tailOf(words, SHOWN)}
-          </p>
+          <div className="call-newest">
+            <p className="call-said" data-who="you">
+              <span className="sr-only">You: </span>{tailOf(words, SHOWN)}
+            </p>
+          </div>
         )}
         {!words && loore && (
-          <p key={loore} className="call-said" data-who="loore" data-now={state === 'speaking'}
+          <p key={sentence} className="call-said" data-who="loore" data-now={state === 'speaking'}
             data-long={loore.length > LONG_SENTENCE}>
-            <span className="sr-only">Loore: </span>{tailOf(loore, 2 * SHOWN)}
+            <span className="sr-only">Loore: </span>{loore}
           </p>
         )}
         {explanation && <p role="alert" className="call-text">{explanation}</p>}
-      </div>
+      </Above>
       <div className="call-sound"><CallLine wave={call.wave} state={state} /></div>
       <div className="call-below">
         <p className="call-state" aria-hidden="true">{STATES[state]}</p>
@@ -162,13 +183,8 @@ function Over({ call, onStart }) {
   const why = message || OVER_TEXT[reason];
   return (
     <>
-      <div className="call-words">
+      <Above>
         <h1 className="call-title">The call is over</h1>
-      </div>
-      <div className="call-sound">
-        <EcgAnimation active={false} dim showScanline={false} />
-      </div>
-      <div className="call-below">
         <div className="call-text" role="status">
           {why && <p>{why}</p>}
           {unsaved !== null && (
@@ -182,6 +198,11 @@ function Over({ call, onStart }) {
           {unsaved && <p className="call-unsaved">{unsaved}</p>}
           {unsaved === null && node && <p>What you both said is in the thread.</p>}
         </div>
+      </Above>
+      <div className="call-sound">
+        <EcgAnimation active={false} dim showScanline={false} />
+      </div>
+      <div className="call-below">
         <div className="call-foot">
           {thread && <Link to={threadPath(thread)} className="call-button">Open the thread</Link>}
           {!trying && (

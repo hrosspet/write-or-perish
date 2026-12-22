@@ -135,6 +135,8 @@ export default function CallLine({ wave, state }) {
       pen.lineJoin = 'round';
       pen.lineCap = 'round';
       const y = tall * REST_AT;
+      // The sound keeps to its box, which is lower than the pulse on small screens.
+      const most = canvas.parentElement.clientHeight * REST_AT * 0.95;
       const now = wave.look();
 
       // How loud it is now, and who.
@@ -185,7 +187,7 @@ export default function CallLine({ wave, state }) {
         const x = end - (exact - (newest - i)) * step;
         const point = wave.at(newest - i);
         const edge = smooth(x / (width * LEFT_EDGE)) * smooth((end - x) / PEN_EASE);
-        return { x, y: y - height(point.value) * edge * y * 0.95, who: point.who };
+        return { x, y: y - height(point.value) * edge * most, who: point.who };
       };
       // Stretches of one voice, and the rest between them.
       const runs = [];
