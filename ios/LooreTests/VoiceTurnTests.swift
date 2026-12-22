@@ -782,6 +782,7 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[201] = [try llm(201, "completed", content: "Branch.")]
         var branch = VoiceRouteParameters(parentId: 50, resumeLLMId: 201)
         branch.applyOnce(to: turn)
+        branch.playReplyOnce(on: turn)
         XCTAssertEqual(turn.state, .awaitingAudio, "the new reply is awaited, not the old session shown")
         XCTAssertEqual(turn.threadParentId, 50)
         XCTAssertTrue(audio.fakeQueue.urls.isEmpty, "the old reply is not part of the new conversation")
@@ -819,6 +820,7 @@ final class VoiceTurnTests: XCTestCase {
         turn.onEntrySaved = { saved += 1 }
         var route = VoiceRouteParameters(parentId: 12, resumeLLMId: 12)
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         await wait("the question is queued") { audio.fakeQueue.urls == [audioPath] }
         XCTAssertEqual(turn.phase, .playback)
         turn.queueFinished()
@@ -918,6 +920,7 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing", streaming: true)]
         var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         await wait("attached") { backend.streams[300] != nil }
         XCTAssertEqual(turn.textModeNodeId, 300)
     }
@@ -1003,11 +1006,13 @@ final class VoiceTurnTests: XCTestCase {
         backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing")]
         var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         await wait("attached") { backend.streams[300] != nil }
         XCTAssertEqual(turn.threadParentId, 9)
         turn.cancelProcessing()
         let requests = backend.streamRequests.count
         route.applyOnce(to: turn)
+        route.playReplyOnce(on: turn)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(turn.state, .idle, "no cue, no replay of reply 300")
         XCTAssertEqual(backend.streamRequests.count, requests)

@@ -335,9 +335,9 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertFalse(app.user?.freePeriod?.questionPending ?? true)
         // Loore says the question, so Voice writes nothing of it; under a later message, the everyday words.
         let question = app.user?.freePeriod?.question
-        XCTAssertNil(VoiceView.prompt(question: question, threadId: 12))
-        XCTAssertEqual(VoiceView.prompt(question: question, threadId: 40), "What's on your mind?")
-        XCTAssertEqual(VoiceView.prompt(question: nil, threadId: nil), "What's on your mind?")
+        XCTAssertNil(VoiceView.prompt(question: question, threadId: 12, spoken: true))
+        XCTAssertEqual(VoiceView.prompt(question: question, threadId: 40, spoken: false), "What's on your mind?")
+        XCTAssertEqual(VoiceView.prompt(question: nil, threadId: nil, spoken: false), "What's on your mind?")
     }
 
     func testWithoutItsAudioVoiceOpensAtTheRecordButtonUnderTheWrittenQuestion() async throws {
@@ -345,7 +345,8 @@ final class FreePeriodTests: StubbedAppTestCase {
         serveQuestion(voicePath: "/voice?parent=12", audio: "null")
         try await app.openFirstQuestion(byVoice: true)
         XCTAssertEqual(app.router.path(for: app.router.selectedTab).last, .voice(parentId: 12, resumeLLMId: nil))
-        XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 12), Self.question)
+        XCTAssertEqual(VoiceView.prompt(question: app.user?.freePeriod?.question, threadId: 12, spoken: false),
+                       Self.question)
     }
 
     func testTextOnHomeOpensTheThreadAtTheQuestion() async throws {
