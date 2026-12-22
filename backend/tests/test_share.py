@@ -595,6 +595,38 @@ def test_cannot_touch_another_users_share(app, client):
 
 # ── Public endpoint ──────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("mark", ["x_api", None])
+@pytest.mark.parametrize("draft_has_it", [True, False])
+def test_a_share_keeps_the_mark_of_the_reply_it_came_from(
+        app, client, mark, draft_has_it):
+    """A reply written from X API posts (#689): its draft and its public
+    node are marked too, also after an edit, and also when the draft was
+    saved before drafts had a mark."""
+    with app.app_context():
+        node = _mk_llm_node(User.query.first().id, SHARE_TEXT)
+        node.unlicensed_input = mark
+        [(_, share)], _, _ = save_share_drafts_from_node(node, node.user_id)
+        assert share.unlicensed_input == mark
+        if not draft_has_it:
+            share.unlicensed_input = None
+        _db.session.commit()
+        sid, seen = share.id, set()
+        for text in ("First words.", "Second words."):
+            assert client.patch(f"/api/share/{sid}", json={
+                "content": text}).status_code == 200
+            answer = client.post(f"/api/share/{sid}/publish")
+            assert answer.status_code == 200
+            _db.session.expire_all()
+            public = _db.session.get(Node, answer.get_json()["public_node_id"])
+            assert public.unlicensed_input == mark
+            seen.add(public.id)
+            client.post(f"/api/share/{sid}/revoke")
+            # The reply is purged: what it was written from stays known.
+            _db.session.get(ShareDraft, sid).source_node_id = None
+            _db.session.commit()
+        assert len(seen) == 2
+
+
 def test_public_endpoint_serves_only_published(app, client):
     with app.app_context():
         uid = User.query.first().id

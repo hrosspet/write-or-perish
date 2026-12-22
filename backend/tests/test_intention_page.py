@@ -487,6 +487,88 @@ def test_a_piece_deleted_on_its_own_page_is_not_published(app, ann):
     assert Page(app, ann).entry(CAFE)["published"] is None
 
 
+# ── Written from X API posts (#689) ─────────────────────────────────────
+
+def _mark(row):
+    row.unlicensed_input = "x_api"
+    _db.session.commit()
+
+
+def _latest(user):
+    return UserArtifact.latest_for(user.id, "intentions")
+
+
+def test_every_button_keeps_the_mark(app, ann):
+    _mark(_latest(ann))
+    page = Page(app, ann)
+    page.press("endorse", BEGINNER)
+    assert _latest(ann).unlicensed_input == "x_api"
+    deleted = page.press("delete", EVENING)["deleted"]
+    assert _latest(ann).unlicensed_input == "x_api"
+    assert DeletedIntention.query.one().unlicensed_input == "x_api"
+    page.undo(deleted)
+    assert _latest(ann).unlicensed_input == "x_api"
+
+
+def test_an_entry_put_back_brings_its_mark(app, ann):
+    """The list was written anew without such posts in the meantime."""
+    _mark(_latest(ann))
+    page = Page(app, ann)
+    deleted = page.press("delete", EVENING)["deleted"]
+    _write(ann, "# Endorsed\n## Other\nb")
+    assert _latest(ann).unlicensed_input is None
+    page.undo(deleted)
+    assert page.names("inferred") == [EVENING]
+    assert _latest(ann).unlicensed_input == "x_api"
+
+
+@pytest.mark.parametrize("mark", ["x_api", None])
+def test_an_entry_put_back_where_no_list_is_left(app, ann, mark):
+    _latest(ann).unlicensed_input = mark
+    _db.session.commit()
+    page = Page(app, ann)
+    deleted = page.press("delete", EVENING)["deleted"]
+    UserArtifact.query.filter_by(user_id=ann.id).delete()
+    _db.session.commit()
+    page.undo(deleted)
+    assert page.names("inferred") == [EVENING]
+    assert _latest(ann).unlicensed_input == mark
+
+
+def test_a_published_text_keeps_the_mark_on_every_way_out(app, ann):
+    def public():
+        node = _db.session.get(Node, ShareDraft.query.one().public_node_id)
+        _db.session.refresh(node)
+        assert node.privacy_level == "public" and node.deleted_at is None
+        return node.id, node.unlicensed_input
+
+    _mark(_latest(ann))
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="Words.")
+    first = public()
+    assert first[1] == "x_api"
+    # Taken back, edited and published on the Share page: a new node.
+    share = ShareDraft.query.one().id
+    page.take_back(share)
+    url = f"/api/share/{share}"
+    assert page.client.patch(url, json={"content": "More."}).status_code == 200
+    assert page.client.post(f"{url}/publish").status_code == 200
+    second = public()
+    assert second[0] != first[0] and second[1] == "x_api"
+    # Published again as it was, from a list that is not marked any more.
+    page.take_back(share)
+    _write(ann, DOC, generated_by="user", tokens_used=0)
+    Page(app, ann).press("publish", CAFE, text="More.")
+    assert public() == second
+
+
+def test_a_published_text_of_an_unmarked_list_has_no_mark(app, ann):
+    Page(app, ann).press("publish", CAFE, text="Words.")
+    share = ShareDraft.query.one()
+    node = _db.session.get(Node, share.public_node_id)
+    assert share.unlicensed_input is node.unlicensed_input is None
+
+
 # ── AI usage off ────────────────────────────────────────────────────────
 
 def test_the_buttons_work_with_ai_usage_off(app, ann, model):  # noqa: F811

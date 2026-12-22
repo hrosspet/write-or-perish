@@ -36,15 +36,18 @@ def _entry(version, key, kind=None):
     return found
 
 
-def _save(user, previous, text):
+def _save(user, previous, text, back=None):
     """A new version by the person, as their edit form saves one
-    (routes/artifacts.update_artifact). The caller commits."""
+    (routes/artifacts.update_artifact). *back*: the deleted intention that
+    is in *text* again. The caller commits."""
     version = UserArtifact(
         user_id=user.id, kind=KIND,
         title=previous.title, description=previous.description,
         generated_by="user", tokens_used=0, ai_usage=user.default_ai_usage,
-        # An edit keeps what the version it edits was written from (#689).
-        unlicensed_input=previous.unlicensed_input)
+        # An edit keeps what the version it edits was written from (#689),
+        # and an entry put back brings what it was written from.
+        unlicensed_input=(previous.unlicensed_input
+                          or (back.unlicensed_input if back else None)))
     version.set_content(text)
     db.session.add(version)
     return version
@@ -93,7 +96,7 @@ def restore(user, deleted_id):
         before = version.get_content() or ""
     text = entries.restore(before, row.get_entry())
     if text != before:
-        _save(user, version, text)
+        _save(user, version, text, back=row)
     db.session.delete(row)
     db.session.commit()
 

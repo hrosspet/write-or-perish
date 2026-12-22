@@ -2230,6 +2230,10 @@ class ShareDraft(db.Model):
     # last approved what is public. The page finds the entry by it and
     # sees whether the entry has changed since. NULL on every other share.
     intention_entry = db.Column(db.Text, nullable=True)
+    # As Node.unlicensed_input (#689): the text comes from a model's
+    # proposal, or from an intentions version, that was written from X API
+    # posts. An edit keeps it, and publishing puts it on the public node.
+    unlicensed_input = db.Column(db.String(16), nullable=True)
 
     user = db.relationship("User", backref="share_drafts")
 

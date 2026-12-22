@@ -158,14 +158,15 @@ def publish(user, version, entry, text):
     share.share_type = SHARE_TYPE
     share.set_content(text)
     share.set_intention_entry(_said(entry))
+    # What the list was written from goes with the text (share_publish
+    # puts it on the public node). An edit does not take a mark away.
+    share.unlicensed_input = (share.unlicensed_input
+                              or unlicensed_input(version))
     db.session.add(share)
     db.session.flush()
     node, refused = put_out(share, user)
     if refused is not None:
         return None, refused
-    # Text a model wrote from posts fetched through the X API is never
-    # licensed for training, published or not (#689).
-    node.unlicensed_input = unlicensed_input(version)
     return touched + [node], None
 
 

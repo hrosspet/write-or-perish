@@ -9,11 +9,23 @@ from datetime import datetime
 
 from backend.extensions import db
 from backend.models import Node, ShareDraft
-from backend.utils.privacy import AIUsage, PrivacyLevel
+from backend.utils.privacy import AIUsage, PrivacyLevel, unlicensed_input
 
 
 class NotClaimed(Exception):
     """Another request published the share at the same moment."""
+
+
+def _written_from(share, prior):
+    """The mark the public node of *share* gets (Node.unlicensed_input):
+    that of the draft, of the reply it was proposed in, or of the node it
+    was public as before (*prior*). Drafts saved before the draft had a
+    mark of its own are marked by the last two."""
+    source = (db.session.get(Node, share.source_node_id)
+              if share.source_node_id else None)
+    return next((mark for mark in (
+        unlicensed_input(row) for row in (share, source, prior)
+        if row is not None) if mark), None)
 
 
 def put_out(share, user):
@@ -43,12 +55,13 @@ def put_out(share, user):
     # a purged/wiped node) gets a NEW node and the old discussion stays
     # correctly severed.
     public_node = None
-    if share.public_node_id:
-        prior = Node.query.get(share.public_node_id)
-        if (prior is not None and prior.deleted_at is not None
-                and (prior.get_content() or "") == content):
-            prior.deleted_at = None
-            public_node = prior
+    prior = (Node.query.get(share.public_node_id)
+             if share.public_node_id else None)
+    mark = _written_from(share, prior)
+    if (prior is not None and prior.deleted_at is not None
+            and (prior.get_content() or "") == content):
+        prior.deleted_at = None
+        public_node = prior
 
     if public_node is None:
         # Publishing = extraction into the public forum (#228): a standalone
@@ -76,6 +89,10 @@ def put_out(share, user):
         db.session.add(public_node)
         db.session.flush()
 
+    # Text written from posts fetched through the X API is never licensed
+    # for training, published or not (#689). A mark is never taken away.
+    if mark:
+        public_node.unlicensed_input = share.unlicensed_input = mark
     share.public_node_id = public_node.id
     # Back-link from the private proposal node to its public artifact.
     if share.source_node_id:
