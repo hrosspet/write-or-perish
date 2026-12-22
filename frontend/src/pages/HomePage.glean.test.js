@@ -8,6 +8,7 @@
 // Voice / Text is a switch on the card that only chooses how: Voice by
 // default, remembered per card in this browser.
 let mockUserCtx;
+jest.mock('../contexts/AudioContext', () => ({ useAudio: () => ({}) }));
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => mockUserCtx,
 }));

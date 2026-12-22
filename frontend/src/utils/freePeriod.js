@@ -74,9 +74,10 @@ export function questionPending(fp) {
 }
 
 // Something comes before Home (A.202): Loore is looking for the person's
-// tweets, asks about them, or brings them in.
+// tweets, asks about them, or brings them in. Not once they have written
+// something: a later Yes on the Account page holds nobody up.
 export function stepBeforeHome(user) {
-  return questionPending(freePeriodOf(user))
+  return questionPending(freePeriodOf(user)) && user.has_own_entries !== true
     && (waitsForStartingPoint(user.starting_point) || prefillAsks(user)
       || prefillChecking(user));
 }
@@ -283,6 +284,12 @@ export function notStartedAccountText(fp) {
   return `Your ${days} free days have not started. Your letter and your `
     + 'first reflection are open; the rest of Loore opens when you start '
     + 'them.';
+}
+
+// Under that button: what the dialog says about the end and the money.
+export function accountStartNote(fp) {
+  return `Started today, they end on ${endDayText((fp && fp.days) || 14)}. `
+    + 'Nothing is charged unless you choose it then.';
 }
 
 // The thread that asks an uninvited person their first question, made or

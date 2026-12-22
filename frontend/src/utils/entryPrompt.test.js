@@ -45,6 +45,10 @@ test('the first question waits until the person has written something', () => {
   expect(firstQuestionWaits({ ...user({ pending: true }), has_own_entries: true })).toBe(false);
   expect(firstQuestionWaits(user({ pending: true }, { source: 'cohort' }))).toBe(false);
   expect(firstQuestionWaits(user({ pending: true }, { state: 'not_started' }))).toBe(false);
+  // The thread was opened, then the account was set to No AI: the cards do
+  // what they always do.
+  expect(firstQuestionWaits({ ...user({ node_id: 12 }), default_ai_usage: 'none' })).toBe(false);
+  expect(firstQuestionWaits({ ...user({ node_id: 12 }), default_ai_usage: 'chat' })).toBe(true);
   expect(firstQuestionWaits(null)).toBe(false);
 });
 

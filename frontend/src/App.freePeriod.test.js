@@ -101,7 +101,7 @@ import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import App from './App';
-import { FREE_PERIOD_EVENT } from './utils/freePeriod';
+import { FREE_PERIOD_EVENT, endDayText } from './utils/freePeriod';
 import { notLetIn } from './utils/subscription';
 
 const NOT_STARTED = {
@@ -295,6 +295,10 @@ test('one click on the Account page starts the days, with no dialog in between',
   mockDashboardUser = { ...held({ ...NOT_STARTED, state: 'running', paths: undefined }),
     subscription: { state: 'set_by_hand', ai_replies: true } };
   renderAt('/account');
+  // What the dialog would have said about the end and the money.
+  expect(screen.getByText(
+    `Started today, they end on ${endDayText(14)}. Nothing is charged unless you choose it then.`,
+  )).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Start the 14 days' }));
   expect(dialog()).toBeNull();
   // A second click while it starts asks for nothing.
