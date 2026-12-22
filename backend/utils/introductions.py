@@ -348,7 +348,7 @@ def write(own, people, found, chosen, complete, on_progress=None):
     def dig(group):
         body = "\n\n".join(
             f"{person_block(i + 1, people[i], posts=True)}\n  First idea: "
-            f"{found[i]['idea']}" for i in group)
+            f"{quoted(found[i]['idea'])}" for i in group)
         messages = _message("introductions_write",
                             f"{own_block(own)}\n\n# The people\n\n{body}")
         for attempt in (1, 2):

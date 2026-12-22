@@ -262,7 +262,8 @@ def _introduced(ids, search_id):
         row.set_json("content", {
             **{k: k for k in pipeline.TEXT_FIELDS},
             "their_side": PICK["their_side"],
-            "rests_on": {"own": said[0].digest, "other": said[1].digest}})
+            "rests_on": {"own": jobs._digests(said[:1]),
+                         "other": jobs._digests(said[1:])}})
         _db.session.add(row)
         requests.save_card(users[0], {
             "name": "", "about": "", "contact": f"{users[0].username} at 1"})
@@ -318,3 +319,57 @@ def test_taken_back_while_the_other_says_yes(pg_app, monkeypatch):
     with pg_app.app_context():
         assert requests.outcome(_db.session.get(
             Introduction, rows[0])) == "met"
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_not_for_me_while_the_other_one_asks(pg_app, monkeypatch, first):
+    """Whichever comes first: Ben's "Not for me" is his answer, and he is
+    not told that Ann asked."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        rows = _introduced(ids, search_id)
+        _db.session.remove()
+    other_way = requests._other_way
+
+    def slow(*args):
+        time.sleep(PAUSE)
+        return other_way(*args)
+    monkeypatch.setattr(requests, "_other_way", slow)
+    delays = (0, PAUSE / 2) if first == 0 else (PAUSE / 2, 0)
+    asked, marked = _run(
+        pg_app,
+        (delays[0], lambda: requests.ask(
+            _db.session.get(User, ids[0]), rows[0]).state),
+        (delays[1], lambda: requests.mark(
+            _db.session.get(User, ids[1]), rows[1], "set_aside").state))
+    assert (asked, marked) == ("asked", "set_aside"), (asked, marked)
+    with pg_app.app_context():
+        row = _db.session.get(Introduction, rows[0])
+        assert row.answer == "no" and requests.outcome(row) == "asked"
+        assert requests.for_user(_db.session.get(User, ids[1])) == []
+
+
+def test_a_contact_emptied_while_the_other_says_yes(pg_app, monkeypatch):
+    """The yes that comes second finds no request, and no contact."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        rows = _introduced(ids, search_id)
+        requests.ask(_db.session.get(User, ids[0]), rows[0])
+        _db.session.remove()
+    take_back = requests._take_back
+
+    def slow(row):
+        time.sleep(PAUSE)
+        take_back(row)
+    monkeypatch.setattr(requests, "_take_back", slow)
+    _, said = _run(
+        pg_app,
+        (0, lambda: requests.save_card(
+            _db.session.get(User, ids[0]),
+            {"name": "", "about": "", "contact": ""})),
+        (PAUSE / 2, lambda: requests.answer(
+            _db.session.get(User, ids[1]), rows[0], "yes")))
+    assert getattr(said, "code", None) == "gone", repr(said)
+    with pg_app.app_context():
+        row = _db.session.get(Introduction, rows[0])
+        assert (row.state, row.contact, row.answer) == ("new", None, None)

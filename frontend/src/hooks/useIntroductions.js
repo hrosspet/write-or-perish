@@ -165,14 +165,18 @@ export function useIntroductions(only = null) {
   ), [change]);
 
   // What others read of the person. A new contact also goes with what they
-  // asked for and wait for (the server's save_card).
+  // asked for and wait for; an emptied one takes that back (the server's
+  // save_card).
   const saveCard = useCallback((card) => change(
     () => api.put('/introductions/card', card),
     (was, got) => ({
       ...was,
       card: got,
-      introductions: was.introductions.map((i) => (i.state === 'asked' && got.contact
-        ? { ...i, asked: { ...i.asked, contact: got.contact } } : i)),
+      introductions: was.introductions.map((i) => {
+        if (i.state !== 'asked') return i;
+        return got.contact ? { ...i, asked: { ...i.asked, contact: got.contact } }
+          : { ...i, state: 'new', asked: null, ask_until: i.asked.until };
+      }),
     }),
   ), [change]);
 
@@ -196,10 +200,15 @@ export function useIntroductions(only = null) {
     (was, got) => ({ ...was, requests: was.requests.map((r) => (r.id === id ? got.theirs : r)) }),
   ), [change]);
 
-  const mark = useCallback((id, state, reason = null, note = '') => change(
-    () => api.patch(`/introductions/${id}`, { state, reason, note }),
-    (was) => one(was, id, () => ({ state })),
-  ), [change]);
+  const mark = useCallback(async (id, state, reason = null, note = '') => {
+    const got = await change(
+      () => api.patch(`/introductions/${id}`, { state, reason, note }),
+      (was) => one(was, id, () => ({ state })),
+    );
+    // After an undo a request of that person's may stand in its place.
+    if (state === 'new' && got && got.person && got.person.kind === 'loore') await read().catch(() => {});
+    return got;
+  }, [change, read]);
 
   const draftMessage = useCallback((id) => change(
     () => api.post(`/introductions/${id}/message/draft`),

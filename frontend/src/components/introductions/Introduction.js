@@ -54,12 +54,13 @@ function SetAside({ introduction, actions, justNow }) {
   const undoRef = useRef(null);
   // The button that set it aside is gone: Undo takes the focus.
   useEffect(() => { if (justNow && undoRef.current) undoRef.current.focus(); }, [justNow]);
-  const archive = !!person && person.kind === 'archive';
+  // Of somebody who was asked once it isn't said that they don't know.
+  const plain = !!introduction.ask_until || (!!person && person.kind === 'archive');
   return (
     <div className="intro-one intro-one-aside">
       <p className="intro-aside-title">{title}</p>
       <p>
-        <span role="status">{archive ? TEXT.isSetAsideArchive : TEXT.isSetAside}</span>{' '}
+        <span role="status">{plain ? TEXT.isSetAsideArchive : TEXT.isSetAside}</span>{' '}
         <button type="button" ref={undoRef} className="intro-quiet" disabled={busy}
           onClick={() => act(() => actions.mark(id, 'new'), OWN.stateFailed)}>
           {TEXT.undo}
@@ -199,11 +200,13 @@ export default function Introduction({
   }
   if (state === 'over') return <Over introduction={introduction} />;
   if (!person) {
-    // Asked, and the other person's intention is not public any more.
+    // Asked, and an intention it was written from is not public any more.
     return (
       <div className="intro-one intro-one-aside">
         <p>{introduction.asked ? TEXT.asked(introduction.asked.at) : OWN.gone}</p>
-        {introduction.asked && <p>{TEXT.waitingUnknown(introduction.asked.until)}</p>}
+        {introduction.asked && (
+          <p>{introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waitingUnknown(introduction.asked.until)}</p>
+        )}
         {introduction.asked && (
           <button type="button" className="intro-quiet" disabled={busy} onClick={takeBack}>{TEXT.takeBack}</button>
         )}
@@ -229,7 +232,8 @@ export default function Introduction({
       {!metBefore && met}
       {state === 'asked' && (
         <p className="intro-text intro-asked" ref={askedRef} tabIndex={-1} role="status">
-          {TEXT.asked(introduction.asked.at)} {TEXT.waiting(name, introduction.asked.until)}
+          {TEXT.asked(introduction.asked.at)}{' '}
+          {introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waiting(name, introduction.asked.until)}
         </p>
       )}
       {/* Writing opens where its button was; the other two stay below it. */}
@@ -279,7 +283,10 @@ export default function Introduction({
       )}
       {error && <p className="intro-error" role="alert">{error}</p>}
       {state === 'new' && !filling && (
-        <p className="intro-note intro-under">{archive ? TEXT.writeYourself(name) : TEXT.unaware(name)}</p>
+        <p className="intro-note intro-under">
+          {archive && TEXT.writeYourself(name)}
+          {!archive && (introduction.ask_until ? TEXT.askUntil(name, introduction.ask_until) : TEXT.unaware(name))}
+        </p>
       )}
       {!archive && introduction.their_side && ['new', 'asked'].includes(state) && (
         <TheirSide introduction={introduction} card={card} name={name} onSaveCard={actions.saveCard} />

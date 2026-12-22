@@ -4589,7 +4589,8 @@ class Introduction(db.Model):
                                  nullable=True, index=True)
     other_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                               nullable=True, index=True)
-    # The published intentions it rests on (ShareDraft). Plain numbers, not
+    # The two published intentions the page shows (ShareDraft; all it was
+    # written from: "rests_on" in ``content``). Plain numbers, not
     # foreign keys: a piece that is deleted is one nobody can read, which
     # is all that is asked of it.
     own_share_id = db.Column(db.Integer, nullable=False)
@@ -4599,8 +4600,10 @@ class Introduction(db.Model):
     # where "{name}" stands for the other person; with an account also
     # "their_side", the same six for them; without one "guess" (what
     # Loore takes their intention to be) and "posts": [{"tweet_id",
-    # "text", "date"}]. "rests_on": digests of the published texts it was
-    # written from. NULL only when the person was left out.
+    # "text", "date"}]. "rests_on": {"own", "other"}, each a list of
+    # [share id, digest]: every published intention a model was given for
+    # it (intention_matching.rests_on). NULL only when the person was left
+    # out.
     content = db.Column(db.Text, nullable=True)
     # The archive export the posts were last looked up in.
     posts_export_id = db.Column(db.String(64), nullable=True)
@@ -4623,9 +4626,12 @@ class Introduction(db.Model):
                            index=True)
     page = db.Column(db.Text, nullable=True)
     page_made_at = db.Column(db.DateTime, nullable=True)
-    # Asked: when, and the contact the user gave for them. The other
-    # person's answer is ``answer`` below, with the contact they gave. A
-    # "no" is never told to the user (introduction_requests.outcome).
+    # Asked: when for the first time (it stays when the user takes it back:
+    # a pair has one period), and the contact the user gave for them. The
+    # other person's answer is ``answer`` below, with the contact they
+    # gave. A "no" is never told to the user (introduction_requests.
+    # outcome). One without ``answered_at`` is the other person's "Not for
+    # me" on their own introduction: they don't know that they were asked.
     asked_at = db.Column(db.DateTime, nullable=True)
     contact = db.Column(db.Text, nullable=True)
     other_contact = db.Column(db.Text, nullable=True)

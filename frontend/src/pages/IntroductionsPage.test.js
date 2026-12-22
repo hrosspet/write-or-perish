@@ -175,6 +175,23 @@ describe('what others read about the person', () => {
     expect(button(TEXT.cardChange)).toHaveFocus();
   });
 
+  test('an emptied contact: what that does to the open requests is said before it is saved', async () => {
+    await open({ introductions: [introduction(1, { state: 'asked', asked: ASKED })] });
+    await click(TEXT.cardChange);
+    expect(screen.queryByText(TEXT.cardContactEmptied)).toBeNull();
+    type(screen.getByLabelText(TEXT.cardContact), '  ');
+    expect(screen.getByText(TEXT.cardContactEmptied)).toBeInTheDocument();
+    api.put.mockResolvedValue({ data: { ...CARD, contact: '' } });
+    await click(TEXT.cardSave);
+    expect(api.put.mock.calls[0][1].contact).toBe('');
+    expect(within(one(1)).getByText(TEXT.askUntil('Person 1', ASKED.until))).toBeInTheDocument();
+    expect(button(TEXT.introduce)).toBeEnabled();
+    // Nothing given yet: nothing to take back.
+    await click(TEXT.cardChange);
+    type(screen.getByLabelText(TEXT.cardContact), '');
+    expect(screen.queryByText(TEXT.cardContactEmptied)).toBeNull();
+  });
+
   test('the username is no name; a text the server refuses stays in its field', async () => {
     await open({ card: { ...CARD, name: '' } });
     await click(TEXT.cardChange);
@@ -376,10 +393,24 @@ describe('"Introduce us"', () => {
     expect(said).toHaveFocus();
     noButton(TEXT.introduce);
     noButton(TEXT.notForMe);
-    api.delete.mockResolvedValue({ data: introduction(1) });
+    api.delete.mockResolvedValue({ data: introduction(1, { ask_until: ASKED.until }) });
     await click(TEXT.takeBack);
     expect(api.delete).toHaveBeenCalledWith('/introductions/1/ask');
     expect(button(TEXT.introduce)).toBeEnabled();
+    // They may have read it, so it isn't said that they know nothing.
+    expect(screen.getByText(/Until January 5, 2027 you can ask again/)).toBeInTheDocument();
+    expect(screen.queryByText(TEXT.unaware('Person 1'))).toBeNull();
+    api.patch.mockResolvedValue({ data: {} });
+    await click(TEXT.notForMe);
+    expect(screen.getByText(TEXT.isSetAsideArchive)).toBeInTheDocument();
+  });
+
+  test('from an old tab: the server says why not', async () => {
+    const why = 'You said “Not for me” to this introduction.';
+    await openOne();
+    api.post.mockRejectedValue(refused(409, why, 'set_aside'));
+    await click(TEXT.introduce);
+    expect(screen.getByRole('alert')).toHaveTextContent(why);
   });
 
   test('asks first how the person can be reached, once', async () => {
@@ -446,6 +477,16 @@ describe('"Introduce us"', () => {
       state: 'asked', asked: ASKED, title: null, person: null, intention: null, their_side: null,
     });
     expect(screen.getByText(TEXT.waitingUnknown(ASKED.until))).toBeInTheDocument();
+    expect(button(TEXT.takeBack)).toBeEnabled();
+  });
+
+  test.each([
+    ['their own intention changed', { title: null, person: null, intention: null }],
+    ['they switched it off', {}],
+  ])('while it waits, %s: told that nobody reads it now', async (_, gone) => {
+    await openOne({ state: 'asked', asked: { ...ASKED, ended_by_you: true }, their_side: null, ...gone });
+    expect(screen.getByText(TEXT.endedByYou, { exact: false })).toBeInTheDocument();
+    expect(screen.queryByText(/to answer\./)).toBeNull();
     expect(button(TEXT.takeBack)).toBeEnabled();
   });
 });

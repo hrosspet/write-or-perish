@@ -183,19 +183,22 @@ def get_introduction(introduction_id):
 @_error_answers
 def patch_introduction(introduction_id):
     data = _body()
-    row = jobs.own_introduction(current_user, introduction_id, lock=True)
+    row = jobs.own_introduction(current_user, introduction_id)
     state = data.get("state", row.state)
     if state not in jobs.STATES or (
             state == "written" and row.public_person_id is None):
         raise _invalid("The state is new, written or set_aside.")
-    if row.state == "asked":
-        raise jobs.IntroductionError(requests.TAKE_BACK_FIRST, 409, "asked")
     reason = data.get("reason")
     if reason is not None and reason not in jobs.REASONS:
         raise _invalid("That reason is not one of the four.")
-    jobs.set_state(row, state, reason, _text(
-        data, "note", jobs.MAX_NOTE_CHARS, "The note") or None)
-    db.session.commit()
+    note = _text(data, "note", jobs.MAX_NOTE_CHARS, "The note") or None
+    if row.public_person_id is None:
+        row = requests.mark(current_user, introduction_id, state, reason,
+                            note)
+    else:
+        row = jobs.own_introduction(current_user, introduction_id, lock=True)
+        jobs.set_state(row, state, reason, note)
+        db.session.commit()
     return jsonify(jobs.introduction_json(row))
 
 

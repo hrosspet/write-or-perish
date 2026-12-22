@@ -12,8 +12,13 @@ list, digest or suggestion, and is read where the entry quotes it.
 The copy stays when the other person changes their mind later: the entry
 would make no sense without it, and what it says was public when it was
 made. When that person deletes their content or account, or asks to be
-left out, the text goes (``forget``).
+left out, the text goes (``forget``). A post of somebody of the archive
+goes from it when the post is no longer public, and with the last one all
+that Loore wrote (``posts_gone``). What the person wrote themselves, in the
+entry or into the copy, stays.
 """
+from difflib import SequenceMatcher
+
 from backend.extensions import db
 from backend.models import (
     SOURCE_INTRODUCTION, ExternalItem, ExternalItemEmbedding,
@@ -24,11 +29,20 @@ from backend.utils import introductions as pipeline
 AUTHOR = "Loore"
 FORGOTTEN = ("The person this introduction was about is no longer here, so "
              "its text is deleted.")
+POSTS_GONE = ("The posts this introduction rested on are no longer public, so "
+              "its text is deleted.")
+# INTRODUCED NUMBERS (heuristics, 2026-12-22): from which likeness on a
+# paragraph the user edited is still Loore's, and how long a piece of it
+# has to be to count as copied.
+SAME_PARAGRAPH = 0.6
+COPIED_CHARS = 25
 # The first line: who is speaking to whom, and where it stands. Loore
 # reads it as well as the person.
 _STANDS = {
     "new": "Loore found somebody you could meet. You haven't decided yet, "
            "and they don't know about it.",
+    "taken_back": "Loore found somebody you could meet. You asked to be "
+                  "introduced, and that is taken back now.",
     "set_aside": "Loore found somebody you could meet. You said it is not "
                  "for you. They don't know about it.",
     "asked": "Loore found somebody you could meet. You asked to be "
@@ -51,21 +65,35 @@ def _for_a_model(intention, now, user_id, share_id):
             and piece.node.ai_usage in AI_ALLOWED else None)
 
 
+def _plain(text):
+    """What other people wrote is text here, never a marker that would be
+    filled in with something of the reader's."""
+    return text.replace("{", "(").replace("}", ")")
+
+
+def _post(post):
+    return f"A post of {post['date']}: “{post['text']}”"
+
+
+def _archive_parts(texts, guess, name, handle):
+    from backend.utils.introduction_jobs import text_parts
+    return [_STANDS["archive"]] + text_parts(texts, name) + [
+        f"{name} (@{handle} on X) seems to be trying to do this; it is a "
+        f"guess from public posts: {guess}"]
+
+
 def _body(row, data, theirs):
     from backend.utils.introduction_jobs import text_parts
     now = matching.Now([row])
     person = data["person"]
     name = person["name"] or f"@{person['handle']}"
-    parts = [_STANDS["archive" if person["kind"] == "archive"
-                     else data["state"]]]
-    parts += text_parts({k: data[k] for k in pipeline.TEXT_FIELDS}, name)
+    texts = {k: data[k] for k in pipeline.TEXT_FIELDS}
     if person["kind"] == "archive":
-        parts.append(f"{name} (@{person['handle']} on X) seems to be trying "
-                     f"to do this; it is a guess from public posts: "
-                     f"{data['guess']}")
-        parts += [f"A post of {p['date']}: “{p['text']}”"
-                  for p in data["posts"]]
+        parts = _archive_parts(texts, data["guess"], name, person["handle"])
+        parts += [_post(p) for p in data["posts"]]
     else:
+        parts = [_STANDS["taken_back" if data.get("ask_until")
+                         else data["state"]]] + text_parts(texts, name)
         ids = ((row.user_id, row.own_share_id) if theirs
                else (row.other_user_id, row.other_share_id))
         said = _for_a_model(data["intention"], now, *ids)
@@ -78,20 +106,23 @@ def _body(row, data, theirs):
     own = _for_a_model(data["own"], now, *ids)
     if own:
         parts.append(f"Your published intention: “{own}”")
-    # What other people wrote is text here, never a marker that would be
-    # filled in with something of the reader's.
-    return "\n\n".join(parts).replace("{", "(").replace("}", ")")
+    return _plain("\n\n".join(parts))
 
 
 def attach(user, introduction_id):
     """The reference for the entry *user* is about to save: {"id"}. The
-    text as the page shows it now; one the user edited stays theirs.
-    Commits."""
+    text as the page shows it now; one the user edited stays theirs. The
+    posts of somebody of the archive are looked up first, when there is a
+    newer export: what is gone is not copied. Commits."""
     from backend.models import Introduction
     from backend.utils import introduction_requests as requests
     from backend.utils import introduction_jobs as jobs
     from backend.utils.document_reference import compose
     from backend.utils.hidden_rows import reclaim_external_items
+    row = Introduction.query.filter_by(
+        id=introduction_id, user_id=user.id).first()
+    if row is not None and row.public_person_id is not None:
+        jobs.usable(user, introduction_id)
     found = requests.one(user, introduction_id)
     theirs = "theirs" in found
     data = found["theirs"] if theirs else found["yours"]
@@ -115,21 +146,82 @@ def attach(user, introduction_id):
     return {"id": item.id}
 
 
+def _copies(introduction_ids):
+    from backend.utils.hidden_rows import including_hidden_rows
+    if not introduction_ids:
+        return []
+    with including_hidden_rows():
+        return ExternalItem.query.filter(
+            ExternalItem.source == SOURCE_INTRODUCTION,
+            ExternalItem.external_id.in_(
+                [str(i) for i in introduction_ids])).all()
+
+
+def copied():
+    """The ids of the introductions somebody has a copy of."""
+    from backend.utils.hidden_rows import including_hidden_rows
+    with including_hidden_rows():
+        return [int(i) for (i,) in db.session.query(
+            ExternalItem.external_id).filter(
+            ExternalItem.source == SOURCE_INTRODUCTION).distinct()]
+
+
+def _replace(item, text):
+    """The copy's new text; nothing made from the old one is kept."""
+    from backend.utils.audio_storage import clear_tts_artifacts
+    item.set_content(text)
+    clear_tts_artifacts(item)
+    ExternalItemEmbedding.query.filter_by(item_id=item.id).delete()
+
+
 def forget(introduction_ids):
     """Delete the text from every copy of these introductions. The entry
     that quotes one stays, and shows that it is gone. The caller
     commits."""
-    from backend.utils.audio_storage import clear_tts_artifacts
     from backend.utils.document_reference import compose
-    from backend.utils.hidden_rows import including_hidden_rows
-    if not introduction_ids:
-        return
-    with including_hidden_rows():
-        items = ExternalItem.query.filter(
-            ExternalItem.source == SOURCE_INTRODUCTION,
-            ExternalItem.external_id.in_(
-                [str(i) for i in introduction_ids])).all()
-    for item in items:
-        item.set_content(compose(None, AUTHOR, FORGOTTEN))
-        clear_tts_artifacts(item)
-        ExternalItemEmbedding.query.filter_by(item_id=item.id).delete()
+    for item in _copies(introduction_ids):
+        _replace(item, compose(None, AUTHOR, FORGOTTEN))
+
+
+def _is_one_of(paragraph, theirs):
+    """Whether *paragraph*, of a copy the user edited, is one of *theirs*
+    after a small change, a part of one, or has one in it."""
+    return any(
+        len(paragraph) >= COPIED_CHARS and paragraph in t
+        or len(t) >= COPIED_CHARS and t in paragraph
+        or SequenceMatcher(None, paragraph, t, autojunk=False).ratio()
+        >= SAME_PARAGRAPH for t in theirs)
+
+
+def posts_gone(row, posts):
+    """*posts* of the introduction *row*, with somebody of the archive,
+    are no longer public (``row.content`` still has them): they go from
+    every copy. When they were its last ones, so does all that Loore wrote
+    from them; paragraphs the user added to a copy stay. The caller
+    commits."""
+    from backend.utils.document_reference import compose, split
+    from backend.utils.introduction_jobs import person_name
+
+    def paragraphs(parts):
+        return [p for p in _plain("\n\n".join(parts)).split("\n\n")
+                if p.strip()]
+    content = row.get_json("content")
+    parts = [_post(p) for p in posts]
+    all_gone = len(posts) == len(content["posts"])
+    if all_gone:
+        parts += _archive_parts(
+            {k: content[k] for k in pipeline.TEXT_FIELDS}, content["guess"],
+            person_name(row.person), row.person.handle)
+    gone = paragraphs(parts)
+    stay = paragraphs(_post(p) for p in content["posts"] if p not in posts)
+    for item in _copies([row.id]):
+        if all_gone and item.edited_at is None:
+            _replace(item, compose(None, AUTHOR, POSTS_GONE))
+            continue
+        title, author, body = split(item.get_content())
+        kept = [p for p in body.split("\n\n") if p.strip() and p not in gone
+                and (p in stay or item.edited_at is None
+                     or not _is_one_of(p, gone))]
+        if all_gone:
+            title, kept = None, [POSTS_GONE] + kept
+        _replace(item, compose(title, author, "\n\n".join(kept)))

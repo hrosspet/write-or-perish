@@ -57,6 +57,9 @@ export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false
       {field('name', name, setName, MAX_NAME_CHARS, TEXT.cardName, undefined, { autoComplete: 'name' })}
       {field('about', about, setAbout, MAX_ABOUT_CHARS, TEXT.cardAbout, TEXT.cardAboutHint)}
       {field('contact', contact, setContact, MAX_CONTACT_CHARS, TEXT.cardContact, TEXT.cardContactHint)}
+      {!!card.contact && !needed && !contact.trim() && (
+        <p className="intro-text" role="status">{TEXT.cardContactEmptied}</p>
+      )}
       <p className="intro-note">{TEXT.cardText}</p>
       {error && <p className="intro-error" role="alert">{error}</p>}
       <div className="intro-row">

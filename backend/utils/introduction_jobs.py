@@ -111,6 +111,9 @@ LEFT_OUT = ("This person asked to be left out of Loore's introductions, so "
 POSTS_GONE = ("The posts this introduction rests on are no longer public, "
               "so it cannot be used any more.")
 GONE = "This introduction isn't here any more."
+OWN_CHANGED = ("You changed or took back an intention while the search ran, "
+               "so it stopped. It doesn't count as your search for this "
+               "week.")
 OWN_GONE = ("The intention of yours this introduction rests on is no longer "
             "published, so no message can be drafted from it.")
 IN_LOORE = "Loore introduces the two of you itself, if both of you want it."
@@ -139,13 +142,15 @@ def _now():
 
 def after_new_export():
     """The archive's refresh brought in a new export: the pool forgets the
-    posts that are gone, so that no search reads them. Nothing while the
-    switch is off. Never raises: the refresh goes on, and every search
-    looks up its own posts before it shows them."""
+    posts that are gone, so that no search reads them, and so do the
+    private entries with an introduction in them. Nothing while the switch
+    is off. Never raises: the refresh goes on, and every search looks up
+    its own posts before it shows them."""
     if not introductions_on():
         return None
     try:
         gone = pool.refresh_pool()
+        _check_copied_posts()
     except Exception as e:  # noqa: BLE001 - the refresh goes on
         log.warning("Introductions: the pool was not checked against the "
                     "new export (%s)", type(e).__name__)
@@ -667,7 +672,7 @@ def run_search(search_id, rng=None):
             on_progress=lambda n: progress(people_read=n))
         # The costly part is ahead: is it still allowed?
         user = _user_for_job(user_id, looking=True)
-        found = _still_there(user, people, found)
+        found = _still_there(user, own, people, found)
         chosen = pipeline.shortlist(texts, people, found, rng)
         progress(state="writing", written_total=len(chosen))
         written = pipeline.write(
@@ -698,10 +703,13 @@ def run_search(search_id, rng=None):
         raise
 
 
-def _still_there(user, people, found):
+def _still_there(user, own, people, found):
     """*found* without the accounts that stopped taking part, or changed or
     took back an intention, since the search started: nothing more of
-    theirs goes to a model."""
+    theirs goes to a model. IntroductionError when the user did that with
+    one of *own*."""
+    if not {p.said() for p in matching.own(user)}.issuperset(own):
+        raise IntroductionError(OWN_CHANGED)
     there = {x for _, pieces in matching.others(user)
              for x in (p.said() for p in pieces)}
     return {i: e for i, e in found.items()
@@ -750,16 +758,25 @@ def fail_search(search_id, sentence=SEARCH_FAILED):
         pass
 
 
+def _digests(said):
+    """All the published intentions of one person a search has given to a
+    model, for matching.rests_on. Every step reads the last one's words,
+    so any of them can be in the text."""
+    return [[x.share_id, x.digest] for x in said]
+
+
 def _store(search_id, own, people, picks, calls):
     """The chosen introductions, as far as they still stand at this moment
-    (matching.Now): both people take part, and both texts are public, word
-    for word. Nobody takes the place of one that does not.
+    (matching.Now): both people take part, and all that was read of the
+    two is public, word for word. Nobody takes the place of one that does
+    not.
 
     Of somebody of the archive the posts have to be public too. A post
     counts only while the pool has its fact: a new export or an import
     during the search may have dropped it already, and then the lookup
     here does not ask about it. Raises IntroductionError when the user's
-    own settings no longer allow the search."""
+    own settings no longer allow the search, and when they changed one of
+    the intentions it compared: nothing it found would stand then."""
     chosen = [people[p["person"]] for p in picks]
     # Locked, so that a person who asks to be left out meanwhile
     # (public_people.exclude) finds these introductions too.
@@ -782,7 +799,7 @@ def _store(search_id, own, people, picks, calls):
     for pick, entry in zip(picks, chosen):
         ours = own[pick["own"] - 1]
         content = {**{k: pick[k] for k in pipeline.TEXT_FIELDS},
-                   "rests_on": {"own": ours.digest}}
+                   "rests_on": {"own": _digests(own)}}
         row = Introduction(user_id=search.user_id, search_id=search.id,
                            own_share_id=ours.share_id, state="new")
         if "user_id" in entry:
@@ -792,7 +809,7 @@ def _store(search_id, own, people, picks, calls):
             row.other_user_id = entry["user_id"]
             row.other_share_id = theirs.share_id
             content["their_side"] = pick["their_side"]
-            content["rests_on"]["other"] = theirs.digest
+            content["rests_on"]["other"] = _digests(entry["said"])
         else:
             facts = [entry["facts"][n - 1] for n in pick["items"]]
             posts = [{"tweet_id": f["tweet_id"], "text": f["quote"],
@@ -807,6 +824,8 @@ def _store(search_id, own, people, picks, calls):
         row.set_json("content", content)
         made.append(row)
     now = matching.Now(made, fresh=True)
+    if made and not now.comparable(search.user_id, _digests(own)):
+        raise IntroductionError(OWN_CHANGED)
     made = [r for r in made if now.stands(r)]
     for position, row in enumerate(made, 1):
         row.position = position
@@ -876,10 +895,8 @@ def _usable(row):
     """The texts of an introduction with somebody of the archive while
     something may still be made from them: a post it rests on is still
     public. Looked up again only when the archive has a newer export than
-    the last time. A post that is gone leaves the introduction; without
-    any left it is removed, unless the user wrote to the person already.
-    Raises IntroductionError. The caller holds the row's lock and
-    commits."""
+    the last time (``_keep_held``). Raises IntroductionError. The caller
+    holds the row's lock and commits."""
     content = row.get_json("content")
     try:
         export_id = pool.current_export_id()
@@ -887,25 +904,85 @@ def _usable(row):
             held, export_id = pool.posts_held(
                 [p["tweet_id"] for p in content["posts"]])
             if held is not None:
-                posts = [p for p in content["posts"]
-                         if p["tweet_id"] in held]
-                if len(posts) < len(content["posts"]):
-                    content["posts"] = posts
-                    row.set_json("content", content)
-                row.posts_export_id = export_id
+                content = _keep_held(row, held, export_id)
     except Exception as e:  # noqa: BLE001 - not checked is not public
         log.warning("Introduction %s: its posts could not be looked up "
                     "(%s)", row.id, type(e).__name__)
         db.session.rollback()
         raise IntroductionError(POSTS_UNCHECKED, 503, "posts_unchecked")
     if not content["posts"]:
-        if row.state == "written":
-            take_page_down(row)
-        else:
-            db.session.delete(row)
         db.session.commit()
         raise IntroductionError(POSTS_GONE, 409, "posts_gone")
     return content
+
+
+def usable(user, introduction_id):
+    """``_usable`` for a request of the user's that makes a copy.
+    Commits."""
+    _usable(with_archive(user, introduction_id, lock=True))
+    db.session.commit()
+
+
+def _keep_held(row, held, export_id):
+    """Leave in an introduction only the posts of *held*, those the export
+    *export_id* still has. Without any the introduction is deleted, unless
+    the user wrote to the person already; its page is taken down. The
+    copies in private entries lose the same posts, and with the last one
+    all that Loore wrote. Returns the content. The caller holds the row's
+    lock and commits."""
+    from backend.utils import introduction_notes
+    content = row.get_json("content")
+    before = content["posts"]
+    content["posts"] = [p for p in before if p["tweet_id"] in held]
+    row.posts_export_id = export_id
+    if len(content["posts"]) == len(before):
+        return content
+    introduction_notes.posts_gone(
+        row, [p for p in before if p["tweet_id"] not in held])
+    if content["posts"] or row.state == "written":
+        row.set_json("content", content)
+        if not content["posts"]:
+            take_page_down(row)
+    else:
+        db.session.delete(row)
+    return content
+
+
+def _check_copied_posts():
+    """A new export: the introductions somebody has thought about in an
+    entry lose the posts that are gone, whether or not anybody opens them.
+    Only these are read (each costs a key); the others are looked up when
+    something is made of them (``_usable``). Commits."""
+    from backend.utils import introduction_notes
+    from backend.utils.encryption import prefetch_deks
+    from backend.utils.hidden_rows import including_hidden_rows
+    query = Introduction.query.filter(
+        Introduction.id.in_(introduction_notes.copied()),
+        Introduction.public_person_id.isnot(None),
+        Introduction.content.isnot(None)).order_by(Introduction.id)
+    # Also what a waiting "Delete all my content" hides: a restore must not
+    # bring the posts back.
+    with including_hidden_rows():
+        rows = query.all()
+    prefetch_deks([r.content for r in rows])
+    posts = {r.id: [p["tweet_id"] for p in r.get_json("content")["posts"]]
+             for r in rows}
+    db.session.commit()
+    if not posts:
+        return
+    held, export_id = pool.posts_held(
+        [t for ids in posts.values() for t in ids])
+    if held is None:
+        return
+    for introduction_id in [i for i, ids in posts.items()
+                            if not held.issuperset(ids)]:
+        with including_hidden_rows():
+            row = Introduction.query.filter_by(
+                id=introduction_id).populate_existing().with_for_update(
+                of=Introduction).first()
+        if row is not None and row.content is not None:
+            _keep_held(row, held, export_id)
+        db.session.commit()
 
 
 def _own_text(row):

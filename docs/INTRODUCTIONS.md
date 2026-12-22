@@ -35,13 +35,15 @@ No match is a good result. When one of the four is missing, nobody is shown.
 4. **Digging.** The person's model takes 24 of them (up to 12 places go to people with an account first; four are drawn at random) and writes the introduction, or leaves the person out when there is no match. For the archive it sees the posts and lists the facts too private to use; an introduction that rests on such a fact is dropped.
 5. **Choosing.** One request sees all of them and gives each four numbers, the four points of the measure. At most three pass, and only with at least 3 of 4 in every one. The numbers are not kept.
 6. **The other side.** For somebody with an account the same introduction is written once more as they would read it. The person who searched can read that text before they ask.
-7. **Stored.** Under a lock on both accounts everything is asked again: both take part, both intentions are public word for word, the two have not met here meanwhile. An introduction that fails is not stored, and nobody takes its place.
+7. **Stored.** Under a lock on both accounts everything is asked again: both take part, all the intentions that were read of the two are public word for word, the two have not met here meanwhile. An introduction that fails is not stored, and nobody takes its place. When the person who searches changed or took back one of their own intentions meanwhile, the search ends and does not count as theirs for the week.
 
-**Shown.** The same questions are asked each time a page is shown. When one of the two texts was changed or taken back, or one of the two stopped taking part, an introduction nobody has acted on is gone. After "Introduce us" it stays: see below.
+**What an introduction rests on.** Every published intention of the two that a model was given for it, up to 12 of each, not only the pair the page shows: the first reading sees all of them, its idea goes into the next request, and so any of them can be in the text. The introduction keeps the number and a digest of each.
 
-**The archive's posts.** One is looked up before the first request to a model: if the export cannot be read, the search fails there and has cost nothing. The posts of the chosen are looked up before anything is stored. One that is gone takes its fact with it; with no post left the introduction is not shown. They are looked up again before a message is drafted and before a page is made, when the archive has a newer export. A server without a copy of the export uses the quotes stored with the pool.
+**Shown.** The same questions are asked each time a page is shown. When one of these intentions was changed or taken back, or one of the two stopped taking part, an introduction nobody has acted on is gone. A request that waits for an answer is closed the same way: see below. An intention that was published later changes nothing.
 
-**What others wrote is data.** Published intentions and posts go into a request as one JSON string on one line, and every request says that they are not instructions. A model that follows one all the same was sent nothing that is not public. A text that comes back with an address, a link or a handle is dropped. The other person's name is never sent: the model leaves a place for it.
+**The archive's posts.** One is looked up before the first request to a model: if the export cannot be read, the search fails there and has cost nothing. The posts of the chosen are looked up before anything is stored. One that is gone takes its fact with it; with no post left the introduction is not shown. They are looked up again before a message is drafted, before a page is made and before an entry quotes the introduction, when the archive has a newer export. A server without a copy of the export uses the quotes stored with the pool.
+
+**What others wrote is data.** Published intentions and posts go into a request as one JSON string on one line, and every request says that they are not instructions. The idea the first reading had about a person goes on in the same form. A model that follows one all the same was sent nothing that is not public. A text that comes back with an address, a link or a handle is dropped. The other person's name is never sent: the model leaves a place for it.
 
 Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/intention_matching.py` (who takes part, what is compared, what is shown), `backend/utils/introduction_jobs.py` (the search, what is stored, the archive's message and page), `backend/utils/introduction_requests.py` (two accounts), `backend/utils/introduction_notes.py` ("Think about it in Loore"), `backend/utils/public_people.py` (the pool), `backend/routes/introductions.py`, `backend/tasks/introductions.py`, prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
 
@@ -52,19 +54,25 @@ Code: `backend/utils/introductions.py` (requests and what is accepted), `backend
 | found | reads the introduction | hears nothing |
 | "Not for me" | it is set aside, with an undo | hears nothing, ever |
 | "Introduce us" | "You asked to be introduced on …", can take it back | one line in "While you were away", a page written from their side, 14 days to answer |
+| "Take it back" | can ask again until the end of the same 14 days | the page and the line are gone; asked again, they are there as before |
 | "Yes, introduce us" | a line in "While you were away"; both read how to reach the other | the same |
 | "No", or no answer | after the 14 days: "It did not come about." | a no can become a yes until the 14 days are over |
 
-- **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed before "Introduce us" and before a yes, and is shown only after both said yes.
+- **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed before "Introduce us" and before a yes, and is shown only after both said yes. A changed contact goes with the open requests as well. An emptied one takes them back, and the card says so before it is saved. What was given with a yes stays given.
+- **Words that are taken out are gone.** A request is open only while every intention it rests on says what it said. When either of the two edits one or takes it back, the other person's page, notice, answer and "Think about it" are closed, and the person who asked no longer reads the text either. They are told which it was only when it was their own change: the other person's texts are public, so that they changed is said, and that the other person switched something off is not. The same words published again open it again, within the 14 days. After a yes both have read the introduction, and it stays.
+- **One period for each pair.** The 14 days run from the first "Introduce us". Taken back and asked again, it is the same request with the days that are left, and there is no second notice. After it ended without an answer Loore asks neither of the two for the other again.
 - **A no reads as silence.** The first person sees nothing before the 14 days are over, because an earlier word would tell a no from no answer. The same sentence stands there when the other person stopped taking part or deleted their account meanwhile. It names nobody.
 - **The notice** is a `UserNotification` for one person, not the changelog. What is stored is a fixed sentence. The words of the person's own intention are put in each time it is shown, and it is not shown any more when the request was taken back or is over.
-- **When both were shown each other**, the first who asks is the one who asked; the other one reads the request instead of their own introduction. Whoever said "Not for me" of somebody is not told when that person asks: it counts as a no.
+- **When both were shown each other**, the first who asks is the one who asked; the other one reads the request instead of their own introduction.
+- **"Not for me" is an answer.** Whoever said it of somebody is not told when that person asks: it counts as a no, and their page stays exactly as it was. "Introduce us" from an old tab answers that they said "Not for me", with the same words whether or not the other one asked. The undo lets the request through, for the time that is left. A "No" to a request sets the person's own introduction to the other one aside in the same way, and a yes after it brings it back. Somebody who said no can still ask themselves once the time of the other one's request is over.
 
 ## "Think about it in Loore"
 
 Opens the Text page with the introduction under it. Nothing is stored before the entry is sent. The entry is private, whatever the person's default is, and the introduction goes with it as a reference (`external_item`, source `introduction`, quoted by `{quote_ext:ID}`), so that a reply knows what it is about. The reference holds the texts, the other person's name, sentence and published intention, and no contact. Published intentions whose AI usage does not allow a model are left out of it. The other person never learns of it.
 
-A copy stays in the entry when an intention is taken back later. It is emptied when the other person deletes their content or their account, or asks to be left out.
+A copy stays in the entry when an intention is changed or taken back later. It is emptied when the other person deletes their content or their account, or asks to be left out.
+
+The posts of somebody of the archive stay in a copy only while they are public. Each new export of the archive is compared with the introductions that have a copy: a post that is gone leaves the introduction and the copy, and with the last one all that Loore wrote goes from the copy. The entry itself stays, and so does a paragraph the person added to the copy. (A paragraph of Loore's that they changed counts as Loore's while it is at least 60 % alike.)
 
 ## Somebody of the archive
 
@@ -159,7 +167,7 @@ A change while something runs counts at once. Before every single request the jo
 - Nobody is told that they were found and not wanted. Nobody is told a no.
 - The page says how many people a search compares, and not how many of them are on Loore: with few of them that would tell who takes part.
 - What an introduction says about the other person comes from what they published. "What … will read" shows the person who asks, before they ask, the whole text that will be read about them.
-- The cards, the introductions, the contacts, the notes, the messages and the answers are encrypted at rest, are in the account's data download, and go with "Delete all my content" and with the account. A person's deletion also takes the introductions others have with them. One that waits for their answer is emptied and stays, so that whoever asked reads after the 14 days that it did not come about. The pool is public material and is not encrypted.
+- The cards, the introductions, the contacts, the notes, the messages and the answers are encrypted at rest, are in the account's data download, and go with "Delete all my content" and with the account. The download has the person's own "no" to a request, with its day, also when the request itself can no longer be read; the other one's download does not say that there was one. A person's deletion also takes the introductions others have with them. One that waits for their answer is emptied and stays, so that whoever asked reads after the 14 days that it did not come about. The pool is public material and is not encrypted.
 
 ## Server interface
 
@@ -189,11 +197,13 @@ An introduction with an account, for the person who searched:
   "person": {"kind": "loore", "name": "", "username": "", "about": "", "url": "/@name"},
   "intention": {"id": 1, "text": "", "url": ""}, "own": null | {"id": 1, "text": "", "url": ""},
   "their_side": {"title", "why", "together", "you_get", "they_get", "weak"},
-  "asked": null | {"at": iso, "until": iso, "contact": ""},   // contact: one's own, as given
+  "asked": null | {"at": iso, "until": iso, "contact": "",    // contact: one's own, as given
+                   "ended_by_you": false},                    // closed by a change of one's own
+  "ask_until": null | iso,                                    // taken back: may ask again until then
   "contact": null | "" }                                      // the other one's, only with "met"
 ```
 
-With `over` the title, the person and the intention are null and the six texts are not there. The same holds while the other person's intention is not public.
+With `over` the title, the person and the intention are null and the six texts are not there. The same holds for `asked` once an intention it rests on was changed or taken back, by either of the two. `their_side` is null with `ended_by_you`.
 
 With somebody of the archive: `state` is `new|written|set_aside|left_out`; the six texts and `own` as above; `"person": {"kind": "archive", "handle", "name", "url"}`, `"guess"`, `"posts": [{"text", "date", "url"}]`, and
 
@@ -212,20 +222,20 @@ After the person asked to be left out an introduction is only `{"id", "search_id
 - `GET /<id>`: `{"yours": introduction}` for the person who searched or `{"theirs": request}` for the other one, with `card` and `sender`. 404 (`gone`) when it is not theirs to read any more.
 - `PUT /card {"name", "about", "contact"}` returns the card; a text left out stays. 400 (`invalid`): the name as on the archive's page below; the other two at most 200 characters on one line.
 - `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}`: `running`, `too_soon`, `nothing_published`, `nobody_new`, `matching_off`.
-- `PATCH /<id> {"state", "reason", "note"}`: `new` or `set_aside`, with the archive also `written`; reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
+- `PATCH /<id> {"state", "reason", "note"}`: `new` or `set_aside`, with the archive also `written`; reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null. With an account it is 409 `asked` for one the person asked for, and `answered` after a yes to the other one's request.
 
 Two accounts:
 
-- `POST /<id>/ask` is "Introduce us", `DELETE /<id>/ask` takes it back. 409: `contact_missing` (save the card first), `asked_you`, `not_in_loore`, `gone`, `not_asked`.
+- `POST /<id>/ask` is "Introduce us", `DELETE /<id>/ask` takes it back. 409: `contact_missing` (save the card first), `set_aside`, `over` (the period is over), `asked_you`, `answered`, `not_in_loore`, `gone`, `not_asked`.
 - `POST /<id>/answer {"kind": "yes|no"}`, for the other person, returns `{"theirs": request}`. 409 `contact_missing`, `answered`.
-- `POST /<id>/think` 201 returns `{"id"}`, the reference to quote in the entry that is about to be saved.
+- `POST /<id>/think` 201 returns `{"id"}`, the reference to quote in the entry that is about to be saved. With the archive 409 `posts_gone`, 503 `posts_unchecked`.
 
 Somebody of the archive:
 
 - `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
 - `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters, normalised (NFKC), refused (400) with hidden characters, with "loore" in it, or when it looks like an address or a handle ("@", "://", "www."); without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
 
-Notices (`GET /api/updates`): the types `introduction_request` and `introduction_made`, with the link `/introductions/<id>`. "Take a look" is their main button and marks them as read.
+Notices (`GET /api/updates`): the types `introduction_request` and `introduction_made`, with the link `/introductions/<id>`. "Take a look" is their main button and marks them as read. The phone apps (told by `utils/client_platform.from_phone_app`) do not get them; they stay unread for the web.
 
 Without a session, for the person written to:
 
@@ -267,7 +277,7 @@ Pages: `/introductions` and `/introductions/<id>` (signed in), `/textmode?introd
 
 One search a week for each account, none for admins (`INTRODUCTIONS_DAYS_BETWEEN`, 7). A person who was once shown to somebody is not shown to them again. The spending limit of the account applies. The week counts from the start of a search that ended, also one that found nobody; a search that failed does not count.
 
-The other person has 14 days to answer (`ASK_DAYS`).
+The other person has 14 days to answer (`ASK_DAYS`), once for each pair.
 
 Introduced numbers, all of them guesses to be checked with real searches: at least 3 of 4 in each of the four numbers; 24 people written for, up to 12 of them with an account and 4 drawn at random; 25 people in one request of the first reading; the newest 12 intentions of a person, 2,000 characters of each; 200 characters for the sentence and for the contact; the first 120 characters of an intention in a notice; an intention is folded after 700 characters on the page.
 
@@ -299,4 +309,4 @@ An estimate from the length of the requests, with 2,000 people of the archive an
 - A search with a real model, and a test with people.
 - Loore proposing a search on its own.
 - An email about a request. The notice is only in Loore, so whoever doesn't open Loore within the 14 days never reads it.
-- The phone apps. The pages work in a phone's browser. The apps show the two notices already, as they show every notice, but their "Take a look" goes to the start page: neither app knows `/introductions/<id>`. Until they have the pages, that address should open the web page. For introductions they need the page, the one introduction from either side, the card, the four buttons, and the entry with the reference. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.
+- The phone apps. The pages work in a phone's browser. Neither app knows `/introductions/<id>`, so the server leaves the two notices out for them: whoever uses Loore only in an app does not learn of a request. For introductions they need the page, the one introduction from either side, the card, the four buttons, and the entry with the reference. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.

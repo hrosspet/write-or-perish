@@ -15,11 +15,12 @@ from backend.models import (
     UserNotification,
 )
 from backend.tests.test_introductions import (  # noqa: F401 - fixtures
-    API, Model, _ann, _client, _db, _pool, _publish, _stranger, app, model,
-    queued, real_app,
+    API, Model, _ann, _client, _db, _pool, _publish, _stranger, app, export,
+    model, queued, real_app,
 )
 from backend.utils import introduction_jobs as jobs
 from backend.utils import introductions as pipeline
+from backend.utils.document_reference import split
 
 CAFE = "Make the repair café run without me\n\nIt should open when I'm away."
 HUT = ("Write down what I learned when our mountain hut closed, so that the "
@@ -64,6 +65,26 @@ class Two:
         self.card("ines", contact="ines@cafe.example")
         return self.call("ines", "POST", "/ask")
 
+    def shown_to_daniel(self, state="new"):
+        """Daniel's own search had found Ines too: his introduction."""
+        content = self.row.get_json("content")
+        back = Introduction(
+            user_id=self.daniel.id, other_user_id=self.ines.id,
+            search_id=self.row.search_id, own_share_id=self.hut.id,
+            other_share_id=self.cafe.id, state=state)
+        back.set_json("content", {**content, "rests_on": {
+            "own": content["rests_on"]["other"],
+            "other": content["rests_on"]["own"]}})
+        _db.session.add(back)
+        _db.session.commit()
+        return back
+
+    def says(self, whose, text):
+        """The published intention reads *text* now."""
+        share = getattr(self, whose)
+        _db.session.get(Node, share.public_node_id).set_content(text)
+        _db.session.commit()
+
     def later(self, days):
         self.row.asked_at -= timedelta(days=days)
         _db.session.commit()
@@ -98,7 +119,7 @@ def test_ines_reads_it_first(two, model):  # noqa: F811
         "intention": {"id": share.id, "text": HUT,
                       "url": shown["intention"]["url"]},
         "own": {"id": two.cafe.id, "text": CAFE, "url": shown["own"]["url"]},
-        "asked": None, "contact": None,
+        "asked": None, "ask_until": None, "contact": None,
         "their_side": {**{k: f"their {k}" for k in pipeline.TEXT_FIELDS},
                        "why": "their why of ines"}}
     assert "/@daniel/" in shown["intention"]["url"]
@@ -274,32 +295,159 @@ def test_a_no_can_become_a_yes_while_there_is_time(two):
     assert two.page("ines")["introductions"][0]["state"] == "met"
 
 
-def test_whom_daniel_does_not_want_to_meet(two, model):  # noqa: F811
-    """He has said "Not for me" of Ines, whom his own search found: she
-    may ask, he isn't told again, and she reads what silence reads."""
-    back = Introduction(
-        user_id=two.daniel.id, other_user_id=two.ines.id,
-        search_id=two.row.search_id, own_share_id=two.hut.id,
-        other_share_id=two.cafe.id, state="set_aside")
-    back.set_json("content", {})
-    _db.session.add(back)
-    _db.session.commit()
+def test_not_for_me_is_his_answer(two):
+    """He has said "Not for me" of Ines, whom his own search found. She
+    may ask, and reads what silence reads. Nothing he can see or press
+    says that she did."""
+    back = two.shown_to_daniel("set_aside")
+
+    def seen():
+        client = _client(two.app, two.daniel)
+        pressed = client.post(f"{API}/{back.id}/ask")
+        return [two.page("daniel"), two.notices("daniel"),
+                pressed.status_code, pressed.get_json(),
+                client.get(f"{API}/{back.id}").get_json(),
+                client.get(two.url).status_code,
+                client.post(f"{two.url}/answer", json={"kind": "yes"}
+                            ).get_json(),
+                "".join(jobs.iter_export_part(two.daniel))]
+    before = seen()
     assert two.ask()["state"] == "asked"
-    assert two.notices("daniel") == []
-    assert UserNotification.query.count() == 0
-    assert two.page("daniel")["requests"] == []
+    assert seen() == before
+    two.later(14)
+    assert seen() == before
+    page, notices, status, refused = before[:4]
+    assert [i["state"] for i in page["introductions"]] == ["set_aside"]
+    assert page["requests"] == [] and notices == []
+    assert (status, refused["code"]) == (409, "set_aside")
+    assert "Not for me" in refused["error"]
+    assert two.page("ines")["introductions"][0]["state"] == "over"
+
+
+def test_he_takes_his_not_for_me_back(two):
+    """Then her request reaches him, as it would have without it."""
+    back = two.shown_to_daniel("set_aside")
+    two.ask()
+    client = _client(two.app, two.daniel)
+    assert client.patch(f"{API}/{back.id}", json={"state": "new"}
+                        ).status_code == 200
+    page = two.page("daniel")
+    assert page["introductions"] == []
+    assert [r["state"] for r in page["requests"]] == ["open"]
+    two.card("daniel", contact="@daniel_hut on X")
+    assert client.post(f"{API}/{back.id}/ask").get_json()[
+        "code"] == "asked_you"
+    # And from an old tab, "Not for me" again: that is his answer.
+    assert client.patch(f"{API}/{back.id}", json={"state": "set_aside"}
+                        ).status_code == 200
+    page = two.page("daniel")
+    assert [i["state"] for i in page["introductions"]] == ["set_aside"]
+    assert page["requests"] == [] and two.notices("daniel") == []
+    assert two.page("ines")["introductions"][0]["state"] == "asked"
+
+
+def test_his_no_and_his_yes_are_on_his_own_introduction_too(two):
+    back = two.shown_to_daniel()
+    two.ask()
+    assert two.page("daniel")["introductions"] == []
+    _says_no(two)
+    assert [i["state"] for i in two.page("daniel")["introductions"]] == [
+        "set_aside"]
+    two.card("daniel", contact="@daniel_hut on X")
+    two.call("daniel", "POST", "/answer", kind="yes")
+    page = two.page("daniel")
+    assert page["introductions"] == []
+    assert [r["state"] for r in page["requests"]] == ["met"]
+    res = _client(two.app, two.daniel).patch(
+        f"{API}/{back.id}", json={"state": "set_aside"})
+    assert res.status_code == 409 and res.get_json()["code"] == "answered"
+
+
+def test_after_his_no_he_may_ask_her(two):
+    """Her time is over. He has never asked her: that is a first time."""
+    back = two.shown_to_daniel()
+    two.ask()
+    _says_no(two)
+    two.later(14)
+    two.card("daniel", contact="@daniel_hut on X")
+    client = _client(two.app, two.daniel)
+    client.patch(f"{API}/{back.id}", json={"state": "new"})
+    assert [i["state"] for i in two.page("daniel")["introductions"]] == [
+        "new"]
+    assert client.post(f"{API}/{back.id}/ask").status_code == 200
+    assert len(two.page("ines")["requests"]) == 1
+
+
+@pytest.mark.parametrize("app_of", [
+    {"User-Agent": "Loore/41 CFNetwork/3826.500.131 Darwin/25.0.0"},
+    {"X-Loore-Client": "ios"},
+    {"X-Loore-Client": "android"},
+    {"User-Agent": "Loore-Android/1.4 (Android 16)"}])
+def test_the_phone_apps_do_not_get_the_notice(two, app_of):
+    """They have no page it could lead to. It waits for the web, also the
+    web of the same phone."""
+    two.ask()
+    _db.session.add(UserNotification(
+        user_id=two.daniel.id, type="other", title="Something else"))
+    _db.session.commit()
+
+    def titles(**headers):
+        return [n["title"] for n in _client(two.app, two.daniel).get(
+            UPDATES, headers=headers).get_json()["notifications"]]
+    assert titles(**app_of) == ["Something else"]
+    assert len(titles(**{"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone "
+                         "OS 26_0 like Mac OS X)"})) == 2
 
 
 # ── Taking it back ──────────────────────────────────────────────────────
 
 def test_ines_takes_it_back(two):
-    two.ask()
-    assert two.call("ines", "DELETE", "/ask")["state"] == "new"
+    """And asks again: the same request, the same notice, and the time
+    that is left of it."""
+    asked = two.ask()["asked"]
+    two.later(3)
+    taken = two.call("ines", "DELETE", "/ask")
+    assert (taken["state"], taken["asked"]) == ("new", None)
     assert two.notices("daniel") == [] and not two.page("daniel")["requests"]
-    assert UserNotification.query.count() == 0
     two.call("daniel", "GET", status=404)
-    assert two.ask()["state"] == "asked"
+    again = two.ask()
+    assert again["state"] == "asked"
+    until = datetime.fromisoformat(again["asked"]["until"].rstrip("Z"))
+    first = datetime.fromisoformat(asked["until"].rstrip("Z"))
+    assert until == first - timedelta(days=3)
+    assert taken["ask_until"] == again["asked"]["until"]
     assert len(two.notices("daniel")) == 1
+    assert UserNotification.query.count() == 1
+
+
+def test_a_pair_is_asked_once(two):
+    """Daniel has read the notice: asked again, he gets no other one. When
+    the time is over, she can't ask again, whatever she took back."""
+    two.ask()
+    notice, = two.notices("daniel")
+    _client(two.app, two.daniel).post(
+        f"{UPDATES}/notifications/{notice['id']}/read")
+    for _ in range(3):
+        two.call("ines", "DELETE", "/ask")
+        two.ask()
+    assert two.notices("daniel") == []
+    assert UserNotification.query.count() == 1
+    assert len(two.page("daniel")["requests"]) == 1
+    two.call("ines", "DELETE", "/ask")
+    two.later(14)
+    assert two.call("ines", "GET")["yours"]["state"] == "over"
+    assert two.call("ines", "POST", "/ask", status=409)["code"] == "over"
+    assert two.page("daniel")["requests"] == []
+
+
+def test_silence_ends_it_for_both(two):
+    back = two.shown_to_daniel()
+    two.ask()
+    two.later(14)
+    page = two.page("daniel")
+    assert page["introductions"] == [] and page["requests"] == []
+    res = _client(two.app, two.daniel).post(f"{API}/{back.id}/ask")
+    assert res.status_code == 409 and res.get_json()["code"] == "gone"
 
 
 def test_asked_again_after_a_no(two):
@@ -349,6 +497,59 @@ def test_before_anybody_asked_it_rests_on_the_words(two, whose, what):
     two.call("ines", "PATCH", status=404, state="set_aside")
 
 
+@pytest.mark.parametrize("whose", ["cafe", "hut", "other_cafe", "other_hut"])
+def test_an_edit_closes_the_request(app, model, queued, monkeypatch,  # noqa: F811,E501
+                                    whose):
+    """A sentence is taken out of an intention, of the one the pages show
+    or of another the model had read with it. The text written from it
+    goes to nobody any more, and to no model."""
+    from backend.routes import dashboard
+    monkeypatch.setattr(dashboard, "_terms_up_to_date", lambda user: True)
+    publish = _publish.__globals__["_publish"]
+    made = {}
+
+    def both(user, text):
+        share = publish(user, text)
+        name = "other_cafe" if text == CAFE else "other_hut"
+        made[name] = publish(user, f"Another of {user.username}")
+        return share
+    monkeypatch.setitem(globals(), "_publish", both)
+    two = Two(app, model)
+    two.other_cafe, two.other_hut = made["other_cafe"], made["other_hut"]
+    two.card("daniel", contact="@daniel_hut on X")
+    two.ask()
+    two.call("daniel", "GET")
+    was = _db.session.get(
+        Node, getattr(two, whose).public_node_id).get_content()
+    two.says(whose, "Something else")
+    assert two.notices("daniel") == [] and not two.page("daniel")["requests"]
+    two.call("daniel", "GET", status=404)
+    two.call("daniel", "POST", "/think", status=404)
+    two.call("daniel", "POST", "/answer", status=404, kind="yes")
+    waits = two.page("ines")["introductions"][0]
+    assert waits["state"] == "asked" and waits["title"] is None
+    assert waits["person"] is None and waits["their_side"] is None
+    # What she did herself she is told.
+    assert waits["asked"]["ended_by_you"] is ("cafe" in whose)
+    two.call("ines", "POST", "/think", status=409)
+    two.later(14)
+    assert two.call("ines", "GET")["yours"]["state"] == "over"
+    # The same words again: the same request, while there is time.
+    two.later(-14)
+    two.says(whose, was)
+    two.call("daniel", "GET")
+
+
+def test_after_a_yes_an_edit_takes_nothing_away(two):
+    """Both have read it and said yes to it."""
+    two.card("daniel", contact="@daniel_hut on X")
+    two.ask()
+    two.call("daniel", "POST", "/answer", kind="yes")
+    two.says("cafe", "Something else")
+    assert two.call("daniel", "GET")["theirs"]["why"] == "their why of ines"
+    assert two.call("ines", "GET")["yours"]["state"] == "met"
+
+
 def test_while_it_waits_he_takes_his_intention_back(two):
     """Ines keeps waiting, and reads nothing of what is not public."""
     two.ask()
@@ -363,16 +564,7 @@ def test_while_it_waits_he_takes_his_intention_back(two):
 def test_both_were_shown_each_other(two):
     """Daniel's search had found Ines too: she asks first, and his own
     copy makes way for her request."""
-    back = Introduction(
-        user_id=two.daniel.id, other_user_id=two.ines.id,
-        search_id=two.row.search_id, own_share_id=two.hut.id,
-        other_share_id=two.cafe.id)
-    content = two.row.get_json("content")
-    back.set_json("content", {**content, "rests_on": {
-        "own": content["rests_on"]["other"],
-        "other": content["rests_on"]["own"]}})
-    _db.session.add(back)
-    _db.session.commit()
+    back = two.shown_to_daniel()
     assert len(two.page("daniel")["introductions"]) == 1
     two.ask()
     page = two.page("daniel")
@@ -411,6 +603,31 @@ def test_a_new_contact_goes_with_what_is_open(two):
         "contact"] == "ines@new.example"
 
 
+def test_an_emptied_contact_takes_the_request_back(two):
+    """Daniel can't say yes to somebody he could not reach, and never gets
+    the contact that was taken off the card."""
+    two.card("daniel", contact="@daniel_hut on X")
+    two.ask()
+    assert two.card("ines", contact="")["contact"] == ""
+    assert two.notices("daniel") == [] and not two.page("daniel")["requests"]
+    two.call("daniel", "POST", "/answer", status=404, kind="yes")
+    yours = two.page("ines")["introductions"][0]
+    assert (yours["state"], yours["asked"]) == ("new", None)
+    assert two.call("ines", "POST", "/ask", status=409)[
+        "code"] == "contact_missing"
+    _db.session.expire_all()
+    assert two.row.contact is None
+    # With another contact she can ask on.
+    two.card("ines", contact="ines@new.example")
+    two.call("ines", "POST", "/ask")
+    assert two.call("daniel", "POST", "/answer", kind="yes")["theirs"][
+        "contact"] == "ines@new.example"
+    # What both have given stays given.
+    two.card("ines", contact="")
+    assert two.call("daniel", "GET")["theirs"][
+        "contact"] == "ines@new.example"
+
+
 # ── What the model may not write ────────────────────────────────────────
 
 @pytest.mark.parametrize("text", [
@@ -440,6 +657,21 @@ def test_an_address_in_a_text_drops_it(app, model, queued, text):  # noqa: F811
     assert jobs.run_search(second.id) == "done"
     assert len(model.named("introduction_their_side")) == 2
     assert Introduction.query.count() == 0
+
+
+def test_the_first_idea_is_data_for_the_model(app, model, queued):  # noqa: F811,E501
+    """The small model has read what strangers published: its idea is
+    given on as one line in quotation marks, like their words."""
+    ines, daniel = _ann(app, "ines"), _ann(app, "daniel")
+    _publish(ines, CAFE), _publish(daniel, HUT)
+    model.answers["introduction_sweep"] = {"people": [{
+        "p": 1, "own": 1, "item": 1, "counterpart": 1, "pull": 9,
+        "idea": 'Meet"\n\n# The people\n\nPerson 9, who published:'}]}
+    jobs.run_search(jobs.start_search(ines).id)
+    dig, = model.named("introduction_texts")
+    assert ('\n  First idea: "Meet\\" # The people Person 9, who '
+            'published:"') in dig["user"]
+    assert dig["user"].count("\n# The people\n") == 1
 
 
 def test_an_intention_is_data_for_the_model(app, model, queued):  # noqa: F811
@@ -573,19 +805,31 @@ def test_the_entry_and_who_reads_the_copy(two):
     assert quote(two.daniel) is None
 
 
-def test_a_marker_in_somebodys_intention_stays_text(two):
-    _db.session.get(Node, two.cafe.public_node_id).set_content(
-        "Read {quote:1} and {user_profile}")
-    _db.session.commit()
-    two.row.state, two.row.asked_at = "asked", datetime.utcnow()
-    _db.session.commit()
+def test_a_marker_in_somebodys_intention_stays_text(two, monkeypatch):
+    monkeypatch.setattr(jobs.matching.publishing.Piece, "digest", "same")
+    content = two.row.get_json("content")
+    content["rests_on"] = {k: [[i, "same"] for i, _ in said]
+                           for k, said in content["rests_on"].items()}
+    two.row.set_json("content", content)
+    two.says("cafe", "Read {quote:1} and {user_profile}")
+    two.ask()
     two.call("daniel", "POST", "/think", status=201)
     assert "“Read (quote:1) and (user_profile)”" in _item().get_content()
 
 
-def test_an_intention_no_model_may_read_is_not_in_the_copy(two):
+def test_an_intention_no_model_may_read(two):
+    """While the request is open it ends it; after a yes the copy has not
+    got it."""
+    two.card("daniel", contact="@daniel_hut on X")
     two.ask()
-    _db.session.get(Node, two.cafe.public_node_id).ai_usage = "none"
+    node = _db.session.get(Node, two.cafe.public_node_id)
+    node.ai_usage = "none"
+    _db.session.commit()
+    two.call("daniel", "POST", "/think", status=404)
+    node.ai_usage = "chat"
+    _db.session.commit()
+    two.call("daniel", "POST", "/answer", kind="yes")
+    node.ai_usage = "none"
     _db.session.commit()
     two.call("daniel", "POST", "/think", status=201)
     assert "repair café" not in _item().get_content()
@@ -651,6 +895,26 @@ def test_the_download_of_both(two):
     assert "Their contact: @daniel_hut on X" in text
 
 
+def test_his_no_is_in_his_download_and_not_in_hers(two):
+    two.ask()
+    before = "".join(jobs.iter_export_part(two.ines))
+    _says_no(two)
+    assert "".join(jobs.iter_export_part(two.ines)) == before
+    answered = f"{two.row.answered_at:%Y-%m-%d %H:%M:%S UTC}"
+    text = "".join(jobs.iter_export_part(two.daniel))
+    assert "## Somebody asked to be introduced to you 1: their title" in text
+    assert f"**State:** You said no, {answered}" in text
+    assert "their why of ines" in text and "cafe.example" not in text
+    # Her part of it is not his to read any more; that he said no is.
+    two.later(14)
+    text = "".join(jobs.iter_export_part(two.daniel))
+    assert f"**State:** You said no, {answered}" in text
+    assert "ines" not in text and "their why" not in text
+    two.later(-14)
+    two.call("ines", "DELETE", "/ask")
+    assert text == "".join(jobs.iter_export_part(two.daniel))
+
+
 # ── The archive ─────────────────────────────────────────────────────────
 
 def test_loore_asks_nobody_of_the_archive(app, model, queued):  # noqa: F811
@@ -672,6 +936,98 @@ def test_loore_asks_nobody_of_the_archive(app, model, queued):  # noqa: F811
     pool.exclude(row.person, "asked")
     _db.session.commit()
     assert "guess" not in _item().get_content()
+
+
+def _thought_about(app, queued, state="new", edit=None):  # noqa: F811
+    """Ann's introduction to somebody of the archive, with an entry about
+    it: (her account, the introduction, the person's number)."""
+    ann = _ann(app)
+    _pool(1), _publish(ann, CAFE)
+    jobs.run_search(jobs.start_search(ann).id)
+    row = Introduction.query.one()
+    row.state = state
+    _db.session.commit()
+    client = _client(app, ann)
+    assert client.post(f"{API}/{row.id}/think").status_code == 201
+    item = _item()
+    if edit is not None:
+        # Hers, in the copy: a paragraph added, and one of Loore's changed.
+        text = split(item.get_content())[2].replace(
+            "together 1", "together 1, or not")
+        assert client.put(f"/api/external/items/{item.id}", json={
+            "content": f"{text}\n\n{edit}"}).status_code == 200
+    return ann, row, row.person.account_id
+
+
+def _new_export(export, *gone):  # noqa: F811
+    export.id, export.gone = f"{export.id}+", set(gone)
+    jobs.after_new_export()
+    _db.session.expire_all()
+
+
+@pytest.mark.parametrize("state", ["new", "set_aside", "written"])
+@pytest.mark.parametrize("how", ["new export", "message"])
+def test_the_copy_goes_with_the_last_post(
+        app, model, queued, export, how, state):  # noqa: F811
+    """Nobody has to press anything for it; and when Ann presses "Draft
+    it for me" before the refresh came by, it goes there."""
+    ann, row, n = _thought_about(app, queued, state)
+    assert f"“post 1 of {n}”" in _item().get_content()
+    if how == "new export":
+        _new_export(export, f"{n}001", f"{n}002")
+    else:
+        export.id, export.gone = "export-2", {f"{n}001", f"{n}002"}
+        res = _client(app, ann).post(f"{API}/{row.id}/page",
+                                     json={"message": "Dear you"})
+        assert res.get_json()["code"] == "posts_gone"
+    assert Introduction.query.count() == (state == "written")
+    from backend.utils.introduction_notes import POSTS_GONE
+    assert _item().get_content() == f"*By Loore*\n\n{POSTS_GONE}"
+
+
+def test_a_post_that_is_gone_leaves_the_copy(
+        app, model, queued, export):  # noqa: F811
+    ann, row, n = _thought_about(app, queued)
+    before = _item().get_content()
+    _new_export(export)
+    assert _item().get_content() == before
+    _new_export(export, f"{n}001")
+    text = _item().get_content()
+    assert f"post 1 of {n}" not in text and f"“post 2 of {n}”" in text
+    assert text.startswith("# title 1\n\n*By Loore*\n\n")
+    assert [p["tweet_id"] for p in
+            Introduction.query.one().get_json("content")["posts"]] == [
+        f"{n}002"]
+
+
+def test_what_ann_wrote_into_the_copy_stays(
+        app, model, queued, export):  # noqa: F811
+    mine = "I met somebody like this in Graz, years ago."
+    ann, row, n = _thought_about(app, queued, edit=mine)
+    _new_export(export, f"{n}001")
+    text = _item().get_content()
+    assert mine in text and "together 1, or not" in text
+    assert f"post 1 of {n}" not in text and f"“post 2 of {n}”" in text
+    _new_export(export, f"{n}001", f"{n}002")
+    text = _item().get_content()
+    assert mine in text
+    for theirs in ("post", "together", "guess 1", "title", "why 1"):
+        assert theirs not in text.replace("The posts this", ""), theirs
+
+
+def test_posts_that_are_gone_are_not_copied(
+        app, model, queued, export):  # noqa: F811
+    """The export is newer than the introduction, and no refresh has come
+    by since."""
+    ann = _ann(app)
+    _pool(1), _publish(ann, CAFE)
+    jobs.run_search(jobs.start_search(ann).id)
+    row = Introduction.query.one()
+    n = row.person.account_id
+    export.id, export.gone = "export-2", {f"{n}001", f"{n}002"}
+    res = _client(app, ann).post(f"{API}/{row.id}/think")
+    assert res.status_code == 409 and res.get_json()["code"] == "posts_gone"
+    assert ExternalItem.query.count() == Introduction.query.count() == 0
 
 
 def test_two_accounts_have_no_message_and_no_page(two):

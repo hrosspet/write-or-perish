@@ -112,8 +112,11 @@ export const TEXT = {
   // Waiting for the other person
   asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
   waiting: (name, iso) => `${name} has until ${formatLongDate(iso)} to answer. If they say no, or don't answer, you read only that it did not come about.`,
-  waitingUnknown: (iso) => `You have an answer by ${formatLongDate(iso)}. The other person's intention is no longer public, so it isn't shown.`,
+  waitingUnknown: (iso) => `You have an answer by ${formatLongDate(iso)}. An intention of theirs changed or is no longer public, so the introduction isn't shown.`,
+  endedByYou: "They can't read it any more: you changed or took back an intention it rests on, or Loore isn't looking for people for you now.",
   takeBack: 'Take it back',
+  // Taken back: the time of the first request runs on.
+  askUntil: (name, iso) => `You asked to be introduced, and that is taken back. ${name} can't read it now. Until ${formatLongDate(iso)} you can ask again.`,
 
   // Both said yes
   saidYes: (name) => `${name} said yes.`,
@@ -146,6 +149,7 @@ export const TEXT = {
   cardAboutHint: 'For example your age, where you live, what you do',
   cardContact: 'How they can reach you',
   cardContactHint: 'X account, email or phone number',
+  cardContactEmptied: 'If you save this empty, Loore takes back your requests that wait for an answer, and nobody gets the contact you gave. You can ask again, until the day a request would have ended.',
   cardAsk: 'Before Loore asks, say what the other person reads about you.',
   cardYes: 'Before Loore introduces you, say what the other person reads about you.',
   cardSave: 'Save',

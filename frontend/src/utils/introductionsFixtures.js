@@ -11,7 +11,9 @@ export const CARD = {
   name: 'Marek Oduya', about: '39, builds instruments', contact: '@marek_records on X',
   username: 'marek_o', suggested_contact: '@marek_records on X',
 };
-export const ASKED = { at: '2026-12-22T09:00:00Z', until: '2027-01-05T09:00:00Z', contact: CARD.contact };
+export const ASKED = {
+  at: '2026-12-22T09:00:00Z', until: '2027-01-05T09:00:00Z', contact: CARD.contact, ended_by_you: false,
+};
 
 const account = (id) => ({
   kind: 'loore', name: `Person ${id}`, username: `person_${id}`, about: `About ${id}`, url: `/@person_${id}`,
@@ -23,7 +25,7 @@ export function introduction(id = 1, rest = {}) {
     id, search_id: 7, position: id, state: 'new', created_at: '2026-12-20T09:00:00Z', ...texts(id),
     own: OWN_INTENTION, person: account(id),
     intention: { id: 100 + id, text: `Intention ${id}`, url: `/@person_${id}/intention` },
-    asked: null, contact: null, their_side: texts(id, 'Their '), ...rest,
+    asked: null, ask_until: null, contact: null, their_side: texts(id, 'Their '), ...rest,
   };
 }
 

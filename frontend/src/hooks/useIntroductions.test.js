@@ -199,6 +199,28 @@ test('asking, taking it back, and a contact changed meanwhile', async () => {
   expect(result.current.data.introductions.map((i) => i.id)).toEqual([2]);
 });
 
+test('an emptied contact takes back what waits, and nothing else', async () => {
+  answers({
+    introductions: [introduction(1, { state: 'asked', asked: ASKED }), introduction(2, { state: 'met', asked: ASKED })],
+  });
+  const { result } = await open();
+  api.put.mockResolvedValue({ data: { ...CARD, contact: '' } });
+  await act(async () => { await result.current.saveCard({ ...CARD, contact: '' }); });
+  const [taken, met] = result.current.data.introductions;
+  expect(taken).toMatchObject({ state: 'new', asked: null, ask_until: ASKED.until });
+  expect(met).toMatchObject({ state: 'met', asked: ASKED });
+});
+
+test('after an undo the page is read again: a request of theirs may stand there now', async () => {
+  answers({ introductions: [introduction(1, { state: 'set_aside' })] });
+  const { result } = await open();
+  answers({ requests: [request(5)] });
+  api.patch.mockResolvedValue({ data: introduction(1) });
+  await act(async () => { await result.current.mark(1, 'new'); });
+  expect(result.current.data.introductions).toEqual([]);
+  expect(result.current.data.requests).toEqual([request(5)]);
+});
+
 test('one introduction at its own address, for either of the two; gone, it says so', async () => {
   api.get.mockResolvedValue({ data: { theirs: request(1), card: CARD, sender: SENDER } });
   const { result } = renderHook(() => useIntroductions(1));

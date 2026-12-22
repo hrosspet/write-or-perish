@@ -404,6 +404,30 @@ def test_who_stops_taking_part_during_the_search_is_not_in_its_result(
             assert "hall of cleo" not in call["text"], call["name"]
 
 
+@pytest.mark.parametrize("step", ["introduction_sweep", "introduction_choice"])
+def test_an_own_intention_changed_during_the_search_ends_it(
+        app, model, queued, export, step):  # noqa: F811
+    """Whatever it finds is written with the earlier words in mind. It
+    does not count as the search of the week."""
+    ann, ben = _ann(app), _ann(app, "ben")
+    pieces = _intends(ann)
+    _publish(ben, "Heat the hall of ben")
+
+    def change():
+        model.before.clear()
+        _db.session.get(Node, pieces[0].public_node_id).set_content("Else")
+        _db.session.commit()
+    model.before[step] = change
+    search = jobs.start_search(ann)
+    assert jobs.run_search(search.id) == "failed"
+    assert Introduction.query.count() == 0
+    if step == "introduction_sweep":
+        assert model.named("introduction_texts") == []
+    state = _state(app, ann)
+    assert "You changed or took back" in state["search"]["error"]
+    assert state["can_search"] is True
+
+
 def test_the_last_search_while_the_switch_is_off(
         app, model, queued, export):  # noqa: F811
     """Its untouched introductions are hidden, and the page does not say

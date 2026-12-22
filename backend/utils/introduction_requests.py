@@ -19,8 +19,21 @@ What each of the two learns:
 
 What they read of each other is what the other one made for others: the
 published intention, and the name and the sentence of their card
-(IntroductionCard). It is read from the account each time, so what is
-changed or taken back there is changed or gone here.
+(IntroductionCard). It is read from the account each time. A request is
+open only while every published intention it was written from says what it
+said (matching.Now.stands): one of them changed or taken back closes it,
+and its text is shown to neither. After a yes it stays: both have read it.
+
+A pair has one such time, from the first "Introduce us" on. Taken back and
+asked again, it is the same request with the days that are left, and no
+second notice. After it ended without an answer Loore asks neither of the
+two for the other again.
+
+Each of the two may have found the other in a search of their own, so
+there can be two rows of one pair (``_other_way``). "Not for me" on one's
+own row is an answer to the other one's request, now or later, and "No" to
+a request sets one's own row aside: one answer, wherever it is given
+(``mark``, ``answer``).
 """
 from datetime import datetime, timedelta
 
@@ -50,6 +63,11 @@ CONTACT_MISSING = ("Say first how they can reach you. They see it only if "
                    "both of you say yes.")
 ASKED_YOU = ("This person has asked to be introduced to you. You can answer "
              "on the Introductions page.")
+# The same whether or not that person asked.
+SET_ASIDE = ("You said “Not for me” to this introduction. Undo that first if "
+             "you want to be introduced.")
+TIME_OVER = ("The two weeks for this request are over, so Loore can't ask "
+             "them again.")
 NOT_ASKED = "This can't be taken back any more."
 TAKE_BACK_FIRST = "You asked to be introduced to this person."
 ANSWERED = "You said yes already, and both of you have the other's contact."
@@ -84,7 +102,9 @@ def card_json(user):
 
 def save_card(user, card):
     """The three texts, as the person wrote them. A new contact also goes
-    with what they asked for and nobody answered yes to so far. Commits."""
+    with what they asked for and nobody answered yes to so far; an emptied
+    one takes that back, because a yes would hand over a contact the
+    person has removed. Commits."""
     from backend.utils.hidden_rows import drop_hidden_introduction_card
     from backend.utils.introduction_jobs import lock_accounts
     db.session.commit()
@@ -96,12 +116,14 @@ def save_card(user, card):
         db.session.add(row)
     row.set_card({k: card[k] for k in ("name", "about", "contact")})
     row.updated_at = _now()
-    if card["contact"]:
-        for asked in Introduction.query.filter_by(
-                user_id=user.id, state="asked").order_by(
-                Introduction.id).with_for_update(of=Introduction):
-            if asked.answer != "yes" and asked.content is not None:
-                asked.set_text("contact", card["contact"])
+    for asked in Introduction.query.filter_by(
+            user_id=user.id, state="asked").order_by(
+            Introduction.id).with_for_update(of=Introduction):
+        if asked.answer == "yes" or asked.content is None:
+            continue
+        asked.set_text("contact", card["contact"])
+        if not card["contact"] and outcome(asked) == "asked":
+            _take_back(asked)
     db.session.commit()
 
 
@@ -114,23 +136,30 @@ def until(row):
 def outcome(row):
     """The state the asker reads: "new", "set_aside", "asked", "met" or
     "over". A "no" is in none of them: it reads "asked" until the time is
-    over, as silence does."""
-    if row.state != "asked":
-        return row.state
-    if row.answer == "yes":
+    over, as silence does. A request that was taken back is "new" until
+    the same day."""
+    if row.state == "asked" and row.answer == "yes":
         return "met"
-    return "asked" if _now() < until(row) else "over"
+    if (row.state in ("new", "asked") and row.asked_at is not None
+            and _now() >= until(row)):
+        return "over"
+    return row.state
 
 
 def _open(row, now):
     """Whether the other person may read and answer it: the time is not
-    over, both take part, and both intentions are still public."""
+    over, both take part, and all it was written from is still public,
+    word for word."""
     return bool(
         outcome(row) == "asked" and row.content is not None
-        and all(matching.shown_to_others(now.account(i))
-                for i in (row.user_id, row.other_user_id))
-        and now.readable(row.user_id, row.own_share_id)
-        and now.readable(row.other_user_id, row.other_share_id))
+        and matching.shown_to_others(now.account(row.user_id))
+        and now.stands(row))
+
+
+def _unsaid_no(row):
+    """The other person's "Not for me" on their own introduction, which
+    counts as a no here. They are not told that they were asked."""
+    return row.answer == "no" and row.answered_at is None
 
 
 # ── What each of them reads ─────────────────────────────────────────────
@@ -166,38 +195,52 @@ def own_side(row, now):
     adds. Nothing in it says that the other person answered no, stopped
     taking part or left."""
     state = outcome(row)
+    asked = state in ("asked", "met", "over")
     out = {"state": state, "title": None, "person": None, "intention": None,
            "own": intention_json(now, row.user_id, row.own_share_id),
            "asked": ({"at": iso_utc(row.asked_at),
                       "until": iso_utc(until(row)),
-                      "contact": row.get_text("contact")}
-                     if row.state == "asked" else None),
+                      "contact": row.get_text("contact"),
+                      "ended_by_you": False} if asked else None),
+           # Taken back: how long they may ask again.
+           "ask_until": (iso_utc(until(row))
+                         if row.asked_at is not None and not asked
+                         else None),
            "contact": None, "their_side": None}
     other = now.account(row.other_user_id)
     if (state == "over" or row.content is None or other is None
             or other.deleted_at is not None):
         return out
-    intention = intention_json(now, row.other_user_id, row.other_share_id)
-    if state != "met" and intention is None:
-        # Gone from here with the intention itself, which everybody can
-        # see is no longer published.
+    met = state == "met"
+    own_said, other_said = matching.rests_on(row)
+    if not met and not now.public(row.other_user_id, other_said):
+        # Gone from here with the words themselves, which everybody can
+        # see are no longer public. That something else ended it on the
+        # other person's side is not said.
+        return out
+    asker = now.account(row.user_id)
+    if state == "asked" and not (matching.shown_to_others(asker)
+                                 and now.comparable(asker.id, own_said)):
+        out["asked"]["ended_by_you"] = True
+    if not met and not now.public(asker.id, own_said):
         return out
     ours, theirs = _sides(row)
     person = person_json(other)
     return {**out, **pipeline.named(ours, person["name"]),
-            "person": person, "intention": intention,
-            "contact": (row.get_text("other_contact")
-                        if state == "met" else None),
+            "person": person,
+            "intention": intention_json(now, row.other_user_id,
+                                        row.other_share_id),
+            "contact": row.get_text("other_contact") if met else None,
             # Word for word what the other person reads if asked.
-            "their_side": pipeline.named(theirs, name_of(
-                now.account(row.user_id)))}
+            "their_side": (None if out["asked"] and out["asked"][
+                "ended_by_you"] else pipeline.named(theirs, name_of(asker)))}
 
 
 def other_side(row, now):
     """The same introduction for the other person, or None when it is not
     theirs to read (any more)."""
     met = outcome(row) == "met" and row.content is not None
-    if not met and not _open(row, now):
+    if not met and (_unsaid_no(row) or not _open(row, now)):
         return None
     asker = now.account(row.user_id)
     if asker is None or asker.deleted_at is not None:
@@ -234,12 +277,14 @@ def for_user(user):
 
 
 def without_answered(user, rows):
-    """*rows* of *user*'s without the untouched ones with somebody who has
-    asked them: that person's request is on the page instead."""
-    asked_by = {i for (i,) in _asked_of(user).with_entities(
-        Introduction.user_id)}
+    """*rows* of *user*'s without the new ones with somebody who has asked
+    them: that person's request is on the page instead. One they said "Not
+    for me" to stays as it is, and one whose request they refused comes
+    back when they undo that after its time."""
+    asked_by = {r.user_id for r in _asked_of(user)
+                if not (outcome(r) == "over" and r.answer == "no")}
     return [r for r in rows if r.other_user_id not in asked_by
-            or not matching.untouched(r)]
+            or r.state == "set_aside" or not matching.untouched(r)]
 
 
 def one(user, introduction_id):
@@ -272,40 +317,69 @@ def _of_two(user, introduction_id):
     return jobs.own_introduction(user, introduction_id, lock=True)
 
 
+def _other_way(row):
+    """The other person's own introduction to this one's user, when their
+    search found that user too. The accounts are locked already."""
+    return Introduction.query.filter_by(
+        user_id=row.other_user_id, other_user_id=row.user_id
+        ).populate_existing().with_for_update(of=Introduction).first()
+
+
+def _refuse_asked(theirs):
+    """*theirs*: a request of the other person's to the one who wants to
+    ask now. They can ask only after they said no to it and its time is
+    over: they have not been the one who asked yet."""
+    from backend.utils import introduction_jobs as jobs
+    stands = outcome(theirs)
+    if stands == "met":
+        raise jobs.IntroductionError(ANSWERED, 409, "answered")
+    if stands == "asked" and theirs.answer is None and _open(
+            theirs, matching.Now([theirs])):
+        raise jobs.IntroductionError(ASKED_YOU, 409, "asked_you")
+    if stands == "asked" or theirs.answer is None:
+        raise jobs.IntroductionError(jobs.GONE, 409, "gone")
+
+
 def ask(user, introduction_id):
-    """"Introduce us". A second press is the same request. Commits."""
+    """"Introduce us". A second press is the same request, and so is one
+    after it was taken back. Commits."""
     from backend.utils import introduction_jobs as jobs
     row = _of_two(user, introduction_id)
     if row.state == "asked":
         return row
-    if row.state != "new" or not matching.takes_part(user):
-        raise jobs.IntroductionError(jobs.GONE, 409, "gone")
+    if row.state == "set_aside":
+        raise jobs.IntroductionError(SET_ASIDE, 409, "set_aside")
+    if outcome(row) == "over":
+        raise jobs.IntroductionError(TIME_OVER, 409, "over")
+    theirs = _other_way(row)
+    if theirs is not None and theirs.state == "asked":
+        _refuse_asked(theirs)
     contact = card_of(user.id)["contact"]
     if not contact:
         raise jobs.IntroductionError(CONTACT_MISSING, 409, "contact_missing")
-    # The other person may have been shown this one, too.
-    back = Introduction.query.filter_by(
-        user_id=row.other_user_id, other_user_id=user.id).with_for_update(
-        of=Introduction).first()
-    if back is not None and back.state == "asked":
-        if outcome(back) == "over":
-            raise jobs.IntroductionError(jobs.GONE, 409, "gone")
-        raise jobs.IntroductionError(ASKED_YOU, 409, "asked_you")
-    row.state, row.state_at, row.asked_at = "asked", _now(), _now()
+    row.state, row.state_at = "asked", _now()
+    row.asked_at = row.asked_at or _now()
     row.set_text("contact", contact)
-    if back is not None and back.state == "set_aside":
-        # They have said "Not for me" of the asker: that is their answer.
-        row.answer = "no"
-    if row.answer is None:
+    if (theirs is not None and theirs.state == "set_aside"
+            and row.answer is None):
+        row.answer = "no"   # _unsaid_no
+    if row.answer is None and not _notices_of(
+            row.other_user_id, REQUEST, row).count():
         _notify(row.other_user_id, REQUEST, row)
     db.session.commit()
     return row
 
 
+def _take_back(row):
+    """Nobody but the asker sees it now. ``asked_at`` stays, because the
+    time of this pair runs on, and so does the other person's notice, which
+    is not shown meanwhile (``notices``)."""
+    row.state, row.state_at, row.contact = "new", _now(), None
+
+
 def withdraw(user, introduction_id):
-    """The asker takes it back while there is no yes: the other person's
-    page and notice are gone. A "no" given meanwhile stays, unsaid: asked
-    again, the person is not. Commits."""
+    """The asker takes it back while there is no yes. A "no" given
+    meanwhile stays, unsaid: asked again, the person is not. Commits."""
     from backend.utils import introduction_jobs as jobs
     row = _of_two(user, introduction_id)
     if outcome(row) != "asked":
@@ -315,10 +389,31 @@ def withdraw(user, introduction_id):
         db.session.delete(row)
         db.session.commit()
         return None
-    _notices_of(row.other_user_id, REQUEST, row).delete(
-        synchronize_session=False)
-    row.state, row.state_at = "new", _now()
-    row.asked_at = row.contact = None
+    _take_back(row)
+    db.session.commit()
+    return row
+
+
+def mark(user, introduction_id, state, reason=None, note=None):
+    """The user's "Not for me" on their own introduction, or its undo
+    ("new"). It is also their answer when the other person has asked:
+    after "Not for me" that request is not shown to them, after the undo
+    it is, for the time that is left. Commits."""
+    from backend.utils import introduction_jobs as jobs
+    row = _of_two(user, introduction_id)
+    if row.state == "asked" or outcome(row) == "over":
+        raise jobs.IntroductionError(TAKE_BACK_FIRST, 409, "asked")
+    theirs = _other_way(row)
+    stands = outcome(theirs) if theirs is not None else None
+    if stands == "met":
+        raise jobs.IntroductionError(ANSWERED, 409, "answered")
+    if stands is not None and stands != "over" and (
+            theirs.asked_at is not None):
+        if state == "new":
+            theirs.answer = theirs.answered_at = None
+        elif theirs.answer is None and theirs.state == "asked":
+            theirs.answer = "no"   # _unsaid_no
+    jobs.set_state(row, state, reason, note)
     db.session.commit()
     return row
 
@@ -350,6 +445,11 @@ def answer(user, introduction_id, kind):
         row.set_text("other_contact", contact)
         _notify(row.user_id, MADE, row)
     row.answer, row.answered_at = kind, _now()
+    own = _other_way(row)
+    aside = "set_aside" if kind == "no" else "new"
+    if own is not None and own.state in ("new", "set_aside") and (
+            own.state != aside):
+        jobs.set_state(own, aside)
     _notices_of(user.id, REQUEST, row).filter_by(status="unread").update(
         {"status": "read", "read_at": _now()}, synchronize_session=False)
     db.session.commit()
@@ -393,12 +493,17 @@ def _day(moment):
 
 def notices(user, unread):
     """What *user*'s unread notices of introductions say now: {notice id:
-    {"title", "body"} or None, when it is no longer theirs to read: taken
-    back, over, or one of the two stopped taking part}."""
+    {"title", "body"} or None, when it is not theirs to read: taken back,
+    over, or one of the two stopped taking part}. None too for the phone
+    apps, which have no page the notice could lead to: it stays unread and
+    waits for them on the web."""
+    from backend.utils.client_platform import from_phone_app
     from backend.utils.introduction_jobs import introductions_available
     mine = [n for n in unread if n.type in NOTICES]
     if not mine:
         return {}
+    if from_phone_app():
+        return {n.id: None for n in mine}
     ids = {n.id: int(n.link[len(PATH):]) for n in mine}
     rows = {r.id: r for r in Introduction.query.filter(
         Introduction.id.in_(set(ids.values())))} if (
@@ -471,16 +576,42 @@ def forget_account(user_id, before=None):
     return len(rows)
 
 
+def _to_download(user):
+    """[(request, said no at)], the newest first: the request as the user
+    reads it now, or None when it is no longer theirs to read. Their "no"
+    is theirs, so it is listed then too, without a word on why the rest is
+    gone. An ``_unsaid_no`` is not listed: that they were asked would be
+    news to them."""
+    rows = Introduction.query.filter(
+        Introduction.other_user_id == user.id,
+        Introduction.asked_at.isnot(None)).order_by(
+        Introduction.asked_at.desc()).all()
+    now = matching.Now(rows)
+    out = []
+    for row in rows:
+        side = other_side(row, now)
+        said_no = (row.answered_at if row.answer == "no" else None)
+        if side is not None or said_no is not None:
+            out.append((side, said_no))
+    return out
+
+
 def iter_export_part(user):
     """What others asked the user, for the data download: what they can
-    read of it now, and the contact they gave."""
+    read of it now, their answer, and the contact they gave."""
     from backend.utils.introduction_jobs import text_parts
-    for number, side in enumerate(for_user(user), 1):
+    for number, (side, said_no) in enumerate(_to_download(user), 1):
+        heading = f"## Somebody asked to be introduced to you {number}"
+        answered = (f"You said no, {said_no:%Y-%m-%d %H:%M:%S UTC}"
+                    if said_no is not None else "")
+        if side is None:
+            yield f"{heading}\n\n**State:** {answered}\n\n---\n\n"
+            continue
         person = side["person"]
-        parts = [f"## Somebody asked to be introduced to you {number}: "
-                 f"{side['title']}",
-                 "**State:** " + ("You said yes" if side["state"] == "met"
-                                  else "Waits for your answer")]
+        parts = [f"{heading}: {side['title']}",
+                 "**State:** " + (answered or (
+                     "You said yes" if side["state"] == "met"
+                     else "Waits for your answer"))]
         parts += text_parts({k: side[k] for k in pipeline.TEXT_FIELDS},
                             person["name"])
         parts.append(f"From: {person['name']} (@{person['username']} on "

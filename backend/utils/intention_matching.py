@@ -20,9 +20,11 @@ whose AI usage is off does not take part, whatever the switch says.
 
 Compared is only what a person published from their Intentions page and
 everybody can read at that moment (``own``, ``others``), and only while its
-AI usage allows a model to read it. An introduction rests on two such
-texts, word for word: when one of them is changed or taken back, an
-introduction nobody has acted on is gone (``Now.stands``).
+AI usage allows a model to read it. An introduction rests on every
+published intention of the two that the model was given for it, word for
+word (``rests_on``): when one of them is changed or taken back, an
+introduction nobody has acted on is gone, and a request that waits for an
+answer is closed (``Now.stands``).
 """
 from backend.extensions import db
 from backend.models import (
@@ -188,6 +190,15 @@ def on_loore():
 
 # ── What is shown ───────────────────────────────────────────────────────
 
+def rests_on(row):
+    """The published intentions the introduction was written from: two
+    lists of [share id, digest], the user's and the other person's. All
+    that a model was given of the two, not only the pair the page shows:
+    any of them can be in the text."""
+    said = (row.get_json("content") or {}).get("rests_on") or {}
+    return said.get("own") or [], said.get("other") or []
+
+
 class Now:
     """The accounts and the published intentions behind *rows* of
     introductions, as they are at this moment. *fresh*: read again also
@@ -199,6 +210,7 @@ class Now:
         prefetch_deks([r.content for r in rows])
         shares = {i for r in rows for i in (r.own_share_id, r.other_share_id)
                   if i is not None}
+        shares |= {i for r in rows for said in rests_on(r) for i, _ in said}
         accounts = {i for r in rows for i in (r.user_id, r.other_user_id)
                     if i is not None}
 
@@ -230,29 +242,32 @@ class Now:
             return None
         return piece
 
-    def _unchanged(self, user_id, share_id, digest):
-        """Whether that intention may still be compared, and says what it
-        said when the introduction was found."""
+    def public(self, user_id, said):
+        """Whether everybody can read all of *said* (one of the two lists
+        of ``rests_on``), word for word."""
+        pieces = [(self.readable(user_id, i), digest) for i, digest in said]
+        return bool(pieces) and all(
+            p is not None and p.digest == digest for p, digest in pieces)
+
+    def comparable(self, user_id, said):
+        """The same, and a model may read them."""
         from backend.utils.privacy import AI_ALLOWED
-        piece = self.readable(user_id, share_id)
-        return bool(piece is not None and piece.node.ai_usage in AI_ALLOWED
-                    and piece.digest == digest)
+        return self.public(user_id, said) and all(
+            self._pieces[i].node.ai_usage in AI_ALLOWED for i, _ in said)
 
     def stands(self, row):
         """Whether the introduction could be made as it is written: both
-        people take part, and both texts it rests on are still public,
-        word for word. One with somebody of the archive also ends when
-        that person comes to Loore."""
-        rests_on = (row.get_json("content") or {}).get("rests_on") or {}
+        people take part, and all it rests on is still public, word for
+        word. One with somebody of the archive also ends when that person
+        comes to Loore."""
+        own, other = rests_on(row)
         if (not takes_part(self.account(row.user_id))
-                or not self._unchanged(row.user_id, row.own_share_id,
-                                       rests_on.get("own"))):
+                or not self.comparable(row.user_id, own)):
             return False
         if row.public_person_id is not None:
             return row.public_person_id not in self._have_accounts
         return (shown_to_others(self.account(row.other_user_id))
-                and self._unchanged(row.other_user_id, row.other_share_id,
-                                    rests_on.get("other")))
+                and self.comparable(row.other_user_id, other))
 
 
 def untouched(row):
