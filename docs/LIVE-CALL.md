@@ -68,7 +68,7 @@ A reply is encrypted, written and spoken as every other; everything one call wri
 
 The first turn of a new thread takes the very text the warm-up at the start sent (kept encrypted with the other prompts, `prompt_cache.call_render_key`): a prompt made a second time names another moment and would be read, and paid, in full.
 
-With `TTS_ENGINE=realtime` (needed from 6 January 2027, when OpenAI ends the engine used today) every part is checked before it is released, about 2 s more for each part (`TTS_READ_CHECK_EDGE`). Not measured in a call yet.
+With `TTS_ENGINE=realtime` (needed from 6 January 2027, when OpenAI ends the engine used today) every part is checked before it is released (`TTS_READ_CHECK_EDGE`: its first and last words are transcribed and compared with the text). Two turns of a real call with it: 4.7 and 5.1 s from the end of the clip to the voice, against 3.1 to 4.4 s with today's engine. The new engine makes the first part as fast as today's (0.6 s); the check takes about 1.4 s.
 
 Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcribe`, $0.017 a minute; the page sends no silence). Dropped and interrupted replies are charged for what they used. Only the page knows how much sound it sent, and a secret opens a session of up to 60 minutes, so the server bounds what the page reports. All of these numbers are heuristics (`backend/utils/live_call.py`):
 
