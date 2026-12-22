@@ -28,9 +28,9 @@ The medians: 2.8 s to the first part, of it the model 1.4 s to its first words, 
 
 ## The rules of the conversation
 
-1. **A pause is a question, not the end.** At a pause of 0.6 s Loore sends what was said and starts a reply. As long as its voice has not begun, the person can go on: the reply is dropped, the new words join the same entry, and the whole is sent again at the next pause. So a person has about 3 s to think without being cut off, and nobody waits longer for it.
+1. **A pause is a question, not the end.** At a pause of 0.6 s, or 0.35 s when the words so far end a sentence, Loore sends what was said and starts a reply. As long as its voice has not begun, the person can go on: the reply is dropped, the new words join the same entry, and the whole is sent again at the next pause. So a person has about 3 s to think without being cut off, and nobody waits longer for it.
 2. **The model decides whether they are finished.** If the words sound unfinished, it answers only `[listening]`. Nothing is said, the entry stays open. After 8 s of silence the entry is sent once more with the note that they have been silent, and then it answers.
-3. **Speaking over Loore works.** The moment the person makes a sound while Loore speaks, Loore gets quieter. A word stops it. A cough does not, nor do "mhm", "yeah", "right", "ok" on their own: it gets loud again.
+3. **Speaking over Loore works.** The moment the person makes a sound while Loore speaks, Loore gets quieter. A word stops it, or 0.7 s of voice without a break. A cough does not, nor do "mhm", "yeah", "right", "ok" on their own: it gets loud again. Stopping by voice alone works only after Loore has spoken for 2 s in the call without the microphone reacting to it, and no longer after three such stops that were no speech.
 4. **Loore knows what was heard.** An interrupted reply is kept whole in the thread; the model is shown where the person began to speak and that they did not hear the rest.
 5. **Three dropped replies in one entry at most.** After that a pause of 2.5 s is needed. Dropped replies cost the person money.
 6. **Silence is fine.** Loore never asks "are you still there". After 3 minutes without a word the call ends by itself, quietly, and says so on the page.
@@ -85,7 +85,7 @@ What is left is an account whose page reports too little: accounts are approved 
 
 - `frontend/src/call/engine.js`: the rules above as a pure state machine: events in (sound, silence, words, reply parts, played), commands out (send turn, drop, duck, stop, play). No browser objects, so every rule has a test.
 - `frontend/src/call/microphone.js` with a worklet in `public/`: echo cancellation, noise suppression and gain control on; voice activity from the energy against the room's own level; 24 kHz mono 16-bit; sound is sent from 0.4 s before the voice until 0.5 s after it.
-- `frontend/src/call/transcriber.js`: WebSocket to OpenAI with the short-lived secret, protocols `realtime` and `openai-insecure-api-key.<secret>`, `?intent=transcription`; commits at a pause; words by `item_id`; reconnects with a fresh secret.
+- `frontend/src/call/transcriber.js`: WebSocket to OpenAI with the short-lived secret, protocols `realtime` and `openai-insecure-api-key.<secret>`, `?intent=transcription`; commits at a pause of 0.3 s; words by `item_id`; when the person goes on in the same entry, up to 4 s of the sound before the pause are sent again with the new sound as one item, whose text replaces both, so that a breath doesn't cut a sentence in two (the seconds sent again are counted; in the simulated calls it doubled the sound sent and brought sentences in pieces from 36 % down to 6 %); reconnects with a fresh secret.
 - `frontend/src/call/player.js`: plays the parts without a gap, volume down within 50 ms, knows how many characters were heard.
 - `frontend/src/hooks/useCall.js`, `frontend/src/pages/CallPage.js`.
 
