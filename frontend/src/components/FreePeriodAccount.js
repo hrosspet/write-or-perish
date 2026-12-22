@@ -5,7 +5,7 @@ import DeleteAccountDialog from "./DeleteAccountDialog";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import {
-  freePeriodOf, notStartedAccountText, startLabel,
+  accountStartNote, freePeriodOf, notStartedAccountText, startLabel,
 } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
@@ -85,6 +85,12 @@ export default function FreePeriodAccount({ onStart, busy = false, error = null 
         >
           {busy ? "Starting…" : startLabel(fp.days)}
         </button>
+        <p style={{
+          fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
+          color: "var(--text-muted)", lineHeight: 1.6, margin: "0.9rem 0 0",
+        }}>
+          {accountStartNote(fp)}
+        </p>
         {error && (
           <p role="alert" style={{
             fontFamily: "var(--sans)", fontSize: "0.88rem",

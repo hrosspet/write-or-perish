@@ -286,6 +286,12 @@ export function notStartedAccountText(fp) {
     + 'them.';
 }
 
+// Under that button: what the dialog says about the end and the money.
+export function accountStartNote(fp) {
+  return `Started today, they end on ${endDayText((fp && fp.days) || 14)}. `
+    + 'Nothing is charged unless you choose it then.';
+}
+
 // The thread that asks an uninvited person their first question, made or
 // opened again (hooks/useFirstQuestion).
 export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
