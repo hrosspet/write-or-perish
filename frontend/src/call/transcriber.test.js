@@ -152,6 +152,30 @@ test('words come by segment, also when two are on their way', () => {
   ]);
 });
 
+test('a sound sent again goes before the segment\'s own, and with it over a new connection', async () => {
+  start();
+  latest().open();
+  transcriber.append(seconds(1));
+  transcriber.commit(1);
+  latest().say({ type: 'input_audio_buffer.committed', item_id: 'a' });
+  latest().completed('a', 'The water was so low.');
+  const before = latest().samples;
+  transcriber.again(2, seconds(1));
+  transcriber.append(seconds(2));
+  // 0.1 s of silence stands between them.
+  expect(latest().samples - before).toBe(3.1 * RATE);
+  // Too late for a segment that has begun, or is over.
+  transcriber.again(2, seconds(1));
+  transcriber.again(1, seconds(1));
+  expect(latest().samples - before).toBe(3.1 * RATE);
+  expect(transcriber.takeSeconds()).toBeCloseTo(4.1);
+  latest().break();
+  jest.advanceTimersByTime(30000);
+  await flush();
+  latest().open();
+  expect(latest().samples).toBe(3.1 * RATE);
+});
+
 test('a segment without sound is answered here; one too short is filled up', () => {
   start();
   latest().open();

@@ -14,12 +14,36 @@ export const RETRY_MS = [2000, 6000, 20000, 60000];
 // all of a voice's words, and a file every server takes.
 export const LARGE = 7 * 60 * RATE;
 
+// The quietest place about *seconds* before the end: between two words.
+function quietPlace(samples, seconds) {
+  const each = RATE / 50; // 20 ms
+  const from = Math.max(0, samples.length - Math.round((seconds + 0.5) * RATE));
+  const to = samples.length - Math.round((seconds - 1) * RATE);
+  let place = from;
+  let quietest = Infinity;
+  for (let at = from; at + 4 * each <= to; at += each) {
+    let sum = 0;
+    for (let i = at; i < at + 4 * each; i += 1) sum += samples[i] * samples[i];
+    if (sum < quietest) { quietest = sum; place = at + 2 * each; }
+  }
+  return place;
+}
+
 export function createRecordings() {
   const segments = new Map();
   return {
     append(number, samples) {
       if (!segments.has(number)) segments.set(number, []);
       segments.get(number).push(samples);
+    },
+    // The sound of these segments, or about the last *seconds* of it, from a
+    // quiet place on. Null when there is none.
+    endOf(numbers, seconds) {
+      const pieces = numbers.flatMap((n) => segments.get(n) || []);
+      if (!pieces.length) return null;
+      const samples = joined(pieces);
+      return seconds && samples.length > seconds * RATE
+        ? samples.slice(quietPlace(samples, seconds)) : samples;
     },
     // The sound of these segments as one file; null when there is none.
     fileOf(numbers) {

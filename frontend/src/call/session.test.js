@@ -10,7 +10,7 @@ import { NOT_UNDERSTOOD_TEXT, createSession } from './session';
 import { createTranscriber } from './transcriber';
 import { FRAME } from './voice';
 
-jest.mock('./microphone', () => ({ askForMicrophone: jest.fn(), listenTo: jest.fn() }));
+jest.mock('./microphone', () => ({ ...jest.requireActual('./microphone'), askForMicrophone: jest.fn(), listenTo: jest.fn() }));
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
 jest.mock('./transcriber', () => ({ createTranscriber: jest.fn() }));
 jest.mock('./timing', () => ({
@@ -60,7 +60,7 @@ const state = () => views[views.length - 1].state;
 
 beforeEach(async () => {
   jest.useFakeTimers('modern');
-  heard = { commits: [], samples: 0 };
+  heard = { commits: [], samples: 0, again: [] };
   views = [];
   over = [];
   [sendTurn, stopReply, endCall, endCallNow, sendRecording, transcribeRecording, followReply]
@@ -81,6 +81,7 @@ beforeEach(async () => {
     transcription = options;
     return {
       append: (s) => { heard.samples += s.length; }, commit: (n) => heard.commits.push(n),
+      again: (n, s) => heard.again.push([n, s.length]),
       tick() {}, takeSeconds: () => 1.5, close: jest.fn(),
     };
   });
@@ -252,6 +253,100 @@ test('another page of Loore opens: the last words are waited for', async () => {
   transcription.onWords({ segment: 1, text: 'And tomorrow', final: true, lost: false });
   await flush();
   expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ text: 'And tomorrow' }));
+});
+
+test('the person goes on: the sound of the sentence so far is sent again', async () => {
+  await say('The water was so low.');
+  const before = heard.samples;
+  await frames(loud, 800);
+  expect(heard.again).toEqual([[2, expect.any(Number)]]);
+  expect(heard.again[0][1]).toBe(before);
+});
+
+test('End while the server hangs: the last words come under the entry of the turn before', async () => {
+  let answer;
+  sendTurn.mockImplementation((turn, { onTrouble }) => {
+    onTrouble();
+    return new Promise((resolve) => { answer = resolve; });
+  });
+  endCall.mockResolvedValue({ entry_id: 21 });
+  await say('I had a free evening.');
+  await frames(loud, 800);
+  transcription.onWords({ segment: 2, text: 'I had a free evening. And I slept.', final: true, lost: false });
+  session.end();
+  await flush();
+  jest.advanceTimersByTime(2000);
+  await flush();
+  expect(endCall).not.toHaveBeenCalled();
+  expect(over).toEqual([expect.objectContaining({
+    unsaved: 'I had a free evening. And I slept.', trying: true,
+  })]);
+  answer({ entryId: 11, replyId: 12 });
+  await flush();
+  expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ text: 'And I slept.', parentId: 11 }));
+  expect(over[over.length - 1]).toMatchObject({ node: 21, unsaved: null, trying: false });
+});
+
+test('the turn before the end is refused: all of its words go with the end', async () => {
+  let answer;
+  sendTurn.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  endCall.mockResolvedValue({ entry_id: 21 });
+  await say('I had a free evening.');
+  session.end();
+  await flush();
+  answer({ refused: true, message: 'No.', ends: false });
+  await flush();
+  expect(endCall).toHaveBeenCalledWith(expect.objectContaining({
+    text: 'I had a free evening.', parentId: 5,
+  }));
+});
+
+test('closing the page is asked about while words are only here', async () => {
+  const closes = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  await say('I had a free evening.');
+  expect(closes()).toBe(false);
+  transcription.onOffline();
+  await frames(loud, 800);
+  expect(closes()).toBe(true);
+  transcription.onOnline();
+  transcription.onWords({ segment: 2, text: 'I had a free evening. And I slept.', final: true, lost: false });
+  expect(closes()).toBe(false);
+  // The end cannot be saved yet.
+  endCall.mockRejectedValue(new Error('Network Error'));
+  session.end();
+  await flush();
+  expect(closes()).toBe(true);
+  endCall.mockResolvedValue({ entry_id: 21 });
+  jest.advanceTimersByTime(60000);
+  await flush();
+  expect(closes()).toBe(false);
+});
+
+test('the microphone is blocked during the call: said so, and asked for when it may be allowed', async () => {
+  askForMicrophone.mockReset();
+  askForMicrophone.mockRejectedValue(Object.assign(new Error('no'), { name: 'NotAllowedError' }));
+  microphone.onLost('ended');
+  await flush();
+  expect(views[views.length - 1]).toMatchObject({
+    state: 'no-microphone', blocked: expect.stringMatching(/blocked for this page.*press Try again/),
+  });
+  jest.advanceTimersByTime(30000);
+  await flush();
+  expect(askForMicrophone).toHaveBeenCalledTimes(1);
+  session.askAgain();
+  await flush();
+  expect(askForMicrophone).toHaveBeenCalledTimes(2);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(askForMicrophone).toHaveBeenCalledTimes(3);
+  askForMicrophone.mockResolvedValue({ getTracks: () => [] });
+  session.askAgain();
+  await flush();
+  expect(views[views.length - 1]).toMatchObject({ state: 'listening', blocked: null });
 });
 
 test('a new microphone that cannot be listened to, or comes after the end, is let go', async () => {

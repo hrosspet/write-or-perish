@@ -1,6 +1,6 @@
 import {
-  charactersHeard, hasWords, isEcho, letsLooreGoOn, onlyHesitation, placesOf,
-  sentenceAt, tailOf, withoutEcho, wordsOf,
+  charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
+  placesOf, sentenceAt, tailOf, withoutEcho, wordsOf,
 } from './words';
 
 test('words, whatever the punctuation, case and language', () => {
@@ -103,4 +103,100 @@ test('the sentence at a place', () => {
 test('the end of a long text begins at a word', () => {
   expect(tailOf('one two', 20)).toBe('one two');
   expect(tailOf('one two three four', 11)).toBe('… three four');
+});
+
+describe('the same sound heard twice', () => {
+  const shown = (olds, text, options) => heardAgain(olds, text, options);
+
+  test.each([
+    // what was understood alone, then of the whole
+    [['The water was so low.'], 'The water was so low that I could hear the stones.',
+      ['The water was so low', 'that I could hear the stones.']],
+    [["What I'd like to do with the recordings is"], "What I'd like to do with the recordings is give them to somebody.",
+      ["What I'd like to do with the recordings is", 'give them to somebody.']],
+    [['I was at the river.', 'The water was so low.'], 'I was at the river. The water was so low that I could hear it.',
+      ['I was at the river.', 'The water was so low', 'that I could hear it.']],
+    // A word heard better.
+    [['Then I could see the stone.'], 'Then I could see the stones in it.', ['Then I could see the stones', 'in it.']],
+    [['So'], 'So I went home.', ['So', 'I went home.']],
+    // A cough after it: nothing is new.
+    [['The water was so low.'], 'The water was so low.', ['The water was so low.', '']],
+    [['The water was low.'], 'The water, it was low.', ['The water, it was low.', '']],
+    // The same words once more are new words.
+    [['No.'], 'No. No, no.', ['No.', 'No, no.']],
+    [['水很低。'], '水很低，我能听到石头。', ['水很低，', '我能听到石头。']],
+  ])('%j, %s', (olds, text, expected) => {
+    expect(shown(olds, text)).toEqual(expected);
+  });
+
+  test('comes back without the old words, or shorter: the old ones stay, the new are added', () => {
+    expect(shown(['The water was so low.'], 'That I could hear the stones in it.'))
+      .toEqual(['The water was so low.', 'That I could hear the stones in it.']);
+    expect(shown(['I was at the river this morning before work.'], 'I was at the river and'))
+      .toEqual(['I was at the river this morning before work.', 'and']);
+    expect(shown(['I was at the river.'], '')).toEqual(['I was at the river.', '']);
+    expect(shown(['Um,'], 'I went home.')).toEqual(['Um,', 'I went home.']);
+  });
+
+  test('while its words are coming, what was shown stays until there is more', () => {
+    const olds = ['The water was so low.'];
+    ['The', 'The water was', 'The water was so low'].forEach((text) => {
+      expect(shown(olds, text, { final: false })).toEqual([...olds, '']);
+    });
+    expect(shown(olds, 'The water was so low that', { final: false }))
+      .toEqual(['The water was so low', 'that']);
+  });
+
+  test('a last word that was wrong, and something in its place, is new', () => {
+    // The transcription likes to make "Thank you" of a noise.
+    expect(shown(['I was at the river', 'Thank you.'], 'I was at the river this morning.'))
+      .toEqual(['I was at the river', '', 'this morning.']);
+  });
+
+  test('of a long piece only the end is sent again: the words before it stay', () => {
+    const long = 'I was at the river this morning before work and the water was so low.';
+    expect(shown([long], 'work and the water was so low that I could hear it.', { skip: 0.5 }))
+      .toEqual(['I was at the river this morning before work and the water was so low', 'that I could hear it.']);
+    expect(shown([long], 'before work, and the water was so low that I could hear it.', { skip: 0.65 }))
+      .toEqual(['I was at the river this morning before work and the water was so low', 'that I could hear it.']);
+  });
+
+  test('its first two words were understood better before, inside the sentence', () => {
+    const long = 'I was at the river this morning before work and the water was so low.';
+    expect(shown([long], 'Dwork and the water was so low that I could hear it.', { skip: 0.5 }))
+      .toEqual(['I was at the river this morning before work and the water was so low', 'that I could hear it.']);
+    expect(shown(['that I could hear', 'the stones.'], 'Hat I could hear the stones move.', { inside: true }))
+      .toEqual(['that I could hear', 'the stones', 'move.']);
+  });
+
+  test('words that are left out in the new text stay', () => {
+    expect(shown(['I was at the river', 'before work.'], 'I was before work and swam.'))
+      .toEqual(['I was at the river', 'before work.', 'and swam.']);
+  });
+
+  test('no word is lost or doubled, however the pieces were cut', () => {
+    const words = 'one two three four five six seven eight nine ten eleven twelve'.split(' ');
+    for (let a = 1; a < 8; a += 1) {
+      for (let b = a; b < 12; b += 1) {
+        const olds = [words.slice(0, a).join(' '), words.slice(a, b).join(' ')].filter(Boolean);
+        expect(shown(olds, words.join(' ')).join(' ').trim()).toBe(words.join(' '));
+        expect(shown(olds, words.slice(b).join(' ')).join(' ')).toBe(words.join(' '));
+      }
+    }
+  });
+});
+
+test('where a sentence ends, in several scripts', () => {
+  ['I see.', 'Really?!', 'He said "no."', '水很低。', 'क्या हुआ।', 'لماذا؟'].forEach((text) => {
+    expect(endsSentence(text)).toBe(true);
+  });
+  ['I see', 'and then...', 'and then…', 'well,', ''].forEach((text) => {
+    expect(endsSentence(text)).toBe(false);
+  });
+});
+
+test('scripts without spaces: each character counts', () => {
+  expect(wordsOf('水很低 OK')).toEqual(['水', '很', '低', 'ok']);
+  expect(wordsOf("Uh-huh, d'accord")).toEqual(['uhhuh', 'daccord']);
+  expect(wordsOf('हिन्दी में')).toEqual(['हिन्दी', 'में']);
 });

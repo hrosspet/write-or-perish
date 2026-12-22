@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { askForMicrophone } from '../call/microphone';
-import { noteExplained, takePress, unlockSound } from '../call/press';
+import { askForMicrophone, microphoneText } from '../call/microphone';
+import {
+  closeSound, noteExplained, takePress, unlockSound,
+} from '../call/press';
 import { serverText, startCall } from '../call/server';
 import { createSession } from '../call/session';
 import { setRecordingActive } from '../utils/recordingActivity';
 
 export const UNREACHABLE_TEXT = "Loore can't be reached. Check your connection, "
   + 'then start the call again.';
-
-const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
-  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 // Whether the person has let this page use the microphone before. False
 // where the browser doesn't say.
@@ -18,30 +17,6 @@ const isAllowed = async () => {
     return (await navigator.permissions.query({ name: 'microphone' })).state === 'granted';
   } catch (e) { return false; }
 };
-
-// Why there is no microphone, and what to do.
-export function microphoneText(error) {
-  const name = error && error.name;
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
-    return 'No microphone was found. Connect one, then start the call again.';
-  }
-  if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
-    return "Another app is using the microphone. Close it, then start the call again.";
-  }
-  if (name === 'NotSupportedError') {
-    return "This browser can't make calls. Update it, or use a current Chrome, Safari or Firefox.";
-  }
-  if (/system/i.test((error && error.message) || '')) {
-    return "Your computer doesn't let this browser use the microphone. Allow it in the "
-      + 'system settings, under privacy and microphone, then start the call again.';
-  }
-  return isIOS()
-    ? "Loore can't hear you: the microphone is blocked for this page. In Safari, tap the "
-      + 'button at the left end of the address bar, then Website Settings, and set '
-      + 'Microphone to Allow. Then start the call again.'
-    : "Loore can't hear you: the microphone is blocked for this page. Press the icon at the "
-      + 'left end of the address bar and set the microphone to Allow. Then start the call again.';
-}
 
 const BEFORE = {
   phase: 'before', view: null, wave: null, problem: null, over: null,
@@ -88,7 +63,7 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
     server.catch(() => {}); // it may be refused before it is waited for
     const letGo = () => {
       microphone.then((stream) => stream.getTracks().forEach((t) => t.stop())).catch(() => {});
-      if (context) context.close().catch(() => {});
+      closeSound(context);
     };
     const refuse = (problem) => {
       letGo();
@@ -172,6 +147,11 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
     if (sessionRef.current) sessionRef.current.end();
   }, []);
 
+  // The microphone was blocked during the call, and is allowed again.
+  const askAgain = useCallback(() => {
+    if (sessionRef.current) sessionRef.current.askAgain();
+  }, []);
+
   const mute = useCallback((on) => {
     if (sessionRef.current) sessionRef.current.mute(on);
   }, []);
@@ -205,6 +185,6 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
   }, [release]);
 
   return {
-    ...call, start, end, mute, takePress,
+    ...call, start, end, mute, askAgain, takePress,
   };
 }

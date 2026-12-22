@@ -14,7 +14,7 @@ jest.mock('../call/session', () => ({
   createSession: (options) => {
     mockSession = {
       options, wave: null, open: jest.fn(() => Promise.resolve()), mute: jest.fn(),
-      end: jest.fn(), leave: jest.fn(),
+      end: jest.fn(), leave: jest.fn(), askAgain: jest.fn(),
     };
     return mockSession;
   },
@@ -202,6 +202,18 @@ test('a blocked microphone uses up none of the few starts an hour has', async ()
     await screen.findByRole('alert');
   }
   expect(mockPost).not.toHaveBeenCalled();
+});
+
+test('the microphone is blocked during the call: what to do, and a button to try again', async () => {
+  open();
+  await started();
+  view({ state: 'no-microphone', blocked: 'Set the microphone to Allow. Then press Try again.' });
+  expect(screen.getByText(/press Try again/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Mute' })).toBe(null);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(mockSession.askAgain).toHaveBeenCalled();
+  view({ state: 'listening', blocked: null });
+  expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
 });
 
 test('the server refuses: its sentence, and the settings for AI usage None', async () => {

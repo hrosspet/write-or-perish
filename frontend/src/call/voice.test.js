@@ -51,6 +51,17 @@ describe('the voice', () => {
     expect(events[1].at - events[1].since).toBeLessThan(3150);
   });
 
+  test('says how long it has been quiet before the voice counts as ended', () => {
+    const detector = createVoiceDetector();
+    for (let i = 0; i < 50; i += 1) detector.push(-70);
+    expect(detector.dip).toBe(0);
+    for (let i = 0; i < 20; i += 1) detector.push(-30 + 5 * Math.sin(i));
+    expect(detector.dip).toBe(0);
+    for (let i = 0; i < 8; i += 1) detector.push(-70);
+    expect(detector.voice).toBe(true);
+    expect(detector.dip).toBeGreaterThan(80);
+  });
+
   test('quiet speech in a quiet room counts', () => {
     const { events } = run(levels(5000, { level: -72, speech: -50, talks: [[1500, 3500]] }));
     expect(events.filter((e) => e.voice).length).toBeGreaterThan(0);
@@ -114,6 +125,9 @@ describe('the voice', () => {
     expect(run(levels(4000, { speech: -20, talks: [[1000, 4000]] }), {
       loore: () => true, detector: detector2,
     }).heard).toBeGreaterThan(500);
+    // And after a while without a false alarm as much as at first.
+    detector.asSensitive();
+    expect(run(list, { loore: () => true, detector }).heard).toBeGreaterThan(0);
   });
 });
 

@@ -20,12 +20,36 @@ const QUIET_WORDS = new Set([...AGREEING, ...HESITATING].filter((w) => !w.includ
 const QUIET_PHRASES = AGREEING.filter((w) => w.includes(' ')).map((w) => w.split(' '));
 const HESITATING_SET = new Set(HESITATING);
 
-// The words of a text, lower case, without punctuation. Hyphens and
-// apostrophes join ("uh-huh" and "d'accord" are one word each).
-export function wordsOf(text) {
-  return (String(text || '').toLowerCase()
-    .replace(/[’'`´\-‐‑]/g, '')
-    .match(/[\p{L}\p{N}]+/gu)) || [];
+// Scripts that put no spaces between words: each character counts as one.
+const UNSPACED = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}'
+  + '\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}';
+const LETTERS = `(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`;
+// Hyphens and apostrophes join ("uh-huh" and "d'accord" are one word each).
+const JOINING = '[’\'`´\\-‐‑]';
+const WORD = new RegExp(`[${UNSPACED}]\\p{M}*|${LETTERS}(?:${JOINING}+${LETTERS})*`, 'gu');
+const JOINS = new RegExp(JOINING, 'g');
+
+// The words of a text, lower case, without punctuation, and where each
+// begins and ends in it.
+export function tokensOf(text) {
+  return [...String(text || '').matchAll(WORD)].map((match) => ({
+    word: match[0].replace(JOINS, '').toLowerCase(),
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+export const wordsOf = (text) => tokensOf(text).map((token) => token.word);
+
+// *text* without its first *count* words, and up to there.
+export function textFrom(text, count) {
+  const tokens = tokensOf(text);
+  if (count <= 0) return String(text || '').trim();
+  return count < tokens.length ? text.slice(tokens[count].start).trim() : '';
+}
+export function textUntil(text, count) {
+  const tokens = tokensOf(text);
+  return (count < tokens.length ? text.slice(0, tokens[Math.max(0, count)].start) : text).trim();
 }
 
 export function hasWords(text) {
@@ -104,20 +128,130 @@ export function isEcho(heard, spoken, final = true) {
 // run of at least two words that stands in *spoken* just like that.
 export function withoutEcho(heard, spoken) {
   const said = wordsOf(spoken);
-  const tokens = String(heard || '').split(/(\s+)/);
-  const spots = []; // the token index after each word
-  const words = [];
-  tokens.forEach((token, i) => {
-    wordsOf(token).forEach((w) => { words.push(w); spots.push(i + 1); });
-  });
+  const words = wordsOf(heard);
   let longest = 0;
   for (let start = 0; start < said.length; start += 1) {
     let n = 0;
     while (n < words.length && said[start + n] === words[n]) n += 1;
     longest = Math.max(longest, n);
   }
-  if (longest < 2) return String(heard || '').trim();
-  return tokens.slice(spots[longest - 1]).join('').trim();
+  return longest < 2 ? String(heard || '').trim() : textFrom(heard, longest);
+}
+
+// Whether *text* ends with a sentence's end, in whatever script. Not "…":
+// that is how an unfinished sentence is written.
+export function endsSentence(text) {
+  const end = /[.?!。！？｡؟۔।॥።፧]+["'”’»›)\]」』）]*\s*$/u.exec(String(text || ''));
+  return !!end && !end[0].startsWith('..');
+}
+
+// ── The same sound heard twice ───────────────────────────────────────────
+
+// INTRODUCED HEURISTIC: what it costs to take one word for another. A word
+// that begins like it is probably the same one, heard better.
+function difference(a, b) {
+  if (a === b) return 0;
+  let same = 0;
+  while (same < a.length && a[same] === b[same]) same += 1;
+  return same >= 2 && same * 2 >= Math.max(a.length, b.length) ? 0.5 : 1;
+}
+
+// Finds the words *old* at the beginning of *words* (fewest differences).
+// About *skip* of the old ones, the first, were not sent again. Answers how
+// many first ones are not there (*skipped*), for each number of old words how
+// many of the new stand for them (*places*), the end of the last one that was
+// found (*end*), and whether *words* hold them: most of them, and at most one
+// in five, or one, left out.
+function findAgain(old, words, skip) {
+  const size = Math.min(words.length, 2 * old.length + 10);
+  const cost = [];
+  const from = [];
+  for (let i = 0; i <= old.length; i += 1) {
+    cost.push(new Float32Array(size + 1));
+    from.push(new Uint8Array(size + 1)); // 1 both, 2 an old word more, 3 a new one more
+    for (let j = 0; j <= size; j += 1) {
+      let best = Infinity;
+      if (j === 0) best = skip ? 0.5 * Math.abs(i - skip) : 0.9 * i;
+      let way = 0;
+      const take = (value, next) => { if (value < best) { best = value; way = next; } };
+      if (i && j) take(cost[i - 1][j - 1] + difference(old[i - 1], words[j - 1]), 1);
+      if (i) take(cost[i - 1][j] + 1, 2);
+      if (j) take(cost[i][j - 1] + 1, 3);
+      cost[i][j] = best;
+      from[i][j] = way;
+    }
+  }
+  const last = cost[old.length];
+  let at = 0;
+  for (let j = 1; j <= size; j += 1) if (last[j] <= last[at]) at = j;
+  const places = new Array(old.length + 1).fill(0);
+  let end = 0;
+  let i = old.length;
+  let j = at;
+  let leftOut = 0;
+  places[i] = j;
+  while (i > 0 && from[i][j]) {
+    const way = from[i][j];
+    if (way === 1 && !end && difference(old[i - 1], words[j - 1]) < 1) end = j;
+    if (way === 2 && end) leftOut += 1;
+    if (way !== 2) j -= 1;
+    if (way !== 3) { i -= 1; places[i] = j; }
+  }
+  const found = old.length - i;
+  return {
+    skipped: i,
+    places,
+    end,
+    holds: end > 0 && last[at] <= found / 2 + (skip ? 0 : 0.9 * i),
+    whole: leftOut <= Math.max(1, found / 5),
+  };
+}
+
+/**
+ * A sentence with a breath in it is heard in pieces, and wrongly; so the
+ * sound of its pieces is sent again together with what follows, as one.
+ *   olds   the words of the pieces as they were understood alone
+ *   text   what was understood of all of it, and of what follows
+ *   final  false while its words are still coming: until there are more of
+ *          them than the old ones, the old ones stay, so that nothing that
+ *          was shown disappears
+ *   skip   the share of the old words whose sound was not sent again
+ *   inside the sound begins inside a sentence: its first two words were
+ *          understood better before, and stay
+ * Answers the words for each piece from now on, and last the new ones. When
+ * *text* doesn't hold the old words, or some of them are missing in it, or it
+ * is shorter than they are, they stay and only what is new is added: nothing
+ * spoken is lost.
+ */
+export function heardAgain(olds, text, { final = true, skip = 0, inside = skip > 0 } = {}) {
+  const old = olds.flatMap(wordsOf);
+  const tokens = tokensOf(text);
+  if (!tokens.length) return [...olds, ''];
+  if (!old.length) return [...olds, text.trim()];
+  const skipping = Math.round(skip * old.length);
+  if (!final && tokens.length <= old.length - skipping) return [...olds, ''];
+  const {
+    skipped, places, end, holds, whole,
+  } = findAgain(old, tokens.map((token) => token.word), skipping);
+  if (!holds) return [...olds, text.trim()];
+  const added = textFrom(text, end);
+  if (!whole || tokens.length < old.length - skipped) return [...olds, added];
+  const cut = (j) => (j < tokens.length ? tokens[j].start : text.length);
+  const staying = inside ? Math.max(skipped, Math.min(skipped + 2, old.length - 1)) : skipped;
+  let count = 0;
+  const next = olds.map((piece) => {
+    const first = count;
+    count += wordsOf(piece).length;
+    if (count <= staying) return piece;
+    const stays = first < staying ? textUntil(piece, staying - first) : '';
+    // What was heard before the first old word belongs to the first piece.
+    const begin = Math.min(end, first <= staying ? (inside ? places[staying] : 0) : places[first]);
+    const heard = text.slice(begin ? cut(begin) : 0, cut(Math.min(end, places[count]))).trim();
+    return [stays, heard].filter(Boolean).join(' ');
+  });
+  // A last old word that was not found again was understood wrongly, or
+  // left out: what stands in its place counts as new.
+  return [...next, added];
 }
 
 // Where each part of the speech stands in the reply: [{start, end}] in

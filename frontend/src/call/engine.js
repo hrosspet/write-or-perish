@@ -18,7 +18,9 @@
 //   words {segment, text, final, lost}  the segment's words so far; lost:
 //                                       the transcription gave up on it
 //   offline, online                     the transcription connection
-//   microphone {ok}                     the microphone was lost / is back
+//   microphone {ok, blocked}            the microphone was lost / is back;
+//                                       blocked: the browser refuses it, and
+//                                       this is what the person can do
 //   mute, unmute
 //   answered {key, entryId, replyId, text}  the server made the entry; text:
 //                                       its words, when they were taken from
@@ -36,9 +38,15 @@
 //   heard {replyId, index}              that part was played to its end
 //   end {reason}, leave                 the person ends the call / the page
 //                                       closes
-//   tick                                time passed (about ten a second)
+//   tick {dip}                          time passed (about ten a second); dip:
+//                                       for how long the voice has been quiet
+//                                       though it doesn't count as ended yet
 //
 // Commands:
+//   again {segment, segments, seconds}  before this segment's own sound: once
+//                                       more the sound of these, or the last
+//                                       *seconds* of it, so that the words
+//                                       are understood as a whole
 //   commit {segment}                    no more sound for this segment
 //   turn {key, text, parentId, replaces, silent, segments, missing, pausedAt}
 //   follow {replyId}, unfollow {replyId}
@@ -48,11 +56,15 @@
 //   recording {entryId, segments}       the entry is complete
 //   lessSensitive                       Loore's own voice, or a noise, was taken
 //                                       for the person's while Loore spoke
-//   finish {reason, text, parentId, segments, missing}
+//   asSensitive                         and that is long ago
+//   finish {reason, text, parentId, segments, missing, after, unsaved}
+//                                       after: the turn still on its way, under
+//                                       which the text belongs; unsaved: the
+//                                       text with that turn's words
 
 import {
-  charactersHeard, hasWords, isEcho, letsLooreGoOn, onlyHesitation, placesOf,
-  sentenceAt, withoutEcho, wordsOf,
+  charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
+  placesOf, sentenceAt, withoutEcho, wordsOf,
 } from './words';
 
 export const RULES = {
@@ -63,17 +75,31 @@ export const RULES = {
   SILENT_MS: 8000,
   NOBODY_SPOKE_MS: 3 * 60 * 1000,
   // INTRODUCED HEURISTICS, none measured with people yet.
-  // The last words of a segment come 0.2 to 0.4 s after its commit, so it is
-  // committed before the pause is long enough to answer; sooner while Loore
-  // speaks, where a single word decides whether it stops.
-  COMMIT_MS: 400,
-  COMMIT_OVER_LOORE_MS: 320,
+  // The pause when the words end a sentence.
+  SENTENCE_PAUSE_MS: 350,
+  // The last word of a segment, and its full stop, never come before its
+  // commit but 0.25 to 0.35 s after it (measured with the real model), so it
+  // is committed before the pause is long enough to answer.
+  COMMIT_MS: 300,
   // That they were the last ones is said another 0.4 s later. It is not
   // waited for when a word came after the commit and then none for this
   // long; less when the sentence is closed. Should there be more after all,
   // the reply is dropped, as when the person goes on.
-  LAST_WORD_MS: 300,
-  SENTENCE_END_MS: 80,
+  LAST_WORD_MS: 500,
+  SENTENCE_END_MS: 100,
+  // A sentence with a breath in it is heard in pieces, and wrongly. When the
+  // person goes on, the sound of the sentence so far is sent again before
+  // the new one: from the last sentence end that was heard as a whole, but
+  // at most this much. More makes the words late when little is said after it
+  // (measured, the last word after 0.6 s and after 1 s of new speech): 0.6 and
+  // 0.2 s later with 4 s, 0.8 and 0.6 s with 5 s, 1.3 s with 8 s. After 3 s
+  // of new speech it makes no difference.
+  AGAIN_MS: 4000,
+  // What is sent before and after the voice itself (session.js, the gate).
+  AROUND_MS: 700,
+  // After this many sounds in a row without a new word nothing is sent
+  // again: somebody types, or a door bangs.
+  AGAIN_FOR_NOTHING: 3,
   // How long the last words may take before what is known is sent.
   LAST_WORDS_MS: 2500,
   // The same without a connection, before the recording is used instead.
@@ -94,6 +120,14 @@ export const RULES = {
   KEEP_MS: 2500,
   // Without a transcription no word can stop Loore; speech this long does.
   UNHEARD_SPEECH_MS: 1200,
+  // Nor is a word waited for when the voice goes on this long (words come
+  // 1 to 1.3 s after it begins). Not when that was wrong the last so many
+  // times: no speech, but a noise or Loore's own voice.
+  STOPPED_BY_VOICE_MS: 700,
+  WRONG_STOPS: 3,
+  // And not before Loore has spoken this long without the microphone taking
+  // anything for a voice: then its own does not come back from there.
+  NO_ECHO_MS: 2000,
   // End waits this long for the last words.
   ENDING_MS: 2000,
   // Sounds without a word while Loore speaks: from this many on they are
@@ -101,6 +135,8 @@ export const RULES = {
   // person has to be louder. A cough is one; without this Loore's voice
   // would go quieter and louder all the time.
   WORDLESS: 2,
+  // Without one for this long it need not be any more.
+  SENSITIVE_AGAIN_MS: 60000,
   // Shorter sounds are not taken for speech when nothing can tell.
   UNHEARD_SOUND_MS: 400,
   // An echo is over when Loore's sound is. A sound that begins this long after
@@ -126,12 +162,15 @@ const newEntry = () => ({
   segments: [], // in the order they were said
   id: null, // in the thread
   saved: [], // the segments the thread has
-  sentWords: 0, // how many words the last turn had
+  // The words of each segment that the last turn had, and the thread has.
+  sentWords: new Map(),
+  savedWords: new Map(),
+  nothing: 0, // sounds in a row that brought no new word
   owed: false, // its reply was dropped, so it has to be sent again
   unused: 0, // replies nobody heard: dropped, or "[listening]"
   listening: false, // the model waits for the rest
   silentSent: false,
-  posting: null, // the turn on its way: {key, segments, trouble}
+  posting: null, // the turn on its way: {key, segments, words, trouble, missing}
   kept: false, // closed: its recording was handed over
 });
 
@@ -148,7 +187,11 @@ export function createEngine({
 
   let muted = false;
   let microphone = true;
+  let blocked = null; // the browser refuses the microphone: what to do
   let wordless = 0; // sounds without a word while Loore spoke
+  let alarmAt = null; // the last time Loore's voice, or a noise, was taken for the person's
+  const stops = []; // by the voice alone: whether each was right
+  let noEcho = false; // Loore's voice doesn't come back through the microphone
   let offlineSince = null;
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
@@ -156,6 +199,7 @@ export function createEngine({
   let voice = false;
   let voiceSince = now;
   let voiceEndedAt = now;
+  let dip = 0; // the voice may be over already (see tick)
   let lastWordAt = 0;
   let lastActivity = now;
 
@@ -181,14 +225,71 @@ export function createEngine({
   const ownWords = (segment) => (
     segment.spoken ? withoutEcho(segment.text, segment.spoken) : segment.text.trim());
 
-  const textOf = (numbers) => numbers
-    .map((n) => ownWords(segments.get(n))).filter(Boolean).join(' ');
+  // The words each of these segments has. The sound of some was sent again
+  // with the segment after them: then its words take the place of theirs
+  // (words.js, heardAgain).
+  const wordsBySegment = (numbers) => {
+    const words = new Map();
+    numbers.forEach((n) => {
+      const segment = segments.get(n);
+      if (segment.closed && !segment.settled && segment.fixed !== null) {
+        words.set(n, segment.fixed);
+        return;
+      }
+      const own = ownWords(segment);
+      // One before it may stand in the entry before this one, or have its
+      // words from the recording by now: then they are as they were.
+      const wordsNow = (m) => segments.get(m).fixed ?? words.get(m) ?? null;
+      const before = segment.again.filter((m) => wordsNow(m) !== null);
+      if (!before.length) {
+        words.set(n, own);
+        return;
+      }
+      const olds = before.map(wordsNow);
+      const final = segment.final && !segment.lost;
+      const key = JSON.stringify([olds, own, final]);
+      if (segment.known !== key) {
+        segment.known = key;
+        segment.shares = heardAgain(olds, own, {
+          final, skip: segment.skip, inside: segment.inside,
+        });
+      }
+      before.forEach((m, i) => {
+        if (words.has(m) && segments.get(m).fixed === null) words.set(m, segment.shares[i]);
+      });
+      words.set(n, segment.shares[before.length]);
+    });
+    return words;
+  };
+
+  const textOf = (numbers) => [...wordsBySegment(numbers).values()].filter(Boolean).join(' ');
+
+  // What this segment says that was not said before it.
+  const newWordsOf = (segment) => {
+    if (!segment.again.length) return ownWords(segment);
+    const { number } = segment;
+    return wordsBySegment([...entry.segments.filter((n) => n < number), number]).get(number);
+  };
+
+  // The entry's words that are not among the *known* ones (wordsBySegment).
+  // The same words, understood better since, say nothing new; a segment's
+  // last word may come late.
+  const unknownWords = (known) => {
+    const words = wordsBySegment(entry.segments);
+    const joined = (list) => list.filter(Boolean).join(' ');
+    const count = (text) => wordsOf(text).length;
+    const all = joined([...words.values()]);
+    const before = joined([...known.values()]);
+    const after = (old, text) => (count(text) > count(old) ? heardAgain([old], text)[1] : '');
+    const last = after(before, all);
+    if (count(all) - count(before) <= count(last)) return last;
+    // Some of the new ones stand between the known ones.
+    return joined([...words].map(([n, text]) => (
+      known.has(n) ? after(known.get(n), text) : text)));
+  };
 
   // Sounds of thinking are written down but don't ask for a reply.
-  const countWords = (numbers) => numbers.reduce((sum, n) => (
-    sum + wordsOf(ownWords(segments.get(n))).filter((w) => !onlyHesitation(w)).length), 0);
-
-  const hasNewWords = () => countWords(entry.segments) > entry.sentWords;
+  const hasNewWords = () => !onlyHesitation(unknownWords(entry.sentWords));
 
   // ── Time ───────────────────────────────────────────────────────────────
 
@@ -208,7 +309,9 @@ export function createEngine({
     if (segment.closed || segment.final) return false;
     if (segment.committedAt === null) return !isNoise();
     if (!ending && segment.wordAt > segment.committedAt && now - segment.wordAt
-        >= (/[.?!…]["”’)]*$/.test(segment.text) ? RULES.SENTENCE_END_MS : RULES.LAST_WORD_MS)) {
+        >= (endsSentence(segment.text) ? RULES.SENTENCE_END_MS : RULES.LAST_WORD_MS)
+        // Of the sound that was sent again only the old words may be there.
+        && hasWords(newWordsOf(segment))) {
       return false;
     }
     if (patience) return now - segment.committedAt < patience;
@@ -217,7 +320,7 @@ export function createEngine({
       || now - segment.committedAt < RULES.PAUSE_MS;
   };
 
-  const isLongEnough = (segment) => hasWords(segment.text)
+  const isLongEnough = (segment) => hasWords(newWordsOf(segment))
     || (segment.endedAt ?? now) - segment.startedAt >= RULES.UNHEARD_SOUND_MS;
 
   // Not one word since the commit, and that for so long: the connection
@@ -269,7 +372,11 @@ export function createEngine({
     if (entry.kept || entry.id === null) return;
     entry.kept = true;
     const numbers = entry.segments.filter((n) => entry.saved.includes(n));
-    entry.segments.forEach((n) => { segments.get(n).closed = true; });
+    const words = wordsBySegment(entry.segments);
+    entry.segments.forEach((n) => {
+      const segment = segments.get(n);
+      Object.assign(segment, { closed: true, fixed: segment.fixed ?? words.get(n) });
+    });
     if (numbers.length) command('recording', { entryId: entry.id, segments: numbers });
   };
 
@@ -326,19 +433,59 @@ export function createEngine({
     return until - over > RULES.ECHO_LASTS_MS;
   };
 
+  // The person speaks while Loore does.
+  const stopLoore = (segment) => {
+    // Both began at the same moment: they go on with the same entry.
+    const together = !entry.kept
+      && segment.startedAt < (reply.soundAt ?? now) + RULES.SAME_MOMENT_MS;
+    if (together) {
+      join(segment);
+      dropReply();
+    } else {
+      interrupt(segment);
+    }
+  };
+
+  const falseAlarm = () => {
+    alarmAt = now;
+    command('lessSensitive');
+  };
+
+  // Loore was stopped by the voice alone: whether it was a voice.
+  const judgeStop = (segment, wasRight, isLoore = false) => {
+    if (!segment.stopped) return;
+    segment.stopped = false;
+    // Its own voice from the loudspeaker would stop it each time.
+    stops.push(...(isLoore ? new Array(RULES.WRONG_STOPS).fill(false) : [wasRight]));
+  };
+  const mayStopByVoice = () => {
+    const last = stops.slice(-RULES.WRONG_STOPS);
+    return noEcho && (last.length < RULES.WRONG_STOPS || last.some(Boolean));
+  };
+
   // What a segment's words change.
   const judge = (segment) => {
-    if (segment.closed || !hasWords(segment.text)) return;
+    if (segment.closed) return;
+    if (!hasWords(segment.again.length ? newWordsOf(segment) : segment.text)) {
+      if (segment.final && !segment.lost) judgeStop(segment, false);
+      return;
+    }
     listenAlong(segment);
     const echo = !!segment.spoken && isEcho(segment.text, segment.spoken, segment.final);
     if (echo && outlastsLoore(segment)) {
       segment.spoken = null;
     } else if (echo) {
       segment.echo = true;
-      if (segment.final) command('lessSensitive');
+      if (segment.final) {
+        falseAlarm();
+        judgeStop(segment, false, true);
+        entry.segments = entry.segments.filter((n) => n !== segment.number);
+      }
       return;
     }
     segment.echo = false;
+    judgeStop(segment, true);
+    entry.nothing = 0;
     lastActivity = now;
     note = null;
     if (ending || !reply) {
@@ -350,15 +497,7 @@ export function createEngine({
       if (hasNewWords()) dropReply();
     } else {
       segment.aside = letsLooreGoOn(ownWords(segment), segment.final);
-      if (segment.aside) return;
-      const together = !entry.kept
-        && segment.startedAt < (reply.soundAt ?? now) + RULES.SAME_MOMENT_MS;
-      if (together) {
-        join(segment);
-        dropReply();
-      } else {
-        interrupt(segment);
-      }
+      if (!segment.aside) stopLoore(segment);
     }
   };
 
@@ -380,11 +519,13 @@ export function createEngine({
         Object.assign(s, { unheard: isMissing(s), final: true, lost: false });
       });
     }
-    entry.sentWords = countWords(numbers);
+    entry.sentWords = wordsBySegment(numbers);
     entry.owed = false;
     entry.listening = false;
     entry.silentSent = silent;
-    entry.posting = { key, segments: numbers, trouble: false, missing };
+    entry.posting = {
+      key, segments: numbers, words: entry.sentWords, trouble: false, missing,
+    };
     reply = newReply(key);
     note = null;
     command('turn', {
@@ -399,30 +540,33 @@ export function createEngine({
     });
   };
 
-  // What the thread doesn't have yet.
-  const unsaved = () => {
-    const saved = new Set(entry.saved);
-    if (entry.posting && !entry.posting.trouble) {
-      entry.posting.segments.forEach((n) => saved.add(n));
-    }
-    return entry.segments.filter((n) => !saved.has(n));
-  };
-
   const finish = () => {
     // Also what was said last, when its words have not come in time.
     const isLost = (s) => isMissing(s) || (!s.final && isLongEnough(s));
     loose().filter((s) => isLost(s) && !s.aside && !s.echo).forEach(join);
-    const numbers = unsaved();
-    const text = textOf(numbers);
+    // A turn is on its way: what was said since belongs under its entry, and
+    // waits for its answer. Not when the page closes: then nothing can be
+    // waited for, and one that is in trouble is taken for lost.
+    const { posting } = entry;
+    const waitsFor = posting && !(ending.closing && posting.trouble) ? posting : null;
+    const has = new Set([...entry.saved, ...(waitsFor ? waitsFor.segments : [])]);
+    const numbers = entry.segments.filter((n) => !has.has(n));
+    const worth = (text) => (hasWords(text) && !onlyHesitation(text) ? text : null);
     const missing = numbers.some((n) => isLost(segments.get(n)));
-    if (entry.id !== null) keepRecording();
+    // Its recording brings all the words of what was said until then.
+    const known = waitsFor && waitsFor.missing
+      ? new Map(waitsFor.segments.map((n) => [n, wordsBySegment(entry.segments).get(n)]))
+      : waitsFor && waitsFor.words;
+    if (entry.id !== null && !posting) keepRecording();
     command('finish', {
       reason: ending.reason,
       message: ending.message || null,
-      text: hasWords(text) && !onlyHesitation(text) ? text : null,
+      text: worth(unknownWords(known || entry.savedWords)),
       parentId: entry.id ?? parentId,
       segments: numbers,
       missing,
+      after: waitsFor ? waitsFor.key : null,
+      unsaved: worth(unknownWords(entry.savedWords)),
     });
     over = { reason: ending.reason, message: ending.message || null };
     ending = null;
@@ -458,13 +602,60 @@ export function createEngine({
     if (voice) openSegment();
   };
 
+  // Whether the sentence that ends before segment *next* was still at its
+  // end when both were heard as one.
+  const isSentenceEnd = (number, next, words) => endsSentence(words.get(number))
+    && [...segments.values()].some((s) => s.final && !s.lost && s.again.includes(number)
+      && (s.number === next || s.again.includes(next)));
+
+  // The segments whose sound is sent again before the next one.
+  const soundAgain = () => {
+    const nothing = { numbers: [], skip: 0, inside: false };
+    if (speaking() || offlineSince !== null || entry.nothing >= RULES.AGAIN_FOR_NOTHING
+      || (entry.posting && entry.posting.missing)) return nothing;
+    const words = wordsBySegment(entry.segments);
+    const numbers = [];
+    let length = 0;
+    let inside = false; // the sentence began before that
+    for (let n = current - 1; segments.has(n); n -= 1) {
+      const s = segments.get(n);
+      const joined = entry.segments.includes(n);
+      if (s.closed || s.aside || s.echo || s.lost || s.unheard || s.settled) break;
+      // Loore's own words were cut off its beginning.
+      if (s.from && ownWords(s) !== s.text.trim()) break;
+      if (joined || !s.final) {
+        const ms = (s.endedAt ?? now) - s.startedAt + RULES.AROUND_MS;
+        if (numbers.length && isSentenceEnd(n, numbers[0], words)) break;
+        inside = length + ms > RULES.AGAIN_MS;
+        // Two or three words alone would not be recognised again: before
+        // them comes the end of the longer piece, too.
+        if (inside && length >= RULES.AGAIN_MS / 2) break;
+        numbers.unshift(n);
+        length += ms;
+        if (inside) break;
+      } // else: a sound without words
+    }
+    // Of a piece that makes it too long only the end is sent.
+    return numbers.length
+      ? { numbers, inside, skip: Math.max(0, 1 - RULES.AGAIN_MS / length) } : nothing;
+  };
+
   function openSegment() {
+    const again = soundAgain();
     const segment = {
       number: current, startedAt: voiceSince, endedAt: null, committedAt: null, wordAt: 0,
       text: '', final: false, lost: false, closed: false, aside: false, echo: false,
       unheard: false, settled: false, from: null, fromCharacter: 0, spoken: null,
+      again: again.numbers, skip: again.skip, inside: again.inside, stopped: false, fixed: null,
     };
     segments.set(current, segment);
+    if (again.numbers.length) {
+      command('again', {
+        segment: current,
+        segments: again.numbers,
+        seconds: again.skip ? RULES.AGAIN_MS / 1000 : null,
+      });
+    }
     if (speaking()) listenAlong(segment);
     else if (lastReply && !lastReply.heard
         && segment.startedAt - lastReply.finishedAt < RULES.ECHO_BEGINS_MS) {
@@ -506,7 +697,7 @@ export function createEngine({
     if (loose().some((s) => !entry.saved.includes(s.number)
         && isWaiting(s, RULES.NO_WORD_MS))) return false;
     const last = entry.segments[entry.segments.length - 1];
-    const words = last ? ownWords(segments.get(last)) : '';
+    const words = last ? newWordsOf(segments.get(last)) : '';
     return !(hasWords(words) && onlyHesitation(words) && quietFor() < RULES.HESITATION_MS);
   };
 
@@ -515,13 +706,13 @@ export function createEngine({
 
     const open = segments.get(current);
     if (open && open.committedAt === null) {
-      const enough = speaking() ? RULES.COMMIT_OVER_LOORE_MS : RULES.COMMIT_MS;
-      const quiet = quietFor() >= enough && (!voice || hasWords(open.text));
+      const quiet = quietFor() >= RULES.COMMIT_MS && (!voice || hasWords(newWordsOf(open)));
       if (quiet || ending) commitSegment(open);
     }
 
     if (ending) {
-      const waiting = loose().some((s) => isWaiting(s, RULES.ENDING_MS))
+      const waiting = loose().some((s) => (offlineSince === null
+        ? !s.final : isWaiting(s, RULES.ENDING_MS)))
         || (entry.posting && !entry.posting.trouble);
       if (!waiting || now - ending.at >= RULES.ENDING_MS) finish();
       return;
@@ -544,17 +735,33 @@ export function createEngine({
         dropReply();
       }
     }
+    if (speaking() && !voice && reply.soundAt !== null
+        && now - Math.max(reply.soundAt, voiceEndedAt) >= RULES.NO_ECHO_MS) noEcho = true;
+    const speech = segments.get(current);
+    if (speaking() && offlineSince === null && reply.soundAt !== null && voice && speech
+        && now - voiceSince >= RULES.STOPPED_BY_VOICE_MS && !dip && !hasWords(speech.text)
+        && mayStopByVoice()) {
+      speech.stopped = true;
+      stopLoore(speech);
+    }
     if (quieter && speaking()) {
       const undecided = loose().some((s) => !s.aside && !s.echo && isWaiting(s, RULES.NO_WORD_MS));
       if (voice ? isNoise() : !undecided) beLouder();
     }
     if (speaking() && now - (reply.soundAt ?? now) >= RULES.KEEP_MS) keepRecording();
+    if (alarmAt !== null && now - alarmAt >= RULES.SENSITIVE_AGAIN_MS) {
+      alarmAt = null;
+      wordless = 0;
+      command('asSensitive');
+    }
 
     const heardAll = !loose().some((s) => !s.aside && !s.echo && isWaiting(s));
     if (!reply && !entry.posting && heardAll) {
       const lost = loose().some((s) => isMissing(s) && !s.unheard && s.committedAt !== null);
-      const pause = entry.unused >= RULES.MAX_DROPPED ? RULES.LONG_PAUSE_MS : RULES.PAUSE_MS;
-      const said = countWords(entry.segments) > 0;
+      const text = textOf(entry.segments);
+      const usual = endsSentence(text) ? RULES.SENTENCE_PAUSE_MS : RULES.PAUSE_MS;
+      const pause = entry.unused >= RULES.MAX_DROPPED ? RULES.LONG_PAUSE_MS : usual;
+      const said = !onlyHesitation(text);
       if (((entry.owed && said) || hasNewWords() || lost) && quietFor() >= pause) {
         sendTurn();
       } else if (entry.listening && !entry.silentSent && !muted && microphone
@@ -579,17 +786,21 @@ export function createEngine({
     const numbers = entry.posting.segments;
     entry.id = entryId;
     entry.saved = numbers;
+    entry.savedWords = entry.posting.words;
     entry.posting = null;
     numbers.forEach((n) => { segments.get(n).unheard = false; });
     if (!text) return;
     // Its words from the recording, for all of its segments: what the
     // transcription still says of them would double them.
+    const words = wordsBySegment(numbers);
     numbers.forEach((n, i) => {
       Object.assign(segments.get(n), {
-        text: i === 0 ? text : '', spoken: null, from: null, settled: true,
+        text: i === 0 ? text : '', spoken: null, from: null, settled: true, again: [],
+        fixed: words.get(n),
       });
     });
-    entry.sentWords = countWords(numbers);
+    entry.sentWords = wordsBySegment(numbers);
+    entry.savedWords = entry.sentWords;
   };
 
   const isCurrent = (event) => !!reply && reply.id !== null && reply.id === event.replyId;
@@ -610,18 +821,19 @@ export function createEngine({
     words({ segment: number, text, final = false, lost = false }) {
       const segment = segments.get(number);
       if (!segment || segment.closed || segment.settled || (segment.final && !final)) return;
-      // Words of the sound that goes on now show that it is speech.
-      if (number === current && wordsOf(text).length > wordsOf(segment.text).length) {
-        lastWordAt = now;
-      }
+      const before = wordsOf(newWordsOf(segment)).length;
       if (text !== segment.text) segment.wordAt = now;
       segment.text = String(text || '');
       if (final) segment.final = true;
+      const gained = wordsOf(newWordsOf(segment)).length;
+      // Words of the sound that goes on now show that it is speech.
+      if (number === current && gained > before) lastWordAt = now;
+      if (final && !lost && !gained && segment.again.length) entry.nothing += 1;
       if (final && !lost) segment.unheard = false;
       if (lost) segment.lost = true;
       if (final && !lost && segment.from && !hasWords(segment.text)) {
         wordless += 1;
-        if (wordless >= RULES.WORDLESS) command('lessSensitive');
+        if (wordless >= RULES.WORDLESS) falseAlarm();
       }
       // Its recording is on its way to be transcribed: that brings them.
       if (entry.posting && entry.posting.missing
@@ -640,8 +852,9 @@ export function createEngine({
       // The kept sound is on its way: its words may take as long as ever.
       loose().forEach((s) => { if (!s.final && s.committedAt !== null) s.committedAt = now; });
     },
-    microphone({ ok }) {
+    microphone({ ok, blocked: refused = null }) {
       microphone = !!ok;
+      blocked = ok ? null : refused;
       if (!ok && voice) { voice = false; voiceEndedAt = now; }
       if (ok) voiceEndedAt = now;
       if (!ok) beLouder();
@@ -733,9 +946,10 @@ export function createEngine({
       if (over) return;
       endCall('leave');
       ending.reason = 'leave';
+      ending.closing = true;
       finish();
     },
-    tick() {},
+    tick({ dip: quiet = 0 }) { dip = quiet; },
   };
 
   const handle = (event) => {
@@ -785,6 +999,7 @@ export function createEngine({
     return {
       state: state(),
       muted,
+      blocked,
       words: speaking() ? null : words || null,
       loore: speaking()
         ? sentenceOf(reply, charactersHeard(reply.text, reply.parts, position())) : said,
@@ -795,5 +1010,9 @@ export function createEngine({
     };
   };
 
-  return { handle, view };
+  // Whether there are words that only the recording has.
+  const hasUnheard = () => !over && ((offlineSince !== null && voice)
+    || loose().some((s) => !s.aside && !s.echo && isMissing(s)));
+
+  return { handle, view, hasUnheard };
 }

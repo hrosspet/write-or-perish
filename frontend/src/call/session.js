@@ -3,8 +3,11 @@
 // hooks/useCall starts it and shows what it says.
 
 import { createEngine } from './engine';
-import { askForMicrophone, listenTo } from './microphone';
+import {
+  askForMicrophone, isBlocked, listenTo, microphoneText, whenAllowed,
+} from './microphone';
 import { createPlayer } from './player';
+import { closeSound } from './press';
 import { createRecordings, sendRecording, transcribeRecording } from './recordings';
 import {
   endCall, endCallNow, fetchSound, followReply, freshSecret, mayPass, refusalOf,
@@ -23,6 +26,8 @@ const TICK_MS = 250; // and without frames (no microphone), from a timer
 const MICROPHONE_AGAIN_MS = 3000;
 const SOUND_STARTS_MS = 1000;
 const END_RETRY_MS = [1000, 3000, 8000, 20000];
+// A turn that takes longer than this at the end is said to be not saved yet.
+const NOT_YET_SAVED_MS = 2000;
 
 export const NO_ANSWER_TEXT = "Loore couldn't answer. What you said is saved. "
   + 'Say something to try again.';
@@ -71,7 +76,11 @@ export function createSession({
   let shown = '';
   let wakeLock = null;
   const following = {};
-  const turnsOnTheWay = new Set();
+  // The turns the server has not answered yet: what comes of each. And those
+  // of which a try has failed.
+  const turnsOnTheWay = new Map();
+  const inTrouble = new Set();
+  let recordingsWaitedFor = 0; // that hold words nothing else has
   // The segments whose words went with the call's end, not with a turn.
   let endTook = [];
   // Which segments an entry's recording in the thread already has.
@@ -143,19 +152,26 @@ export function createSession({
       ...(command.silent ? { silent: true } : {}),
       ...(command.missing ? { recording: true } : {}),
     };
-    turnsOnTheWay.add(key);
+    let answered;
+    turnsOnTheWay.set(key, new Promise((resolve) => { answered = resolve; }));
     // Taken now: the call may end meanwhile and let go of the sound.
     const file = command.missing ? recordings.fileOf(command.segments) : null;
     let answer = await sendTurn(turn, {
-      onTrouble: () => dispatch({ type: 'trouble', key }),
+      onTrouble: () => {
+        inTrouble.add(key);
+        dispatch({ type: 'trouble', key });
+      },
       isTaken: () => command.segments.some((n) => endTook.includes(n)),
       isLast: () => over,
     });
     if (command.missing && !answer.refused) {
+      inTrouble.delete(key);
       dispatch({ type: 'taken', key });
       answer = await fromRecording(command, answer, file);
     }
     turnsOnTheWay.delete(key);
+    inTrouble.delete(key);
+    answered(answer);
     if (answer.refused) {
       dispatch({
         type: 'refused',
@@ -172,9 +188,11 @@ export function createSession({
 
   // The transcription broke down: the words come from the recording.
   async function fromRecording(command, { entryId }, file) {
+    recordingsWaitedFor += 1;
     const heard = await transcribeRecording({
       callId, entryId, file, silent: command.silent,
     }, { wantsReply: () => !over });
+    recordingsWaitedFor -= 1;
     if (heard.text) attached[entryId] = String(command.segments);
     // After the end of the call there is no reply to wait for.
     if (heard.replyId || (over && heard.text)) {
@@ -208,6 +226,11 @@ export function createSession({
 
   function carryOut(command) {
     switch (command.type) {
+      case 'again': {
+        const sound = recordings.endOf(command.segments, command.seconds);
+        if (sound) transcriber.again(command.segment, sound);
+        break;
+      }
       case 'commit':
         gate.close();
         segment = command.segment + 1;
@@ -224,6 +247,7 @@ export function createSession({
       case 'stop': stopReply(command.replyId, command.heard); break;
       case 'recording': keepRecording(command); break;
       case 'lessSensitive': detector.lessSensitive(); break;
+      case 'asSensitive': detector.asSensitive(); break;
       case 'finish': finish(command); break;
       default:
     }
@@ -254,7 +278,7 @@ export function createSession({
   function tick() {
     if (over) return;
     transcriber.tick();
-    dispatch({ type: 'tick' });
+    dispatch({ type: 'tick', dip: detector.dip });
   }
   const ticking = setInterval(tick, TICK_MS);
 
@@ -272,6 +296,7 @@ export function createSession({
     if (deaf) return;
     deaf = true;
     clearTimeout(microphoneTimer);
+    stopWaiting();
     if (microphone) microphone.close();
     letGo(stream);
   }
@@ -301,14 +326,29 @@ export function createSession({
   };
 
   // The headset was unplugged, or the browser took the microphone away:
-  // the one there is now is asked for until there is one.
+  // the one there is now is asked for until there is one. A browser that
+  // refuses it is not asked every few seconds: the page says what to do.
+  let blocked = false;
+  let stopWaiting = () => {};
   function openAgain() {
     clearTimeout(microphoneTimer);
+    stopWaiting();
     if (deaf) return;
     askForMicrophone().then(openMicrophone).then(() => {
+      blocked = false;
       if (!deaf) dispatch({ type: 'microphone', ok: true });
-    }).catch(() => {
-      if (!deaf) microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
+    }).catch((error) => {
+      if (deaf) return;
+      blocked = isBlocked(error);
+      if (blocked) {
+        stopWaiting = whenAllowed(openAgain);
+        dispatch({
+          type: 'microphone', ok: false, blocked: microphoneText(error, 'press Try again'),
+        });
+      } else {
+        dispatch({ type: 'microphone', ok: false });
+        microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
+      }
     });
   }
 
@@ -327,6 +367,8 @@ export function createSession({
     if (document.visibilityState !== 'visible') return;
     keepAwake();
     if (context.state !== 'running') context.resume().catch(() => {});
+    // A page in the background is refused it, too.
+    if (blocked) openAgain();
   };
 
   // A phone call or another app has the sound: nothing is heard here until
@@ -359,40 +401,75 @@ export function createSession({
     if (wakeLock) wakeLock.release().catch(() => {});
     player.close();
     // After the voice has faded out.
-    setTimeout(() => { context.close().catch(() => {}); }, 200);
+    setTimeout(() => closeSound(context), 200);
   };
 
   let closing = false; // the page goes away: nothing can be waited for
-  let unsent = null; // an end the server has not taken yet
+  let unsent = null; // what a closing page still sends after the call's end
+
+  // Words that only this page has, or only a recording: closing the page now
+  // would lose them, or most of them. The browser then asks the person.
+  const holdsWords = () => unsent !== null || inTrouble.size > 0 || recordingsWaitedFor > 0
+    || engine.hasUnheard();
+  function askToStay(event) {
+    if (!holdsWords()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  const stopListening = () => {
+    window.removeEventListener('pagehide', pageCloses);
+    window.removeEventListener('beforeunload', askToStay);
+  };
 
   function pageCloses() {
     closing = true;
-    if (unsent) endCallNow(unsent);
+    if (unsent) endCallNow(unsent());
     dispatch({ type: 'leave' });
+  }
+
+  // The last turn may still be on its way. What was said after it belongs
+  // under its entry, so its answer is waited for, however long it takes.
+  async function lastTurn(command, end, say) {
+    const turn = turnsOnTheWay.get(command.after);
+    if (!turn) return;
+    const { unsaved } = command;
+    unsent = () => (inTrouble.has(command.after)
+      ? { ...end, text: unsaved, parentId: command.parentId, recording: false } : end);
+    const notYet = setTimeout(
+      () => say({ unsaved: unsaved || '', trying: true }), NOT_YET_SAVED_MS);
+    const { entryId } = await turn;
+    clearTimeout(notYet);
+    if (entryId) end.parentId = entryId;
+    else if (unsaved) Object.assign(end, { text: unsaved, parentId: command.parentId });
   }
 
   async function finish(command) {
     over = true;
-    endTook = command.segments;
     const file = command.segments.length ? recordings.fileOf(command.segments) : null;
     const recording = command.missing && !!file && !closing;
     const end = {
       callId,
       key: `${callKey}end`,
       text: command.text,
-      parentId: command.text || recording ? command.parentId : null,
+      parentId: command.parentId,
       seconds: transcriber.takeSeconds(),
       recording,
     };
     close();
     if (closing) {
+      endTook = command.segments;
       endCallNow(end);
+      stopListening();
       return;
     }
     const say = (more) => onOver({
       reason: command.reason, message: command.message, node: engine.view().node,
       unsaved: null, trying: false, ...more,
     });
+    await lastTurn(command, end, say);
+    const worthIt = !!end.text || recording;
+    unsent = worthIt ? () => end : null;
     let entryId = null;
     let unsaved = null;
     for (let i = 0; ; i += 1) {
@@ -402,28 +479,26 @@ export function createSession({
         break;
       } catch (error) {
         // Nothing to save: the end itself is not worth waiting for.
-        if (!command.text && !recording) break;
-        unsaved = command.text || '';
+        if (!worthIt) break;
+        unsaved = end.text || '';
         if (!mayPass(error)) break;
         // Said meanwhile, so that the words can be seen; tried on as long
         // as the page is open.
-        unsent = end;
         say({ unsaved, trying: true });
         await wait(END_RETRY_MS[Math.min(i, END_RETRY_MS.length - 1)]); // eslint-disable-line no-await-in-loop
       }
     }
     unsent = null;
+    say({ node: entryId || engine.view().node, unsaved });
     if (entryId && file) {
       const kept = { callId, entryId, file };
-      if (recording) transcribeRecording(kept, { wantsReply: () => false });
-      else sendRecording(kept);
+      if (recording) {
+        recordingsWaitedFor += 1;
+        await transcribeRecording(kept, { wantsReply: () => false });
+        recordingsWaitedFor -= 1;
+      } else sendRecording(kept);
     }
-    // The last turn may still be on its way: the thread is its.
-    for (let i = 0; i < 20 && turnsOnTheWay.size && !entryId; i += 1) {
-      await wait(100); // eslint-disable-line no-await-in-loop
-    }
-    window.removeEventListener('pagehide', pageCloses);
-    say({ node: entryId || engine.view().node, unsaved });
+    stopListening();
   }
 
   return {
@@ -431,6 +506,7 @@ export function createSession({
     async open() {
       context.addEventListener('statechange', onSoundState);
       document.addEventListener('visibilitychange', onVisible);
+      window.addEventListener('beforeunload', askToStay);
       keepAwake();
       await openMicrophone(stream);
       // Not started by the press, or interrupted before anybody listened
@@ -440,6 +516,8 @@ export function createSession({
       }, SOUND_STARTS_MS);
       show();
     },
+    // The person has allowed the microphone.
+    askAgain: openAgain,
     mute(on) {
       if (over || muted === on) return;
       muted = on;

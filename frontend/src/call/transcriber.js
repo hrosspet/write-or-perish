@@ -7,6 +7,8 @@
 import { base64Of, joined } from './pcm';
 
 const RATE = 24000;
+// Between a sound that is sent again and the new one.
+const PAUSE = RATE / 10;
 // The service takes no less than 0.1 s.
 const SHORTEST = RATE / 10;
 
@@ -250,6 +252,13 @@ export function createTranscriber({
   connect();
 
   return {
+    // Before the current segment's own sound: *samples*, sent before already,
+    // once more, so that both are understood as one.
+    again(number, samples) {
+      if (closed || number !== current || segments.some((s) => s.number === number)) return;
+      this.append(samples);
+      this.append(new Int16Array(PAUSE));
+    },
     // More of the current segment's sound.
     append(samples) {
       if (closed) return;

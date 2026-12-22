@@ -4,7 +4,7 @@ import { useOptionalAudio } from '../contexts/AudioContext';
 import { useUser } from '../contexts/UserContext';
 import { useCall } from '../hooks/useCall';
 import CallLine from '../call/CallLine';
-import { isExplained } from '../call/press';
+import { closeSound, isExplained } from '../call/press';
 import { tailOf } from '../call/words';
 import { AI_USAGE_NONE_CODE } from '../utils/aiUsage';
 import { EVERYDAY_QUESTION, entryQuestion } from '../utils/entryPrompt';
@@ -69,10 +69,14 @@ function Before({ call, onStart, question }) {
   );
 }
 
-function Live({ call, onMute, onEnd, question }) {
+function Live({
+  call, onMute, onEnd, onAskAgain, question,
+}) {
   const view = call.view || { state: 'listening' };
-  const { state, words, loore, note, muted } = view;
-  const explanation = EXPLANATIONS[state] || note;
+  const {
+    state, words, loore, note, muted, blocked,
+  } = view;
+  const explanation = blocked || EXPLANATIONS[state] || note;
   const aloud = useRef('');
   if (SAID_ALOUD.has(state)) aloud.current = STATES[state];
   const ending = call.phase === 'ending';
@@ -96,9 +100,15 @@ function Live({ call, onMute, onEnd, question }) {
       <div className="call-foot">
         <span className="call-state" data-state={state} aria-hidden="true">{STATES[state]}</span>
         <span role="status" className="sr-only">{aloud.current}</span>
-        <button type="button" className="call-button" onClick={() => onMute(!muted)} disabled={ending}>
-          {muted ? 'Unmute' : 'Mute'}
-        </button>
+        {blocked ? (
+          <button type="button" className="call-button" onClick={onAskAgain} disabled={ending}>
+            Try again
+          </button>
+        ) : (
+          <button type="button" className="call-button" onClick={() => onMute(!muted)} disabled={ending}>
+            {muted ? 'Unmute' : 'Mute'}
+          </button>
+        )}
         <button type="button" className="call-button" onClick={onEnd} disabled={ending}>End</button>
       </div>
     </>
@@ -176,7 +186,7 @@ function Call({ nodeId }) {
     const press = takePress();
     if (!press) return;
     if (isExplained()) beginRef.current(press);
-    else press.close().catch(() => {});
+    else closeSound(press);
   }, [takePress]);
 
   return (
@@ -186,7 +196,8 @@ function Call({ nodeId }) {
         <Before call={call} question={question} onStart={() => begin()} />
       )}
       {(call.phase === 'live' || call.phase === 'ending') && (
-        <Live call={call} question={question} onMute={call.mute} onEnd={call.end} />
+        <Live call={call} question={question} onMute={call.mute} onEnd={call.end}
+          onAskAgain={call.askAgain} />
       )}
       {call.phase === 'over' && <Over call={call} onStart={() => begin()} />}
     </div>

@@ -132,10 +132,13 @@ export function createVoiceDetector() {
     lessSensitive() {
       extra = Math.min(VOICE.OVER_LOORE_MOST, extra + VOICE.OVER_LOORE_STEP);
     },
+    asSensitive() { extra = 0; },
     // Muted: what comes after has nothing to do with what was before. The
     // room stays as it was learned.
     reset() { voice = false; above = []; raw = []; quiet = 0; },
     get voice() { return voice; },
+    // For how long it has been quiet though the voice has not ended yet.
+    get dip() { return voice ? quiet * FRAME_MS : 0; },
     get room() { return room; },
   };
 }
