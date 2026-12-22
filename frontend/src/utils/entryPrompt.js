@@ -1,3 +1,5 @@
+import { accountAiOff } from './aiUsage';
+
 // The question the homepage, Voice and Text screens ask (#391). Until the
 // user has written an entry in Loore (imports and AI replies don't count;
 // the server's `has_own_entries` says), it is the welcome page's question;
@@ -24,12 +26,13 @@ const uninvitedQuestion = (user) => {
 
 // Home's Voice and Text open the thread that asks an uninvited person their
 // first question: their free period runs, they have written nothing yet,
-// and the question waits, or its thread was made and left unanswered (the
-// server opens that one again).
+// the account allows AI, and the question waits, or its thread was made and
+// left unanswered (the server opens that one again).
 export const firstQuestionWaits = (user) => {
   const fp = user?.free_period;
   const q = fp && fp.source === 'signup' && fp.state === 'running' ? fp.question : null;
-  return !!(q && q.text && isNewcomer(user) && (q.pending || q.node_id != null));
+  return !!(q && q.text && isNewcomer(user) && !accountAiOff(user)
+    && (q.pending || q.node_id != null));
 };
 
 // Voice opened under the node that holds an uninvited person's first

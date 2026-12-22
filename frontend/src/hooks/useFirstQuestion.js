@@ -1,8 +1,10 @@
 import { useCallback, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
+import { useAudio } from '../contexts/AudioContext';
 import { OPEN_FAILED, openFirstReflection } from '../utils/freePeriod';
 import { firstQuestionWaits } from '../utils/entryPrompt';
+import isIOS from '../utils/isIOS';
 
 // Home for a person who signed up uninvited and has written nothing yet
 // (Peter, 2026-12-22: "Normal Loore home page should be displayed, with
@@ -13,6 +15,7 @@ import { firstQuestionWaits } from '../utils/entryPrompt';
 // cards do what they always do.
 export default function useFirstQuestion() {
   const { user, setUser } = useUser();
+  const { warmup } = useAudio();
   const navigate = useNavigate();
   const [error, setError] = useState(null);
   const opening = useRef(false);
@@ -21,6 +24,9 @@ export default function useFirstQuestion() {
     if (opening.current) return;
     opening.current = true;
     setError(null);
+    // Safari lets the question play by itself only when sound was unlocked in
+    // the click (not on an iPhone or iPad, where Voice shows Play).
+    if (mode === 'voice' && !isIOS && warmup) warmup();
     try {
       const res = await openFirstReflection(mode);
       const data = (res && res.data) || {};
@@ -33,7 +39,7 @@ export default function useFirstQuestion() {
     } finally {
       opening.current = false;
     }
-  }, [user, setUser, navigate]);
+  }, [user, setUser, navigate, warmup]);
 
   return { waits: firstQuestionWaits(user), open, error };
 }

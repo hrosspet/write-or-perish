@@ -36,9 +36,10 @@ let mockReloaded = null;
 jest.mock('./contexts/ThemeContext', () => ({
   useTheme: () => ({ theme: 'dark', toggleTheme: () => {} }),
 }));
+const mockWarmup = jest.fn();
 jest.mock('./contexts/AudioContext', () => ({
   AudioProvider: ({ children }) => children,
-  useAudio: () => ({}),
+  useAudio: () => ({ warmup: mockWarmup }),
 }));
 jest.mock('./hooks/useSessionUpdates', () => ({
   ...jest.requireActual('./hooks/useSessionUpdates'),
@@ -147,6 +148,7 @@ beforeEach(() => {
     unobserve() {}
   };
   mockCalls.length = 0;
+  mockWarmup.mockClear();
   mockReloaded = null;
   Object.keys(mockAnswers).forEach((k) => delete mockAnswers[k]);
   window.sessionStorage.clear();
@@ -250,6 +252,13 @@ test('until that question is answered every page leads to it; Account stays open
   expect(where()).toBe('/account');
 });
 
+test('a Yes to the tweets on Account, after something was written, holds nobody up', () => {
+  mockUser = { ...sam(RUNNING), has_own_entries: true, prefill_consent: 'yes',
+    starting_point: { status: 'preparing', kind: 'tweets' } };
+  renderAt('/log');
+  expect(where()).toBe('/log');
+});
+
 test('with nothing to ask before Home, every page is open', () => {
   for (const [path, text] of [['/log', 'log-page'], ['/node/5', 'thread-page']]) {
     mockUser = sam(RUNNING);
@@ -271,6 +280,8 @@ test.each([
   expect(mockCalls).toContainEqual(['POST', '/free-period/reflection', { mode }]);
   expect(where()).toBe(address);
   expect(mockUser.free_period.question.pending).toBe(false);
+  // Safari plays the question by itself only when the click unlocked sound.
+  expect(mockWarmup).toHaveBeenCalledTimes(mode === 'voice' ? 1 : 0);
 });
 
 test('for a person who gleans, Reflect opens it in the chosen way, and Glean stays Glean', async () => {
