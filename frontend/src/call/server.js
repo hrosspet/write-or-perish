@@ -9,7 +9,7 @@ const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // A request that is finished even when the page closes meanwhile. The
 // browser takes 64 KB for these; an entry of an hour is less.
 const LASTING = { adapter: 'fetch', fetchOptions: { keepalive: true } };
-const lasting = (body) => (JSON.stringify(body).length < 60000 ? LASTING : {});
+const lasting = (body) => (new Blob([JSON.stringify(body)]).size < 60000 ? LASTING : {});
 
 export const startCall = (nodeId) => (
   api.post('/call/start', nodeId ? { node_id: nodeId } : {}).then((res) => res.data));
@@ -59,9 +59,13 @@ export const refusalOf = (error) => {
  * every time, so a repeated one makes nothing twice.
  *   onTrouble()   a try has failed, another follows
  *   isTaken()     whether its words were given to the call's end instead
+ *   isLast()      whether the call is over: no later turn brings its words,
+ *                 so it is tried until the server answers
  * Resolves to {entryId, replyId} or {refused: true, entryId, message, ends}.
  */
-export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => false } = {}) {
+export async function sendTurn(turn, {
+  onTrouble = () => {}, isTaken = () => false, isLast = () => false,
+} = {}) {
   let errors = 0;
   for (let i = 0; ; i += 1) {
     try {
@@ -70,7 +74,7 @@ export async function sendTurn(turn, { onTrouble = () => {}, isTaken = () => fal
       return { entryId: data.entry_id, replyId: data.reply_id };
     } catch (error) {
       if (error && error.response) errors += 1;
-      if (!mayPass(error) || errors >= SERVER_ERRORS) return refusalOf(error);
+      if (!mayPass(error) || (errors >= SERVER_ERRORS && !isLast())) return refusalOf(error);
       if (isTaken()) return { refused: true, message: null, ends: false };
       onTrouble();
       // eslint-disable-next-line no-await-in-loop
@@ -141,9 +145,10 @@ const parse = (event) => {
 };
 
 // INTRODUCED HEURISTICS: a stream that says nothing for this long is opened
-// again; a reply that is not there after this long won't come. A model that
-// looks things up first may take a minute. A stream the server refuses is
-// tried this often, once a second (a deploy takes some seconds).
+// again; a reply that brings nothing new for this long won't come, or won't
+// go on. A model that looks things up first may take a minute. A stream the
+// server refuses is tried this often, once a second (a deploy takes some
+// seconds).
 const QUIET_STREAM_MS = 45000;
 const NO_REPLY_MS = 150000;
 const REFUSED_STREAMS = 20;
@@ -160,9 +165,11 @@ export function followReply(replyId, onEvent, { Source = window.EventSource } = 
   let timer = null;
   let over = false;
   let last = Date.now();
-  let heardAnything = false;
   let refused = 0;
-  const startedAt = Date.now();
+  // The last time there was something new: a stream that is opened again
+  // tells everything from the start.
+  let newsAt = Date.now();
+  const told = new Set();
 
   const stop = () => {
     over = true;
@@ -178,7 +185,8 @@ export function followReply(replyId, onEvent, { Source = window.EventSource } = 
       source.addEventListener(type, (event) => {
         if (over) return;
         last = Date.now();
-        if (type === 'text' || type === 'part') heardAnything = true;
+        if (!told.has(event.data)) newsAt = Date.now();
+        told.add(event.data);
         if (['listening', 'done', 'failed'].includes(type)) stop();
         onEvent({ ...parse(event), type, replyId });
       });
@@ -190,7 +198,7 @@ export function followReply(replyId, onEvent, { Source = window.EventSource } = 
     if (over) return;
     const quiet = Date.now() - last;
     const isRefused = source.readyState === 2; // closed by an error
-    if ((!heardAnything && Date.now() - startedAt > NO_REPLY_MS) || refused >= REFUSED_STREAMS) {
+    if (Date.now() - newsAt > NO_REPLY_MS || refused >= REFUSED_STREAMS) {
       stop();
       onEvent({ type: 'failed', replyId, error: null });
     } else if (isRefused ? quiet > 1000 : quiet > QUIET_STREAM_MS) {

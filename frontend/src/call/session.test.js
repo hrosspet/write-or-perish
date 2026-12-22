@@ -232,3 +232,50 @@ test('the headset is gone: another microphone is asked for', async () => {
   expect(first.close).toHaveBeenCalled();
   expect(state()).toBe('listening');
 });
+
+test('End in the middle of a word: nothing more is heard, though its words are waited for', async () => {
+  await frames(loud, 800);
+  session.end();
+  expect(state()).toBe('ending');
+  expect(microphone.close).toHaveBeenCalled();
+  const before = heard.samples;
+  await frames(loud, 600);
+  expect(heard.samples).toBe(before);
+});
+
+test('another page of Loore opens: the last words are waited for', async () => {
+  await frames(loud, 800);
+  transcription.onWords({ segment: 1, text: 'And', final: false, lost: false });
+  session.leave();
+  expect(microphone.close).toHaveBeenCalled();
+  expect(endCall).not.toHaveBeenCalled();
+  transcription.onWords({ segment: 1, text: 'And tomorrow', final: true, lost: false });
+  await flush();
+  expect(endCall).toHaveBeenCalledWith(expect.objectContaining({ text: 'And tomorrow' }));
+});
+
+test('a new microphone that cannot be listened to, or comes after the end, is let go', async () => {
+  const track = () => { const stop = jest.fn(); return { stop, getTracks: () => [{ stop }] }; };
+  const broken = track();
+  askForMicrophone.mockResolvedValue(broken);
+  listenTo.mockRejectedValue(new Error('another sample rate'));
+  microphone.onLost('ended');
+  await flush();
+  expect(broken.stop).toHaveBeenCalled();
+  let give;
+  askForMicrophone.mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  jest.advanceTimersByTime(3000);
+  session.end();
+  const late = track();
+  give(late);
+  await flush();
+  expect(late.stop).toHaveBeenCalled();
+});
+
+test('the sound never started: said so, and started again', async () => {
+  context.state = 'suspended';
+  context.resume.mockReturnValue(Promise.resolve());
+  await frames(quiet, 1000);
+  expect(state()).toBe('no-microphone');
+  expect(context.resume).toHaveBeenCalled();
+});

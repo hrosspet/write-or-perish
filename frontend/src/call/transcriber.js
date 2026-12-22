@@ -14,6 +14,9 @@ const SHORTEST = RATE / 10;
 // The last words take 0.3 to 0.8 s; without them for this long the
 // connection is taken for dead although nothing says so.
 export const NO_ANSWER_MS = 6000;
+// So often a segment is sent to a service that takes it and says nothing;
+// then its words come from the recording.
+export const UNANSWERED = 2;
 export const OPEN_TIMEOUT_MS = 10000;
 // A session ends after 60 minutes: a new one is opened before, in silence.
 export const RENEW_AFTER_MS = 50 * 60 * 1000;
@@ -57,7 +60,7 @@ export function createTranscriber({
     if (!segment) {
       segment = {
         number: current, sound: [], samples: 0, itemId: null, text: '', shown: '',
-        committed: false, committedAt: null,
+        committed: false, committedAt: null, unanswered: 0,
       };
       segments.push(segment);
     }
@@ -270,10 +273,15 @@ export function createTranscriber({
     // Called several times a second.
     tick() {
       if (closed) return;
-      if (isOpen() && segments.some((s) => s.committedAt !== null
-          && now() - s.committedAt > NO_ANSWER_MS)) {
+      const late = segments.filter((s) => s.committedAt !== null
+        && now() - s.committedAt > NO_ANSWER_MS);
+      if (isOpen() && late.length) {
         segments.forEach((s) => { s.committedAt = null; });
         broken();
+        late.forEach((s) => {
+          s.unanswered += 1;
+          if (s.unanswered >= UNANSWERED) finished(s, s.shown.trim(), true);
+        });
       } else if (isOpen() && !opening && !segments.length
           && now() - openedAt > RENEW_AFTER_MS) {
         connect();

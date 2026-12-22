@@ -21,6 +21,7 @@ import { createWave } from './wave';
 const TICK_FRAMES = 5; // a tick with every fifth frame: ten a second
 const TICK_MS = 250; // and without frames (no microphone), from a timer
 const MICROPHONE_AGAIN_MS = 3000;
+const SOUND_STARTS_MS = 1000;
 const END_RETRY_MS = [1000, 3000, 8000, 20000];
 
 export const NO_ANSWER_TEXT = "Loore couldn't answer. What you said is saved. "
@@ -61,6 +62,7 @@ export function createSession({
   const timing = createTiming({ showInConsole: craftMode });
 
   let over = false;
+  let deaf = false; // the call ends: nothing more is heard
   let muted = false;
   let segment = 1; // the one sound goes to now
   let microphone = null;
@@ -114,6 +116,7 @@ export function createSession({
     } finally {
       working = false;
     }
+    if (engine.view().state === 'ending') closeMicrophone();
     show();
   }
 
@@ -141,11 +144,17 @@ export function createSession({
       ...(command.missing ? { recording: true } : {}),
     };
     turnsOnTheWay.add(key);
+    // Taken now: the call may end meanwhile and let go of the sound.
+    const file = command.missing ? recordings.fileOf(command.segments) : null;
     let answer = await sendTurn(turn, {
       onTrouble: () => dispatch({ type: 'trouble', key }),
       isTaken: () => command.segments.some((n) => endTook.includes(n)),
+      isLast: () => over,
     });
-    if (command.missing && !answer.refused) answer = await fromRecording(command, answer);
+    if (command.missing && !answer.refused) {
+      dispatch({ type: 'taken', key });
+      answer = await fromRecording(command, answer, file);
+    }
     turnsOnTheWay.delete(key);
     if (answer.refused) {
       dispatch({
@@ -162,8 +171,7 @@ export function createSession({
   }
 
   // The transcription broke down: the words come from the recording.
-  async function fromRecording(command, { entryId }) {
-    const file = recordings.fileOf(command.segments);
+  async function fromRecording(command, { entryId }, file) {
     const heard = await transcribeRecording({
       callId, entryId, file, silent: command.silent,
     }, { wantsReply: () => !over });
@@ -224,7 +232,7 @@ export function createSession({
   // ── The microphone ─────────────────────────────────────────────────────
 
   const onFrame = (samples) => {
-    if (over) return;
+    if (over || deaf) return;
     frames += 1;
     if (!muted) {
       detector.loore(player.isSounding());
@@ -256,18 +264,37 @@ export function createSession({
     gate.reset();
   };
 
+  const letGo = (from) => from.getTracks().forEach((track) => track.stop());
+
+  // From the press on End nothing more is heard; the last words may still
+  // be on their way.
+  function closeMicrophone() {
+    if (deaf) return;
+    deaf = true;
+    clearTimeout(microphoneTimer);
+    if (microphone) microphone.close();
+    letGo(stream);
+  }
+
   const openMicrophone = async (from) => {
-    const opened = await listenTo(context, from, {
-      onFrame,
-      onLost: (reason) => {
-        if (over) return;
-        quietMicrophone();
-        dispatch({ type: 'microphone', ok: false });
-        if (reason === 'ended') openAgain();
-      },
-      onBack: () => dispatch({ type: 'microphone', ok: true }),
-    });
-    if (over) { opened.close(); return; }
+    if (deaf) { letGo(from); return; }
+    let opened;
+    try {
+      opened = await listenTo(context, from, {
+        onFrame,
+        onLost: (reason) => {
+          if (over || deaf) return;
+          quietMicrophone();
+          dispatch({ type: 'microphone', ok: false });
+          if (reason === 'ended') openAgain();
+        },
+        onBack: () => dispatch({ type: 'microphone', ok: true }),
+      });
+    } catch (error) {
+      letGo(from);
+      throw error;
+    }
+    if (deaf) { opened.close(); return; }
     if (microphone) microphone.close();
     microphone = opened;
     microphone.mute(muted);
@@ -277,11 +304,11 @@ export function createSession({
   // the one there is now is asked for until there is one.
   function openAgain() {
     clearTimeout(microphoneTimer);
-    if (over) return;
+    if (deaf) return;
     askForMicrophone().then(openMicrophone).then(() => {
-      if (!over) dispatch({ type: 'microphone', ok: true });
+      if (!deaf) dispatch({ type: 'microphone', ok: true });
     }).catch(() => {
-      microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
+      if (!deaf) microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
     });
   }
 
@@ -305,6 +332,7 @@ export function createSession({
   // A phone call or another app has the sound: nothing is heard here until
   // it is over.
   let soundGone = false;
+  let soundTimer = null;
   const onSoundState = () => {
     if (over) return;
     if (context.state === 'running') {
@@ -322,11 +350,10 @@ export function createSession({
 
   const close = () => {
     clearInterval(ticking);
-    clearTimeout(microphoneTimer);
+    clearTimeout(soundTimer);
     document.removeEventListener('visibilitychange', onVisible);
     context.removeEventListener('statechange', onSoundState);
-    if (microphone) microphone.close();
-    else stream.getTracks().forEach((track) => track.stop());
+    closeMicrophone();
     transcriber.close();
     Object.keys(following).forEach(stopFollowing);
     if (wakeLock) wakeLock.release().catch(() => {});
@@ -337,6 +364,12 @@ export function createSession({
 
   let closing = false; // the page goes away: nothing can be waited for
   let unsent = null; // an end the server has not taken yet
+
+  function pageCloses() {
+    closing = true;
+    if (unsent) endCallNow(unsent);
+    dispatch({ type: 'leave' });
+  }
 
   async function finish(command) {
     over = true;
@@ -389,6 +422,7 @@ export function createSession({
     for (let i = 0; i < 20 && turnsOnTheWay.size && !entryId; i += 1) {
       await wait(100); // eslint-disable-line no-await-in-loop
     }
+    window.removeEventListener('pagehide', pageCloses);
     say({ node: entryId || engine.view().node, unsaved });
   }
 
@@ -399,6 +433,11 @@ export function createSession({
       document.addEventListener('visibilitychange', onVisible);
       keepAwake();
       await openMicrophone(stream);
+      // Not started by the press, or interrupted before anybody listened
+      // for it: no event comes of that, and nothing would be heard.
+      soundTimer = setTimeout(() => {
+        if (context.state !== 'running') onSoundState();
+      }, SOUND_STARTS_MS);
       show();
     },
     mute(on) {
@@ -409,11 +448,14 @@ export function createSession({
       dispatch({ type: on ? 'mute' : 'unmute' });
     },
     end() { dispatch({ type: 'end', reason: 'person' }); },
-    // *now*: the page itself closes.
+    // *now*: the page itself closes. Otherwise another page of Loore opens,
+    // and the last words are waited for as at the end.
     leave({ now = false } = {}) {
-      closing = now;
-      if (now && unsent) endCallNow(unsent);
-      dispatch({ type: 'leave' });
+      if (now) pageCloses();
+      else {
+        window.addEventListener('pagehide', pageCloses);
+        dispatch({ type: 'end', reason: 'leave' });
+      }
     },
   };
 }

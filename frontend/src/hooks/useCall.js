@@ -11,6 +11,14 @@ export const UNREACHABLE_TEXT = "Loore can't be reached. Check your connection, 
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+// Whether the person has let this page use the microphone before. False
+// where the browser doesn't say.
+const isAllowed = async () => {
+  try {
+    return (await navigator.permissions.query({ name: 'microphone' })).state === 'granted';
+  } catch (e) { return false; }
+};
+
 // Why there is no microphone, and what to do.
 export function microphoneText(error) {
   const name = error && error.name;
@@ -56,6 +64,7 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
   callbacks.current = { craftMode, onEnded, onEntry };
   const threadRef = useRef(nodeId);
   const leaveTimer = useRef(null);
+  const unheardRef = useRef(false); // the last start had no microphone
 
   const release = useCallback(() => {
     sessionRef.current = null;
@@ -69,12 +78,16 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
     const isOff = () => attemptRef.current !== attempt;
     const context = press || unlockSound();
     setCall({ ...BEFORE, phase: 'starting' });
-    // Both at once: the server is ready while the person is still asked.
+    // Both at once when the microphone is certain. Otherwise first the
+    // microphone: every start uses one of the few transcription secrets an
+    // account gets in an hour, and four tries with a blocked microphone
+    // would lock the person out.
     const microphone = askForMicrophone();
-    const server = startCall(threadRef.current);
+    const server = (unheardRef.current ? microphone : isAllowed().then((yes) => yes || microphone))
+      .then(() => startCall(threadRef.current));
+    server.catch(() => {}); // it may be refused before it is waited for
     const letGo = () => {
       microphone.then((stream) => stream.getTracks().forEach((t) => t.stop())).catch(() => {});
-      server.catch(() => {});
       if (context) context.close().catch(() => {});
     };
     const refuse = (problem) => {
@@ -89,7 +102,9 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
     let started;
     try {
       stream = await microphone;
+      unheardRef.current = false;
     } catch (error) {
+      unheardRef.current = true;
       refuse({ message: microphoneText(error), code: 'microphone' });
       return;
     }

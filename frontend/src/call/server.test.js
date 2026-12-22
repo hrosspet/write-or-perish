@@ -92,6 +92,24 @@ describe('a turn', () => {
   });
 });
 
+test('after the call no later turn brings the words: a failing server is asked on', async () => {
+  api.post.mockRejectedValue(refusal(502));
+  let answer = null;
+  sendTurn({ key: 'k1', text: 'Hello' }, { isLast: () => true }).then((a) => { answer = a; });
+  await flush();
+  for (let i = 0; i < 6; i += 1) await pass(8000);
+  expect(answer).toBe(null);
+  api.post.mockResolvedValue({ data: { entry_id: 11, reply_id: 12 } });
+  await pass(8000);
+  expect(answer).toEqual({ entryId: 11, replyId: 12 });
+});
+
+test('an entry the browser would not send with a closing page is sent as usual', async () => {
+  // 64 KB is the most, and a Cyrillic letter is two bytes.
+  await sendTurn({ key: 'k1', text: 'слово '.repeat(6500) }).catch(() => {});
+  expect(api.post.mock.calls[0][2]).not.toHaveProperty('fetchOptions');
+});
+
 test('a stop that did not arrive is sent once more', async () => {
   api.post.mockRejectedValueOnce(new Error('Network Error'));
   stopReply(12, 40);
@@ -152,6 +170,17 @@ describe('following a reply', () => {
     expect(onEvent).not.toHaveBeenCalled();
     jest.advanceTimersByTime(60000);
     expect(sources).toHaveLength(1);
+  });
+
+  test('a reply that stops in the middle is given up, though its stream tells the start again', () => {
+    const events = [];
+    followReply(12, (event) => events.push(event.type), { Source });
+    for (let i = 0; i < 4; i += 1) {
+      sources[sources.length - 1].say('text', { text: 'And' });
+      jest.advanceTimersByTime(46000);
+    }
+    expect(sources.length).toBeGreaterThan(2);
+    expect(events[events.length - 1]).toBe('failed');
   });
 
   test('a refused or silent stream is opened again; in the end the reply is given up', () => {

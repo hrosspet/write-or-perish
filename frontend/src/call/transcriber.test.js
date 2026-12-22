@@ -266,6 +266,26 @@ test('no answer for too long: the connection counts as broken', async () => {
   expect(log).toEqual(['offline', 'online']);
 });
 
+test('taken twice and never answered: the words have to come from the recording', async () => {
+  start();
+  latest().open();
+  transcriber.append(seconds(1));
+  transcriber.commit(1);
+  jest.advanceTimersByTime(NO_ANSWER_MS + 100);
+  transcriber.tick();
+  jest.advanceTimersByTime(0);
+  await flush();
+  latest().open();
+  expect(words).toEqual([]);
+  jest.advanceTimersByTime(NO_ANSWER_MS + 100);
+  transcriber.tick();
+  expect(words).toEqual([{ segment: 1, text: '', final: true, lost: true }]);
+  jest.advanceTimersByTime(500);
+  await flush();
+  latest().open();
+  expect(latest().samples).toBe(0);
+});
+
 test('before the session’s hour is over a new one is opened, in silence', async () => {
   start();
   const first = latest();

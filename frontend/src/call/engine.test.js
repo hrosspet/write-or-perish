@@ -986,6 +986,157 @@ test('a reply that could not be read aloud is shown, and said so', () => {
   expect(c.turns()[1]).toMatchObject({ text: 'Go on', parentId: 12, replaces: null });
 });
 
+describe('nothing spoken is lost, nothing is taken twice', () => {
+  // One exchange, heard to its end.
+  function heardAll(reply) {
+    const c = call();
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, reply, { done: true });
+    c.wait(3000);
+    c.at(0, 1);
+    c.send('heard', { replyId: 12, index: 0 });
+    return c;
+  }
+  // Speech without a connection, and the turn that asks for its recording.
+  function unheard() {
+    const c = call();
+    c.send('offline');
+    c.send('sound');
+    c.wait(3000);
+    c.send('silence');
+    c.wait(6000);
+    expect(c.last('turn')).toMatchObject({ text: '', missing: true, segments: [1] });
+    c.segment = 2;
+    return c;
+  }
+
+  test.each([
+    ['Was it relief or guilt?', 'Guilt.', 200],
+    ['Do you want to write to him?', 'I want to write to him.', 300],
+    ['Do you want to call him, or to write to him?', 'To write to him, I think.', 300],
+  ])('%s - %s: an answer in its own words is an answer', (asked, said, after) => {
+    const c = heardAll(asked);
+    c.wait(after);
+    c.say(said);
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ text: said, parentId: 12 });
+  });
+
+  test('the end of its own voice from the loudspeaker is still none', () => {
+    const c = call();
+    c.say('I cleaned the kitchen');
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, 'Was it relief or guilt?', { done: true });
+    c.wait(2500);
+    c.at(0, 0.8);
+    c.send('sound', { since: 80 });
+    c.wait(450);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.wait(200);
+    c.send('silence', { since: 100 });
+    c.wait(500);
+    c.send('words', { segment: 2, text: 'or guilt?', final: true });
+    c.wait(5000);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test('the last words are confirmed when its voice has begun: it goes on', () => {
+    const c = call();
+    c.say('I had a free evening', { final: false });
+    c.wait(200);
+    c.send('words', { segment: 1, text: 'I had a free evening.' });
+    c.wait(300);
+    c.answer(11, 12);
+    c.speak(12, REPLY);
+    c.wait(800);
+    c.send('words', { segment: 1, text: 'I had a free evening.', final: true });
+    expect(c.state()).toBe('speaking');
+    expect(c.count('stop')).toBe(0);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test.each(['end', 'leave', 'three minutes'])(
+    'the turn with the recording did not arrive, then %s: the recording goes with it', (how) => {
+      const c = unheard();
+      c.send('trouble', { key: c.last('turn').key });
+      if (how === 'three minutes') c.wait(RULES.NOBODY_SPOKE_MS);
+      else c.send(how);
+      c.wait(RULES.ENDING_MS + 100);
+      expect(c.last('finish')).toMatchObject({ missing: true, segments: [1] });
+    },
+  );
+
+  test('the turn with the recording arrived at last, then End: its words are not saved twice', () => {
+    const c = unheard();
+    c.send('trouble', { key: c.last('turn').key });
+    c.send('taken', { key: c.last('turn').key });
+    c.send('end');
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({ text: null, missing: false, segments: [] });
+  });
+
+  test('the turn with the recording was not taken: the next one asks for it again, not at once', () => {
+    const c = unheard();
+    c.send('refused', { key: c.last('turn').key, message: 'x', ends: false });
+    c.wait(20000);
+    expect(c.turns()).toHaveLength(1);
+    c.send('online');
+    c.say('Hello again');
+    c.wait(300);
+    expect(c.turns()[1]).toMatchObject({ missing: true, segments: [1, 2] });
+  });
+
+  test('the transcription is back after the recording was used: its words are not doubled', () => {
+    const c = call();
+    c.say('I had a free evening', { pause: 0 });
+    c.send('offline');
+    c.send('sound');
+    c.wait(2000);
+    c.send('silence');
+    c.wait(9000);
+    expect(c.last('turn')).toMatchObject({ missing: true, segments: [1, 2] });
+    const text = 'I had a free evening and cleaned the kitchen.';
+    c.send('answered', { key: c.last('turn').key, entryId: 11, replyId: 12, text });
+    c.send('online');
+    c.wait(300);
+    c.send('words', { segment: 2, text: 'and cleaned the kitchen.', final: true });
+    c.wait(500);
+    expect(c.view().words).toBe(text);
+    expect(c.count('stop')).toBe(0);
+    expect(c.turns()).toHaveLength(1);
+  });
+
+  test.each(['end', 'leave'])('the last words do not come in time at the %s: the recording is used', (how) => {
+    const c = call();
+    c.send('sound');
+    c.wait(2000);
+    c.send('words', { segment: 1, text: 'And I' });
+    c.send(how);
+    c.wait(RULES.ENDING_MS + 100);
+    expect(c.last('finish')).toMatchObject({ text: 'And I', missing: true, segments: [1] });
+  });
+
+  test('no word comes and nothing says that the connection has stopped: the recording is used', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(2000);
+    c.send('silence');
+    c.wait(RULES.LAST_WORDS_MS + 600);
+    expect(c.turns()).toMatchObject([{ text: '', missing: true, segments: [1] }]);
+  });
+
+  test('speaking on without a connection for more than three minutes: the call does not end', () => {
+    const c = call();
+    c.send('offline');
+    c.send('sound');
+    c.wait(RULES.NOBODY_SPOKE_MS + 5000);
+    expect(c.count('finish')).toBe(0);
+  });
+});
+
 test('events in the wrong order or for nothing do no harm', () => {
   const c = call();
   c.send('silence');

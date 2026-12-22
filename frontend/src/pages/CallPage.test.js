@@ -194,6 +194,16 @@ test.each([
   expect(mockSession).toBe(null);
 });
 
+test('a blocked microphone uses up none of the few starts an hour has', async () => {
+  getUserMedia.mockRejectedValue(refused('NotAllowedError'));
+  open();
+  for (let i = 0; i < 5; i += 1) {
+    fireEvent.click(screen.getByRole('button', { name: 'Start the call' }));
+    await screen.findByRole('alert');
+  }
+  expect(mockPost).not.toHaveBeenCalled();
+});
+
 test('the server refuses: its sentence, and the settings for AI usage None', async () => {
   const stop = jest.fn();
   getUserMedia.mockResolvedValue({ getTracks: () => [{ stop }] });

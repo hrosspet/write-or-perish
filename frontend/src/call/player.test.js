@@ -192,6 +192,16 @@ test('a part that cannot be loaded is left out after three tries', async () => {
   expect(context.sources).toHaveLength(1);
 });
 
+test('a file that never comes does not hold the voice up for ever', async () => {
+  player.load({ replyId: 1, index: 0, url: '/never' });
+  player.begin(1);
+  for (let i = 0; i < 50; i += 1) {
+    jest.advanceTimersByTime(1000);
+    await flush(); // eslint-disable-line no-await-in-loop
+  }
+  expect(heard).toEqual([[1, 0]]);
+});
+
 test('how far the voice has come, with the way to the ear', async () => {
   files = { a: sound(2), b: sound(4) };
   player.load({ replyId: 7, index: 0, url: 'a' });

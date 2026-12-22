@@ -10,6 +10,7 @@ const AHEAD_S = 0.02; // the first sound's start, so that it isn't cut
 const SILENT_BELOW = 0.004; // -48 dB: silence at the start of a file
 const KEEP_BEFORE_S = 0.03;
 const TRIES = 3;
+const FILE_TIMEOUT_MS = 15000; // a file that hangs would keep Loore silent
 
 // The silence before the first sound of *buffer*, in seconds, less a
 // little: speech files begin with up to a third of a second of it.
@@ -97,7 +98,9 @@ export function createPlayer({ context, fetchSound, onSounding, onHeard }) {
   const loadPart = async (reply, part, url) => {
     for (let i = 0; i < TRIES && playing === reply; i += 1) {
       try {
-        const file = await fetchSound(url); // eslint-disable-line no-await-in-loop
+        // eslint-disable-next-line no-await-in-loop
+        const file = await Promise.race([fetchSound(url), wait(FILE_TIMEOUT_MS)]);
+        if (!file) throw new Error('no answer');
         // eslint-disable-next-line no-await-in-loop
         part.buffer = await new Promise((resolve, reject) => {
           // The older form with callbacks: every Safari has it.
