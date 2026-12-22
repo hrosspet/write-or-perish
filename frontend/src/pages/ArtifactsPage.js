@@ -365,6 +365,7 @@ export default function ArtifactsPage() {
     if (!g) return null;
     if (g === 'user' || g === 'manual') return 'edited manually';
     if (g === 'agentic_session') return 'AI session';
+    if (g === 'alchemy') return 'Loore, in a session';
     return g;
   };
 

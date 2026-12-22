@@ -19,6 +19,7 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.alchemy import iter_export as iter_alchemy
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
 from backend.utils.encryption import dek_cached, prefetch_deks
@@ -3123,6 +3124,7 @@ def iter_user_export(user):
     if not kept:
         yield NO_THREADS_TEXT
         yield from iter_drafts_part(user)
+        yield from iter_alchemy(user)
         return
 
     out = _Pieces()
@@ -3197,6 +3199,7 @@ def iter_user_export(user):
         raise RuntimeError(f"export of user {user.id}: no thread rendered")
     yield out.take()
     yield from iter_drafts_part(user)
+    yield from iter_alchemy(user)
     yield "*End of Export*"
 
 

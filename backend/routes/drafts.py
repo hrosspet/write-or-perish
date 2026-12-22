@@ -506,6 +506,9 @@ def get_interrupted_drafts():
             "created_at": draft.created_at.isoformat() + "Z",
             "updated_at": draft.updated_at.isoformat() + "Z",
         }
+        if draft.alchemy_path_id is not None:
+            # The walk its thread belongs to (A.230), for the address.
+            entry["alchemy"] = draft.alchemy_path_id
         if parent_deleted:
             entry["parent_deleted"] = True
             entry["warning"] = (
@@ -739,6 +742,14 @@ def _cleanup_stale_drafts(user_id):
         )
 
 
+def _named_walk(data):
+    """The walk of Alchemical Mode a Voice recording names, or None."""
+    if data.get("alchemy") is None:
+        return None
+    from backend.utils.alchemy import named_walk
+    return named_walk(current_user, data["alchemy"])
+
+
 @drafts_bp.route("/streaming/init", methods=["POST"])
 @login_required
 @require_spend_headroom
@@ -791,6 +802,8 @@ def init_streaming():
         "ai_usage": "none",  // optional
         "label": "Voice",  // optional
         "device_key": "...",  // optional - the recording device (#388)
+        "alchemy": 12,  // optional - the walk (A.230) whose meeting a new
+                        // Voice thread starts; kept with the draft
     }
 
     Returns: { "session_id": "uuid", "draft_id": 456 }
@@ -881,6 +894,8 @@ def init_streaming():
         ai_usage=ai_usage,
         streaming_heartbeat_at=datetime.utcnow(),
         streaming_device_key=device_key,
+        alchemy_path_id=(_named_walk(data) if label == "Voice"
+                         and not parent_id else None),
     )
     draft.set_content("")  # Will be populated as chunks are transcribed
     # Counted under the account's lock right before the insert, so two
@@ -1525,6 +1540,8 @@ def finalize_streaming(session_id):
         "model": "..."  // optional, a new Voice thread's model; a turn
                         // that continues a thread runs on the thread's
                         // (voice_turn_model, #784)
+        "alchemy": 12  // optional, as at the start; without it a walk
+                       // named there holds
     }
 
     Returns: { "message": "Finalization started", "draft_id": 123 }
@@ -1597,16 +1614,18 @@ def finalize_streaming(session_id):
     # moves the session on and queues the task, and the other gets the
     # answer of a session already finalizing, as a later one would. Read
     # above, the status may have changed since.
+    changes = {
+        Draft.streaming_total_chunks: total_chunks,
+        Draft.streaming_status: "finalizing",
+    }
+    if label == "Voice" and not parent_id:
+        walk_id = _named_walk(data)
+        if walk_id is not None:
+            changes[Draft.alchemy_path_id] = walk_id
     moved = Draft.query.filter(
         Draft.id == draft_id,
         Draft.streaming_status == "recording",
-    ).update(
-        {
-            Draft.streaming_total_chunks: total_chunks,
-            Draft.streaming_status: "finalizing",
-        },
-        synchronize_session=False,
-    )
+    ).update(changes, synchronize_session=False)
     db.session.commit()
     if not moved:
         return jsonify({"error": "Streaming session is not in recording state"}), 400

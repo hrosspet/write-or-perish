@@ -212,6 +212,22 @@ class Config:
         "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
     WORLD_RISKS_FOR_ALL = os.environ.get(
         "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    # Alchemical Mode (A.230, docs/ALCHEMICAL-MODE.md): Loore walks one
+    # person through one book over months, one passage at a time. Off by
+    # default: off, every route under /api/alchemy answers 404 and the user
+    # payload has no key for it. On, it is for admins and the user ids in
+    # ALCHEMY_USER_IDS (comma-separated), and for everyone when
+    # ALCHEMY_FOR_ALL is on too (utils/alchemy.alchemy_allowed). A book
+    # whose author has not agreed yet stays with the admins either way.
+    ALCHEMY_V1 = os.environ.get(
+        "ALCHEMY_V1", "false").lower() in ("1", "true", "yes")
+    ALCHEMY_FOR_ALL = os.environ.get(
+        "ALCHEMY_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    ALCHEMY_USER_IDS = {
+        int(x) for x in
+        os.environ.get("ALCHEMY_USER_IDS", "").replace(" ", "").split(",")
+        if x
+    }
     # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
     # first pass over the day's titles and descriptions, then a strict
     # second pass over the shortlist with each article's text; 1 = the one

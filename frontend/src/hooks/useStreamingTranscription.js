@@ -841,7 +841,9 @@ export function useStreamingTranscription(options = {}) {
   // Initialize streaming session (creates draft, NOT node)
   // overrideParentId allows callers to pass the current parent at call time
   // (useful when parentId changes between recording turns)
-  const initSession = useCallback(async (overrideParentId) => {
+  // alchemy: the walk (A.230) whose session a new thread is. The server
+  // keeps it with the draft, so an interrupted recording goes on in it.
+  const initSession = useCallback(async (overrideParentId, { alchemy = null } = {}) => {
     setSessionState('initializing');
     setErrorMessage(null);
 
@@ -852,6 +854,7 @@ export function useStreamingTranscription(options = {}) {
         ai_usage: aiUsage,
         label: label || undefined,
         device_key: RECORDING_DEVICE_KEY,
+        ...(alchemy && { alchemy }),
       });
 
       const { draft_id, session_id } = response.data;
@@ -954,7 +957,8 @@ export function useStreamingTranscription(options = {}) {
 
   // Start streaming transcription
   // overrideParentId: optional parent ID to use instead of the hook's parentId
-  const startStreaming = useCallback(async (overrideParentId) => {
+  // options.alchemy: see initSession
+  const startStreaming = useCallback(async (overrideParentId, options) => {
     let initSucceeded = false;
     finalizeRequestedRef.current = false;
     releasedSessionRef.current = null;
@@ -964,7 +968,7 @@ export function useStreamingTranscription(options = {}) {
     // one ended without cancelStreaming (e.g. voice mode back to ready).
     resetSSE();
     try {
-      await initSession(overrideParentId);
+      await initSession(overrideParentId, options);
       initSucceeded = true;
       await startMediaRecorder();
       setSessionState('recording');
@@ -1146,6 +1150,8 @@ export function useStreamingTranscription(options = {}) {
       if (extraParams?.model) finalizePayload.model = extraParams.model;
       // A fresh Voice thread started from the Glean card (#435).
       if (extraParams?.entry) finalizePayload.entry = extraParams.entry;
+      // A fresh Voice thread that is a meeting of Alchemical Mode (A.230).
+      if (extraParams?.alchemy) finalizePayload.alchemy = extraParams.alchemy;
       await api.post(`/drafts/streaming/${sessionIdRef.current}/finalize`,
         finalizePayload, {
         timeout: 120000, // 2 minutes for finalize (just queues the task)

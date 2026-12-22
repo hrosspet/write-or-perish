@@ -78,6 +78,7 @@ from sqlalchemy import and_, case, false, func, or_, select, true
 
 from backend.extensions import db
 from backend.models import (
+    AlchemyPassage, AlchemyPath, AlchemySource, AlchemyStep,
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
     FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
@@ -1179,6 +1180,22 @@ def count_user_data(user_id, plan=None, scope=None):
         return _count_user_data(user_id, plan, scope)
 
 
+def _alchemy_rows(scope):
+    """Alchemical Mode's rows the purge deletes, in the order the foreign
+    keys ask for: what hangs off a walk or off the person's own material
+    goes with it, also when a reply under way wrote it after the
+    request."""
+    sources = select(AlchemySource.id).where(scope.rows(AlchemySource))
+    walks = or_(scope.rows(AlchemyPath), AlchemyPath.source_id.in_(sources))
+    return (
+        (AlchemyStep, or_(scope.rows(AlchemyStep), AlchemyStep.path_id.in_(
+            select(AlchemyPath.id).where(walks)))),
+        (AlchemyPath, walks),
+        (AlchemyPassage, AlchemyPassage.source_id.in_(sources)),
+        (AlchemySource, scope.rows(AlchemySource)),
+    )
+
+
 def _by_user(scope, model, col):
     """Rows of a derived table found by the user's id: all of them when
     the purge takes everything, none otherwise (they are found through
@@ -1232,6 +1249,8 @@ def _count_user_data(user_id, plan, scope):
                      ExternalItemEmbedding.user_id))),
         "api_cost_log": _count(APICostLog, scope.cost_rows()),
     }
+    for model, cond in _alchemy_rows(scope):
+        c[model.__tablename__] = _count(model, cond)
     for model, col, key in _REF_COLUMNS:
         c[key] = _count(model, col.in_(deleted_ids), scope.other_rows(model))
     for col, key in ((Node.linked_node_id, "node.linked_node_id"),
@@ -1514,6 +1533,8 @@ def _purge_round(user, plan, counts, heartbeat):
         if model is ExternalAccount:
             continue
         counts[key] += _delete(model, scope.rows(model))
+    for model, cond in _alchemy_rows(scope):
+        counts[model.__tablename__] += _delete(model, cond)
     # First letters: the reflection's first message and the question it
     # asks, kept on the founder's invitation, hold the person's
     # information too (Peter, 2026-12-07); the thread made ahead went with

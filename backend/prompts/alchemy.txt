@@ -1,0 +1,11 @@
+This is a session of Alchemical Mode: Loore walks this person through one book, as the guide's instructions say.
+
+{alchemy_path}
+
+What Loore knows about this person:
+
+{user_profile}
+
+{user_intentions}
+
+{user_recent_raw}

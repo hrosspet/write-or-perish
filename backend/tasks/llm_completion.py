@@ -61,8 +61,8 @@ from backend.utils.cache_diagnostics import (
     ConversationCacheDiagnostics, system_prefix_hash,
 )
 from backend.utils.thread_size import (
-    REFUSED_MARKER, assembled_prompt_size, prompt_chars as _prompt_chars,
-    prompt_limit,
+    REFUSED_MARKER, assembled_prompt_size, limit_for,
+    prompt_chars as _prompt_chars,
 )
 from backend.utils.llm_batch import (
     BatchItemFailed, BatchItemCancelled, BatchItemGone,
@@ -131,6 +131,9 @@ USER_AI_PREFERENCES_PLACEHOLDER = "{user_ai_preferences}"
 USER_MEMORY_PLACEHOLDER = "{user_memory}"
 USER_SCRATCHPAD_PLACEHOLDER = "{user_scratchpad}"
 USER_INTENTIONS_PLACEHOLDER = "{user_intentions}"
+# Where the person stands in a walk through a book (A.230): filled on the
+# first entry of a meeting only (utils/alchemy_meeting).
+ALCHEMY_PATH_PLACEHOLDER = "{alchemy_path}"
 # Flag-conditional guidance for Upload v1 (SHARE_V1) — placeholder, text,
 # and gate live in backend.utils.share_guidance so the node display can
 # mirror the substitution without importing this Celery module. Substituted
@@ -221,7 +224,7 @@ def _render_variant(user_id):
             + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
 
 
-def _system_render_variant(system_node, user_id, tools=None):
+def _system_render_variant(system_node, user_id, tools=None, meeting=None):
     """The #192 render-cache variant of *system_node* rendered for
     *user_id*. The owner's is _render_variant alone (the key their cached
     renders already use). Someone else's render of it (a reply in a
@@ -235,8 +238,13 @@ def _system_render_variant(system_node, user_id, tools=None):
     text of the saved references it quotes, one with tools names them
     (_recent_raw_reference_lines), so the two never share a render: a
     render without tools takes the "t0" suffix, and the agentic renders
-    keep the key they had."""
+    keep the key they had.
+
+    *meeting* (alchemy_meeting.Meeting): the walk the prompt tells about
+    adds what decides that text."""
     variant = _render_variant(user_id)
+    if meeting is not None:
+        variant += meeting.variant()
     if not node_is_users(system_node, user_id):
         variant += f"r{user_id}"
     if tools is None:
@@ -265,7 +273,7 @@ _ARTIFACT_PLACEHOLDERS = (
 PERSONAL_PLACEHOLDERS = (
     USER_PROFILE_PLACEHOLDER, USER_TODO_PLACEHOLDER,
     USER_RECENT_PLACEHOLDER, USER_RECENT_RAW_PLACEHOLDER,
-    USER_AI_PREFERENCES_PLACEHOLDER,
+    USER_AI_PREFERENCES_PLACEHOLDER, ALCHEMY_PATH_PLACEHOLDER,
 ) + _ARTIFACT_PLACEHOLDERS
 
 
@@ -930,6 +938,13 @@ VOICE_TOOLS = [
         },
     },
 ]
+
+
+# The one ordinary tool of a meeting of Alchemical Mode (A.230); its others
+# are its own (utils/alchemy_meeting).
+READ_ARTIFACT_TOOL = next(
+    t for t in VOICE_TOOLS if t["name"] == "read_artifact")
+MEETING_IS_CHAT = "a session of Alchemical Mode holds another person's text"
 
 
 def gated_voice_tools(config):
@@ -1775,6 +1790,16 @@ ACTION_TOOL_LABELS = {
     "apply_github_issue": "filing the issue",
     "apply_feedback": "sending your feedback",
     "apply_share": "saving the share draft",
+    # A meeting of Alchemical Mode. These words can stand in an entry's
+    # text: none of them says anything about the person.
+    "open_passage": "opening the book",
+    "set_lock": "looking in the book",
+    "find_in_book": "looking in the book",
+    "offer_try": "writing down something to try",
+    "add_instruction": "writing it into My instructions",
+    "already_yours": "writing it down",
+    "not_for_me": "changing the page of this walk",
+    "leave_note": "leaving a note for next time",
 }
 
 
@@ -1972,6 +1997,37 @@ def _artifact_current_text(tr, user_id, licence=None):
     return (f"[Current text of '{row.kind}' · v{version_number(row)} — "
             f"base your retry on this version:\n{row.get_content() or ''}]",
             row)
+
+
+def _steps_to_replay(node, meeting):
+    """[(index, entry)] of what the guide did in *node* that a later turn
+    of the *meeting* sees again."""
+    if not node.tool_calls_meta_stored:
+        return []
+    try:
+        entries = json.loads(node.tool_calls_meta)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [(i, e) for i, e in enumerate(entries)
+            if isinstance(e, dict) and meeting.replayed(e)]
+
+
+def _replayed_step_blocks(node, steps, meeting):
+    """What the guide did in *node*, on the native tool channel, as
+    _replayed_write_blocks: built from the stored ids, so the bytes are
+    the same on every later turn."""
+    calls, results = [], []
+    for index, entry in steps:
+        call_id = f"loore_{node.id}_{index}"
+        shown, answer = meeting.replay(entry)
+        calls.append({"type": "tool_use", "id": call_id,
+                      "name": entry["name"], "input": shown})
+        result = {"type": "tool_result", "tool_use_id": call_id,
+                  "content": answer}
+        if entry.get("status") != "success":
+            result["is_error"] = True
+        results.append(result)
+    return calls, results
 
 
 def _replayed_write_blocks(node, writes, user_id, licence=None,
@@ -2771,9 +2827,39 @@ def _written_from(licence, llm_node, node_chain, previous=None):
     return X_API_INPUT if X_API_INPUT in kinds else None
 
 
+def _run_in_meeting(meeting, call, llm_node):
+    """One call of a meeting's own tools as its stored entry."""
+    try:
+        with db.session.begin_nested():
+            return meeting.run(call, llm_node)
+    except Exception as e:  # noqa: BLE001 - the reply goes on without it
+        from backend.utils.error_privacy import (
+            TOOL_FAILED_TEXT, describe_exception,
+        )
+        logger.error("Tool execution error for %s: %s", call.get("name"),
+                     describe_exception(e), exc_info=True)
+        return {**meeting.entry_of(call.get("name")), "status": "error",
+                "error": TOOL_FAILED_TEXT}
+
+
+def _told_in_meeting(meeting, text, llm_node):
+    """What a reply's text says to the person of what the guide opened
+    (Meeting.told). It must not cost them the reply."""
+    if meeting is None or not text:
+        return
+    try:
+        with db.session.begin_nested():
+            meeting.told(text, llm_node)
+    except Exception as e:  # noqa: BLE001 - see above
+        from backend.utils.error_privacy import describe_exception
+        logger.error("What reply %s spoke of was not recorded: %s",
+                     llm_node.id, describe_exception(e), exc_info=True)
+
+
 def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         quote_labels=None, client=None, hold=None,
-                        licence=None, copies=None, window_references=None):
+                        licence=None, copies=None, window_references=None,
+                        meeting=None):
     """Execute tool calls and return metadata list. *quote_labels* is the
     turn's label map ({label: ("node"|"external", id)}) so read_full can
     resolve a search-result label; None outside the retrieval loop.
@@ -2798,11 +2884,17 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
     the model was given. An update_artifact call is then also refused when
     the version it is based on was edited in place since (_read_copy_error),
     and a saved write adds its version. None (callers outside a turn):
-    the version number alone decides, as before."""
+    the version number alone decides, as before.
+
+    *meeting* (alchemy_meeting.Meeting): every call but read_artifact is
+    the meeting's own to run; none of the tools below is offered there."""
     tool_results = []
 
     for tc in tool_calls:
         name = tc["name"]
+        if meeting is not None and name != "read_artifact":
+            tool_results.append(_run_in_meeting(meeting, tc, llm_node))
+            continue
         inp = tc.get("input", {})
         # Persisted to tool_calls_meta — redact free-text content
         # (handlers below read the live ``inp``, which keeps the real values).
@@ -4161,12 +4253,14 @@ class LLMCompletionTask(Task):
                         llm_node_id, describe_exception(exc))
 
 
-def _own_system_values(text, system_node, user_id, usage):
+def _own_system_values(text, system_node, user_id, usage, meeting=None):
     """The value of each personal placeholder in *text* (the user's own
     system node), from the versions pinned on the node; see
     render_system_message. Only the placeholders the text carries are
     resolved, so only their rows report to *usage*."""
     values = {}
+    if meeting is not None and ALCHEMY_PATH_PLACEHOLDER in text:
+        values[ALCHEMY_PATH_PLACEHOLDER] = meeting.path_text(usage)
     if USER_PROFILE_PLACEHOLDER in text:
         profile_obj = get_user_profile_content(
             user_id, pinned_node=system_node, usage=usage)
@@ -4248,7 +4342,7 @@ def _guidance_values(user_id):
     }
 
 
-def render_system_message(system_node, user_id, usage=None):
+def render_system_message(system_node, user_id, usage=None, meeting=None):
     """Render the system node's full message text exactly as the
     generation loop would (#192/#187).
 
@@ -4273,7 +4367,8 @@ def render_system_message(system_node, user_id, usage=None):
     text = f"{time_prefix} author {author}: {system_node.get_content()}"
     if node_is_users(system_node, user_id):
         values = _hold_document_markers(
-            _own_system_values(text, system_node, user_id, usage), user_id)
+            _own_system_values(text, system_node, user_id, usage, meeting),
+            user_id)
     else:
         text = blank_personal_placeholders(text)
         values = {}
@@ -4396,7 +4491,13 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             from backend.utils.prompt_cache import (
                 get_cached_render, store_render,
             )
-            render_variant = _system_render_variant(system_node, user_id)
+            # A meeting of Alchemical Mode (A.230): the reply's own block in
+            # front, its tools and its part of the prompt.
+            from backend.utils.alchemy_meeting import Meeting
+            meeting = Meeting.of([system_node], user_id)
+            db.session.commit()
+            render_variant = _system_render_variant(
+                system_node, user_id, meeting=meeting)
             cached = get_cached_render(
                 flask_app.config, system_node, render_variant,
                 user_id=user_id)
@@ -4405,7 +4506,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             else:
                 usage = ContextUsage()
                 sys_text = render_system_message(
-                    system_node, user_id, usage=usage)
+                    system_node, user_id, usage=usage, meeting=meeting)
                 # The render resolves only the placeholders in its own
                 # text, so this is the same filtered verdict generation
                 # stores.
@@ -4424,6 +4525,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 key_type, logger=logger, label=f"Pre-warm {system_node_id}")
             if unlicensed:
                 licence.to_chat(unlicensed)
+            if meeting is not None:
+                licence.to_chat(MEETING_IS_CHAT)
             key_type = licence.key_type
             api_keys = get_api_keys_for_usage(flask_app.config, key_type)
             if not api_keys.get("anthropic"):
@@ -4438,6 +4541,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                      "cache_control": {"type": "ephemeral"}},
                 ]},
             ]
+            if meeting is not None:
+                warm_messages.insert(0, meeting.block(model_id, cached=True))
             if transcript_so_far and recording_stamp_iso:
                 owner = User.query.get(user_id)
                 user_tz = (owner.timezone if owner and owner.timezone
@@ -4461,7 +4566,9 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # A prompt without tools (session_helpers.
                 # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
                 # replies are sent.
-                tools=(gated_voice_tools(flask_app.config)
+                tools=(meeting.tools(READ_ARTIFACT_TOOL)
+                       if meeting is not None
+                       else gated_voice_tools(flask_app.config)
                        if chain_has_agentic_prompt([system_node]) else None),
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
@@ -5114,6 +5221,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # Whether this call has tools (an agentic chain): the recent
             # raw window and the render cache key depend on it.
             chain_tools = _is_agentic_prompt(node_chain)
+            # A meeting of Alchemical Mode (A.230): its own block in front,
+            # its own tools, no agentic ones. None in every other thread,
+            # and for a Glean under a meeting (its prompt was dropped
+            # above).
+            from backend.utils.alchemy_meeting import Meeting
+            meeting = Meeting.of(node_chain, user_id)
+            if meeting is not None:
+                meeting.note_message(node_chain)
+                # "LLM Response" pressed in the thread names no mode; the
+                # tools of a meeting need the loop below.
+                source_mode = source_mode or "textmode"
+                db.session.commit()
             system_render_cacheable = False
             cached_system_render = None
             # Why the cached render's own rows are not licensed for
@@ -5138,7 +5257,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     and not has_ext_quotes(_sys_text)
                 )
                 render_variant = _system_render_variant(
-                    system_node, user_id, tools=chain_tools)
+                    system_node, user_id, tools=chain_tools, meeting=meeting)
                 if system_render_cacheable:
                     _cached = get_cached_render(
                         flask_app.config, system_node, render_variant,
@@ -5206,6 +5325,13 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # The user's own rows each placeholder resolves to, by their
             # own ai_usage; the licence hears them once it exists (#326).
             context_usage = ContextUsage()
+
+            # Where the person stands in the walk, on the meeting's first
+            # entry only.
+            alchemy_path_content = (
+                meeting.path_text(context_usage)
+                if meeting is not None and _placeholder_node(
+                    ALCHEMY_PATH_PLACEHOLDER) is meeting.entry else "")
 
             if needs_profile:
                 profile_obj = get_user_profile_content(
@@ -5288,6 +5414,16 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             agentic_tools = (
                 gated_voice_tools(flask_app.config)
                 if is_agentic and not in_others_thread else None)
+            if meeting is not None:
+                # Where the history holds text the person did not write,
+                # its tools that write do nothing and say so
+                # (Meeting._may); none waits for approval.
+                from backend.utils.foreign_text import history_by_others
+                meeting.by_others = bool(history_by_others(
+                    node_chain, user_id,
+                    read_reply_ids=ca_reply_ids | news_reply_ids))
+                agentic_tools = (None if in_others_thread
+                                 else meeting.tools(READ_ARTIFACT_TOOL))
             # The history holds text the requester did not write (another
             # person's node or quote, a saved reference, a Glean reply's
             # picks): this reply's calls that write their data directly
@@ -5295,7 +5431,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # the first call; the tools offered and the prompt are the
             # same either way.
             write_hold = None
-            if agentic_tools:
+            if agentic_tools and meeting is None:
                 from backend.utils.foreign_text import history_by_others
                 from backend.utils.tool_approvals import ApprovalHold
                 write_hold = ApprovalHold(
@@ -5431,6 +5567,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 key_type = 'chat'
             if needs_news and llm_node.ai_usage == 'train':
                 llm_node.ai_usage = FEED_AI_USAGE
+            # A meeting's prompt holds a book, another person's text, and
+            # its reply quotes it.
+            if meeting is not None:
+                key_type = 'chat'
+                if llm_node.ai_usage == 'train':
+                    llm_node.ai_usage = 'chat'
             # That verdict is the chain's. What the chain's text resolves
             # to — quoted nodes, saved references, what a tool pulls in
             # mid-turn — joins the payload below and reports here; the
@@ -5952,7 +6094,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 user_tz = (_owner.timezone if _owner and _owner.timezone
                            else "UTC")
 
-                messages = []
+                # A meeting's shared block in front: the guide, the book's
+                # notes and map, the same bytes for everybody at one map
+                # version, with a cache entry of its own.
+                messages = ([meeting.block(
+                    model_id, cached=provider == "anthropic")]
+                    if meeting is not None else [])
                 # The index of each chain node's first message: what was
                 # written since the thread's last measured prompt is
                 # measured from there (#648, thread_size).
@@ -6022,6 +6169,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # This reply's update_artifact calls, replayed after its
                     # text as tool calls with the system's answers (#604).
                     replayed_writes = []
+                    # The same for what the guide did in a meeting (A.230).
+                    replayed_steps = []
 
                     if is_llm_node:
                         role = "assistant"
@@ -6065,6 +6214,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 pick_labels.update(labels)
                                 rendered_read_ids.append(node.id)
                                 licence.note_external(picked)
+                        if (meeting is not None and not in_others_thread
+                                and node_is_users(node, user_id)):
+                            replayed_steps = _steps_to_replay(node, meeting)
                         # Tag proposals with node ID for tracking
                         if is_agentic and node.tool_calls_meta:
                             try:
@@ -6201,6 +6353,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 USER_ARTIFACTS_INDEX_PLACEHOLDER: (
                                     user_artifacts_index or "(none)"),
                             })
+                            if meeting is not None and node is meeting.entry:
+                                values[ALCHEMY_PATH_PLACEHOLDER] = (
+                                    alchemy_path_content)
                             # As render_system_message (the same bytes).
                             values = _hold_document_markers(values, user_id)
                             # References the person quoted in their own
@@ -6323,6 +6478,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             known=replay_known)
                         messages[-1]["content"].extend(calls)
                         messages.append({"role": "user", "content": answers})
+                    if replayed_steps:
+                        calls, answers = _replayed_step_blocks(
+                            node, replayed_steps, meeting)
+                        messages[-1]["content"].extend(calls)
+                        messages.append({"role": "user", "content": answers})
                 # Where the nodes' messages end and the notes begin (#648).
                 nodes_end = len(messages)
 
@@ -6409,7 +6569,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
-                if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
+                if ((toolless_session or meeting is not None)
+                        and source_mode in TOOLLESS_MODE_NOTES):
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:
                     # The first reflection before the free period starts
@@ -6467,8 +6628,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # after the last breakpoint — the new user message and the
                 # volatile notes — prefills fresh each turn. Byte-identity
                 # of the prefix across turns is guaranteed by #191/#192.
+                # A meeting has a fourth, on its shared block (the API
+                # takes four).
                 if provider == "anthropic" and (is_agentic
-                                                or toolless_session):
+                                                or toolless_session
+                                                or meeting is not None):
                     for idx in (system_msg_index, last_assistant_index,
                                 latest_user_msg_index):
                         if idx is None:
@@ -6568,7 +6732,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # Tool rounds are not measured: a reply that started under
                 # the limit finishes. A batch already submitted is
                 # collected, never refused.
-                thread_limit = prompt_limit(flask_app.config)
+                thread_limit = limit_for(node_chain, model_id,
+                                         config=flask_app.config)
                 size = assembled_prompt_size(
                     list(reversed(node_chain)), user_id, model_id, messages,
                     msg_start, nodes_end, tools=agentic_tools,
@@ -6613,6 +6778,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # automatic prefix-cache routing.
                 thread_root_id = (node_chain[0].id if node_chain
                                   else parent_node_id)
+                # The meetings of one book share their prefix.
+                cache_key = (meeting.cache_key() if meeting is not None
+                             else f"loore-t{thread_root_id}")
                 # {ca_tweets}: up to ~250k tokens with the feed's
                 # structured output. Only a read an admin asked to batch
                 # (READ_BATCH_MARKER: /read/start, a batch rerun) goes
@@ -6784,7 +6952,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             lambda baseline_id: LLMProvider.get_completion(
                                 model_id, messages, api_keys,
                                 tools=agentic_tools,
-                                prompt_cache_key=f"loore-t{thread_root_id}",
+                                prompt_cache_key=cache_key,
                                 output_schema=feed_schema,
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
@@ -6842,11 +7010,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if kind == X_API_INPUT:
                     target.ai_usage = chat_at_most(target.ai_usage)
 
-            def _finalize(target_node, resp):
+            def _finalize(target_node, resp, tool_results=None):
                 """Write *resp* as the final answer on *target_node* using the
                 EXACT existing single-shot finalize behavior (cost log, Race B
                 guard, content, tool calls, proposal auto-detect, _mode meta,
                 status_reported marking, completed status, commit).
+
+                *tool_results*: the reply's calls have run already and its
+                cost is logged (the loop below, in a meeting of Alchemical
+                Mode); neither is done again.
 
                 Returns the result dict, or a 'cancelled' dict if the node was
                 soft-deleted mid-generation.
@@ -6881,7 +7053,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # figures to log (the call never completed). A batch
                 # result an earlier collect already logged is not logged
                 # again (_feed_cost_already_logged).
-                if (not resp.get("cut_off")
+                if (not resp.get("cut_off") and tool_results is None
                         and not _feed_cost_already_logged(target_node, resp)):
                     _log_api_cost(resp, target_node)
 
@@ -6965,6 +7137,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Node %s: ignoring %d tool call(s) in a reply in "
                         "someone else's thread", target_node.id,
                         len(f_tool_calls))
+                elif tool_results is not None:
+                    f_tool_meta = tool_results
                 elif f_tool_calls:
                     logger.info(
                         f"Executing {len(f_tool_calls)} tool calls")
@@ -6974,11 +7148,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
                         window_references=window_references,
+                        meeting=meeting,
                     )
                     if f_truncated:
                         for tr in tool_results:
                             tr["response_truncated"] = True
                     f_tool_meta = tool_results
+                if not in_others_thread:
+                    _told_in_meeting(meeting, f_llm_text, target_node)
 
                 # Step 5c: Auto-detect proposals in LLM text (agentic). Not
                 # in a reply cut off mid-way: a half-written block would
@@ -7169,10 +7346,25 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         hold=write_hold, licence=licence,
                         copies=artifact_copies,
                         window_references=window_references,
+                        meeting=meeting,
                     )
                     if interim_truncated:
                         for tr in tool_results:
                             tr["response_truncated"] = True
+
+                    # A meeting of Alchemical Mode (A.230): the guide has
+                    # written to the person and only noted something down,
+                    # which worked. That is the whole reply: asked again,
+                    # it could only say the same once more.
+                    if (meeting is not None and interim_text.strip()
+                            and not interim_truncated
+                            and meeting.only_writes(response_tool_calls)
+                            and all(tr.get("status") == "success"
+                                    for tr in tool_results)):
+                        return _finalize(current_node, response,
+                                         tool_results=tool_results)
+
+                    _told_in_meeting(meeting, interim_text, current_node)
 
                     # Assign this turn's quote labels to fresh search results
                     # BEFORE building injections — the previews render them
@@ -7215,9 +7407,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             artifact_id=a_id,
                         ))
 
-                    for tr in tool_results:
+                    # Each call gave one result, in the calls' order.
+                    for tc, tr in zip(response_tool_calls, tool_results):
                         tr["status_reported"] = True
-                        if tr.get("name") == "update_artifact":
+                        if (meeting is not None
+                                and tr.get("name") != "read_artifact"):
+                            injection_strings.append(
+                                meeting.report(tc, tr))
+                        elif tr.get("name") == "update_artifact":
                             # The answer to the write: its version and what
                             # it changed, so the model can build on its own
                             # edit, or why nothing was saved (#604).
@@ -7390,7 +7587,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 # #189: same per-thread key as the first
                                 # call so loop continuations route to
                                 # the same OpenAI cache.
-                                prompt_cache_key=f"loore-t{thread_root_id}",
+                                prompt_cache_key=cache_key,
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,

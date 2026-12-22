@@ -129,6 +129,13 @@ celery.conf.update(
             'task': 'backend.tasks.profile_batch.poll_profile_batches',
             'schedule': 60.0,  # ~1 min — batches typically finish in 1-5 min
         },
+        # Alchemical Mode (A.230): a person's own material whose
+        # preparation gave no sign for 20 minutes goes on. One small query
+        # when there is none.
+        'resume-own-material': {
+            'task': 'backend.tasks.alchemy.resume_own_material',
+            'schedule': 600.0,  # every 10 minutes
+        },
         # No-op unless ANTHROPIC_SPEND_LIMIT_USD is set (issue #85).
         'check-api-spend': {
             'task': 'backend.tasks.spend_monitor.check_api_spend',
@@ -360,3 +367,4 @@ from backend.tasks import first_reflection  # noqa: F401
 from backend.tasks import intentions_windows  # noqa: F401
 from backend.tasks import feedback_notices  # noqa: F401
 from backend.tasks import prefill_offer  # noqa: F401
+from backend.tasks import alchemy  # noqa: F401

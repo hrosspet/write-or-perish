@@ -31,6 +31,7 @@ from backend.utils.own_entries import has_own_entries
 from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
+from backend.utils.alchemy import user_payload_fields as alchemy_user_fields
 from backend.utils.glean import glean_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
@@ -191,6 +192,9 @@ def _serialize_current_user():
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).
         **glean_source_fields(current_user),
+        # Alchemical Mode (ALCHEMY_V1, A.230): "alchemy_available": true
+        # for those let in, and no key for anybody else.
+        **alchemy_user_fields(current_user),
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),

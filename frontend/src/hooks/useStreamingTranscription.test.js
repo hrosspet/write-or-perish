@@ -110,6 +110,18 @@ async function startRecording(options = {}) {
   return hook;
 }
 
+test("a recording that starts a walk's session names the walk to init, any other names none (A.230)", async () => {
+  const { result } = renderHook(() => useStreamingTranscription({ label: 'Voice' }));
+  await act(async () => { await result.current.startStreaming(null, { alchemy: 5 }); });
+  expect(mockPost).toHaveBeenCalledWith('/drafts/streaming/init', expect.objectContaining({
+    alchemy: 5, parent_id: null, label: 'Voice',
+  }));
+  mockPost.mockClear();
+  await act(async () => { await result.current.startStreaming(42); });
+  expect(mockPost.mock.calls[0][0]).toBe('/drafts/streaming/init');
+  expect(mockPost.mock.calls[0][1]).not.toHaveProperty('alchemy');
+});
+
 describe('all_complete before this tab finalized (#320)', () => {
   test('stops the recorder and reports a fatal error, not a completion', async () => {
     const onComplete = jest.fn();

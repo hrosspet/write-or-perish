@@ -2874,7 +2874,9 @@ def test_every_column_naming_an_account_is_classified():
     # it is a record (hidden rows count too, holds_own_things).
     from backend.models import HIDDEN_ROW_TABLES
     for model in HIDDEN_ROW_TABLES:
-        kind = ch.ACCOUNT_COLUMNS[f"{model.__tablename__}.user_id"]
+        # A source of Alchemical Mode names its account "owner_id".
+        column = "owner_id" if "owner_id" in model.__table__.c else "user_id"
+        kind = ch.ACCOUNT_COLUMNS[f"{model.__tablename__}.{column}"]
         assert kind in (ch.OWN, ch.RULE, ch.PREPARED), model.__tablename__
 
 

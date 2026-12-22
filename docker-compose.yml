@@ -82,6 +82,10 @@ services:
       # Who gleans News and World risks: off = admins only.
       - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
       - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
+      # Alchemical Mode (docs/ALCHEMICAL-MODE.md): off by default.
+      - ALCHEMY_V1=${ALCHEMY_V1:-false}
+      - ALCHEMY_FOR_ALL=${ALCHEMY_FOR_ALL:-false}
+      - ALCHEMY_USER_IDS=${ALCHEMY_USER_IDS:-}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}
@@ -176,6 +180,10 @@ services:
       # Who gleans News and World risks: off = admins only.
       - NEWS_GLEAN_FOR_ALL=${NEWS_GLEAN_FOR_ALL:-false}
       - WORLD_RISKS_FOR_ALL=${WORLD_RISKS_FOR_ALL:-false}
+      # Alchemical Mode (docs/ALCHEMICAL-MODE.md): off by default.
+      - ALCHEMY_V1=${ALCHEMY_V1:-false}
+      - ALCHEMY_FOR_ALL=${ALCHEMY_FOR_ALL:-false}
+      - ALCHEMY_USER_IDS=${ALCHEMY_USER_IDS:-}
       - NEWS_GLEAN_STEPS=${NEWS_GLEAN_STEPS:-2}
       - NEWS_GLEAN_STEP1=${NEWS_GLEAN_STEP1:-score}
       - NEWS_SCORE_BATCH=${NEWS_SCORE_BATCH:-25}

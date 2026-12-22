@@ -104,6 +104,12 @@ PROMPT_DEFAULTS = {
         'file': 'cohort_first_reflection.txt',
         'cohort': True,
     },
+    # A meeting of Alchemical Mode (A.230, ALCHEMY_V1): the person's part
+    # of what the guide gets. Its instructions, the same for everybody,
+    # are prompts/alchemy_guide.txt (utils/alchemy_guide).
+    'alchemy': {
+        'title': 'Alchemical Mode', 'file': 'alchemy.txt', 'hidden': True,
+    },
 }
 
 PROMPTS_DIR = os.path.join(

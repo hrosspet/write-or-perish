@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 # a ceiling — it costs nothing unless the model uses it.
 DEFAULT_MAX_OUTPUT_TOKENS = 32000
 
+# On a system message whose blocks go to Anthropic with their cache marks
+# (LLMProvider._system_param). Not sent itself.
+KEEPS_CACHE_MARK = "keeps_cache_mark"
+
 # Stop reasons that mean the reply was cut off, not finished. Claude 4.5+
 # models also stop at the context window (input + max_tokens may exceed
 # it), which leaves a prompt sized near the window with little output room.
@@ -1176,11 +1180,6 @@ class LLMProvider:
         flattening to a string would erase the cache breakpoints.
         """
         system_messages = [m for m in messages if m.get("role") == "system"]
-        system_text = "\n\n".join([
-            m["content"][0]["text"] if isinstance(m.get("content"), list) else m["content"]
-            for m in system_messages
-            if m.get("content")
-        ])
         anthropic_messages = []
         for msg in messages:
             if msg["role"] in ["user", "assistant"]:
@@ -1197,8 +1196,24 @@ class LLMProvider:
                     "role": msg["role"],
                     "content": content
                 })
-        system_param = [{"type": "text", "text": system_text}] if system_text else []
-        return system_param, anthropic_messages
+        return LLMProvider._system_param(system_messages), anthropic_messages
+
+    @staticmethod
+    def _system_param(system_messages):
+        """The 'system' parameter: one text of all system messages, without
+        cache marks. When a message says that it ends a cache entry of its
+        own (KEEPS_CACHE_MARK: a meeting of Alchemical Mode, A.230), the
+        blocks stay apart and keep their marks."""
+        if any(m.get(KEEPS_CACHE_MARK) for m in system_messages):
+            return [b for m in system_messages if m.get("content")
+                    for b in (m["content"] if isinstance(m["content"], list)
+                              else [{"type": "text", "text": m["content"]}])]
+        system_text = "\n\n".join([
+            m["content"][0]["text"] if isinstance(m.get("content"), list) else m["content"]
+            for m in system_messages
+            if m.get("content")
+        ])
+        return [{"type": "text", "text": system_text}] if system_text else []
 
     @staticmethod
     def count_tokens(model_id: str, messages: list, api_keys: dict) -> int:

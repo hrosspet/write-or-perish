@@ -1784,10 +1784,13 @@ class TestGleanCardThreads:
         from backend.tasks.streaming_transcription import _create_system_node_early
         ana = _glean_user(app_glean, glean_enabled=True)
         root_id = _create_system_node_early(
-            ana.id, "voice", SimpleNamespace(ai_usage="chat"), entry="glean")
+            ana.id, "voice",
+            SimpleNamespace(ai_usage="chat", alchemy_path_id=None),
+            entry="glean")
         assert Node.query.get(root_id).started_from == "glean"
         plain = _create_system_node_early(
-            ana.id, "voice", SimpleNamespace(ai_usage="chat"))
+            ana.id, "voice",
+            SimpleNamespace(ai_usage="chat", alchemy_path_id=None))
         assert Node.query.get(plain).started_from is None
 
     def test_voice_never_plays_a_gleaning(self, app_glean):

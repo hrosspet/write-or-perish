@@ -283,6 +283,8 @@ def finalize_deleted_nodes(now=None):
     from backend.utils.artifact_deletion import purge_deleted_artifacts
     artifacts = purge_deleted_artifacts(cutoff)
 
+    alchemy = _clean_alchemy(cutoff)
+
     sweep = _sweep_orphaned_audio(now)
 
     logger.info(
@@ -300,10 +302,24 @@ def finalize_deleted_nodes(now=None):
             "audio_errors": audio_errors,
             "artifact_versions_purged": artifacts["purged"],
             "artifact_errors": artifacts["errors"],
+            "alchemy_sources_purged": alchemy["sources"],
             "orphan_folders_deleted": sweep["folders"],
             "orphan_files_deleted": sweep["files"],
             "orphan_files_failed": sweep["failed"],
             "orphan_sweep_failed": sweep["crashed"]}
+
+
+def _clean_alchemy(cutoff):
+    """Alchemical Mode's part (utils/alchemy.daily_cleanup): a person's own
+    material they deleted, after the same grace period. An error is logged
+    and never stops the cleanup."""
+    from backend.utils.alchemy import daily_cleanup
+    try:
+        return daily_cleanup(cutoff)
+    except Exception:
+        db.session.rollback()
+        logger.exception("cleanup_deleted_nodes: Alchemical Mode failed")
+        return {"sources": 0}
 
 
 def _sweep_orphaned_audio(now):

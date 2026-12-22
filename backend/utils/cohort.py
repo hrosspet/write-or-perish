@@ -1153,6 +1153,12 @@ def thread_path(root_id, user_id):
 # (records). The user row's own payment columns: _paid_on_record.
 OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
 ACCOUNT_COLUMNS = {
+    # Alchemical Mode (A.230): the person's walks through a book with
+    # their answers, the passages they met with their own words, and
+    # material they uploaded. Preparing an account writes none.
+    "alchemy_path.user_id": OWN,
+    "alchemy_source.owner_id": OWN,
+    "alchemy_step.user_id": OWN,
     "api_token.user_id": OWN,
     "checkout_session.user_id": OWN,
     # The clipper's one-time Connect code (A.175): the person pressed

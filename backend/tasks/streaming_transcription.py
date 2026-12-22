@@ -1909,6 +1909,14 @@ def _stamp_glean_entry(system_node, user_id, entry):
     stamp_glean_entry(system_node, User.query.get(user_id), entry)
 
 
+def _start_meeting(draft, user_id):
+    """The first entry of the thread, when the recording starts a meeting
+    of Alchemical Mode (Draft.alchemy_path_id, A.230); else None."""
+    from backend.utils.alchemy import start_voice_meeting
+    return start_voice_meeting(user_id, draft.alchemy_path_id,
+                               draft.ai_usage or "none")
+
+
 def _create_system_node_early(user_id, prompt_key, draft, entry=None):
     """Create the thread's system node at finalize START (#187) so the
     cache pre-warm renders against real pinned artifacts. Returns its id.
@@ -1920,6 +1928,10 @@ def _create_system_node_early(user_id, prompt_key, draft, entry=None):
     from backend.utils.prompts import get_user_prompt_record
     from backend.utils.context_artifacts import attach_context_artifacts
 
+    meeting = _start_meeting(draft, user_id)
+    if meeting is not None:
+        db.session.commit()
+        return meeting.id
     prompt_record = get_user_prompt_record(user_id, prompt_key)
     system_node = Node(
         user_id=user_id,
@@ -2013,23 +2025,25 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
         user_parent_id = None
     else:
         # New thread — create system node with workflow prompt
-        prompt_record = get_user_prompt_record(user_id, prompt_key)
         ai_usage = draft.ai_usage or "none"
-        system_node = Node(
-            user_id=user_id,
-            human_owner_id=user_id,
-            parent_id=None,
-            node_type="user",
-            privacy_level="private",
-            ai_usage=ai_usage,
+        system_node = _start_meeting(draft, user_id)
+        if system_node is None:
+            prompt_record = get_user_prompt_record(user_id, prompt_key)
+            system_node = Node(
+                user_id=user_id,
+                human_owner_id=user_id,
+                parent_id=None,
+                node_type="user",
+                privacy_level="private",
+                ai_usage=ai_usage,
 
-        )
-        db.session.add(system_node)
-        db.session.flush()
-        attach_context_artifacts(
-            system_node.id, user_id, prompt_record=prompt_record,
-        )
-        _stamp_glean_entry(system_node, user_id, entry)
+            )
+            db.session.add(system_node)
+            db.session.flush()
+            attach_context_artifacts(
+                system_node.id, user_id, prompt_record=prompt_record,
+            )
+            _stamp_glean_entry(system_node, user_id, entry)
         user_parent_id = system_node.id
 
     # User node with transcript

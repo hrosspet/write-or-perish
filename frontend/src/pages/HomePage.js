@@ -8,6 +8,7 @@ import PreparedAccountNotice from '../components/PreparedAccountNotice';
 import {
   chosenSource, gleanSourcesOf, saveGleanSource, SOURCE_ABOUT,
 } from '../utils/gleanSources';
+import { ALCHEMY_PATH, alchemyAvailable } from '../alchemy/alchemy';
 
 function useOnScreen(ref, threshold = 0.1) {
   const [isVisible, setIsVisible] = useState(false);
@@ -120,6 +121,16 @@ function WorkflowCard({ card, delay }) {
       style={cardSurfaceStyle({ isVisible, hasAnimated, hovered, delay, disabled })}
     >
       <AccentLine hovered={hovered} />
+      {/* The card as one button, as on the Reflect and Glean cards; its
+          click is the card's own. */}
+      {card.button && (
+        <button
+          type="button"
+          className="home-mode-card-start"
+          aria-label={card.title}
+          aria-describedby={`home-card-${card.key}-line`}
+        />
+      )}
 
       <div style={{
         width: "48px", height: "48px", marginBottom: "1.5rem",
@@ -148,7 +159,7 @@ function WorkflowCard({ card, delay }) {
           textTransform: "uppercase",
         }}>Coming soon</span>}
       </h3>
-      <p style={{
+      <p id={card.button ? `home-card-${card.key}-line` : undefined} style={{
         fontFamily: "var(--sans)",
         fontSize: "0.88rem",
         fontWeight: 300,
@@ -182,6 +193,25 @@ const shareCard = {
             stroke="var(--accent)" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
       <path d="M24.5 27.9 C21.5 27.9 18.5 27.9 16.2 28.3"
             stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round"/>
+    </svg>
+  ),
+};
+
+// Alchemical Mode (A.230), below the other cards for those let in: an open
+// book, and over it the old sign for gold, a circle with a point in it.
+const alchemyCard = {
+  key: "alchemy",
+  path: ALCHEMY_PATH,
+  title: "Alchemy",
+  description: "Walk through a book, one passage at a time.",
+  button: true,
+  icon: (
+    <svg width="42" height="42" viewBox="0 0 42 42" fill="none" aria-hidden="true"
+         stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="21" cy="9.5" r="5.5" />
+      <circle cx="21" cy="9.5" r="1" fill="var(--accent)" stroke="none" />
+      <path d="M21 22.5 C17 19.6 11 18.8 5 19.6 V35.4 C11 34.6 17 35.4 21 38.3 C25 35.4 31 34.6 37 35.4 V19.6 C31 18.8 25 19.6 21 22.5 Z" />
+      <path d="M21 22.5 V38.3" opacity="0.6" />
     </svg>
   ),
 };
@@ -449,6 +479,7 @@ export default function HomePage() {
     saveGleanSource(key, setUser);
   };
   const shares = !!user?.share_v1_enabled;
+  const alchemy = alchemyAvailable(user);
   const displayCards = gleans
     ? purposeCards
     : [...cards, ...(shares ? [shareCard] : [])];
@@ -523,6 +554,11 @@ export default function HomePage() {
               <WorkflowCard card={shareCard} delay={400 + 2 * 120} />
             </div>
           )}
+          {alchemy && (
+            <div className="home-mode-grid-share">
+              <WorkflowCard card={alchemyCard} delay={400 + (shares ? 3 : 2) * 120} />
+            </div>
+          )}
         </div>
       ) : cardRows(displayCards).map((row, r) => (
         <div key={r} style={{
@@ -543,6 +579,13 @@ export default function HomePage() {
           ))}
         </div>
       ))}
+      {!gleans && alchemy && (
+        <div className="home-mode-grid" style={{ marginTop: "1.5rem" }}>
+          <div className="home-mode-grid-share">
+            <WorkflowCard card={alchemyCard} delay={400 + displayCards.length * 120} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

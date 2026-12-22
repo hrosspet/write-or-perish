@@ -1684,6 +1684,13 @@ class Draft(db.Model):
     # #388. See backend/utils/recording_device.py.
     streaming_device_key = db.Column(db.String(64), nullable=True)
 
+    # A Voice recording that starts a meeting of Alchemical Mode (A.230):
+    # the walk its new thread belongs to, kept from the start of the
+    # recording so that one finished later keeps it. An id without a
+    # foreign key: whether the walk is still there and is the person's own
+    # is asked when the thread is made (utils/alchemy.voice_walk).
+    alchemy_path_id = db.Column(db.Integer, nullable=True)
+
     # An edit draft (node_id): the entry's text the form was opened on, as
     # the form sends it with each autosave; encrypted like content. When it
     # is no longer the entry's text, the draft was written on an older
@@ -4380,6 +4387,304 @@ class FirstMessageDraft(db.Model):
         return decrypt_content(self.text) if self.text else ""
 
 
+def _sealed_value(value, key):
+    """*value* (text or None) as the Alchemical Mode tables store it:
+    encrypted under *key*, or as it is while encryption is off. The empty
+    string stays empty."""
+    return encrypt_with_dek(value, key) if value is not None else None
+
+
+def _json_text(value):
+    import json
+    return (json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            if value is not None else None)
+
+
+def _json_value(stored, default=None):
+    import json
+    return json.loads(decrypt_content(stored)) if stored else default
+
+
+class AlchemySource(db.Model):
+    """A book prepared for Alchemical Mode (A.230, docs/ALCHEMICAL-MODE.md;
+    ALCHEMY_V1), or a person's own material.
+
+    ``owner_id`` NULL is a book the operator chose: it was prepared
+    outside the repository and imported (utils/alchemy_import); its texts
+    are stored as they are. A person's own material (``kind`` "own") is
+    theirs alone: its title, author and link and every passage are
+    encrypted under one data key per source, and its slug is "own-<id>",
+    so nothing it is called stands anywhere unencrypted."""
+    __tablename__ = "alchemy_source"
+    id = db.Column(db.Integer, primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                         nullable=True, index=True)
+    # The name the code for per-user tables reads the owner by
+    # (HIDDEN_ROW_TABLES, user_purge.Scope.rows).
+    user_id = db.synonym("owner_id")
+    slug = db.Column(db.String(64), nullable=True, unique=True)
+    title_stored = db.Column("title", db.Text, nullable=False)
+    author_stored = db.Column("author", db.Text, nullable=True)
+    url_stored = db.Column("url", db.Text, nullable=True)
+    # "private_trial" (admins only, whatever the other flags say),
+    # "agreed" or "open"; NULL for a person's own material.
+    licence_state = db.Column(db.String(16), nullable=True)
+    kind = db.Column(db.String(8), nullable=False, default="book")
+    # "uploaded", "preparing", "ready" or "failed".
+    status = db.Column(db.String(16), nullable=False, default="uploaded")
+    # A sentence of the server's about the status, never of the material.
+    status_text = db.Column(db.String(300), nullable=True)
+    # The model that prepared own material, or the one the import names.
+    model_id = db.Column(db.String(64), nullable=True)
+    word_count = db.Column(db.Integer, nullable=True)
+    # What the guide has to know about the book.
+    notes = db.Column(db.Text, nullable=True)
+    # The author's own warnings in plain words, shown to a person before
+    # they begin, and where the author gives them.
+    warnings = db.Column(db.Text, nullable=True)
+    warnings_url = db.Column(db.Text, nullable=True)
+    # The locks of a chosen book, in its own order: {name: {title, why,
+    # opens_when}}. A person's own material has none.
+    locks = db.Column(db.JSON, nullable=True)
+    # Raised whenever the cards change: the guide's shared instructions
+    # stay byte-identical for one value of it.
+    map_version = db.Column(db.Integer, nullable=False, default=1)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The preparation's last sign of life while it runs.
+    touched_at = db.Column(db.DateTime, nullable=True)
+    deleted_at = db.Column(db.DateTime, nullable=True, index=True)
+
+    def data_key(self):
+        """The key the texts of own material are stored under (None while
+        encryption is off, and for a chosen book)."""
+        if self.owner_id is None:
+            return None
+        from backend.utils.encryption import dek_of, new_dek
+        for stored in (self.title_stored, self.author_stored,
+                       self.url_stored):
+            key = dek_of(stored)
+            if key is not None:
+                return key
+        return new_dek()
+
+    def set_names(self, title, author=None, url=None):
+        """The title, the author and the link, sealed for own material.
+        The owner is named first (``owner_id`` decides)."""
+        key = self.data_key()
+        self.title_stored = _sealed_value(title, key)
+        self.author_stored = _sealed_value(author, key)
+        self.url_stored = _sealed_value(url, key)
+
+    @property
+    def title(self):
+        return decrypt_content(self.title_stored)
+
+    @property
+    def author(self):
+        return decrypt_content(self.author_stored)
+
+    @property
+    def url(self):
+        return decrypt_content(self.url_stored)
+
+    @classmethod
+    def live(cls):
+        return cls.query.filter(cls.deleted_at.is_(None))
+
+
+class AlchemyPassage(db.Model):
+    """One passage of an AlchemySource: its text, and its card, by which
+    the guide chooses it. ``card`` is NULL while own material is not
+    prepared yet: such a passage is in no map."""
+    __tablename__ = "alchemy_passage"
+    id = db.Column(db.Integer, primary_key=True)
+    source_id = db.Column(db.Integer, db.ForeignKey("alchemy_source.id"),
+                          nullable=False, index=True)
+    key = db.Column(db.String(24), nullable=False)
+    position = db.Column(db.Integer, nullable=False)
+    section = db.Column(db.String(32), nullable=True)
+    section_title_stored = db.Column("section_title", db.Text, nullable=True)
+    link = db.Column(db.Text, nullable=True)
+    # How much it asks: 1 of anybody, 4 of people who know what they are
+    # doing.
+    demand = db.Column(db.SmallInteger, nullable=True)
+    kind = db.Column(db.String(16), nullable=True)
+    # The name of one of the source's locks, or NULL.
+    lock = db.Column(db.String(24), nullable=True)
+    card_stored = db.Column("card", db.Text, nullable=True)
+    text_stored = db.Column("text", db.Text, nullable=False)
+    shows_stored = db.Column("shows", db.Text, nullable=True)
+    source = db.relationship("AlchemySource")
+    __table_args__ = (
+        db.UniqueConstraint("source_id", "key",
+                            name="uq_alchemy_passage_source_key"),
+    )
+
+    def fill(self, key, *, section_title=None, text=None, card=None,
+             shows=None):
+        """Store the given values under *key* (AlchemySource.data_key)."""
+        if section_title is not None:
+            self.section_title_stored = _sealed_value(section_title, key)
+        if text is not None:
+            self.text_stored = _sealed_value(text, key)
+        if card is not None:
+            self.card_stored = _sealed_value(_json_text(card), key)
+        if shows is not None:
+            self.shows_stored = _sealed_value(_json_text(shows), key)
+
+    @property
+    def section_title(self):
+        return decrypt_content(self.section_title_stored)
+
+    @property
+    def text(self):
+        return decrypt_content(self.text_stored)
+
+    @property
+    def card(self):
+        """{gist, now, not_now, try, minutes, before}, or None."""
+        return _json_value(self.card_stored)
+
+    @property
+    def shows(self):
+        """The lines worth showing: [{words, speaker}]."""
+        return _json_value(self.shows_stored, [])
+
+
+class AlchemyPath(db.Model):
+    """One person's walk through one source.
+
+    ``state``: "active" or "ended". What the person wrote, the guide's note
+    and why a lock is open are encrypted, never logged, never in an email or
+    on an admin page. One path that is not ended per person and source,
+    kept by the code that makes them (utils/alchemy.start_path, under a lock
+    on the account's row): a constraint would count rows that a waiting
+    "Delete all my content" hides."""
+    __tablename__ = "alchemy_path"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    source_id = db.Column(db.Integer, db.ForeignKey("alchemy_source.id"),
+                          nullable=False, index=True)
+    state = db.Column(db.String(12), nullable=False, default="active")
+    # What the person wrote before the start, for the guide to know.
+    about_me_stored = db.Column("about_me", db.Text, nullable=True)
+    # The guide's note to itself for the next meeting; the person sees it
+    # and can change it.
+    note_stored = db.Column("note", db.Text, nullable=True)
+    # The meeting that left the note (its first entry's id; no foreign
+    # key), NULL once the person changed it.
+    note_meeting_id = db.Column(db.Integer, nullable=True)
+    # The book's locks as they are for this person (utils/alchemy.set_lock);
+    # never NULL, so the path always has its key.
+    locks_stored = db.Column("locks", db.Text, nullable=False)
+    # The artifact that holds the person's own instructions.
+    instructions_kind = db.Column(db.String(48), nullable=True)
+    # When the person last deleted that artifact (utils/artifact_deletion).
+    # It outlasts the artifact's rows, which go after the grace period: its
+    # lines can be a step's words too, and those stay away from the model
+    # until the person has such an artifact again.
+    instructions_deleted_at = db.Column(db.DateTime, nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The person's last change on the page, or their last meeting's start.
+    updated_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    source = db.relationship("AlchemySource")
+
+    def data_key(self):
+        """One key for the path's texts and its steps', so a page reads
+        them with one key-service call."""
+        from backend.utils.encryption import dek_of, new_dek
+        for stored in (self.locks_stored, self.about_me_stored,
+                       self.note_stored):
+            key = dek_of(stored)
+            if key is not None:
+                return key
+        return new_dek()
+
+    @property
+    def about_me(self):
+        return decrypt_content(self.about_me_stored)
+
+    @about_me.setter
+    def about_me(self, value):
+        self.about_me_stored = _sealed_value(value or None, self.data_key())
+
+    @property
+    def note(self):
+        return decrypt_content(self.note_stored)
+
+    @note.setter
+    def note(self, value):
+        self.note_stored = _sealed_value(value or None, self.data_key())
+
+    @property
+    def locks(self):
+        """{name: {open, since, because, meeting, before}} of the locks
+        that were ever changed; the others are closed."""
+        return _json_value(self.locks_stored, {})
+
+    @locks.setter
+    def locks(self, value):
+        self.locks_stored = _sealed_value(_json_text(value), self.data_key())
+
+
+class AlchemyStep(db.Model):
+    """One passage of a path: when the guide opened it, what the person is
+    trying because of it, and what they made of it in their own words."""
+    __tablename__ = "alchemy_step"
+    id = db.Column(db.Integer, primary_key=True)
+    path_id = db.Column(db.Integer, db.ForeignKey("alchemy_path.id"),
+                        nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # NULL once a newer edition of the source no longer has the passage
+    # (the person's own words stay).
+    passage_id = db.Column(db.Integer, db.ForeignKey("alchemy_passage.id"),
+                           nullable=True, index=True)
+    # The reply that opened it.
+    node_id = db.Column(db.Integer,
+                        db.ForeignKey("node.id", ondelete="SET NULL"),
+                        nullable=True, index=True)
+    # The meeting: the id of its thread's first entry. No foreign key; it
+    # is only compared.
+    meeting_id = db.Column(db.Integer, nullable=True)
+    shown_at = db.Column(db.DateTime, nullable=False,
+                         default=datetime.utcnow)
+    # {text, minutes, stop_when}
+    try_stored = db.Column("try_text", db.Text, nullable=True)
+    try_from = db.Column(db.DateTime, nullable=True)
+    talked_at = db.Column(db.DateTime, nullable=True)
+    my_words_stored = db.Column("my_words", db.Text, nullable=True)
+    my_words_at = db.Column(db.DateTime, nullable=True)
+    # They had found this by themselves, before the book said it to them.
+    found_before = db.Column(db.Boolean, nullable=False, default=False,
+                             server_default=db.false())
+    # "opened" (the guide read it, and the person has not heard of it: on
+    # none of their lists), "met", "trying", "mine" (it is in the person's
+    # own words) or "set_aside".
+    state = db.Column(db.String(12), nullable=False, default="met")
+    path = db.relationship("AlchemyPath")
+    passage = db.relationship("AlchemyPassage")
+
+    @property
+    def attempt(self):
+        """The thing to try: {text, minutes, stop_when}, or None."""
+        return _json_value(self.try_stored)
+
+    def set_attempt(self, value, key):
+        self.try_stored = _sealed_value(_json_text(value), key)
+
+    @property
+    def my_words(self):
+        return decrypt_content(self.my_words_stored)
+
+    def set_my_words(self, value, key):
+        self.my_words_stored = _sealed_value(value, key)
+
+
 # The per-user tables whose rows a waiting "Delete all my content" hides
 # (UserDataPurgeHidden): every ORM query leaves them out until a restore
 # or the purge. Nodes are hidden by deleted_at instead, so a thread keeps
@@ -4387,7 +4692,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, AlchemyPath, AlchemyStep, AlchemySource,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

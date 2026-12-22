@@ -159,6 +159,11 @@ TASK_QUEUES = {
     # and sends the windows of one run, and the beat that moves runs on.
     "backend.tasks.intentions_windows.render_intentions_windows": _B,
     "backend.tasks.intentions_windows.poll_intentions_runs": _B,
+    # Alchemical Mode (A.230): the cards of a person's own material, a few
+    # passages a job (about a minute each), and the beat that sends a lost
+    # job again. The person need not wait on the page.
+    "backend.tasks.alchemy.prepare_own_material": _B,
+    "backend.tasks.alchemy.resume_own_material": _B,
     # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
     "backend.tasks.news.fetch_news_feeds": _B,
     # The Sentinel monitor's digest (the World risks glean): two GETs.

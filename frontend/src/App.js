@@ -64,6 +64,8 @@ import useFreePeriodGate from "./hooks/useFreePeriodGate";
 import { freePeriodEnded } from "./utils/freePeriod";
 import BothProvidersDialog from "./components/BothProvidersDialog";
 import { AppDialogProvider } from "./contexts/AppDialogContext";
+import AlchemyPage from "./pages/AlchemyPage";
+import { alchemyAvailable } from "./alchemy/alchemy";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
 import SearchModal from "./components/SearchModal";
@@ -143,6 +145,15 @@ function AtRoute() {
   const username = atName.slice(1);
   if (slug) return <PermalinkRoute username={username} slug={slug} />;
   return <PublicSharePage usernameOverride={username} />;
+}
+
+// /alchemy: Alchemical Mode (A.230), for those let in. For everyone else
+// the address goes where an unknown one goes.
+function AlchemyRoute() {
+  const { user, loading } = useUser();
+  if (loading) return null;
+  if (!alchemyAvailable(user)) return <Navigate to="/" replace />;
+  return <ProtectedRoute><AlchemyPage /></ProtectedRoute>;
 }
 
 // Pages the Terms dialog stays off (#440): the legal pages, and the
@@ -464,6 +475,7 @@ function App() {
           {/* Workflow routes */}
           <Route path="/voice" element={<ProtectedRoute><VoicePage /></ProtectedRoute>} />
           <Route path="/textmode" element={<ProtectedRoute><WritePage /></ProtectedRoute>} />
+          <Route path="/alchemy" element={<AlchemyRoute />} />
           {/* Profile and Todo */}
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
           {/* Profile sits beside the other artifacts in the nav, so its

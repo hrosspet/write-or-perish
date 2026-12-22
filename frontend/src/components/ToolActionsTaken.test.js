@@ -209,3 +209,67 @@ test('no changes to open for someone else, or for a write that failed', () => {
   expect(screen.queryByRole('button', { name: 'Show changes' })).toBeNull();
   expect(api.get).not.toHaveBeenCalled();
 });
+
+// Alchemical Mode (A.230): the tools of a meeting.
+const MEETING = [
+  { name: 'open_passage', status: 'success', section_title: 'On water', link: 'https://example.org/garden#water' },
+  { name: 'find_in_book', status: 'success' },
+  { name: 'offer_try', status: 'success' },
+  { name: 'add_instruction', status: 'success', kind: 'my-instructions-pruning', line: 'a1', input: { key: 's1.1' } },
+  { name: 'add_instruction', status: 'success', kind: 'my-instructions-pruning', input: { instead_of: 'a1' } },
+  { name: 'already_yours', status: 'success', section_title: 'Open soil', link: 'https://example.org/garden#soil' },
+  { name: 'leave_note', status: 'success' },
+  { name: 'set_lock', status: 'success', input: { name: 'hive', open: true }, same: false },
+  { name: 'set_lock', status: 'success', input: { name: 'hive', open: false }, same: false },
+  { name: 'set_lock', status: 'success', input: { name: 'hive', open: true }, same: true },
+  { name: 'set_lock', status: 'error' },
+];
+const linesOf = (container) => Array.from(container.querySelectorAll('button ~ div > div'))
+  .map((el) => el.textContent);
+
+test('a meeting: the owner sees the passage with its section, and where the words went', () => {
+  const { container } = renderActions({ detailed: true, toolCallsMeta: MEETING });
+  expect(linesOf(container)).toEqual([
+    '✓ Opened a passage — On water',
+    '✓ Looked in the book',
+    '✓ Something to try',
+    '✓ Added to My instructions',
+    '✓ Crossed out a line in My instructions',
+    '✓ You had found this yourself — Open soil',
+    '✓ Left a note for next time',
+    '✓ Opened a locked part',
+    '✓ Locked a part',
+    '✓ The lock stayed as it was',
+    '✗ The lock stayed as it was',
+  ]);
+  expect(screen.getByRole('link', { name: 'On water' })).toHaveAttribute('href', 'https://example.org/garden#water');
+  expect(screen.getByRole('link', { name: 'Open soil' })).toHaveAttribute('href', 'https://example.org/garden#soil');
+  screen.getAllByRole('link', { name: 'My instructions' })
+    .forEach((link) => expect(link).toHaveAttribute('href', '/artifacts/my-instructions-pruning'));
+});
+
+test('a shared meeting never says that a part was locked or opened: that is about how they are', () => {
+  const { container } = renderActions({
+    detailed: false, toolCallsMeta: MEETING.map(({ name, status }) => ({ name, status })),
+  });
+  expect(linesOf(container)).toEqual([
+    '✓ Opened a passage', '✓ Looked in the book', '✓ Something to try', '✓ Added to My instructions',
+    '✓ Added to My instructions',
+    '✓ Found before the book', '✓ Left a note for next time', '✓ Action', '✓ Action', '✓ Action', '✗ Action',
+  ]);
+  expect(container.textContent).not.toMatch(/lock/i);
+});
+
+test('a passage that is not for the person: the owner reads which, a reader of the thread does not', () => {
+  const call = {
+    name: 'not_for_me', status: 'success', section_title: 'Open soil', link: 'https://example.org/garden#soil',
+  };
+  const { container, unmount } = renderActions({ detailed: true, toolCallsMeta: [
+    call, { ...call, status: 'error' }, { ...call, status: 'error', kept: true }] });
+  expect(linesOf(container)).toEqual([
+    expect.stringContaining('Not for you, taken off your page — Open soil'),
+    expect.stringContaining('Nothing taken off your page'),
+    expect.stringContaining('Stays on your page, beside your own words — Open soil')]);
+  unmount();
+  expect(renderActions({ detailed: false, toolCallsMeta: [call] }).container).not.toHaveTextContent('Open soil');
+});

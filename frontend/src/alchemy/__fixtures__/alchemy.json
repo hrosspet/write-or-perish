@@ -1,0 +1,145 @@
+{
+  "note": "Development and tests only. An invented manual on keeping a garden: no real book, author or person.",
+  "sources": [
+    {
+      "id": 1,
+      "title": "Keeping a Small Garden",
+      "author": "the keeper of plot nine",
+      "url": "https://example.org/small-garden",
+      "kind": "book",
+      "status": "ready",
+      "status_text": null,
+      "warnings": "The keeper says that a garden can take over a life:\n\n- **Backs.** Digging for hours has put gardeners to bed for a week.\n- **Neighbours.** Water runs downhill, and so do arguments.\n- **Winter.** Some people grow sad when nothing grows.",
+      "warnings_url": "https://example.org/small-garden#before-you-dig"
+    }
+  ],
+  "secondBook": {
+    "id": 2,
+    "title": "Letters on Pruning",
+    "author": "a neighbour",
+    "url": "https://example.org/pruning",
+    "kind": "book",
+    "status": "ready",
+    "status_text": null
+  },
+  "ownSource": {
+    "id": 7,
+    "title": "Notes on compost",
+    "author": "my grandmother",
+    "url": null,
+    "kind": "own",
+    "status": "uploaded",
+    "status_text": null,
+    "estimate": {
+      "words": 84210,
+      "minutes": 18,
+      "allowance_share": 0.06
+    }
+  },
+  "path": {
+    "id": 5,
+    "source_id": 1,
+    "state": "active",
+    "started_at": "2026-11-20T09:00:00Z",
+    "locks": [
+      {
+        "name": "frost",
+        "title": "Digging in frost",
+        "why": "Frozen ground does not give way, and a back does.",
+        "opens_when": "you have told Loore how your back is, and what digging has done to it before.",
+        "open": false,
+        "since": null,
+        "because": null
+      },
+      {
+        "name": "hive",
+        "title": "Opening the hive",
+        "why": "Somebody who does not know how they take a sting can be in danger when they are alone.",
+        "opens_when": "you know how you take a sting, or somebody is with you.",
+        "open": true,
+        "since": "2026-12-08T18:00:00Z",
+        "because": "You kept bees for six summers and know how you take a sting."
+      }
+    ],
+    "trying": [
+      {
+        "step_id": 31,
+        "text": "Water one bed in the evening. Then stay a while and watch where the water goes.",
+        "minutes": [
+          2,
+          5
+        ],
+        "stop_when": "your back begins to hurt, or you catch yourself hurrying to the next bed.",
+        "since": "2026-12-19T18:00:00Z",
+        "section_title": "On water",
+        "link": "https://example.org/small-garden#water"
+      }
+    ],
+    "pairs": [
+      {
+        "step_id": 31,
+        "book_words": "Water slowly, and only where something grows. The path does not thank you.",
+        "section_title": "On water",
+        "link": "https://example.org/small-garden#water",
+        "my_words": "",
+        "at": "2026-12-19T18:00:00Z",
+        "state": "trying",
+        "found_before": false
+      },
+      {
+        "step_id": 28,
+        "book_words": "A bed that is dug every week never finds its own floor. Leave one corner alone for a year, and look at it when you feel like digging.",
+        "section_title": "The corner you leave alone",
+        "link": "https://example.org/small-garden#corner",
+        "my_words": "I keep fixing things that were about to settle. When my hands itch, I look at the corner first.",
+        "at": "2026-12-08T18:00:00Z",
+        "state": "mine",
+        "found_before": false
+      },
+      {
+        "step_id": 22,
+        "book_words": "Most of what you call weeds came because the soil was open.",
+        "section_title": "Open soil",
+        "link": "https://example.org/small-garden#open-soil",
+        "my_words": "An empty evening fills itself.",
+        "at": "2026-11-27T18:00:00Z",
+        "state": "mine",
+        "found_before": true
+      },
+      {
+        "step_id": 20,
+        "book_words": "Sharpen the spade before you blame the clay.",
+        "section_title": "Tools",
+        "link": "https://example.org/small-garden#tools",
+        "my_words": "",
+        "at": "2026-11-22T18:00:00Z",
+        "state": "set_aside",
+        "found_before": false
+      }
+    ],
+    "meetings": [
+      {
+        "node_id": 903,
+        "at": "2026-12-19T18:00:00Z",
+        "title": "The evening I overwatered everything"
+      },
+      {
+        "node_id": 871,
+        "at": "2026-12-08T18:00:00Z",
+        "title": "Itching hands"
+      }
+    ],
+    "instructions_kind": "my-instructions",
+    "about_me": "My back is old. I garden before the children wake up.",
+    "note": "Ask how the evening watering went. They want short answers, and no digging until the frost is over."
+  },
+  "olderTry": {
+    "step_id": 24,
+    "text": "Leave the tools in the shed for one day a week.",
+    "minutes": null,
+    "stop_when": "",
+    "since": "2026-12-01T18:00:00Z",
+    "section_title": "The day without tools",
+    "link": "https://example.org/small-garden#rest"
+  }
+}

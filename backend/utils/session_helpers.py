@@ -17,9 +17,14 @@ AGENTIC_PROMPT_KEYS = ('voice', 'textmode')
 # prompt, as they continue an agentic one, and never attach the agentic
 # prompt below it (SESSION_PROMPT_KEYS).
 TOOLLESS_PROMPT_KEYS = ('cohort_first_reflection',)
+# The prompt of a meeting of Alchemical Mode (A.230): a Voice / Text
+# conversation with tools of its own, none of the agentic ones
+# (utils/alchemy_meeting). Added at the start of a thread only.
+ALCHEMY_PROMPT_KEY = 'alchemy'
 # Every prompt that holds a Voice / Text session: a mode switch or a new
 # message inside one reuses the prompt that is there.
-SESSION_PROMPT_KEYS = AGENTIC_PROMPT_KEYS + TOOLLESS_PROMPT_KEYS
+SESSION_PROMPT_KEYS = (AGENTIC_PROMPT_KEYS + TOOLLESS_PROMPT_KEYS
+                       + (ALCHEMY_PROMPT_KEY,))
 
 
 def chain_has_agentic_prompt(node_chain):

@@ -23,6 +23,16 @@ const SHARED_LABELS = {
   read_todo: () => 'Read the todo list',
   semantic_search: () => 'Searched archive & references',
   read_full: ok => (ok ? 'Read in full' : 'Read in full (failed)'),
+  // Alchemical Mode (A.230). Which part is locked for a person, or opened,
+  // can say how they are, so the name of that action is not said here.
+  open_passage: ok => (ok ? 'Opened a passage' : 'Opened no passage'),
+  find_in_book: () => 'Looked in the book',
+  offer_try: ok => (ok ? 'Something to try' : 'Nothing to try'),
+  add_instruction: ok => (ok ? 'Added to My instructions' : 'Not added to My instructions'),
+  already_yours: ok => (ok ? 'Found before the book' : 'Not kept'),
+  leave_note: ok => (ok ? 'Left a note for next time' : 'Left no note'),
+  not_for_me: ok => (ok ? 'Took a passage off the page' : 'Took nothing off the page'),
+  set_lock: () => 'Action',
 };
 
 export const sharedToolLabel = (tc) => {
@@ -30,7 +40,7 @@ export const sharedToolLabel = (tc) => {
   return label ? label(tc.status === 'success') : (tc?.name || 'Action');
 };
 
-const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full'];
+const KNOWN_TOOLS = ['propose_todo', 'propose_github_issue', 'propose_feedback', 'propose_share', 'apply_todo_changes', 'apply_github_issue', 'apply_feedback', 'apply_share', 'update_ai_preferences', 'update_artifact', 'read_artifact', 'read_todo', 'semantic_search', 'read_full', 'open_passage', 'find_in_book', 'offer_try', 'add_instruction', 'already_yours', 'leave_note', 'not_for_me', 'set_lock'];
 
 // A call that waited for the user's approval (Peter, 2026-11-12): what
 // it would do, and that it waits or was declined. Approved, it reads as
@@ -45,6 +55,17 @@ const HELD_LABELS = {
 export const isHeld = (tc) => ['pending_approval', 'rejected'].includes(tc?.status);
 const heldLabel = (tc) => `${(HELD_LABELS[tc.name] || (() => tc.name))(tc)} — ${
   tc.status === 'rejected' ? 'declined' : 'waiting for your approval'}`;
+
+// The section a passage of the book stands in (Alchemical Mode, A.230),
+// linked to where its author keeps it.
+function PassageName({ tc }) {
+  if (!tc.section_title) return null;
+  return (
+    <> — {tc.link
+      ? <a href={tc.link} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'none' }}>{tc.section_title}</a>
+      : tc.section_title}</>
+  );
+}
 
 // The owner's line: the action with its details and links.
 function OwnerToolLabel({ tc }) {
@@ -104,6 +125,38 @@ function OwnerToolLabel({ tc }) {
           ) : (
             <>Read in full — <Link to={`/node/${tc.ref_id}`} style={{ color: 'var(--accent)', textDecoration: 'none' }}>entry #{tc.ref_id}</Link></>
           )
+      )}
+      {tc.name === 'open_passage' && (
+        tc.status !== 'success' ? 'Opened no passage'
+          : <>Opened a passage<PassageName tc={tc} /></>
+      )}
+      {tc.name === 'find_in_book' && 'Looked in the book'}
+      {tc.name === 'offer_try' && (
+        tc.status !== 'success' ? 'Nothing to try'
+          : <>Something to try<PassageName tc={tc} /></>
+      )}
+      {tc.name === 'add_instruction' && (
+        // Without a new line, the call only crossed out an earlier one.
+        <>{tc.status !== 'success' ? 'Not added to '
+          : tc.input?.instead_of && !tc.line ? 'Crossed out a line in ' : 'Added to '}
+          <Link to={`/artifacts/${tc.kind || 'my-instructions'}`} style={{ color: 'var(--accent)', textDecoration: 'none' }}>My instructions</Link></>
+      )}
+      {tc.name === 'already_yours' && (
+        tc.status !== 'success' ? 'This was not kept'
+          : <>You had found this yourself<PassageName tc={tc} /></>
+      )}
+      {tc.name === 'not_for_me' && (
+        // Their own words stand beside it: such a pair stays.
+        tc.kept ? <>Stays on your page, beside your own words<PassageName tc={tc} /></>
+          : tc.status !== 'success' ? 'Nothing taken off your page'
+          : <>Not for you, taken off your page<PassageName tc={tc} /></>
+      )}
+      {tc.name === 'leave_note' && (
+        tc.status === 'success' ? 'Left a note for next time' : 'Left no note'
+      )}
+      {tc.name === 'set_lock' && (
+        tc.status !== 'success' || tc.same ? 'The lock stayed as it was'
+          : tc.input?.open ? 'Opened a locked part' : 'Locked a part'
       )}
       {!KNOWN_TOOLS.includes(tc.name) && tc.name}
       {tc.error && <span style={{ color: 'var(--accent)', marginLeft: '8px' }}> — {tc.error}</span>}

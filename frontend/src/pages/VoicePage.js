@@ -28,6 +28,9 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import { ALCHEMY_PATH, alchemyAvailable } from '../alchemy/alchemy';
+import { meetingQuestion } from '../alchemy/meeting';
+import useVoiceWalk, { walkIdOf } from '../alchemy/useVoiceWalk';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -263,6 +266,25 @@ const waitingLineStyle = {
   textAlign: 'center',
 };
 
+// The book of a meeting by voice (Alchemical Mode, A.230), in every phase:
+// across from the Text Mode button, at most two lines.
+const walkNameStyle = {
+  position: 'absolute',
+  top: '12px',
+  left: '20px',
+  maxWidth: 'calc(100% - 180px)',
+  margin: 0,
+  fontFamily: 'var(--serif)',
+  fontSize: '1.15rem',
+  lineHeight: 1.3,
+  color: 'var(--text-secondary)',
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  zIndex: 50,
+};
+
 // Shown instead of the record button when AI usage keeps the account (a
 // fresh thread) or the thread Voice would continue away from AI. Voice mode
 // sends what is said to a model to get a reply, so it does not record
@@ -462,6 +484,14 @@ export default function VoicePage() {
   const navigate = useNavigate();
   const { user } = useUser();
   const threadId = searchParams.get('parent') || searchParams.get('resume');
+  // A session of Alchemical Mode (?alchemy=<path id>, A.230). An
+  // interrupted recording that goes on here belongs to the walk it was
+  // started for (null: to none), whatever the address says; undefined
+  // while there is no such recording.
+  const [resumedWalk, setResumedWalk] = useState(undefined);
+  useEffect(() => { setResumedWalk(undefined); }, [searchParams]);
+  const walkId = !alchemyAvailable(user) ? null
+    : resumedWalk !== undefined ? resumedWalk : walkIdOf(searchParams);
   // undefined while the server is asked; null: record; else the scope.
   const [refusal, setRefusal] = useState(threadId ? undefined : null);
   // "notice" when the thread is getting long (#648): a line on the screen.
@@ -508,8 +538,10 @@ export default function VoicePage() {
     setLimitMessage(null);
     setFinishing(false);
     setSessionKey((k) => k + 1);
-    navigate('/voice', { replace: true });
-  }, [navigate]);
+    setResumedWalk(undefined);
+    // A session of Alchemical Mode goes on as one (A.230).
+    navigate(walkId ? `/voice?alchemy=${walkId}` : '/voice', { replace: true });
+  }, [navigate, walkId]);
 
   const accountRefuses = !threadId && !!user && !isAiAllowed(user.default_ai_usage);
   const shown = accountRefuses ? 'account' : refusal;
@@ -530,6 +562,9 @@ export default function VoicePage() {
       recovery={recovery}
       blocked={shown || null}
       threadId={threadId}
+      walkId={walkId}
+      resumed={resumedWalk !== undefined}
+      onResumeWalk={setResumedWalk}
       threadNotice={threadNotice}
       onThreadNotice={setThreadNotice}
       limitMessage={limitMessage}
@@ -547,11 +582,13 @@ export default function VoicePage() {
 // Whether finishing *draft* (an interrupted recording) gets a reply, asked
 // only where Voice mode is blocked so the banner can say what Continue leads
 // to. Finalize applies the Voice rule to the thread the recording continues:
-// the draft's own parent, else the page's (useVoiceSession keeps it), else
-// the account's Default AI usage. undefined while asking (or no draft);
-// null: a reply follows; else the scope that keeps it away from AI.
+// the draft's own parent, else the page's (useVoiceSession keeps it, except
+// for a recording that starts a walk's session, A.230), else the account's
+// Default AI usage. undefined while asking (or no draft); null: a reply
+// follows; else the scope that keeps it away from AI.
 function useFinishRefusal(draft, pageParentId) {
-  const parent = draft ? (draft.parent_id ?? pageParentId ?? null) : null;
+  const parent = draft
+    ? (draft.parent_id ?? (draft.alchemy ? null : pageParentId) ?? null) : null;
   const [finishRefusal, setFinishRefusal] = useState(undefined);
   useEffect(() => {
     setFinishRefusal(undefined);
@@ -576,7 +613,7 @@ function useFinishRefusal(draft, pageParentId) {
 // interrupted recording; its ready phase then shows the block, never the
 // record button, and a ?resume= reply is not played.
 function VoiceSession({
-  recovery, blocked, threadId, threadNotice, onThreadNotice,
+  recovery, blocked, threadId, walkId, resumed, onResumeWalk, threadNotice, onThreadNotice,
   limitMessage, onLimitMessage,
   onAiUsageRefused, onFinishInterrupted, onNewThread,
 }) {
@@ -606,7 +643,7 @@ function VoiceSession({
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
   // Opened under an uninvited person's first question: that question.
-  const question = threadId
+  const everydayQuestion = threadId
     ? (questionAt(user, threadId) || EVERYDAY_QUESTION)
     : entryQuestion(user);
 
@@ -685,7 +722,8 @@ function VoiceSession({
     initialParentId: parentId ? Number(parentId) : null,
     model: selectedModel,
     aiUsage: user?.default_ai_usage || 'none',
-    entry: gleanMode ? 'glean' : null,
+    entry: gleanMode && !walkId ? 'glean' : null,
+    alchemy: walkId,
     onAiUsageRefused,
     // The server saved the recording as an entry (#391). This does not wait
     // for the reply: if it fails or is skipped the entry still exists.
@@ -739,6 +777,21 @@ function VoiceSession({
   // First letters: in an invited person's private reflection only, the
   // reading record's "recording started" and "reply heard to its end".
   useReflectionSignals({ nodeId: threadId, phase, heardCount: audio.queueFinishedCount });
+
+  // A meeting of Alchemical Mode (A.230) begins with its own question,
+  // asked once: later turns answer what the guide asked. Once the walk is
+  // stopped or gone, no meeting starts and its page opens.
+  const walk = useVoiceWalk(walkId);
+  const question = !walkId ? everydayQuestion
+    : threadId || getThreadParentId?.() || !walk ? null : meetingQuestion(walk.path);
+  // Text Mode before anything is said: a meeting in text starts on its page.
+  const freshText = walkId ? ALCHEMY_PATH : '/textmode';
+  // A recording that went on is kept either way, so it stays.
+  const meetingClosed = !!(walk && walk.closed) && !threadId && phase === 'ready'
+    && !interruptedDraft && !resumed;
+  useEffect(() => {
+    if (meetingClosed) navigate(ALCHEMY_PATH, { replace: true });
+  }, [meetingClosed, navigate]);
 
   const voiceReset = useCallback(() => {
     setLlmContent(null);
@@ -877,12 +930,13 @@ function VoiceSession({
   // written); else the thread's latest node. Only a conversation with
   // nothing saved yet opens a fresh Text Mode (2026-12-15: Text Mode
   // right after a reply was heard opened a fresh one).
-  const textModeButton = (
+  const textModeButton = (<>
+    {walk && walk.source && !walk.closed && <p style={walkNameStyle}>{walk.source.title}</p>}
     <button
       key="text-mode-btn"
       onClick={() => {
         const target = replyNodeId ?? threadTip();
-        navigate(target ? `/node/${target}` : '/textmode');
+        navigate(target ? `/node/${target}` : freshText);
       }}
       title="Continue in Text Mode"
       style={{
@@ -907,7 +961,7 @@ function VoiceSession({
       <FaKeyboard size={11} />
       <span>Text Mode</span>
     </button>
-  );
+  </>);
 
   const controlButtonStyle = (active = true) => ({
     background: 'none',
@@ -971,7 +1025,7 @@ function VoiceSession({
       onClose={() => {}}
       onOpenThread={() => {
         const tip = threadTip();
-        navigate(tip ? `/node/${tip}` : '/textmode');
+        navigate(tip ? `/node/${tip}` : freshText);
       }}
     />
   );
@@ -1007,15 +1061,19 @@ function VoiceSession({
             // already started, which is always allowed (#341). Where Voice
             // mode is blocked, the same holds: this reopens the mic only for
             // that recording, and finalize decides whether a reply follows.
-            const { session_id, id, chunk_count, parent_id, streaming_mime_type } = interruptedDraft;
+            const {
+              session_id, id, chunk_count, parent_id, streaming_mime_type, alchemy,
+            } = interruptedDraft;
             if (blocked && onFinishInterrupted) onFinishInterrupted();
             clearInterrupted();
+            if (parent_id == null) onResumeWalk(alchemy || null);
             handleResumeSession({
               sessionId: session_id,
               draftId: id,
               chunkCount: chunk_count,
               parentId: parent_id,
               mimeType: streaming_mime_type,
+              ...(alchemy && { alchemy }),
             });
           }}
           onDiscard={() => {
@@ -1081,7 +1139,7 @@ function VoiceSession({
           maxWidth: '640px',
           textAlign: 'center',
         }}>
-          {question}
+          {question ?? '\u00a0'}
         </p>
 
         <EcgAnimation

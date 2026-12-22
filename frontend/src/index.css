@@ -1979,3 +1979,746 @@ a.records-header-link:focus-visible {
     align-content: start;
   }
 }
+
+/* ── Alchemy (pages/AlchemyPage.js, src/alchemy) ──────────────────────
+   The words of the book and of the person are in the serif, everything
+   Loore says around them in the sans. An outline means one thing here: a
+   place for the person to write. The one movement of the page (a pair,
+   when its words are kept) is drawn by alchemy/usePairMovement.js. */
+.alchemy {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 56px 24px 96px;
+}
+.alchemy-narrow {
+  max-width: 640px;
+  margin: 0 auto;
+}
+.alchemy h1:focus,
+.alchemy-title-focus:focus,
+.alchemy-own-words:focus {
+  outline: none;
+}
+.alchemy a:focus-visible,
+.alchemy button:focus-visible,
+.alchemy-dialog button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.alchemy ul {
+  list-style: none;
+}
+.alchemy [hidden] {
+  display: none;
+}
+
+/* Text. */
+.alchemy-heading {
+  font-family: var(--serif);
+  font-size: clamp(1.8rem, 4.5vw, 2.5rem);
+  font-weight: 300;
+  line-height: 1.2;
+  color: var(--text-primary);
+  margin-bottom: 1.25rem;
+  text-wrap: balance;
+}
+.alchemy-text {
+  max-width: 62ch;
+  font-size: 1rem;
+  font-weight: 300;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+.alchemy-text + .alchemy-text {
+  margin-top: 0.9rem;
+}
+.alchemy-small {
+  margin-top: 0.6rem;
+  font-size: 0.88rem;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.alchemy-problem {
+  margin-top: 1rem;
+  color: var(--text-primary);
+}
+.alchemy-problem + .alchemy-button {
+  margin-top: 1.5rem;
+}
+.alchemy-loading {
+  padding-top: 20vh;
+  text-align: center;
+}
+.alchemy-link,
+.alchemy-link:link,
+.alchemy-link:visited {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-glow);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.alchemy-link:hover {
+  color: var(--accent-hover);
+  text-decoration-color: currentColor;
+}
+.alchemy-section {
+  display: inline-block;
+  font-size: 0.9rem;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+/* Buttons: the accent outline for what goes on, the plain one beside it,
+   and words alone for what is rarely wanted. */
+.alchemy-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 1.5rem;
+}
+.alchemy-button {
+  min-height: 44px;
+  padding: 10px 24px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+.alchemy-button:hover {
+  border-color: var(--accent-hover);
+  color: var(--accent-hover);
+}
+.alchemy-button:disabled,
+.alchemy-button:disabled:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.alchemy-button-plain {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.alchemy-button-plain:hover {
+  border-color: var(--text-muted);
+  color: var(--text-primary);
+}
+.alchemy-quiet {
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 300;
+  text-decoration: underline;
+  text-decoration-color: var(--border-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.alchemy-quiet:hover,
+.alchemy-quiet:active {
+  background: none;
+  color: var(--text-primary);
+  text-decoration-color: currentColor;
+}
+
+/* Fields. 16px at least, so an iPhone does not zoom the page. */
+.alchemy-field {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-hover);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 1rem;
+  font-weight: 300;
+  line-height: 1.6;
+}
+.alchemy-field:focus {
+  border-color: var(--accent);
+}
+.alchemy-label {
+  display: block;
+  margin: 1.1rem 0 0.4rem;
+  font-size: 0.92rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+/* The book's name. */
+.alchemy-book-title h1,
+.alchemy-book-title h2 {
+  font-family: var(--serif);
+  font-size: clamp(2.2rem, 6.5vw, 3.4rem);
+  font-weight: 300;
+  line-height: 1.08;
+  color: var(--text-primary);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.alchemy-book-title p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 0.7rem;
+  font-size: 0.95rem;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.alchemy-book-title-small h1,
+.alchemy-book-title-small h2 {
+  font-size: clamp(1.5rem, 4vw, 1.8rem);
+  font-weight: 400;
+}
+.alchemy-book-title-small p {
+  margin-top: 0.3rem;
+}
+.alchemy-note {
+  margin-top: 1.5rem;
+}
+.alchemy-others {
+  margin-top: 0.4rem;
+  font-size: 0.9rem;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.alchemy-note .alchemy-quiet {
+  margin-top: 0.4rem;
+}
+
+/* Before the start. */
+.alchemy-what {
+  margin-top: 2rem;
+  font-size: 1.05rem;
+  font-weight: 300;
+  line-height: 1.75;
+  color: var(--text-primary);
+}
+.alchemy-what p + p {
+  margin-top: 0.9rem;
+}
+.alchemy-begin > .alchemy-buttons {
+  margin-top: 2rem;
+}
+.alchemy-books li + li {
+  border-top: 1px solid var(--border);
+}
+.alchemy-book-choice {
+  display: block;
+  width: 100%;
+  padding: 1.4rem 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.alchemy-book-choice:hover,
+.alchemy-book-choice:active {
+  background: none;
+}
+.alchemy-book-choice-title {
+  display: block;
+  font-family: var(--serif);
+  font-size: 1.8rem;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--text-primary);
+  transition: color 0.2s ease;
+}
+.alchemy-book-choice:hover .alchemy-book-choice-title {
+  color: var(--accent-hover);
+}
+.alchemy-book-choice-author {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.95rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+/* The author's warnings: information, in the page's own text. */
+.alchemy-warnings {
+  margin-top: 2.75rem;
+}
+.alchemy-warnings h2,
+.alchemy-begin label {
+  display: block;
+  margin-bottom: 0.6rem;
+  font-family: var(--serif);
+  font-size: 1.55rem;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+.alchemy-warnings-text,
+.alchemy-warnings > p {
+  font-size: 1rem;
+  font-weight: 300;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+.alchemy-warnings-text strong {
+  font-weight: 500;
+}
+.alchemy-warnings-text ul,
+.alchemy-warnings-text ol {
+  margin: 0.9rem 0;
+  padding-left: 1.3rem;
+  list-style-position: outside;
+}
+.alchemy-warnings-text ul {
+  list-style-type: disc;
+}
+.alchemy-warnings-text li + li {
+  margin-top: 0.35rem;
+}
+.alchemy-warnings-text p + p,
+.alchemy-warnings > p {
+  margin-top: 0.9rem;
+}
+.alchemy-begin {
+  margin-top: 2.75rem;
+}
+
+/* What they are trying, and the meeting. */
+.alchemy-now {
+  margin-top: 3rem;
+}
+.alchemy-trying {
+  margin-bottom: 2.75rem;
+}
+.alchemy-trying-text {
+  max-width: 26em;
+  margin: 0.6rem 0 1.1rem;
+  font-family: var(--serif);
+  font-size: clamp(1.7rem, 4.4vw, 2.4rem);
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--text-primary);
+  text-wrap: pretty;
+}
+.alchemy-text.alchemy-stop {
+  margin-top: 0.2rem;
+}
+.alchemy-trying h2,
+.alchemy-meet h2 {
+  font-family: var(--serif);
+  font-size: 1.55rem;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+.alchemy-meet .alchemy-buttons {
+  margin-top: 1rem;
+}
+/* What was open before the newest: the same, smaller. */
+.alchemy-trying-before {
+  margin-top: 2rem;
+  list-style: none;
+}
+.alchemy-trying-before li {
+  padding: 1.25rem 0;
+  border-top: 1px solid var(--border);
+}
+.alchemy-trying-before li:last-child {
+  padding-bottom: 0;
+}
+.alchemy-trying-before .alchemy-trying-text {
+  margin: 0 0 0.5rem;
+  font-size: 1.35rem;
+  line-height: 1.35;
+}
+.alchemy-trying-before .alchemy-text {
+  font-size: 0.95rem;
+}
+/* What Loore keeps for the meetings: quiet, changed where it stands. */
+.alchemy-kept {
+  max-width: 640px;
+  margin-top: 2.25rem;
+}
+.alchemy-kept h3 {
+  margin-bottom: 0.35rem;
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+.alchemy-kept .alchemy-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.alchemy-kept .alchemy-buttons {
+  margin-top: 0.9rem;
+}
+.alchemy-kept > .alchemy-quiet {
+  margin-top: 0.3rem;
+}
+.alchemy-about {
+  margin-top: 4.5rem;
+}
+.alchemy-kept + .alchemy-folded {
+  margin-top: 2.75rem;
+}
+.alchemy-meet-field {
+  margin-top: 0.9rem;
+  min-height: 9rem;
+  font-size: 1.05rem;
+  resize: vertical;
+}
+
+/* The pairs. */
+.alchemy-pairs-part {
+  margin-top: 4.5rem;
+}
+.alchemy-pairs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 24px;
+}
+.alchemy-pairs-head h2 {
+  font-family: var(--serif);
+  font-size: 1.55rem;
+  font-weight: 400;
+  color: var(--text-primary);
+}
+.alchemy-pairs-head .alchemy-link {
+  font-size: 0.95rem;
+  font-weight: 300;
+}
+.alchemy-empty {
+  margin-top: 1.25rem;
+}
+.alchemy-pairs {
+  margin-top: 2.25rem;
+}
+/* The book on the left, the person on the right: halves while the place
+   is empty; once their words are there, the book stands in the margin. */
+.alchemy-pair {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 48px;
+}
+.alchemy-pair[data-own="true"] {
+  grid-template-columns: minmax(0, 13.5rem) minmax(0, 1fr);
+  column-gap: 32px;
+}
+.alchemy-pair + .alchemy-pair {
+  margin-top: 4rem;
+}
+.alchemy-book-words {
+  font-family: var(--serif);
+  font-size: clamp(1.5rem, 2.6vw, 1.95rem);
+  font-weight: 400;
+  line-height: 1.32;
+  color: var(--text-primary);
+  /* The opening mark hangs in the margin. */
+  text-indent: -0.42em;
+  text-wrap: pretty;
+}
+.alchemy-pair-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 24px;
+  margin-top: 1rem;
+}
+.alchemy-pair-own {
+  position: relative;
+  padding: 22px 24px;
+}
+.alchemy-pair[data-own="true"] .alchemy-pair-own {
+  padding: 2px 0 2px 32px;
+}
+.alchemy-pair[data-own="true"] .alchemy-pair-own[data-writing="true"] {
+  padding: 22px 24px 22px 32px;
+}
+.alchemy-own-edge {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--border-hover);
+  border-radius: 10px;
+  pointer-events: none;
+}
+.alchemy-pair-own:focus-within[data-writing="true"] .alchemy-own-edge {
+  border-color: var(--accent);
+}
+.alchemy-pair-own[data-writing="false"] .alchemy-own-edge {
+  border-color: transparent transparent transparent var(--border-hover);
+  border-radius: 0;
+}
+.alchemy-own-field {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--serif);
+  font-size: 1.5rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--text-primary);
+  resize: none;
+  overflow: hidden;
+}
+/* An empty place is as tall as the passage beside it, all of it to write in. */
+.alchemy-pair[data-own="false"] .alchemy-pair-own {
+  display: flex;
+  flex-direction: column;
+}
+.alchemy-pair[data-own="false"] .alchemy-own-field {
+  flex: 1 0 auto;
+}
+.alchemy-own-field::placeholder {
+  color: var(--text-secondary);
+  font-style: italic;
+  opacity: 1;
+}
+.alchemy-own-buttons {
+  position: relative;
+  margin-top: 1rem;
+}
+.alchemy-own-words {
+  font-family: var(--serif);
+  font-size: clamp(1.75rem, 3.6vw, 2.5rem);
+  font-weight: 400;
+  line-height: 1.22;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  transform-origin: 0 0;
+}
+/* "I already do this" stands at the bottom of the empty place. */
+.alchemy-pair-own > .alchemy-found {
+  position: relative;
+  align-self: flex-start;
+}
+.alchemy-found-before {
+  margin: 0 0 0.45rem;
+}
+.alchemy-pair-own > .alchemy-quiet {
+  margin-top: 0.7rem;
+}
+.alchemy-pair[data-own="true"] .alchemy-pair-book {
+  padding-top: 0.5rem;
+}
+.alchemy-book-line {
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font-family: var(--serif);
+  font-size: 1.08rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-align: left;
+}
+.alchemy-book-line:hover,
+.alchemy-book-line:active {
+  background: none;
+  color: var(--text-primary);
+}
+.alchemy-book-line[data-open="false"] {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.alchemy-book-line[data-open="true"] {
+  padding-bottom: 6px;
+  color: var(--text-primary);
+}
+
+/* Folded parts, and the lists in them. */
+.alchemy-folded {
+  margin-top: 0.25rem;
+}
+.alchemy-pairs-part + .alchemy-folded,
+.alchemy-pairs-part + .alchemy-kept,
+.alchemy-begin + .alchemy-folded {
+  margin-top: 4.5rem;
+}
+.alchemy-fold {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 1rem;
+  font-weight: 300;
+  text-align: left;
+}
+.alchemy-fold:hover,
+.alchemy-fold:active {
+  background: none;
+  color: var(--text-primary);
+}
+.alchemy-fold svg {
+  flex: 0 0 auto;
+  transition: transform 0.15s ease;
+}
+.alchemy-fold svg[data-open="true"] {
+  transform: rotate(90deg);
+}
+.alchemy-folded > div {
+  padding: 0.5rem 0 1rem 22px;
+}
+.alchemy-list > li + li {
+  margin-top: 1rem;
+}
+.alchemy-aside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 24px;
+}
+.alchemy-aside-words {
+  margin-right: 0.6em;
+  font-family: var(--serif);
+  font-size: 1.15rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.alchemy-meeting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  font-size: 1rem;
+  font-weight: 300;
+  line-height: 1.5;
+}
+.alchemy-meeting span {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+/* Own material. */
+.alchemy-own-source {
+  max-width: 640px;
+}
+.alchemy-own-source-title {
+  margin-bottom: 0.3rem;
+  font-family: var(--serif);
+  font-size: 1.4rem;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.alchemy-own-source .alchemy-buttons {
+  margin-top: 0.8rem;
+}
+.alchemy-own-source .alchemy-problem {
+  margin-top: 0;
+}
+.alchemy-own-heading,
+.alchemy-locks h3 {
+  margin: 2.5rem 0 0.6rem;
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+.alchemy-locks {
+  margin-top: 1.75rem;
+}
+.alchemy-locks h3 {
+  margin: 0 0 0.3rem;
+}
+.alchemy-locks > li + li {
+  margin-top: 1.75rem;
+}
+.alchemy-list + .alchemy-upload {
+  margin-top: 2.5rem;
+}
+.alchemy-upload .alchemy-buttons {
+  margin-top: 1rem;
+}
+.alchemy-file {
+  overflow-wrap: anywhere;
+}
+
+/* Leaving. */
+.alchemy-leave {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+.alchemy-dialog p + p {
+  margin-top: 0.9rem;
+}
+.alchemy-dialog {
+  font-size: 0.95rem;
+  font-weight: 300;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 760px) {
+  .alchemy {
+    padding: 36px 20px 72px;
+  }
+  /* One under the other: the book, then the person. */
+  .alchemy-pair,
+  .alchemy-pair[data-own="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 18px;
+  }
+  .alchemy-pair[data-own="true"] {
+    row-gap: 10px;
+  }
+  .alchemy-pair[data-own="true"] .alchemy-pair-own {
+    padding-left: 18px;
+  }
+  .alchemy-pair[data-own="false"] .alchemy-pair-own {
+    min-height: 7rem;
+  }
+  .alchemy-now,
+  .alchemy-trying {
+    margin-top: 2.25rem;
+  }
+  .alchemy-pairs-part,
+  .alchemy-pairs-part + .alchemy-folded,
+  .alchemy-pairs-part + .alchemy-kept,
+  .alchemy-begin + .alchemy-folded {
+    margin-top: 3.5rem;
+  }
+  .alchemy-pair + .alchemy-pair {
+    margin-top: 3.25rem;
+  }
+  .alchemy-folded > div {
+    padding-left: 0;
+  }
+  .alchemy-leave {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .alchemy-fold svg,
+  .alchemy-book-choice-title {
+    transition: none;
+  }
+}

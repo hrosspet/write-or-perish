@@ -97,9 +97,10 @@ function chapterTitleFromContent(content) {
  * @param {number|null} options.initialLlmNodeId - Resume in processing phase, polling this LLM node
  * @param {number|null} options.initialParentId - Resume in ready phase with thread parent pre-set
  * @param {string|null} [options.entry] - 'glean' when the session was opened from the Glean card (#435): the thread the first recording starts is marked as a Glean thread
+ * @param {number|null} [options.alchemy] - The walk (path id) a meeting of Alchemical Mode belongs to (A.230): the thread the first recording starts gets its guide instead of the Voice prompt
  * @param {Function} [options.onApprovalPending] - Called when the server refused a Voice turn because a change the AI proposed in the thread waits for the user's approval: no recording started
  */
-export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, onApprovalPending = null }) {
+export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete, onLLMFailed = null, initialLlmNodeId = null, initialParentId = null, model = null, aiUsage = 'none', onAiUsageRefused = null, onEntrySaved = null, onCancelled = null, entry = null, alchemy = null, onApprovalPending = null }) {
   const audio = useAudio();
   const isOnline = useOnlineStatus();
   const [phase, setPhase] = useState(initialLlmNodeId ? 'processing' : 'ready');
@@ -591,8 +592,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         }
         if (threadParentIdRef.current) {
           payload.parent_id = threadParentIdRef.current;
-        } else if (entry) {
-          payload.entry = entry;
+        } else {
+          if (entry) payload.entry = entry;
+          if (alchemy) payload.alchemy = alchemy;
         }
         if (data.sessionId) {
           payload.session_id = data.sessionId;
@@ -1219,6 +1221,15 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     }
   }, [hasError]);
 
+  // A recording that starts a walk's session (A.230) names the walk from
+  // its start; under a thread it does not, because the thread knows.
+  const { startStreaming } = streaming;
+  const beginRecording = useCallback(() => {
+    const parent = threadParentIdRef.current;
+    if (alchemy && !parent) startStreaming(parent, { alchemy });
+    else startStreaming(parent);
+  }, [startStreaming, alchemy]);
+
   const handleStart = useCallback(() => {
     turnRef.current += 1;
     // The last turn's reply (a failed one too) is not this turn's.
@@ -1231,8 +1242,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setHasError(false);
     startSilentAudio(); // User gesture context — activates iOS lock screen controls
     armLongRecordingAlert();
-    streaming.startStreaming(threadParentIdRef.current);
-  }, [streaming, startSilentAudio, armLongRecordingAlert]);
+    beginRecording();
+  }, [beginRecording, startSilentAudio, armLongRecordingAlert]);
 
   const handleStop = useCallback(() => {
     voiceTiming.startTurn();
@@ -1245,7 +1256,10 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     // waiting for the frontend to foreground.
     const extraParams = {};
     if (threadParentIdRef.current) extraParams.parent_id = threadParentIdRef.current;
-    else if (entry) extraParams.entry = entry;
+    else {
+      if (entry) extraParams.entry = entry;
+      if (alchemy) extraParams.alchemy = alchemy;
+    }
     if (model) extraParams.model = model;
     // Keep silent audio playing until stopStreaming completes — on iOS it's the
     // only thing preventing the OS from suspending JS while the final chunk
@@ -1254,7 +1268,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       voiceTiming.mark('finalize_acked');
       stopSilentAudio();
     });
-  }, [streaming, stopSilentAudio, audio, model, entry]);
+  }, [streaming, stopSilentAudio, audio, model, entry, alchemy]);
   handleStopRef.current = handleStop;
 
   const handleContinue = useCallback((extraReset) => {
@@ -1290,8 +1304,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     setPhase('recording');
     startSilentAudio(); // User gesture context
     armLongRecordingAlert();
-    streaming.startStreaming(threadParentIdRef.current);
-  }, [audio, ttsSSE, streaming, startSilentAudio, armLongRecordingAlert]);
+    beginRecording();
+  }, [audio, ttsSSE, streaming, beginRecording, startSilentAudio, armLongRecordingAlert]);
 
   const setThreadParentId = useCallback((id) => {
     threadParentIdRef.current = id;
@@ -1343,7 +1357,9 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   // /drafts/interrupted payload — required so the recorder records in the
   // same family chunk 0 was uploaded with (otherwise the server rejects with
   // mime_mismatch).
-  const handleResumeSession = useCallback(({ sessionId, draftId, chunkCount, parentId: draftParentId, mimeType }) => {
+  // draftWalk: the walk (A.230) whose session the recording started. It
+  // starts that thread, whatever thread or walk the page was opened on.
+  const handleResumeSession = useCallback(({ sessionId, draftId, chunkCount, parentId: draftParentId, alchemy: draftWalk, mimeType }) => {
     turnRef.current += 1;
     // Restore thread context so finalization uses the correct parent
     if (draftParentId != null) {
@@ -1353,6 +1369,17 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       url.searchParams.set('parent', String(draftParentId));
       url.searchParams.delete('resume');
       window.history.replaceState({}, '', url);
+    } else {
+      const url = new URL(window.location);
+      if (draftWalk) {
+        threadParentIdRef.current = null;
+        url.searchParams.set('alchemy', String(draftWalk));
+        url.searchParams.delete('parent');
+        url.searchParams.delete('resume');
+      } else {
+        url.searchParams.delete('alchemy');
+      }
+      if (url.href !== window.location.href) window.history.replaceState({}, '', url);
     }
     stopSpeaking();
     setPhase('recording');

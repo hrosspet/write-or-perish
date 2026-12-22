@@ -353,6 +353,7 @@ def test_upload_and_import_routes_take_the_apps_largest_bodies(app):
         ("POST", "/api/external/bookmarks/import", "application/json",
          200 * MB),
         ("POST", "/api/external/bookmarks/import", form, 200 * MB),
+        ("POST", "/api/alchemy/sources", form, rs.LONG_TEXT_MAX_BODY_BYTES),
     ]
     for method, path, ctype, largest in cases:
         with app.test_request_context(path, method=method,

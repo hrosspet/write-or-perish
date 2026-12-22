@@ -19,7 +19,8 @@ from datetime import datetime
 from sqlalchemy import func
 
 from backend.extensions import db
-from backend.models import ArtifactView, NodeContextArtifact, UserArtifact
+from backend.models import (
+    AlchemyPath, ArtifactView, NodeContextArtifact, UserArtifact)
 
 logger = logging.getLogger(__name__)
 
@@ -32,13 +33,23 @@ def soft_delete_artifact(user_id, kind, now=None):
     """Stamp every live version of *user_id*'s *kind* as deleted.
 
     Returns how many versions it stamped (0: nothing to delete). The
-    caller checks ``is_deletable_kind`` first and commits."""
+    caller checks ``is_deletable_kind`` first and commits.
+
+    A walk of Alchemical Mode that wrote into it (A.230) is marked too: it
+    has to know of the deletion after the purge took the rows."""
     now = now or datetime.utcnow()
-    return (UserArtifact.live()
-            .filter(UserArtifact.user_id == user_id,
-                    UserArtifact.kind == kind)
-            .update({UserArtifact.deleted_at: now},
-                    synchronize_session="fetch"))
+    count = (UserArtifact.live()
+             .filter(UserArtifact.user_id == user_id,
+                     UserArtifact.kind == kind)
+             .update({UserArtifact.deleted_at: now},
+                     synchronize_session="fetch"))
+    if count:
+        AlchemyPath.query.filter(
+            AlchemyPath.user_id == user_id,
+            AlchemyPath.instructions_kind == kind,
+        ).update({AlchemyPath.instructions_deleted_at: now},
+                 synchronize_session="fetch")
+    return count
 
 
 def deleted_kinds(user_id):

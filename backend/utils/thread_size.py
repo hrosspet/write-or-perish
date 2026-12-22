@@ -210,11 +210,34 @@ def prompt_limit(config=None):
         return 0
 
 
-def notice_from(config=None):
+def limit_for(nodes, model_id=None, user_id=None, user=None, config=None):
+    """prompt_limit for a reply on the path *nodes*. A meeting of
+    Alchemical Mode (A.230) may have the book's map on top of it: the map
+    is there from the first message, and it is read from the provider's
+    cache. Every other thread: prompt_limit, without a query."""
+    limit = prompt_limit(config)
+    if not limit:
+        return limit
+    from backend.utils.session_helpers import ALCHEMY_PROMPT_KEY
+    entry = next((n for n in nodes
+                  if getattr(n, "prompt_key", None) == ALCHEMY_PROMPT_KEY
+                  and getattr(n, "deleted_at", None) is None), None)
+    if entry is None:
+        return limit
+    from backend.utils.alchemy import source_id_of_meeting
+    from backend.utils.alchemy_guide import limit_with_map
+    source_id = source_id_of_meeting(entry.id)
+    if source_id is None:
+        return limit
+    return limit_with_map(limit, source_id,
+                          model_id or _default_model(user_id, user))
+
+
+def notice_from(config=None, limit=None):
     """The prompt size from which the reply form shows the notice: the
     limit times THREAD_PROMPT_NOTICE_FRACTION (kept within (0, 1])."""
     cfg = config if config is not None else current_app.config
-    limit = prompt_limit(cfg)
+    limit = prompt_limit(cfg) if limit is None else limit
     try:
         fraction = float(cfg.get("THREAD_PROMPT_NOTICE_FRACTION", 0.9))
     except (TypeError, ValueError):
@@ -224,16 +247,16 @@ def notice_from(config=None):
     return int(limit * fraction)
 
 
-def length_state(tokens, config=None, certain=True):
+def length_state(tokens, config=None, certain=True, limit=None):
     """None under the notice size, NOTICE from it, LIMIT at the limit.
     An uncertain estimate never says LIMIT: at most NOTICE, and the
     completion task decides with a count."""
-    limit = prompt_limit(config)
+    limit = prompt_limit(config) if limit is None else limit
     if not limit or tokens is None:
         return None
     if tokens >= limit and certain:
         return LIMIT
-    if tokens >= notice_from(config):
+    if tokens >= notice_from(config, limit):
         return NOTICE
     return None
 
@@ -560,7 +583,9 @@ def thread_size(node, user_id, model_id=None, chain=None, user=None):
     chain = chain or chain_for(node)
     size = estimate_reply_size(chain.nodes, user_id, model_id,
                                reads=chain.reads, user=user)
-    return size, length_state(size.tokens, certain=size.certain)
+    return size, length_state(
+        size.tokens, certain=size.certain,
+        limit=limit_for(chain.nodes, model_id, user_id, user))
 
 
 def thread_length(node, user_id, model_id=None, chain=None, user=None):

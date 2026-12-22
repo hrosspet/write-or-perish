@@ -376,6 +376,14 @@ ALLOWED = {
         "tool_approvals.reject", "updates_bp.request_draft",
         "import_bp.rebuild_profile_after_import",
     },
+    # Alchemical Mode (off): a meeting and the preparing of own material
+    # are refused by account_allows_ai; the rest is its own writing.
+    "Alchemical Mode": {
+        "alchemy_bp.start_path", "alchemy_bp.change_path",
+        "alchemy_bp.delete_path", "alchemy_bp.change_step",
+        "alchemy_bp.meet", "alchemy_bp.upload_source",
+        "alchemy_bp.prepare_source", "alchemy_bp.delete_source",
+    },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.
     "references": {

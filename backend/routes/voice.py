@@ -222,13 +222,27 @@ def create_voice_from_node(node_id):
     }), 200
 
 
+def _start_meeting(data, session_id, ai_usage):
+    """The first entry of a new thread that is a meeting of Alchemical Mode
+    (A.230), or None for an ordinary one."""
+    from backend.utils.alchemy import named_walk, start_voice_meeting
+    path_id = named_walk(current_user, data.get("alchemy"))
+    if path_id is None and session_id:
+        from backend.models import Draft
+        path_id = db.session.query(Draft.alchemy_path_id).filter_by(
+            session_id=session_id, user_id=current_user.id).scalar()
+    return start_voice_meeting(current_user.id, path_id, ai_usage)
+
+
 @voice_bp.route("/", methods=["POST"])
 @login_required
 def create_voice_session():
     """
     Start or continue a voice session.
     Body: { content: string, model?: string, parent_id?: int,
-            session_id?: string }
+            session_id?: string, alchemy?: int }
+    alchemy: the walk (A.230) whose meeting a new thread is; without it
+    the one the recording (session_id) was started for
     Without parent_id: creates system node (prompt) -> user node -> LLM node
     With parent_id: continues thread, on the thread's model; ``model`` is
     used for a new thread only (voice_turn_model, #784)
@@ -324,7 +338,11 @@ def create_voice_session():
         if too_long is not None:
             return thread_too_long_response(too_long)
 
-    if not parent_id:
+    meeting = _start_meeting(data, session_id, ai_usage) \
+        if not parent_id else None
+    if meeting is not None:
+        user_parent_id = meeting.id
+    elif not parent_id:
         prompt_record = get_user_prompt_record(current_user.id, PROMPT_KEY)
         system_node = Node(
             user_id=current_user.id,

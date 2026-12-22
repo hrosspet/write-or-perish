@@ -823,6 +823,10 @@ def create_app():
     from backend.routes.textmode import textmode_bp
     app.register_blueprint(textmode_bp, url_prefix="/api/textmode")
 
+    # Alchemical Mode (A.230): 404 to everyone it is not open to.
+    from backend.routes.alchemy import alchemy_bp
+    app.register_blueprint(alchemy_bp, url_prefix="/api/alchemy")
+
     from backend.routes.voice import voice_bp
     app.register_blueprint(voice_bp, url_prefix="/api/voice")
 
@@ -1044,6 +1048,8 @@ def create_app():
     app.cli.add_command(unclaimed_accounts_command)
     from backend.activity_cli import artifact_names_cleanup_command
     app.cli.add_command(artifact_names_cleanup_command)
+    from backend.alchemy_cli import alchemy_import_source_command
+    app.cli.add_command(alchemy_import_source_command)
     from backend.references_cli import external_references_on_command
     app.cli.add_command(external_references_on_command)
     from backend.news_cli import (
