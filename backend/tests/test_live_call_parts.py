@@ -117,6 +117,43 @@ class TestJoinedWords:
     def test_nothing_said_before_disappears(self, before, heard, text):
         assert joined_words(before, heard) == text
 
+    @pytest.mark.parametrize("before, heard", [
+        ("no " * 20000, "no, " * 25000),
+        ("a b " * 10000, "b a " * 10000),
+        # Pieces of a long text with nothing but repetition between.
+        (" ".join(f"u{k} v{k} w{k} x{k} " + "a b b " * 130
+                  for k in range(60)),
+         " ".join(f"u{k} v{k} w{k} x{k} " + "b a a b " * 97
+                  for k in range(60))),
+    ])
+    def test_two_long_repetitive_texts_at_once(self, before, heard):
+        import time
+        started = time.process_time()
+        text = joined_words(before, heard)
+        assert time.process_time() - started < 1.5
+        assert len(text) >= max(len(before.strip()), len(heard.strip()))
+
+    def test_a_long_text_heard_again(self):
+        """Ten minutes, heard a little differently, one sentence left out
+        and something new at the end."""
+        import random
+        rng = random.Random(3)
+        old = [f"word{rng.randrange(700)}" for _ in range(1500)]
+        new = [w if n % 23 else f"other{n}" for n, w in enumerate(old)]
+        del new[700:710]
+        text = joined_words(" ".join(old), " ".join(new + ["and", "more."]))
+        words = text.split()
+        assert len(words) == 1502 and words[-1] == "more."
+        assert " ".join(old[700:710]) in text
+        # Only what is new, after a long text: behind it.
+        assert joined_words(" ".join(old), "And one more thing.") == (
+            " ".join(old) + " And one more thing.")
+
+    def test_the_end_of_a_long_text_again(self):
+        old = "a b " * 500 + "and so it was that day"
+        assert joined_words(old, "and so it was that day and after"
+                            ) == old + " and after"
+
 
 def test_the_note_is_in_brackets_and_never_changes():
     note = call_note()
@@ -415,12 +452,129 @@ class TestSpeechAsReceived:
                 self._client(b'{"error": "no"}' * 100), "words",
                 tmp_path / "p.mp3", stop=lambda: False)
 
+    def test_a_seam_inside_a_sentence_has_a_short_pause(self):
+        """Silence, voice, silence: only silence goes, in whole frames."""
+        import io
+        from backend.tasks import tts
+        from pydub import AudioSegment
+        from pydub.generators import Sine
+        quiet = AudioSegment.silent(duration=900, frame_rate=24000)
+        voice = Sine(220).to_audio_segment(duration=1500).set_frame_rate(24000)
+        out = io.BytesIO()
+        (quiet + voice + quiet).set_channels(1).export(
+            out, format="mp3", bitrate="128k",
+            parameters=["-write_xing", "0", "-id3v2_version", "0"])
+        part = tts.SpeechAsReceived(out.getvalue())
+        if len(part.data) % tts.MP3_FRAME_BYTES:
+            pytest.skip("this ffmpeg writes other frames")
+        end = part.without_silence(end=True)
+        assert 500 < len(part) - len(end) < 800
+        assert part.data.startswith(end.data)
+        both = part.without_silence(start=True, end=True)
+        assert end.data.endswith(both.data)
+        assert 600 < len(end) - len(both) < 900
+        assert 1500 < len(both.decoded()) < 2100
+
+    def test_what_is_not_made_of_such_frames_stays(self):
+        from backend.tasks import tts
+        part = tts.SpeechAsReceived(b"ID3 something else" * 100)
+        assert part.without_silence(start=True, end=True) is part
+
+    @pytest.mark.parametrize("all_silent", [True, False])
+    def test_silence_that_cannot_be_told(self, monkeypatch, all_silent):
+        import subprocess
+        from backend.tasks import tts
+
+        def run(*args, **kw):
+            if all_silent:
+                return SimpleNamespace(stdout=bytes(16000))
+            raise subprocess.TimeoutExpired("ffmpeg", 3)
+        monkeypatch.setattr(subprocess, "run", run)
+        frame = b"\xff\xf3" + bytes(tts.MP3_FRAME_BYTES - 2)
+        part = tts.SpeechAsReceived(frame * 50)
+        assert part.without_silence(start=True, end=True).data == part.data
+
     def test_a_closing_silence(self, tmp_path, mp3):
         from backend.tasks import tts
         whole = tts.synthesize_to_file(
             self._client(mp3), "words", tmp_path / "p.mp3",
             section_end=True, stop=lambda: False)
         assert len(whole) > 2000
+
+
+# ── The first part ends with a clause ────────────────────────────────────
+
+class TestFirstClause:
+    @staticmethod
+    def _chunks(text, clause_after=60, step=4):
+        """What is cut while the text arrives, and the rest."""
+        from backend.utils.tts_stream_text import ChunkPlanner
+        planner = ChunkPlanner(40, clause_after)
+        out = []
+        for i in range(0, len(text), step):
+            planner.add([("text", text[i:i + step])])
+            chunk = planner.take(318, jit=True,
+                                 min_chars=80 if planner.cut else 40)
+            if chunk is not None:
+                out.append(chunk)
+        planner.close()
+        while (chunk := planner.take(318)) is not None:
+            out.append(chunk)
+        return out
+
+    @pytest.mark.parametrize("first, rest", [
+        ("Just look at the crack under good light tonight,",
+         "write down what you see, and then go to bed."),
+        ("There are two things you keep coming back to this week:",
+         "the letters and the student who stopped coming."),
+        ("You said it again as if it were nothing at all —",
+         "and I'm not sure that it is nothing to you."),
+        ("Yes. If the voice says the owner won't forgive you,",
+         "I'd ask whose voice that is, because it isn't hers."),
+    ])
+    def test_cut_at_a_clause(self, first, rest):
+        chunks = self._chunks(f"{first} {rest}")
+        assert [c.text for c in chunks] == [first, rest]
+        assert [c.clause_end for c in chunks] == [True, False]
+        # In Voice never.
+        assert not any(c.clause_end for c in self._chunks(
+            f"{first} {rest}", clause_after=None))
+
+    def test_a_sentence_end_comes_first(self):
+        text = ("That sounds like a long day in the workshop. "
+                "Which of the letters is the oldest, and who wrote it?")
+        chunks = self._chunks(text)
+        assert chunks[0].text.endswith("workshop.")
+        assert not chunks[0].clause_end
+
+    @pytest.mark.parametrize("text", [
+        # A number, a quotation, brackets, a capital, the same word again.
+        "The measurements that you wrote down this morning were 12, 14 and "
+        "19 of them in all",
+        'What you told me on that evening was "I can do it alone, and I '
+        'will do it alone" and then',
+        "What you told me on that evening was “I can do it alone, and I "
+        "will do it alone” and then",
+        "The people you wrote about in the last weeks (your father, your "
+        "friend and also the owner) are",
+        "The people that you have written about in these weeks are Lin, "
+        "Oskar and also your friend",
+        "What you told me about that evening was no, no and once again no "
+        "without any other word",
+        # Too early, and none at all.
+        "Well, the thing that you describe there is one that I have heard "
+        "from you before today",
+        "-" * 70 + ", and so on it goes for a while longer than this",
+    ])
+    def test_not_there(self, text):
+        assert not any(c.clause_end for c in self._chunks(text + " end."))
+
+    def test_only_the_first_part(self):
+        text = ("Just look at the crack under good light tonight, write down "
+                "what you see there and what you would want to check in "
+                "daylight, and then go to bed, because that way tomorrow "
+                "starts with a plan and not with the letters, which can wait")
+        assert [c.clause_end for c in self._chunks(text)] == [True, False]
 
 
 # ── The realtime engine ──────────────────────────────────────────────────

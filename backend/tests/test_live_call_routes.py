@@ -1005,6 +1005,14 @@ class TestEnd:
                 {"call_id": call["call_id"], **body}),
             content_type="text/plain;charset=UTF-8")
 
+    def test_neither_a_turn_nor_an_end_without_measure(
+            self, call_app, alice):
+        call = _start(call_app, alice)
+        long = "word " * 20_001
+        assert _turn(call_app, alice, call, long).status_code == 413
+        assert self._end(call_app, alice, call, text=long).status_code == 413
+        assert not _mine(alice)
+
     def test_words_not_yet_sent_are_an_entry(
             self, call_app, alice, task_mod):  # noqa: F811
         call = _start(call_app, alice)

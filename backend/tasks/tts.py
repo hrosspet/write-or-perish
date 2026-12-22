@@ -225,6 +225,19 @@ def spoken_text(text):
     return _SPOKEN_NAME.sub(_spoken_name, text or "")
 
 
+# A part that ends inside a sentence, and the one that goes on with it (a
+# live call): the speech model leaves 0.05 to 0.6 s of silence before a
+# part and 0.1 to 0.9 s after it. INTRODUCED CONSTANTS: what stays of it,
+# together about the pause at a comma in one reading (0.2 to 0.6 s,
+# measured on five sentences); how much of an end is looked at.
+PAUSE_KEPT_BEFORE_MS = 100
+PAUSE_KEPT_AFTER_MS = 200
+EDGE_MS = 1500
+# One frame of the Speech API's MP3 (24 kHz, 128 kbit/s, constant).
+MP3_FRAME_MS = 24
+MP3_FRAME_BYTES = 384
+
+
 class SpeechAsReceived:
     """A part's MP3 as it came, for a live call: how long it is follows
     from its size (the rate is constant), so the part is on its way to
@@ -232,13 +245,62 @@ class SpeechAsReceived:
     the joined file, after the last part."""
 
     def __init__(self, data):
-        self._data = data
+        self.data = data
 
     def __len__(self):
-        return int(len(self._data) * 1000 / TTS_MP3_BYTES_PER_SEC)
+        return int(len(self.data) * 1000 / TTS_MP3_BYTES_PER_SEC)
 
     def decoded(self):
-        return AudioSegment.from_file(io.BytesIO(self._data), format="mp3")
+        return AudioSegment.from_file(io.BytesIO(self.data), format="mp3")
+
+    def without_silence(self, start=False, end=False):
+        """The same with only a short pause at its *start* or *end*. Whole
+        frames are left out, nothing is encoded again; a file that is not
+        made of frames of the usual size stays as it is."""
+        data = self.data
+        if (len(data) % MP3_FRAME_BYTES or not all(
+                _is_mp3(data[i:i + 2])
+                for i in range(0, len(data), MP3_FRAME_BYTES))):
+            return self
+        frames = EDGE_MS // MP3_FRAME_MS * MP3_FRAME_BYTES
+        if end:
+            quiet = _quiet_ms(data[-frames:], at_end=True)
+            cut = max(0, quiet - PAUSE_KEPT_AFTER_MS) // MP3_FRAME_MS
+            data = data[:len(data) - cut * MP3_FRAME_BYTES]
+        if start:
+            quiet = _quiet_ms(data[:frames], at_end=False)
+            cut = max(0, quiet - PAUSE_KEPT_BEFORE_MS) // MP3_FRAME_MS
+            data = data[cut * MP3_FRAME_BYTES:]
+        return SpeechAsReceived(data)
+
+
+def _quiet_ms(data, at_end):
+    """The silence at the start or the end of a short piece of MP3, in
+    ms: below a twentieth of its loud places, or a floor. 0 when it can't
+    be told."""
+    import array
+    import subprocess
+    try:
+        pcm = subprocess.run(
+            ["ffmpeg", "-v", "quiet", "-f", "mp3", "-i", "pipe:0",
+             "-f", "s16le", "-ac", "1", "-ar", "8000", "pipe:1"],
+            input=data, capture_output=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    samples = array.array("h", pcm[:len(pcm) // 2 * 2])
+    step = 80       # 10 ms
+    levels = [max(map(abs, samples[i:i + step]))
+              for i in range(0, len(samples) - step + 1, step)]
+    if not levels:
+        return 0
+    loud = sorted(levels)[int(len(levels) * 0.95)]
+    floor = max(loud * 0.05, 160)
+    if loud <= floor:
+        return 0
+    for n, level in enumerate(reversed(levels) if at_end else levels):
+        if level > floor:
+            return n * 10
+    return 0
 
 
 def _is_mp3(data):

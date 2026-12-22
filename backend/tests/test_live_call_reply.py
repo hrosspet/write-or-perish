@@ -788,6 +788,64 @@ class TestSpeech:
             engine.synthesize("Some words.", path)
         assert paid == [4.0] and not path.exists()
 
+    def test_a_sentence_in_two_parts(self, call, tmp_path):
+        """The first part ends with a clause: the silence at that seam is
+        left out of both files, before they are encrypted."""
+        from backend.utils.tts_stream_text import Chunk
+        asked = []
+
+        class _Part:
+            data = b"whole"
+
+            def without_silence(self, start, end):
+                asked.append((start, end))
+                part = _Part()
+                part.data = b"shorter"
+                return part
+
+        class _Audio:
+            def synthesize(self, text, path, section_end, mark=None):
+                path.write_bytes(b"whole")
+                return _Part()
+
+            def duration(self, part):
+                return len(part.data)
+        alice, entry, reply = _turn()
+        reply.tts_task_status = "processing"
+        _db.session.commit()
+        turn = tts_stream.VoiceTTSStream(
+            call, alice.id, tmp_path, audio=_Audio(), threaded=False,
+            call=types.SimpleNamespace(
+                first_part_chars=40, dek=None, wake=lambda: None,
+                is_stopped=lambda: False))
+        speech = turn.open_node(reply.node)
+        chunks = [Chunk(text, None, 0, False)
+                  for text in ("One thing,", "and another.", "Then a third.")]
+        chunks[0].clause_end = True
+        for index, chunk in enumerate(chunks):
+            turn._speak(speech, index, chunk)
+        assert asked == [(False, True), (True, False)]
+        assert [c.duration for c in _chunks(reply.id)] == [7, 7, 5]
+        folder = tmp_path / speech.dir_rel
+        assert [(folder / f"tts_chunk_{n}.mp3").read_bytes()
+                for n in range(3)] == [b"shorter", b"shorter", b"whole"]
+
+    @pytest.mark.parametrize("engine, after", [
+        (None, 60), ("speech", 60), ("realtime", None)])
+    def test_clauses_only_with_the_engine_that_was_measured(
+            self, call, engine, after, monkeypatch):
+        monkeypatch.setitem(call.config, "TTS_ENGINE", engine)
+        alice, entry, reply = _turn()
+        assert live_call_reply.first_clause_after(call) == after
+        turn = tts_stream.VoiceTTSStream(
+            call, alice.id, call.audio, audio=object(), threaded=False,
+            call=types.SimpleNamespace(first_part_chars=40,
+                                       first_clause_after=after))
+        assert turn.new_planner()._clause_after == after
+        in_voice = tts_stream.VoiceTTSStream(
+            call, alice.id, call.audio, audio=object(), threaded=False)
+        assert in_voice.new_planner()._clause_after is None
+
     def test_the_end_does_not_wait_for_a_silent_engine(self, monkeypatch,
                                                        tmp_path):
         """The engine has not answered yet when they begin to speak."""

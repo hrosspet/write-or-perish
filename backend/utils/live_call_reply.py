@@ -30,6 +30,11 @@ STOP_LOOK_SECONDS = 0.05
 # INTRODUCED HEURISTIC: the first part of the speech is cut at the first
 # end of a sentence after this many characters (Voice: 80).
 FIRST_PART_CHARS = 40
+# Once this much is written and no sentence has ended with that many
+# characters, the first part ends with a clause (_clause_boundary): a long
+# first sentence costs time twice, until it is written and while it is
+# made into speech. INTRODUCED CONSTANT (the coordinator's, 2026-12-22).
+FIRST_CLAUSE_AFTER_CHARS = 60
 # How often the text written so far is stored for the page (Voice: 0.5 s).
 TEXT_WRITE_SECONDS = 0.15
 # INTRODUCED HEURISTIC: what a stopped model call has written, when the
@@ -249,6 +254,14 @@ class _Inline:
 
 # ── The reply ────────────────────────────────────────────────────────────
 
+def first_clause_after(app):
+    """FIRST_CLAUSE_AFTER_CHARS with the engine the seam was measured with
+    (and whose parts can be trimmed there: tasks/tts.SpeechAsReceived),
+    None with another one."""
+    engine = app.config.get("TTS_ENGINE") or "speech"
+    return FIRST_CLAUSE_AFTER_CHARS if engine == "speech" else None
+
+
 class CallReply:
     """A call's reply in the task that writes it. *settings*: the task's
     ``call`` argument, ``{"started": iso, "silent": bool}``."""
@@ -266,6 +279,7 @@ class CallReply:
         # The call's data key, from the row the web server made.
         self.dek = dek_of(llm_node.content) or new_dek()
         self.first_part_chars = FIRST_PART_CHARS
+        self.first_clause_after = first_clause_after(app)
         self.text_write_seconds = TEXT_WRITE_SECONDS
         # Set before each model call, for the cost of one that is stopped.
         self.prompt_chars = None

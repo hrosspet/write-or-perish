@@ -109,7 +109,7 @@ class NodeSpeech:
         self.node_id = node.id
         self.dir_rel = pathlib.Path(f"user/{node.user_id}/node/{node.id}")
         self.projector = SpokenTextProjector(proposals=True)
-        self.planner = ChunkPlanner(turn.min_first)
+        self.planner = turn.new_planner()
         self.released = False   # the node is committed (links included)
         self.dropped = False    # stop: failed, deleted or abandoned
         self.forgotten = False  # a live call: the node has nothing to say
@@ -121,6 +121,7 @@ class NodeSpeech:
         self.first_cut_stats = None
         self.cache_bust = None
         self.segments = []
+        self.clause_end = False  # the last chunk ended inside a sentence
 
     # ── called by the LLM thread ────────────────────────────────────────
     def _mark_first_text(self):
@@ -170,7 +171,7 @@ class NodeSpeech:
             if self.planner.cut or self.planner.closed:
                 return False
             self.projector = SpokenTextProjector(proposals=True)
-            self.planner = ChunkPlanner(self._turn.min_first)
+            self.planner = self._turn.new_planner()
             return True
 
 
@@ -211,6 +212,10 @@ class VoiceTTSStream:
                 target=self._run_in_app, daemon=True,
                 name=f"voice-tts-{user_id}")
             self._thread.start()
+
+    def new_planner(self):
+        return ChunkPlanner(self.min_first, getattr(
+            self._call, "first_clause_after", None))
 
     # ── called by the LLM thread ────────────────────────────────────────
     def open_node(self, node):
@@ -438,6 +443,13 @@ class VoiceTTSStream:
         # after this can roll it back (#526, #848).
         segment = self._audio.synthesize(chunk.text, path, chunk.section_end,
                                          mark=mark)
+        after_clause, speech.clause_end = speech.clause_end, chunk.clause_end
+        if (after_clause or chunk.clause_end) and hasattr(
+                segment, "without_silence"):
+            # A sentence in two parts: the pause between them is a comma's.
+            segment = segment.without_silence(start=after_clause,
+                                              end=chunk.clause_end)
+            path.write_bytes(segment.data)
         duration = self._audio.duration(segment)
         if self._call is None:
             encrypt_file(str(path))

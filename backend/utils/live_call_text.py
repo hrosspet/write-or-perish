@@ -9,6 +9,7 @@ database, no Redis.
 - ``silence_line`` and the call's note.
 - ``joined_words``: an entry's words and a later transcript of it.
 """
+import bisect
 import difflib
 import functools
 import os
@@ -49,6 +50,14 @@ def call_note():
 SAME_SPEECH_SHARE = 0.5
 SAME_SPEECH_RUN = 3
 LOST_RUN = 3
+# Comparing two texts word by word takes time with the product of their
+# lengths: at most this many words of each at once (2.5 minutes of
+# speech), and at most ALIGN_PIECES such pieces of a longer text.
+ALIGN_WORDS = 400
+ALIGN_PIECES = 8
+# A longer text is first cut into pieces at runs of this many words that
+# each text has exactly once.
+ANCHOR_RUN = 4
 
 
 def joined_words(before, heard):
@@ -59,30 +68,114 @@ def joined_words(before, heard):
     Usually *heard* is the whole entry so far, *before* and what came
     after it: then it is the text, with the runs of words put back that
     only *before* has (a transcript can leave a sentence out). When it is
-    other speech, it follows *before*."""
+    other speech, or can't be compared in a short time, it follows
+    *before*."""
     before, heard = (before or "").strip(), (heard or "").strip()
     if not before or not heard:
         return before or heard
+    if " ".join(heard.split()).startswith(" ".join(before.split())):
+        return heard
     old, new = (re.findall(r"\S+\s*", text) for text in (before, heard))
     keys = [[re.sub(r"\W+", "", word).casefold() for word in words]
             for words in (old, new)]
-    match = difflib.SequenceMatcher(None, *keys, autojunk=False)
+    if max(len(old), len(new)) <= ALIGN_WORDS:
+        blocks = _same_words(*keys)
+    else:
+        blocks = _same_words_of_long_texts(*keys)
+        if not blocks:
+            # Nothing to hold on to: the end of the one may still be the
+            # beginning of the other.
+            tail, head = old[-ALIGN_WORDS:], new[:ALIGN_WORDS]
+            middle = joined_words("".join(tail), "".join(head))
+            return _put_together([old[:-ALIGN_WORDS], [middle],
+                                  new[ALIGN_WORDS:]])
     shorter = min(len(old), len(new))
     run = min(SAME_SPEECH_RUN, shorter)
-    same = sum(block.size for block in match.get_matching_blocks()
-               if block.size >= run)
-    if same < SAME_SPEECH_SHARE * shorter:
+    if (sum(size for _, _, size in blocks if size >= run)
+            < SAME_SPEECH_SHARE * shorter):
         return f"{before} {heard}"
-    out = []
-    for _, i1, i2, j1, j2 in match.get_opcodes():
-        if (i2 - i1) - (j2 - j1) >= LOST_RUN:
-            if out and not out[-1][-1].isspace():
-                out[-1] += " "
-            out.extend(old[i1:i2])
-            if not out[-1][-1].isspace():
-                out[-1] += " "
-        out.extend(new[j1:j2])
-    return "".join(out).strip()
+    pieces, i, j = [], 0, 0
+    for a, b, size in blocks + [(len(old), len(new), 0)]:
+        # What is between two places where the texts agree.
+        if (a - i) - (b - j) >= LOST_RUN:
+            pieces.append(old[i:a])
+        pieces.append(new[j:b + size])
+        i, j = a + size, b + size
+    return _put_together(pieces)
+
+
+def _put_together(pieces):
+    """Lists of words, each word with the space after it, as one text."""
+    out = ""
+    for piece in pieces:
+        text = "".join(piece)
+        if out and text and not out[-1].isspace():
+            out += " "
+        out += text
+    return out.strip()
+
+
+def _same_words(old, new):
+    """[(place in old, place in new, how many)] of the words both have, in
+    order."""
+    return [tuple(block) for block in difflib.SequenceMatcher(
+        None, old, new, autojunk=False).get_matching_blocks() if block.size]
+
+
+def _once(words):
+    """{run of ANCHOR_RUN words: its place}, for the runs that are there
+    exactly once."""
+    places = {}
+    for i in range(len(words) - ANCHOR_RUN + 1):
+        run = tuple(words[i:i + ANCHOR_RUN])
+        places[run] = -1 if run in places else i
+    return {run: i for run, i in places.items() if i >= 0}
+
+
+def _same_words_of_long_texts(old, new):
+    """The same as _same_words, for texts of any length: they are held
+    together at runs of words that each has exactly once, and what is
+    between two of those is compared word by word where it is short. []
+    without such runs."""
+    there = _once(new)
+    pairs = sorted((i, there[run]) for run, i in _once(old).items()
+                   if run in there)
+    # The longest series of them that is in the same order in both.
+    ends, last, before = [], [], {}
+    for i, j in pairs:
+        at = bisect.bisect_left(ends, j)
+        before[i, j] = last[at - 1] if at else None
+        if at == len(ends):
+            ends.append(j)
+            last.append((i, j))
+        else:
+            ends[at], last[at] = j, (i, j)
+    series, pair = [], last[-1] if last else None
+    while pair is not None:
+        series.append(pair)
+        pair = before[pair]
+    if not series:
+        return []
+    blocks, i, j = [], 0, 0
+    left = ALIGN_PIECES * ALIGN_WORDS * ALIGN_WORDS
+
+    def add(a, b, size):
+        if blocks and (blocks[-1][0] + blocks[-1][2],
+                       blocks[-1][1] + blocks[-1][2]) == (a, b):
+            a, b, before_it = blocks.pop()
+            size += before_it
+        blocks.append((a, b, size))
+    for a, b in series[::-1] + [(len(old), len(new))]:
+        cost = (a - i) * (b - j)
+        if (cost and cost <= left
+                and max(a - i, b - j) <= ALIGN_WORDS):
+            left -= cost
+            for x, y, size in _same_words(old[i:a], new[j:b]):
+                add(i + x, j + y, size)
+        if a < len(old) and b < len(new):
+            add(a, b, 1)
+        i, j = a + 1, b + 1
+    return blocks
 
 
 _LATER_MARKER_RE = re.compile(r"[ \t]*\[listening\]", re.IGNORECASE)

@@ -37,11 +37,18 @@ _KEY_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
 # an entry (usually a few seconds; the proxy gives a request 60).
 TRANSCRIPT_WAIT_SECONDS = 50
 
+# INTRODUCED CONSTANT: the characters one turn may bring, an entry's cap
+# (utils/node_split.NODE_CHAR_CAP), close to two hours of speech. Voice and
+# Text mode have no limit of their own beside the size of a request (2 MB).
+MAX_TURN_CHARS = 100_000
+
 CALL_OVER = ({"error": "This call is over. Start a new one.",
               "code": "call_over"}, 404)
 NOT_FOUND = ({"error": "Not found", "code": "not_found"}, 404)
 BUSY = ({"error": "Loore is still saving what you said before. "
                   "Please try again.", "code": "call_busy"}, 503)
+TOO_LONG = ({"error": "This is too long for one turn.",
+             "code": "text_too_long"}, 413)
 NO_SECRET = ({"error": "Loore can't listen right now. Please try again in "
                        "a moment.", "code": "transcription_unavailable"},
              503)
@@ -226,6 +233,8 @@ def _turn(call, state, key, data, received):
     text = data.get("text")
     text = text.strip() if isinstance(text, str) else ""
     recording = data.get("recording") is True
+    if len(text) > MAX_TURN_CHARS:
+        return TOO_LONG
     if not text and not recording:
         return {"error": "There are no words in this turn.",
                 "code": "empty"}, 400
@@ -547,6 +556,8 @@ def _end(call, state, data):
     user = _user()
     text = data.get("text")
     text = text.strip() if isinstance(text, str) else ""
+    if len(text) > MAX_TURN_CHARS:
+        return TOO_LONG
     try:
         parent_id = _id(data.get("parent_id"))
     except ValueError:
