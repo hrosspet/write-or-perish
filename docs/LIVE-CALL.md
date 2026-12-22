@@ -61,7 +61,9 @@ Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcrib
 - every secret is charged 30 seconds when it is given; the seconds reported later count towards them;
 - a turn is charged at least the time its new characters take to say, at 25 characters a second, and at most 3600 seconds;
 - at most 8 secrets in an hour for one account;
-- after 3 secrets in an hour whose call never reported a turn, an end or any seconds, no further one until the first of them is an hour old.
+- after 4 secrets in an hour whose call never reported any use (seconds of sound, an entry with words, or a recording), no further one until there is room again; the refusal says in how many minutes (`retry_after`, in seconds).
+
+What is left is an account whose page reports too little: accounts are approved one by one, and the number of secrets is limited, so that is accepted.
 
 ## Page
 

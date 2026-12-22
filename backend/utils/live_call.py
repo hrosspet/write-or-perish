@@ -55,13 +55,13 @@ LOCK_WAIT_SECONDS = 10
 # Transcription secrets. One opens a session of up to 60 minutes, and only
 # the page reports what it used, so (security review, 2026-12-22):
 # - at most MAX_SECRETS in SECRETS_WINDOW_SECONDS for one account;
-# - after MAX_UNREPORTED_SECRETS in that time whose call never reported a
-#   turn, an end or any use, no further one until the oldest has passed out
-#   of it;
+# - after MAX_UNREPORTED_SECRETS in that time whose call never reported any
+#   use (seconds of sound, words, or a recording), no further one until the
+#   oldest has passed out of it;
 # - each is charged SECRET_LEAST_SECONDS when it is given, and the seconds
 #   reported later count towards that (charge_transcription).
 MAX_SECRETS = 8
-MAX_UNREPORTED_SECRETS = 3
+MAX_UNREPORTED_SECRETS = 4
 SECRETS_WINDOW_SECONDS = 60 * 60
 SECRET_LEAST_SECONDS = 30
 # How long one may be used to open a connection: long enough for the
@@ -309,7 +309,12 @@ class WakeUps:
 
 class SecretRefused(Exception):
     """The account's secrets of this hour are used up (MAX_SECRETS, or
-    MAX_UNREPORTED_SECRETS nothing was reported on)."""
+    MAX_UNREPORTED_SECRETS nothing was reported on). ``wait``: the seconds
+    until there can be another."""
+
+    def __init__(self, wait):
+        super().__init__("too many transcription secrets")
+        self.wait = max(1, int(wait))
 
 
 class SecretUnavailable(Exception):
@@ -330,14 +335,20 @@ def _count_secret(call, now=None):
         pipe = r.pipeline()
         for key in (every, unreported):
             pipe.zremrangebyscore(key, "-inf", now - SECRETS_WINDOW_SECONDS)
-            pipe.zcard(key)
-        counts = pipe.execute()
-        return int(counts[1]), int(counts[3])
+            pipe.zrange(key, 0, -1, withscores=True)
+        found = pipe.execute()
+        return [score for _, score in found[1]], [
+            score for _, score in found[3]]
     counted = _quietly("counting secrets", count)
     if counted is None:
         raise SecretUnavailable()
-    if (counted[0] >= MAX_SECRETS or counted[1] >= MAX_UNREPORTED_SECRETS):
-        raise SecretRefused()
+    # Room again when the oldest one too many has passed out of the hour.
+    waits = [times[-most] + SECRETS_WINDOW_SECONDS - now
+             for times, most in zip(counted, (MAX_SECRETS,
+                                              MAX_UNREPORTED_SECRETS))
+             if len(times) >= most]
+    if waits:
+        raise SecretRefused(max(waits))
 
     def add(r):
         pipe = r.pipeline()
@@ -351,8 +362,9 @@ def _count_secret(call, now=None):
 
 
 def call_reported(call):
-    """The page of *call* told of a turn, an end or some use: the secrets
-    it was given count as reported on."""
+    """The page of *call* told of some use of it (seconds of sound, words,
+    or a recording that arrived): the secrets it was given count as
+    reported on. An end with nothing in it does not."""
     key = f"loore:call:unreported:{int(call.user_id)}"
 
     def forget(r):
@@ -437,6 +449,9 @@ def charge_transcription(call, seconds, new_chars=0):
     if not 0 <= seconds <= MAX_REPORTED_SECONDS:   # also NaN
         seconds = MAX_REPORTED_SECONDS if seconds > 0 else 0.0
     seconds = max(seconds, max(0, new_chars) / MAX_SPOKEN_CHARS_PER_SECOND)
+    if seconds <= 0:
+        return
+    call_reported(call)
     state = CallState(call)
     paid = min(state.seconds(), seconds)
     if paid:

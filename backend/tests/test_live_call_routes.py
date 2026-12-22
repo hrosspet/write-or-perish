@@ -226,20 +226,27 @@ class TestStart:
         clock[0] += 3601
         assert self._more(call_app, alice, call).status_code == 200
 
-    def test_three_secrets_nothing_was_reported_on(
+    def test_four_secrets_nothing_was_reported_on(
             self, call_app, alice, monkeypatch):
         clock = [1_800_000_000.0]
         monkeypatch.setattr(live_call.time, "time", lambda: clock[0])
-        for _ in range(3):
-            _start(call_app, alice)
+        for _ in range(4):
+            call = _start(call_app, alice)
+            # An end with nothing in it is no report.
+            assert _client(call_app, alice).post("/api/call/end", json={
+                "call_id": call["call_id"], "seconds": 0}).status_code == 200
             clock[0] += 60
         start = _client(call_app, alice).post
-        assert start("/api/call/start", json={}).status_code == 429
-        clock[0] += 3600 - 180 + 1
+        refused = start("/api/call/start", json={})
+        assert refused.status_code == 429
+        assert "You can call again in 56 minutes." in (
+            refused.get_json()["error"])
+        assert refused.get_json()["retry_after"] == 3600 - 240
+        clock[0] += 3600 - 240 + 1
         assert start("/api/call/start", json={}).status_code == 200
 
     def test_a_turn_reports_on_its_calls_secrets(self, call_app, alice):
-        calls = [_start(call_app, alice) for _ in range(3)]
+        calls = [_start(call_app, alice) for _ in range(4)]
         _said(call_app, alice, calls[1], "Hello.")
         assert self._more(call_app, alice, calls[1]).status_code == 200
         assert self._more(call_app, alice, calls[1]).status_code == 429

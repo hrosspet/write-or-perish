@@ -44,9 +44,14 @@ BUSY = ({"error": "Loore is still saving what you said before. "
 NO_SECRET = ({"error": "Loore can't listen right now. Please try again in "
                        "a moment.", "code": "transcription_unavailable"},
              503)
-TOO_MANY_SECRETS = (
-    {"error": "Too many calls were started in the last hour. Please try "
-              "again later.", "code": "too_many_secrets"}, 429)
+
+
+def _too_many_secrets(wait):
+    minutes = max(1, -(-wait // 60))
+    return {"error": "Too many calls were started in the last hour. You can "
+                     f"call again in {minutes} "
+                     f"minute{'' if minutes == 1 else 's'}.",
+            "code": "too_many_secrets", "retry_after": wait}, 429
 
 
 def callers_only(view):
@@ -137,8 +142,8 @@ def _secret(call):
     try:
         with one_at_a_time(call.user_id):
             return new_secret(call), None
-    except SecretRefused:
-        return None, TOO_MANY_SECRETS
+    except SecretRefused as e:
+        return None, _too_many_secrets(e.wait)
     except SecretUnavailable:
         return None, NO_SECRET
     except CallBusy:
@@ -203,8 +208,6 @@ def _once(call, data, act):
             answer = state.answer(key)
             if answer is None:
                 answer = act(state, key)
-                if answer[1] not in (400, 404):
-                    call_reported(call)
                 state.remember_answer(key, *answer)
             return _say(answer)
     except CallBusy:
@@ -376,6 +379,7 @@ def entry_audio(entry_id):
     quiet_update(entry_id, audio_original_url=url,
                  audio_mime_type=file.mimetype)
     db.session.commit()
+    call_reported(call)
     if not transcribe:
         return jsonify({"entry_id": entry_id})
     refused = _transcribe(call, entry_id, url, file, seconds[0])

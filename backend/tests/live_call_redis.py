@@ -68,10 +68,11 @@ class CallRedis(FakeRedis):
     def zcard(self, key):
         return len(self.sets.get(key, {}))
 
-    def zrange(self, key, first, last):
+    def zrange(self, key, first, last, withscores=False):
         assert (first, last) == (0, -1)
         members = sorted(self.sets.get(key, {}).items(), key=lambda m: m[1])
-        return [m.encode() for m, _ in members]
+        return [(m.encode(), score) if withscores else m.encode()
+                for m, score in members]
 
     def zrem(self, key, *members):
         for member in members:
