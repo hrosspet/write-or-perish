@@ -37,6 +37,27 @@ describe('the line', () => {
     expect(wave.at(now() - 5000).who).toBe(null);
   });
 
+  test('a quiet microphone: the person comes slowly to the height of Loore\'s voice, not their room', () => {
+    const at = (height) => {
+      time += FRAME_MS;
+      wave.frame(Int16Array.from({ length: FRAME }, (_, i) => (i % 2 ? 1 : -1) * height * 32768), FRAME_MS);
+      return Math.abs(wave.at(now()).value);
+    };
+    wave.voice(true);
+    let height;
+    for (let i = 0; i < 100; i += 1) height = at(0.1);
+    expect(height).toBeCloseTo(0.19, 2);
+    // Not more than four times, and not at once.
+    expect(at(0.01)).toBeLessThan(0.03);
+    for (let i = 0; i < 500; i += 1) height = at(0.01);
+    expect(height).toBeCloseTo(0.04, 2);
+    // A loud one stays as it is.
+    for (let i = 0; i < 500; i += 1) height = at(0.6);
+    expect(height).toBeCloseTo(0.6, 2);
+    wave.voice(false);
+    expect(at(0.01)).toBe(0);
+  });
+
   test('shows Loore from what the loudspeaker gets, with nothing left out between two looks', () => {
     let volume = 0.5;
     wave.listenTo({

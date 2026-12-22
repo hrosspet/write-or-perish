@@ -4,6 +4,7 @@
 // sample of that time, as sound swings. Nothing is drawn here (CallLine.js).
 
 export const POINT_MS = 20;
+const SILENT = 0.002; // below this Loore's voice is silent
 const POINTS = 1024; // 20 s: more than the widest screen shows
 
 // The highest sample of a stretch, or the lowest, between -1 and 1.
@@ -17,6 +18,29 @@ export function peakOf(samples, from, to, highest, scale = 1) {
 
 const isHigh = (moment) => moment % 2 === 0;
 
+// INTRODUCED HEURISTICS. A microphone may hear the person much more quietly
+// than Loore's voice is made. Their part of the line is drawn up to this many
+// times higher, so that both come to about the same height; never lower.
+const HIGHEST_GAIN = 4;
+// About the last 1.5 s of a voice decide, so that it changes slowly.
+const LEVEL_POINTS = 1500 / POINT_MS;
+// How high Loore's voice stands before it was heard (the average of its
+// points, as measured with a synthetic voice).
+const USUAL_LEVEL = 0.19;
+
+// The average height of a voice's points.
+function createLevel() {
+  let level = null;
+  let count = 0;
+  return {
+    add(value) {
+      count = Math.min(LEVEL_POINTS, count + 1);
+      level = (level ?? 0) + (Math.abs(value) - (level ?? 0)) / count;
+    },
+    get value() { return level; },
+  };
+}
+
 export function createWave({ clock = () => performance.now() } = {}) {
   const you = new Float32Array(POINTS);
   const loore = new Float32Array(POINTS);
@@ -28,6 +52,11 @@ export function createWave({ clock = () => performance.now() } = {}) {
   let drawn = null; // up to where Loore's sound was looked at
   let analyser = null;
   let look = null;
+  const yourLevel = createLevel();
+  const looresLevel = createLevel();
+
+  const gain = () => Math.min(HIGHEST_GAIN, Math.max(
+    1, (looresLevel.value ?? USUAL_LEVEL) / (yourLevel.value || USUAL_LEVEL)));
 
   const moment = (time) => Math.floor(time / POINT_MS);
 
@@ -46,9 +75,11 @@ export function createWave({ clock = () => performance.now() } = {}) {
       for (let i = 0; i < count; i += 1) {
         const at = moment(youTime) - count + 1 + i;
         const slot = ((at % POINTS) + POINTS) % POINTS;
-        you[slot] = peakOf(
+        const peak = peakOf(
           samples, Math.floor(i * each), Math.floor((i + 1) * each), isHigh(at), 1 / 32768,
         );
+        if (voice) yourLevel.add(peak);
+        you[slot] = Math.max(-1, Math.min(1, peak * gain()));
         speaks[slot] = voice ? 1 : 0;
         youAt[slot] = at;
       }
@@ -75,6 +106,7 @@ export function createWave({ clock = () => performance.now() } = {}) {
           const slot = at % POINTS;
           loore[slot] = peakOf(look, Math.floor(end - each), Math.floor(end), isHigh(at));
           looreAt[slot] = at;
+          if (Math.abs(loore[slot]) > SILENT) looresLevel.add(loore[slot]);
         }
       }
       drawn = now;
@@ -84,7 +116,7 @@ export function createWave({ clock = () => performance.now() } = {}) {
     at(when) {
       const slot = ((when % POINTS) + POINTS) % POINTS;
       if (youAt[slot] === when && speaks[slot]) return { who: 'you', value: you[slot] };
-      if (looreAt[slot] === when && Math.abs(loore[slot]) > 0.002) {
+      if (looreAt[slot] === when && Math.abs(loore[slot]) > SILENT) {
         return { who: 'loore', value: loore[slot] };
       }
       return { who: null, value: 0 };
