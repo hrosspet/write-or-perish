@@ -11,6 +11,7 @@ import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import { freePeriodNotStarted } from "../utils/freePeriod";
+import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
@@ -97,6 +98,9 @@ function NavBar() {
   const reflectionPath = held
     ? ((user.free_period.paths || {}).reflection || null) : null;
   const isAboutPage = aboutPaths.includes(currentPath);
+  // Pricing stands among the about pages once the Beta is open (Peter,
+  // 2026-12-22); before that the address leads nowhere (routes/pricing).
+  const betaOpen = useBetaWording();
   // The References list or one reference's page.
   const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
 
@@ -271,6 +275,11 @@ function NavBar() {
               <Link to="/how-to" style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                 How To
               </Link>
+              {betaOpen && (
+                <Link to="/pricing" style={{ ...dropdownItemStyle, color: "var(--text-muted)" }}>
+                  Pricing
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -567,6 +576,11 @@ function NavBar() {
                 <Link to="/how-to" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                   How To
                 </Link>
+                {betaOpen && (
+                  <Link to="/pricing" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: "var(--text-muted)" }}>
+                    Pricing
+                  </Link>
+                )}
 
                 <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                 <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}

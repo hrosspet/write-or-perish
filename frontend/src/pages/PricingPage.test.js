@@ -428,8 +428,7 @@ test('the Reduced card: built as the others, with its amount, a checklist and a 
   expect(card).toHaveTextContent('plus tax where it applies');
   const items = within(screen.getByTestId('pricing-list-reduced')).getAllByRole('listitem');
   expect(items.map((li) => li.textContent)).toEqual([
-    'Loore exists to help people find and realise their own potential',
-    'That should not depend on what you can afford',
+    'Loore exists to help people find and realise their own potential, and that should not depend on what you can afford',
     'If the Standard price is too much for you, write to us for a code',
     'No proof needed',
   ]);
@@ -455,7 +454,7 @@ test('the Reduced card from a server without its amount: no amount row', async (
   const card = screen.getByRole('region', { name: 'Reduced' });
   expect(screen.queryByTestId('pricing-price-reduced')).toBeNull();
   expect(card).not.toHaveTextContent('plus tax');
-  expect(within(card).getAllByRole('listitem')).toHaveLength(4);
+  expect(within(card).getAllByRole('listitem')).toHaveLength(3);
 });
 
 test('the Reduced card without a contact address: plain words, no link', async () => {
