@@ -1019,9 +1019,10 @@ change.
 A call's replies run in the interactive worker, one slot for each reply
 while it is written and spoken. With three slots a third person calling at
 the same time as two others, or as anybody's voice or text reply, waits for
-a slot before a word is written (`queue` in `GET /api/call/timing`). Before
-opening calls to more than a few people, raise the interactive worker's
-concurrency (see "Celery queue split").
+a slot before a word is written (`queue` in `GET /api/call/timing`).
+Raising the interactive worker's concurrency (see "Celery queue split") is a
+condition for giving calls to anybody but the admins: in a test five calls on
+three slots delayed 4 to 5 of 16 replies of other people, by up to 5.9 s.
 
 ## Limits on emails to typed-in addresses
 

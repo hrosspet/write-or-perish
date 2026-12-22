@@ -18,12 +18,13 @@ from backend.tests.test_live_streaming import (  # noqa: F401 (fixtures)
     _FakeAudio, _LiveProvider, _Tool, _chunks, live, voice,
 )
 from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
-    _FakeSelf, _build_chain, _db, _fresh, _llm_task_mod, _resp, app,
+    _FakeSelf, _build_chain, _db, _fresh, _llm_task_mod, _mk_user, _resp, app,
 )
 from backend.models import (
     APICostLog, Draft, Node, NodeContextArtifact, TTSChunk, UserTodo,
 )
-from backend.utils import live_call, live_call_reply, tts_stream
+from backend.utils import (
+    live_call, live_call_reply, live_call_stream, tts_stream)
 from backend.utils.live_call_reply import CallStopped
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, SILENCE_LINE, call_note)
@@ -344,6 +345,24 @@ class TestWhatTheModelReads:
         # Only what the model is sent has it.
         assert _fresh(reply.id).get_content() == LONG
 
+    def test_nobody_elses_model_reads_where_they_spoke(self, call):
+        """The reply is public later; another person asks under it."""
+        alice, entry, reply = _turn()
+        reply.set_content(LONG)
+        reply.llm_task_status = "completed"
+        reply.heard_chars = 45
+        entry.privacy_level = reply.privacy_level = "public"
+        bob = _mk_user("bob", approved=True)
+        _db.session.commit()
+        second, llm = _next_turn(bob, _fresh(reply.id))
+        _Provider.reset([(["Yes."], _resp("Yes."))])
+        _llm_task_mod.generate_llm_response(
+            _FakeSelf(), second.id, llm.id, "gpt-5", bob.id,
+            source_mode="voice")
+        read = json.dumps(_Provider.sent[-1]["messages"])
+        assert "the week was heavy" in read
+        assert "began to speak" not in read
+
 
 # ── Stopping ─────────────────────────────────────────────────────────────
 
@@ -564,6 +583,131 @@ class TestLookingSomethingUp:
         assert node.continuation_node_id is None and node.heard_chars == 4
         assert Node.query.filter_by(parent_id=reply.id).count() == 0
 
+    @pytest.mark.parametrize("steps", [1, 2])
+    def test_the_next_words_came_before_the_stop(self, call, steps):
+        """The page's stop failed and is sent again after the next turn:
+        no step stays unfinished, and the words stand where they would
+        have stood, not under a reply that never had a word."""
+        alice, entry, reply = _turn()
+        last = reply
+        if steps == 2:
+            last = _next_turn(alice, reply)[1]
+            last.parent_id = reply.id
+            reply.set_content("Let me look.")
+            reply.llm_task_status = "completed"
+            reply.continuation_node_id = last.id
+        last.llm_task_status = "processing"
+        _db.session.commit()
+        words, _ = _next_turn(alice, _fresh(last.id), "And another thing.")
+        words_id, last_id, at = words.id, last.id, words.updated_at
+        tip = live_call.stop_reply(reply.id, alice.id, 5)
+        assert Node.query.filter(
+            Node.id.in_([reply.id, last_id]),
+            Node.llm_task_status == "processing").count() == 0
+        assert tip == _fresh(words_id).parent_id == (
+            reply.id if steps == 2 else entry.id)
+        assert _fresh(words_id).updated_at == at
+        if steps == 2:
+            assert _fresh(reply.id).continuation_node_id is None
+            assert _fresh(reply.id).heard_chars == 5
+        # The task that answers those words may have read this row: it is
+        # marked, and goes with the daily clean-up, not under that task.
+        assert _fresh(last_id).deleted_at is not None
+        assert live_call.outcome_of(last_id, alice.id) is None
+
+    def test_another_persons_words_stay_where_they_are(self, call):
+        alice, entry, reply = _turn()
+        bob = _mk_user("bob", approved=True)
+        _db.session.commit()
+        theirs, _ = _next_turn(bob, _fresh(reply.id), "Mine.")
+        assert live_call.stop_reply(reply.id, alice.id, 0) == entry.id
+        assert _fresh(theirs.id).parent_id == reply.id
+        node = _fresh(reply.id)
+        assert node.llm_task_status == "cancelled" and not node.deleted_at
+
+    def test_the_second_step_fails(self, call):
+        """The first was spoken: the next words go under it, and the model
+        never reads the unwritten step's text as its own."""
+        alice, entry, reply = _turn()
+        _Provider.reset([
+            (["Let me look.", _Tool("read_artifact")], LOOK),
+            ([RuntimeError("closed")], None)])
+        with pytest.raises(RuntimeError):
+            _run(entry, reply, alice)
+        failed = _fresh(_fresh(reply.id).continuation_node_id)
+        assert failed.llm_task_status == "failed"
+        assert failed.get_content() == PENDING == live_call.PENDING_REPLY
+        name, data, _ = live_call_stream.ReplyView(
+            reply.id, alice.id).look()[-1]
+        assert (name, data["parent_id"]) == ("failed", reply.id)
+        # Whichever step the page names.
+        for named in (reply.id, failed.id):
+            place, known = live_call.alive_place(named, alice.id)
+            assert (place.id, known) == (reply.id, True)
+        assert live_call.stop_reply(reply.id, alice.id, 4) == reply.id
+        second, llm = _next_turn(alice, _fresh(reply.id))
+        _Provider.reset([(["Yes."], _resp("Yes."))])
+        _run(second, llm, alice, started=entry.created_at)
+        read = json.dumps(_Provider.sent[-1]["messages"])
+        assert "Let me look." in read and "pending" not in read
+
+    def test_nothing_of_it_was_ever_written(self, call):
+        alice, entry, reply = _turn()
+        _Provider.reset([([RuntimeError("closed")], None)])
+        with pytest.raises(RuntimeError):
+            _run(entry, reply, alice)
+        assert _fresh(reply.id).llm_task_status == "failed"
+        assert live_call.alive_place(reply.id, alice.id)[0].id == entry.id
+        # A reply that has words goes on being the place, whatever it is.
+        node = _fresh(reply.id)
+        node.set_content("Half an answer.")
+        _db.session.commit()
+        assert live_call.alive_place(reply.id, alice.id)[0].id == reply.id
+
+
+class TestPaid:
+    """A model call that ended by itself has one cost row, whatever
+    becomes of the reply before that row is written."""
+
+    @pytest.mark.parametrize("change", ["stop", "remove"])
+    @pytest.mark.parametrize("last", [True, False])
+    def test_stopped_as_the_model_ends(self, call, monkeypatch, change,
+                                       last):
+        from backend.utils.llm_stream import ReplyStream
+        alice, entry, reply = _turn()
+        real = ReplyStream.finish
+
+        def finish(stream):
+            if last:
+                real(stream)
+            if change == "stop":
+                live_call.stop_reply(reply.id, alice.id, 0)
+            else:
+                live_call.remove_reply(reply.id, alice.id)
+                _db.session.commit()
+            if not last:
+                real(stream)
+        monkeypatch.setattr(ReplyStream, "finish", finish)
+        _Provider.reset([([LONG[:20], LONG[20:]], _resp(LONG))])
+        _run(entry, reply, alice)
+        assert len(_costs()) == 1
+
+    def test_nothing_but_thoughts(self, call):
+        alice, entry, reply = _turn()
+        _Provider.reset([([], dict(_resp(""), truncated=True))])
+        with pytest.raises(Exception):
+            _run(entry, reply, alice)
+        assert _fresh(reply.id).llm_task_status == "failed"
+        assert len(_costs()) == 1
+
+    def test_a_usual_reply_pays_once(self, call):
+        alice, entry, reply = _turn()
+        _Provider.reset([
+            (["Let me look.", _Tool("read_artifact")], LOOK),
+            (["The plumber."], _resp("The plumber."))])
+        _run(entry, reply, alice)
+        assert len(_costs()) == 2
+
 
 # ── [listening] ──────────────────────────────────────────────────────────
 
@@ -662,6 +806,7 @@ class TestTheThread:
         reply.reply_id, reply.user_id, reply.model_id = 1, 2, "m"
         reply._app = Flask("threads")
         reply._stopped, reply._looked, reply._calls = False, 0.0, []
+        reply.unpaid = None
         reply.prompt_chars = 4000
         reply.charged = []
 

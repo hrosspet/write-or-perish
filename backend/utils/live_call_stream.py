@@ -13,7 +13,8 @@ from backend.models import TTSChunk
 from backend.utils import voice_timing
 from backend.utils.encryption import decrypt_content
 from backend.utils.live_call import (
-    RUNNING, WakeUps, outcome_of, reply_nodes, reply_text, step_text,
+    RUNNING, WakeUps, outcome_of, place_after, reply_nodes, reply_text,
+    step_text,
 )
 
 LONGEST_WAIT = 1.0
@@ -80,14 +81,14 @@ class ReplyView:
         if last.llm_task_status == "failed":
             self.over = True
             return [("failed", {"error": last.llm_task_error or FAILED_TEXT,
-                                "parent_id": last.id}, None)]
+                                "parent_id": place_after(nodes)}, None)]
         if (last.llm_task_status in RUNNING
                 or last.continuation_node_id is not None
                 or any(n.tts_task_status in RUNNING for n in nodes)):
             return []
         self.over = True
         return [("done", {
-            "text": text, "parent_id": last.id,
+            "text": text, "parent_id": place_after(nodes),
             "speech": all(n.tts_task_status == "completed" for n in nodes),
         }, None)]
 

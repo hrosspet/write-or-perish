@@ -17,7 +17,7 @@ from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
     call_reported, charge_transcription, is_call_reply, live_call_allowed,
     new_call, new_secret, one_at_a_time, outcome_of, quiet_update,
-    read_call, stop_reply,
+    read_call, reply_nodes, stop_reply, was_said,
 )
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
@@ -246,6 +246,12 @@ def _turn(call, state, key, data, received):
     # The same request once more after its entry was written: that entry.
     written = state.get(f"e:{key}") if key else None
     entry = call_entry(int(written), call) if written else None
+    if entry is not None and not recording:
+        # And its reply, when only the note of it is missing.
+        started = reply_under(entry, call)
+        if started is not None:
+            state.put(entry=entry.id, reply=started)
+            return {"entry_id": entry.id, "reply_id": started}, 200
     if entry is None:
         entry, refused = _write(
             call, user, text or WAITING_FOR_RECORDING, parent_id, replaces,
@@ -571,7 +577,8 @@ def _end(call, state, data):
     # whose answer never came): the entry that is there.
     newest = state.newest()[0]
     known = call_entry(newest, call) if newest else None
-    if (known is not None and known.get_content() == text
+    if (known is not None
+            and (known.get_content() == text or was_said(known, text))
             and _is_under(known, parent_id, user.id)):
         return {"entry_id": known.id}, 200
     entry, refused = _write(call, user, text, parent_id, None,
@@ -587,11 +594,15 @@ def _end(call, state, data):
 
 def _is_under(entry, parent_id, user_id):
     """Whether *entry* was written for a request that named *parent_id*:
-    directly under that place, or under the Voice prompt put there."""
+    directly under that place, or under the Voice prompt put there. A
+    reply may have failed since: any step of it."""
     place = (alive_place(parent_id, user_id)[0]
              if parent_id is not None else None)
-    place = place.id if place is not None else None
+    places = {place.id if place is not None else None}
+    if parent_id is not None:
+        places |= {node.id for node in reply_nodes(parent_id, user_id)}
     above = db.session.get(Node, entry.parent_id) if entry.parent_id else None
     return above is not None and (
-        above.id == place
-        or (above.get_prompt_key() is not None and above.parent_id == place))
+        above.id in places
+        or (above.get_prompt_key() is not None
+            and above.parent_id in places))

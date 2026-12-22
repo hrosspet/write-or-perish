@@ -283,6 +283,10 @@ class CallReply:
         self.text_write_seconds = TEXT_WRITE_SECONDS
         # Set before each model call, for the cost of one that is stopped.
         self.prompt_chars = None
+        # The result of a model call that ended by itself, until its usual
+        # cost row is written. A reply that is stopped before that is
+        # charged by clean_up.
+        self.unpaid = None
         # The reply's nodes this task writes, in order.
         self.steps = [llm_node.id]
         self._marker = get_tool_meta_entry(llm_node, CALL_MARKER)
@@ -422,6 +426,7 @@ class CallReply:
                 db.session.rollback()
                 self._charge(None, listener.usage)
                 raise
+            self.unpaid = result
             reply.finish()
             return result
 
@@ -439,8 +444,10 @@ class CallReply:
                 except queue.Empty:
                     continue
                 if kind == "done":
-                    # From here the task pays (its usual cost row).
+                    # From here the task pays: its usual cost row, or
+                    # clean_up when the reply is stopped before that.
                     running = None
+                    self.unpaid = value
                     reply.finish()
                     return value
                 if kind == "error":
@@ -519,6 +526,10 @@ class CallReply:
         """The task's last act, after the speech thread has stopped or was
         told to: removed nodes go, with their sound; an interrupted reply
         whose sound was not finished keeps none of it."""
+        if self.unpaid is not None:
+            db.session.rollback()
+            self._charge(self.unpaid, None)
+            self.unpaid = None
         try:
             db.session.rollback()
             db.session.expire_all()

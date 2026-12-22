@@ -16,8 +16,8 @@ from backend.extensions import db
 from backend.models import Node
 from backend.utils import voice_timing
 from backend.utils.live_call import (
-    CALL_MARKER, alive_place, call_key, call_of_reply, remove_reply,
-    replace_text,
+    CALL_MARKER, alive_place, call_key, call_of_reply, remember_words,
+    remove_reply, replace_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -145,6 +145,7 @@ def new_entry(call, user, text, parent):
     db.session.add(entry)
     db.session.flush()
     split_node_into_chain(entry)
+    remember_words(entry.id, text)
     return entry
 
 
@@ -169,7 +170,8 @@ def go_on_with(entry, call, user, text, recording=False):
     was said is never lost.
 
     Where words came from a recording, or will (*recording*), the page may
-    not know all of them, or none: what the entry says stays."""
+    not know all of them, or none: what the entry says stays. So does what
+    the person has made of it in another window (live_call.words_now)."""
     from backend.utils.node_deletion import lock_node
     entry_id, parent_id = entry.id, entry.parent_id
     free, reply_id = _replaceable_reply(entry, call)
@@ -180,9 +182,9 @@ def go_on_with(entry, call, user, text, recording=False):
         if (locked is not None and locked.deleted_at is None
                 and _replaceable_reply(locked, call) == (True, None)):
             from backend.utils.node_split import split_node_into_chain
-            if recording or locked.transcription_status is not None:
-                text = _with_earlier_words(locked, text)
-            old = replace_text(locked, text, dek=call_key(call))
+            old = replace_text(
+                locked, text, dek=call_key(call),
+                join=recording or locked.transcription_status is not None)
             split_node_into_chain(locked)
             return locked, len(old)
         db.session.rollback()
@@ -191,14 +193,6 @@ def go_on_with(entry, call, user, text, recording=False):
     parent = (alive_place(parent_id, user.id)[0]
               if parent_id is not None else None)
     return new_entry(call, user, text, parent), 0
-
-
-def _with_earlier_words(entry, text):
-    from backend.utils.live_call_text import joined_words
-    old = entry.get_content() or ""
-    return joined_words("" if old == WAITING_FOR_RECORDING else old,
-                        "" if text == WAITING_FOR_RECORDING else text
-                        ) or WAITING_FOR_RECORDING
 
 
 # ── The reply ────────────────────────────────────────────────────────────

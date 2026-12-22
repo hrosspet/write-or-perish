@@ -418,6 +418,28 @@ class TestTurn:
                      key="a1").status_code == 200
         assert [n.get_content() for n in _mine(alice)] == ["Once."]
 
+    def test_the_reply_was_started_and_not_noted(
+            self, call_app, alice, task_mod, monkeypatch):  # noqa: F811
+        """The web process died between the two: no second, paid reply."""
+        call = _start(call_app, alice)
+        real = live_call.CallState.put
+
+        def put(state, **fields):
+            if fields.get("reply"):
+                raise SystemExit("killed")
+            return real(state, **fields)
+        with monkeypatch.context() as killed:
+            killed.setattr(live_call.CallState, "put", put)
+            with pytest.raises(SystemExit):
+                _turn(call_app, alice, call, "Hello.", key="k1")
+        reply, = Node.query.filter_by(node_type="llm")
+        queued = task_mod.generate_llm_response.apply_async.call_count
+        entry, again = _said(call_app, alice, call, "Hello.", key="k1")
+        assert again.id == reply.id and reply.parent_id == entry.id
+        assert Node.query.filter_by(node_type="llm").count() == 1
+        assert (task_mod.generate_llm_response.apply_async.call_count
+                == queued)
+
     def test_no_words(self, call_app, alice):
         call = _start(call_app, alice)
         assert _turn(call_app, alice, call, "  ").status_code == 400
@@ -563,6 +585,134 @@ class TestReplaces:
         assert new.id != entry.id and new.get_content() == "One. Two."
 
 
+class TestTheirEdit:
+    """The entry was edited in another window while the call goes on."""
+    EDITED = "I slept badly, again.\n\n- the moon"
+
+    def _edit(self, entry, text):
+        """As the edit form saves it (routes/nodes.update_node)."""
+        version = NodeVersion(node_id=entry.id)
+        version.set_content(entry.get_content())
+        _db.session.add(version)
+        entry.set_content(text)
+        _db.session.commit()
+
+    def test_stays_and_the_new_words_follow(self, call_app, alice):
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "I slept badly.")
+        self._edit(entry, self.EDITED)
+        again, reply = _said(
+            call_app, alice, call, "I slept badly. The moon was up.",
+            replaces=entry.id)
+        assert again.id == entry.id and reply.parent_id == entry.id
+        assert again.get_content() == f"{self.EDITED}\n\nThe moon was up."
+        # They go on: the page still sends all that was said.
+        said = "I slept badly. The moon was up. So I read."
+        _said(call_app, alice, call, said, replaces=entry.id)
+        whole = f"{self.EDITED}\n\nThe moon was up.\n\nSo I read."
+        assert _db.session.get(Node, entry.id).get_content() == whole
+        # What was said is kept beside it, and nothing is there twice.
+        assert said in [v.get_content() for v in NodeVersion.query]
+        _said(call_app, alice, call, said, replaces=entry.id, silent=True)
+        assert _db.session.get(Node, entry.id).get_content() == whole
+        # And edited once more.
+        self._edit(_db.session.get(Node, entry.id), "Moon.")
+        _said(call_app, alice, call, said + " Then I slept.",
+              replaces=entry.id)
+        assert _db.session.get(Node, entry.id).get_content() == (
+            "Moon. Then I slept.")
+
+    def test_the_end_of_the_call_saves_nothing_twice(self, call_app, alice):
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "I slept badly.")
+        self._edit(entry, self.EDITED)
+        body = _client(call_app, alice).post("/api/call/end", json={
+            "call_id": call["call_id"], "text": "I slept badly.",
+            "parent_id": call["parent_id"]}).get_json()
+        assert body == {"entry_id": entry.id}
+        assert len(_mine(alice)) == 1
+
+    @pytest.mark.parametrize("words", ["", "I slept badly."])
+    def test_a_transcript_comes_after_it(self, call_app, alice, words):
+        """The words come from the recording, and the edit came first."""
+        call = _start(call_app, alice)
+        entry_id = _turn(call_app, alice, call, words,
+                         recording=True).get_json()["entry_id"]
+        entry = _db.session.get(Node, entry_id)
+        self._edit(entry, "A bad night.")
+        text = live_call.heard_words(entry, "I slept badly. So I read.")
+        assert text == "A bad night. " + (
+            "So I read." if words else "I slept badly. So I read.")
+        # Nothing understood: the edit alone.
+        assert live_call.heard_words(entry, "") == "A bad night."
+
+    def test_no_edit(self, call_app, alice):
+        """Heard differently is no edit: the page's words replace it."""
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "I slipped badly.")
+        _said(call_app, alice, call, "I slept badly. So I read.",
+              replaces=entry.id)
+        assert _db.session.get(Node, entry.id).get_content() == (
+            "I slept badly. So I read.")
+        assert not any("slept" in value for value in call_app.redis.every)
+
+
+class TestWithoutRedis:
+    """Redis can't be reached: no reply then, but nothing said is lost."""
+
+    @pytest.fixture
+    def tries(self, call_app, monkeypatch, task_mod):  # noqa: F811
+        from redis.exceptions import ConnectionError
+        tries = []
+
+        def refuse(name):
+            def command(*args, **kwargs):
+                tries.append(name)
+                raise ConnectionError("no route")
+            return command
+        fake = types.SimpleNamespace(**{name: refuse(name) for name in (
+            "get", "set", "hget", "hset", "expire", "eval", "publish",
+            "zrange", "zrem", "pipeline", "pubsub")})
+        from backend.utils import run_locks
+
+        def away():
+            monkeypatch.setattr(run_locks, "_client", lambda: fake)
+            monkeypatch.setattr(
+                task_mod.generate_llm_response.apply_async, "side_effect",
+                ConnectionError("no broker"))
+            return tries
+        return away
+
+    def test_a_turn_and_an_end_are_saved(self, call_app, alice, tries):
+        call = _start(call_app, alice)
+        first, _ = _said(call_app, alice, call, "I slept badly.")
+        tried = tries()
+        entry, reply = _said(call_app, alice, call,
+                             "I slept badly. So I read.", replaces=first.id)
+        assert entry.id == first.id
+        assert entry.get_content() == "I slept badly. So I read."
+        assert reply.llm_task_status == "failed"
+        body = _client(call_app, alice).post("/api/call/end", json={
+            "call_id": call["call_id"], "text": "One more thing.",
+            "parent_id": entry.id}).get_json()
+        last = _db.session.get(Node, body["entry_id"])
+        assert last.get_content() == "One more thing."
+        # A Redis out of reach is asked once, not at every step.
+        assert len(tried) <= 2
+
+    def test_an_edit_is_not_lost_either(self, call_app, alice, tries):
+        """Nobody knows what the call wrote last: both stay."""
+        call = _start(call_app, alice)
+        entry, _ = _said(call_app, alice, call, "I slept badly.")
+        entry.set_content("A bad night.")
+        _db.session.commit()
+        tries()
+        _said(call_app, alice, call, "I slept badly. So I read.",
+              replaces=entry.id)
+        assert _db.session.get(Node, entry.id).get_content() == (
+            "A bad night. I slept badly. So I read.")
+
+
 # ── Speaking over a reply ────────────────────────────────────────────────
 
 class TestStop:
@@ -673,12 +823,18 @@ class TestReplyStream:
 
     def test_a_reply_that_failed(self, call_app, alice):
         reply = self._reply(call_app, alice)
+        reply.set_content(live_call.PENDING_REPLY)
         reply.llm_task_status = "failed"
         reply.llm_task_error = "Not today."
         _db.session.commit()
+        # It never had a word: the next ones go under what it was to answer.
+        entry_id = reply.parent_id
         assert _events(_client(call_app, alice).get(
             f"/api/call/reply/{reply.id}")) == [
-                ("failed", {"error": "Not today.", "parent_id": reply.id})]
+                ("failed", {"error": "Not today.", "parent_id": entry_id})]
+        call = {**_start(call_app, alice), "parent_id": reply.id}
+        entry, _ = _said(call_app, alice, call, "Then something else.")
+        assert entry.parent_id == entry_id
 
     def test_listening(self, call_app, alice):
         reply = self._reply(call_app, alice)

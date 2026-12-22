@@ -21,7 +21,8 @@ from backend.utils import encryption, live_call_reply, live_call_turns
 from backend.utils.live_call import Call
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, ListeningGate, call_note, heard_value,
-    joined_words, nearest_sentence_end, with_heard_line, without_marker)
+    joined_words, nearest_sentence_end, new_words, with_heard_line,
+    without_marker)
 
 TEXT = "One is here. Two follows it. Three ends."
 
@@ -116,6 +117,83 @@ class TestJoinedWords:
     ])
     def test_nothing_said_before_disappears(self, before, heard, text):
         assert joined_words(before, heard) == text
+
+    @pytest.mark.parametrize("before, heard, text", [
+        # The last sentence was left out, and as much is new.
+        (BEFORE + " The dog barked loudly.", BEFORE + " So I left early.",
+         BEFORE + " The dog barked loudly. So I left early."),
+        # The new sentence begins as the lost one.
+        (BEFORE + " I went to the shop.", BEFORE + " I went to the doctor.",
+         BEFORE + " I went to the shop. I went to the doctor."),
+        (BEFORE + " I am tired. No.", BEFORE + " I don't know. Maybe.",
+         BEFORE + " I am tired. No. I don't know. Maybe."),
+        # One short word, at the start, in the middle, at the end.
+        ("No. Yes. " + BEFORE, "No. " + BEFORE + " Low.",
+         "No. Yes. " + BEFORE + " Low."),
+        (BEFORE + " Yes. The water was so low.",
+         BEFORE + " The water was so low.",
+         BEFORE + " Yes. The water was so low."),
+        (BEFORE + " No.", BEFORE + " Now we go.",
+         BEFORE + " No. Now we go."),
+        # Heard differently at the same place: once.
+        (BEFORE + " And two more stones.",
+         "I was at the liver this morning. It was cold. And 2 more stones. "
+         "Yes.",
+         "I was at the liver this morning. It was cold. And 2 more stones. "
+         "Yes."),
+    ])
+    def test_a_lost_sentence_and_a_new_one(self, before, heard, text):
+        assert joined_words(before, heard) == text
+
+    def test_whatever_is_left_out(self):
+        """Any sentences of the first are missing from the second, and any
+        new ones follow: each is in the text, whole."""
+        import random
+        rng = random.Random(5)
+        every = [
+            "It was cold outside.", "The dog barked loudly.",
+            "I was at the river this morning.", "No.", "Yes.", "Maybe.",
+            "And then I went home.", "She said she would call me.",
+            "I don't know what to do about it.", "The water was so low.",
+            "It was a good day.", "It was a bad night.",
+            "I went to the shop.", "I went to the doctor.",
+            "My father is coming on Sunday.", "I am tired of it.",
+            "He never says what he thinks.", "We talked about the money.",
+            "We talked about the house and the garden.",
+            "I think that I should sleep more.", "I think she is right."]
+        for _ in range(1500):
+            said = rng.sample(every, rng.randint(1, 9))
+            first = said[:rng.randint(1, 6)]
+            again = [s for s in first if rng.random() > 0.25]
+            text = joined_words(" ".join(first),
+                                " ".join(again + said[len(first):]))
+            assert all(s in text for s in said), (first, again, said, text)
+
+    @pytest.mark.parametrize("before, heard, new", [
+        ("", "Hello.", "Hello."), ("Hello.", "", ""),
+        (BEFORE, BEFORE, ""), (BEFORE, BEFORE + " So low.", "So low."),
+        (BEFORE, "I was at the liver this morning. It was cold. So low.",
+         "So low."),
+        ("I was at the riv", "I was at the river this morning.",
+         "this morning."),
+        (BEFORE, "Something else.", "Something else."),
+        ("a b " * 500 + "It was so.", "a b " * 500 + "It was so. Yes.",
+         "Yes."),
+    ])
+    def test_only_what_is_new(self, before, heard, new):
+        assert new_words(before, heard) == new
+
+    def test_a_long_text_with_many_differences_at_once(self):
+        import time
+        old, new = [], []
+        for n in range(1500):
+            same = f"one{n} two{n} three{n} four{n} five{n}."
+            old += [same, f"only{n} the{n} first{n} has{n}."]
+            new += [same, f"and{n} this{n} the{n} second{n}."]
+        started = time.process_time()
+        text = joined_words(" ".join(old), " ".join(new))
+        assert time.process_time() - started < 1.5
+        assert all(s in text for s in old + new)
 
     @pytest.mark.parametrize("before, heard", [
         ("no " * 20000, "no, " * 25000),

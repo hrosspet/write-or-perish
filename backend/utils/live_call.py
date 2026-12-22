@@ -6,10 +6,12 @@ A call has no table. Its entries and replies are ordinary Voice entries
 and replies in an ordinary thread; the reply is written and spoken by the
 task that writes every reply (tasks/llm_completion, with a call's
 settings: utils/live_call_reply). What the call itself has to remember is
-in Redis, ids only, never a word that was said:
+in Redis, ids and marks only, never a word that was said:
 
 - ``loore:call:<call>``: the newest entry and its reply (what ``replaces``
   may touch), and the answers already given, by request key;
+- ``loore:call:words:<entry>``: which text the call wrote last, as a keyed
+  digest that says nothing without the server's secret (``words_now``);
 - ``loore:call:stop:<reply>``: this reply is to stop;
 - ``loore:call:outcome:<reply>``: whose reply it was and why it is gone
   (listening, removed);
@@ -19,6 +21,8 @@ in Redis, ids only, never a word that was said:
   secrets of the last hour, all and those not reported on yet;
 - the channel ``loore:call:wake:<reply>``: "look at the database again".
 """
+import hashlib
+import hmac
 import json
 import logging
 import time
@@ -28,7 +32,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import httpx
-from flask import current_app
+from flask import current_app, g, has_request_context
 from itsdangerous import BadSignature, URLSafeSerializer
 from sqlalchemy import update
 
@@ -131,14 +135,26 @@ def read_call(token, user_id, now=None):
                 .replace(tzinfo=None))
 
 
-# ── Redis: ids only ──────────────────────────────────────────────────────
+# ── Redis: ids and marks only ────────────────────────────────────────────
 
 def _redis():
-    """The broker's Redis, or None where there is none (a test app)."""
+    """The broker's Redis, or None where there is none (a test app), or
+    where this request found it out of reach: each further try could take
+    seconds, and what was said is to be saved."""
+    if has_request_context() and g.get("live_call_no_redis"):
+        return None
     try:
         return run_locks._client()
     except Exception:  # noqa: BLE001 - callers go on without it
         return None
+
+
+def _redis_failed(what, error):
+    from redis.exceptions import ConnectionError, TimeoutError
+    logger.warning("Live call: %s failed (%s)", what, type(error).__name__)
+    if has_request_context() and isinstance(
+            error, (ConnectionError, TimeoutError, OSError)):
+        g.live_call_no_redis = True
 
 
 def _quietly(what, fn, default=None):
@@ -148,7 +164,7 @@ def _quietly(what, fn, default=None):
     try:
         return fn(client)
     except Exception as e:  # noqa: BLE001 - Redis is never worth a turn
-        logger.warning("Live call: %s failed (%s)", what, type(e).__name__)
+        _redis_failed(what, e)
         return default
 
 
@@ -208,17 +224,23 @@ class CallBusy(Exception):
 @contextmanager
 def one_at_a_time(user_id):
     """One request at a time changes an account's call. Without Redis
-    (tests) nothing is held; the row locks below still are."""
+    nothing is held, and the words are saved all the same; the row locks
+    below still are."""
     client = _redis()
     if client is None:
         yield
         return
     key, token = f"loore:call:lock:{int(user_id)}", uuid.uuid4().hex
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
-    while not client.set(key, token, nx=True, ex=LOCK_SECONDS):
-        if time.monotonic() >= deadline:
-            raise CallBusy()
-        time.sleep(0.02)
+    try:
+        while not client.set(key, token, nx=True, ex=LOCK_SECONDS):
+            if time.monotonic() >= deadline:
+                raise CallBusy()
+            time.sleep(0.02)
+    except CallBusy:
+        raise
+    except Exception as e:  # noqa: BLE001 - see the docstring
+        _redis_failed("taking the call's lock", e)
     try:
         yield
     finally:
@@ -632,6 +654,33 @@ def reply_text(texts):
     return STEP_GAP.join(t for t in texts if t)
 
 
+# What a reply's node holds until it is written (llm_nodes
+# .create_llm_placeholder, and the task's next step).
+PENDING_REPLY = "[LLM response generation pending...]"
+
+
+def _never_written(node):
+    """Whether *node* failed, or was cancelled, before it had words of its
+    own: it holds PENDING_REPLY, which the model would read as its own
+    words on every later turn."""
+    return (node.llm_task_status in ("failed", "cancelled")
+            and (node.get_content() or "").strip() in ("", PENDING_REPLY))
+
+
+def last_said(nodes):
+    """The node of the reply *nodes* that the next words go under: its last
+    step with words, or the one still being written. None when nothing of
+    it was ever written."""
+    return next((n for n in reversed(nodes) if not _never_written(n)), None)
+
+
+def place_after(nodes):
+    """The id of the place the conversation goes on from after the reply
+    *nodes*: ``last_said``, else the entry it was to answer."""
+    said = last_said(nodes)
+    return said.id if said is not None else nodes[0].parent_id
+
+
 def stop_reply(reply_id, user_id, heard):
     """The person spoke over the reply: it ends where it is. What is
     written stays, with the place they began to speak at (*heard*:
@@ -640,8 +689,8 @@ def stop_reply(reply_id, user_id, heard):
     about 0.3 s (request_stop).
 
     Returns the id of the node the conversation goes on from: the reply's
-    last step, or the entry it answered when nothing of it is left. None
-    when *reply_id* is no reply of this person."""
+    last step with words, or the entry it answered when nothing of it is
+    left. None when *reply_id* is no reply of this person."""
     nodes = lock_reply(reply_id, user_id)
     if not nodes:
         db.session.rollback()
@@ -657,12 +706,26 @@ def stop_reply(reply_id, user_id, heard):
     cut = last.llm_task_status in RUNNING
     removed = []
     if cut and not texts[-1]:
+        # The next words came before this stop (the page sends a stop that
+        # failed once more) and stand under the step that has no words:
+        # they go where the stop would have sent them.
+        moved = db.session.query(Node.id).filter(
+            Node.parent_id == last.id, Node.human_owner_id == user_id).all()
+        for (child,) in moved:
+            quiet_update(child, parent_id=(
+                nodes[-2].id if len(nodes) > 1 else last.parent_id))
         if _others_under([last]):
+            # It stays, without words (as in CallReply._nothing_said).
             cut = False
+            last.streaming_content = None
+            last.llm_task_status = "cancelled"
         else:
             _mark_removed(last, datetime.utcnow())
-            removed = [last.id]
-            set_outcome(last.id, user_id, "removed")
+            if not moved:
+                removed = [last.id]
+                set_outcome(last.id, user_id, "removed")
+            # Else the task that answers those words may have read this
+            # row and would fail without it: the daily clean-up takes it.
             nodes, texts = nodes[:-1], texts[:-1]
             if nodes:
                 nodes[-1].continuation_node_id = None
@@ -687,7 +750,7 @@ def stop_reply(reply_id, user_id, heard):
                 for later in nodes[nodes.index(node) + 1:]:
                     later.heard_chars = 0
             break
-    tip = nodes[-1].id if nodes else last.parent_id
+    tip = place_after(nodes) if nodes else last.parent_id
     db.session.commit()
     request_stop(reply_id)
     if not working:
@@ -738,46 +801,126 @@ def _plain_words(text):
     return " ".join((text or "").split())
 
 
-def replace_text(entry, text, dek=None):
-    """The person went on speaking: *entry* holds *text* now. Words that
-    are not in the new text are kept as an earlier version of the entry,
-    as an edit keeps them."""
+def _digest(entry_id, text):
+    """A mark of *text* that says nothing about it to whoever reads Redis
+    without the server's secret."""
+    return hmac.new(
+        str(current_app.config["SECRET_KEY"]).encode(),
+        f"live-call-words:{entry_id}:{(text or '').strip()}".encode(),
+        hashlib.sha256).hexdigest()
+
+
+def remember_words(entry_id, text, said=None):
+    """The call is about to write *text* into its entry. *said*: what the
+    person said in it so far as the call knows it, where that is not
+    *text* (they edited the entry)."""
+    marks = ":".join((_digest(entry_id, text),
+                      _digest(entry_id, text if said is None else said)))
+    _quietly("marking an entry's words", lambda r: r.set(
+        f"loore:call:words:{entry_id}", marks, ex=CALL_MAX_SECONDS))
+
+
+def _remembered(entry_id):
+    """(mark of the text the call wrote last, mark of what was said), or
+    None when that is not known (Redis was out of reach)."""
+    marks = _quietly("reading an entry's words", lambda r: _s(r.get(
+        f"loore:call:words:{entry_id}")))
+    return tuple(marks.split(":")) if marks else None
+
+
+def was_said(entry, text):
+    """Whether *text* is what the call last knew as said in *entry*."""
+    marks = _remembered(entry.id)
+    return marks is not None and marks[1] == _digest(entry.id, text)
+
+
+def _spoken(text):
+    """*text*, "" for what an entry holds until its recording has words."""
+    from backend.utils.recording_ai_usage import PLACEHOLDER_CONTENTS
+    text = (text or "").strip()
+    return "" if text in PLACEHOLDER_CONTENTS else text
+
+
+def _keep_version(entry, text):
+    version = NodeVersion(node_id=entry.id)
+    version.set_content(text)
+    db.session.add(version)
+
+
+def words_now(entry, heard, join=False):
+    """The text of *entry* now that *heard* is what the person has said in
+    it so far, by the page or a transcript. The caller holds the row and
+    writes the text.
+
+    - They edited the entry in another window: their text stays as it is,
+      and only what was said since follows it. What was said is kept as an
+      earlier version: the next time only what comes after it is new.
+    - *join* (the words come from a recording, in part or whole), or when
+      it is not known what the call wrote last: joined with what the entry
+      says (live_call_text.joined_words).
+    - Else *heard*.
+
+    Words of the entry that are not in the new text are kept as an earlier
+    version of it, as an edit keeps them."""
+    from backend.utils.live_call_text import joined_words, new_words
+    old, heard = entry.get_content() or "", (heard or "").strip()
+    marks = _remembered(entry.id)
+    if marks is not None and (marks[0] != marks[1]
+                              or marks[0] != _digest(entry.id, old)):
+        if not _spoken(heard):
+            return old
+        before = next(
+            (text for text in (v.get_content() for v in NodeVersion.query
+                               .filter_by(node_id=entry.id)
+                               .order_by(NodeVersion.id.desc()))
+             if _digest(entry.id, text) == marks[1]), old)
+        new = new_words(_spoken(before), heard)
+        text = _after(old, new) if new else old
+        if marks[1] != _digest(entry.id, heard):
+            _keep_version(entry, heard)
+        remember_words(entry.id, text, said=heard)
+        return text
+    text = heard
+    if join or marks is None:
+        text = joined_words(_spoken(old), _spoken(heard)) or heard or old
+    if _spoken(old) and _plain_words(old) not in _plain_words(text):
+        _keep_version(entry, old)
+    remember_words(entry.id, text)
+    return text
+
+
+def _after(text, more):
+    """*more* after *text*, on a new line where *text* has lines."""
+    text = text.rstrip()
+    return f"{text}{chr(10) * 2 if chr(10) in text else ' '}{more}".strip()
+
+
+def replace_text(entry, heard, dek=None, join=False):
+    """The person went on speaking: *entry* holds what they have said
+    (``words_now``). Returns its earlier text."""
     from backend.utils.tokens import approximate_token_count
     old = entry.get_content() or ""
-    if _plain_words(old) not in _plain_words(text):
-        version = NodeVersion(node_id=entry.id)
-        version.set_content(old)
-        db.session.add(version)
-    entry.set_content(text, dek=dek)
-    entry.token_count = approximate_token_count(text)
+    text = words_now(entry, heard, join)
+    if text != old:
+        entry.set_content(text, dek=dek)
+        entry.token_count = approximate_token_count(text)
     return old
 
 
 def heard_words(entry, transcript):
     """The text of a call's *entry* now that its recording was transcribed
-    (tasks/transcription, ``keep_words``): *transcript* with what the
-    entry already says (live_call_text.joined_words). Words that were
-    heard differently are kept as an earlier version of the entry. The
-    caller holds the row and writes the text."""
-    from backend.utils.live_call_text import joined_words
-    from backend.utils.recording_ai_usage import PLACEHOLDER_CONTENTS
-    old = entry.get_content() or ""
-    if old in PLACEHOLDER_CONTENTS:
-        return (transcript or "").strip()
-    text = joined_words(old, transcript)
-    if _plain_words(old) not in _plain_words(text):
-        version = NodeVersion(node_id=entry.id)
-        version.set_content(old)
-        db.session.add(version)
-    return text
+    (tasks/transcription, ``keep_words``). The caller holds the row and
+    writes the text."""
+    return words_now(entry, transcript, join=True)
 
 
 def alive_place(node_id, user_id):
     """The node the next words go under when the page names *node_id*:
 
-    - that node, or for a reply its last step;
+    - that node, or for a reply its last step with words;
     - its nearest living ancestor when it is gone (a reply that was
-      removed, an entry deleted in another window).
+      removed, an entry deleted in another window), or a reply that failed
+      before it had a word.
 
     Only in the person's own thread. Returns (node or None, known):
     *known* False when there is no such node of theirs, None with True
@@ -798,6 +941,9 @@ def alive_place(node_id, user_id):
     if node is None:
         return None, True
     if node.node_type == "llm":
-        nodes = reply_nodes(node.id, user_id)
-        return (nodes[-1] if nodes else node), True
+        nodes = reply_nodes(node.id, user_id) or [node]
+        said = last_said(nodes)
+        if said is None and node.parent_id is not None:
+            said = alive_place(node.parent_id, user_id)[0]
+        return said or nodes[-1], True
     return split_chain_tip(node) or node, True

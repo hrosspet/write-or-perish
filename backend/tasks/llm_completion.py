@@ -6161,9 +6161,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     if is_llm_node:
                         role = "assistant"
                         # A reply a live call broke off: where the person
-                        # began to speak (never stored in the text).
-                        node_content = with_heard_line(
-                            node_content, node.heard_chars)
+                        # began to speak (never stored in the text). Only
+                        # in their own replies: what they heard in a call
+                        # is nobody else's, also when the thread is.
+                        if node_is_users(node, user_id):
+                            node_content = with_heard_line(
+                                node_content, node.heard_chars)
                         message_text = f"{time_prefix} {node_content}"
                         # Saved references resolve against the requester:
                         # only in their own replies. Another person's
@@ -7027,6 +7030,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if (not resp.get("cut_off")
                         and not _feed_cost_already_logged(target_node, resp)):
                     _log_api_cost(resp, target_node)
+                    if call_reply is not None:
+                        # At once: a call's failure rolls back (``lost``).
+                        db.session.commit()
+                        call_reply.unpaid = None
 
                 # Nothing to save: the output limit ran out before the model
                 # wrote a word or a tool call. Fail the node (the cost row
@@ -7336,6 +7343,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     _log_api_cost(response, current_node)
                     if call_reply is not None:
                         db.session.commit()
+                        call_reply.unpaid = None
 
                     # Execute ALL tool calls on the interim node.
                     tool_results = _execute_tool_calls(

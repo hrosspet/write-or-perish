@@ -7,7 +7,8 @@ database, no Redis.
 - ``with_heard_line``: what the model is told of an interrupted reply on
   every later turn.
 - ``silence_line`` and the call's note.
-- ``joined_words``: an entry's words and a later transcript of it.
+- ``joined_words``: an entry's words and a later transcript of it;
+  ``new_words``: only what a later one has in addition.
 """
 import bisect
 import difflib
@@ -44,17 +45,30 @@ def call_note():
 
 # INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
 # same speech when at least half of the shorter one's words are found in
-# the other in runs of three or more (single words agree by chance). Then
-# a run of three words that only the earlier text has was said and not
-# heard this time.
+# the other in runs of three or more (single words agree by chance).
 SAME_SPEECH_SHARE = 0.5
 SAME_SPEECH_RUN = 3
-LOST_RUN = 3
+# Words that only the earlier text has were heard again, a little
+# differently, when this share of their letters is in words that sound the
+# same at that place (AGAIN_SHARE; two words of four letters or more sound
+# the same from ALIKE_RATIO on), or when they are a word or two between
+# places where both texts agree. Else they stay: a word that is there
+# twice is better than one that is gone.
+AGAIN_SHARE = 0.6
+ALIKE_RATIO = 0.7
+MISHEARD_WORDS = 2
+# The beginning or the end of a sentence is looked for so many words away.
+SENTENCE_WORDS = 15
+# Without a run of three, only a text of so few words is looked for at the
+# start of the later one.
+SHORT_TEXT_WORDS = 12
 # Comparing two texts word by word takes time with the product of their
 # lengths: at most this many words of each at once (2.5 minutes of
-# speech), and at most ALIGN_PIECES such pieces of a longer text.
+# speech), and at most ALIGN_PIECES such pieces of a longer text. Words
+# are compared by their sound at most SOUND_PAIRS times.
 ALIGN_WORDS = 400
 ALIGN_PIECES = 8
+SOUND_PAIRS = 20_000
 # A longer text is first cut into pieces at runs of this many words that
 # each text has exactly once.
 ANCHOR_RUN = 4
@@ -66,42 +80,48 @@ def joined_words(before, heard):
     everything is in the order it was said.
 
     Usually *heard* is the whole entry so far, *before* and what came
-    after it: then it is the text, with the runs of words put back that
-    only *before* has (a transcript can leave a sentence out). When it is
-    other speech, or can't be compared in a short time, it follows
-    *before*."""
+    after it: then it is the text, with the words put back that only
+    *before* has (a transcript can leave a sentence out). When it is other
+    speech, or can't be compared in a short time, it follows *before*."""
     before, heard = (before or "").strip(), (heard or "").strip()
     if not before or not heard:
         return before or heard
-    if " ".join(heard.split()).startswith(" ".join(before.split())):
+    if _plain(heard).startswith(_plain(before)):
         return heard
-    old, new = (re.findall(r"\S+\s*", text) for text in (before, heard))
-    keys = [[re.sub(r"\W+", "", word).casefold() for word in words]
-            for words in (old, new)]
-    if max(len(old), len(new)) <= ALIGN_WORDS:
-        blocks = _same_words(*keys)
-    else:
-        blocks = _same_words_of_long_texts(*keys)
-        if not blocks:
-            # Nothing to hold on to: the end of the one may still be the
-            # beginning of the other.
-            tail, head = old[-ALIGN_WORDS:], new[:ALIGN_WORDS]
-            middle = joined_words("".join(tail), "".join(head))
-            return _put_together([old[:-ALIGN_WORDS], [middle],
-                                  new[ALIGN_WORDS:]])
-    shorter = min(len(old), len(new))
-    run = min(SAME_SPEECH_RUN, shorter)
-    if (sum(size for _, _, size in blocks if size >= run)
-            < SAME_SPEECH_SHARE * shorter):
+    two = _Two(before, heard)
+    if two.too_long:
+        # The end of the one may still be the beginning of the other.
+        middle = joined_words("".join(two.old[-ALIGN_WORDS:]),
+                              "".join(two.new[:ALIGN_WORDS]))
+        return _put_together([two.old[:-ALIGN_WORDS], [middle],
+                              two.new[ALIGN_WORDS:]])
+    if not two.same_speech:
         return f"{before} {heard}"
-    pieces, i, j = [], 0, 0
-    for a, b, size in blocks + [(len(old), len(new), 0)]:
-        # What is between two places where the texts agree.
-        if (a - i) - (b - j) >= LOST_RUN:
-            pieces.append(old[i:a])
-        pieces.append(new[j:b + size])
-        i, j = a + size, b + size
-    return _put_together(pieces)
+    return _put_together(two.joined())
+
+
+def new_words(before, heard):
+    """What of *heard* was said after *before*: the whole entry so far
+    without its first part (for an entry whose text the person has edited
+    since). Everything when the two are not the same speech."""
+    before, heard = (before or "").strip(), (heard or "").strip()
+    if not before or not heard:
+        return heard
+    two = _Two(before, heard)
+    if _plain(heard).startswith(_plain(before)):
+        return "".join(two.new[len(two.old):]).strip()
+    if two.too_long:
+        return _put_together([
+            [new_words("".join(two.old[-ALIGN_WORDS:]),
+                       "".join(two.new[:ALIGN_WORDS]))],
+            two.new[ALIGN_WORDS:]])
+    if not two.same_speech:
+        return heard
+    return "".join(two.new[two.after_old():]).strip()
+
+
+def _plain(text):
+    return " ".join(text.split())
 
 
 def _put_together(pieces):
@@ -113,6 +133,209 @@ def _put_together(pieces):
             out += " "
         out += text
     return out.strip()
+
+
+def _ends_sentence(word):
+    return re.search(r"[.!?…][\"'”’»)]*$", word.strip()) is not None
+
+
+def _place(parts, side, at, known):
+    """(place in the earlier text, place in the later one) for the word
+    *at* of the earlier (*side* 1) or the later one (3): inside words that
+    both have, else a border of its part. *known*: when it is there."""
+    if at == known[side // 2]:
+        return known
+    # The part that holds the word; for the earlier text, the one that
+    # ends there.
+    n = (bisect.bisect_left(parts, at, key=lambda part: part[2])
+         if side == 1 else
+         bisect.bisect_right(parts, at, key=lambda part: part[4]))
+    kind, i, a, j, b = parts[min(n, len(parts) - 1)]
+    if kind == "same":
+        more = at - (i if side == 1 else j)
+        return i + more, j + more
+    return (a, b) if side == 1 else (i, j)
+
+
+class _Two:
+    """An earlier and a later text of one entry, compared word by word."""
+
+    def __init__(self, before, heard):
+        self.old, self.new = (re.findall(r"\S+\s*", text)
+                              for text in (before, heard))
+        self._o, self._n = (
+            [re.sub(r"\W+", "", word).casefold() for word in words]
+            for words in (self.old, self.new))
+        # The last word was cut off in the middle: "riv" of "river".
+        self._cut_off = self.old[-1].strip()[-1:].isalnum()
+        self._pairs = SOUND_PAIRS
+        short = max(len(self.old), len(self.new)) <= ALIGN_WORDS
+        self._blocks = (_same_words if short else
+                        _same_words_of_long_texts)(self._o, self._n)
+        self.too_long = not short and not self._blocks
+        self._solid = self._find_solid()
+        self.same_speech = bool(self._solid) or (
+            len(self.old) <= SHORT_TEXT_WORDS
+            and self._again(0, len(self.old), 0, len(self.new), True)
+            is not None)
+
+    def _find_solid(self):
+        """The runs in which the two agree; [] when they are not the same
+        speech."""
+        solid = [b for b in self._blocks if b[2] >= SAME_SPEECH_RUN]
+        agree = sum(size for _, _, size in solid)
+        if solid and solid[0][:2] == (0, 0):
+            return solid        # the recording from its beginning again
+        if not solid or agree < SAME_SPEECH_SHARE * min(
+                len(self.old), len(self.new)):
+            return []
+        a, b, size = solid[-1]
+        i, j = a + size, b + size
+        if (agree < SAME_SPEECH_SHARE * len(self.old)
+                and i < len(self.old) and j < len(self.new)
+                and self._again(i, len(self.old), j, len(self.new), True)
+                is None):
+            # A few words of new speech were said before, too.
+            return []
+        return solid
+
+    def joined(self):
+        """The later text with what only the earlier one has, as pieces.
+        Where the two say something different at one place, both stay, each
+        as a whole sentence: the words they share there are said twice."""
+        parts, i, j = [], 0, 0
+        for a, b, size in self._solid + [(len(self.old), len(self.new), 0)]:
+            parts += self._between(i, a, j, b, not size)
+            parts.append(("same", a, a + size, b, b + size))
+            i, j = a + size, b + size
+        apart = []
+        for kind, i, a, j, b in parts:
+            if kind != "both":
+                continue
+            for _ in range(3):  # the border of a part may be inside one
+                i, j = _place(parts, 3, j - self._sentence_before(j), (i, j))
+            a, b = _place(parts, 1, a + self._sentence_after(a), (a, b))
+            if apart and (i < apart[-1][1] or j < apart[-1][3]):
+                before = apart.pop()
+                i, j = min(i, before[0]), min(j, before[2])
+                a, b = max(a, before[1]), max(b, before[3])
+            apart.append((i, a, j, b))
+        pieces, n, x, y = [], 0, 0, 0
+        for i, a, j, b in apart + [(len(self.old),) * 2
+                                   + (len(self.new),) * 2]:
+            # Up to there from the parts, of which only one text is used.
+            while n < len(parts):
+                kind, _, old_end, _, new_end = parts[n]
+                if kind == "old":
+                    pieces.append(self.old[x:min(old_end, i)])
+                else:
+                    pieces.append(self.new[y:min(new_end, j)])
+                if old_end > i or new_end > j:
+                    break
+                x, y, n = max(x, old_end), max(y, new_end), n + 1
+            pieces += [self.old[i:a], self.new[j:b]]
+            x, y = a, b
+        return pieces
+
+    def after_old(self):
+        """The place in the later text where the earlier one has ended."""
+        a, b, size = self._solid[-1] if self._solid else (0, 0, 0)
+        i, j = a + size, b + size
+        if i == len(self.old) or j == len(self.new):
+            return j
+        end = self._again(i, len(self.old), j, len(self.new), True)
+        if end is None:
+            return j - min(self._sentence_before(j), size)
+        return j + end
+
+    def _sentence_before(self, j):
+        """How many words of the later text's sentence stand before its
+        word *j*; 0 when its beginning is not near."""
+        for back in range(SENTENCE_WORDS + 1):
+            if j - back == 0 or _ends_sentence(self.new[j - back - 1]):
+                return back
+        return 0
+
+    def _sentence_after(self, a):
+        """How many words the earlier text's sentence goes on for after
+        its first *a* words; 0 when its end is not near."""
+        for more in range(min(SENTENCE_WORDS, len(self.old) - a) + 1):
+            if _ends_sentence(self.old[a + more - 1]):
+                return more
+        return 0
+
+    def _between(self, i, a, j, b, tail):
+        """What stands between two runs, old[i:a] and new[j:b], as (kind,
+        i, a, j, b): "old" and "new" are only there, "same" in both,
+        "again" was heard differently and "both" is something else in each.
+        *tail*: after the last run, where the later text goes on."""
+        inside = []
+        if (self._misheard(i, a, j, b, tail)
+                or i < a and j < b
+                and self._again(i, a, j, b, tail) is not None):
+            inside = [(p, q, size) for p, q, size in self._blocks
+                      if i <= p and p + size <= a and j <= q
+                      and q + size <= b]
+        parts = []
+        for p, q, size in inside + [(a, b, 0)]:
+            end = tail and not size
+            if i == p or j == q:
+                kind = "new" if i == p else "old"
+            elif (self._misheard(i, p, j, q, end)
+                    or self._again(i, p, j, q, end) is not None):
+                kind = "again"
+            else:
+                kind = "both"
+            parts.append((kind, i, p, j, q))
+            if size:
+                parts.append(("same", p, p + size, q, q + size))
+            i, j = p + size, q + size
+        return parts
+
+    @staticmethod
+    def _misheard(i, a, j, b, tail):
+        return (not tail and i < a and j < b and a - i <= MISHEARD_WORDS
+                and b - j <= MISHEARD_WORDS + 1)
+
+    def _again(self, i, a, j, b, tail):
+        """Whether old[i:a] was heard again in new[j:b], a little
+        differently: how many of the later words that takes, or None. With
+        *tail* only the beginning of the later ones is looked at."""
+        old, new = self._o[i:a], self._n[j:b]
+        if tail:
+            new = new[:2 * len(old) + 2]
+        if len(old) * len(new) > self._pairs:
+            return None
+        self._pairs -= len(old) * len(new)
+        # The most letters of the earlier words that are found again in
+        # the same order, and after how many of the later words.
+        best = [(0, 0)] * (len(new) + 1)
+        for x, word in enumerate(old):
+            row = [(0, 0)]
+            for y, other in enumerate(new):
+                here = max(best[y + 1], row[y], key=lambda v: (v[0], -v[1]))
+                if self._alike(word, other, i + x == len(self._o) - 1):
+                    letters = best[y][0] + len(word)
+                    if letters > here[0]:
+                        here = (letters, y + 1)
+                row.append(here)
+            best = row
+        letters, end = best[-1]
+        if letters < AGAIN_SHARE * sum(map(len, old)):
+            return None
+        return end
+
+    def _alike(self, word, other, last):
+        if word == other:
+            return True
+        if last and self._cut_off and word and other.startswith(word):
+            return True
+        if min(len(word), len(other)) < 4:
+            return False
+        match = difflib.SequenceMatcher(None, word, other, autojunk=False)
+        return (match.real_quick_ratio() >= ALIKE_RATIO
+                and match.quick_ratio() >= ALIKE_RATIO
+                and match.ratio() >= ALIKE_RATIO)
 
 
 def _same_words(old, new):
