@@ -18,6 +18,14 @@ Measured on 22 December 2026 with the production model, an invented person and a
 
 Goal: the voice starts 3 to 4 s after the person stopped, on a short exchange.
 
+The server's share, measured the same day through its own routes (local, no key service, Opus 5.5 at low effort, a prompt of 11,000 tokens, one invented account), from the request with the words to the event at the browser:
+
+| | first words of the text | first part of the speech |
+|---|---|---|
+| five turns of a new call | 1.75, 1.32, 1.27, 1.64, 1.82 s | 3.49, 2.79, 2.76, 2.84, 4.33 s |
+
+The medians: 2.8 s to the first part, of it the model 1.4 s to its first words, the end of the first sentence 0.25 s, the speech model 1.3 s, and everything Loore does itself 0.2 s (medians of single stages do not add up to the whole). The last turn's first two sentences had 169 characters (the first alone was too short to be a part): the time to make the speech grows with the length of the part.
+
 ## The rules of the conversation
 
 1. **A pause is a question, not the end.** At a pause of 0.6 s Loore sends what was said and starts a reply. As long as its voice has not begun, the person can go on: the reply is dropped, the new words join the same entry, and the whole is sent again at the next pause. So a person has about 3 s to think without being cut off, and nobody waits longer for it.
@@ -55,6 +63,10 @@ Errors carry `{error, code}`; `error` is a sentence for the person. 404 `call_ov
 The reply runs in the task that writes every reply, with a call's settings: the thread is a Voice thread (same prompt, so it can be continued by voice or text afterwards); a note says it is a call; reading tools only, nothing that proposes a change; effort `LIVE_CALL_EFFORT` (default `low`, empty = as everywhere else); the first part of the speech may be cut at the first sentence end after 40 characters, the following ones as usual, so that there is one seam, not many. A reply that starts with `[listening]` gets no speech and is removed from the thread.
 
 A reply is encrypted, written and spoken as every other; everything one call writes shares one data key, so the key service is asked once per call and process instead of for every value.
+
+The first turn of a new thread takes the very text the warm-up at the start sent (kept encrypted with the other prompts, `prompt_cache.call_render_key`): a prompt made a second time names another moment and would be read, and paid, in full.
+
+With `TTS_ENGINE=realtime` (needed from 6 January 2027, when OpenAI ends the engine used today) every part is checked before it is released, about 2 s more for each part (`TTS_READ_CHECK_EDGE`). Not measured in a call yet.
 
 Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcribe`, $0.017 a minute; the page sends no silence). Dropped and interrupted replies are charged for what they used. Only the page knows how much sound it sent, and a secret opens a session of up to 60 minutes, so the server bounds what the page reports. All of these numbers are heuristics (`backend/utils/live_call.py`):
 
