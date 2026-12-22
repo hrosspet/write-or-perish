@@ -401,6 +401,12 @@ class VoiceTurnTest : VoiceTurnTestBase() {
 
     // M10: returning to the Voice screen must not apply its route parameters again.
 
+    /** The route applied, and its reply played, as the screen does once its checks are done. */
+    private fun open(route: VoiceRouteParameters) {
+        route.applyOnce(turn)
+        route.playReplyOnce(turn)
+    }
+
     // Device test: a new Voice screen continued the last thread, which had been deleted.
     @Test
     fun aNewVoiceScreenWithoutParentStartsANewConversation() = test {
@@ -417,7 +423,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         runToDone()
         assertEquals(State.DONE, turn.state)
         backend.llmStatuses[201] = listOf(llm(201, "completed", content = "Branch."))
-        VoiceRouteParameters(50, 201).applyOnce(turn)
+        open(VoiceRouteParameters(50, 201))
         assertEquals("the new reply is awaited, not the old session shown", State.AWAITING_AUDIO, turn.state)
         assertEquals(50, turn.threadParentId)
         assertTrue("the old reply is not part of the new conversation", audio.fakeQueue.urls.isEmpty())
@@ -437,7 +443,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         backend.ttsTrigger[12] = TTSTriggerOutcome.Ready(clip)
         var saved = 0
         turn.onEntrySaved = { saved += 1 }
-        VoiceRouteParameters(12, 12).applyOnce(turn)
+        open(VoiceRouteParameters(12, 12))
         wait("the question is queued") { audio.fakeQueue.urls == listOf(clip) }
         assertEquals(Phase.PLAYBACK, turn.phase)
         turn.queueFinished()
@@ -559,7 +565,7 @@ class VoiceTurnTest : VoiceTurnTestBase() {
     fun textModeOnAResumedReplyOpensIt() = test {
         // `/voice?resume=300&parent=9`: a reply still being written when Voice opened.
         backend.llmStatuses[300] = listOf(llm(300, "processing", tts = "processing", streaming = true))
-        VoiceRouteParameters(9, 300).applyOnce(turn)
+        open(VoiceRouteParameters(9, 300))
         wait("attached") { backend.streams[300] != null }
         assertEquals(300, turn.textModeNodeId)
     }
@@ -650,12 +656,12 @@ class VoiceTurnTest : VoiceTurnTestBase() {
     fun routeResumeIsNotReplayedOnReturn() = test {
         backend.llmStatuses[300] = listOf(llm(300, "processing", tts = "processing"))
         val route = VoiceRouteParameters(9, 300)
-        route.applyOnce(turn)
+        open(route)
         wait("attached") { backend.streams[300] != null }
         assertEquals(9, turn.threadParentId)
         turn.cancelProcessing()
         val requests = backend.streamRequests.size
-        route.applyOnce(turn)
+        open(route)
         delay(50)
         assertEquals("no cue, no replay of reply 300", State.IDLE, turn.state)
         assertEquals(requests, backend.streamRequests.size)

@@ -246,9 +246,9 @@ class FirstQuestionTest : StubbedAppTest() {
         assertFalse(period!!.questionPending)
         assertTrue(app.user.value!!.firstQuestionWaits)
         // Loore says the question, so Voice writes nothing of it; under a later message, the everyday words.
-        assertNull(VoiceScreenModel.prompt(period.question, 12))
-        assertEquals("What's on your mind?", VoiceScreenModel.prompt(period.question, 40))
-        assertEquals("What's on your mind?", VoiceScreenModel.prompt(null, null))
+        assertNull(VoiceScreenModel.prompt(period.question, 12, spoken = true))
+        assertEquals("What's on your mind?", VoiceScreenModel.prompt(period.question, 40, spoken = false))
+        assertEquals("What's on your mind?", VoiceScreenModel.prompt(null, null, spoken = false))
     }
 
     @Test
@@ -257,7 +257,7 @@ class FirstQuestionTest : StubbedAppTest() {
         serveQuestion(voicePath = "/voice?parent=12", audio = "null")
         FirstQuestionModel(app).reflect(byVoice = true, AppRoute.Voice())
         assertEquals(listOf<AppRoute>(AppRoute.Voice(parentId = 12)), opened)
-        assertEquals(question, VoiceScreenModel.prompt(app.user.value?.freePeriod?.question, 12))
+        assertEquals(question, VoiceScreenModel.prompt(app.user.value?.freePeriod?.question, 12, spoken = false))
     }
 
     @Test

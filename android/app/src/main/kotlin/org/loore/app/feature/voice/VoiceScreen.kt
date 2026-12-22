@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.listen.Glyphs
 import org.loore.app.feature.thread.ToolApprovalDialog
+import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.feature.ProposalParser
@@ -207,14 +209,16 @@ private fun RecordingPhase(state: VoiceScreenState, model: VoiceScreenModel, lev
     val turn = state.turn
     val recording = turn.phase == Phase.RECORDING
     val user by model.user.collectAsState()
-    VoiceScreenModel.prompt(user?.freePeriod?.question, turn.threadParentId ?: model.routeThreadId)?.let { prompt ->
+    remember(turn, user) { model.prompt(turn) }?.let { prompt ->
         Text(
-            prompt,
+            prompt.text,
             style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
             color = c.textMuted,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(bottom = 40.dp).semantics { heading() }.testTag("voice.prompt"),
+            modifier = Modifier.padding(bottom = if (prompt.gleanLine == null) 40.dp else 12.dp)
+                .semantics { heading() }.testTag("voice.prompt"),
         )
+        prompt.gleanLine?.let { GleanLine(it, Modifier.padding(bottom = 40.dp)) }
     }
     key(recording) {
         EcgView(active = recording && !turn.isPaused, showScanline = recording && !turn.isPaused, dim = !recording)

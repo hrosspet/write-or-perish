@@ -1909,10 +1909,29 @@ For an account that signed up without an invitation (`free_period.source`
   (`/voice?resume=<id>&parent=<id>`; its speech is
   `/api/free-period/question.mp3`, which the player asks for through the app's
   own HTTP client, with the session's cookie), then waits at the record
-  button. Nothing of the question is written there; without its audio the
-  text shows (`VoiceScreenModel.prompt`).
+  button. Nothing of the question is written there; without its audio, or on
+  a route that does not play it, the text shows (`VoiceScreenModel.prompt`).
+- **Continue asks for the microphone as Record does**
+  (`VoiceScreenModel.afterMicrophone`), since on this route the first
+  recording starts with Continue. Refused, the same toast says so and the
+  question stays.
+- **An unfinished recording is offered here too**, on every `/voice?resume=`
+  route, as on the web: the reply starts only once `GET
+  /api/drafts/interrupted` found nothing or the banner was answered
+  (`VoiceRouteParameters.playReplyOnce`).
 - Tests: core `FirstQuestionTest`, `FreePeriodStartTest`, `OnboardingTest`,
-  `VoiceTurnTest`; app `FirstVisitScreensTest`, `BetaWalkScreensTest`.
+  `VoiceTurnTest`, `VoiceScreenModelTest`; app `FirstVisitScreensTest`,
+  `BetaWalkScreensTest`.
+
+## Glean asks its own question (2026-12-22)
+
+A fresh Text or Voice screen opened from Home's Glean card asks "What are you
+up to today?", also of a person whose first question still waits, with a quiet
+line under it: "Loore looks through today's tweets for what could help. After
+Loore replies, press Glean." ("today's news" for News, "the latest world
+risks" for World risks; `GleanSources.QUESTION`, `GleanSources.line`,
+`GleanLine`). In Voice both stand until the thread has a message. Reflect and
+Home are unchanged. Tests: core `VoiceScreenModelTest`.
 
 ## Differences from the iPhone app
 

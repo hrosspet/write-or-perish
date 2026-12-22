@@ -13,10 +13,14 @@ import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.ThreadModel
 import org.loore.core.json.LooreJson
 import org.loore.core.model.AIUsage
+import org.loore.core.model.FirstQuestion
+import org.loore.core.model.FreePeriodState
+import org.loore.core.model.GleanSources
 import org.loore.core.model.LLMStatus
 import org.loore.core.model.ThreadLength
 import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
+import org.loore.core.net.ApiError
 import org.loore.core.text.SpendCap
 
 /**
@@ -177,6 +181,130 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertTrue(eventually { voice.state == VoiceTurnController.State.RECORDING })
         assertEquals(listOf("microphone", "notifications"), host.log.filter { it == "microphone" || it == "notifications" })
         assertEquals("init parent=nil ai=chat", voiceBackend.log.first())
+    }
+
+    // MARK: Under the first question (`/voice?resume=`), where nothing was recorded before
+
+    /** The question's node, its audio on the server or missing there. */
+    private fun questionReady(audio: Boolean = true) {
+        voiceBackend.llmStatuses[12] = listOf(
+            LLMStatus.from(LooreJson.parseObject("""{"node_id":12,"status":"completed","content":"What brought you here?","warnings":[]}""")),
+        )
+        if (audio) {
+            voiceBackend.ttsTrigger[12] = TTSTriggerOutcome.Ready("/api/free-period/question.mp3?v=k")
+        } else {
+            voiceBackend.ttsTriggerError[12] = ApiError.Server(409, null)
+        }
+        app.useForTesting(
+            USER.copy(freePeriod = FreePeriodState(
+                state = "running", source = "signup",
+                question = FirstQuestion("What brought you here?", audio = "/api/free-period/question.mp3?v=k", nodeId = 12),
+            )),
+        )
+    }
+
+    /** Loore speaks first here, so the first press is Continue: it asks as Record does, and a refusal starts nothing. */
+    @Test
+    fun continueAfterTheQuestionAsksForTheMicrophoneAsRecordDoes() = test {
+        questionReady()
+        val screen = model(parentId = 12, resume = 12)
+        screen.appear()
+        screen.load()
+        assertTrue(eventually { voice.phase == VoiceTurnController.Phase.PLAYBACK })
+        voice.queueFinished()
+
+        host.microphone = false
+        screen.continueConversation()
+        delay(50)
+        assertEquals(listOf("microphone"), host.log.filter { it == "microphone" || it == "notifications" })
+        assertEquals("refused: the question stays", VoiceTurnController.Phase.PLAYBACK, voice.phase)
+        assertTrue(voiceBackend.log.none { it.startsWith("init") })
+
+        host.microphone = true
+        screen.continueConversation()
+        assertTrue(eventually { voice.state == VoiceTurnController.State.RECORDING })
+        assertEquals("notifications", host.log.last())
+        assertTrue(voiceBackend.log.any { it.startsWith("init parent=12") })
+    }
+
+    @Test
+    fun anUnfinishedFirstAnswerIsOfferedBeforeTheQuestionPlays() = test {
+        questionReady()
+        val draft = InterruptedDraft(id = 3, sessionId = "old", chunkCount = 4, parentId = 12, streamingMimeType = "audio/mp4")
+        checks.drafts = listOf(draft)
+        val screen = model(parentId = 12, resume = 12)
+        screen.appear()
+        screen.load()
+        assertEquals("old", screen.screen.value.interrupted?.sessionId)
+        delay(50)
+        assertEquals("the question does not play over the banner", VoiceTurnController.State.IDLE, voice.state)
+        screen.discard(draft)
+        assertTrue("it plays after Discard", eventually { voiceBackend.log.contains("tts 12") })
+        voice.tearDown()
+        voiceBackend.log.clear()
+
+        // Continued: the recording goes on, and the question is not played.
+        val again = model(parentId = 12, resume = 12)
+        again.appear()
+        again.load()
+        again.continueRecording(draft)
+        assertTrue(eventually { voice.state == VoiceTurnController.State.RECORDING })
+        assertEquals(listOf("old"), voiceBackend.claimed)
+        assertTrue(voiceBackend.log.none { it == "tts 12" })
+        assertNull("nor written", again.prompt(voice.snapshot.value))
+        voice.tearDown()
+
+        // Refused the microphone: the question the screen was opened for plays.
+        host.microphone = false
+        val refused = model(parentId = 12, resume = 12)
+        refused.appear()
+        refused.load()
+        refused.continueRecording(draft)
+        assertTrue(eventually { voiceBackend.log.contains("tts 12") })
+    }
+
+    /** Its sound missing on the server (409), or a route that does not play it. */
+    @Test
+    fun theQuestionIsWrittenWhereItIsNotSaid() = test {
+        questionReady(audio = false)
+        val screen = model(parentId = 12, resume = 12)
+        screen.appear()
+        assertNull("it is about to be said", screen.prompt(voice.snapshot.value))
+        screen.load()
+        assertTrue(eventually { voice.silentReplyId == 12 })
+        assertEquals(VoiceTurnController.Phase.READY, voice.phase)
+        assertEquals("What brought you here?", screen.prompt(voice.snapshot.value)?.text)
+        assertEquals("What brought you here?", model(parentId = 12).prompt(VoiceTurnController.Snapshot())?.text)
+    }
+
+    // MARK: Glean's question (the owner's words, 2026-12-22)
+
+    @Test
+    fun fromTheGleanCardVoiceAsksGleansQuestionUntilTheFirstMessage() = test {
+        app.useForTesting(USER.copy(gleanEnabled = true))
+        val screen = model(glean = true)
+        val fresh = VoiceTurnController.Snapshot()
+        assertEquals(
+            VoiceScreenModel.Prompt(
+                "What are you up to today?",
+                "Loore looks through today's tweets for what could help. After Loore replies, press Glean.",
+            ),
+            screen.prompt(fresh),
+        )
+        val everyday = VoiceScreenModel.Prompt("What's on your mind?")
+        assertEquals(everyday, screen.prompt(fresh.copy(hasRecordedMessage = true)))
+        assertEquals(everyday, screen.prompt(fresh.copy(threadParentId = 40)))
+        assertEquals("Reflect is as it was", everyday, model().prompt(fresh))
+        assertEquals(
+            "Loore looks through today's news for what could help. After Loore replies, press Glean.",
+            GleanSources.line(GleanSources.NEWS),
+        )
+        assertEquals(
+            "Loore looks through the latest world risks for what could help. After Loore replies, press Glean.",
+            GleanSources.line(GleanSources.WORLD_RISKS),
+        )
+        app.useForTesting(USER)
+        assertEquals("a copied link without Glean", everyday, screen.prompt(fresh))
     }
 
     @Test
