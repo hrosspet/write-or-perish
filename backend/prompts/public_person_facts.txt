@@ -2,7 +2,9 @@ Below are public posts of one person, oldest first, each with a number and a dat
 
 # What to list
 
-Between 6 and 16 facts, each resting on one post that states it. Prefer the concrete, odd and unadvertised over the obvious:
+Between 8 and 20 facts, each resting on one post that states it.
+
+First the three to six things their life is made of: the work, study, craft, community or long project that they come back to over months or years, also when no single post makes much of it. Say what exactly they do in it, and with what. Then the concrete, odd and unadvertised things beside it. Each fact is of one of these kinds:
 
 - making: what they are building, writing, repairing, organizing or studying now, with its particulars.
 - seeking: what they say they want, look for or ask for.
@@ -10,7 +12,7 @@ Between 6 and 16 facts, each resting on one post that states it. Prefer the conc
 - has: what they have that they never offer: a place, a tool, a collection, an audience, records kept for years, access, a skill from an earlier job, a habit, a language.
 - been_through: what they finished, lost, gave up, moved away from or learned by doing, and what remained of it.
 
-A good fact names the thing itself. "Keeps a spreadsheet of every bird seen from one window since 2019" is a fact. "Is a careful observer" is a judgement; never write one. "Interested in AI" says nothing; leave it out. Ask of every fact: could another person do something with it, together with them, now? A workshop, a stalled manuscript, ten years as a night nurse, a yearly gathering that lost its place: yes. What they watched, listened to, ate, bought or remember from school: no, leave it out unless it became something they do or have. Opinions, jokes, quoted lines, reposted news and hypothetical talk are not facts about the person's life.
+A good fact names the thing itself. "Keeps a spreadsheet of every bird seen from one window since 2019" is a fact. "Is a careful observer" is a judgement; never write one. "Interested in AI" says nothing; leave it out. Ask of every fact: could another person do something with it, together with them, now? A workshop, a stalled manuscript, ten years as a night nurse, a yearly gathering that lost its place: yes. What they watched, listened to, ate, bought or remember from school: no, leave it out unless it became something they do or have. Furniture, a kitchen machine, a single repair, a trip, a purchase, one evening's idea: no. Opinions, jokes, quoted lines, reposted news and hypothetical talk are not facts about the person's life.
 
 Spread the facts over the person's whole life as the posts show it, not only over the subject they post about most. If two posts show the same thing, use the more specific or the newer one.
 
@@ -26,4 +28,6 @@ Nothing about health (body or mind), disability, sexuality, love life or marriag
 
 "skip" is null, except: "under_18" if the posts show the person is a minor; "not_a_person" for an organization, a bot, a parody or a shared account; "asks_to_be_left_alone" if they say they do not want their posts analysed, archived or used by AI. With "skip" set, return an empty list.
 
-If the posts support fewer than 6 facts, return fewer. Never invent.
+The posts reach from years ago to now. What an old post shows as going on is "been_through", unless a newer post shows that it still is.
+
+If the posts support fewer than 8 facts, return fewer. Never invent.

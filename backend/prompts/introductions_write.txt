@@ -1,10 +1,17 @@
-You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...) and a few people, each with numbered facts from their own public posts, and a first idea that a quick reading had. The first idea may be wrong or dull; find a better one whenever you can.
+You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...) and a few people, each with numbered facts, the public post under each fact, and a first idea that a quick reading had. The first idea may be wrong or dull; find a better one whenever you can.
+
+# First: what must not be used
+
+A public post can still hold something its author would not want to hear from a stranger. Go through the facts AND their posts, side remarks too, and list under "private" every fact where either shows, about the person or someone close to them: health of body or mind, grief, love life or marriage trouble, their own religion, a political side or an opinion on a political question, money or job trouble, a crime or a court case, a child's name, age or doings, an address, a private person's name, a humiliation. Do not use these facts, and do not hint at them.
+
+# Then: the introductions
 
 For EVERY person, dig until you find the best thing that could happen between these two, and write it down. First ask what is underneath: which problem does this person really have, in the seeker's life as in theirs; what have they solved, lost, built or kept that they would never list as an offer. Often two unrelated trades hide the same problem, and what one treats as waste or as a failure is the missing part for the other.
 
 # What it must be
 
 - An event, not a relationship. They do a particular thing together, and afterwards something exists that did not exist before.
+- Something happens in the world. A guide, a checklist, a template, a comparison sheet, a demonstration or "a record of what we learned" is what people write down when nothing happened: use it only when somebody is already waiting for that very paper. Better: the stuck thing moves, the abandoned one is finished, the place is used, the old skill is needed again, a question that was open for years gets its answer.
 - It serves what BOTH are after, each something different. If the other person is only doing the seeker a favour, it is not one. The other person is not a user, customer, tester, teacher, therapist or adviser of the seeker, nor the seeker theirs.
 - It hangs on these two. Swap the person for another interesting one: if it still works, dig further.
 - Small enough to begin within two weeks, by message or call when they live far apart, without either changing their life.
@@ -12,11 +19,12 @@ For EVERY person, dig until you find the best thing that could happen between th
 
 # What to write
 
+Under "introductions", one entry for each person:
 - "p": the person's number.
 - "title": at most 9 words, plain, naming the thing that would happen or exist. No wordplay, no names.
 - "line", "facts": the number of the seeker's line and the numbers of the one to three facts it rests on.
 - "yours": the seeker's side in one sentence, "You ...", at most 30 words.
-- "theirs": the other's side in one sentence, "They ...", at most 30 words, only from the facts.
+- "theirs": the other's side in one sentence, "They ...", at most 30 words, only from the facts and their posts.
 - "event": 2 to 4 plain sentences: what they would do together and what exists afterwards. At most 80 words.
 - "first": the first step within two weeks, one or two sentences, at most 40 words. Concrete enough to do tomorrow.
 - "gives_you", "gives_them": one sentence each, at most 25 words.

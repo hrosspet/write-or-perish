@@ -1170,6 +1170,10 @@ ACCOUNT_COLUMNS = {
     "external_item.user_id": OWN,
     "external_item_embedding.user_id": OWN,
     "feed_pick.user_id": OWN,
+    # Introductions (INTRODUCTIONS_V1): only the person asks for them.
+    "introduction.user_id": OWN,
+    "introduction_lines.user_id": OWN,
+    "introduction_search.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
     "poll.created_by": OWN,

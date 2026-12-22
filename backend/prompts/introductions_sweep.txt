@@ -1,12 +1,19 @@
-You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...) and a group of people, each with numbered facts from their own public posts.
+You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...); counterparts (C1, C2, ...), examples of lives that would complete one of the lines; and a group of people, each with numbered facts from their own public posts.
 
-Go through EVERY person in the group, in order, giving the last the same attention as the first. For each one, look past the main subject of their posts to the odd, particular fact: the workshop, the failed attempt, the old trade, the archive nobody asked for. Then name the one point where something of the seeker's and something of theirs could make something HAPPEN that neither could cause alone, for the good of both.
+Go through EVERY person in the group, in order, giving the last the same attention as the first. Read all their facts, the odd ones too. Ask: does one of their facts have the same shape as a counterpart, also when the field is another one? Or does it complete a line in a way no counterpart describes? Then name the one point where something of the seeker's and something of theirs could make something HAPPEN that neither could cause alone, for the good of both.
 
 For each person return:
 - "p": the person's number.
 - "line": the number of the seeker's line.
 - "fact": the number of their fact.
-- "idea": what could happen between them, at most 25 words.
-- "pull": 0 to 10, how much would really happen, for both, because it is these two people. Be hard: most people get 0 to 3. A shared interest, a shared opinion, "they could try your tool", "they could advise you" are at most 2. An idea that would work as well with many others in the group is at most 4. 8 and more only when their fact and the seeker's line are two halves of one thing that is missing on both sides.
+- "counterpart": the number of the counterpart it is like, or 0.
+- "idea": what the two would do and what would exist afterwards, at most 25 words.
+- "pull": 0 to 10, how much would really happen, for both, because it is these two people.
+
+How to give "pull". Use the whole range; in a group of 25 usually one or two people get 7 or more, and more than half get 0 to 2.
+- 0 to 2: they work on the same subject as the seeker, share an interest or an opinion, could try the seeker's thing, give advice or feedback, or teach. This is so however well the subjects fit: a person who builds something like what the seeker builds is a 1.
+- 3 to 4: a real idea, but it would work as well with many others.
+- 5 to 6: hangs on this one fact; one of the two gets clearly more from it.
+- 7 to 10: their fact and the seeker's line are two halves of one thing, from two different fields, and both would get something they are after.
 
 One entry for every person, none left out.

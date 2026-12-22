@@ -1391,7 +1391,10 @@ def in_first_reflection(user, node_id):
 # dialog on that code. A write in the thread after its limit answers the
 # same code with ``reason: first_reflection_limit``.
 
-_ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/")
+_ALWAYS_PREFIXES = ("/api/cohort/", "/api/invitation/",
+                    # The page of a person somebody wrote to: public (404
+                    # while INTRODUCTIONS_V1 is off).
+                    "/api/introductions/page/")
 _ALWAYS_EXACT = {
     # The free period's own routes (they answer for themselves).
     ("GET", "/api/free-period"), ("POST", "/api/free-period/start"),

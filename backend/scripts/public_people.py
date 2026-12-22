@@ -4,7 +4,11 @@ server (utils/public_people.py).
     python -m backend.scripts.public_people build \
         --snapshot DIR --handles handles.txt --out people.jsonl \
         [--model gpt-6-luna] [--workers 12] [--max-usd 2]
-        [--leave-out exclusions.jsonl]
+        [--leave-out exclusions.jsonl] [--topics topics.jsonl]
+
+--topics names what is known about people already, one line per person
+({"handle", "topics": [sentences]}). The sentences only decide which of a
+busy person's posts are read; no model sees them.
 
 ``build`` reads each person's posts from the archive's export, asks the
 small model for facts and appends one line per person to --out; people
@@ -62,6 +66,11 @@ def build(args):
                 left_out |= {str(row.get(k) or "").lower().lstrip("@")
                              for k in ("handle", "account_id", "x_id")}
         left_out.discard("")
+    topics = {}
+    if args.topics:
+        with open(args.topics) as f:
+            topics = {row["handle"].lower(): row["topics"]
+                      for row in map(json.loads, f)}
     done = set()
     if os.path.exists(args.out):
         with open(args.out) as f:
@@ -96,7 +105,8 @@ def build(args):
                     spent[0] += cost["cost_microdollars"] / 1e6
                 return resp.get("content")
             try:
-                entry = pp.read_person(rows, complete)
+                entry = pp.read_person(rows, complete,
+                                       topics.get(handle.lower(), ()))
             except Exception as e:  # noqa: BLE001 - the next run asks again
                 with lock:
                     counts["failed"] = counts.get("failed", 0) + 1
@@ -132,6 +142,7 @@ def main():
     b.add_argument("--workers", type=int, default=12)
     b.add_argument("--max-usd", type=float, default=2.0)
     b.add_argument("--leave-out")
+    b.add_argument("--topics")
     build(parser.parse_args())
 
 

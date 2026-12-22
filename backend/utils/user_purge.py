@@ -80,7 +80,8 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
+    FeedRender, FirstMessageDraft, IntentionsRun, Introduction,
+    IntroductionLines, IntroductionSearch, LetterDraft, NewsRender,
     Node,
     NodeContextArtifact,
     NodeEmbedding,
@@ -1154,6 +1155,12 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # Introductions (INTRODUCTIONS_V1): the people shown to the account
+    # with the messages and pages made for them, its searches and its
+    # lines. The pool itself (public_person) is nobody's account.
+    (Introduction, "introduction"),
+    (IntroductionSearch, "introduction_search"),
+    (IntroductionLines, "introduction_lines"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

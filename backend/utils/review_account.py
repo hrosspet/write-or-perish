@@ -178,6 +178,8 @@ REFUSED = {
     "share.update_share": (None, "public"),
     "share.publish_share": (None, "public"),
     "share.save_proposal": (None, "public"),
+    # A page for somebody outside Loore (introductions).
+    "introductions_bp.make_page": (None, "public"),
     # Inviting anyone.
     "referrals_bp.make_invite": (None, "invite"),
     # API tokens other than the clipper's one-click connect

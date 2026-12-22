@@ -154,6 +154,12 @@ TASK_QUEUES = {
     # it) and the one a person waits for at their first reflection.
     "backend.tasks.first_reflection.draft_first_message": _I,
     "backend.tasks.first_reflection.draft_opening": _I,
+    # Introductions (INTRODUCTIONS_V1): the person waits for their lines
+    # and for a message's draft (a minute); a search takes several minutes
+    # and says that the page can be left.
+    "backend.tasks.introductions.draft_lines": _I,
+    "backend.tasks.introductions.draft_message": _I,
+    "backend.tasks.introductions.run_search": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

@@ -6,8 +6,8 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import validates
 from backend.extensions import db
 from backend.utils.encryption import (
-    encrypt_content, decrypt_content, encrypt_with_dek, is_encrypted,
-    is_encryption_enabled)
+    encrypt_content, decrypt_content, dek_of, encrypt_with_dek,
+    is_encrypted, is_encryption_enabled)
 from backend.utils import tool_record
 from backend.utils.review_account import TEST_PLAN as _REVIEW_LEVEL
 
@@ -4380,6 +4380,199 @@ class FirstMessageDraft(db.Model):
         return decrypt_content(self.text) if self.text else ""
 
 
+class PublicPerson(db.Model):
+    """One person of the pool introductions choose from (INTRODUCTIONS_V1;
+    utils/public_people.py): 4 to 16 facts from their own public posts,
+    each with the post it rests on. Public material, so not encrypted. No
+    profile and no judgement of character.
+
+    ``facts`` is NULL while there is nothing to use: the person is left
+    out for good (``excluded_at``; the row stays so that no later import
+    brings them back), or a newer build, or the archive, no longer holds
+    enough of their facts."""
+    __tablename__ = "public_person"
+    __table_args__ = (
+        db.UniqueConstraint("source", "account_id",
+                            name="uq_public_person_source_account"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    # Where the posts are public: "community_archive" (X account ids).
+    source = db.Column(db.String(32), nullable=False)
+    account_id = db.Column(db.String(64), nullable=False)
+    handle = db.Column(db.String(64), nullable=False, default="")
+    display_name = db.Column(db.String(128), nullable=True)
+    # [{"kind", "text", "tweet_id", "date", "quote"}]
+    facts = db.Column(db.JSON(none_as_null=True), nullable=True)
+    # The model that read the posts, and when.
+    built_by = db.Column(db.String(64), nullable=True)
+    built_at = db.Column(db.DateTime, nullable=True)
+    excluded_at = db.Column(db.DateTime, nullable=True, index=True)
+    # "asked" (on the page they were sent), or the build's reason.
+    excluded_why = db.Column(db.String(32), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+
+class IntroductionLines(db.Model):
+    """A user's lines (utils/introductions.py): what they are after and
+    what they have, drafted by their own model and edited by them. The
+    only thing of theirs an introduction search reads. ``lines`` is
+    encrypted JSON: [{"side", "text", "from", "on"}]."""
+    __tablename__ = "introduction_lines"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, unique=True, index=True)
+    # "drafting", "ready" or "failed".
+    state = db.Column(db.String(16), nullable=False)
+    lines = db.Column(db.Text, nullable=True)
+    error = db.Column(db.String(500), nullable=True)
+    # When the draft under way was asked for.
+    started_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=True)
+
+    def set_lines(self, lines):
+        import json
+        self.lines = encrypt_content(json.dumps(lines, ensure_ascii=False))
+
+    def get_lines(self):
+        import json
+        return json.loads(decrypt_content(self.lines)) if self.lines else []
+
+
+class IntroductionSearch(db.Model):
+    """One search through the pool (utils/introduction_jobs.py;
+    tasks/introductions.py). ``lines`` holds the lines that were on when
+    it was asked for, encrypted, until it has ended. The other columns are
+    counts and times: the page shows them while it runs. The scores of
+    the last step are not kept."""
+    __tablename__ = "introduction_search"
+    __table_args__ = (
+        db.Index("ix_introduction_search_user_started", "user_id",
+                 "started_at"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False)
+    # "queued", "reading", "writing", "choosing", "done" or "failed".
+    state = db.Column(db.String(16), nullable=False, default="queued")
+    lines = db.Column(db.Text, nullable=True)
+    people_total = db.Column(db.Integer, nullable=False, default=0)
+    people_read = db.Column(db.Integer, nullable=False, default=0)
+    written_total = db.Column(db.Integer, nullable=False, default=0)
+    written = db.Column(db.Integer, nullable=False, default=0)
+    found = db.Column(db.Integer, nullable=False, default=0)
+    error = db.Column(db.String(500), nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The last sign of life of the task; a search without one for too
+    # long has lost its worker (introduction_jobs.settle_stale).
+    heartbeat_at = db.Column(db.DateTime, nullable=False,
+                             default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    def set_lines(self, lines):
+        import json
+        self.lines = (encrypt_content(json.dumps(lines, ensure_ascii=False))
+                      if lines else None)
+
+    def get_lines(self):
+        import json
+        return json.loads(decrypt_content(self.lines)) if self.lines else []
+
+
+class Introduction(db.Model):
+    """One person shown to one user, with what could happen between them
+    (utils/introduction_jobs.py). Everything written about the two, the
+    user's line, the note, the message, the page and the answer's note are
+    encrypted, all under the data key of ``content``. The other person's
+    name and handle are read from ``public_person``.
+
+    The page (``page_token``, ``page``) is what the other person sees
+    without an account; both are empty while there is none. After the
+    person answered "leave me out" the token stays without a page: their
+    link shows the confirmation and nothing else."""
+    __tablename__ = "introduction"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # CASCADE: a search that stored its last rows while "Delete all my
+    # content" was hiding it never keeps the purge from deleting it.
+    search_id = db.Column(
+        db.Integer, db.ForeignKey("introduction_search.id",
+                                  ondelete="CASCADE"),
+        nullable=False, index=True)
+    public_person_id = db.Column(db.Integer,
+                                 db.ForeignKey("public_person.id"),
+                                 nullable=False, index=True)
+    position = db.Column(db.Integer, nullable=False, default=1)
+    # {"title", "yours", "theirs", "event", "first", "gives_you",
+    #  "gives_them", "weak", "line": {"text", "from"},
+    #  "posts": [{"tweet_id", "text", "date"}]}, JSON.
+    content = db.Column(db.Text, nullable=False)
+    # The archive export the posts were last looked up in.
+    posts_export_id = db.Column(db.String(64), nullable=True)
+    # "new", "written" (the user wrote to them) or "set_aside", why, and
+    # the user's note on it.
+    state = db.Column(db.String(16), nullable=False, default="new")
+    reason = db.Column(db.String(16), nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    state_at = db.Column(db.DateTime, nullable=True)
+    # The first message: NULL (none), "drafting", "ready" or "failed", and
+    # {"message", "for_them"}, JSON.
+    message_state = db.Column(db.String(16), nullable=True)
+    message = db.Column(db.Text, nullable=True)
+    message_error = db.Column(db.String(500), nullable=True)
+    message_started_at = db.Column(db.DateTime, nullable=True)
+    # The page: {"sender", "title", "message", "for_them", "posts"}, JSON,
+    # as the user approved it.
+    page_token = db.Column(db.String(64), nullable=True, unique=True,
+                           index=True)
+    page = db.Column(db.Text, nullable=True)
+    page_made_at = db.Column(db.DateTime, nullable=True)
+    # "yes", "no" or "leave_out", and what they wrote with it.
+    answer = db.Column(db.String(16), nullable=True)
+    answer_note = db.Column(db.Text, nullable=True)
+    answered_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+    person = db.relationship("PublicPerson", lazy="joined")
+
+    def _seal(self, plaintext):
+        """Encrypted under this row's key, so that a list of introductions
+        costs one key per row, not one per text."""
+        if not plaintext:
+            return None
+        if self.content and is_encrypted(self.content):
+            key = dek_of(self.content)
+            if key is not None:
+                return encrypt_with_dek(plaintext, key)
+        return encrypt_content(plaintext)
+
+    def set_json(self, field, data):
+        import json
+        setattr(self, field, self._seal(
+            json.dumps(data, ensure_ascii=False)) if data else None)
+
+    def get_json(self, field):
+        import json
+        value = getattr(self, field)
+        return json.loads(decrypt_content(value)) if value else None
+
+    def set_text(self, field, plaintext):
+        setattr(self, field, self._seal(plaintext))
+
+    def get_text(self, field):
+        value = getattr(self, field)
+        return decrypt_content(value) if value else ""
+
+
 # The per-user tables whose rows a waiting "Delete all my content" hides
 # (UserDataPurgeHidden): every ORM query leaves them out until a restore
 # or the purge. Nodes are hidden by deleted_at instead, so a thread keeps
@@ -4387,7 +4580,8 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, IntroductionLines, IntroductionSearch,
+    Introduction,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

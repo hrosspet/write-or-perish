@@ -1,17 +1,19 @@
-Below are numbered facts about one person, each with the public post it came from. The facts may be shown to a stranger as a reason to write to this person. Say which facts must not be used.
+Below are numbered facts about one person, each with the public post it came from. The facts may be shown to a stranger as a reason to write to this person. Find the facts that must not be used. Most people have none to three of them; most facts about work, things made, hobbies, places and plans are fine.
 
-A fact must not be used if the fact OR its post shows any of these about the person or someone close to them:
-- health of body or mind, injury, surgery, pregnancy, disability, neurotype, therapy they receive, addiction or sobriety, death or grief
-- sexuality, love life, marriage trouble, separation, divorce
-- religion or having left one, political side or vote, immigration status, ethnicity
-- debt, need of money, a dismissal, a crime, a court case, violence or abuse they went through
-- a child's name, age, school or doings
-- an address, or anything that finds them more closely than a city
-- the name of a private person (well-known authors, companies and products are fine)
-- a time of collapse or humiliation, even if told lightly
+Read each post for itself, to its end: the private part is often a side remark, while the fact looks like a harmless hobby or project.
 
-A fact must also not be used if its post does not support it: a joke, a quotation, a hypothetical, or somebody else's life taken for theirs.
+A fact must not be used only when you can name one of these in the fact or in its post, about the person or someone close to them:
+- "health": body or mind, injury, surgery, pregnancy, disability, neurotype, therapy they receive, addiction or sobriety, death or grief
+- "love": sexuality, love life, marriage trouble, separation, divorce
+- "belief": their own religion or having left one, prayer or worship, a political side or vote, an opinion on a political question, immigration status, ethnicity. Meditation or yoga without a religion is fine.
+- "trouble": debt, need of money, being out of work, a dismissal, a quarrel with an employer, a crime, a court case, violence or abuse they went through, a time of collapse or humiliation, even if told lightly
+- "child": a child's name, age, school or doings
+- "address": an address, or anything that finds them more closely than a city
+- "name": the name of a private person (authors, public figures, companies, products and account names of projects are fine)
+- "not_theirs": the post plainly says something else than the fact: a joke, a quotation, a hypothetical, or somebody else's life taken for theirs
 
-Work in such a field is fine (a nurse, a counsellor, a priest, an organizer of a campaign): there, the trade is the fact. When in doubt, the fact must not be used.
+These are fine and stay: a trade in such a field (a nurse, a counsellor, a priest, the organizer of a campaign); music, cooking, crafts, sport, letters, reading, travel; a project that failed or was given up; being stuck on a piece of work; a post that supports the fact only in part or says it briefly.
 
-Return "drop": the numbers of the facts that must not be used, an empty list if all are fine.
+When you hesitate about the first seven, the fact must not be used. When you hesitate about "not_theirs", it stays.
+
+Return "drop": one entry for each fact that must not be used, with "n" its number, "why" the word from the list above, and "words" the two to eight words of the fact or post that show it. An empty list if all are fine.

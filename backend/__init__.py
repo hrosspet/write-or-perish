@@ -686,7 +686,8 @@ def create_app():
         # First letters' letter page needs no account (COHORT_V1): its
         # routes, its preview cards included.
         from backend.utils.cohort import open_without_approval
-        if open_without_approval(request.path):
+        from backend.utils.introduction_jobs import open_page
+        if open_without_approval(request.path) or open_page(request.path):
             return
 
         # Payments on (#697): an account the admin blocked, or one held as
@@ -914,6 +915,13 @@ def create_app():
     # Its reading record (routes/letter_tracking, also 404 while off).
     from backend.routes.letter_tracking import letter_tracking_bp
     app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # Introductions (INTRODUCTIONS_V1; every route answers 404 while it is
+    # off): the user's page, and the page of the person written to.
+    from backend.routes.introductions import (
+        introduction_page_bp, introductions_bp)
+    app.register_blueprint(introductions_bp, url_prefix="/api/introductions")
+    app.register_blueprint(introduction_page_bp,
+                           url_prefix="/api/introductions/page")
     # The free period that starts per person, in a dialog (#849; 404 while
     # COHORT_V1 is off, its only source so far).
     from backend.routes.free_period import free_period_bp
@@ -1053,6 +1061,8 @@ def create_app():
     app.cli.add_command(news_sentinel_login_command)
     app.cli.add_command(news_sentinel_logout_command)
     app.cli.add_command(news_sentinel_fetch_command)
+    from backend.introductions_cli import introductions_pool_group
+    app.cli.add_command(introductions_pool_group)
     from backend.dependency_check_cli import dependency_check_command
     app.cli.add_command(dependency_check_command)
     from backend.review_account_cli import review_account_command

@@ -350,7 +350,9 @@ ALLOWED = {
         "todo.patch_todo", "todo.update_todo", "todo.revert_todo",
         "artifacts.update_artifact", "artifacts.patch_artifact",
         "artifacts.revert_artifact", "artifacts.delete_artifact",
-        "artifacts.artifact_viewed", "prompts.update_prompt",
+        "artifacts.artifact_viewed", "introductions_bp.put_lines",
+        "introductions_bp.patch_introduction",
+        "introductions_bp.put_message", "prompts.update_prompt",
         "prompts.revert_prompt", "prompts.revert_to_default",
         "prompts.acknowledge_default", "textmode.start_conversation",
         "textmode.add_message", "textmode.continue_from_node",
@@ -375,6 +377,8 @@ ALLOWED = {
         "todo.apply_todo_draft", "tool_approvals.approve",
         "tool_approvals.reject", "updates_bp.request_draft",
         "import_bp.rebuild_profile_after_import",
+        "introductions_bp.draft_lines", "introductions_bp.start_search",
+        "introductions_bp.draft_message",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.
@@ -390,6 +394,7 @@ ALLOWED = {
     "undo": {
         "external_bp.revoke_token", "external_bp.end_share_token",
         "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
+        "introductions_bp.remove_page",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
     },
@@ -419,6 +424,8 @@ ALLOWED = {
     "a letter's page": {
         "cohort_invitation_bp.decline_invitation",
         "cohort_invitation_bp.join_waitlist",
+        # The answer on an introduction's page: the same.
+        "introduction_page_bp.answer_page",
     },
     # No account: the payment provider's and GitHub's calls.
     "webhooks": {"webhooks.github_webhook", "webhooks.stripe_webhook"},

@@ -4,11 +4,19 @@ public, as short facts that each rest on one post.
 An introduction (utils/introductions.py) joins something in a Loore
 user's life with something in another person's. The other side comes from
 the Community Archive: people whose posts are public there. For each of
-them the pool keeps 6 to 16 facts (prompts/public_person_facts.txt), each
+them the pool keeps 6 to 20 facts (prompts/public_person_facts.txt), each
 with the post it rests on. It keeps no profile, no judgement of character
 and nothing about health, love life, religion, politics or money trouble:
-the prompt leaves those out, and a fact whose post the archive no longer
-holds is not used (introductions.still_public).
+the prompt leaves those out.
+
+A fact is used only while its post is public. ``drop_gone_facts`` looks
+the posts up in the server's cached copy of the archive's current export
+and drops the facts of the ones that are gone: for the whole pool after
+an import, for the chosen people before an introduction is stored, and
+for an introduction's own posts before a message is drafted or a page is
+made (utils/introduction_jobs.py). A server without a copy of the export
+cannot look anything up: it uses the quotes stored at the build, and the
+pool is then as current as the last import.
 
 Building the pool reads tens of thousands of posts, so it runs away from
 the web server (backend/scripts/public_people.py build, on the machine
@@ -16,8 +24,11 @@ that holds the archive's export) and writes a JSONL file. The server only
 imports the file (``import_rows``). A person who asked to be left out
 (PublicPerson.excluded_at) stays out whatever a later file says.
 """
+import collections
+import heapq
 import json
 import logging
+import math
 import pathlib
 import re
 from datetime import datetime
@@ -27,11 +38,14 @@ log = logging.getLogger(__name__)
 SOURCE_COMMUNITY_ARCHIVE = "community_archive"
 KINDS = ("making", "seeking", "stuck", "has", "been_through")
 SKIPS = ("under_18", "not_a_person", "asks_to_be_left_alone")
+# The ones that leave a person out for good, not only until a later build.
+LEAVE_OUT_SKIPS = ("under_18", "asks_to_be_left_alone")
 
 # INTRODUCED NUMBERS (heuristics, 2026-12-22).
-# Posts are read from the last 18 months: an introduction must rest on
-# what the person's life is now.
-MONTHS_READ = 18
+# Posts of the last six years: the newest show what the person's life is
+# now, the older ones what they have done for years (each fact keeps its
+# date).
+MONTHS_READ = 72
 # About 30,000 tokens of posts per person, the newest first when there
 # are more: a small model reads that for a third of a cent.
 MAX_POST_CHARS = 110_000
@@ -41,7 +55,9 @@ MAX_ONE_POST_CHARS = 1200
 # Fewer facts than this and there is nothing to meet: the person is left
 # out of the pool.
 MIN_FACTS = 4
-MAX_FACTS = 16
+MAX_FACTS = 20
+# Posts looked up for each known topic of a person (pick_posts).
+POSTS_PER_TOPIC = 4
 MAX_FACT_CHARS = 260
 MAX_OUTPUT_TOKENS = 6000
 
@@ -67,14 +83,26 @@ FACTS_SCHEMA = {
     },
 }
 
+# What the second request looks for. Each dropped fact needs its reason and
+# the words that show it: asked for bare numbers, the model dropped a
+# quarter of all facts, music and baking among them (2026-12-22).
+CHECKED_FOR = ("health", "love", "belief", "trouble", "child", "address",
+               "name", "not_theirs")
 CHECK_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "required": ["drop"],
-    "properties": {"drop": {"type": "array", "items": {"type": "integer"}}},
+    "properties": {"drop": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["n", "why", "words"],
+        "properties": {"n": {"type": "integer"},
+                       "why": {"type": "string", "enum": list(CHECKED_FOR)},
+                       "words": {"type": "string"}}}}},
 }
 
 _LEADING_MENTIONS = re.compile(r"^(?:@\w{1,20}\s+)+")
+_WORD = re.compile(r"[^\W\d_]+")
 _LINKS = re.compile(r"https?://t\.co/\w+")
 
 
@@ -92,12 +120,41 @@ def clean_post(text):
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
-def pick_posts(rows):
+def _words(text):
+    return {w for w in _WORD.findall(text.lower()) if len(w) > 3}
+
+
+def posts_about(topics, posts):
+    """The posts that say most about each of *topics* (sentences), the best
+    of every topic before the second best of any: a plain word match,
+    rare words counting more."""
+    topics = [t for t in (_words(t) for t in topics) if t]
+    known = set().union(*topics) if topics else set()
+    holds = [_words(p[2]) & known for p in posts]
+    seen = collections.Counter(w for h in holds for w in h)
+    weight = {w: math.log(1 + len(posts) / n) for w, n in seen.items()}
+    ranked = []
+    for topic in topics:
+        scored = []
+        for i, held in enumerate(holds):
+            both = held & topic
+            if len(both) >= 2:
+                scored.append((sum(weight[w] for w in both), i))
+        ranked.append([i for _, i in heapq.nlargest(POSTS_PER_TOPIC, scored)])
+    order = dict.fromkeys(r[n] for n in range(POSTS_PER_TOPIC)
+                          for r in ranked if len(r) > n)
+    return [posts[i] for i in order]
+
+
+def pick_posts(rows, topics=()):
     """The posts to read, oldest first: *rows* are (tweet_id, 'YYYY-MM-DD',
     text) in any order. Reposts and very short replies are left out. When
-    there are more than fit, half of the room goes to the newest and half
-    to the longest of the rest, so that somebody who posts all day is not
-    known by their last three weeks."""
+    there are more than fit, a third of the room goes to the newest, half
+    to posts about *topics* and what is left to the longest of the rest:
+    somebody who posts all day is not known by their last three weeks, and
+    the work of ten years is often told in short posts (2026-12-22: without
+    the topics a scholar of old texts was known by their furniture).
+    *topics* are only used to find posts; the model does not see them."""
     posts = []
     for tweet_id, day, text in sorted(rows, key=lambda r: (r[1], r[0]),
                                       reverse=True):
@@ -117,10 +174,15 @@ def pick_posts(rows):
             taken.append(post)
         return taken, room
 
-    newest, room = fill(posts, MAX_POST_CHARS // 2)
-    rest = sorted(posts[len(newest):], key=lambda p: -len(p[2]))
-    longest, _ = fill(rest, room + MAX_POST_CHARS // 2)
-    return sorted(newest + longest, key=lambda p: (p[1], p[0]))
+    newest, left = fill(posts, MAX_POST_CHARS // 3)
+    rest = posts[len(newest):]
+    about, left = fill(posts_about(topics, rest) if rest else [],
+                       left + MAX_POST_CHARS // 2)
+    taken = {p[0] for p in about}
+    longest, _ = fill(sorted((p for p in rest if p[0] not in taken),
+                             key=lambda p: -len(p[2])),
+                      left + MAX_POST_CHARS // 6)
+    return sorted(newest + about + longest, key=lambda p: (p[1], p[0]))
 
 
 def messages_for(posts):
@@ -167,15 +229,15 @@ def drop_private(facts, complete):
         [{"role": "system",
           "content": prompt_text("public_person_check").rstrip()},
          {"role": "user", "content": listing}], CHECK_SCHEMA, 3000)
-    drop = set(json.loads(answer or "")["drop"])
+    drop = {d["n"] for d in json.loads(answer or "")["drop"]}
     return [f for i, f in enumerate(facts, 1) if i not in drop]
 
 
-def read_person(rows, complete):
+def read_person(rows, complete, topics=()):
     """The pool's entry for one person: *complete(messages, schema,
     max_tokens)* returns the model's text. Returns {"skip": why} or
     {"facts": [...], "from": day, "until": day}."""
-    posts = pick_posts(rows)
+    posts = pick_posts(rows, topics)
     if len(posts) < 15:
         return {"skip": "too_few_posts"}
     skip, facts = parse_facts(
@@ -199,16 +261,23 @@ def _valid_fact(fact):
 
 def import_rows(rows):
     """Put the build's rows into the pool; a row replaces what the pool
-    held of that person. Returns the counts. A person who is excluded
-    stays excluded and gets no new facts. Commits."""
+    held of that person. Returns the counts. Commits.
+
+    A person who is excluded stays excluded and gets no new facts. A
+    newer build can also take a person out: a row that says they are a
+    minor or ask to be left alone (LEAVE_OUT_SKIPS) excludes them, also
+    when the pool has never held them, so that no later file brings them
+    in; a row with any other "skip", or with too few usable facts, clears
+    the facts the pool held, and they are out until a later row has
+    enough."""
     from backend.extensions import db
     from backend.models import PublicPerson
-    counts = {"new": 0, "updated": 0, "skipped": 0, "excluded": 0}
+    counts = {"new": 0, "updated": 0, "cleared": 0, "skipped": 0,
+              "left_out": 0, "excluded": 0}
     for row in rows:
-        account_id = str(row.get("account_id") or "")
-        facts = [f for f in (row.get("facts") or []) if _valid_fact(f)]
-        if (not account_id.isdigit() or not row.get("handle")
-                or len(facts) < MIN_FACTS):
+        account_id = str((row if isinstance(row, dict) else {}).get(
+            "account_id") or "")
+        if not account_id.isdigit():
             counts["skipped"] += 1
             continue
         person = PublicPerson.query.filter_by(
@@ -216,12 +285,29 @@ def import_rows(rows):
         if person is not None and person.excluded_at is not None:
             counts["excluded"] += 1
             continue
-        counts["updated" if person is not None else "new"] += 1
-        if person is None:
+        skip = row.get("skip")
+        facts = [] if skip else [f for f in (row.get("facts") or [])
+                                 if _valid_fact(f)]
+        leave_out = skip in LEAVE_OUT_SKIPS
+        if not leave_out and (len(facts) < MIN_FACTS
+                              or not row.get("handle")):
+            if person is not None and person.facts:
+                person.facts = None
+                counts["cleared"] += 1
+            else:
+                counts["skipped"] += 1
+            continue
+        known = person is not None
+        if not known:
             person = PublicPerson(source=SOURCE_COMMUNITY_ARCHIVE,
                                   account_id=account_id)
             db.session.add(person)
-        person.handle = str(row["handle"])[:64]
+        person.handle = str(row.get("handle") or "")[:64]
+        if leave_out:
+            exclude(person, skip)
+            counts["left_out"] += 1
+            continue
+        counts["updated" if known else "new"] += 1
         person.display_name = (row.get("display_name") or "")[:128] or None
         person.facts = facts[:MAX_FACTS]
         person.built_by = (row.get("model") or "")[:64] or None
@@ -232,13 +318,88 @@ def import_rows(rows):
 
 def exclude(person, why):
     """Take *person* out of the pool for good: their facts are deleted,
-    the row stays so that a later import cannot bring them back. The
-    caller commits."""
+    the row stays so that a later import cannot bring them back. Every
+    introduction with them is removed for every user, except those the
+    user says they have written to them about; of these the page goes
+    down. The one page that asked for it keeps its link, which then shows
+    the confirmation only. The caller commits."""
+    from backend.extensions import db
+    from backend.models import Introduction
+    from backend.utils.hidden_rows import including_hidden_rows
     person.excluded_at = person.excluded_at or datetime.utcnow()
     person.excluded_why = (why or "")[:32] or None
-    person.facts = []
+    person.facts = None
+    db.session.flush()
+    # Also the ones a waiting "Delete all my content" hides: a restore
+    # must not bring them back.
+    with including_hidden_rows():
+        shown = Introduction.query.filter_by(
+            public_person_id=person.id).all()
+    for introduction in shown:
+        if introduction.state != "written":
+            db.session.delete(introduction)
+            continue
+        introduction.page = introduction.page_made_at = None
+        if introduction.answer != "leave_out":
+            introduction.page_token = None
 
 
 def pool_query():
+    """The people a search may read: not left out, and with facts."""
+    from sqlalchemy import null
     from backend.models import PublicPerson
-    return PublicPerson.query.filter(PublicPerson.excluded_at.is_(None))
+    return PublicPerson.query.filter(PublicPerson.excluded_at.is_(None),
+                                     PublicPerson.facts.isnot(null()))
+
+
+def posts_held(tweet_ids):
+    """(held, export id): the ids of *tweet_ids* the archive's current
+    export still holds, from the server's cached copy of it, and which
+    export that is. (None, None) on a server without a copy: nothing can
+    be looked up. A copy that cannot be read raises: a post that could
+    not be looked up is not taken for a public one."""
+    from flask import current_app
+    from backend.tasks.imports import snapshot_dir_for
+    from backend.utils import community_archive as ca
+    snapshot = snapshot_dir_for(current_app.config)
+    export_id = ca.snapshot_export_id(snapshot)
+    if export_id is None:
+        return None, None
+    return set(ca.fetch_tweets_by_id(snapshot, tweet_ids)), export_id
+
+
+def current_export_id():
+    """Which export the server's cached copy is, or None without one."""
+    from flask import current_app
+    from backend.tasks.imports import snapshot_dir_for
+    from backend.utils import community_archive as ca
+    return ca.snapshot_export_id(snapshot_dir_for(current_app.config))
+
+
+def drop_gone_facts(people):
+    """Drop the facts of *people* whose post the archive's current export
+    no longer holds; a person left with fewer than MIN_FACTS leaves the
+    pool until a later import. Returns (the gone posts' ids, the export's
+    id or None: nothing looked up). The caller commits."""
+    held, export_id = posts_held(
+        [f["tweet_id"] for p in people for f in p.facts or []])
+    if held is None:
+        return set(), None
+    gone = set()
+    for person in people:
+        facts = person.facts or []
+        kept = [f for f in facts if f["tweet_id"] in held]
+        if len(kept) < len(facts):
+            gone |= {f["tweet_id"] for f in facts} - held
+            person.facts = kept if len(kept) >= MIN_FACTS else None
+    return gone, export_id
+
+
+def refresh_pool():
+    """drop_gone_facts over the whole pool, after an import. Returns the
+    number of facts dropped, or None without a copy of the export.
+    Commits."""
+    from backend.extensions import db
+    gone, export_id = drop_gone_facts(pool_query().all())
+    db.session.commit()
+    return None if export_id is None else len(gone)
