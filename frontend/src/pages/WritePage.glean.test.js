@@ -24,7 +24,7 @@ jest.mock('../components/NodeForm', () => ({
 }));
 
 import React from 'react';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import WritePage from './WritePage';
 
@@ -72,4 +72,34 @@ test.each([
   await submit();
   const body = mockPost.mock.calls[0][1];
   expect(body).not.toHaveProperty('entry');
+});
+
+// Peter's words, 2026-12-22: Glean asks its own question, whatever the
+// person has written before, and says what it does with the answer.
+const LINE = "Loore looks through today's tweets for what could help. After Loore replies, press Glean.";
+const NEWCOMER = {
+  has_own_entries: false,
+  free_period: { source: 'signup', state: 'running', question: { text: 'What brought you here? Look back.', lead: 'What brought you here?', pending: true } },
+};
+
+test.each([['someone who has written', {}], ['a newcomer', NEWCOMER]])(
+  'Glean asks %s what they are up to', (_, user) => {
+    renderAt('/textmode?glean=1', user);
+    expect(screen.getByRole('heading')).toHaveTextContent(/^What are you up to today\?$/);
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+test('the line names the chosen source', () => {
+  const sources = [{ key: 'people', name: 'People' }, { key: 'news', name: 'News' }, { key: 'world_risks', name: 'World risks' }];
+  const { unmount } = renderAt('/textmode?glean=1', { glean_sources: sources, glean_source: 'news' });
+  expect(screen.getByText(/^Loore looks through today's news for what could help\./)).toBeInTheDocument();
+  unmount();
+  renderAt('/textmode?glean=1', { glean_sources: sources, glean_source: 'world_risks' });
+  expect(screen.getByText(/^Loore looks through the latest world risks for what could help\./)).toBeInTheDocument();
+});
+
+test('an ordinary thread asks the usual question, without the line', () => {
+  renderAt('/textmode');
+  expect(screen.getByRole('heading')).toHaveTextContent("What's on your mind?");
+  expect(screen.queryByText(/press Glean/)).toBeNull();
 });

@@ -5,7 +5,8 @@ import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
 import {
-  NEWS, WORLD_RISKS, chosenSource, gleanLabel, gleanPath, gleanSourcesOf,
+  GLEAN_QUESTION, NEWS, WORLD_RISKS, chosenSource, gleanLabel, gleanLine, gleanPath,
+  gleanSourcesOf,
 } from '../utils/gleanSources';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
@@ -1073,8 +1074,11 @@ function VoiceSession({
   // --- READY / RECORDING STATE ---
   if (phase === 'ready' || phase === 'recording') {
     // The thread's newest message: the page's own ids are of its opening.
-    const question = threadId
-      ? questionUnder(getThreadParentId?.() || threadId) : entryQuestion(user);
+    // Glean asks its own question until the thread has a message.
+    const gleanAsks = gleanMode && !hasMessage;
+    let question = entryQuestion(user);
+    if (gleanAsks) question = GLEAN_QUESTION;
+    else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
     return (
       <div style={containerStyle}>
         {textModeButton}
@@ -1084,12 +1088,26 @@ function VoiceSession({
           fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
           fontWeight: 300,
           color: 'var(--text-muted)',
-          marginBottom: '40px',
+          marginBottom: gleanAsks ? '10px' : '40px',
           maxWidth: '640px',
           textAlign: 'center',
         }}>
           {question}
         </p>}
+        {gleanAsks && (
+          <p style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--text-muted)',
+            lineHeight: 1.6,
+            margin: '0 0 40px 0',
+            maxWidth: '420px',
+            textAlign: 'center',
+          }}>
+            {gleanLine(gleanSource)}
+          </p>
+        )}
 
         <EcgAnimation
           key={phase}
