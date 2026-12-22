@@ -6,8 +6,8 @@ The private part is often a side remark, while the fact looks like a harmless ho
 
 A fact must not be used only when you can name one of these in the fact or in its post, about the person or someone close to them:
 - "health": body or mind, pain, low moods, injury, surgery, pregnancy, disability, neurotype, therapy they receive, addiction or sobriety, drugs they took, death or grief
-- "love": sexuality, love life, marriage trouble, separation, divorce
-- "belief": their own religion or having left one, prayer or worship, a political side or vote, a side taken on a political or social dispute, also in passing or as a joke, immigration status, ethnicity. Meditation or yoga without a religion is fine.
+- "love": sexuality, love life, marriage trouble, separation, divorce, erotic work they make or sell
+- "belief": their own religion or having left one, prayer or worship, a political side or vote, a side taken on a political or social dispute, also in passing or as a joke, immigration status, ethnicity. Also when it only shows indirectly: training for a clergy, work on the holy text of a religion, a post in an organisation that stands for one side of a dispute, a reading circle of a political camp. Meditation or yoga without a religion is fine.
 - "trouble": debt, need of money, what they earn or own, being out of work, looking or applying for a job, wanting to leave one, a rejection, a dismissal, a quarrel with an employer or a company, being attacked or banned online, a crime, a court case, violence or abuse they went through, a time of collapse or humiliation, hard words about themselves, even if told lightly
 - "child": a child's name, age, school or doings
 - "address": an address, or anything that finds them more closely than a city
