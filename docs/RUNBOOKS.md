@@ -1000,6 +1000,29 @@ plays; a run retried after switching back makes its parts again with the
 Speech API engine. After 2027-01-06 the Speech API engine fails every
 call; switch the realtime model or voice instead.
 
+## Live voice calls: switching them on
+
+`docs/LIVE-CALL.md` says what a call is. Everything about it is off until
+`LIVE_CALL_V1` is on.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `LIVE_CALL_V1` | `false` | On: admins and `LIVE_CALL_USER_IDS` can call. Off: every `/api/call` route answers 404 and the page shows no entry |
+| `LIVE_CALL_USER_IDS` | empty | Comma-separated user ids |
+| `LIVE_CALL_FOR_ALL` | `false` | Everyone, while `LIVE_CALL_V1` is on |
+| `LIVE_CALL_EFFORT` | `low` | The effort of a call's replies, for models that take one. Set but empty: the model's usual effort (about 1 s slower to the first word) |
+| `LIVE_CALL_TRANSCRIBE_MODEL` | `gpt-live-transcribe` | Needs a row in `AUDIO_PRICING` (`backend/config.py`) |
+
+The web app and both Celery workers read them: restart all three after a
+change.
+
+A call's replies run in the interactive worker, one slot for each reply
+while it is written and spoken. With three slots a third person calling at
+the same time as two others, or as anybody's voice or text reply, waits for
+a slot before a word is written (`queue` in `GET /api/call/timing`). Before
+opening calls to more than a few people, raise the interactive worker's
+concurrency (see "Celery queue split").
+
 ## Limits on emails to typed-in addresses
 
 `POST /auth/magic-link/send` (sign-in) and `POST /api/dashboard/email`

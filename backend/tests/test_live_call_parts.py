@@ -1,0 +1,352 @@
+"""The pieces a live call is made of (docs/LIVE-CALL.md): the text rules,
+the warm-up of the prompt cache, the providers' events, the realtime
+engine's stop, and the shared data key."""
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from backend.extensions import db as _db
+from backend.models import APICostLog, Node, User
+from backend.tests import test_realtime_speech as speech
+from backend.tests.test_encrypt_file_atomically import kms  # noqa: F401
+from backend.tests.test_provider_streaming import (  # noqa: F401
+    MSGS, _anthropic_events, _event, _message, _oai_client, _oai_response,
+    _Recorder, _streaming_client, providers,
+)
+from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
+    _FakeSelf, _llm_task_mod, _mk_user, _resp, _ScriptedProvider, app,
+)
+from backend.utils import encryption, live_call_reply, live_call_turns
+from backend.utils.live_call import Call
+from backend.utils.live_call_text import (
+    HEARD_LINE, HEARD_LINE_AT_END, ListeningGate, call_note, heard_value,
+    nearest_sentence_end, with_heard_line, without_marker)
+
+TEXT = "One is here. Two follows it. Three ends."
+
+
+# ── The text rules ───────────────────────────────────────────────────────
+
+class TestHeard:
+    @pytest.mark.parametrize("at, place", [
+        (0, 0), (3, 0), (7, 12), (12, 12), (20, 12), (21, 28), (39, 40),
+        (40, 40), (999, 40), (-5, 0)])
+    def test_the_nearest_end_of_a_sentence(self, at, place):
+        assert nearest_sentence_end(TEXT, at) == place
+
+    def test_no_sentence_ends(self):
+        assert nearest_sentence_end("words without an end", 9) == 0
+        assert nearest_sentence_end("", 9) == 0
+
+    def test_the_line(self):
+        assert with_heard_line(TEXT, 14) == (
+            f"One is here.\n{HEARD_LINE}\nTwo follows it. Three ends.")
+        assert with_heard_line(TEXT, 0) == f"{HEARD_LINE}\n{TEXT}"
+        assert with_heard_line(TEXT, 40) == f"{TEXT}\n{HEARD_LINE_AT_END}"
+        # Not interrupted, or nothing there.
+        assert with_heard_line(TEXT, None) == TEXT
+        assert with_heard_line("", 3) == ""
+
+    def test_the_same_bytes_every_time(self):
+        assert len({with_heard_line(TEXT, 14) for _ in range(5)}) == 1
+
+    def test_heard_to_its_end_is_not_interrupted(self):
+        assert heard_value(TEXT, 40, cut=False) is None
+        assert heard_value(TEXT, 38, cut=False) is None
+        assert heard_value(TEXT, 14, cut=False) == 14
+        # It would have gone on: heard to where it was cut.
+        assert heard_value(TEXT, 40, cut=True) == 40
+        assert heard_value(TEXT, 999, cut=True) == 40
+
+
+class TestGate:
+    @pytest.mark.parametrize("text", [
+        "[listening]", " \n[LISTENING] and more",
+        "[2026-12-22 10:00 CET] [listening]"])
+    def test_at_the_start(self, text):
+        for size in (1, 3, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert gate.listening and passed == gate.close() == ""
+
+    @pytest.mark.parametrize("text, said", [
+        ("Yes.", "Yes."), ("[list", "[list"), ("[listen up] Yes.",
+                                               "[listen up] Yes."),
+        ("Yes. [listening]", "Yes."), ("Yes. [listening] No.", "Yes. No."),
+        ("See [1] and [li", "See [1] and [li"), ("a [b] c", "a [b] c")])
+    def test_everything_else_passes(self, text, said):
+        for size in (1, 2, 5, len(text)):
+            gate, passed = ListeningGate(), ""
+            for i in range(0, len(text), size):
+                passed += gate.feed(text[i:i + size])
+            assert " ".join((passed + gate.close()).split()) == said
+            assert not gate.listening
+
+    def test_without_marker(self):
+        assert without_marker("Go on. [Listening]") == "Go on."
+        assert without_marker("I am listening.") == "I am listening."
+
+
+def test_the_note_is_in_brackets_and_never_changes():
+    note = call_note()
+    assert note.startswith("[Mode: Live call. ") and note.endswith("]")
+    assert "[listening]" in note and call_note() is note
+
+
+# ── The providers' events ────────────────────────────────────────────────
+
+class _Watcher(_Recorder):
+    def __init__(self, leave_at=None):
+        super().__init__()
+        self.kinds, self.leave_at = [], leave_at
+
+    def on_event(self, event):
+        self.kinds.append(event.type)
+        if event.type == self.leave_at:
+            raise live_call_reply._Left()
+
+
+class TestEvents:
+    def test_anthropic(self, providers, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(providers, "Anthropic", _streaming_client(
+            [(_anthropic_events(["Hi"]), _message())], []))
+        watcher = _Watcher()
+        providers.LLMProvider._call_anthropic(
+            "m", MSGS, "k", listener=watcher)
+        assert watcher.kinds[0] == "content_block_delta"
+        assert watcher.events == [("text", "Hi")]
+
+    def test_openai(self, providers, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(providers, "OpenAI", _oai_client([[
+            _event("response.created"),
+            _event("response.output_text.delta", delta="Hi"),
+            _event("response.completed", response=_oai_response())]], []))
+        watcher = _Watcher()
+        providers.LLMProvider._call_openai("m", MSGS, "k", listener=watcher)
+        assert watcher.kinds == ["response.created",
+                                 "response.output_text.delta",
+                                 "response.completed"]
+
+    @pytest.mark.parametrize("provider", ["Anthropic", "OpenAI"])
+    def test_leaving_ends_the_call_without_a_retry(
+            self, providers, monkeypatch, provider):  # noqa: F811
+        calls = []
+        if provider == "Anthropic":
+            monkeypatch.setattr(providers, provider, _streaming_client(
+                [(_anthropic_events(["Hi"]), _message())] * 2, calls))
+            call, kind = (providers.LLMProvider._call_anthropic,
+                          "content_block_delta")
+        else:
+            monkeypatch.setattr(providers, provider, _oai_client(
+                [[_event("response.created")]] * 2, calls))
+            call, kind = (providers.LLMProvider._call_openai,
+                          "response.created")
+        with pytest.raises(live_call_reply._Left):
+            call("m", MSGS, "k", listener=_Watcher(leave_at=kind))
+        assert len(calls) == 1
+
+
+# ── The use of a call that was stopped ───────────────────────────────────
+
+class TestUse:
+    def test_openai_says_nothing_until_the_end(self, app):  # noqa: F811
+        alice = _mk_user("alice", approved=True)
+        _db.session.commit()
+        usage = live_call_reply._Usage()
+        assert usage.response(4000, alice.id, "gpt-5") is None   # not begun
+        usage.note(_event("response.created"))
+        usage.chars = 400
+        got = usage.response(4000, alice.id, "gpt-5")
+        assert got["input_tokens"] == 1000 and got["output_tokens"] >= 100
+        # Better: as the person's last reply by this model went.
+        _db.session.add(APICostLog(
+            user_id=alice.id, model_id="gpt-5", request_type="conversation",
+            prompt_chars=1000, input_tokens=300, cache_read_tokens=150,
+            output_tokens=1, cost_microdollars=1))
+        _db.session.commit()
+        got = usage.response(4000, alice.id, "gpt-5")
+        assert (got["input_tokens"], got["cached_tokens"]) == (1200, 600)
+
+
+# ── The warm-up ──────────────────────────────────────────────────────────
+
+@pytest.fixture
+def warm(app, monkeypatch):  # noqa: F811
+    """An account on an Anthropic model; what the warm-up sends."""
+    monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY_CHAT", "ant")
+    monkeypatch.setitem(app.config, "ANTHROPIC_API_KEY_TRAIN", "ant")
+    monkeypatch.setitem(app.config, "LIVE_CALL_EFFORT", "low")
+    monkeypatch.setitem(app.config, "SUPPORTED_MODELS", {
+        **app.config["SUPPORTED_MODELS"],
+        "claude-test": {"provider": "anthropic", "api_model": "claude-x",
+                        "lowest_effort": "low"}})
+    from backend.utils import llm_nodes
+    monkeypatch.setattr(llm_nodes, "voice_turn_model",
+                        lambda parent, user, sent=None: "claude-test")
+    sent = []
+
+    def _call_anthropic(api_model, messages, api_key, **kw):
+        sent.append((messages, kw))
+        return _resp("x")
+    monkeypatch.setattr(_ScriptedProvider, "_call_anthropic",
+                        staticmethod(_call_anthropic), raising=False)
+    app.sent = sent
+    return app
+
+
+def _alice():
+    alice = _mk_user("alice", approved=True, plan="alpha",
+                     default_ai_usage="chat")
+    _mk_user("claude-test", twitter_id="llm-claude-test")
+    _db.session.commit()
+    return alice
+
+
+def test_the_first_turn_of_a_new_call_begins_with_the_warmed_bytes(
+        warm, monkeypatch):
+    alice = _alice()
+    call = Call("c", alice.id, datetime(2026, 12, 22, 9, 30, 5))
+    result = _llm_task_mod.prewarm_live_call(
+        alice.id, call.started.isoformat())
+    assert result["status"] == "ok"
+    # Nothing of the thread to come is left.
+    assert Node.query.count() == 0
+    assert [r.request_type for r in APICostLog.query] == ["cache_warm"]
+    (messages, sent), = warm.sent
+    assert sent["effort"] == "low" and sent["max_tokens"] == 1
+    assert {t["name"] for t in sent["tools"]} <= _llm_task_mod.RETRIEVAL_TOOLS
+
+    alice = _db.session.get(User, alice.id)
+    entry = live_call_turns.new_entry(call, alice, "Hello there.", None)
+    reply = Node(user_id=User.query.filter_by(
+        username="claude-test").one().id, human_owner_id=alice.id,
+        parent_id=entry.id, node_type="llm", llm_model="claude-test",
+        llm_task_status="pending", privacy_level="private", ai_usage="chat")
+    reply.set_content("...")
+    _db.session.add(reply)
+    _db.session.commit()
+    calls = []
+
+    def get_completion(model_id, messages, api_keys, **kw):
+        calls.append((messages, kw))
+        return _resp("Hello.")
+    monkeypatch.setattr(_ScriptedProvider, "get_completion",
+                        staticmethod(get_completion))
+    monkeypatch.setattr(live_call_reply, "MODEL_CALL_THREADED", False)
+    for name in ("_start_voice_tts_stream", "_dispatch_voice_tts"):
+        monkeypatch.setattr(_llm_task_mod, name, lambda *a, **k: None)
+    _llm_task_mod.generate_llm_response(
+        _FakeSelf(), entry.id, reply.id, "claude-test", alice.id,
+        source_mode="voice", call={"started": call.started.isoformat()})
+    (turn, turn_kw), = calls
+    assert turn[0] == messages[0]
+    assert (turn_kw["tools"], turn_kw["effort"]) == (
+        sent["tools"], sent["effort"])
+
+
+def test_a_thread_that_goes_on(warm):
+    alice = _alice()
+    call = Call("c", alice.id, datetime(2026, 12, 22, 9, 30, 5))
+    entry = live_call_turns.new_entry(call, alice, "Hello there.", None)
+    _db.session.commit()
+    entry_id = entry.id
+    _llm_task_mod.prewarm_live_call(
+        alice.id, datetime.utcnow().isoformat(), entry_id)
+    (messages, _), = warm.sent
+    assert len(messages) == 1
+    assert Node.query.count() == 2
+
+
+def test_no_warm_where_ai_may_not_read(warm):
+    alice = _alice()
+    alice.default_ai_usage = "none"
+    _db.session.commit()
+    result = _llm_task_mod.prewarm_live_call(
+        alice.id, datetime.utcnow().isoformat())
+    assert result == {"status": "skipped", "reason": "ai_usage"}
+    _db.session.rollback()
+    assert not warm.sent and Node.query.count() == 0
+
+
+# ── The realtime engine ──────────────────────────────────────────────────
+
+class TestRealtime:
+    def test_a_reading_is_given_up_and_paid_once(self):
+        server = speech.FakeServer(speech.good(), speech.good())
+        speaker = speech.speaker(server)
+        looks = []
+
+        def stop():
+            looks.append(1)
+            return len(looks) > 4
+        speaker.stop = stop
+        with pytest.raises(speech.rs.RealtimeStopped):
+            speaker.speak(speech.TEXT)
+        (reading, accepted), = speaker.billed
+        assert accepted is False and 0 < reading.seconds < 5
+        assert len(server.sent("response.create")) == 1
+        assert server.sent("response.cancel")
+        assert server.connections[0].closed
+
+    def test_connected_ahead(self):
+        server = speech.FakeServer(speech.good())
+        speaker = speech.speaker(server)
+        speaker.stop = lambda: False
+        speaker.open()
+        assert len(server.connections) == 1
+        assert speaker.speak(speech.TEXT).seconds > 5
+        assert len(server.connections) == 1
+
+    def test_a_silent_server_still_times_out(self):
+        server = speech.FakeServer([])
+        speaker = speech.speaker(server, attempts=1)
+        clock = server.clock
+        real = speech.FakeWS.recv
+
+        def recv(self, timeout=None):
+            clock.t += timeout
+            return real(self, timeout)
+        speaker.stop = lambda: False
+        speech.FakeWS.recv = recv
+        try:
+            with pytest.raises(speech.rs.RealtimeSpeechFailed):
+                speaker.speak(speech.TEXT)
+        finally:
+            speech.FakeWS.recv = real
+
+
+# ── One data key for a call ──────────────────────────────────────────────
+
+def test_a_file_under_the_calls_key(kms, tmp_path):  # noqa: F811
+    asked = []
+
+    def wrap(dek):
+        asked.append(1)
+        return b"wrapped:" + dek
+    kms.setattr(encryption, "_wrap_dek", wrap)
+    pair = encryption.new_dek()
+    text = encryption.encrypt_with_dek("words", pair)
+    for n in range(3):
+        path = tmp_path / f"part_{n}.mp3"
+        path.write_bytes(b"sound %d" % n)
+        out = encryption.encrypt_file(str(path), dek=pair)
+        assert not path.exists()
+        assert encryption.decrypt_file(out) == b"sound %d" % n
+    assert len(asked) == 1
+    # The worker takes the key from what the web server stored.
+    assert encryption.dek_of(text) == pair
+
+
+def test_the_reply_never_goes_without_a_key(kms, monkeypatch):  # noqa: F811
+    """Encryption on, and the placeholder's key not to be had: a new one,
+    never text stored as it is."""
+    kms.setattr(encryption, "_wrap_dek", lambda dek: b"wrapped:" + dek)
+    node = SimpleNamespace(id=1, content="plain", tool_calls_meta=None)
+    fake_app = SimpleNamespace(config={"SUPPORTED_MODELS": {}})
+    reply = live_call_reply.CallReply(
+        fake_app, node, 1, "m", {"started": "2026-12-22T09:30:05"})
+    assert reply.dek is not None
+    assert encryption.is_encrypted(
+        encryption.encrypt_with_dek("words", reply.dek))
