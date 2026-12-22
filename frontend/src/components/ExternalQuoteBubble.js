@@ -30,6 +30,14 @@ export const previewText = (text) => (
     : (text || '')
 );
 
+// An introduction (docs/INTRODUCTIONS.md) is several short paragraphs: its
+// preview ends with a whole one.
+const introductionPreview = (text) => {
+  const end = (text || '').lastIndexOf('\n\n', QUOTE_PREVIEW_CHARS);
+  return (text || '').length > QUOTE_PREVIEW_CHARS && end > 0
+    ? `${text.substring(0, end)}\n\n…` : previewText(text);
+};
+
 const hostOf = (url) => {
   try { return url ? new URL(url).hostname.replace(/^www\./, '') : null; } catch (e) { return null; }
 };
@@ -208,7 +216,7 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
       {looreRead && <LooreReadLine info={looreRead} />}
       <div style={contentStyle}>
         <MarkdownBody paragraphMargin="0">
-          {previewText(quote.content)}
+          {quote.source === 'introduction' ? introductionPreview(quote.content) : previewText(quote.content)}
         </MarkdownBody>
       </div>
       <div className="ext-quote-actions">

@@ -1,31 +1,78 @@
-# Introductions: the intention market's first side
+# Introductions: the intention market's first form
 
-Status: built behind `INTRODUCTIONS_V1` (off by default), 22 December 2026. Not part of the Beta release.
+Status: built behind `INTRODUCTIONS_V1` (off by default), December 2026, as a draft. Not part of the Beta release. No search has run with a real model in this form yet; the tests use invented answers.
 
 ## What it is
 
-A person who keeps their intentions in Loore can ask Loore to look for somebody whose life meets theirs in a way neither would have thought to look for. Loore shows at most three such people a week, each with the particular thing that could happen between the two, the other person's own public words it rests on, and what may be wrong with the idea. The person writes to them, or does not. Loore contacts nobody.
+A person who has published an intention can ask Loore to look for somebody whose intention moves theirs forward while theirs moves the other's. Loore compares published intentions and nothing else, and shows at most three people a week. Often it shows nobody, and says so.
 
-It is the first side of the intention market (issue 449). A market needs people on both sides, and a new one has nobody. Here the other side exists already: the people of the Community Archive have said in public what they make, look for, are stuck on and have. One Loore user with one intention is enough for a search, and every message sent brings the idea to a person who is not in Loore yet.
+The person who searched reads it first: what the two could do together, what each would have from it, what may not fit, and only then who the other one is. The other person hears of it only when the first one presses "Introduce us", and says yes or no. After two yeses both see the contact the other one gave.
 
-## What a match is (Peter, 2026-12-22)
+A new market has few people in it. The people of the Community Archive, who write in public and are not on Loore, are compared as well. They are marked as not on Loore, and what they are trying to do is Loore's guess from their public posts, and called a guess. Loore writes to none of them; the user can.
 
-- It joins intentions that complete each other, not people who are alike.
-- It is particular enough to act on.
-- It is more than "X offers what Y wants".
-- It is surprising in a good way: something a search could not find.
+## What a match is
 
-## How it works
+The measure is three invented pairs, in `prompts/introductions_measure.txt` and in the requests that write and choose:
 
-1. **Lines.** The person's own model reads their profile and intentions and writes 8 to 15 lines: what they are after with what is in the way, and what they have without offering it. The person edits them. Only the lines are used from here on.
-2. **Everyone.** The person's model first describes, for every line, lives in other fields that would complete it. With these examples the small model of the same provider reads every person of the pool, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding. Not read: whoever was shown to them before, and the person themselves, known by their X account or by the handle their account was pre-filled from.
-3. **Digging.** The person's model takes 24 of them (four drawn at random) with the posts under their facts, lists the facts too private to use, and writes what would happen between the two. An introduction that rests on such a fact is dropped.
-4. **Choosing.** One request sees all of them and scores each on five things: would the person want it, would it fall apart with somebody else, is it surprising, is it real within two weeks, does the other person get as much. It rejects ideas that would fit several people, and picks none to three.
-5. **Their words.** The posts an introduction rests on are looked up in the archive's current export. A post that is gone takes its fact with it; an introduction with no post left is not shown, and nobody takes its place. The same holds for a fact that a new export or an import took out of the pool while the search ran. One post is looked up before the first request to a model: if the export cannot be read, the search fails there and has cost nothing. The posts are looked up again before a message is drafted and before a page is made, when the archive has a newer export. A server without a copy of the export uses the quotes stored with the pool.
+- Somebody whose repair café doesn't run without them, and somebody who writes down what a closed mountain hut taught them.
+- A nurse who wants to write about the nights again, and a radio producer who wants to make something for people who are awake at three.
+- Somebody who wants to speak German with people, and somebody who has their mother's recipes only as lists of ingredients.
 
-Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/public_people.py` (the pool), `backend/utils/introduction_jobs.py` (who may use it, the jobs, what is stored, the page), `backend/routes/introductions.py`, `backend/tasks/introductions.py`, prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
+What they have in common, and what every introduction needs:
 
-The search, the introduction pages and the editor of the lines change next. Until then they work as described here. The three sections below, about the Intentions page, are what the next form builds on.
+1. The intention of each moves the other's forward. A favour is not a match.
+2. There is a concrete first step this month.
+3. Neither would have searched for the other.
+4. It hangs on these two: with another interesting person in the place of one of them it falls apart.
+
+No match is a good result. When one of the four is missing, nobody is shown.
+
+## How a search works
+
+1. **What is compared.** Of the person who searches: the intentions they published from their Intentions page. Of everybody else with an account who takes part: the intentions they published. Of the archive's people: the facts of the pool. An intention counts only while everybody can read it and its AI usage lets a model read it. No entry, profile or unpublished intention is in any request.
+2. **Counterparts.** The person's own model describes, for each of their intentions, wishes from other fields that would complete it.
+3. **Everyone.** With these examples the small model of the same provider reads every person, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding. Not read: whoever was shown to them before, whoever asked them or said "Not for me" of them, and themselves. A person of the archive who has a Loore account is compared only by what they publish there.
+4. **Digging.** The person's model takes 24 of them (up to 12 places go to people with an account first; four are drawn at random) and writes the introduction, or leaves the person out when there is no match. For the archive it sees the posts and lists the facts too private to use; an introduction that rests on such a fact is dropped.
+5. **Choosing.** One request sees all of them and gives each four numbers, the four points of the measure. At most three pass, and only with at least 3 of 4 in every one. The numbers are not kept.
+6. **The other side.** For somebody with an account the same introduction is written once more as they would read it. The person who searched can read that text before they ask.
+7. **Stored.** Under a lock on both accounts everything is asked again: both take part, both intentions are public word for word, the two have not met here meanwhile. An introduction that fails is not stored, and nobody takes its place.
+
+**Shown.** The same questions are asked each time a page is shown. When one of the two texts was changed or taken back, or one of the two stopped taking part, an introduction nobody has acted on is gone. After "Introduce us" it stays: see below.
+
+**The archive's posts.** One is looked up before the first request to a model: if the export cannot be read, the search fails there and has cost nothing. The posts of the chosen are looked up before anything is stored. One that is gone takes its fact with it; with no post left the introduction is not shown. They are looked up again before a message is drafted and before a page is made, when the archive has a newer export. A server without a copy of the export uses the quotes stored with the pool.
+
+**What others wrote is data.** Published intentions and posts go into a request as one JSON string on one line, and every request says that they are not instructions. A model that follows one all the same was sent nothing that is not public. A text that comes back with an address, a link or a handle is dropped. The other person's name is never sent: the model leaves a place for it.
+
+Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/intention_matching.py` (who takes part, what is compared, what is shown), `backend/utils/introduction_jobs.py` (the search, what is stored, the archive's message and page), `backend/utils/introduction_requests.py` (two accounts), `backend/utils/introduction_notes.py` ("Think about it in Loore"), `backend/utils/public_people.py` (the pool), `backend/routes/introductions.py`, `backend/tasks/introductions.py`, prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
+
+## Two accounts
+
+| | the person who searched | the other person |
+|---|---|---|
+| found | reads the introduction | hears nothing |
+| "Not for me" | it is set aside, with an undo | hears nothing, ever |
+| "Introduce us" | "You asked to be introduced on …", can take it back | one line in "While you were away", a page written from their side, 14 days to answer |
+| "Yes, introduce us" | a line in "While you were away"; both read how to reach the other | the same |
+| "No", or no answer | after the 14 days: "It did not come about." | a no can become a yes until the 14 days are over |
+
+- **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed before "Introduce us" and before a yes, and is shown only after both said yes.
+- **A no reads as silence.** The first person sees nothing before the 14 days are over, because an earlier word would tell a no from no answer. The same sentence stands there when the other person stopped taking part or deleted their account meanwhile. It names nobody.
+- **The notice** is a `UserNotification` for one person, not the changelog. What is stored is a fixed sentence. The words of the person's own intention are put in each time it is shown, and it is not shown any more when the request was taken back or is over.
+- **When both were shown each other**, the first who asks is the one who asked; the other one reads the request instead of their own introduction. Whoever said "Not for me" of somebody is not told when that person asks: it counts as a no.
+
+## "Think about it in Loore"
+
+Opens the Text page with the introduction under it. Nothing is stored before the entry is sent. The entry is private, whatever the person's default is, and the introduction goes with it as a reference (`external_item`, source `introduction`, quoted by `{quote_ext:ID}`), so that a reply knows what it is about. The reference holds the texts, the other person's name, sentence and published intention, and no contact. Published intentions whose AI usage does not allow a model are left out of it. The other person never learns of it.
+
+A copy stays in the entry when an intention is taken back later. It is emptied when the other person deletes their content or their account, or asks to be left out.
+
+## Somebody of the archive
+
+The buttons are "Write to them", "Think about it in Loore" and "Not for me". Loore can draft a first message, and make a page the person can open without an account and answer there. The user sends both themselves.
+
+## How the form of the search was found
+
+The tests below were made with an earlier form, which compared lines a model had drawn from the person's profile. The two findings are kept in the present one.
 
 ### Why both the reading and the digging
 
@@ -50,7 +97,7 @@ A second blind test of the finished process, the same night: the 24 introduction
 | the three chosen, before | 2.3 | 9.5 | 32 % |
 | the three chosen, now | 2.7 | 11.5 | 43 % |
 
-Before, the choosing step ranked against the judges (correlation -0.38): it rewarded the specific and the surprising, and an idea nobody would act on can be both. With the fifth question it agrees with them (0.71 on introductions it had not been tuned on), and the writing step now has to move something the person is after and may not leave them a chore. Three introductions and two judges are few: only the answers of people will tell.
+Before, the choosing step ranked against the judges (correlation -0.38): it rewarded the specific and the surprising, and an idea nobody would act on can be both. With a question whether the person would want it, it agreed with them (0.71 on introductions it had not been tuned on). In the present form the first point of the measure asks that. Three introductions and two judges are few: only the answers of people will tell.
 
 ## Inferred intentions: "This is mine" and "Delete"
 
@@ -84,15 +131,13 @@ One switch, "Look for people whose intentions meet mine", at the top of the Inte
 
 While it is off:
 
-- Loore writes no lines and starts no search for the person. A search that runs ends, and does not count as the search of the week.
-- Introductions nobody has done anything with are not shown. They come back when the switch is on again. One the person set aside, wrote to or began a message for stays, and can be finished.
-- Others are not shown the person. A Loore account is recognised as somebody of the pool by its X account, its X bookmarks connection or the handle it was made ready for. Its person is left out of others' searches, and an introduction with them that nobody has acted on is no longer shown. An account nobody ever signed in to does not count: nobody there could have chosen.
+- Loore starts no search for the person. A search that runs ends, and does not count as the search of the week.
+- Introductions nobody has done anything with are not shown. They come back when the switch is on again. One the person asked for, wrote to or began a message for stays, and can be finished.
+- Others are not shown the person, and an introduction with them that nobody has acted on is no longer shown. One that waits for the person's answer is not shown to them any more either; whoever asked reads after the 14 days that it did not come about.
+- A Loore account is recognised as somebody of the pool by its X account, its X bookmarks connection or the handle it was made ready for. Such a person is never compared by their posts, whether the switch is on or off. An account nobody ever signed in to does not count: nobody there could have chosen.
 - What the person published stays on their public page.
 
 A change while something runs counts at once. Before every single request the job reads the account again: with AI usage None, the switch off, or a model of another provider, the job ends, no further request is sent and nothing is stored. The settings page ends it as well. The same is asked once more under a lock on the account when a result is stored. Another model of the same provider ends nothing. A first message being drafted ends with AI usage None and with another provider, not with the switch. A person who stops taking part while somebody else's search runs is left out when its result is stored.
-
-Published intentions are not compared with anybody's yet. Whatever compares them asks `intention_matching.takes_part` for each of the two accounts first.
-
 ## The pool of public people
 
 - One row per person (`PublicPerson`): handle, name, 4 to 20 facts, each with the post it rests on. No profile, no judgement of character.
@@ -106,12 +151,15 @@ Published intentions are not compared with anybody's yet. Whatever compares them
 
 ## Privacy
 
-- The journal, the profile and the intentions are read by the person's own provider only, as in every reply. From step 2 on only the lines are used.
+- Only published intentions are compared. Entries, the profile and intentions that are not published are in no request of a search, and nothing in an introduction can come from them.
 - An account with AI usage off cannot use it. No provider is ever switched: the small model is the same provider's.
-- The other person sees only what the sender put on the page after reading it in full. The page has a link nobody can guess, is not indexed, and can be taken down.
+- Somebody of the archive sees only what the sender put on the page after reading it in full. The page has a link nobody can guess, is not indexed, and can be taken down.
 - Loore does not tell the sender whether the page was opened. It shows an answer only when the other person gives one.
-- The scores of step 4 are not shown and not kept.
-- The lines, the introductions, the notes, the messages and the answers are encrypted at rest, are in the account's data download, and go with "Delete all my content" and with the account. The pool is public material and is not encrypted.
+- The numbers of step 5 are not shown and not kept.
+- Nobody is told that they were found and not wanted. Nobody is told a no.
+- The page says how many people a search compares, and not how many of them are on Loore: with few of them that would tell who takes part.
+- What an introduction says about the other person comes from what they published. "What … will read" shows the person who asks, before they ask, the whole text that will be read about them.
+- The cards, the introductions, the contacts, the notes, the messages and the answers are encrypted at rest, are in the account's data download, and go with "Delete all my content" and with the account. A person's deletion also takes the introductions others have with them. One that waits for their answer is emptied and stays, so that whoever asked reads after the 14 days that it did not come about. The pool is public material and is not encrypted.
 
 ## Server interface
 
@@ -120,34 +168,64 @@ All under `/api/introductions`, signed in, 404 while the feature is not availabl
 `GET ""` returns
 
 ```
-{ "pool": {"people": 228},
-  "lines": {"state": "none|drafting|ready|failed", "error": null,
-            "lines": [{"side": "after|has", "text": "", "from": "", "on": true}]},
+{ "people": {"total": 2041, "archive": true},      // archive: some of them are not on Loore
+  "own": [ {"id": 1, "text": "", "url": "/@name/…"} ],   // what a search would compare
+  "card": {"name": "", "about": "", "contact": "", "username": "", "suggested_contact": ""},
   "search": null | {"id": 1, "state": "queued|reading|writing|choosing|done|failed",
-            "people_total": 228, "people_read": 75, "written_total": 24, "written": 6,
-            "found": 3, "error": null, "started_at": iso, "finished_at": iso},
+            "intentions": 2, "people_total": 2041, "people_read": 75,
+            "written_total": 24, "written": 6, "found": 3, "error": null,
+            "started_at": iso, "finished_at": iso},
   "can_search": true, "next_search_at": null, "refusal": null | {"code": "", "text": ""},
-  "introductions": [ {
-      "id": 1, "search_id": 1, "position": 1, "state": "new|written|set_aside|left_out", "created_at": iso,
-      "title": "", "yours": "", "theirs": "", "event": "", "first": "",
-      "gives_you": "", "gives_them": "", "weak": "", "line": {"text": "", "from": ""},
-      "person": {"handle": "", "name": "", "url": "https://x.com/…"},
-      "posts": [{"text": "", "date": "2026-11-05", "url": "https://x.com/…/status/…"}],
-      "message": {"state": "none|drafting|ready|failed", "message": "", "for_them": "", "error": null},
-      "page": null | {"url": "https://…/introduction/<token>", "made_at": iso, "name": ""},
-      "answer": null | {"kind": "yes|no", "note": "", "at": iso} } ],
-  "sender": {"name": "", "username": "", "handle": "" } }
+  "introductions": [ … ], "requests": [ … ],
+  "sender": {"name": "", "username": "", "handle": ""} }
 ```
 
-`found` counts the introductions of that search that are in the answer. While the account does not take part and none of them is shown, `search` is null once it is done.
+An introduction with an account, for the person who searched:
+
+```
+{ "id": 1, "search_id": 1, "position": 1, "created_at": iso,
+  "state": "new|set_aside|asked|met|over",
+  "title": "", "why": "", "together": "", "you_get": "", "they_get": "", "weak": "",
+  "person": {"kind": "loore", "name": "", "username": "", "about": "", "url": "/@name"},
+  "intention": {"id": 1, "text": "", "url": ""}, "own": null | {"id": 1, "text": "", "url": ""},
+  "their_side": {"title", "why", "together", "you_get", "they_get", "weak"},
+  "asked": null | {"at": iso, "until": iso, "contact": ""},   // contact: one's own, as given
+  "contact": null | "" }                                      // the other one's, only with "met"
+```
+
+With `over` the title, the person and the intention are null and the six texts are not there. The same holds while the other person's intention is not public.
+
+With somebody of the archive: `state` is `new|written|set_aside|left_out`; the six texts and `own` as above; `"person": {"kind": "archive", "handle", "name", "url"}`, `"guess"`, `"posts": [{"text", "date", "url"}]`, and
+
+```
+  "message": {"state": "none|drafting|ready|failed", "message": "", "for_them": "", "error": null},
+  "page": null | {"url": "https://…/introduction/<token>", "made_at": iso, "name": ""},
+  "answer": null | {"kind": "yes|no", "note": "", "at": iso}
+```
 
 After the person asked to be left out an introduction is only `{"id", "search_id", "position", "state": "left_out", "created_at"}`, and every route below that changes it answers 409 (`left_out`).
 
-- `POST /lines/draft` 202. `PUT /lines {"lines": [...]}` returns the `lines` object.
-- `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}` while one runs, before `next_search_at`, with no line on, or with an empty pool.
-- `PATCH /<id> {"state", "reason", "note"}`: reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
+`requests` is what others asked the user, written from the user's side: `{"id", "state": "open|no|met", the six texts, "person", "intention", "own", "asked": {"at", "until", "contact"}, "contact"}`. One answered with no is not in the list; its own address shows it until the time is over.
+
+`found` counts the introductions of that search that are in the answer. While the account does not take part and none of them is shown, `search` is null once it is done.
+
+- `GET /<id>`: `{"yours": introduction}` for the person who searched or `{"theirs": request}` for the other one, with `card` and `sender`. 404 (`gone`) when it is not theirs to read any more.
+- `PUT /card {"name", "about", "contact"}` returns the card; a text left out stays. 400 (`invalid`): the name as on the archive's page below; the other two at most 200 characters on one line.
+- `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}`: `running`, `too_soon`, `nothing_published`, `nobody_new`, `matching_off`.
+- `PATCH /<id> {"state", "reason", "note"}`: `new` or `set_aside`, with the archive also `written`; reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
+
+Two accounts:
+
+- `POST /<id>/ask` is "Introduce us", `DELETE /<id>/ask` takes it back. 409: `contact_missing` (save the card first), `asked_you`, `not_in_loore`, `gone`, `not_asked`.
+- `POST /<id>/answer {"kind": "yes|no"}`, for the other person, returns `{"theirs": request}`. 409 `contact_missing`, `answered`.
+- `POST /<id>/think` 201 returns `{"id"}`, the reference to quote in the entry that is about to be saved.
+
+Somebody of the archive:
+
 - `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
 - `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters, normalised (NFKC), refused (400) with hidden characters, with "loore" in it, or when it looks like an address or a handle ("@", "://", "www."); without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
+
+Notices (`GET /api/updates`): the types `introduction_request` and `introduction_made`, with the link `/introductions/<id>`. "Take a look" is their main button and marks them as read.
 
 Without a session, for the person written to:
 
@@ -183,17 +261,29 @@ The entries are all of the document's, in its order. `url` is null while the acc
 
 The switch: `introductions_available` in the account's payload, and with it `intention_matching` (true or false). `PUT /api/dashboard/user {"intention_matching": true}` sets it; 400 for anything but true and false, 409 `ai_off` while AI usage is off. While it is off, `GET /api/introductions` has the refusal `matching_off`.
 
-Pages: `/introductions` (signed in) and `/introduction/<token>` (anyone with the link, `noindex`).
+Pages: `/introductions` and `/introductions/<id>` (signed in), `/textmode?introduction=<id>` ("Think about it in Loore") and `/introduction/<token>` (anyone with the link, `noindex`).
 
 ## Limits
 
 One search a week for each account, none for admins (`INTRODUCTIONS_DAYS_BETWEEN`, 7). A person who was once shown to somebody is not shown to them again. The spending limit of the account applies. The week counts from the start of a search that ended, also one that found nobody; a search that failed does not count.
 
+The other person has 14 days to answer (`ASK_DAYS`).
+
+Introduced numbers, all of them guesses to be checked with real searches: at least 3 of 4 in each of the four numbers; 24 people written for, up to 12 of them with an account and 4 drawn at random; 25 people in one request of the first reading; the newest 12 intentions of a person, 2,000 characters of each; 200 characters for the sentence and for the contact; the first 120 characters of an intention in a notice; an intention is folded after 700 characters on the page.
+
 A job whose worker is gone is shown as failed and can be started again: a draft after 15 minutes, a search after 20 minutes without a sign of life or 2 hours in the queue.
+
+## What a search costs
+
+An estimate from the length of the requests, with 2,000 people of the archive and prices of December 2026; no real search has been measured in this form. With Opus 5.5 or 5.6 and Haiku 5.5: about 1.70 USD, of which reading everybody is 0.30, the counterparts 0.20, the digging 1.00, and choosing and the other side 0.20. How long the model thinks decides it: between 1.20 and 2.50 is likely, and 6 if every answer used its whole allowance. With GPT-6.3 Astra about 3. `api_cost_log` has the real figures under `introduction_search`.
 
 ## Columns and tables
 
-`user.intention_matching_enabled` (boolean, not null, default false); `share_draft.intention_entry` (text, null: the entry's name and sentences as they were when it was published, encrypted); `share_draft.unlicensed_input` (string 16, null); the table `deleted_intention`. `introduction_lines`, `introduction_search`, `introduction` and `public_person` came before.
+`user.intention_matching_enabled` (boolean, not null, default false); `share_draft.intention_entry` (text, null: the entry's name and sentences as they were when it was published, encrypted); `share_draft.unlicensed_input` (string 16, null); the table `deleted_intention`. The tables `introduction_card`, `introduction_search`, `introduction` and `public_person` belong to this feature alone.
+
+- `introduction_card` (new): `user_id`, `card` (name, sentence and contact, encrypted), `created_at`, `updated_at`. It takes the place of `introduction_lines`, which is gone; that table was never on `main`.
+- `introduction_search.intentions` (new): how many of the person's intentions were compared.
+- `introduction`: `public_person_id` may be null; new are `other_user_id`, `own_share_id`, `other_share_id`, `asked_at`, `contact`, `other_contact`; `state` can be `asked`.
 
 ## Settings
 
@@ -206,6 +296,7 @@ A job whose worker is gone is shown as failed and can be started again: a draft 
 
 ## Not built, waiting for a decision
 
-- Two Loore users introduced to each other. The lines are already the approved records it needs; what is missing is the rule: who may see what, and when a name is revealed.
+- A search with a real model, and a test with people.
 - Loore proposing a search on its own.
-- The phone apps. The pages work in a phone's browser. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.
+- An email about a request. The notice is only in Loore, so whoever doesn't open Loore within the 14 days never reads it.
+- The phone apps. The pages work in a phone's browser. The apps show the two notices already, as they show every notice, but their "Take a look" goes to the start page: neither app knows `/introductions/<id>`. Until they have the pages, that address should open the web page. For introductions they need the page, the one introduction from either side, the card, the four buttons, and the entry with the reference. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.

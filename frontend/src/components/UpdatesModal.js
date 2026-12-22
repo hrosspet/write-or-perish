@@ -165,6 +165,11 @@ const NOTIFICATION_EYEBROWS = {
   x_disconnected: "Action needed",
 };
 
+// What another person waits for an answer to, or has answered
+// (INTRODUCTIONS_V1): the page is the whole of it, so going there is the
+// main button and reads the notice. It stays on the page of Introductions.
+const LOOK_FIRST = ["introduction_request", "introduction_made"];
+
 // What the item is announcing, stamped: "v7 · Aug 9, 2026", in the same
 // wording the profile page uses. An unread notification survives every
 // exit except "Got it", so it can outlive the event by weeks — the stamp
@@ -179,6 +184,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   const navigate = useNavigate();
   const eyebrow = NOTIFICATION_EYEBROWS[notification.type];
   const stamp = metaLine(notification.meta);
+  const lookFirst = LOOK_FIRST.includes(notification.type);
   const mark = (action) => {
     api.post(`/updates/notifications/${notification.id}/${action}`)
       .catch(() => {});
@@ -192,7 +198,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   // still-open overlay looks like the click did nothing; the unread
   // item comes back next visit.
   const takeALook = () => {
-    api.post(`/updates/notifications/${notification.id}/skip`)
+    api.post(`/updates/notifications/${notification.id}/${lookFirst ? "read" : "skip"}`)
       .catch(() => {});
     if (/^https?:\/\//.test(notification.link)) {
       window.open(notification.link, "_blank", "noopener,noreferrer");
@@ -221,14 +227,19 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
         <button style={ghostButtonStyle} onClick={() => mark("skip")}>
           Later
         </button>
-        {notification.link && (
+        {notification.link && !lookFirst && (
           <button style={ghostButtonStyle} onClick={takeALook}>
             Take a look
           </button>
         )}
-        <button style={accentButtonStyle} onClick={() => mark("read")}>
+        <button style={lookFirst ? ghostButtonStyle : accentButtonStyle} onClick={() => mark("read")}>
           Got it
         </button>
+        {lookFirst && (
+          <button style={accentButtonStyle} onClick={takeALook}>
+            Take a look
+          </button>
+        )}
       </div>
     </div>
   );

@@ -38,8 +38,9 @@
   --intro-action: var(--accent-hover);
   --intro-action-hover: #6f4825;
 }
-.intro ul { list-style: none; margin: 0; padding: 0; }
-.intro p { margin: 0; }
+/* Without weight of its own, so that a class can say otherwise. */
+:where(.intro) ul { list-style: none; margin: 0; padding: 0; }
+:where(.intro) :where(p) { margin: 0; }
 .intro h1:focus, .intro h2:focus, .intro h3:focus, .intro p:focus { outline: none; }
 
 /* ── The field ── */
@@ -114,8 +115,8 @@
 }
 .intro-statement { max-width: 17em; }
 .intro-title-small { font-size: clamp(1.7rem, 1.4rem + 1.2vw, 2.2rem); }
-.intro h3,
-.intro .intro-head {
+:where(.intro) h3,
+.intro-head {
   margin: 0 0 0.45rem;
   font-family: var(--serif);
   font-weight: 500;
@@ -123,7 +124,7 @@
   line-height: 1.25;
   color: var(--intro-quiet);
 }
-.intro-text { max-width: 39rem; }
+.intro-text { max-width: 39rem; text-wrap: pretty; }
 .intro-note {
   max-width: 39rem;
   font-size: 0.92rem;
@@ -185,7 +186,9 @@
   background: var(--intro-action-hover);
   color: var(--bg-deep);
 }
-.intro-quiet {
+.intro-quiet,
+.intro-quiet:link,
+.intro-quiet:visited {
   padding: 0.3rem 0;
   border: 0;
   border-radius: 2px;
@@ -303,6 +306,7 @@
   max-width: 39rem;
   font-size: 1.24rem;
   line-height: 1.6;
+  text-wrap: pretty;
   color: var(--text-primary);
 }
 .intro-match > p + p { margin-top: 1rem; }
@@ -319,7 +323,7 @@
   padding-top: 2rem;
   border-top: 1px solid var(--border-hover);
 }
-.intro .intro-person-name {
+.intro-person-name {
   margin: 0 0 0.6rem;
   font-family: var(--serif);
   font-weight: 300;
@@ -344,6 +348,7 @@
   font-size: 1.36rem;
   line-height: 1.5;
   white-space: pre-line;
+  text-wrap: pretty;
   color: var(--text-primary);
 }
 .intro-words p + p { margin-top: 0.6em; }
@@ -420,6 +425,8 @@
 .intro-section .intro-card { margin-top: 1.2rem; }
 .intro-other-page .intro-card { margin-top: 1.8rem; }
 .intro-card-name { font-size: 1.16rem; color: var(--text-primary); }
+.intro-section > .intro-card-name + .intro-text,
+.intro-section > .intro-card-name + .intro-text + .intro-text { margin-top: 0.3rem; }
 .intro-their-answer {
   margin-top: 1.8rem;
   max-width: 41rem;
@@ -493,7 +500,7 @@
 .intro-own > li:last-child { border-bottom: 1px solid var(--border); }
 .intro-own .intro-words { font-size: 1.2rem; }
 .intro-section .own-matching { margin: 1.6rem 0 0; max-width: 34rem; }
-.intro-requests { margin: 0; padding: 3rem 0 0; }
+.intro-requests { margin: 0; padding: 3rem 0 1.4rem; }
 .intro-requests li { padding: 0.9rem 0; }
 .intro-request:link,
 .intro-request:visited {

@@ -268,7 +268,7 @@ describe('an introduction', () => {
   test('with somebody who is not on Loore: said, the guess is called one, and the person writes themselves', async () => {
     await open({ ...DONE, introductions: [archived(1)] });
     const first = within(one(1));
-    order(one(1), ['Weak 1', '@person_1', TEXT.notOnLoore, TEXT.guess, 'Guess 1', 'Post 1', TEXT.write]);
+    order(one(1), ['Weak 1', TEXT.notOnLoore, '@person_1 on X', TEXT.guess, 'Guess 1', 'Post 1', TEXT.write]);
     expect(first.getByText('Post 1').parentElement.tagName).toBe('BLOCKQUOTE');
     expect(first.getByRole('link', { name: 'November 5, 2026' })).toHaveAttribute('href', 'https://x.com/person_1/status/1');
     expect(first.getByRole('link', { name: '@person_1 on X' })).toHaveAttribute('href', 'https://x.com/person_1');
@@ -436,7 +436,7 @@ describe('"Introduce us"', () => {
     await open({ ...DONE, introductions: [over(1)] });
     expect(screen.getByText(TEXT.over)).toBeInTheDocument();
     expect(screen.getByText('You asked to be introduced to somebody on December 22, 2026.')).toBeInTheDocument();
-    expect(screen.getByText('Build the rain organ.', { selector: '.intro-over *' })).toBeInTheDocument();
+    expect(screen.getByText('Build the rain organ.', { selector: '.intro-over blockquote *' })).toBeInTheDocument();
     expect(screen.queryByText(/Person 1/)).toBeNull();
     expect(screen.queryByRole('article')).toBeNull();
   });

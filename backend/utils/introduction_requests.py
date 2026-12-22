@@ -388,7 +388,7 @@ def _first_words(text):
 
 
 def _day(moment):
-    return f"{moment.day} {moment:%B}"
+    return f"{moment:%B} {moment.day}"
 
 
 def notices(user, unread):

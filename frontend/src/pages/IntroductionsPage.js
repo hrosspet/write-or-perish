@@ -256,8 +256,10 @@ function IntroductionsView({ account, takesPart }) {
   return (
     <main className="intro" ref={pageRef} data-arriving={arriving ? (travel ? 'travel' : 'leaving') : undefined}
       style={{ '--intro-travel': `${TRAVEL_MS}ms` }}>
+      {data.requests.length > 0 && <div className="intro-column"><Requests requests={data.requests} /></div>}
       {band && (
-        <div className="intro-band" ref={bandRef} data-low={started && !running && !arriving ? true : undefined}>
+        <div className="intro-band" ref={bandRef}
+          data-low={(started || data.requests.length > 0) && !running && !arriving ? true : undefined}>
           <PeopleField ref={fieldRef} className="intro-canvas" people={data.people.total}
             seed={search ? search.id : 1}
             phase={fieldPhase(search, arriving ? (travel ? 'gone' : 'leaving') : null)}
@@ -273,7 +275,6 @@ function IntroductionsView({ account, takesPart }) {
       </p>
       {!headed && <h1 className="sr-only">{TEXT.title}</h1>}
 
-      <div className="intro-column"><Requests requests={data.requests} /></div>
       {!started && <Opening people={data.people} />}
       {running && (
         <section className="intro-column intro-search">

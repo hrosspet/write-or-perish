@@ -5,7 +5,7 @@ import {
 } from '../../utils/introductions';
 import { Contact, GrowingText } from './parts';
 import { CardForm } from './Card';
-import { Intention, Person, Texts } from './Match';
+import { Person, Texts } from './Match';
 import useAct from './useAct';
 import WriteToThem from './WriteToThem';
 
@@ -78,7 +78,8 @@ function Over({ introduction }) {
     <div className="intro-one intro-one-aside intro-over">
       <p className="intro-aside-title">{TEXT.over}</p>
       <p>{TEXT.overFor(asked.at)}</p>
-      {own && <Intention intention={own} />}
+      {/* Which one it was; the whole text is further down the page. */}
+      {own && <blockquote className="intro-words"><p>{own.text.trim().split('\n')[0]}</p></blockquote>}
     </div>
   );
 }
