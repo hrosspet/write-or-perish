@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import MarkdownBody from '../components/MarkdownBody';
 import IntentionsView from '../components/IntentionsView';
+import MatchingSwitch from '../components/intentions/MatchingSwitch';
+import YourIntentions from '../components/intentions/YourIntentions';
 import IntroductionsLink from '../components/introductions/IntroductionsLink';
 import api from '../api';
 import ArtifactsNav from '../components/ArtifactsNav';
@@ -9,6 +11,7 @@ import BubbleKebabMenu from '../components/BubbleKebabMenu';
 import DeleteConfirmDialog from '../components/DeleteConfirmDialog';
 import VersionHistoryDrawer from '../components/VersionHistoryDrawer';
 import { useToast } from '../contexts/ToastContext';
+import { useUser } from '../contexts/UserContext';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import useEscapeKey from '../hooks/useEscapeKey';
 import { compareArtifacts, neighborAfterDelete } from '../utils/artifactKinds';
@@ -41,6 +44,10 @@ export default function ArtifactsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { addToast } = useToast();
+  // The buttons of the intentions and the switch above them exist only
+  // where Introductions is available to the account.
+  const { user } = useUser() || {};
+  const ownsIntentions = !!(user && user.introductions_available);
   const [artifacts, setArtifacts] = useState([]);
   // Kinds the user deleted (#603): a link to one says so instead of
   // opening an empty artifact under its name.
@@ -179,6 +186,15 @@ export default function ArtifactsPage() {
   const handleTaskInsert = useCallback((afterItemText, newText, occurrence, count) => applyChecklistEdit(
     activeKind, insertEdit(afterItemText, newText, occurrence, count), "Couldn't add task",
   ), [applyChecklistEdit, activeKind]);
+
+  // The list as the server has it, after one of the Intentions page's
+  // buttons (or when it turned out to have changed elsewhere).
+  const showIntentions = useCallback((saved) => {
+    setArtifacts((prev) => (prev.some((a) => a.kind === saved.kind)
+      ? prev.map((a) => (a.kind === saved.kind ? { ...a, ...saved } : a))
+      : [...prev, saved]));
+    window.dispatchEvent(new CustomEvent('loore_artifacts_changed'));
+  }, []);
 
   // Surface a kind that has no row yet (not a default, not created) as an
   // empty, editable artifact so deep links never land on a blank page —
@@ -535,6 +551,10 @@ export default function ArtifactsPage() {
         </div>
       )}
 
+      {ownsIntentions && active && !editing && active.kind === 'intentions' && (
+        <MatchingSwitch />
+      )}
+
       {/* Rendered content */}
       {active && !editing && (
         active.content ? (
@@ -545,7 +565,9 @@ export default function ArtifactsPage() {
             {active.kind === 'intentions'
               ? (
                 <>
-                  <IntentionsView content={active.content} />
+                  {ownsIntentions
+                    ? <YourIntentions content={active.content} onArtifact={showIntentions} />
+                    : <IntentionsView content={active.content} />}
                   <IntroductionsLink />
                 </>
               )

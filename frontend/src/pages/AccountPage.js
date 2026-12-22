@@ -25,6 +25,7 @@ import {
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
 import Switch from "../components/Switch";
+import MatchingSwitch from "../components/intentions/MatchingSwitch";
 import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
@@ -1073,6 +1074,19 @@ export default function AccountPage() {
             the Commons. A note set to Public stays readable by signed-in
             members until you set it to Private.
           </div>
+        </div>
+      )}
+
+      {/* Also at the top of the Intentions page. Anchor for deep links:
+          /account#introductions */}
+      {user.introductions_available && (
+        <div id="introductions" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+          <MatchingSwitch
+            settings
+            width={SWITCH_ROW_WIDTH}
+            nameStyle={switchNameStyle}
+            noteStyle={helperStyle}
+          />
         </div>
       )}
 

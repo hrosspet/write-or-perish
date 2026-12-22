@@ -1,0 +1,256 @@
+/* The Intentions page's own controls (docs/INTRODUCTIONS.md): the switch
+   at its top, the buttons at the end of each intention, and the dialog in
+   which one is published. The intentions are the page; these stay small
+   text in the page's own type, without boxes. */
+
+/* ── The switch ── */
+.own-matching { margin: 0 0 2.4rem; }
+.own-matching .loore-switch { min-height: 2.75rem; gap: 1.25rem !important; }
+.own-matching .loore-switch:hover,
+.own-matching .loore-switch:active { background: none; }
+.own-matching-name {
+  font-family: var(--sans);
+  font-weight: 400;
+  font-size: 0.98rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+.own-matching-note {
+  margin: 0.2rem 0 0;
+  max-width: 34rem;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+/* ── The list ── */
+.own { overflow-anchor: none; overflow-wrap: anywhere; }
+.own p { margin: 0; }
+.own-section { margin-bottom: 2.5rem; }
+.own-entry:focus,
+.own-trace:focus { outline: none; }
+.own-entry:focus-visible,
+.own-trace:focus-visible { outline: 1px solid var(--accent); outline-offset: 6px; border-radius: 2px; }
+
+/* The buttons line up with the text above them. Their height is the room
+   a thumb needs; what is seen is the words. */
+.own-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 1.6rem;
+  min-height: 2.75rem;
+  margin: 0.15rem 0 -0.55rem;
+}
+.own-act,
+.own-act:link,
+.own-act:visited {
+  display: inline-flex;
+  align-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: none;
+  font-family: var(--sans);
+  font-weight: 400;
+  font-size: 0.86rem;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.own-act-main,
+.own-act-link:link,
+.own-act-link:visited {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.3em;
+}
+.own-act-main { color: var(--text-primary); }
+.own-act:hover,
+.own-act:active { background: none; color: var(--text-primary); }
+.own-act:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 0.3em; text-decoration-thickness: 1px; }
+.own-act-main:hover:not(:disabled) { text-decoration-color: var(--accent); text-decoration-thickness: 2px; }
+.own-act:focus-visible,
+.own-btn:focus-visible,
+.own-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.own-act:disabled { opacity: 0.55; cursor: default; }
+
+.own .own-said {
+  margin-top: 0.7rem;
+  max-width: 34rem;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.own-error {
+  margin: 0.5rem 0 0;
+  max-width: 34rem;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--error);
+}
+
+/* The line in the place of an intention that a button took away. */
+.own-trace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 1.6rem;
+  min-height: 2.75rem;
+  padding: 0.35rem 0 0.35rem 27px;
+  border-bottom: 1px solid var(--bg-surface);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.own-apart h2 {
+  margin: 0 0 0.6rem;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.3rem;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+.own-apart blockquote {
+  margin: 0;
+  padding-top: 0.9rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-line;
+  color: var(--text-secondary);
+}
+.own-apart .own-entry { border-bottom: 1px solid var(--bg-surface); padding-bottom: 0.75rem; }
+
+/* ── The dialog ── */
+.own-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  overflow-y: auto;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.7);
+  overscroll-behavior: contain;
+}
+.own-dialog {
+  width: 34rem;
+  max-width: 100%;
+  margin: auto;
+  padding: 1.75rem;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.own-dialog h2 {
+  margin: 0 0 0.7rem;
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+.own-dialog h2:focus { outline: none; }
+.own-dialog p { margin: 0; }
+.own-dialog .own-field {
+  display: block;
+  width: 100%;
+  margin-top: 1.1rem;
+  box-sizing: border-box;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 1rem;
+  line-height: 1.6;
+  resize: none;
+  overflow: hidden;
+}
+.own-dialog .own-field:hover { border-color: var(--border-hover); }
+.own-dialog .own-field:focus { border-color: var(--accent); outline: none; }
+.own-dialog .own-field:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+.own-now { margin-top: 1.1rem; }
+.own-now h3 {
+  margin: 0 0 0.25rem;
+  font-family: var(--sans);
+  font-weight: 400;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+.own-now blockquote { margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-size: 0.88rem; }
+.own-dialog .own-note { margin-top: 0.9rem; font-size: 0.86rem; }
+.own-dialog .own-error { margin-top: 0.9rem; }
+.own-link:link,
+.own-link:visited {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+.own-dialog-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.4rem;
+}
+.own-btn,
+.own-btn:link,
+.own-btn:visited {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.4rem 1.25rem;
+  box-sizing: border-box;
+  border: 1px solid var(--border-hover);
+  border-radius: 6px;
+  background: none;
+  font-family: var(--sans);
+  font-weight: 400;
+  font-size: 0.92rem;
+  line-height: 1.25;
+  color: var(--text-secondary);
+  text-decoration: none;
+  cursor: pointer;
+}
+.own-btn:hover { color: var(--text-primary); }
+.own-btn-main,
+.own-btn-main:link,
+.own-btn-main:visited,
+.own-btn-main:disabled:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg-deep);
+}
+.own-btn-main:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); color: var(--bg-deep); }
+
+@media (max-width: 480px) {
+  .own-overlay { padding: 0.75rem; }
+  .own-dialog { padding: 1.35rem 1.15rem; }
+  .own-dialog-acts .own-btn { flex: 1 1 8rem; }
+}
+/* With a mouse the rows can be lower. */
+@media (hover: hover) and (pointer: fine) {
+  .own-acts,
+  .own-act { min-height: 2.1rem; }
+  .own-acts { margin-bottom: -0.35rem; }
+}
