@@ -20,7 +20,7 @@ It is the first side of the intention market (issue 449). A market needs people 
 1. **Lines.** The person's own model reads their profile and intentions and writes 8 to 15 lines: what they are after with what is in the way, and what they have without offering it. The person edits them. Only the lines are used from here on.
 2. **Everyone.** The person's model first describes, for every line, lives in other fields that would complete it. With these examples the small model of the same provider reads every person of the pool, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding. Not read: whoever was shown to them before, and the person themselves, known by their X account or by the handle their account was pre-filled from.
 3. **Digging.** The person's model takes 24 of them (four drawn at random) with the posts under their facts, lists the facts too private to use, and writes what would happen between the two. An introduction that rests on such a fact is dropped.
-4. **Choosing.** One request sees all of them, rejects ideas that would fit several people, and picks none to three.
+4. **Choosing.** One request sees all of them and scores each on five things: would the person want it, would it fall apart with somebody else, is it surprising, is it real within two weeks, does the other person get as much. It rejects ideas that would fit several people, and picks none to three.
 5. **Their words.** The posts an introduction rests on are looked up in the archive's current export. A post that is gone takes its fact with it; an introduction with no post left is not shown, and nobody takes its place. The same holds for a fact that a new export or an import took out of the pool while the search ran. One post is looked up before the first request to a model: if the export cannot be read, the search fails there and has cost nothing. The posts are looked up again before a message is drafted and before a page is made, when the archive has a newer export. A server without a copy of the export uses the quotes stored with the pool.
 
 Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/public_people.py` (the pool), `backend/utils/introduction_jobs.py` (who may use it, the jobs, what is stored, the page), `backend/routes/introductions.py`, `backend/tasks/introductions.py`, prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
@@ -36,6 +36,19 @@ Blind test, 22 December 2026: one person as the seeker, 240 public accounts, 57 
 | digging, a random person | 2.3 | 9.4 | 31 % |
 
 The surprise comes from digging into one person, the wish to meet from picking the right one. The judges agreed with each other (correlation 0.65 to 0.84). They were models; the test with people is still to come.
+
+### Why "would they want it" is asked
+
+A second blind test of the finished process, the same night: the 24 introductions of one search, mixed with 20 of the earlier ones, two new judges.
+
+| | surprise (0 to 4) | total (0 to 16) | "yes, introduce us" |
+|---|---|---|---|
+| September prompt (same texts as references) | 1.6 | 9.2 to 9.7 | 43 % |
+| digging, the best of each group (references) | 2.5 to 2.8 | 11.2 to 12.0 | 48 to 51 % |
+| the three chosen, before | 2.3 | 9.5 | 32 % |
+| the three chosen, now | 2.7 | 11.5 | 43 % |
+
+Before, the choosing step ranked against the judges (correlation -0.38): it rewarded the specific and the surprising, and an idea nobody would act on can be both. With the fifth question it agrees with them (0.71 on introductions it had not been tuned on), and the writing step now has to move something the person is after and may not leave them a chore. Three introductions and two judges are few: only the answers of people will tell.
 
 ## The pool of public people
 
