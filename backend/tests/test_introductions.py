@@ -1,7 +1,8 @@
 """Introductions on the server (INTRODUCTIONS_V1): the switch and who may
-use it, the lines, the search, the message, the page of the person written
-to, and what is stored (utils/introduction_jobs.py, routes/introductions.
-py; the contract is docs/INTRODUCTIONS.md, "Server interface").
+use it, the search, and with somebody of the archive the message and the
+page they are sent (utils/introduction_jobs.py, routes/introductions.py;
+the contract is docs/INTRODUCTIONS.md, "Server interface"). Two accounts:
+test_introduction_requests.py.
 
 The real app (create_app, sqlite in memory) through test_payments_gate's
 fixture, so the app-wide gates run as on a server. The model is a stand-in
@@ -15,8 +16,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from backend.models import (
-    APICostLog, Introduction, IntroductionLines, IntroductionSearch,
-    PublicPerson, UserArtifact, UserProfile,
+    APICostLog, Introduction, IntroductionSearch, Node, PublicPerson,
+    ShareDraft, UserArtifact, UserProfile,
 )
 from backend.tests.test_payments_gate import (  # noqa: F401 - fixture
     _client, _db, _user, real_app,
@@ -24,16 +25,13 @@ from backend.tests.test_payments_gate import (  # noqa: F401 - fixture
 from backend.utils import introduction_jobs as jobs
 from backend.utils import introductions as pipeline
 from backend.utils import public_people as pool
+from backend.utils.slugs import generate_unique_public_slug
 
 PROFILE = "PROFILE-SENTINEL a gardener who writes letters"
 INTENTIONS = "INTENTIONS-SENTINEL open the garden to others"
 API = "/api/introductions"
-LINES = [{"side": "after", "text": "Open the garden; nobody comes in winter",
-          "from": "Garden", "on": True},
-         {"side": "has", "text": "Forty years of seed notes", "from": "",
-          "on": True},
-         {"side": "has", "text": "OFF-SENTINEL a spare room", "from": "",
-          "on": False}]
+OWN = ["Open the garden in winter\n\nNobody comes when it is cold.",
+       "Give away forty years of seed notes"]
 
 
 class Model:
@@ -68,32 +66,40 @@ class Model:
 
     @staticmethod
     def _people(text):
-        return [int(n) for n in re.findall(r"^Person (\d+)$", text, re.M)]
-
-    def introduction_lines(self, text):
-        return {"lines": [{"side": "after", "text": "To open the garden",
-                           "from": "Garden"},
-                          {"side": "has", "text": "Seed notes", "from": ""}]}
+        """{number: whether they have an account}."""
+        return {int(n): how == "who published" for n, how in re.findall(
+            r"^Person (\d+), (who published|known from public posts):$",
+            text, re.M)}
 
     def introduction_counterparts(self, text):
-        return {"counterparts": [{"line": 1, "life": "Someone with a cold "
-                                  "hall", "then": "they fill it"}]}
+        return {"counterparts": [{"own": 1, "wish": "Fill a cold hall",
+                                  "then": "they fill it"}]}
 
     def introduction_sweep(self, text):
-        return {"people": [{"p": n, "line": 1, "fact": 1, "counterpart": 1,
+        return {"people": [{"p": n, "own": 1, "item": 1, "counterpart": 1,
                             "idea": f"idea {n}", "pull": 5}
                            for n in self._people(text)]}
 
     def introduction_texts(self, text):
         return {"private": [], "introductions": [
-            {"p": n, "line": 1, "facts": [1, 2],
-             **{k: f"{k} {n}" for k in pipeline.TEXT_FIELDS}}
-            for n in self._people(text)]}
+            {"p": n, "own": 1, "items": [1] if member else [1, 2],
+             "guess": "" if member else f"guess {n}",
+             **{k: f"{k} {n}" for k in pipeline.TEXT_FIELDS},
+             "why": f"why {n} of {{name}}"}
+            for n, member in self._people(text).items()]}
 
     def introduction_choice(self, text):
-        return {"scores": [{"i": i, "wanted": 3, "specific": 4, "surprising": 3,
-                            "real": 3, "both": 3} for i in (1, 2, 3)],
-                "picks": [1, 2, 3]}
+        return self.picks(1, 2, 3)
+
+    @staticmethod
+    def picks(*numbers, **scores):
+        return {"scores": [{"i": i, "yours": 3, "theirs": 4, "start": 3,
+                            "unsought": 3, **scores} for i in numbers],
+                "picks": list(numbers)}
+
+    def introduction_their_side(self, text):
+        return {**{k: f"their {k}" for k in pipeline.TEXT_FIELDS},
+                "why": "their why of {name}"}
 
     def introduction_message(self, text):
         return {"message": "Dear you", "for_them": "Your hall, my seeds"}
@@ -105,7 +111,7 @@ def app(real_app, monkeypatch, tmp_path):  # noqa: F811
         INTRODUCTIONS_V1=True, INTRODUCTIONS_FOR_ALL=False,
         INTRODUCTIONS_USER_IDS=set(), INTRODUCTIONS_DAYS_BETWEEN=7.0,
         PAYMENTS_ENABLED=False, FRONTEND_URL="https://loore.example",
-        PUBLIC_BASE_URL=None, ANTHROPIC_API_KEY="test-key",
+        PUBLIC_BASE_URL=None, SHARE_V1=True, ANTHROPIC_API_KEY="test-key",
         OPENAI_API_KEY="test-key", ANTHROPIC_API_KEY_CHAT=None,
         OPENAI_API_KEY_CHAT=None,
         COMMUNITY_ARCHIVE_SNAPSHOT_DIR=str(tmp_path / "no-export"))
@@ -152,6 +158,7 @@ def export(monkeypatch):
 def _ann(app, name="ann", listed=True, **kw):
     user = _user(name, **{"plan": "alpha", "default_ai_usage": "chat",
                           "preferred_model": "claude-opus-5.5",
+                          "public_sharing_enabled": True,
                           "intention_matching_enabled": True, **kw})
     if listed:
         app.config["INTRODUCTIONS_USER_IDS"] = (
@@ -186,20 +193,35 @@ def _pool(n=5):
     return PublicPerson.query.order_by(PublicPerson.id).all()
 
 
-def _lines(user, lines=LINES):
-    row = IntroductionLines(user_id=user.id, state="ready")
-    row.set_lines(lines)
-    _db.session.add(row)
+def _publish(user, text, **node):
+    """*text* as a published intention of *user*'s: its share, with the
+    public node others read."""
+    name = text.split("\n")[0]
+    public = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                  **{"privacy_level": "public", "ai_usage": "chat", **node})
+    public.set_content(text)
+    public.public_slug = generate_unique_public_slug(user.id, text)
+    share = ShareDraft(user_id=user.id, share_type="intention",
+                       status="published")
+    share.set_content(text)
+    share.set_intention_entry({"name": name, "text": text})
+    _db.session.add_all([public, share])
+    _db.session.flush()
+    share.public_node_id = public.id
     _db.session.commit()
-    return row
+    return share
+
+
+def _intends(user, texts=OWN):
+    return [_publish(user, text) for text in texts]
 
 
 def _found(app, user, model, queued, people=5):
     """A finished search of *user*'s with three introductions."""
     if not PublicPerson.query.count():
         _pool(people)
-    if not IntroductionLines.query.filter_by(user_id=user.id).count():
-        _lines(user)
+    if not ShareDraft.query.filter_by(user_id=user.id).count():
+        _intends(user)
     search = jobs.start_search(user)
     assert jobs.run_search(search.id) == "done"
     return Introduction.query.filter_by(search_id=search.id).order_by(
@@ -222,16 +244,25 @@ def _write_profile(user):
 # ── The switch and the gate ─────────────────────────────────────────────
 
 def _every_route():
-    return [("GET", ""), ("POST", "/lines/draft"), ("PUT", "/lines"),
-            ("POST", "/search"), ("PATCH", "/1"),
-            ("POST", "/1/message/draft"), ("PUT", "/1/message"),
-            ("POST", "/1/page"), ("DELETE", "/1/page")]
+    return [("GET", ""), ("PUT", "/card"), ("POST", "/search"),
+            ("GET", "/1"), ("PATCH", "/1"), ("POST", "/1/ask"),
+            ("DELETE", "/1/ask"), ("POST", "/1/answer"),
+            ("POST", "/1/think"), ("POST", "/1/message/draft"),
+            ("PUT", "/1/message"), ("POST", "/1/page"),
+            ("DELETE", "/1/page")]
+
+
+def _of_one():
+    """The routes about one introduction that only change the user's own
+    with somebody of the archive."""
+    return [r for r in _every_route() if r[1].startswith("/1")
+            and r[1] not in ("/1/ask", "/1/answer")]
 
 
 def test_off_nothing_answers_and_no_payload_has_it(app, model):
     app.config["INTRODUCTIONS_V1"] = False
     ann = _ann(app, is_admin=True)
-    _lines(ann)
+    _intends(ann)
     client = _client(app, ann)
     for method, path in _every_route() + [
             ("GET", "/page/x"), ("POST", "/page/x/answer")]:
@@ -290,10 +321,11 @@ def test_the_first_page(app, queued):
     _pool(5)
     body = _client(app, ann).get(API).get_json()
     assert body == {
-        "pool": {"people": 5},
-        "lines": {"state": "none", "error": None, "lines": []},
+        "people": {"in_loore": 0, "archive": 4}, "own": [],
+        "card": {"name": "", "about": "", "contact": "", "username": "ann",
+                 "suggested_contact": "@ann_x on X"},
         "search": None, "can_search": False, "next_search_at": None,
-        "refusal": None, "introductions": [],
+        "refusal": None, "introductions": [], "requests": [],
         "sender": {"name": "ann", "username": "ann", "handle": "ann_x"}}
 
 
@@ -312,37 +344,31 @@ def test_the_small_model_is_the_same_providers(app, own, small):
 def test_never_another_provider(app, model, queued):
     app.config["ANTHROPIC_API_KEY"] = None
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     client = _client(app, ann)
     body = client.get(API).get_json()
     assert body["refusal"] == {"code": "no_model", "text": jobs.NO_MODEL}
     assert body["can_search"] is False
-    for path in ("/lines/draft", "/search"):
-        res = client.post(API + path)
-        assert res.status_code == 409
-        assert res.get_json()["code"] == "no_model"
+    res = client.post(API + "/search")
+    assert res.status_code == 409 and res.get_json()["code"] == "no_model"
     assert not queued and not model.calls
 
 
 def test_ai_usage_off(app, model, queued):
     ann = _ann(app, default_ai_usage="none")
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     client = _client(app, ann)
     assert client.get(API).get_json()["refusal"]["code"] == "ai_off"
-    for path in ("/lines/draft", "/search"):
-        res = client.post(API + path)
-        assert res.status_code == 409
-        assert res.get_json() == {"code": "ai_off", "error": jobs.AI_OFF}
-    # Their own text is still theirs to write.
-    assert client.put(API + "/lines", json={"lines": LINES}
-                      ).status_code == 200
+    res = client.post(API + "/search")
+    assert res.status_code == 409
+    assert res.get_json() == {"code": "ai_off", "error": jobs.AI_OFF}
     assert not queued
 
 
 def test_a_capped_account(app, monkeypatch, queued):
     from backend.utils import spend
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     monkeypatch.setattr(spend, "user_is_capped", lambda u, now=None: True)
     client = _client(app, ann)
     assert client.get(API).get_json()["refusal"]["code"] == "capped"
@@ -353,7 +379,7 @@ def test_a_capped_account(app, monkeypatch, queued):
 
 def test_ai_turned_off_while_the_job_waited(app, model, queued):
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     search = jobs.start_search(ann)
     ann.default_ai_usage = "none"
     _db.session.commit()
@@ -362,108 +388,23 @@ def test_ai_turned_off_while_the_job_waited(app, model, queued):
     assert model.calls == []
 
 
-# ── The lines ───────────────────────────────────────────────────────────
-
-def test_the_lines_are_drafted_from_the_profile_and_the_intentions(
-        app, model, queued):
-    ann = _ann(app)
-    _write_profile(ann)
-    client = _client(app, ann)
-    res = client.post(API + "/lines/draft")
-    assert res.status_code == 202
-    assert res.get_json() == {"state": "drafting", "error": None,
-                              "lines": []}
-    # A second press is the same draft.
-    assert client.post(API + "/lines/draft").status_code == 202
-    (name, args), = queued
-    assert name == "draft_lines"
-    assert jobs.run_lines(*args) == "done"
-    call, = model.calls
-    assert call["model"] == "claude-opus-5.5"
-    assert PROFILE in call["text"] and INTENTIONS in call["text"]
-    body = client.get(API).get_json()
-    assert body["lines"] == {"state": "ready", "error": None, "lines": [
-        {"side": "after", "text": "To open the garden", "from": "Garden",
-         "on": True},
-        {"side": "has", "text": "Seed notes", "from": "", "on": True}]}
-    cost = APICostLog.query.one()
-    assert (cost.user_id, cost.request_type, cost.model_id) == (
-        ann.id, "introduction_lines", "claude-opus-5.5")
-
-
-def test_versions_the_ai_may_not_read_are_left_out(app, model, queued):
-    ann = _ann(app)
-    profile, intentions = _write_profile(ann)
-    profile.ai_usage = "none"
-    _db.session.commit()
-    jobs.start_lines(ann)
-    assert jobs.run_lines(*queued[0][1]) == "done"
-    assert PROFILE not in model.calls[0]["text"]
-    intentions.ai_usage = "none"
-    _db.session.commit()
-    jobs.start_lines(ann)
-    assert jobs.run_lines(*queued[1][1]) == "failed"
-    row = IntroductionLines.query.one()
-    assert (row.state, row.error) == ("failed", jobs.NOTHING_TO_READ)
-    assert len(row.get_lines()) == 2 and len(model.calls) == 1
-
-
-def test_an_unreadable_draft_is_tried_twice(app, model, queued):
-    ann = _ann(app)
-    _write_profile(ann)
-    model.answers["introduction_lines"] = ["no JSON", None]
-    jobs.start_lines(ann)
-    assert jobs.run_lines(*queued[0][1]) == "done"
-    assert len(model.calls) == 2 and APICostLog.query.count() == 2
-    model.answers["introduction_lines"] = RuntimeError("the provider")
-    jobs.start_lines(ann)
-    assert jobs.run_lines(*queued[1][1]) == "failed"
-    row = IntroductionLines.query.one()
-    assert (row.state, row.error) == ("failed", jobs.LINES_FAILED)
-
-
-def test_own_lines_win_over_a_draft(app, model, queued):
-    ann = _ann(app)
-    _write_profile(ann)
-    client = _client(app, ann)
-    client.post(API + "/lines/draft")
-    res = client.put(API + "/lines", json={"lines": LINES + [
-        {"side": "has", "text": "   "}]})
-    assert res.status_code == 200
-    assert res.get_json() == {"state": "ready", "error": None,
-                              "lines": LINES}
-    with pytest.raises(jobs.Gone):
-        jobs.run_lines(*queued[0][1])
-    assert client.get(API).get_json()["lines"]["lines"] == LINES
-
-
-@pytest.mark.parametrize("body", [
-    {}, {"lines": "x"}, {"lines": ["x"]}, {"lines": [{"side": "after"}]},
-    {"lines": [{"side": "other", "text": "x"}]},
-    {"lines": [{"side": "has", "text": "x" * 401}]},
-    {"lines": [{"side": "has", "text": "x"}] * 17}, None])
-def test_lines_that_are_refused(app, body):
-    res = _client(app, _ann(app)).put(API + "/lines", json=body)
-    assert res.status_code == 400
-    assert res.get_json()["code"] == "invalid" and res.get_json()["error"]
-    assert IntroductionLines.query.count() == 0
-
-
 # ── The search ──────────────────────────────────────────────────────────
 
 def test_a_search_from_start_to_end(app, model, queued):
     ann = _ann(app)
     _write_profile(ann)
-    _pool(30), _lines(ann)
+    _pool(30), _intends(ann)
     client = _client(app, ann)
     assert client.get(API).get_json()["can_search"] is True
     res = client.post(API + "/search")
     assert res.status_code == 202
     search = res.get_json()
     assert search["state"] == "queued" and search["people_total"] == 30
+    assert search["intentions"] == 2
     assert set(search) == {
-        "id", "state", "people_total", "people_read", "written_total",
-        "written", "found", "error", "started_at", "finished_at"}
+        "id", "state", "intentions", "people_total", "people_read",
+        "written_total", "written", "found", "error", "started_at",
+        "finished_at"}
     assert queued == [("run_search", (search["id"],))]
     again = client.post(API + "/search")
     assert again.status_code == 409 and again.get_json()["code"] == "running"
@@ -479,14 +420,17 @@ def test_a_search_from_start_to_end(app, model, queued):
     first = body["introductions"][0]
     assert set(first) == {
         "id", "search_id", "position", "state", "created_at", "title",
-        "yours", "theirs", "event", "first", "gives_you", "gives_them",
-        "weak", "line", "person", "posts", "message", "page", "answer"}
-    assert first["state"] == "new"
-    assert first["line"] == {"text": LINES[0]["text"], "from": "Garden"}
+        "why", "together", "you_get", "they_get", "weak", "own", "person",
+        "guess", "posts", "message", "page", "answer"}
+    assert first["state"] == "new" and first["guess"].startswith("guess ")
+    assert first["own"]["text"] == OWN[0]
     handle = first["person"]["handle"]
     number = handle.replace("someone", "")
-    assert first["person"] == {"handle": handle, "name": f"Someone {number}",
-                               "url": f"https://x.com/{handle}"}
+    assert first["person"] == {
+        "kind": "archive", "handle": handle, "name": f"Someone {number}",
+        "url": f"https://x.com/{handle}"}
+    # The other person's name, where the model left the place for it.
+    assert first["why"].endswith(f" of Someone {number}")
     assert first["posts"][0] == {
         "text": f"post 1 of {number}", "date": "2026-05-01",
         "url": f"https://x.com/{handle}/status/{number}001"}
@@ -504,24 +448,31 @@ def test_a_search_from_start_to_end(app, model, queued):
         (ann.id, "introduction_search")}
 
 
-def test_only_the_lines_that_are_on_leave(app, model, queued):
+def test_only_published_intentions_leave(app, model, queued):
+    """Not the profile, not the list of intentions, not a published text
+    that AI may not read; and of the others no name and no handle."""
     ann = _ann(app)
     _write_profile(ann)
+    _publish(ann, "NONE-SENTINEL for no model", ai_usage="none")
+    _publish(ann, "PRIVATE-SENTINEL made private", privacy_level="private")
+    _intends(ann)
     _found(app, ann, model, queued)
-    assert {c["name"] for c in model.calls} >= {
-        "introduction_sweep", "introduction_texts", "introduction_choice"}
+    assert {c["name"] for c in model.calls} == {
+        "introduction_counterparts", "introduction_sweep",
+        "introduction_texts", "introduction_choice"}
     for call in model.calls:
-        assert LINES[0]["text"] in call["text"], call["name"]
-        for secret in ("PROFILE-SENTINEL", "INTENTIONS-SENTINEL",
-                       "OFF-SENTINEL"):
-            assert secret not in call["text"], call["name"]
-        # Nor who the people are.
-        assert "someone1" not in call["text"], call["name"]
+        assert "Open the garden in winter" in call["text"], call["name"]
+        assert "SENTINEL" not in call["text"], call["name"]
+        assert "someone1" not in call["text"].lower(), call["name"]
+        assert "{{" not in call["text"], call["name"]
+    # The three examples are the measure of the digging and the choice.
+    for name in ("introduction_texts", "introduction_choice"):
+        assert "mountain hut" in model.named(name)[0]["text"]
 
 
 def test_progress_is_committed_as_the_groups_finish(app, model, queued):
     ann = _ann(app)
-    _pool(30), _lines(ann)
+    _pool(30), _intends(ann)
     search_id = jobs.start_search(ann).id
     seen = []
 
@@ -555,14 +506,12 @@ def test_an_introduction_on_a_private_fact_is_dropped(app, model, queued):
         answer["private"] = [{"p": 1, "fact": 2}, {"p": 2, "fact": 4}]
         return answer
     model.introduction_texts = texts
-    model.introduction_choice = lambda text: {
-        "scores": [], "picks": [1, 2, 3, 4, 5]}
     found = _found(app, ann, model, queued, people=4)
     # Person 1 rested on their private fact, person 2 not on theirs.
     assert sorted(r.get_json("content")["title"] for r in found) == [
         "title 2", "title 3", "title 4"]
     # The model judges the posts themselves.
-    assert "Post: post 1 of" in model.named("introduction_texts")[0]["user"]
+    assert 'Post: "post 1 of' in model.named("introduction_texts")[0]["user"]
 
 
 def test_the_digging_is_tried_twice(app, model, queued):
@@ -574,7 +523,7 @@ def test_the_digging_is_tried_twice(app, model, queued):
 def test_the_scores_are_not_stored(app, model, queued):
     row = _found(app, _ann(app), model, queued)[0]
     assert set(row.get_json("content")) == set(pipeline.TEXT_FIELDS) | {
-        "line", "posts"}
+        "guess", "posts", "rests_on"}
 
 
 def test_nobody_is_a_result(app, model, queued):
@@ -619,34 +568,36 @@ def test_an_admin_may_search_again(app, model, queued):
     assert body["next_search_at"] is None and body["can_search"] is True
 
 
-def test_nobody_to_read_and_nothing_to_search_with(app, queued):
+def test_nothing_published_and_nobody_new(app, queued):
     ann = _ann(app, twitter_id="1000")
     client = _client(app, ann)
-    assert client.post(API + "/search").get_json()["code"] == "no_lines"
-    row = _lines(ann, [LINES[2]])
-    assert client.post(API + "/search").get_json()["code"] == "no_lines"
-    row.set_lines(LINES)
-    _db.session.commit()
-    assert client.post(API + "/search").get_json()["code"] == "empty_pool"
+    res = client.post(API + "/search")
+    assert res.status_code == 409 and res.get_json() == {
+        "code": "nothing_published", "error": jobs.NOTHING_PUBLISHED}
+    # One that AI may not read, and one whose page is off, count as none.
+    _publish(ann, "Mine alone", ai_usage="none")
+    assert client.post(API + "/search").get_json()[
+        "code"] == "nothing_published"
+    _intends(ann)
+    assert client.post(API + "/search").get_json()["code"] == "nobody_new"
     # The user's own account is in the pool, and is never read for them.
     _pool(1)
-    assert jobs.people_for(ann).count() == 0
-    assert client.post(API + "/search").get_json()["code"] == "empty_pool"
-    row.state, row.started_at = "drafting", datetime.utcnow()
+    assert jobs.archive_for(ann).count() == 0
+    assert client.post(API + "/search").get_json()["code"] == "nobody_new"
+    ann.public_sharing_enabled = False
     _db.session.commit()
-    assert client.post(API + "/search").get_json()[
-        "code"] == "lines_drafting"
+    assert _client(app, ann).post(API + "/search").get_json()[
+        "code"] == "nothing_published"
     assert not queued
 
 
 def test_a_failed_search_does_not_use_the_week_up(app, model, queued):
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     model.answers["introduction_sweep"] = "not JSON"
     search = jobs.start_search(ann)
     assert jobs.run_search(search.id) == "failed"
-    assert (search.state, search.error, search.lines) == (
-        "failed", jobs.SEARCH_FAILED, None)
+    assert (search.state, search.error) == ("failed", jobs.SEARCH_FAILED)
     # What it cost is on the account all the same.
     assert APICostLog.query.count() == 3
     assert _client(app, ann).get(API).get_json()["can_search"] is True
@@ -654,7 +605,7 @@ def test_a_failed_search_does_not_use_the_week_up(app, model, queued):
 
 def test_the_choice_is_asked_for_twice(app, model, queued):
     model.answers["introduction_choice"] = [
-        RuntimeError("busy"), {"scores": [], "picks": [1]}]
+        RuntimeError("busy"), Model.picks(1)]
     assert len(_found(app, _ann(app), model, queued)) == 1
 
 
@@ -662,7 +613,7 @@ def test_an_unforeseen_error_shows_a_failed_search(app, model, queued,
                                                    monkeypatch):
     from backend.tasks import introductions as tasks
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     search = jobs.start_search(ann)
     monkeypatch.setattr(jobs, "_store",
                         lambda *a: (_ for _ in ()).throw(KeyError("bug")))
@@ -676,7 +627,7 @@ def test_an_unforeseen_error_shows_a_failed_search(app, model, queued,
 
 def test_a_search_whose_worker_is_gone(app, model, queued):
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     search = jobs.start_search(ann)
     client = _client(app, ann)
     # Several minutes of work between two signs of life are fine.
@@ -700,7 +651,7 @@ def test_a_search_whose_worker_is_gone(app, model, queued):
 
 def test_a_search_failed_meanwhile_stops(app, model, queued):
     ann = _ann(app)
-    _pool(30), _lines(ann)
+    _pool(30), _intends(ann)
     search_id = jobs.start_search(ann).id
 
     def fail():
@@ -714,7 +665,7 @@ def test_a_search_failed_meanwhile_stops(app, model, queued):
 
 def test_a_waiting_search_has_longer(app, queued):
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     search = jobs.start_search(ann)
     search.heartbeat_at -= timedelta(minutes=60)
     _db.session.commit()
@@ -742,7 +693,7 @@ def test_a_queue_that_cannot_be_reached(app, monkeypatch):
             raise OSError("no broker")
     monkeypatch.setattr(tasks, "run_search", Broken)
     ann = _ann(app)
-    _pool(), _lines(ann)
+    _pool(), _intends(ann)
     res = _client(app, ann).post(API + "/search")
     assert res.get_json()["state"] == "failed"
     assert res.get_json()["error"] == jobs.NOT_QUEUED
@@ -753,7 +704,7 @@ def test_a_queue_that_cannot_be_reached(app, monkeypatch):
 def test_a_post_that_is_gone_is_not_used(app, model, queued, export):
     ann = _ann(app)
     people = _pool(3)
-    _lines(ann)
+    _intends(ann)
     a, b, c = [p.account_id for p in people]
     # One of the first's two posts, both of the second's.
     export.gone = {f"{a}001", f"{b}001", f"{b}002"}
@@ -803,7 +754,7 @@ def _during_the_choice(app, model, meanwhile):
     the posts of what was stored, by person."""
     ann = _ann(app)
     pool.import_rows([_row(1, facts=5), _row(2, facts=5)])
-    _lines(ann)
+    _intends(ann)
     search = jobs.start_search(ann)
     model.before["introduction_choice"] = meanwhile
     assert jobs.run_search(search.id) == "done"
@@ -838,7 +789,7 @@ def test_an_export_that_cannot_be_read_stops_a_search_at_the_start(
         app, model, queued, export, monkeypatch):
     from backend.utils import community_archive as ca
     ann = _ann(app)
-    _pool(3), _lines(ann)
+    _pool(3), _intends(ann)
     asked = []
 
     def broken(directory, ids):
@@ -892,7 +843,7 @@ def test_the_users_own_mark(app, model, queued):
         assert client.patch(url, json=bad).status_code == 400
     bea = _ann(app, "bea")
     other = _client(app, bea)
-    for method, path in _every_route()[4:]:
+    for method, path in _of_one():
         assert other.open(API + path.replace("/1", f"/{row.id}", 1),
                           method=method, json={"message": "x"}
                           ).status_code == 404, path
@@ -1152,7 +1103,7 @@ def test_a_wrong_leave_out_can_be_undone(app, model, queued):
     assert _stranger(app).get(f"{API}/page/{token}").get_json()[
         "answered"] == "leave_out"
     assert person.id in [p.id for p in pool.pool_query()]
-    assert person.id not in [p.id for p in jobs.people_for(ann)]
+    assert person.id not in [p.id for p in jobs.archive_for(ann)]
 
 
 def test_answers_have_a_limit(app, model, queued, monkeypatch):
@@ -1166,8 +1117,10 @@ def test_answers_have_a_limit(app, model, queued, monkeypatch):
     assert codes == [200, 200, 429]
 
 
-def test_leave_me_out(app, model, queued):
+def test_leave_me_out(app, model, queued, monkeypatch):
     """One person asks: they are gone for every user, for good."""
+    # The three users are not what each other's searches read here.
+    monkeypatch.setattr(jobs.matching, "others", lambda user: [])
     ann, bea, cleo = _ann(app), _ann(app, "bea"), _ann(app, "cleo")
     people = _pool(3)
     rows = {u.username: _found(app, u, model, queued)
@@ -1212,8 +1165,8 @@ def test_leave_me_out(app, model, queued):
         assert {c.name for c in Introduction.__table__.columns
                 if getattr(row, c.name) is not None} - {
                     "answer", "answered_at", "page_token"} == {
-            "id", "user_id", "search_id", "public_person_id", "position",
-            "state", "state_at", "created_at"}
+            "id", "user_id", "search_id", "public_person_id",
+            "own_share_id", "position", "state", "state_at", "created_at"}
         client = _client(app, user)
         body = client.get(API).get_json()
         shown = next(i for i in body["introductions"] if i["id"] == row.id)
@@ -1223,14 +1176,14 @@ def test_leave_me_out(app, model, queued):
             "created_at": row.created_at.isoformat() + "Z"}
         assert person.handle not in json.dumps(body)
         # Every route that would change it refuses.
-        for method, path in _every_route()[4:]:
+        for method, path in _of_one():
             res = client.open(API + path.replace("/1", f"/{row.id}", 1),
                               method=method, json={"message": "Please",
                                                    "state": "new"})
             assert res.status_code == 409, path
             assert res.get_json() == {"code": "left_out",
                                       "error": jobs.LEFT_OUT}
-        assert person.id not in [p.id for p in jobs.people_for(user)]
+        assert person.id not in [p.id for p in jobs.archive_for(user)]
 
 
 @pytest.mark.parametrize("state, content", [
@@ -1253,7 +1206,7 @@ def test_a_row_that_was_not_emptied_whole(app, model, queued, state, content):
         "id": number, "search_id": row.search_id, "position": 1,
         "state": "left_out", "created_at": row.created_at.isoformat() + "Z"}
     assert "asked to be left out" in "".join(jobs.iter_export_part(ann))
-    for method, path in _every_route()[4:]:
+    for method, path in _of_one():
         assert _client(app, ann).open(
             API + path.replace("/1", f"/{number}", 1), method=method,
             json={"message": "Please"}).status_code == 409, path
@@ -1269,15 +1222,15 @@ def test_the_user_is_not_shown_to_themselves(app):
     people = _pool(3)
     ann = _ann(app, prefilled_handle="@SomeOne1000")
     bea = _ann(app, "bea", twitter_id="1001", twitter_handle="other")
-    assert [p.id for p in jobs.people_for(ann)] == [
+    assert [p.id for p in jobs.archive_for(ann)] == [
         p.id for p in people[1:]]
-    assert [p.id for p in jobs.people_for(bea)] == [people[0].id,
-                                                    people[2].id]
+    assert [p.id for p in jobs.archive_for(bea)] == [
+        people[0].id, people[2].id]
 
 
 def test_left_out_while_a_search_runs(app, model, queued):
     ann = _ann(app)
-    _pool(3), _lines(ann)
+    _pool(3), _intends(ann)
     search = jobs.start_search(ann)
 
     def leave():

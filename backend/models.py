@@ -2458,9 +2458,19 @@ TWEET_SOURCES = ("twitter_bookmark", "twitter_like", "community_archive",
 # kept inside the encrypted content (backend/utils/document_reference),
 # never in the title / author_handle columns.
 SOURCE_DOCUMENT = "document"
+# ExternalItem.source of an introduction its reader wants to think about in
+# a private entry ("Think about it in Loore", INTRODUCTIONS_V1; utils/
+# introduction_notes.py). Its external_id is the introduction's id; title
+# and text are kept as a document's are, inside the encrypted content.
+SOURCE_INTRODUCTION = "introduction"
+# Every source of a row that is not one of the user's saved references
+# (ExternalItem.saved()).
+UNSAVED_SOURCES = PICK_SOURCES + (SOURCE_INTRODUCTION,)
+# Sources that keep their title and author inside the encrypted content.
+HEADED_SOURCES = (SOURCE_DOCUMENT, SOURCE_INTRODUCTION)
 # Sources whose author_handle is a byline (a name, or a site), not an
 # @handle.
-BYLINE_SOURCES = ("web_clip", SOURCE_DOCUMENT)
+BYLINE_SOURCES = ("web_clip", SOURCE_DOCUMENT, SOURCE_INTRODUCTION)
 
 
 class ExternalItem(db.Model):
@@ -2578,14 +2588,16 @@ class ExternalItem(db.Model):
     @property
     def is_saved(self):
         """A reference the user saved, as opposed to a Read pick or a news
-        glean's pick they have not (PICK_SOURCES)."""
-        return self.source not in PICK_SOURCES
+        glean's pick they have not (PICK_SOURCES), or an introduction they
+        think about in an entry."""
+        return self.source not in UNSAVED_SOURCES
 
     @classmethod
     def saved(cls):
         """Filter clause for the user's saved references (#352): never a
-        glean's unsaved pick, a tweet's or a news article's."""
-        return cls.source.notin_(PICK_SOURCES)
+        glean's unsaved pick, a tweet's or a news article's, and never an
+        introduction (SOURCE_INTRODUCTION)."""
+        return cls.source.notin_(UNSAVED_SOURCES)
 
 
 class ExternalAccount(db.Model):
@@ -4477,41 +4489,36 @@ class DeletedIntention(db.Model):
         return json.loads(decrypt_content(self.entry))
 
 
-class IntroductionLines(db.Model):
-    """A user's lines (utils/introductions.py): what they are after and
-    what they have, drafted by their own model and edited by them. The
-    only thing of theirs an introduction search reads. ``lines`` is
-    encrypted JSON: [{"side", "text", "from", "on"}]."""
-    __tablename__ = "introduction_lines"
+class IntroductionCard(db.Model):
+    """What a person lets others read of them in an introduction, besides
+    the intentions they published (utils/introduction_requests.py). They
+    write it themselves; nothing is filled in for them. ``card`` is
+    encrypted JSON: {"name", "about" (a sentence about themselves),
+    "contact" (seen by the other person only once both said yes)}."""
+    __tablename__ = "introduction_card"
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                         nullable=False, unique=True, index=True)
-    # "drafting", "ready" or "failed".
-    state = db.Column(db.String(16), nullable=False)
-    lines = db.Column(db.Text, nullable=True)
-    error = db.Column(db.String(500), nullable=True)
-    # When the draft under way was asked for.
-    started_at = db.Column(db.DateTime, nullable=True)
+    card = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=True)
 
-    def set_lines(self, lines):
+    def set_card(self, card):
         import json
-        self.lines = encrypt_content(json.dumps(lines, ensure_ascii=False))
+        self.card = encrypt_content(json.dumps(card, ensure_ascii=False))
 
-    def get_lines(self):
+    def get_card(self):
         import json
-        return json.loads(decrypt_content(self.lines)) if self.lines else []
+        return json.loads(decrypt_content(self.card)) if self.card else {}
 
 
 class IntroductionSearch(db.Model):
-    """One search through the pool (utils/introduction_jobs.py;
-    tasks/introductions.py). ``lines`` holds the lines that were on when
-    it was asked for, encrypted, until it has ended. The other columns are
-    counts and times: the page shows them while it runs. The scores of
-    the last step are not kept."""
+    """One search (utils/introduction_jobs.py; tasks/introductions.py):
+    counts and times only, which the page shows while it runs. What it
+    compares, the published intentions, is read when it starts. The scores
+    of the last step are not kept."""
     __tablename__ = "introduction_search"
     __table_args__ = (
         db.Index("ix_introduction_search_user_started", "user_id",
@@ -4523,7 +4530,8 @@ class IntroductionSearch(db.Model):
                         nullable=False)
     # "queued", "reading", "writing", "choosing", "done" or "failed".
     state = db.Column(db.String(16), nullable=False, default="queued")
-    lines = db.Column(db.Text, nullable=True)
+    # How many of the user's published intentions it compares.
+    intentions = db.Column(db.Integer, nullable=False, default=0)
     people_total = db.Column(db.Integer, nullable=False, default=0)
     people_read = db.Column(db.Integer, nullable=False, default=0)
     written_total = db.Column(db.Integer, nullable=False, default=0)
@@ -4538,25 +4546,26 @@ class IntroductionSearch(db.Model):
                              default=datetime.utcnow)
     finished_at = db.Column(db.DateTime, nullable=True)
 
-    def set_lines(self, lines):
-        import json
-        self.lines = (encrypt_content(json.dumps(lines, ensure_ascii=False))
-                      if lines else None)
-
-    def get_lines(self):
-        import json
-        return json.loads(decrypt_content(self.lines)) if self.lines else []
-
 
 class Introduction(db.Model):
     """One person shown to one user, with what could happen between them
     (utils/introduction_jobs.py). Everything written about the two, the
-    user's line, the note, the message, the page and the answer's note are
-    encrypted, all under the data key of ``content``. The other person's
-    name and handle are read from ``public_person``.
+    contacts, the note, the message, the page and the answer's note are
+    encrypted, all under the data key of ``content``.
 
-    The page (``page_token``, ``page``) is what the other person sees
-    without an account; both are empty while there is none.
+    The other person is one of two:
+
+    * Somebody with a Loore account (``other_user_id``). They hear of it
+      only after the user asked for the introduction (``asked_at``), and
+      then see the same row written from their side (``content``'s
+      "their_side"; utils/introduction_requests.py). Name, sentence and
+      intention of both are read from their accounts each time, never
+      copied here.
+    * Somebody of the Community Archive who has none
+      (``public_person_id``). Loore writes to none of them; the user may.
+      Name and handle are read from ``public_person``. The page
+      (``page_token``, ``page``) is what they see without an account; both
+      are empty while there is none.
 
     After the person asked to be left out (public_people.exclude) an
     introduction the user wrote to them about stays as an empty row,
@@ -4574,19 +4583,30 @@ class Introduction(db.Model):
         db.Integer, db.ForeignKey("introduction_search.id",
                                   ondelete="CASCADE"),
         nullable=False, index=True)
+    # Exactly one of the two.
     public_person_id = db.Column(db.Integer,
                                  db.ForeignKey("public_person.id"),
-                                 nullable=False, index=True)
+                                 nullable=True, index=True)
+    other_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                              nullable=True, index=True)
+    # The published intentions it rests on (ShareDraft). Plain numbers, not
+    # foreign keys: a piece that is deleted is one nobody can read, which
+    # is all that is asked of it.
+    own_share_id = db.Column(db.Integer, nullable=False)
+    other_share_id = db.Column(db.Integer, nullable=True)
     position = db.Column(db.Integer, nullable=False, default=1)
-    # {"title", "yours", "theirs", "event", "first", "gives_you",
-    #  "gives_them", "weak", "line": {"text", "from"},
-    #  "posts": [{"tweet_id", "text", "date"}]}, JSON. NULL only when
-    # the person was left out.
+    # {"title", "why", "together", "you_get", "they_get", "weak"}, JSON,
+    # where "{name}" stands for the other person; with an account also
+    # "their_side", the same six for them; without one "guess" (what
+    # Loore takes their intention to be) and "posts": [{"tweet_id",
+    # "text", "date"}]. "rests_on": digests of the published texts it was
+    # written from. NULL only when the person was left out.
     content = db.Column(db.Text, nullable=True)
     # The archive export the posts were last looked up in.
     posts_export_id = db.Column(db.String(64), nullable=True)
-    # "new", "written" (the user wrote to them), "set_aside", why, and
-    # the user's note on it; or "left_out".
+    # "new", "asked" (the user asked Loore to introduce them, an account
+    # only), "written" (the user wrote to them, the archive only),
+    # "set_aside", why, and the user's note on it; or "left_out".
     state = db.Column(db.String(16), nullable=False, default="new")
     reason = db.Column(db.String(16), nullable=True)
     note = db.Column(db.Text, nullable=True)
@@ -4603,7 +4623,14 @@ class Introduction(db.Model):
                            index=True)
     page = db.Column(db.Text, nullable=True)
     page_made_at = db.Column(db.DateTime, nullable=True)
-    # "yes", "no" or "leave_out", and what they wrote with it.
+    # Asked: when, and the contact the user gave for them. The other
+    # person's answer is ``answer`` below, with the contact they gave. A
+    # "no" is never told to the user (introduction_requests.outcome).
+    asked_at = db.Column(db.DateTime, nullable=True)
+    contact = db.Column(db.Text, nullable=True)
+    other_contact = db.Column(db.Text, nullable=True)
+    # "yes", "no" or "leave_out" (from a page only), and what they wrote
+    # with it on a page.
     answer = db.Column(db.String(16), nullable=True)
     answer_note = db.Column(db.Text, nullable=True)
     answered_at = db.Column(db.DateTime, nullable=True)
@@ -4648,7 +4675,7 @@ class Introduction(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback, IntroductionLines, IntroductionSearch,
+    ReferenceAction, UserFeedback, IntroductionCard, IntroductionSearch,
     Introduction, DeletedIntention,
 )
 

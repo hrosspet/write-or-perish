@@ -1,4 +1,4 @@
-"""Introductions (INTRODUCTIONS_V1): the three background jobs. The work is
+"""Introductions (INTRODUCTIONS_V1): the two background jobs. The work is
 in utils/introduction_jobs.py; here is only what a task adds: the app
 context, and a job that broke shown as failed at once (one whose worker
 was killed is failed later, when it is next read).
@@ -29,11 +29,6 @@ def _run(work, fail, name, *args):
             logger.exception("Introductions: %s %s failed", name, args[0])
             fail(*args)
             raise
-
-
-@celery.task(name="backend.tasks.introductions.draft_lines")
-def draft_lines(row_id, run):
-    return _run(jobs.run_lines, jobs.fail_lines, "lines", row_id, run)
 
 
 @celery.task(name="backend.tasks.introductions.run_search")

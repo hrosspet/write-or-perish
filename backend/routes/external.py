@@ -30,7 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.extensions import db
 from backend.models import (
     ApiToken, ExternalAccount, ExternalItem, ExternalItemEmbedding,
-    FeedPick, NEWS_PICK_SOURCE, READ_PICK_SOURCE, SOURCE_DOCUMENT, TTSChunk,
+    FeedPick, HEADED_SOURCES, NEWS_PICK_SOURCE, READ_PICK_SOURCE, TTSChunk,
     TWEET_SOURCES, UserNotification, WORLD_RISK_PICK_SOURCE,
 )
 from backend.utils import document_reference, reference_log
@@ -169,7 +169,7 @@ def update_item(item_id):
     if "title" not in data and "content" not in data:
         return jsonify({"error": "title or content is required"}), 400
 
-    is_document = item.source == SOURCE_DOCUMENT
+    is_document = item.source in HEADED_SOURCES
     stored = item.get_content() or ""
     title, author, body = document_reference.display(item, stored)
     if "content" in data:

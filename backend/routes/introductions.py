@@ -1,8 +1,9 @@
 """Introductions' routes (INTRODUCTIONS_V1, off by default). The contract,
 field by field, is in docs/INTRODUCTIONS.md, "Server interface".
 
-* introductions_bp (/api/introductions): the user, signed in. Every route
-  answers 404 while the feature is not available to the account.
+* introductions_bp (/api/introductions): signed in, whoever searched and
+  whoever they ask to be introduced to. Every route answers 404 while the
+  feature is not available to the account.
 * introduction_page_bp (/api/introductions/page): the person written to,
   with the link and without an account. The only thing it reads of a
   session is whether this is the user who made the page: they hold the
@@ -16,7 +17,8 @@ from flask_login import current_user
 
 from backend.extensions import db
 from backend.utils import introduction_jobs as jobs
-from backend.utils import introductions as pipeline
+from backend.utils import introduction_notes as notes
+from backend.utils import introduction_requests as requests
 
 introductions_bp = Blueprint("introductions_bp", __name__)
 introduction_page_bp = Blueprint("introduction_page_bp", __name__)
@@ -101,11 +103,23 @@ def _message_texts(data):
                   "The part for them"))
 
 
-def _page_name(data):
-    """The name for the page, or None when the request has none. It is
-    freely chosen, so it must not pass for Loore, for an address or for
-    somebody's account, nor hide what it says; the page shows the
-    account's username beside it (jobs.page_json)."""
+def _visible(text, what):
+    """*text* on one line, without line breaks and other control
+    characters, characters that cannot be seen or that turn the writing
+    direction, and halves of a character."""
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp", "Cf", "Cs")
+           for c in text):
+        raise _invalid(f"{what} must be one line, without hidden "
+                       "characters.")
+    return text
+
+
+def _name(data):
+    """The name others read of the user, or None when the request has
+    none. It is freely chosen, so it must not pass for Loore, for an
+    address or for somebody's account, nor hide what it says; the
+    account's username is shown beside it (jobs.page_json,
+    introduction_requests.person_json)."""
     name = data.get("name")
     if name is None:
         return None
@@ -115,16 +129,11 @@ def _page_name(data):
     name = _text({"name": name}, "name", jobs.MAX_NAME_CHARS, "The name")
     if not name:
         raise _invalid("The name is empty.")
-    # Line breaks and other control characters; characters that cannot be
-    # seen or that turn the writing direction; halves of a character.
-    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp", "Cf", "Cs")
-           for c in name):
-        raise _invalid("The name must be one line, without hidden "
-                       "characters.")
+    _visible(name, "The name")
     lowered = name.casefold()
     if "loore" in lowered:
-        raise _invalid("The name can't contain \"Loore\": the page is from "
-                       "you, not from Loore.")
+        raise _invalid("The name can't contain \"Loore\": it is your "
+                       "name, not Loore's.")
     if any(mark in lowered for mark in ("@", "://", "www.")):
         raise _invalid("The name can't be an address or a handle.")
     return name
@@ -137,29 +146,22 @@ def get_introductions():
     return jsonify(jobs.overview(current_user))
 
 
-@introductions_bp.route("/lines/draft", methods=["POST"])
+@introductions_bp.route("/card", methods=["PUT"])
 @_error_answers
-def draft_lines():
-    return jsonify(jobs.lines_json(jobs.start_lines(current_user))), 202
-
-
-@introductions_bp.route("/lines", methods=["PUT"])
-@_error_answers
-def put_lines():
-    lines = _body().get("lines")
-    if not isinstance(lines, list) or not all(
-            isinstance(x, dict) and x.get("side") in pipeline.SIDES
-            and isinstance(x.get("text"), str) for x in lines):
-        raise _invalid("Each line needs a side and a text.")
-    lines = [x for x in lines if x["text"].strip()]
-    if len(lines) > pipeline.MAX_LINES:
-        raise _invalid(f"There can be at most {pipeline.MAX_LINES} lines.")
-    if any(len(" ".join(x["text"].split())) > pipeline.MAX_LINE_CHARS
-           for x in lines):
-        raise _invalid("A line is longer than "
-                       f"{pipeline.MAX_LINE_CHARS} characters.")
-    return jsonify(jobs.lines_json(jobs.save_lines(
-        current_user, pipeline.clean_lines(lines))))
+def put_card():
+    """What others read of the person in an introduction, and the contact
+    they give once both said yes. A text the request leaves out stays."""
+    data = _body()
+    card = requests.card_of(current_user.id)
+    if "name" in data:
+        card["name"] = _name(data) if data["name"] else ""
+    for key, most, what in (
+            ("about", requests.MAX_ABOUT_CHARS, "The sentence about you"),
+            ("contact", requests.MAX_CONTACT_CHARS, "The contact")):
+        if key in data:
+            card[key] = _visible(_text(data, key, most, what), what)
+    requests.save_card(current_user, card)
+    return jsonify(requests.card_json(current_user))
 
 
 @introductions_bp.route("/search", methods=["POST"])
@@ -168,14 +170,25 @@ def start_search():
     return jsonify(jobs.search_json(jobs.start_search(current_user))), 202
 
 
+@introductions_bp.route("/<int:introduction_id>", methods=["GET"])
+@_error_answers
+def get_introduction(introduction_id):
+    """For either of the two: whoever searched, and whom they asked."""
+    return jsonify({**requests.one(current_user, introduction_id),
+                    "card": requests.card_json(current_user)})
+
+
 @introductions_bp.route("/<int:introduction_id>", methods=["PATCH"])
 @_error_answers
 def patch_introduction(introduction_id):
     data = _body()
     row = jobs.own_introduction(current_user, introduction_id, lock=True)
     state = data.get("state", row.state)
-    if state not in jobs.STATES:
+    if state not in jobs.STATES or (
+            state == "written" and row.public_person_id is None):
         raise _invalid("The state is new, written or set_aside.")
+    if row.state == "asked":
+        raise jobs.IntroductionError(requests.TAKE_BACK_FIRST, 409, "asked")
     reason = data.get("reason")
     if reason is not None and reason not in jobs.REASONS:
         raise _invalid("That reason is not one of the four.")
@@ -184,6 +197,38 @@ def patch_introduction(introduction_id):
     db.session.commit()
     return jsonify(jobs.introduction_json(row))
 
+
+# Between two accounts (utils/introduction_requests.py)
+
+@introductions_bp.route("/<int:introduction_id>/ask",
+                        methods=["POST", "DELETE"])
+@_error_answers
+def ask(introduction_id):
+    """"Introduce us", and taking it back."""
+    act = requests.ask if request.method == "POST" else requests.withdraw
+    row = act(current_user, introduction_id)
+    return jsonify(jobs.introduction_json(row) if row is not None else None)
+
+
+@introductions_bp.route("/<int:introduction_id>/answer", methods=["POST"])
+@_error_answers
+def answer(introduction_id):
+    """The other person's answer, signed in."""
+    kind = _body().get("kind")
+    if kind not in requests.ANSWERS:
+        raise _invalid("The answer is yes or no.")
+    return jsonify({"theirs": requests.answer(
+        current_user, introduction_id, kind)})
+
+
+@introductions_bp.route("/<int:introduction_id>/think", methods=["POST"])
+@_error_answers
+def think(introduction_id):
+    """The introduction as a reference for a private entry."""
+    return jsonify(notes.attach(current_user, introduction_id)), 201
+
+
+# With somebody of the archive: a message the user sends themselves
 
 @introductions_bp.route("/<int:introduction_id>/message/draft",
                         methods=["POST"])
@@ -197,7 +242,7 @@ def draft_message(introduction_id):
 @_error_answers
 def put_message(introduction_id):
     message, for_them = _message_texts(_body())
-    row = jobs.own_introduction(current_user, introduction_id, lock=True)
+    row = jobs.with_archive(current_user, introduction_id, lock=True)
     jobs.save_message(row, message, for_them)
     db.session.commit()
     return jsonify(jobs.introduction_json(row))
@@ -212,13 +257,13 @@ def make_page(introduction_id):
         raise _invalid("The message is empty.")
     return jsonify(jobs.introduction_json(jobs.make_page(
         current_user, introduction_id, message, for_them,
-        _page_name(data))))
+        _name(data))))
 
 
 @introductions_bp.route("/<int:introduction_id>/page", methods=["DELETE"])
 @_error_answers
 def remove_page(introduction_id):
-    row = jobs.own_introduction(current_user, introduction_id, lock=True)
+    row = jobs.with_archive(current_user, introduction_id, lock=True)
     jobs.take_page_down(row)
     db.session.commit()
     return jsonify(jobs.introduction_json(row))

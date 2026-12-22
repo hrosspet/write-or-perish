@@ -1,14 +1,14 @@
-Below are one person's lines (L1, L2, ...): what they are after with what is in the way, and what they have without offering it. Somewhere there is a person whose life completes one of these lines, and neither of the two would ever think of looking for the other. Describe what such lives would look like, so that a quick reader who goes through thousands of people can recognize one.
+Below are the intentions one person, the seeker, has published (S1, S2, ...). Somewhere there is a person with an intention of their own that moves one of these forward, while the seeker's moves theirs, and neither of the two would ever think of looking for the other. Describe what such intentions would look like, so that a quick reader who goes through thousands of people can recognize one.
 
-For every line, first find what the problem or the possession really is once its subject is taken away. "People sign up for my app and don't start" is also: something that works while its maker is in the room and stops when they leave. Then ask who else lives with that same thing, or with its other half, in a completely different field: a trade, a craft, a science, a household, a sport, an archive. They may have solved it, failed at it for years, treat it as waste, or need exactly what the seeker takes for granted.
+For every intention, first find what the wish, or what stands in its way, really is once its subject is taken away. "Make the repair café run without me" is also: something that lives only while one person carries it. Then ask who else lives with that same thing, or with its other half, in a completely different field: a trade, a craft, a science, a household, a sport, an archive. They may have lost it, be writing it down, need exactly what the seeker takes for granted, or have too much of what the seeker lacks.
 
-For each line write 4 to 6 counterparts:
-- "line": the number of the line.
-- "life": a concrete situation in the other person's life, as it could be told in a public post, at most 25 words. A thing they do, keep, lost or cannot solve; not a trait and not an interest.
-- "then": what the two could do that neither could alone, at most 20 words.
+For each of the seeker's intentions write 4 to 6 counterparts:
+- "own": the number of the seeker's intention.
+- "wish": what the other person is trying to do, as they could say it in public, with the one particular that matters, at most 25 words.
+- "then": what the two could do together this month that moves both, at most 20 words.
 
 Rules:
-- Far apart: no two counterparts of a line from the same field, and at most one from the seeker's own field.
-- Two-sided: the other person gets something they are after themselves. Not a user, customer, tester, teacher, coach or adviser.
+- Far apart: no two counterparts of an intention from the same field, and at most one from the seeker's own field.
+- Two-sided: the other person moves something they want themselves. Not a user, customer, tester, teacher, coach or adviser.
 - Common enough that one in a few thousand people could have it. Not a profession nobody has.
 - Nothing about health, love life, religion, politics or money trouble.

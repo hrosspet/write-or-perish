@@ -12,7 +12,7 @@ including the placeholders that keep other people's replies in their
 threads. The rows of the per-user tables (``HIDDEN_ROW_TABLES``: profile,
 recent context, todo list, documents, drafts, shares, saved references,
 prompts, poll answers, Read picks, reference marks, feedback,
-introductions with their lines, searches and pages, the inferred
+introductions with their searches and pages, the card for them, the inferred
 intentions the person deleted) have no such column,
 so this module leaves them out of every ORM SELECT instead: a
 ``do_orm_execute`` hook adds "not recorded as hidden" to each query of
@@ -321,21 +321,20 @@ def drop_hidden_poll_response(poll_id, user_id):
     return True
 
 
-def drop_hidden_introduction_lines(user_id):
-    """An account has one row of introduction lines. Lines drafted or
-    written after "Delete all my content" hid the old ones replace them:
-    the hidden row is deleted now (as a poll answer's, above). Returns
-    True when one went."""
+def drop_hidden_introduction_card(user_id):
+    """An account has one introduction card. One written after "Delete all
+    my content" hid the old one replaces it: the hidden row is deleted now
+    (as a poll answer's, above). Returns True when one went."""
     from backend.extensions import db
-    from backend.models import IntroductionLines, UserDataPurgeHidden as H
+    from backend.models import IntroductionCard, UserDataPurgeHidden as H
     with including_hidden_rows():
-        row = IntroductionLines.query.filter(
-            IntroductionLines.user_id == user_id,
-            IntroductionLines.id.in_(hidden_ids("introduction_lines"))
+        row = IntroductionCard.query.filter(
+            IntroductionCard.user_id == user_id,
+            IntroductionCard.id.in_(hidden_ids("introduction_card"))
         ).first()
         if row is None:
             return False
-        H.query.filter(H.kind == "introduction_lines",
+        H.query.filter(H.kind == "introduction_card",
                        H.row_id == row.id).delete(synchronize_session=False)
         db.session.delete(row)
         db.session.flush()

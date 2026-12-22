@@ -343,7 +343,8 @@ def exclude(person, why, introduction_id=None):
 
     What was written about them goes too, for every user: an introduction
     is deleted; one the user wrote to them about is emptied and stays as
-    "left_out" (Introduction), so that the user knows. The one page that
+    "left_out" (Introduction), so that the user knows; the copies in
+    private entries go (introduction_notes.forget). The one page that
     asked for it keeps its link, which then shows the confirmation only.
     Of the person only the account's id and handle are left. The caller
     holds the person's row and commits.
@@ -367,6 +368,8 @@ def exclude(person, why, introduction_id=None):
         shown = (Introduction.query.filter_by(public_person_id=person.id)
                  .order_by(Introduction.id).populate_existing()
                  .with_for_update(of=Introduction).all())
+    from backend.utils import introduction_notes
+    introduction_notes.forget([i.id for i in shown])
     for introduction in shown:
         if introduction.state not in ("written", "left_out"):
             db.session.delete(introduction)

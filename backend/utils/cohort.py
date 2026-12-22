@@ -1174,7 +1174,7 @@ ACCOUNT_COLUMNS = {
     "feed_pick.user_id": OWN,
     # Introductions (INTRODUCTIONS_V1): only the person asks for them.
     "introduction.user_id": OWN,
-    "introduction_lines.user_id": OWN,
+    "introduction_card.user_id": OWN,
     "introduction_search.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
@@ -1212,6 +1212,9 @@ ACCOUNT_COLUMNS = {
     # fill it (A.202, utils/prefill_offer): codes, counts and times; what
     # a Yes brought in is the node columns above.
     "prefill_offer.user_id": RECORD,
+    # Shown to somebody else in an introduction, for what they published
+    # (share_draft above).
+    "introduction.other_user_id": RECORD,
     "referral.friend_id": RECORD,
     # An uninvited person's first question (utils/signup_reflection):
     # ids and times; its thread is the node columns above.

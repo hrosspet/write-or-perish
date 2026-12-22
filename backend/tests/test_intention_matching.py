@@ -11,10 +11,10 @@ import pytest
 
 from backend.models import (
     APICostLog, ExternalAccount, Introduction, IntroductionSearch,
-    PublicPerson, User,
+    Node, PublicPerson, User,
 )
 from backend.tests.test_introductions import (  # noqa: F401 - fixtures
-    API, INTENTIONS, PROFILE, _ann, _client, _db, _found, _lines, _pool,
+    API, _ann, _client, _db, _found, _intends, _pool, _publish,
     _write_profile, app, export, model, queued, real_app,
 )
 from backend.utils import intention_matching as matching
@@ -88,16 +88,14 @@ def test_with_ai_usage_off_it_cannot_be_turned_on(app):  # noqa: F811
 
 # ── Nothing looks for people ────────────────────────────────────────────
 
-def test_off_no_line_is_written_and_no_search_starts(
-        app, model, queued):  # noqa: F811
+def test_off_no_search_starts(app, model, queued):  # noqa: F811
     ann = _ann(app, intention_matching_enabled=False)
     _write_profile(ann)
     _pool()
-    _lines(ann)
-    for path in ("lines/draft", "search"):
-        answer = _client(app, ann).post(f"{API}/{path}")
-        assert answer.status_code == 409, path
-        assert answer.get_json()["code"] == "matching_off"
+    _intends(ann)
+    answer = _client(app, ann).post(f"{API}/search")
+    assert answer.status_code == 409
+    assert answer.get_json()["code"] == "matching_off"
     state = _state(app, ann)
     assert state["can_search"] is False
     assert state["refusal"] == {"code": "matching_off",
@@ -109,7 +107,7 @@ def test_turning_it_off_ends_the_search_that_runs(
         app, model, queued, export):  # noqa: F811
     ann = _ann(app)
     _pool()
-    _lines(ann)
+    _intends(ann)
     search = jobs.start_search(ann)
     model.before["introduction_texts"] = lambda: (
         model.before.clear(), _set(app, ann, False))
@@ -118,20 +116,20 @@ def test_turning_it_off_ends_the_search_that_runs(
     _db.session.expire_all()
     search = IntroductionSearch.query.one()
     assert (search.state, search.error) == ("failed", matching.OFF)
-    assert search.lines is None and Introduction.query.count() == 0
+    assert Introduction.query.count() == 0
     # It does not count as their search of the week.
     assert jobs.next_search_at(ann) is None
 
 
 def test_off_before_the_job_starts(app, model, queued, export):  # noqa: F811
     ann = _ann(app)
-    _write_profile(ann)
     _pool()
-    row = jobs.start_lines(ann)
+    _intends(ann)
+    search = jobs.start_search(ann)
     ann.intention_matching_enabled = False
     _db.session.commit()
-    assert jobs.run_lines(row.id, row.started_at.isoformat()) == "failed"
-    assert row.error == matching.OFF and model.calls == []
+    assert jobs.run_search(search.id) == "failed"
+    assert search.error == matching.OFF and model.calls == []
 
 
 # ── A change while a job runs ───────────────────────────────────────────
@@ -182,7 +180,7 @@ def test_a_search_ends_with_the_request_that_is_out(
     monkeypatch.setattr(jobs.pipeline, "SWEEP_POOL", 1)
     ann = _ann(app)
     _pool(6)
-    _lines(ann)
+    _intends(ann)
     search_id = jobs.start_search(ann).id
     model.before[step] = lambda: (model.before.clear(),
                                   change(app, ann, values))
@@ -194,7 +192,7 @@ def test_a_search_ends_with_the_request_that_is_out(
     _db.session.expire_all()
     search = IntroductionSearch.query.one()
     assert (search.state, search.error) == ("failed", sentence)
-    assert search.lines is None and Introduction.query.count() == 0
+    assert Introduction.query.count() == 0
     # What was asked before is on the account; the week is not used up.
     assert APICostLog.query.count() == len(model.calls)
     assert jobs.next_search_at(ann) is None
@@ -206,7 +204,7 @@ def test_ai_usage_none_while_the_posts_are_looked_up(
     from backend.utils import public_people
     ann = _ann(app)
     _pool()
-    _lines(ann)
+    _intends(ann)
     search = jobs.start_search(ann)
     held = public_people.posts_held
 
@@ -223,50 +221,12 @@ def test_another_model_of_the_same_provider_does_not_end_it(
         app, model, queued, export):  # noqa: F811
     ann = _ann(app)
     _pool()
-    _lines(ann)
+    _intends(ann)
     search = jobs.start_search(ann)
     model.before["introduction_sweep"] = lambda: (
         model.before.clear(),
         _in_settings(app, ann, {"preferred_model": "claude-sonnet-5.5"}))
     assert jobs.run_search(search.id) == "done"
-
-
-@pytest.mark.parametrize("readable", [True, False])
-@pytest.mark.parametrize("change", [_in_settings, _behind_it])
-@pytest.mark.parametrize("values, sentence", CHANGES)
-def test_the_lines_end_too(app, model, queued, values,  # noqa: F811
-                           sentence, change, readable):
-    ann = _ann(app)
-    _write_profile(ann)
-    row = jobs.start_lines(ann)
-    model.before["introduction_lines"] = lambda: change(app, ann, values)
-    if not readable:
-        model.answers["introduction_lines"] = "no JSON"
-    run = row.started_at.isoformat()
-    assert _ended(lambda: jobs.run_lines(row.id, run))
-    _db.session.expire_all()
-    assert len(model.calls) == 1
-    assert (row.state, row.error, row.get_lines()) == ("failed", sentence, [])
-
-
-def test_a_text_set_to_none_is_not_in_the_second_try(
-        app, model, queued):  # noqa: F811
-    ann = _ann(app)
-    _, intentions = _write_profile(ann)
-    row = jobs.start_lines(ann)
-
-    def none():
-        model.before.clear()
-        with app.app_context():
-            type(intentions).query.update({"ai_usage": "none"})
-            _db.session.commit()
-    model.before["introduction_lines"] = none
-    model.answers["introduction_lines"] = ["no JSON", {"lines": [
-        {"side": "has", "text": "A cold hall", "from": ""}]}]
-    assert jobs.run_lines(row.id, row.started_at.isoformat()) == "done"
-    first, second = model.calls
-    assert INTENTIONS in first["user"] and INTENTIONS not in second["user"]
-    assert PROFILE in second["user"]
 
 
 @pytest.mark.parametrize("readable", [True, False])
@@ -325,7 +285,7 @@ def _account_of(app, person, how, **kw):  # noqa: F811
         fields["twitter_id"] = person.account_id
     elif how == "handle":
         fields["prefilled_handle"] = "@" + person.handle.upper()
-    user = _ann(app, f"them_{how}", listed=False, **fields)
+    user = _ann(app, f"them_{how}", **{"listed": False, **fields})
     if how == "bookmarks":
         _db.session.add(ExternalAccount(
             user_id=user.id, provider="twitter",
@@ -335,59 +295,99 @@ def _account_of(app, person, how, **kw):  # noqa: F811
 
 
 @pytest.mark.parametrize("how", ["x", "handle", "bookmarks"])
-def test_somebody_who_does_not_take_part_is_not_shown_to_others(
-        app, model, queued, export, how):  # noqa: F811
+@pytest.mark.parametrize("takes_part", [True, False])
+def test_who_is_on_loore_is_not_compared_by_their_posts(
+        app, model, queued, export, how, takes_part):  # noqa: F811
+    """Only by what they publish there, and only if they take part."""
     ann = _ann(app)
-    people = _pool()
-    person = people[2]
-    them = _account_of(app, person, how, intention_matching_enabled=False)
-    assert person.id not in {p.id for p in jobs.people_for(ann)}
-    assert jobs.people_for(ann).count() == 4
-    them.intention_matching_enabled = True
-    _db.session.commit()
-    assert jobs.people_for(ann).count() == 5
-    them.default_ai_usage = "none"
-    _db.session.commit()
-    assert jobs.people_for(ann).count() == 4
+    person = _pool()[2]
+    them = _account_of(app, person, how, listed=True,
+                       intention_matching_enabled=takes_part)
+    assert person.id not in {p.id for p in jobs.archive_for(ann)}
+    assert jobs.people_count(ann) == (0, 4)
+    _publish(them, "Heat a cold hall")
+    assert jobs.people_count(ann) == (int(takes_part), 4)
+    assert [p["intentions"] for p in jobs.people_for(ann)
+            if "user_id" in p] == [["Heat a cold hall"]] * takes_part
 
 
 def test_an_account_nobody_ever_used_hides_nobody(app):  # noqa: F811
     ann = _ann(app)
     person = _pool()[0]
     _account_of(app, person, "handle", last_seen_at=None,
-                intention_matching_enabled=False,
-                created_at=datetime(2026, 12, 1))
-    assert jobs.people_for(ann).count() == 5
+                accepted_terms_at=None, created_at=datetime(2026, 12, 1))
+    assert jobs.archive_for(ann).count() == 5
 
 
-def test_others_no_longer_see_an_untouched_introduction_with_them(
+@pytest.mark.parametrize("change", [
+    {"intention_matching_enabled": False}, {"default_ai_usage": "none"},
+    {"public_sharing_enabled": False}, {"approved": False},
+    {"deleted_at": datetime(2026, 12, 1)}, {"plan": "test"}, "unlisted",
+    "node", "taken back", "deleted", "ai usage"])
+def test_who_is_compared(app, change):  # noqa: F811
+    """Somebody who takes part and published one, both at this moment."""
+    ann, ben = _ann(app), _ann(app, "ben")
+    share = _publish(ben, "Heat a cold hall")
+    node = _db.session.get(Node, share.public_node_id)
+    assert [(u.username, [p.text for p in pieces])
+            for u, pieces in matching.others(ann)] == [
+        ("ben", ["Heat a cold hall"])]
+    assert matching.others(ben) == []
+    if change == "unlisted":
+        app.config["INTRODUCTIONS_USER_IDS"] = {ann.id}
+    elif change == "node":
+        node.privacy_level = "private"
+    elif change == "taken back":
+        share.status = "revoked"
+    elif change == "deleted":
+        node.deleted_at = datetime.utcnow()
+    elif change == "ai usage":
+        node.ai_usage = "none"
+    else:
+        for key, value in change.items():
+            setattr(ben, key, value)
+    _db.session.commit()
+    assert matching.others(ann) == [] and matching.others_count(ann) == 0
+
+
+def test_sharing_off_for_the_server(app):  # noqa: F811
+    ann, ben = _ann(app), _ann(app, "ben")
+    _publish(ben, "Heat a cold hall"), _publish(ann, "Open the garden")
+    app.config["SHARE_V1"] = False
+    assert matching.own(ann) == [] and matching.others(ann) == []
+    assert matching.others_count(ann) == 0
+
+
+def test_somebody_of_the_archive_who_came_to_loore(
         app, model, queued, export):  # noqa: F811
+    """An untouched introduction with them is gone: they are not somebody
+    who is not on Loore now."""
     ann = _ann(app)
     first, second, third = _found(app, ann, model, queued)
     _client(app, ann).patch(f"{API}/{second.id}", json={"state": "written"})
     ids = [first.public_person_id, second.public_person_id]
     for n, how in zip(ids, ("x", "handle")):
-        _account_of(app, _db.session.get(PublicPerson, n), how,
-                    intention_matching_enabled=False)
+        _account_of(app, _db.session.get(PublicPerson, n), how)
     # The one ann wrote to stays: what they began they can finish.
     state = _state(app, ann)
     assert [x["id"] for x in state["introductions"]] == [
         second.id, third.id]
     assert state["search"]["found"] == 2
+    assert _client(app, ann).get(f"{API}/{first.id}").status_code == 404
 
 
 @pytest.mark.parametrize("step", ["introduction_sweep", "introduction_choice"])
 def test_who_stops_taking_part_during_the_search_is_not_in_its_result(
         app, model, queued, export, step):  # noqa: F811
     """Nobody takes their place, and the number is of those who can be
-    shown."""
+    shown. After the first step nothing of theirs is sent any more."""
     ann = _ann(app)
-    people = _pool(3)
-    _lines(ann)
-    them = [_account_of(app, people[0], "x"),
-            _account_of(app, people[1], "handle")]
-    assert jobs.people_for(ann).count() == 3
+    _intends(ann)
+    them = [_ann(app, name) for name in ("ben", "cleo", "dora")]
+    for user in them:
+        _publish(user, f"Heat the hall of {user.username}")
     search = jobs.start_search(ann)
+    assert search.people_total == 3
 
     def off():
         model.before.clear()
@@ -395,10 +395,13 @@ def test_who_stops_taking_part_during_the_search_is_not_in_its_result(
         _behind_it(app, them[1], {"default_ai_usage": "none"})
     model.before[step] = off
     assert jobs.run_search(search.id) == "done"
-    assert [r.public_person_id for r in Introduction.query] == [people[2].id]
+    assert [r.other_user_id for r in Introduction.query] == [them[2].id]
     state = _state(app, ann)
     assert len(state["introductions"]) == state["search"]["found"] == 1
-    assert _db.session.get(IntroductionSearch, search.id).found == 1
+    if step == "introduction_sweep":
+        for call in model.calls[2:]:
+            assert "hall of ben" not in call["text"], call["name"]
+            assert "hall of cleo" not in call["text"], call["name"]
 
 
 def test_the_last_search_while_the_switch_is_off(

@@ -1784,9 +1784,14 @@ def resolve_node_quotes(node_id):
         # The quoted text is published with the node; the owner's read
         # mark and verdict on each reference are not. Another viewer gets
         # the quotes without them (the bubbles show them to the owner
-        # only anyway).
-        for quote in ext_quote_data.values():
-            if quote is not None:
+        # only anyway). An introduction somebody thinks about in the entry
+        # names another person: it opens for the owner alone, whoever may
+        # read the entry later.
+        from backend.models import SOURCE_INTRODUCTION
+        for item_id, quote in ext_quote_data.items():
+            if quote is not None and quote["source"] == SOURCE_INTRODUCTION:
+                ext_quote_data[item_id] = None
+            elif quote is not None:
                 quote.pop("read_at", None)
                 quote.pop("feedback", None)
     elif ext_quote_ids:

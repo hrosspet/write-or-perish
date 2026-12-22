@@ -1,27 +1,29 @@
 """Introductions on the server (INTRODUCTIONS_V1; docs/INTRODUCTIONS.md):
-who may use them, the three background jobs, what is stored, and the page
-the other person sees.
+who may use them, the two background jobs, what is stored, and the page
+somebody of the archive sees.
 
 utils/introductions.py holds the requests and what is accepted from their
-answers and knows no database; utils/public_people.py holds the pool.
-This module joins them:
+answers and knows no database; utils/public_people.py holds the archive's
+people; utils/intention_matching.py knows who takes part and which
+published intentions may be compared; utils/introduction_requests.py has
+what happens between two accounts. This module joins them:
 
 * The gate (``introductions_available``) and why an account that is
   inside it gets no AI step now (``refusal``).
-* ``start_*`` / ``run_*``: the lines' draft, the search and the first
-  message's draft. ``start_*`` runs in the web request, takes a row lock
-  and queues the task (tasks/introductions.py); ``run_*`` is the task's
-  work. A job without a sign of life for too long has lost its worker (a
-  deploy kills it): it is shown as failed when it is next read, and can
-  be started again.
+* ``start_*`` / ``run_*``: the search and the first message's draft.
+  ``start_*`` runs in the web request, takes a row lock and queues the
+  task (tasks/introductions.py); ``run_*`` is the task's work. A job
+  without a sign of life for too long has lost its worker (a deploy kills
+  it): it is shown as failed when it is next read, and can be started
+  again.
 * Every request runs on the account's own chat model
   (first_reflection.drafting_model: never another provider's) or on the
   small model of the same provider, with the key that does not train, and
   is logged on the account's costs (``Calls``).
 
-What a request reads: only ``run_lines`` reads the profile and the
-intentions, as a reply does (the AI-readable versions). The search and
-the message read the lines and the other person's public posts.
+What a request reads: the intentions people published, the public posts of
+the archive's people, and what the model wrote from them. Never an entry,
+a profile, a note, or an intention nobody published.
 """
 import logging
 import random
@@ -33,8 +35,7 @@ from flask import current_app
 
 from backend.extensions import db
 from backend.models import (
-    APICostLog, Introduction, IntroductionLines, IntroductionSearch,
-    PublicPerson, User,
+    APICostLog, Introduction, IntroductionSearch, PublicPerson, User,
 )
 from backend.utils import intention_matching as matching
 from backend.utils import introductions as pipeline
@@ -44,9 +45,8 @@ from backend.utils.timefmt import iso_utc
 log = logging.getLogger(__name__)
 
 # ── INTRODUCED NUMBERS (heuristics, 2026-12-22) ─────────────────────────
-# The lines' and the message's draft: one or two requests, done within a
-# minute or two. Without a result this long after they were asked for,
-# they have failed.
+# The message's draft: one or two requests, done within a minute or two.
+# Without a result this long after it was asked for, it has failed.
 DRAFT_TIMEOUT = timedelta(minutes=15)
 # A whole search takes several minutes. It gives a sign of life after
 # every group of people read or written for; the longest step between two
@@ -76,12 +76,13 @@ MAX_NAME_CHARS = 80
 SMALL_MODELS = {"openai": "gpt-6-luna", "anthropic": "claude-haiku-5.5"}
 
 # The cost rows on the account.
-COST_LINES = "introduction_lines"
 COST_SEARCH = "introduction_search"
 COST_MESSAGE = "introduction_message"
 
 ACTIVE = ("queued", "reading", "writing", "choosing")
-# The states a user can set. "left_out" is public_people.exclude's.
+# The states a user can set (with an account, only the first and the
+# last). "asked" is introduction_requests', "left_out" public_people.
+# exclude's.
 STATES = ("new", "written", "set_aside")
 REASONS = ("not_me", "not_them", "know_them", "too_general")
 ANSWERS = ("yes", "no", "leave_out")
@@ -91,9 +92,6 @@ AI_OFF = ("AI usage is off for this account, so Loore cannot look for "
           "people. You can turn it on in your account settings.")
 NO_MODEL = ("Your model's provider is not available here now, and Loore "
             "never switches it for you. Please try again later.")
-NOTHING_TO_READ = ("Loore has no profile or intentions of yours it may "
-                   "read yet. You can write the lines yourself.")
-LINES_FAILED = "The lines could not be written. Please try again."
 SEARCH_FAILED = "The search did not finish. Please start it again."
 MESSAGE_FAILED = "The message could not be written. Please try again."
 PROVIDER_CHANGED = ("You changed the provider of your model meanwhile, so "
@@ -102,9 +100,9 @@ NOT_AVAILABLE = "Introductions are not available for this account now."
 NOT_QUEUED = "This could not be started. Please try again."
 RUNNING = "A search is already running."
 TOO_SOON = "The next search is not open yet."
-NO_LINES = "There is no line to search with. Turn on or write at least one."
-LINES_BEING_WRITTEN = "Your lines are still being written."
-EMPTY_POOL = "There is nobody new to read right now."
+NOTHING_PUBLISHED = ("Loore compares published intentions, and you have none "
+                     "published. You can publish one on your Intentions page.")
+NOBODY_NEW = "There is nobody new to compare with right now."
 OWN_PAGE = ("This is your own page. The answer is for the person you wrote "
             "to.")
 ANSWERED = "This was answered already."
@@ -112,6 +110,10 @@ LEFT_OUT = ("This person asked to be left out of Loore's introductions, so "
             "no message or page can be made for them.")
 POSTS_GONE = ("The posts this introduction rests on are no longer public, "
               "so it cannot be used any more.")
+GONE = "This introduction isn't here any more."
+OWN_GONE = ("The intention of yours this introduction rests on is no longer "
+            "published, so no message can be drafted from it.")
+IN_LOORE = "Loore introduces the two of you itself, if both of you want it."
 POSTS_UNCHECKED = ("Loore could not check now whether the posts are still "
                    "public. Please try again in a few minutes.")
 
@@ -243,9 +245,9 @@ def refusal(user):
 
 
 def looking_refusal(user):
-    """``refusal`` for the steps that look for people (the lines and the
-    search): also when the person does not take part (intention_matching).
-    The first message of an introduction they act on asks ``refusal``."""
+    """``refusal`` for the search: also when the person does not take part
+    (intention_matching). The first message of an introduction they act on
+    asks ``refusal``."""
     why = refusal(user)
     if why is None and not matching.takes_part(user):
         return matching.OFF_CODE, matching.OFF
@@ -286,15 +288,14 @@ def _still_allowed(user_id, looking, model_id):
     return user
 
 
-def _allowed_to_store(user_id, looking, model_id):
-    """``_still_allowed`` for a job that is about to save its result. The
-    account's row stays locked until the commit, so that a change of
-    these settings is either seen here or comes after the result. (With
-    key_share: a row that is saved for the account checks that the
-    account exists, which a full lock would make wait.)"""
-    db.session.query(User.id).filter(User.id == user_id) \
-        .with_for_update(key_share=True).first()
-    return _still_allowed(user_id, looking, model_id)
+def lock_accounts(user_ids):
+    """Lock the accounts until the commit, so that a change of their
+    settings is either seen from here on or comes after what is saved.
+    Always in the order of their ids: two people may be saving something
+    about each other. (With key_share: a row that is saved for an account
+    checks that the account exists, which a full lock would make wait.)"""
+    db.session.query(User.id).filter(User.id.in_(set(user_ids))).order_by(
+        User.id).with_for_update(key_share=True).all()
 
 
 # ── The requests ────────────────────────────────────────────────────────
@@ -355,9 +356,11 @@ class Calls:
                 self.stop()
                 raise
 
-    def allowed_to_store(self):
-        """Before the job locks its own row to save the result."""
-        _allowed_to_store(self.user_id, self.looking, self.model)
+    def allowed_to_store(self, others=()):
+        """``_still_allowed`` before the job locks its own row to save the
+        result, with the account and *others* locked."""
+        lock_accounts([self.user_id, *others])
+        _still_allowed(self.user_id, self.looking, self.model)
 
     def __call__(self, messages, schema, name, max_tokens, small):
         from backend.utils import soft_limit
@@ -449,128 +452,6 @@ def _user_for_job(user_id, looking=False):
     return user
 
 
-# ── The lines ───────────────────────────────────────────────────────────
-
-def lines_of(user_id):
-    """The account's lines row, or None; a draft whose worker is gone is
-    failed first."""
-    row = IntroductionLines.query.filter_by(user_id=user_id).first()
-    if (row is not None and row.state == "drafting"
-            and _now() - (row.started_at or row.created_at) > DRAFT_TIMEOUT):
-        row.state, row.error = "failed", LINES_FAILED
-        db.session.commit()
-    return row
-
-
-def lines_json(row):
-    if row is None:
-        return {"state": "none", "error": None, "lines": []}
-    return {"state": row.state, "error": row.error, "lines": row.get_lines()}
-
-
-def _own_lines_row(user):
-    """The row to write to, made when there is none. The caller holds the
-    account's lock."""
-    from backend.utils.hidden_rows import drop_hidden_introduction_lines
-    row = lines_of(user.id)
-    if row is None:
-        drop_hidden_introduction_lines(user.id)
-        row = IntroductionLines(user_id=user.id, state="ready")
-        db.session.add(row)
-    return row
-
-
-def start_lines(user):
-    """Ask for a draft of *user*'s lines, in the background. The lines
-    they have stay until the new ones are there. A draft already under
-    way is the answer to a second press."""
-    _refuse(user, looking=True)
-    lines_of(user.id)   # fails a lost draft, before the lock
-    _lock_user(user)
-    row = _own_lines_row(user)
-    if row.state == "drafting":
-        db.session.rollback()
-        return lines_of(user.id)
-    row.state, row.error, row.started_at = "drafting", None, _now()
-    db.session.commit()
-    if not _queued("draft_lines", row.id, row.started_at.isoformat()):
-        row.state, row.error = "failed", NOT_QUEUED
-        db.session.commit()
-    return row
-
-
-def save_lines(user, lines):
-    """The person's own list. It wins over a draft still being written."""
-    _lock_user(user)
-    row = _own_lines_row(user)
-    row.set_lines(lines)
-    row.state, row.error, row.updated_at = "ready", None, _now()
-    db.session.commit()
-    return row
-
-
-def _lines_run(row_id, run):
-    """The row while it still waits for the draft asked for at *run*."""
-    row = (IntroductionLines.query.filter_by(id=row_id)
-           .populate_existing().with_for_update().first())
-    if (row is None or row.state != "drafting" or row.started_at is None
-            or row.started_at.isoformat() != run):
-        db.session.rollback()
-        raise Gone()
-    return row
-
-
-def fail_lines(row_id, run, sentence=LINES_FAILED):
-    """Also after an error nobody foresaw (the task)."""
-    try:
-        row = _lines_run(row_id, run)
-    except Gone:
-        return
-    row.state, row.error = "failed", sentence
-    db.session.commit()
-
-
-def run_lines(row_id, run):
-    """The task's work: the one job that reads the profile and the
-    intentions. Returns a short status."""
-    from backend.utils import first_reflection as fr
-    from backend.utils.hidden_rows import read_before_deletion
-    user_id = _lines_run(row_id, run).user_id
-    db.session.commit()
-    read_at = _now()
-
-    def ask():
-        # The whole profile: only the person reads what comes of it. Read
-        # for each request: either may be set to None between two.
-        profile, intentions = fr._profile_text(user_id), \
-            fr._intentions_text(user_id)
-        if not profile.strip() and not intentions.strip():
-            raise IntroductionError(NOTHING_TO_READ)
-        db.session.commit()
-        return pipeline.draft_lines(profile, intentions, calls)
-
-    try:
-        user = _user_for_job(user_id, looking=True)
-        calls = Calls(user, COST_LINES, f"introduction_lines:{row_id}",
-                      lambda: _lines_run(row_id, run), looking=True)
-        try:
-            lines = _twice(ask)
-        finally:
-            calls.log_costs()
-        calls.allowed_to_store()
-    except (IntroductionError, pipeline.AnswerUnreadable) as e:
-        db.session.rollback()
-        fail_lines(row_id, run, getattr(e, "message", LINES_FAILED))
-        return "failed"
-    row = _lines_run(row_id, run)
-    if read_before_deletion(user_id, read_at):
-        raise Gone()
-    row.set_lines(lines)
-    row.state, row.error, row.updated_at = "ready", None, _now()
-    db.session.commit()
-    return "done"
-
-
 # ── The search ──────────────────────────────────────────────────────────
 
 def _settle(search):
@@ -586,7 +467,6 @@ def _settle(search):
 def _fail_search(search, sentence):
     search.state, search.error = "failed", sentence[:500]
     search.finished_at = _now()
-    search.set_lines(None)
     db.session.commit()
 
 
@@ -600,6 +480,7 @@ def search_json(search):
         return None
     return {
         "id": search.id, "state": search.state,
+        "intentions": search.intentions,
         "people_total": search.people_total,
         "people_read": search.people_read,
         "written_total": search.written_total, "written": search.written,
@@ -624,19 +505,21 @@ def next_search_at(user):
     return at if at > _now() else None
 
 
-def people_for(user):
-    """The query of the people a search of *user*'s reads: the pool
+def archive_for(user):
+    """The query of the archive's people a search of *user*'s reads:
     without themselves, without anyone who was shown to them before, and
-    without whoever has an account here and does not take part.
-    Themselves: by the X account, and by the handle the account was
-    pre-filled from, which is all Loore knows of whoever signs in by
-    email."""
+    without whoever has an account here: those are compared by what they
+    publish (intention_matching.others). Themselves: by the X account, and
+    by the handle the account was pre-filled from, which is all Loore
+    knows of whoever signs in by email."""
     from backend.utils.own_tweets import verified_x_account
     from backend.utils.referrals import normalise_handle
     shown = db.session.query(Introduction.public_person_id).filter(
-        Introduction.user_id == user.id)
+        Introduction.user_id == user.id,
+        Introduction.public_person_id.isnot(None))
     query = pool.pool_query().filter(
-        ~PublicPerson.id.in_([i for (i,) in shown]), db.not_(matching.away()))
+        ~PublicPerson.id.in_([i for (i,) in shown]),
+        db.not_(matching.on_loore()))
     own = {str(user.twitter_id)} if user.twitter_id else set()
     account = verified_x_account(user)
     if account is not None:
@@ -651,48 +534,59 @@ def people_for(user):
     return query
 
 
-def search_blocked(user, lines_row, search):
+def people_count(user):
+    """How many a search of *user*'s would read: with an account, and of
+    the archive."""
+    return matching.others_count(user), archive_for(user).count()
+
+
+def people_for(user):
+    """Everybody a search of *user*'s reads, as utils/introductions.py
+    takes them. With an account: also which published intentions the texts
+    are ("said"), as they read now."""
+    members = []
+    for account, pieces in matching.others(user):
+        said = [p.said() for p in pieces[-pipeline.MAX_INTENTIONS:]]
+        members.append({"user_id": account.id, "said": said,
+                        "intentions": [x.text for x in said]})
+    return members + [{"id": p.id, "facts": p.facts}
+                      for p in archive_for(user).order_by(PublicPerson.id)]
+
+
+def search_blocked(user, search, own=None):
     """(code, sentence) while no search can start, else None. The
     refusals of ``refusal`` are asked apart."""
     if search is not None and search.state in ACTIVE:
         return "running", RUNNING
     if next_search_at(user) is not None:
         return "too_soon", TOO_SOON
-    if lines_row is not None and lines_row.state == "drafting":
-        return "lines_drafting", LINES_BEING_WRITTEN
-    if not _lines_on(lines_row):
-        return "no_lines", NO_LINES
-    if people_for(user).count() == 0:
-        return "empty_pool", EMPTY_POOL
+    if not (matching.own(user) if own is None else own):
+        return "nothing_published", NOTHING_PUBLISHED
+    if not any(people_count(user)):
+        return "nobody_new", NOBODY_NEW
     return None
-
-
-def _lines_on(row):
-    return [x for x in (row.get_lines() if row is not None else [])
-            if x["on"]]
 
 
 def start_search(user):
     """Start a search, in the background. IntroductionError when one runs
     or none can start now."""
     _refuse(user, looking=True)
-    lines_of(user.id)   # fail a lost draft or search, before the lock
-    latest_search(user.id)
+    latest_search(user.id)   # fail a lost one, before the lock
     _lock_user(user)
     if not matching.takes_part(user):
         # Turned off meanwhile. From here to the commit it cannot be: the
         # switch is on the account's row, which is locked.
         db.session.rollback()
         raise IntroductionError(matching.OFF, 409, matching.OFF_CODE)
-    row = lines_of(user.id)
-    blocked = search_blocked(user, row, latest_search(user.id))
+    own = matching.own(user)
+    blocked = search_blocked(user, latest_search(user.id), own)
     if blocked is not None:
         raise IntroductionError(blocked[1], 409, blocked[0])
     now = _now()
     search = IntroductionSearch(
         user_id=user.id, state="queued", started_at=now, heartbeat_at=now,
-        people_total=people_for(user).count())
-    search.set_lines(_lines_on(row))
+        intentions=min(len(own), pipeline.MAX_INTENTIONS),
+        people_total=sum(people_count(user)))
     db.session.add(search)
     db.session.commit()
     if not _queued("run_search", search.id):
@@ -712,10 +606,13 @@ def _search_run(search_id, states=ACTIVE):
 
 def _check_export(people):
     """Look one post up before anything is spent: the search ends with
-    looking up the posts of the chosen, and without that nothing of it
-    can be shown."""
+    looking up the posts of the chosen, and without that nobody of the
+    archive can be shown."""
+    facts = next((p["facts"] for p in people if "facts" in p), None)
+    if facts is None:
+        return
     try:
-        pool.posts_held([people[0]["facts"][0]["tweet_id"]])
+        pool.posts_held([facts[0]["tweet_id"]])
     except Exception as e:  # noqa: BLE001 - whatever is wrong with it
         log.warning("The archive's export cannot be read (%s)",
                     type(e).__name__)
@@ -729,7 +626,6 @@ def run_search(search_id, rng=None):
     search = _search_run(search_id, ("queued",))
     search.state, search.heartbeat_at = "reading", _now()
     user_id = search.user_id
-    lines = search.get_lines()
     db.session.commit()
     calls = None
 
@@ -754,29 +650,35 @@ def run_search(search_id, rng=None):
         user = _user_for_job(user_id, looking=True)
         calls = Calls(user, COST_SEARCH, f"introduction_search:{search_id}",
                       lambda: _search_run(search_id), looking=True)
-        people = [{"id": p.id, "facts": p.facts}
-                  for p in people_for(user).order_by(PublicPerson.id)]
+        own = [p.said() for p in matching.own(user)[
+            -pipeline.MAX_INTENTIONS:]]
+        if not own:
+            raise IntroductionError(NOTHING_PUBLISHED)
+        texts = [x.text for x in own]
+        people = people_for(user)
         if not people:
-            raise IntroductionError(EMPTY_POOL)
+            raise IntroductionError(NOBODY_NEW)
         _check_export(people)
         # In a new order each time: among equal ones the first is taken.
         rng.shuffle(people)
-        progress(people_total=len(people))
+        progress(intentions=len(own), people_total=len(people))
         found = pipeline.sweep(
-            lines, people, calls,
+            texts, people, calls,
             on_progress=lambda n: progress(people_read=n))
-        chosen = pipeline.shortlist(found, rng)
-        progress(state="writing", written_total=len(chosen))
         # The costly part is ahead: is it still allowed?
-        _user_for_job(user_id, looking=True)
-        db.session.commit()
+        user = _user_for_job(user_id, looking=True)
+        found = _still_there(user, people, found)
+        chosen = pipeline.shortlist(texts, people, found, rng)
+        progress(state="writing", written_total=len(chosen))
         written = pipeline.write(
-            lines, people, found, chosen, calls,
+            texts, people, found, chosen, calls,
             on_progress=lambda n: progress(written=n))
         progress(state="choosing")
-        picks = _twice(lambda: pipeline.choose(lines, written, calls))
+        picks = _twice(
+            lambda: pipeline.choose(texts, people, written, calls))
+        picks = _for_both(own, people, picks, calls)
         calls.log_costs()
-        _store(search_id, lines, people, picks, calls)
+        _store(search_id, own, people, picks, calls)
         return "done"
     except Gone:
         calls.log_costs()
@@ -796,18 +698,43 @@ def run_search(search_id, rng=None):
         raise
 
 
+def _still_there(user, people, found):
+    """*found* without the accounts that stopped taking part, or changed or
+    took back an intention, since the search started: nothing more of
+    theirs goes to a model."""
+    there = {x for _, pieces in matching.others(user)
+             for x in (p.said() for p in pieces)}
+    return {i: e for i, e in found.items()
+            if there.issuperset(people[i].get("said", ()))}
+
+
+def _for_both(own, people, picks, calls):
+    """*picks*, those with an account also written from the other person's
+    side. One whose text cannot be read twice is left out."""
+    out = []
+    for pick in picks:
+        entry = people[pick["person"]]
+        if "user_id" in entry:
+            try:
+                pick["their_side"] = _twice(lambda: pipeline.their_side(
+                    pick, own[pick["own"] - 1].text,
+                    entry["intentions"][pick["items"][0] - 1], calls))
+            except pipeline.AnswerUnreadable:
+                log.warning("Introductions: the other person's side was "
+                            "unreadable")
+                continue
+        out.append(pick)
+    return out
+
+
 def end_jobs(user, sentence, messages=True):
-    """End what is under way for *user*: their search, the draft of their
-    lines and, with *messages*, the drafts of their first messages. Each
-    job finds its row no longer its own (``Gone``), sends nothing more
-    and saves nothing. A search ended like this does not count as
-    theirs. Commits."""
+    """End what is under way for *user*: their search and, with
+    *messages*, the drafts of their first messages. Each job finds its row
+    no longer its own (``Gone``), sends nothing more and saves nothing. A
+    search ended like this does not count as theirs. Commits."""
     search = latest_search(user.id)
     if search is not None and search.state in ACTIVE:
         fail_search(search.id, sentence)
-    row = lines_of(user.id)
-    if row is not None and row.state == "drafting":
-        fail_lines(row.id, row.started_at.isoformat(), sentence)
     if messages:
         for i, at in db.session.query(
                 Introduction.id, Introduction.message_started_at).filter_by(
@@ -823,53 +750,69 @@ def fail_search(search_id, sentence=SEARCH_FAILED):
         pass
 
 
-def _store(search_id, lines, people, picks, calls):
-    """The chosen introductions, each with the posts that are still
-    public. One without any is left out, and so is one with a person who
-    has stopped taking part while the search ran; nobody takes its place.
-    A post counts only while the pool has its fact: a new export or an
-    import during the search may have dropped it already, and then the
-    lookup here does not ask about it. Raises IntroductionError when the
-    user's own settings no longer allow the search."""
-    chosen = {people[p["person"]]["id"] for p in picks}
+def _store(search_id, own, people, picks, calls):
+    """The chosen introductions, as far as they still stand at this moment
+    (matching.Now): both people take part, and both texts are public, word
+    for word. Nobody takes the place of one that does not.
+
+    Of somebody of the archive the posts have to be public too. A post
+    counts only while the pool has its fact: a new export or an import
+    during the search may have dropped it already, and then the lookup
+    here does not ask about it. Raises IntroductionError when the user's
+    own settings no longer allow the search."""
+    chosen = [people[p["person"]] for p in picks]
     # Locked, so that a person who asks to be left out meanwhile
     # (public_people.exclude) finds these introductions too.
+    ids = {e["id"] for e in chosen if "id" in e}
     rows = {r.id: r for r in pool.pool_query().filter(
-        PublicPerson.id.in_(chosen)).order_by(PublicPerson.id)
+        PublicPerson.id.in_(ids)).order_by(PublicPerson.id)
         .populate_existing().with_for_update(key_share=True)
-    } if chosen else {}
+    } if ids else {}
     current = {f["tweet_id"] for r in rows.values() for f in r.facts}
-    gone, export_id = pool.drop_gone_facts(list(rows.values()))
+    gone, export_id = (pool.drop_gone_facts(list(rows.values()))
+                       if rows else (set(), None))
     current -= gone
-    # The lookup above takes a while: from here on it is quick.
-    calls.allowed_to_store()
+    # The lookup above takes a while: from here on it is quick. The
+    # accounts are locked together: what their settings say now holds
+    # until the commit, and so does whom they have been shown.
+    calls.allowed_to_store([e["user_id"] for e in chosen if "user_id" in e])
     search = _search_run(search_id)
-    away = {i for (i,) in db.session.query(PublicPerson.id).filter(
-        PublicPerson.id.in_(list(rows)), matching.away())}
-    kept = 0
-    for pick in picks:
-        entry = people[pick["person"]]
-        facts = [entry["facts"][n - 1] for n in pick["facts"]]
-        posts = [{"tweet_id": f["tweet_id"], "text": f["quote"],
-                  "date": f["date"]} for f in facts
-                 if f["tweet_id"] in current]
-        # A person left out while the search ran is not in the pool now.
-        if not posts or entry["id"] not in rows or entry["id"] in away:
-            continue
-        kept += 1
-        line = lines[pick["line"] - 1]
-        introduction = Introduction(
-            user_id=search.user_id, search_id=search.id,
-            public_person_id=entry["id"], position=kept, state="new",
-            posts_export_id=export_id)
-        introduction.set_json("content", {
-            **{k: pick[k] for k in pipeline.TEXT_FIELDS},
-            "line": {"text": line["text"], "from": line["from"]},
-            "posts": posts})
-        db.session.add(introduction)
-    search.state, search.found = "done", kept
+    met = matching.met_already(search.user_id)
+    made = []
+    for pick, entry in zip(picks, chosen):
+        ours = own[pick["own"] - 1]
+        content = {**{k: pick[k] for k in pipeline.TEXT_FIELDS},
+                   "rests_on": {"own": ours.digest}}
+        row = Introduction(user_id=search.user_id, search_id=search.id,
+                           own_share_id=ours.share_id, state="new")
+        if "user_id" in entry:
+            if entry["user_id"] in met:
+                continue
+            theirs = entry["said"][pick["items"][0] - 1]
+            row.other_user_id = entry["user_id"]
+            row.other_share_id = theirs.share_id
+            content["their_side"] = pick["their_side"]
+            content["rests_on"]["other"] = theirs.digest
+        else:
+            facts = [entry["facts"][n - 1] for n in pick["items"]]
+            posts = [{"tweet_id": f["tweet_id"], "text": f["quote"],
+                      "date": f["date"]} for f in facts
+                     if f["tweet_id"] in current]
+            # A person left out while the search ran is not in the pool now.
+            if not posts or entry["id"] not in rows:
+                continue
+            row.public_person_id = entry["id"]
+            row.posts_export_id = export_id
+            content.update(guess=pick["guess"], posts=posts)
+        row.set_json("content", content)
+        made.append(row)
+    now = matching.Now(made, fresh=True)
+    made = [r for r in made if now.stands(r)]
+    for position, row in enumerate(made, 1):
+        row.position = position
+        db.session.add(row)
+    search.state, search.found = "done", len(made)
     search.finished_at = search.heartbeat_at = _now()
-    search.set_lines(None)
     db.session.commit()
 
 
@@ -878,13 +821,14 @@ def _store(search_id, lines, people, picks, calls):
 def _left_out(row):
     """The person asked to be left out: nothing of the introduction may be
     used or shown, whatever is still in the row."""
-    return row.state == "left_out" or row.content is None
+    return row.state == "left_out" or (row.content is None
+                                       and row.state != "asked")
 
 
 def own_introduction(user, introduction_id, lock=False):
     """*user*'s introduction, to change it. IntroductionError when there
-    is none, or when the person asked to be left out: nothing is left of
-    it."""
+    is none, when their page no longer shows it (matching.shown), or when
+    the person asked to be left out: nothing is left of it."""
     query = Introduction.query.filter_by(id=introduction_id,
                                          user_id=user.id)
     if lock:
@@ -894,6 +838,17 @@ def own_introduction(user, introduction_id, lock=False):
         raise IntroductionError("Not found", 404, "not_found")
     if _left_out(row):
         raise IntroductionError(LEFT_OUT, 409, "left_out")
+    if not matching.shown([row]):
+        raise IntroductionError(GONE, 404, "gone")
+    return row
+
+
+def with_archive(user, introduction_id, lock=False):
+    """The same for what the user does themselves: writing to somebody who
+    has no account. Two accounts are introduced by Loore."""
+    row = own_introduction(user, introduction_id, lock)
+    if row.public_person_id is None:
+        raise IntroductionError(IN_LOORE, 409, "in_loore")
     return row
 
 
@@ -918,12 +873,13 @@ def settle_messages(user):
 
 
 def _usable(row):
-    """The introduction's texts while something may still be made from
-    them: a post it rests on is still public. Looked up again only when the archive has a newer
-    export than the last time. A post that is gone leaves the
-    introduction; without any left it is removed, unless the user wrote
-    to the person already. Raises IntroductionError. The caller holds the
-    row's lock and commits."""
+    """The texts of an introduction with somebody of the archive while
+    something may still be made from them: a post it rests on is still
+    public. Looked up again only when the archive has a newer export than
+    the last time. A post that is gone leaves the introduction; without
+    any left it is removed, unless the user wrote to the person already.
+    Raises IntroductionError. The caller holds the row's lock and
+    commits."""
     content = row.get_json("content")
     try:
         export_id = pool.current_export_id()
@@ -952,6 +908,16 @@ def _usable(row):
     return content
 
 
+def _own_text(row):
+    """The user's published intention the introduction rests on, for a
+    model. Raises IntroductionError when there is none it may read."""
+    from backend.utils.privacy import AI_ALLOWED
+    piece = matching.Now([row]).readable(row.user_id, row.own_share_id)
+    if piece is None or piece.node.ai_usage not in AI_ALLOWED:
+        raise IntroductionError(OWN_GONE, 409, "own_gone")
+    return piece.text
+
+
 def set_state(row, state, reason=None, note=None):
     """The user's own mark on an introduction. The reason and the note
     belong to "set_aside". The caller commits."""
@@ -972,10 +938,11 @@ def start_message(user, introduction_id):
     """Ask for a draft of the first message, in the background. A draft
     already under way is the answer to a second press."""
     _refuse(user)
-    row = own_introduction(user, introduction_id, lock=True)
+    row = with_archive(user, introduction_id, lock=True)
+    _own_text(row)
     if row.message_state == "drafting" and not _message_stale(row):
         db.session.rollback()
-        return own_introduction(user, introduction_id)
+        return with_archive(user, introduction_id)
     row.message_state, row.message_error = "drafting", None
     row.message_started_at = _now()
     db.session.commit()
@@ -1008,12 +975,13 @@ def fail_message(introduction_id, run, sentence=MESSAGE_FAILED):
 
 
 def run_message(introduction_id, run):
-    """The task's work. It reads the introduction, the line and the other
-    person's posts, nothing else of the user's. Returns a short status."""
+    """The task's work. It reads the introduction, the other person's
+    posts and the user's published intention, nothing else of the user's.
+    Returns a short status."""
     row = _message_run(introduction_id, run)
     user_id = row.user_id
     try:
-        content = _usable(row)
+        content, own_text = _usable(row), _own_text(row)
         db.session.commit()
         user = _user_for_job(user_id)
         calls = Calls(user, COST_MESSAGE, f"introduction:{introduction_id}",
@@ -1021,8 +989,7 @@ def run_message(introduction_id, run):
         db.session.commit()
         try:
             text = _twice(lambda: pipeline.draft_message(
-                {k: content[k] for k in pipeline.TEXT_FIELDS},
-                content["line"]["text"],
+                {k: content[k] for k in pipeline.TEXT_FIELDS}, own_text,
                 [p["text"] for p in content["posts"]], calls))
         finally:
             calls.log_costs()
@@ -1042,13 +1009,14 @@ def run_message(introduction_id, run):
 # ── The page ────────────────────────────────────────────────────────────
 
 def sender_of(user, name=None):
-    """How the other person sees the user: the *name* they chose for the
-    page, else their username; the username in any case; and their X
-    handle when Loore knows it is theirs. The user sees them before they
-    make a page."""
+    """How the other person sees the user on a page: the *name* they chose
+    for it, else the one of their card, else their username; the username
+    in any case; and their X handle when Loore knows it is theirs. The
+    user sees them before they make a page."""
+    from backend.utils.introduction_requests import name_of
     from backend.utils.own_tweets import verified_x_account
     account = verified_x_account(user)
-    return {"name": name or user.username, "username": user.username,
+    return {"name": name or name_of(user), "username": user.username,
             "handle": account["handle"] if account else ""}
 
 
@@ -1062,7 +1030,7 @@ def make_page(user, introduction_id, message, for_them, name=None):
     while the page is up. What it shows is stored with it, as the user
     read it. Without a *name* the page keeps the one it has; a new page
     gets the username."""
-    row = own_introduction(user, introduction_id, lock=True)
+    row = with_archive(user, introduction_id, lock=True)
     content = _usable(row)
     name = name or _page_name(row)
     save_message(row, message, for_them)
@@ -1173,24 +1141,36 @@ def answer_page(token, kind, note, reader):
 
 # ── What the page of the user's shows ───────────────────────────────────
 
-def introduction_json(row):
-    """An introduction as docs/INTRODUCTIONS.md gives it. After the person
-    asked to be left out: that, and nothing about them."""
+def person_name(person):
+    return person.display_name or f"@{person.handle}"
+
+
+def introduction_json(row, now=None):
+    """An introduction as docs/INTRODUCTIONS.md gives it to the user. The
+    name, the sentence and the intention of somebody with an account are
+    read as they are now. After the person asked to be left out: that,
+    and nothing about them."""
+    from backend.utils import introduction_requests as requests
     from backend.utils.public_html import base_url
+    out = {"id": row.id, "search_id": row.search_id,
+           "position": row.position, "created_at": iso_utc(row.created_at)}
     if _left_out(row):
-        return {"id": row.id, "search_id": row.search_id,
-                "position": row.position, "state": "left_out",
-                "created_at": iso_utc(row.created_at)}
+        return {**out, "state": "left_out"}
+    now = now or matching.Now([row])
+    if row.public_person_id is None:
+        return {**out, **requests.own_side(row, now)}
     content = row.get_json("content")
     message = row.get_json("message") or {}
-    handle = row.person.handle
+    handle, name = row.person.handle, person_name(row.person)
     return {
-        "id": row.id, "search_id": row.search_id, "position": row.position,
-        "state": row.state, "created_at": iso_utc(row.created_at),
-        **{k: content[k] for k in pipeline.TEXT_FIELDS},
-        "line": content["line"],
-        "person": {"handle": handle, "name": row.person.display_name or "",
+        **out, "state": row.state,
+        **pipeline.named({k: content[k] for k in pipeline.TEXT_FIELDS},
+                         name),
+        "own": requests.intention_json(now, row.user_id, row.own_share_id),
+        "person": {"kind": "archive", "handle": handle,
+                   "name": row.person.display_name or "",
                    "url": f"https://x.com/{handle}"},
+        "guess": content["guess"],
         "posts": [post_json(p, handle) for p in content["posts"]],
         "message": {"state": row.message_state or "none",
                     "message": message.get("message", ""),
@@ -1208,18 +1188,18 @@ def introduction_json(row):
 
 def overview(user):
     """GET /api/introductions."""
-    from backend.utils.encryption import prefetch_deks
-    lines_row = lines_of(user.id)
+    from backend.utils import introduction_requests as requests
     search = latest_search(user.id)
     why = looking_refusal(user)
-    blocked = search_blocked(user, lines_row, search)
+    own = matching.own(user)
+    blocked = search_blocked(user, search, own)
     settle_messages(user)
     # The newest search first, each in the order the model gave.
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.search_id.desc(), Introduction.position)
             .all())
-    rows = matching.shown(user, rows)
-    prefetch_deks([r.content for r in rows])
+    now = matching.Now(rows)
+    rows = requests.without_answered(user, matching.shown(rows, now))
     last = search_json(search)
     if last is not None and last["state"] == "done":
         # What the page can show of it, not what was there on that day.
@@ -1227,14 +1207,17 @@ def overview(user):
         if not last["found"] and not matching.takes_part(user):
             # Hidden while they don't take part: not "nobody was found".
             last = None
+    members, archive = people_count(user)
     return {
-        "pool": {"people": pool.pool_query().count()},
-        "lines": lines_json(lines_row),
+        "people": {"in_loore": members, "archive": archive},
+        "own": [requests.piece_json(p) for p in own],
+        "card": requests.card_json(user),
         "search": last,
         "can_search": why is None and blocked is None,
         "next_search_at": iso_utc(next_search_at(user)),
         "refusal": {"code": why[0], "text": why[1]} if why else None,
-        "introductions": [introduction_json(r) for r in rows],
+        "introductions": [introduction_json(r, now) for r in rows],
+        "requests": requests.for_user(user),
         "sender": sender_of(user),
     }
 
@@ -1243,56 +1226,91 @@ def overview(user):
 
 _ANSWER_WORDS = {"yes": "Yes", "no": "No"}
 _STATE_WORDS = {"new": "New", "written": "Written to",
-                "set_aside": "Not this one"}
+                "set_aside": "Not for you", "asked": "You asked, and wait",
+                "met": "You were introduced", "over": "It did not come about"}
 _LEFT_OUT_PART = ("This person asked to be left out. What Loore kept about "
                   "them is deleted, your message to them included.")
 
 
+def text_parts(texts, name):
+    """The six texts of an introduction as paragraphs, for the download
+    and for a private entry (introduction_notes)."""
+    texts = pipeline.named(texts, name)
+    return [texts["why"], texts["together"],
+            f"What you would have: {texts['you_get']}",
+            f"What {name} would have: {texts['they_get']}",
+            f"What may not fit: {texts['weak']}"]
+
+
 def iter_export_part(user):
-    """The download's "Introductions" part: the lines, then every
-    introduction with the user's note, their message and the answer;
-    nothing when there is none. Whatever the switch says: it is theirs."""
-    lines_row = IntroductionLines.query.filter_by(user_id=user.id).first()
-    lines = lines_row.get_lines() if lines_row is not None else []
+    """The download's "Introductions" part: the user's card, then every
+    introduction with their note, their message and the answer, then what
+    others asked them; nothing when there is none. Whatever the switch
+    says: it is theirs. A "no" they were not told stays untold here."""
+    from backend.utils import introduction_requests as requests
+    card = requests.card_of(user.id)
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.id).all())
-    if not lines and not rows:
+    now = matching.Now(rows)
+    rows = matching.shown(rows, now)
+    asked = list(requests.iter_export_part(user))
+    if not any(card.values()) and not rows and not asked:
         return
     yield "# Introductions\n\n"
-    if lines:
-        yield "## Your lines\n\n" + "\n".join(
-            f"- ({'after' if x['side'] == 'after' else 'has'}"
-            f"{'' if x['on'] else ', left out'}) {x['text']}"
-            for x in lines) + "\n\n---\n\n"
+    if any(card.values()):
+        yield ("## What others read of you\n\n" + "\n".join(
+            f"**{label}:** {card[key]}" for key, label in (
+                ("name", "Name"), ("about", "About you"),
+                ("contact", "Contact, once both said yes"))
+            if card.get(key)) + "\n\n---\n\n")
     for number, row in enumerate(rows, 1):
+        found = f"**Found:** {row.created_at:%Y-%m-%d %H:%M:%S UTC}"
         if _left_out(row):
-            yield (f"## Introduction {number}\n\n**Found:** "
-                   f"{row.created_at:%Y-%m-%d %H:%M:%S UTC}\n\n"
+            yield (f"## Introduction {number}\n\n{found}\n\n"
                    f"{_LEFT_OUT_PART}\n\n---\n\n")
             continue
-        content = row.get_json("content")
-        message = row.get_json("message")
-        note, answer_note = row.get_text("note"), row.get_text("answer_note")
-        parts = [
-            f"## Introduction {number}: {content['title']}",
-            f"**Found:** {row.created_at:%Y-%m-%d %H:%M:%S UTC}\n"
-            f"**With:** @{row.person.handle}\n"
-            f"**State:** {_STATE_WORDS.get(row.state, row.state)}",
-            f"Your line: {content['line']['text']}",
-            f"You: {content['yours']}", f"They: {content['theirs']}",
-            f"What could happen: {content['event']}",
-            f"How to begin: {content['first']}",
-            f"What you'd get: {content['gives_you']}",
-            f"What they'd get: {content['gives_them']}",
-            f"What may be wrong with this: {content['weak']}"]
+        yield "\n\n".join(_export_parts(row, now, number, found)) \
+            + "\n\n---\n\n"
+    yield from asked
+
+
+def _export_parts(row, now, number, found):
+    data = introduction_json(row, now)
+    heading = f"## Introduction {number}" + (
+        f": {data['title']}" if data.get("title") else "")
+    parts = [heading, f"{found}\n**State:** "
+             f"{_STATE_WORDS.get(data['state'], data['state'])}"]
+    person = data.get("person")
+    if data.get("own"):
+        parts.append(f"Your published intention: {data['own']['text']}")
+    if person is None:
+        return parts
+    name = person["name"] or f"@{person['handle']}"
+    parts += text_parts(row.get_json("content"), name)
+    if person["kind"] == "loore":
+        parts.append(f"With: {name} (@{person['username']} on Loore)"
+                     + (f". {person['about']}" if person["about"] else ""))
+        if data["intention"]:
+            parts.append(f"Their published intention: "
+                         f"{data['intention']['text']}")
+        if data["contact"]:
+            parts.append(f"Their contact: {data['contact']}")
+    else:
+        parts.append(f"With: {name} (@{person['handle']} on X, not on "
+                     "Loore)")
+        parts.append("What they seem to be trying to do, a guess from "
+                     f"public posts: {data['guess']}")
         parts += [f"Their post of {p['date']}: {p['text']}"
-                  for p in content["posts"]]
-        if note:
-            parts.append(f"Your note: {note}")
-        if message:
+                  for p in data["posts"]]
+        message, answer = data["message"], data["answer"]
+        if message["message"] or message["for_them"]:
             parts += [f"Your message:\n\n{message['message']}",
                       f"Your part for them:\n\n{message['for_them']}"]
-        if row.answer in _ANSWER_WORDS:
-            parts.append(f"Their answer: {_ANSWER_WORDS[row.answer]}"
-                         + (f"\n\n{answer_note}" if answer_note else ""))
-        yield "\n\n".join(parts) + "\n\n---\n\n"
+        if answer:
+            parts.append(f"Their answer: {_ANSWER_WORDS[answer['kind']]}"
+                         + (f"\n\n{answer['note']}"
+                            if answer["note"] else ""))
+    note = row.get_text("note")
+    if note:
+        parts.append(f"Your note: {note}")
+    return parts

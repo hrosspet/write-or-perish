@@ -15,6 +15,9 @@ one with its name; else to the only one with its sentences. One that fits
 none is listed apart, and can be taken down there. Nothing is changed by
 this matching: it only says what the page shows next to what.
 """
+import hashlib
+from typing import NamedTuple
+
 from backend.extensions import db
 from backend.models import Node, ShareDraft
 from backend.utils import intention_entries as entries
@@ -48,6 +51,13 @@ def refusal(user):
     return None
 
 
+class Said(NamedTuple):
+    """What a published intention said at one moment (Piece.said)."""
+    share_id: int
+    text: str
+    digest: str
+
+
 class Piece:
     """A published intention: its share, its public node, and what the
     entry said when the person approved it."""
@@ -60,11 +70,24 @@ class Piece:
     def sentences(self):
         return self.entry["text"][len(self.entry["name"]):].strip()
 
+    @property
+    def text(self):
+        """What others read now."""
+        return self.node.get_content() or ""
+
+    @property
+    def digest(self):
+        """Of ``text``: whether it still says what it said."""
+        return hashlib.sha256(self.text.encode()).hexdigest()
+
+    def said(self):
+        return Said(self.share.id, self.text, self.digest)
+
     def json(self, user, entry=None):
         from backend.utils.slugs import permalink_for
         out = {
             "id": self.share.id,
-            "text": self.node.get_content() or "",
+            "text": self.text,
             # None while the person's public page is off.
             "url": (permalink_for(self.node)
                     if switched_on() and user.public_sharing_enabled
@@ -82,22 +105,31 @@ def _linked(user_id):
         ShareDraft.intention_entry.isnot(None))
 
 
-def pieces(user_id):
-    """What *user_id* published from their Intentions page and others can
-    still read, the oldest first. A piece whose node they deleted or made
-    private elsewhere is not one."""
-    from backend.utils.encryption import prefetch_deks
-    rows = (db.session.query(ShareDraft, Node)
+def published():
+    """The query of every published intention others can still read: (share,
+    public node). One whose node its author deleted or made private
+    elsewhere is not one."""
+    return (db.session.query(ShareDraft, Node)
             .join(Node, Node.id == ShareDraft.public_node_id)
-            .filter(ShareDraft.id.in_(
-                _linked(user_id).with_entities(ShareDraft.id)),
+            .filter(ShareDraft.intention_entry.isnot(None),
                     ShareDraft.status == "published",
                     Node.privacy_level == "public",
                     Node.deleted_at.is_(None))
-            .order_by(ShareDraft.id).all())
+            .order_by(ShareDraft.id))
+
+
+def as_pieces(query):
+    from backend.utils.encryption import prefetch_deks
+    rows = query.all()
     prefetch_deks([s.intention_entry for s, _ in rows]
                   + [n.content for _, n in rows])
     return [Piece(share, node) for share, node in rows]
+
+
+def pieces(user_id):
+    """What *user_id* published from their Intentions page and others can
+    still read, the oldest first."""
+    return as_pieces(published().filter(ShareDraft.user_id == user_id))
 
 
 def match(found, published):
@@ -147,7 +179,7 @@ def publish(user, version, entry, text):
     touched = []
     if piece is not None:
         share = piece.share
-        if (piece.node.get_content() or "") == text:
+        if piece.text == text:
             share.set_intention_entry(_said(entry))
             return touched, None
         touched.append(piece.node)
@@ -176,7 +208,7 @@ def keep(user, version, entry, text):
     others read of the entry at this moment."""
     piece = match(entries.parse(version.get_content()),
                   pieces(user.id))[0].get(entry.key)
-    if piece is None or (piece.node.get_content() or "") != text:
+    if piece is None or piece.text != text:
         return False
     piece.share.set_intention_entry(_said(entry))
     return True

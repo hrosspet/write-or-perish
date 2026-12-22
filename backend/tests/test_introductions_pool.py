@@ -158,7 +158,7 @@ def test_a_newer_build_that_leaves_a_person_out(app, why):  # noqa: F811
     _db.session.flush()
     shown = Introduction(user_id=ann.id, search_id=search.id,
                          public_person_id=_person(1).id, position=1,
-                         state="new")
+                         own_share_id=0, state="new")
     shown.set_json("content", {"title": "t", "posts": []})
     _db.session.add(shown)
     _db.session.commit()

@@ -27,7 +27,9 @@ doing themselves"):
   metadata only, never content, so nothing is ever decrypted, and every
   statement is scoped to the one user: other users' rows are changed only
   where a foreign key to a deleted row requires it (a reply's
-  ``linked_node_id``, a draft's ``parent_id``), and then only that column.
+  ``linked_node_id``, a draft's ``parent_id``), and then only that column;
+  and what others were shown of the user in an introduction goes
+  (``introduction_requests.forget_account``).
   Before it deletes the stored X connection, it revokes the connection's
   tokens at X; a failed call is logged and never stops the purge.
 * ``count_user_data`` is the dry run: the same counts, nothing changed.
@@ -82,7 +84,7 @@ from backend.models import (
     ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
     FeedRender, FirstMessageDraft, IntentionsRun, Introduction,
-    IntroductionLines, IntroductionSearch, LetterDraft, NewsRender,
+    IntroductionCard, IntroductionSearch, LetterDraft, NewsRender,
     Node,
     NodeContextArtifact,
     NodeEmbedding,
@@ -1158,10 +1160,11 @@ _USER_TABLES = (
     (IntentionsRun, "intentions_run"),
     # Introductions (INTRODUCTIONS_V1): the people shown to the account
     # with the messages and pages made for them, its searches and its
-    # lines. The pool itself (public_person) is nobody's account.
+    # card. Where the account was shown to others: introduction_requests.
+    # forget_account. The pool itself (public_person) is nobody's account.
     (Introduction, "introduction"),
     (IntroductionSearch, "introduction_search"),
-    (IntroductionLines, "introduction_lines"),
+    (IntroductionCard, "introduction_card"),
     # The inferred intentions the person deleted on their Intentions page
     # (utils/deleted_intentions).
     (DeletedIntention, "deleted_intention"),
@@ -1250,6 +1253,9 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
+    from backend.utils.introduction_requests import of_account
+    c["introduction.other_user_id"] = _count(
+        Introduction, of_account(U, scope.requested_at))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1521,6 +1527,11 @@ def _purge_round(user, plan, counts, heartbeat):
             UserRecentContext.profile_id.in_(chunk),
             scope.other_rows(UserRecentContext)).update(
             {UserRecentContext.profile_id: None}, synchronize_session=False)
+    # Introductions of others with the account in them, and their copies
+    # of its own (before those go below).
+    from backend.utils.introduction_requests import forget_account
+    counts["introduction.other_user_id"] += forget_account(
+        U, scope.requested_at)
     for model, key in _USER_TABLES:
         if model is ExternalAccount:
             continue

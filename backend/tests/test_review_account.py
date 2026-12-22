@@ -350,9 +350,10 @@ ALLOWED = {
         "todo.patch_todo", "todo.update_todo", "todo.revert_todo",
         "artifacts.update_artifact", "artifacts.patch_artifact",
         "artifacts.revert_artifact", "artifacts.delete_artifact",
-        "artifacts.artifact_viewed", "introductions_bp.put_lines",
+        "artifacts.artifact_viewed", "introductions_bp.put_card",
         "introductions_bp.patch_introduction",
-        "introductions_bp.put_message", "intentions_bp.endorse",
+        "introductions_bp.put_message", "introductions_bp.think",
+        "intentions_bp.endorse",
         "intentions_bp.delete", "intentions_bp.restore",
         "intentions_bp.keep",
         "prompts.update_prompt",
@@ -380,8 +381,7 @@ ALLOWED = {
         "todo.apply_todo_draft", "tool_approvals.approve",
         "tool_approvals.reject", "updates_bp.request_draft",
         "import_bp.rebuild_profile_after_import",
-        "introductions_bp.draft_lines", "introductions_bp.start_search",
-        "introductions_bp.draft_message",
+        "introductions_bp.start_search", "introductions_bp.draft_message",
     },
     # Saving references, the reason the account exists, and the
     # clipper's one-click connect.

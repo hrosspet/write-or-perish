@@ -1,5 +1,6 @@
 """Introductions (INTRODUCTIONS_V1) on Postgres: somebody asks to be left
-out while something about them is being written.
+out while something about them is being written, changes a setting while a
+result is stored, or answers while the other person acts.
 
 Two requests really run at once, in two threads, each pausing where the
 other could get in between. sqlite runs one at a time and ignores SELECT
@@ -28,7 +29,10 @@ from backend.models import (  # noqa: E402
     Introduction, IntroductionSearch, PublicPerson, User,
 )
 from backend.tests import test_payments as tp  # noqa: E402
+from backend.tests.test_introductions import _publish  # noqa: E402
+from backend.utils import intention_matching as matching  # noqa: E402
 from backend.utils import introduction_jobs as jobs  # noqa: E402
+from backend.utils import introduction_requests as requests  # noqa: E402
 from backend.utils import introductions as pipeline  # noqa: E402
 from backend.utils import public_people as pool  # noqa: E402
 
@@ -71,10 +75,10 @@ def _shown_to(*users):
         _db.session.add(search)
         _db.session.flush()
         row = Introduction(user_id=user.id, search_id=search.id,
-                           public_person_id=person.id, state="written")
+                           public_person_id=person.id, own_share_id=0,
+                           state="written")
         row.set_json("content", {
-            **{k: k for k in pipeline.TEXT_FIELDS},
-            "line": {"text": "a line", "from": ""},
+            **{k: k for k in pipeline.TEXT_FIELDS}, "guess": "a guess",
             "posts": [{"tweet_id": "10011", "text": "post 1",
                        "date": "2026-05-01"}]})
         _db.session.add(row)
@@ -171,55 +175,146 @@ def test_leaving_while_a_new_build_is_imported(pg_app, monkeypatch):
         assert person.display_name is None
 
 
-def test_ai_usage_set_to_none_while_a_result_is_stored(pg_app, monkeypatch):
-    """The settings are looked at under a lock on the account: the change
-    waits for the result, so nothing is stored after it. (One that is
-    saved before the look: test_intention_matching.py.)"""
+MODEL = "claude-opus-5.5"
+
+
+def _two(pg_app):
+    """Ann and Ben, who take part and have published one intention each,
+    and a search of Ann's that is about to be stored: (ids of the two, of
+    the search, what the job holds)."""
     pg_app.config.update(
-        INTRODUCTIONS_V1=True, INTRODUCTIONS_FOR_ALL=True,
+        INTRODUCTIONS_V1=True, INTRODUCTIONS_FOR_ALL=True, SHARE_V1=True,
         ANTHROPIC_API_KEY="test-key", ANTHROPIC_API_KEY_CHAT=None)
-    model = "claude-opus-5.5"
-    with pg_app.app_context():
-        _import()
-        ann = User(username="ann", approved=True, plan="alpha",
-                   default_ai_usage="chat", preferred_model=model,
-                   intention_matching_enabled=True)
-        _db.session.add(ann)
-        _db.session.flush()
-        search = IntroductionSearch(user_id=ann.id, state="choosing")
-        _db.session.add(search)
-        _db.session.commit()
-        ann_id, search_id = ann.id, search.id
-        person = PublicPerson.query.one()
-        people = [{"id": person.id, "facts": person.facts}]
-        _db.session.remove()
-    monkeypatch.setattr(pool, "posts_held", lambda ids: (set(ids), "e"))
-    away = jobs.matching.away
+    users = [User(**{"username": name, "approved": True, "plan": "alpha",
+                     "default_ai_usage": "chat", "preferred_model": MODEL,
+                     "public_sharing_enabled": True,
+                     "intention_matching_enabled": True})
+             for name in ("ann", "ben")]
+    _db.session.add_all(users)
+    _db.session.flush()
+    for user in users:
+        _publish(user, f"What {user.username} wants")
+    search = IntroductionSearch(user_id=users[0].id, state="choosing")
+    _db.session.add(search)
+    _db.session.commit()
+    said = [matching.own(u)[0].said() for u in users]
+    held = ([said[0]], [{"user_id": users[1].id, "said": [said[1]],
+                         "intentions": [said[1].text]}])
+    return [u.id for u in users], search.id, held
 
-    def slow():
-        time.sleep(PAUSE)
-        return away()
-    monkeypatch.setattr(jobs.matching, "away", slow)
 
+PICK = {"person": 0, "own": 1, "items": [1],
+        **{k: k for k in pipeline.TEXT_FIELDS},
+        "their_side": {k: k for k in pipeline.TEXT_FIELDS}}
+
+
+def _storing(user_id, search_id, held):
     class Calls:
         @staticmethod
-        def allowed_to_store():
-            jobs._allowed_to_store(ann_id, True, model)
+        def allowed_to_store(others=()):
+            jobs.lock_accounts([user_id, *others])
+            jobs._still_allowed(user_id, True, MODEL)
+    jobs._store(search_id, *held, [PICK], Calls)
 
-    def store():
-        jobs._store(search_id, [{"text": "a line", "from": ""}], people, [
-            {"person": 0, "line": 1, "facts": [1],
-             **{k: k for k in pipeline.TEXT_FIELDS}}], Calls)
+
+@pytest.mark.parametrize("who", [0, 1])
+def test_ai_usage_set_to_none_while_a_result_is_stored(
+        pg_app, monkeypatch, who):
+    """The settings of both people are looked at under a lock on their
+    accounts: the change waits for the result, so nothing is stored after
+    it. (One that is saved before the look: test_intention_matching.py.)"""
+    with pg_app.app_context():
+        ids, search_id, held = _two(pg_app)
+        _db.session.remove()
+    met = matching.met_already
+
+    def slow(user_id):
+        time.sleep(PAUSE)
+        return met(user_id)
+    monkeypatch.setattr(matching, "met_already", slow)
 
     def none():
-        user = _db.session.get(User, ann_id)
+        user = _db.session.get(User, ids[who])
         user.default_ai_usage = "none"
         _db.session.commit()
-        state = _db.session.get(IntroductionSearch, search_id).state
-        jobs.matching.after_save(user)
-        return state
-    stored, seen = _run(pg_app, (0, store), (PAUSE / 2, none))
+        return _db.session.get(IntroductionSearch, search_id).state
+    stored, seen = _run(
+        pg_app, (0, lambda: _storing(ids[0], search_id, held)),
+        (PAUSE / 2, none))
     assert stored is None, repr(stored)
     assert seen == "done", repr(seen)
     with pg_app.app_context():
-        assert Introduction.query.count() == 1
+        # Stored, and from now on not shown.
+        row = Introduction.query.one()
+        assert row.other_user_id == ids[1]
+        assert matching.shown([row]) == []
+
+
+def _introduced(ids, search_id):
+    """An introduction of each to the other."""
+    rows = []
+    for me, them in (ids, ids[::-1]):
+        users = [_db.session.get(User, i) for i in (me, them)]
+        said = [matching.own(u)[0].said() for u in users]
+        row = Introduction(
+            user_id=me, other_user_id=them, search_id=search_id,
+            own_share_id=said[0].share_id, other_share_id=said[1].share_id)
+        row.set_json("content", {
+            **{k: k for k in pipeline.TEXT_FIELDS},
+            "their_side": PICK["their_side"],
+            "rests_on": {"own": said[0].digest, "other": said[1].digest}})
+        _db.session.add(row)
+        requests.save_card(users[0], {
+            "name": "", "about": "", "contact": f"{users[0].username} at 1"})
+        rows.append(row)
+    _db.session.commit()
+    return [r.id for r in rows]
+
+
+def test_two_people_ask_for_each_other_at_once(pg_app, monkeypatch):
+    """One of them has asked, the other is told so; never both, and never
+    a deadlock."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        rows = _introduced(ids, search_id)
+        _db.session.remove()
+    notify = requests._notify
+
+    def slow(*args):
+        time.sleep(PAUSE)
+        notify(*args)
+    monkeypatch.setattr(requests, "_notify", slow)
+
+    def ask(n):
+        return requests.ask(_db.session.get(User, ids[n]), rows[n]).state
+    first, second = _run(pg_app, (0, lambda: ask(0)),
+                         (PAUSE / 2, lambda: ask(1)))
+    assert first == "asked", repr(first)
+    assert getattr(second, "code", None) == "asked_you", repr(second)
+
+
+def test_taken_back_while_the_other_says_yes(pg_app, monkeypatch):
+    """Whichever comes first holds: a yes that was given is not taken
+    back."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        rows = _introduced(ids, search_id)
+        requests.ask(_db.session.get(User, ids[0]), rows[0])
+        _db.session.remove()
+    notify = requests._notify
+
+    def slow(*args):
+        time.sleep(PAUSE)
+        notify(*args)
+    monkeypatch.setattr(requests, "_notify", slow)
+    said, taken = _run(
+        pg_app,
+        (0, lambda: requests.answer(_db.session.get(User, ids[1]), rows[0],
+                                    "yes")["state"]),
+        (PAUSE / 2, lambda: requests.withdraw(
+            _db.session.get(User, ids[0]), rows[0])))
+    assert said == "met", repr(said)
+    assert getattr(taken, "code", None) == "not_asked", repr(taken)
+    with pg_app.app_context():
+        assert requests.outcome(_db.session.get(
+            Introduction, rows[0])) == "met"
