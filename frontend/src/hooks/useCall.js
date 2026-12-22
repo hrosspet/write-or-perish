@@ -44,7 +44,8 @@ const BEFORE = {
  *   phase    before | starting | live | ending | over
  *   view     what the engine shows: state, words, loore, note
  *   problem  why it could not start: {message, code}
- *   over     how it ended: {reason, message, node, unsaved, trying}
+ *   over     how it ended: {reason, message, node, thread, unsaved, trying};
+ *            node: the last one of this call; thread: where to go from here
  * start() has to be called in a press (it unlocks the sound).
  */
 export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } = {}) {
@@ -123,9 +124,10 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
           ...now, view, phase: ['ending', 'ended'].includes(view.state) ? 'ending' : 'live',
         }));
       },
-      onOver: (over) => {
+      onOver: (ended) => {
         if (sessionRef.current !== session) return;
-        if (over.node) threadRef.current = over.node;
+        if (ended.node) threadRef.current = ended.node;
+        const over = { ...ended, thread: threadRef.current };
         if (over.unsaved !== null && over.trying) {
           setCall({ ...BEFORE, phase: 'over', over });
           return;
@@ -166,7 +168,9 @@ export function useCall({ nodeId = null, craftMode = false, onEnded, onEntry } =
       sessionRef.current.leave({ now: true });
       release();
       // Shown when the browser brings the page back from its memory.
-      setCall({ ...BEFORE, phase: 'over', over: { reason: 'left', node: threadRef.current, unsaved: null } });
+      setCall({
+        ...BEFORE, phase: 'over', over: { reason: 'left', thread: threadRef.current, unsaved: null },
+      });
     };
     window.addEventListener('pagehide', onHide);
     return () => window.removeEventListener('pagehide', onHide);

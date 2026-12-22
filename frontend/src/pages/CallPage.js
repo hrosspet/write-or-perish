@@ -35,9 +35,7 @@ const EXPLANATIONS = {
 // How many characters of a long entry are shown: about six lines.
 const SHOWN = 280;
 
-function threadPath(node) {
-  return node ? `/node/${node}` : null;
-}
+const threadPath = (node) => (node ? `/node/${node}` : null);
 
 function Before({ call, onStart, question }) {
   const { problem, phase } = call;
@@ -110,19 +108,19 @@ function Live({ call, onMute, onEnd, question }) {
 const OVER_TEXT = {
   quiet: 'The call ended because nobody spoke for three minutes.',
   left: 'The call ended when you left the page.',
-  refused: 'The call has ended.',
 };
 
 function Over({ call, onStart }) {
   const {
-    reason, message, node, unsaved, trying,
+    reason, message, node, thread, unsaved, trying,
   } = call.over;
+  const why = message || OVER_TEXT[reason];
   return (
     <>
       <div className="call-words">
         <h1 className="call-title">The call is over</h1>
         <div className="call-text" role="status">
-          <p>{message || OVER_TEXT[reason] || 'The call has ended.'}</p>
+          {why && <p>{why}</p>}
           {unsaved !== null && (
             <p>
               {trying
@@ -137,7 +135,7 @@ function Over({ call, onStart }) {
       </div>
       <div className="call-foot">
         <span className="call-state" />
-        {node && <Link to={threadPath(node)} className="call-button">Open the thread</Link>}
+        {thread && <Link to={threadPath(thread)} className="call-button">Open the thread</Link>}
         {!trying && (
           <button type="button" className="call-button" onClick={onStart}>Start again</button>
         )}
@@ -157,8 +155,8 @@ function Call({ nodeId }) {
     nodeId,
     craftMode: !!user.craft_mode,
     onEntry: markHasOwnEntries,
-    onEnded: ({ reason, node }) => {
-      if (reason === 'person') navigate(threadPath(node) || '/voice', { replace: true });
+    onEnded: ({ reason, thread }) => {
+      if (reason === 'person') navigate(threadPath(thread) || '/voice', { replace: true });
     },
   });
   const { start, takePress } = call;

@@ -157,6 +157,15 @@ test('ended because nobody spoke: said on the page, with the way to the thread',
   expect(mockPost).toHaveBeenLastCalledWith('/call/start', { node_id: 12 });
 });
 
+test('ended without a word: back to the thread it was started from', async () => {
+  open('/call?node=7');
+  await started();
+  act(() => mockSession.options.onOver({
+    reason: 'person', message: null, node: null, unsaved: null, trying: false,
+  }));
+  expect(screen.getByText('at /node/7')).toBeInTheDocument();
+});
+
 test('last words that are not saved yet are shown, until they are', async () => {
   open();
   await started();
