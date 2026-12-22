@@ -1,7 +1,7 @@
 """The pieces a live call is made of (docs/LIVE-CALL.md): the text rules,
 the warm-up of the prompt cache, the providers' events, the realtime
 engine's stop, and the shared data key."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -204,15 +204,44 @@ def _alice():
     return alice
 
 
+class _Redis(dict):
+    def setex(self, key, ttl, value):
+        self[key] = value
+
+
 def test_the_first_turn_of_a_new_call_begins_with_the_warmed_bytes(
         warm, monkeypatch):
+    """Also in an account whose prompt holds its last entries: their
+    window names the moment it was written, so the first turn takes the
+    text the warm-up made."""
+    from backend.routes import export_data
+    from backend.utils import prompt_cache
+    renders = _Redis()
+    monkeypatch.setattr(prompt_cache, "_client", lambda config: renders)
+
+    class _Clock(datetime):
+        ticks = 0
+
+        @classmethod
+        def utcnow(cls):
+            cls.ticks += 1
+            return datetime(2026, 12, 22, 9, 30) + timedelta(
+                minutes=cls.ticks)
+    monkeypatch.setattr(export_data, "datetime", _Clock)
     alice = _alice()
+    earlier = Node(user_id=alice.id, human_owner_id=alice.id,
+                   node_type="user", privacy_level="private",
+                   ai_usage="chat", token_count=3,
+                   created_at=datetime(2026, 12, 20))
+    earlier.set_content("An earlier entry.")
+    _db.session.add(earlier)
+    _db.session.commit()
     call = Call("c", alice.id, datetime(2026, 12, 22, 9, 30, 5))
     result = _llm_task_mod.prewarm_live_call(
         alice.id, call.started.isoformat())
     assert result["status"] == "ok"
     # Nothing of the thread to come is left.
-    assert Node.query.count() == 0
+    assert Node.query.count() == 1
     assert [r.request_type for r in APICostLog.query] == ["cache_warm"]
     (messages, sent), = warm.sent
     assert sent["effort"] == "low" and sent["max_tokens"] == 1
@@ -241,7 +270,13 @@ def test_the_first_turn_of_a_new_call_begins_with_the_warmed_bytes(
         _FakeSelf(), entry.id, reply.id, "claude-test", alice.id,
         source_mode="voice", call={"started": call.started.isoformat()})
     (turn, turn_kw), = calls
+    assert "**Export Date:**" in messages[0]["content"][0]["text"]
     assert turn[0] == messages[0]
+    # It is the thread's own from now on, for a reply after the call too.
+    root = _db.session.get(Node, entry.parent_id)
+    variant = _llm_task_mod._system_render_variant(root, alice.id)
+    assert prompt_cache.get_cached_render(
+        {}, root, variant).text == messages[0]["content"][0]["text"]
     assert (turn_kw["tools"], turn_kw["effort"]) == (
         sent["tools"], sent["effort"])
 
@@ -268,6 +303,95 @@ def test_no_warm_where_ai_may_not_read(warm):
     assert result == {"status": "skipped", "reason": "ai_usage"}
     _db.session.rollback()
     assert not warm.sent and Node.query.count() == 0
+
+
+def test_whose_first_node_takes_the_warmed_text(warm):
+    """Only the call's own first node, as it was made, with the versions
+    the warm-up rendered."""
+    alice = _alice()
+    call = Call("c", alice.id, datetime(2026, 12, 22, 9, 30, 5))
+    entry = live_call_turns.new_entry(call, alice, "Hello there.", None)
+    _db.session.commit()
+    root = _db.session.get(Node, entry.parent_id)
+    reply = live_call_reply.CallReply(
+        warm, SimpleNamespace(id=1, content="x", tool_calls_meta=None),
+        alice.id, "claude-test", {"started": call.started.isoformat()})
+    key = reply.render_key(root)
+    assert key.updated_at == call.started and "prompt=" in key.id
+    assert key.id.startswith(f"call:{alice.id}:")
+    # Another call's thread; a prompt that was edited since.
+    reply.started = datetime(2026, 12, 22, 9, 31)
+    assert reply.render_key(root) is None
+    reply.started = call.started
+    root.updated_at = datetime(2026, 12, 22, 9, 32)
+    assert reply.render_key(root) is None
+
+
+# ── The parts of the speech ──────────────────────────────────────────────
+
+class TestSpeechAsReceived:
+    @staticmethod
+    def _client(body):
+        """The Speech API's streamed answer."""
+        class _Resp:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def iter_bytes(self):
+                yield body[:1000]
+                yield body[1000:]
+        client = SimpleNamespace()
+        client.with_options = lambda **kw: client
+        client.audio = SimpleNamespace(speech=SimpleNamespace(
+            with_streaming_response=SimpleNamespace(
+                create=lambda **kw: _Resp())))
+        return client
+
+    @pytest.fixture
+    def mp3(self, tmp_path):
+        from pydub import AudioSegment
+        path = tmp_path / "a.mp3"
+        AudioSegment.silent(2000, frame_rate=24000).export(
+            str(path), format="mp3", bitrate="128k")
+        return path.read_bytes()
+
+    def test_known_before_it_is_decoded(self, tmp_path, mp3, monkeypatch):
+        from backend.tasks import tts
+        monkeypatch.setattr(tts, "_decode_mp3", None)
+        part = tts.synthesize_to_file(
+            self._client(mp3), "words", tmp_path / "p.mp3",
+            stop=lambda: False)
+        assert abs(len(part) - 2000) < 120
+        assert (tmp_path / "p.mp3").read_bytes() == mp3
+        assert abs(len(part.decoded()) - len(part)) < 120
+
+    def test_the_parts_are_joined(self, tmp_path, mp3):
+        from backend.tasks import tts
+        from backend.utils.tts_stream import OpenAITTSAudio
+        part = tts.SpeechAsReceived(mp3)
+        OpenAITTSAudio.join([part, part.decoded()], tmp_path / "all.mp3")
+        size = (tmp_path / "all.mp3").stat().st_size
+        assert abs(size / tts.TTS_MP3_BYTES_PER_SEC - 4) < 0.3
+
+    def test_an_answer_that_is_no_audio(self, tmp_path, monkeypatch):
+        from backend.tasks import tts
+        monkeypatch.setattr(tts, "TTS_SLOW_RETRIES", 0)
+        with pytest.raises(tts.TTSCallFailed):
+            tts.synthesize_to_file(
+                self._client(b'{"error": "no"}' * 100), "words",
+                tmp_path / "p.mp3", stop=lambda: False)
+
+    def test_a_closing_silence(self, tmp_path, mp3):
+        from backend.tasks import tts
+        whole = tts.synthesize_to_file(
+            self._client(mp3), "words", tmp_path / "p.mp3",
+            section_end=True, stop=lambda: False)
+        assert len(whole) > 2000
 
 
 # ── The realtime engine ──────────────────────────────────────────────────

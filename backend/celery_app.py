@@ -325,6 +325,17 @@ from backend.utils import worker_oom  # noqa: E402
 celery_signals.worker_process_init.connect(
     worker_oom.on_pool_process_start, weak=False)
 
+
+def _load_provider_clients(**_):
+    """The providers' libraries load most of their modules at the first
+    call (OpenAI's take 0.4 s), and each new pool process would make a
+    person wait for that. Loaded once, before the processes are forked."""
+    import anthropic.resources  # noqa: F401
+    import openai.resources  # noqa: F401
+
+
+celery_signals.worker_init.connect(_load_provider_clients, weak=False)
+
 # Import tasks to register them with Celery
 # This must be done after celery app is created
 from backend.tasks import transcription  # noqa: F401

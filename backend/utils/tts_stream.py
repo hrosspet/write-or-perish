@@ -91,6 +91,9 @@ class OpenAITTSAudio:
         # 32 kbps, and a replay of the joined file sounds worse than the
         # parts the first play streamed.
         from backend.tasks.tts import TTS_MP3_BITRATE
+        # A call's parts are kept as they came (tts.SpeechAsReceived).
+        segments = [s.decoded() if hasattr(s, "decoded") else s
+                    for s in segments]
         combined = segments[0]
         for segment in segments[1:]:
             combined += segment

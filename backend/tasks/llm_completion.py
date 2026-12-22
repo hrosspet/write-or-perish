@@ -4458,7 +4458,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 return {"status": "skipped", "reason": "not_anthropic"}
 
             from backend.utils.prompt_cache import (
-                get_cached_render, store_render,
+                call_render_key, get_cached_render, store_render,
             )
             render_variant = _system_render_variant(system_node, user_id)
             cached = None if passing else get_cached_render(
@@ -4474,15 +4474,23 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # text, so this is the same filtered verdict generation
                 # stores.
                 unlicensed = usage.reason(sys_content)
-                if not passing:
-                    store_render(flask_app.config, system_node, sys_text,
-                                 render_variant, unlicensed=unlicensed,
-                                 rows=usage.rows(sys_content),
-                                 references=usage.named_references,
-                                 inputs=usage.inputs(sys_content),
-                                 user_id=user_id)
 
             key_type = determine_api_key_type([system_node], logger=logger)
+            has_tools = chain_has_agentic_prompt([system_node])
+            stored_for = system_node
+            if passing:
+                # The node was made for the render only.
+                stored_for = call_render_key(
+                    user_id, datetime.fromisoformat(call_started),
+                    system_node.context_artifacts)
+                db.session.rollback()
+            if cached is None:
+                store_render(flask_app.config, stored_for, sys_text,
+                             render_variant, unlicensed=unlicensed,
+                             rows=usage.rows(sys_content),
+                             references=usage.named_references,
+                             inputs=usage.inputs(sys_content),
+                             user_id=user_id)
             # The render carries the user's own rows, each licensed by
             # its own ai_usage (#326).
             licence = PayloadLicence(
@@ -4516,15 +4524,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                      "cache_control": {"type": "ephemeral"}},
                 ]})
 
-            has_tools = chain_has_agentic_prompt([system_node])
             effort = {}
             if call_started is not None:
                 found = call_effort(flask_app.config, model_id)
                 effort = {"effort": found} if found else {}
-            if passing:
-                # The node that was made for the render only.
-                db.session.rollback()
-
             response = LLMProvider._call_anthropic(
                 model_config["api_model"],
                 warm_messages,
@@ -5245,7 +5248,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if system_render_cacheable:
                     _cached = get_cached_render(
                         flask_app.config, system_node, render_variant,
-                        user_id=user_id)
+                        user_id=user_id,
+                        call_root=(call_reply.render_key(system_node)
+                                   if call_reply is not None else None))
                     if _cached is not None:
                         cached_system_render = _cached.text
                         cached_system_unlicensed = _cached.unlicensed

@@ -225,11 +225,35 @@ def spoken_text(text):
     return _SPOKEN_NAME.sub(_spoken_name, text or "")
 
 
+class SpeechAsReceived:
+    """A part's MP3 as it came, for a live call: how long it is follows
+    from its size (the rate is constant), so the part is on its way to
+    the person before the decoder has started (0.15 to 0.5 s). Decoded for
+    the joined file, after the last part."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def __len__(self):
+        return int(len(self._data) * 1000 / TTS_MP3_BYTES_PER_SEC)
+
+    def decoded(self):
+        return AudioSegment.from_file(io.BytesIO(self._data), format="mp3")
+
+
+def _is_mp3(data):
+    """Whether *data* begins as an MP3 does: a tag, or a frame."""
+    return data[:3] == b"ID3" or (
+        len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0)
+
+
 def _stream_speech(client, text, path, mark=None, stop=None):
     """One TTS call streamed to *path*; returns its decoded audio. Raises
     TTSCutOff, TTSSlowCall or TTSBadAudio instead of leaving incomplete or
-    unplayable audio as the result, and SpeechStopped as soon as *stop*()
-    (a live call)."""
+    unplayable audio as the result.
+
+    With *stop* (a live call): SpeechStopped as soon as *stop*() says so,
+    and the audio is returned as it came (SpeechAsReceived)."""
     started = _now()
     received = 0
     with client.with_options(max_retries=0).audio.speech \
@@ -275,6 +299,10 @@ def _stream_speech(client, text, path, mark=None, stop=None):
             f"request {request_id}: empty body ({content_type})")
     if mark is not None:
         mark("tts_last_byte")
+    if stop is not None:
+        data = Path(path).read_bytes()
+        if _is_mp3(data):
+            return SpeechAsReceived(data)
     return _decode_mp3(path, request_id, received, content_type)
 
 
@@ -331,6 +359,8 @@ def synthesize_to_file(client, text, path, section_end=False, mark=None,
                 sentry_sdk.capture_message("Slow TTS call cancelled",
                                            level="warning")
     if section_end:
+        if isinstance(segment, SpeechAsReceived):
+            segment = segment.decoded()
         segment = segment + AudioSegment.silent(
             duration=CHAPTER_END_SILENCE_MS)
         segment.export(str(path), format="mp3", bitrate=TTS_MP3_BITRATE)
@@ -433,9 +463,13 @@ class SpeechAPIEngine:
 
     def open(self):
         """Connect ahead (a live call): a request that costs nothing opens
-        the connection the first part then uses."""
-        self._client.with_options(max_retries=0, timeout=5.0).models \
-            .retrieve(self.model)
+        the connection the first part then uses. A key that may only speak
+        is refused, over a connection that is open."""
+        try:
+            self._client.with_options(max_retries=0, timeout=5.0).models \
+                .retrieve(self.model)
+        except openai.APIStatusError:
+            pass
 
     def close(self):
         pass

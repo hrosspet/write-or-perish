@@ -356,6 +356,16 @@ class CallReply:
                 return node.id
         return None
 
+    def render_key(self, root):
+        """Where the warm-up at the call's start left the text of *root*,
+        when it is this call's own first node, unchanged since; else
+        None."""
+        from backend.utils.prompt_cache import call_render_key
+        if not (root.created_at == root.updated_at == self.started):
+            return None
+        return call_render_key(self.user_id, self.started,
+                               root.context_artifacts)
+
     def note(self, user_tz):
         """The call's note, dated at the call's start: the same bytes on
         every turn of the call."""
