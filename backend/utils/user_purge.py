@@ -78,7 +78,8 @@ from sqlalchemy import and_, case, false, func, or_, select, true
 
 from backend.extensions import db
 from backend.models import (
-    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
+    HIDDEN_ROW_TABLES, APICostLog, ArtifactView, DeletedIntention, Draft,
+    ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
     FeedRender, FirstMessageDraft, IntentionsRun, Introduction,
     IntroductionLines, IntroductionSearch, LetterDraft, NewsRender,
@@ -1161,6 +1162,9 @@ _USER_TABLES = (
     (Introduction, "introduction"),
     (IntroductionSearch, "introduction_search"),
     (IntroductionLines, "introduction_lines"),
+    # The inferred intentions the person deleted on their Intentions page
+    # (utils/deleted_intentions).
+    (DeletedIntention, "deleted_intention"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set

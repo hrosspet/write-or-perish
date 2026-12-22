@@ -923,6 +923,10 @@ def create_app():
     app.register_blueprint(introductions_bp, url_prefix="/api/introductions")
     app.register_blueprint(introduction_page_bp,
                            url_prefix="/api/introductions/page")
+    # The same switch: the Intentions page's buttons (this is mine, delete,
+    # publish).
+    from backend.routes.intentions import intentions_bp
+    app.register_blueprint(intentions_bp, url_prefix="/api/intentions")
     # The free period that starts per person, in a dialog (#849; 404 while
     # COHORT_V1 is off, its only source so far).
     from backend.routes.free_period import free_period_bp

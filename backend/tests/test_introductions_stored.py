@@ -1,6 +1,7 @@
-"""Where a user's introductions are stored (INTRODUCTIONS_V1): encrypted,
-in their data download, hidden at once and purged by "Delete all my
-content", and gone with the account. The people are made up.
+"""Where a user's introductions and the inferred intentions they deleted
+are stored (INTRODUCTIONS_V1): encrypted, in their data download, hidden at
+once and purged by "Delete all my content", and gone with the account. The
+people are made up.
 """
 from datetime import datetime
 
@@ -8,12 +9,14 @@ import pytest
 
 import backend.tests.test_user_purge as _base
 from backend.models import (
-    Introduction, IntroductionLines, IntroductionSearch, PublicPerson,
+    DeletedIntention, Introduction, IntroductionLines, IntroductionSearch,
+    PublicPerson, ShareDraft,
 )
 from backend.tests.test_stored_text_states import (  # noqa: F401 - fixture
     kms,
 )
 from backend.tests.test_user_purge import _db, up
+from backend.utils import deleted_intentions, intention_entries
 from backend.utils import introduction_jobs as jobs
 from backend.utils import introductions as pipeline
 from backend.utils.hidden_rows import including_hidden_rows
@@ -24,7 +27,8 @@ stubs = _base.stubs
 world = _base.world
 
 MARK = "WRITING-SENTINEL"
-TABLES = (Introduction, IntroductionSearch, IntroductionLines)
+TABLES = (Introduction, IntroductionSearch, IntroductionLines,
+          DeletedIntention)
 
 
 def _stored(user, n=1):
@@ -64,8 +68,17 @@ def _stored(user, n=1):
                           "title": MARK, "message": MARK, "for_them": MARK,
                           "posts": []})
     _db.session.add(row)
+    _, entry = intention_entries.delete(LIST, intention_entries.parse(
+        LIST)[0].key)
+    deleted = DeletedIntention(user_id=user.id)
+    deleted.set_entry(entry)
+    _db.session.add(deleted)
     _db.session.commit()
     return lines, search, row
+
+
+LIST = (f"# Inferred\n## {MARK} name\n*inferred*\n{MARK} sentence.\n"
+        f"- noticed from {MARK} note\n")
 
 
 def _raw(model):
@@ -84,15 +97,15 @@ def test_everything_of_the_user_is_encrypted(app, world, kms):  # noqa: F811
         assert MARK not in _raw(model), model.__tablename__
         assert "encrypted" in _raw(model).lower() or "ENC" in _raw(model)
     # One data key for all of an introduction: one call to the key service
-    # opens it.
-    assert kms.wraps == 3
+    # opens it. The deleted intention has its own.
+    assert kms.wraps == 4
     _db.session.expire_all()
     assert row.get_text("note") == f"{MARK} note"
     assert row.get_json("message")["message"] == f"{MARK} message"
     assert lines.get_lines()[1]["on"] is False
     row.set_text("note", f"{MARK} again")
     _db.session.commit()
-    assert kms.wraps == 3 and MARK not in _raw(Introduction)
+    assert kms.wraps == 4 and MARK not in _raw(Introduction)
 
 
 def test_no_text_is_left_in_an_ended_search(app, world):
@@ -119,6 +132,27 @@ def test_the_data_download(app, world):
         assert part in text, part
 
 
+def test_the_deleted_intentions_in_the_data_download(app, world):
+    assert list(deleted_intentions.iter_export_part(world.alice)) == []
+    _stored(world.alice)
+    text = "".join(deleted_intentions.iter_export_part(world.alice))
+    assert text.startswith("# Intentions you deleted\n\n")
+    assert f"## {MARK} name\n\n**Deleted:** 20" in text
+    assert text.endswith(f"*inferred*\n{MARK} sentence.\n- noticed from "
+                         f"{MARK} note\n\n---\n\n")
+
+
+def test_what_a_published_piece_keeps_of_the_entry_is_encrypted(
+        app, world, kms):  # noqa: F811
+    share = ShareDraft(user_id=world.alice.id, share_type="intention")
+    share.set_content("What others read")
+    share.set_intention_entry({"name": MARK, "text": f"{MARK} text"})
+    _db.session.add(share)
+    _db.session.commit()
+    assert MARK not in _raw(ShareDraft)
+    assert share.get_intention_entry()["name"] == MARK
+
+
 def test_after_leave_me_out_nothing_of_the_person_is_stored(app, world):
     from backend.utils import public_people as pool
     _, _, row = _stored(world.alice)
@@ -138,14 +172,16 @@ def test_after_leave_me_out_nothing_of_the_person_is_stored(app, world):
     assert "maker" not in text and "their post" not in text
     # It is purged with the rest.
     up.purge_user_content(world.alice.id)
-    assert _count(world.alice) == [0, 0, 0]
+    assert _count(world.alice) == [0, 0, 0, 0]
 
 
 def test_the_download_ends_with_them(app, world):
     from backend.routes.export_data import iter_user_export
     _stored(world.alice)
     text = "".join(iter_user_export(world.alice))
-    assert text.index("# Introductions") < text.index("*End of Export*")
+    assert (text.index("# Introductions")
+            < text.index("# Intentions you deleted")
+            < text.index("*End of Export*"))
 
 
 def test_delete_all_my_content_and_restore(app, world, stubs):
@@ -156,10 +192,10 @@ def test_delete_all_my_content_and_restore(app, world, stubs):
     assert client.delete("/api/account/data", json={
         "confirm": "alice"}).status_code == 202
     # Gone for everybody at once, the page included; bob's stays.
-    assert [m.query.filter_by(user_id=a).count() for m in TABLES] == [0] * 3
+    assert [m.query.filter_by(user_id=a).count() for m in TABLES] == [0] * 4
     assert jobs.page_by_token(f"token-{a}") is None
     assert jobs.page_by_token(f"token-{world.bob.id}") is not None
-    assert jobs.lines_of(a) is None and _count(world.alice) == [1, 1, 1]
+    assert jobs.lines_of(a) is None and _count(world.alice) == [1, 1, 1, 1]
     assert client.post("/api/account/data/restore").status_code == 200
     assert jobs.page_by_token(f"token-{a}").id == row.id
     assert len(jobs.lines_of(a).get_lines()) == 2
@@ -202,7 +238,7 @@ def test_the_purge_deletes_the_rows(app, world, stubs):
     for model in TABLES:
         assert counts[model.__tablename__] == 1
     up.purge_user_content(world.alice.id)
-    assert _count(world.alice) == [0, 0, 0]
-    assert _count(world.bob) == [1, 1, 1]
+    assert _count(world.alice) == [0, 0, 0, 0]
+    assert _count(world.bob) == [1, 1, 1, 1]
     # The pool is nobody's account.
     assert PublicPerson.query.count() == 1

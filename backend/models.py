@@ -152,6 +152,15 @@ class User(db.Model, UserMixin):
         db.Boolean, nullable=False, default=False,
         server_default=db.text("false"))
 
+    # "Look for people whose intentions meet mine" (docs/INTRODUCTIONS.md,
+    # "Taking part"): off for every account until the person turns it on.
+    # Off, Loore neither searches for them nor shows them to others. Read
+    # it through utils/intention_matching.takes_part, which also asks
+    # whether AI usage is on.
+    intention_matching_enabled = db.Column(
+        db.Boolean, nullable=False, default=False,
+        server_default=db.text("false"))
+
     # Per-user opt-in to SAVED EXTERNAL REFERENCES in agentic search
     # (#208 quote-as-response): whether semantic_search also returns
     # imported tweets / bookmarks / clipped pages, the references guidance
@@ -2215,6 +2224,12 @@ class ShareDraft(db.Model):
                            onupdate=datetime.utcnow)
     published_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # A piece published from an entry of the Intentions page
+    # (utils/intention_publishing): encrypted JSON {"name", "text"}, the
+    # entry's name and its plain sentences as they were when the person
+    # last approved what is public. The page finds the entry by it and
+    # sees whether the entry has changed since. NULL on every other share.
+    intention_entry = db.Column(db.Text, nullable=True)
 
     user = db.relationship("User", backref="share_drafts")
 
@@ -2226,6 +2241,16 @@ class ShareDraft(db.Model):
 
     def get_content(self):
         return decrypt_content(self.content)
+
+    def set_intention_entry(self, entry):
+        import json
+        self.intention_entry = encrypt_content(
+            json.dumps(entry, ensure_ascii=False))
+
+    def get_intention_entry(self):
+        import json
+        return (json.loads(decrypt_content(self.intention_entry))
+                if self.intention_entry else None)
 
 
 class UserPrompt(db.Model):
@@ -4418,6 +4443,36 @@ class PublicPerson(db.Model):
                            default=datetime.utcnow)
 
 
+class DeletedIntention(db.Model):
+    """An inferred intention its person deleted on the Intentions page
+    (utils/deleted_intentions.py): kept so that Loore does not infer it
+    again, and so that the delete can be undone. Undoing deletes the row.
+
+    ``entry`` is encrypted JSON: {"name", "first" (its first sentence),
+    "block" (the entry as it stood in the document), "line" (where it
+    began), "after" (a digest of the document without it)}."""
+    __tablename__ = "deleted_intention"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    entry = db.Column(db.Text, nullable=False)
+    # Those of the version it was deleted from (UserArtifact): what may
+    # read the version may be told what is gone from it.
+    ai_usage = db.Column(db.String(16), nullable=False, default="chat")
+    unlicensed_input = db.Column(db.String(16), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+
+    def set_entry(self, entry):
+        import json
+        self.entry = encrypt_content(json.dumps(entry, ensure_ascii=False))
+
+    def get_entry(self):
+        import json
+        return json.loads(decrypt_content(self.entry))
+
+
 class IntroductionLines(db.Model):
     """A user's lines (utils/introductions.py): what they are after and
     what they have, drafted by their own model and edited by them. The
@@ -4590,7 +4645,7 @@ HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
     ReferenceAction, UserFeedback, IntroductionLines, IntroductionSearch,
-    Introduction,
+    Introduction, DeletedIntention,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

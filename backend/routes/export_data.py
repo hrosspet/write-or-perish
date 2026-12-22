@@ -19,6 +19,8 @@ from backend.utils.quotes import (
     quotes_inside, hold_ext_quotes, hold_quotes, release_quotes,
     reference_markers_kept, reference_title_lines,
 )
+from backend.utils.deleted_intentions import (
+    iter_export_part as iter_deleted_part)
 from backend.utils.introduction_jobs import iter_export_part
 from backend.utils.timefmt import iso_utc
 from backend.utils.privacy import effective_ai_usage
@@ -3110,8 +3112,10 @@ def iter_user_export(user):
     built while it is sent (#591). The pieces join to the text of
     ``build_user_export_content(user, filter_ai_usage=False)``, or to
     NO_THREADS_TEXT where that returns None, with the account's unsaved
-    drafts (iter_drafts_part) and its introductions (introduction_jobs.
-    iter_export_part) before the end; the download only.
+    drafts (iter_drafts_part), its introductions (introduction_jobs.
+    iter_export_part) and the inferred intentions the person deleted
+    (deleted_intentions.iter_export_part) before the end; the download
+    only.
 
     A piece is yielded once it is due (_Pieces). Every
     EXPORT_PAUSE_EVERY_SECONDS of work the generator sleeps briefly
@@ -3126,6 +3130,7 @@ def iter_user_export(user):
         yield NO_THREADS_TEXT
         yield from iter_drafts_part(user)
         yield from iter_export_part(user)
+        yield from iter_deleted_part(user)
         return
 
     out = _Pieces()
@@ -3201,6 +3206,7 @@ def iter_user_export(user):
     yield out.take()
     yield from iter_drafts_part(user)
     yield from iter_export_part(user)
+    yield from iter_deleted_part(user)
     yield "*End of Export*"
 
 

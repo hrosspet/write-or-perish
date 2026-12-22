@@ -1,0 +1,500 @@
+"""The Intentions page's buttons (routes/intentions.py; the contract is
+docs/INTRODUCTIONS.md, "Server interface"): "This is mine", "Delete" with
+its undo, and publishing one intention.
+
+The real app through test_introductions' fixture. The person and what they
+want are made up.
+"""
+import pytest
+
+from backend.models import (
+    DeletedIntention, Node, ShareDraft, User, UserArtifact,
+)
+from backend.tests.test_introductions import (  # noqa: F401 - fixtures
+    _ann, _client, _db, _stranger, app as intro_app, model, real_app,
+)
+from backend.utils import intention_entries as ie
+
+API = "/api/intentions"
+DOC = """# Endorsed
+## Make the repair café run without me
+*held since 2025-01-02 — active*
+It should open on a Saturday when I am away.
+- in their words: "QUOTE-SENTINEL"
+- 2026-03-01: NOTE-SENTINEL
+
+# Inferred
+## Be a beginner in front of people
+*noticed 2026-02-01 — inferred, unconfirmed*
+They keep starting what they can't do yet.
+- noticed from the pottery course
+
+## Keep one evening for nobody
+*inferred, unconfirmed*
+An evening without a plan.
+"""
+CAFE = "Make the repair café run without me"
+BEGINNER = "Be a beginner in front of people"
+EVENING = "Keep one evening for nobody"
+CAFE_TEXT = f"{CAFE}\n\nIt should open on a Saturday when I am away."
+
+
+@pytest.fixture
+def app(intro_app):  # noqa: F811
+    intro_app.config["SHARE_V1"] = True
+    return intro_app
+
+
+def _write(user, text, **kw):
+    row = UserArtifact(**{
+        "user_id": user.id, "kind": "intentions", "title": "Intentions",
+        "generated_by": "claude-opus-5.5", "tokens_used": 900,
+        "ai_usage": "chat", **kw})
+    row.set_content(text)
+    _db.session.add(row)
+    _db.session.commit()
+    return row
+
+
+def _text(user):
+    return UserArtifact.latest_for(user.id, "intentions").get_content()
+
+
+@pytest.fixture
+def ann(app):
+    user = _ann(app, public_sharing_enabled=True)
+    _write(user, DOC)
+    return user
+
+
+class Page:
+    """The page as one browser tab holds it."""
+
+    def __init__(self, app, user):
+        self.browser = _client(app, user)
+        self.state = self.client.get(API).get_json()
+
+    @property
+    def client(self):
+        # The fixture's app context outlives a request, and with it the
+        # user flask_login loaded for the last one.
+        from flask import g
+        g.pop("_login_user", None)
+        return self.browser
+
+    def entry(self, name, nth=0):
+        return [e for e in self.state["entries"] if e["name"] == name][nth]
+
+    def names(self, kind):
+        return [e["name"] for e in self.state["entries"]
+                if e["kind"] == kind]
+
+    def _done(self, answer, status=200):
+        assert answer.status_code == status, answer.get_json()
+        body = answer.get_json()
+        if status == 200:
+            self.state = body
+        return body
+
+    def press(self, what, name, status=200, nth=0, **body):
+        key = self.entry(name, nth)["key"]
+        return self._done(self.client.post(
+            f"{API}/entries/{key}/{what}", json=body), status)
+
+    def undo(self, deleted, status=200):
+        return self._done(self.client.post(
+            f"{API}/deleted/{deleted['id']}/restore"), status)
+
+    def take_back(self, share_id, status=200):
+        return self._done(self.client.delete(
+            f"{API}/published/{share_id}"), status)
+
+
+# ── Who has it ──────────────────────────────────────────────────────────
+
+def test_the_switch_and_who_may_use_it(app, ann):
+    assert _client(app, ann).get(API).status_code == 200
+    assert _stranger(app).get(API).status_code == 401
+    other = _ann(app, "ben", listed=False)
+    assert _client(app, other).get(API).status_code == 404
+    app.config["INTRODUCTIONS_V1"] = False
+    assert _client(app, ann).get(API).status_code == 404
+    assert _stranger(app).get(API).status_code == 404
+    key = ie.parse(DOC)[1].key
+    for method, path in (("post", f"entries/{key}/endorse"),
+                         ("post", f"entries/{key}/delete"),
+                         ("post", f"entries/{key}/publish"),
+                         ("post", "deleted/1/restore"),
+                         ("delete", "published/1")):
+        answer = getattr(_client(app, ann), method)(f"{API}/{path}")
+        assert answer.status_code == 404, path
+    assert _text(ann) == DOC
+
+
+def test_the_page_before_there_is_a_list(app):
+    page = Page(app, _ann(app))
+    assert page.state["artifact"] is None and page.state["entries"] == []
+
+
+def test_what_the_page_gets(app, ann):
+    page = Page(app, ann)
+    state = page.state
+    assert state["artifact"]["content"] == DOC
+    assert state["artifact"]["version_number"] == 1
+    assert [(e["name"], e["kind"]) for e in state["entries"]] == [
+        (CAFE, "endorsed"), (BEGINNER, "inferred"), (EVENING, "inferred")]
+    assert state["entries"][0]["text"] == CAFE_TEXT
+    assert state["entries"][0]["published"] is None
+    # An inferred one has nothing to publish.
+    assert set(state["entries"][1]) == {"key", "name", "kind"}
+    assert state["publishing"] == {"refusal": None, "max_chars": 2000}
+    assert state["published_apart"] == []
+
+
+# ── "This is mine" and "Delete" ─────────────────────────────────────────
+
+def test_this_is_mine_is_the_persons_own_edit(app, ann):
+    page = Page(app, ann)
+    page.press("endorse", BEGINNER)
+    assert page.names("endorsed") == [CAFE, BEGINNER]
+    assert page.names("inferred") == [EVENING]
+    assert "*noticed 2026-02-01 — active*" in _text(ann)
+    row = UserArtifact.latest_for(ann.id, "intentions")
+    assert (row.generated_by, row.tokens_used, row.ai_usage) == (
+        "user", 0, "chat")
+    assert UserArtifact.version_count(ann.id, "intentions") == 2
+    from backend.utils.intentions_versions import protected_version
+    assert protected_version(ann.id).id == row.id
+
+
+def test_delete_and_undo(app, ann):
+    page = Page(app, ann)
+    deleted = page.press("delete", BEGINNER)["deleted"]
+    assert page.names("inferred") == [EVENING]
+    assert "pottery" not in _text(ann)
+    row = DeletedIntention.query.one()
+    assert row.id == deleted["id"] and row.user_id == ann.id
+    assert row.get_entry()["name"] == BEGINNER
+    page.undo(deleted)
+    assert _text(ann) == DOC
+    assert DeletedIntention.query.count() == 0
+    # Undone already, in another tab: nothing more to do.
+    assert page.undo(deleted, 409)["code"] == "content_changed"
+    assert _text(ann) == DOC
+
+
+def test_an_undo_after_another_change_keeps_it(app, ann):
+    page = Page(app, ann)
+    deleted = page.press("delete", BEGINNER)["deleted"]
+    page.press("endorse", EVENING)
+    page.undo(deleted)
+    assert page.names("endorsed") == [CAFE, EVENING]
+    assert page.names("inferred") == [BEGINNER]
+
+
+def test_nobody_elses_delete_can_be_undone(app, ann):
+    deleted = Page(app, ann).press("delete", BEGINNER)["deleted"]
+    ben = _ann(app, "ben")
+    _write(ben, "# Endorsed\n")
+    Page(app, ben).undo(deleted, 409)
+    assert _text(ben) == "# Endorsed\n"
+    assert DeletedIntention.query.count() == 1
+
+
+def test_an_endorsed_one_has_neither_button(app, ann):
+    page = Page(app, ann)
+    page.press("endorse", CAFE, 409)
+    page.press("delete", CAFE, 409)
+    assert _text(ann) == DOC
+
+
+# ── An older copy of the page ───────────────────────────────────────────
+
+def test_two_tabs(app, ann):
+    one, two = Page(app, ann), Page(app, ann)
+    one.press("endorse", BEGINNER)
+    # The same entry, gone from Inferred: refused, nothing saved.
+    before = _text(ann)
+    assert two.press("delete", BEGINNER, 409)["code"] == "content_changed"
+    assert _text(ann) == before
+    assert DeletedIntention.query.count() == 0
+    # Another entry, as it was: done, and the first tab's change is kept.
+    two.press("delete", EVENING)
+    assert two.names("endorsed") == [CAFE, BEGINNER]
+    assert two.names("inferred") == []
+
+
+def test_an_entry_that_only_looks_alike_is_not_touched(app, ann):
+    page = Page(app, ann)
+    # A conversation rewrote it: the same name, another sentence.
+    changed = DOC.replace("They keep starting what they can't do yet.",
+                          "They stopped starting things.")
+    _write(ann, changed, generated_by="claude-opus-5.5", tokens_used=0)
+    for what in ("endorse", "delete"):
+        assert page.press(what, BEGINNER, 409)["code"] == "content_changed"
+    assert _text(ann) == changed
+    assert UserArtifact.version_count(ann.id, "intentions") == 2
+
+
+def test_an_in_place_edit_is_seen(app, ann):
+    """A tick on the artifacts page changes the text under the same id."""
+    page = Page(app, ann)
+    row = UserArtifact.latest_for(ann.id, "intentions")
+    row.set_content(DOC.replace("the pottery course", "the choir"))
+    _db.session.commit()
+    page.press("delete", BEGINNER, 409)
+    assert "the choir" in _text(ann)
+
+
+def test_the_same_name_twice(app, ann):
+    """Two entries of one name: the one pressed is the one that changes."""
+    second = (f"\n## {BEGINNER}\n*inferred, unconfirmed*\n"
+              "They sing where others hear it.\n")
+    _write(ann, DOC + second)
+    page = Page(app, ann)
+    page.press("endorse", BEGINNER, nth=1)
+    assert "They sing where others" in _text(ann).split("# Inferred")[0]
+    assert "They keep starting" in _text(ann).split("# Inferred")[1]
+
+
+def test_the_very_same_entry_twice(app, ann):
+    again = "\n" + ie.parse(DOC)[2].block + "\n"
+    _write(ann, DOC + again)
+    one, two = Page(app, ann), Page(app, ann)
+    one.press("delete", EVENING, nth=1)
+    assert _text(ann) == DOC
+    # Which of the two the other tab meant can no longer be told.
+    two.press("delete", EVENING, 409, nth=0)
+    assert _text(ann) == DOC
+
+
+# ── A run or a conversation at the same moment ──────────────────────────
+
+def _run_saves(user, text, base):
+    from backend.tasks import intentions as task
+    return task._save(user, "claude-opus-5.5", text, 100, 10, 110, True,
+                      own_base=base)
+
+
+def test_a_run_that_was_out_does_not_replace_the_press(app, ann):
+    from backend.utils.intentions_versions import own_base
+    base = own_base(ann)
+    page = Page(app, ann)
+    page.press("endorse", BEGINNER)
+    saved = _run_saves(ann, "# Endorsed\n## Other\nb", base)
+    assert saved["version"] is None and saved["kept_user_edit"]
+    assert BEGINNER in _text(ann).split("# Inferred")[0]
+
+
+def test_a_press_on_a_list_a_run_has_replaced(app, ann):
+    from backend.utils.intentions_versions import own_base
+    page = Page(app, ann)
+    new = DOC.replace("An evening without a plan.", "One free evening.")
+    assert _run_saves(ann, new, own_base(ann))["version"] == 2
+    # Rewritten by the run: refused, and the page loads the new list.
+    assert page.press("endorse", EVENING, 409)["code"] == "content_changed"
+    # As it was: moved, in the new list.
+    page.press("endorse", BEGINNER)
+    assert page.names("endorsed") == [CAFE, BEGINNER]
+    assert "One free evening." in _text(ann)
+
+
+# ── Publishing ──────────────────────────────────────────────────────────
+
+def _public(app, username="ann"):
+    answer = _stranger(app).get(f"/api/share/public/{username}")
+    return ([x["content"] for x in answer.get_json()["shares"]]
+            if answer.status_code == 200 else answer.status_code)
+
+
+def test_publishing_one(app, ann):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text=f"  {CAFE}\r\n\r\nMy own words.  ")
+    piece = page.entry(CAFE)["published"]
+    assert piece["text"] == f"{CAFE}\n\nMy own words."
+    assert piece["url"].startswith("/@ann/") and piece["changed"] is False
+    assert _public(app) == [f"{CAFE}\n\nMy own words."]
+    share = ShareDraft.query.one()
+    assert (share.share_type, share.status) == ("intention", "published")
+    # The list itself is as it was, and the Share page knows the piece.
+    assert _text(ann) == DOC
+    listed = _client(app, ann).get("/api/share").get_json()["shares"]
+    assert [x["id"] for x in listed] == [share.id]
+    assert "intention_entry" not in listed[0]
+    # Nothing private reached the public side.
+    raw = _stranger(app).get("/api/share/public/ann").get_data(as_text=True)
+    assert "SENTINEL" not in raw and BEGINNER not in raw
+
+
+def test_the_text_offered_has_no_quote_and_no_note(app, ann):
+    offered = Page(app, ann).entry(CAFE)["text"]
+    assert offered == CAFE_TEXT and "SENTINEL" not in offered
+
+
+@pytest.mark.parametrize("body,status,words", [
+    ({}, 400, "empty"), ({"text": "  "}, 400, "empty"),
+    ({"text": 5}, 400, "empty"),
+    ({"text": "x" * 2001}, 400, "2,000 characters"),
+])
+def test_a_text_that_cannot_be_published(app, ann, body, status, words):
+    page = Page(app, ann)
+    assert words in page.press("publish", CAFE, status, **body)["error"]
+    assert ShareDraft.query.count() == 0
+
+
+def test_an_inferred_one_cannot_be_published(app, ann):
+    page = Page(app, ann)
+    answer = page.press("publish", BEGINNER, 409, text="x")
+    assert answer["code"] == "not_endorsed"
+    page.press("endorse", BEGINNER)
+    page.press("publish", BEGINNER, text="x")
+    assert _public(app) == ["x"]
+
+
+def test_changing_and_taking_back(app, ann):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="First words.")
+    first = page.entry(CAFE)["published"]
+    page.press("publish", CAFE, text="Other words.")
+    second = page.entry(CAFE)["published"]
+    assert second["id"] == first["id"] and _public(app) == ["Other words."]
+    page.take_back(second["id"])
+    assert page.entry(CAFE)["published"] is None and _public(app) == []
+    assert page.take_back(second["id"], 409)["code"] == "content_changed"
+    # The same words again are the same piece again, with its replies.
+    page.press("publish", CAFE, text="Other words.")
+    again = page.entry(CAFE)["published"]
+    assert (again["id"], again["url"]) == (second["id"], second["url"])
+    assert ShareDraft.query.count() == 1
+
+
+def test_a_second_press_makes_no_second_piece(app, ann):
+    one, two = Page(app, ann), Page(app, ann)
+    one.press("publish", CAFE, text=CAFE_TEXT)
+    two.press("publish", CAFE, text=CAFE_TEXT)
+    assert _public(app) == [CAFE_TEXT]
+    assert Node.query.filter_by(privacy_level="public").count() == 1
+
+
+def test_a_later_change_of_the_entry_leaves_what_is_public(app, ann):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="What I tell others.")
+    # A note and a status are no change of what it says.
+    _write(ann, DOC.replace("NOTE-SENTINEL", "another").replace(
+        "2025-01-02 — active", "2025-01-02 — fulfilled 2026-06-01"),
+        generated_by="user", tokens_used=0)
+    page = Page(app, ann)
+    assert page.entry(CAFE)["published"]["changed"] is False
+    _write(ann, DOC.replace("on a Saturday", "on any day"),
+           generated_by="user", tokens_used=0)
+    page = Page(app, ann)
+    entry = page.entry(CAFE)
+    assert entry["published"]["changed"] is True
+    assert entry["published"]["text"] == "What I tell others."
+    assert "on any day" in entry["text"]
+    assert _public(app) == ["What I tell others."]
+    # "Keep it as it is": the same text, and the page stops asking.
+    node = ShareDraft.query.one().public_node_id
+    page.press("publish", CAFE, text="What I tell others.")
+    assert page.entry(CAFE)["published"]["changed"] is False
+    assert ShareDraft.query.one().public_node_id == node
+
+
+@pytest.mark.parametrize("old,new,found", [
+    # Renamed: found by what it says. Reworded: found by its name.
+    (CAFE, "The café without me", True),
+    ("It should open on a Saturday when I am away.", "Any day.", True),
+    # Both: not on the list any more, for all the page can tell.
+    (DOC.split("# Inferred")[0], "# Endorsed\n## Another\nThing.\n\n", False),
+])
+def test_which_entry_a_piece_belongs_to(app, ann, old, new, found):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text=CAFE_TEXT)
+    _write(ann, DOC.replace(old, new))
+    page = Page(app, ann)
+    first = page.state["entries"][0]
+    assert bool(first["published"]) is found
+    assert [p["text"] for p in page.state["published_apart"]] == (
+        [] if found else [CAFE_TEXT])
+    if not found:
+        page.take_back(page.state["published_apart"][0]["id"])
+        assert page.state["published_apart"] == [] and _public(app) == []
+
+
+def test_two_of_one_name_keep_their_own_pieces(app, ann):
+    _write(ann, DOC.replace("# Inferred", (
+        f"## {CAFE}\n*active*\nSomebody else holds the keys.\n\n# Inferred")))
+    page = Page(app, ann)
+    page.press("publish", CAFE, nth=1, text="Second.")
+    assert page.entry(CAFE)["published"] is None
+    assert page.entry(CAFE, 1)["published"]["text"] == "Second."
+
+
+def test_public_sharing_off_forbids_it(app, ann):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="Words.")
+    ann.public_sharing_enabled = False
+    _db.session.commit()
+    page = Page(app, ann)
+    assert page.state["publishing"]["refusal"]["code"] == (
+        "public_sharing_off")
+    # Nobody can read it now, and it can still be taken back.
+    piece = page.entry(CAFE)["published"]
+    assert piece["url"] is None and _public(app) == 404
+    answer = page.press("publish", CAFE, 403, text="More words.")
+    assert answer["code"] == "public_sharing_off"
+    assert "Settings" in answer["error"]
+    page.take_back(piece["id"])
+    assert page.entry(CAFE)["published"] is None
+
+
+def test_without_public_pages_nothing_is_offered(app, ann):
+    app.config["SHARE_V1"] = False
+    page = Page(app, ann)
+    assert page.state["publishing"] is None
+    page.press("publish", CAFE, 404, text="x")
+    page.press("endorse", BEGINNER)     # the rest works
+
+
+def test_a_review_account_publishes_nothing(app, ann):
+    ann.plan, ann.default_ai_usage = User.TEST_PLAN, "none"
+    _db.session.commit()
+    page = Page(app, ann)
+    assert page.state["publishing"]["refusal"]["code"] == "review_account"
+    page.press("publish", CAFE, 403, text="x")
+    assert Node.query.filter_by(privacy_level="public").count() == 0
+
+
+def test_a_text_that_quotes_a_private_entry_is_refused(app, ann):
+    node = Node(user_id=ann.id, human_owner_id=ann.id, node_type="user",
+                privacy_level="private", ai_usage="chat")
+    node.set_content("private words")
+    _db.session.add(node)
+    _db.session.commit()
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="Before.")
+    answer = page.press("publish", CAFE, 409, text=f"See {{quote:{node.id}}}")
+    assert answer["code"] == "quotes_not_public"
+    # And what was public stays.
+    assert _public(app) == ["Before."]
+
+
+def test_a_piece_deleted_on_its_own_page_is_not_published(app, ann):
+    page = Page(app, ann)
+    page.press("publish", CAFE, text="Words.")
+    node = ShareDraft.query.one().public_node_id
+    assert _client(app, ann).delete(f"/api/nodes/{node}").status_code == 200
+    assert Page(app, ann).entry(CAFE)["published"] is None
+
+
+# ── AI usage off ────────────────────────────────────────────────────────
+
+def test_the_buttons_work_with_ai_usage_off(app, ann, model):  # noqa: F811
+    ann.default_ai_usage = "none"
+    _db.session.commit()
+    page = Page(app, ann)
+    page.press("endorse", BEGINNER)
+    page.press("delete", EVENING)
+    page.press("publish", CAFE, text="Words.")
+    assert UserArtifact.latest_for(ann.id, "intentions").ai_usage == "none"
+    assert model.calls == []

@@ -1159,6 +1159,8 @@ ACCOUNT_COLUMNS = {
     # Connect, signed in, as for a token (api_token above).
     "clipper_connect_code.user_id": OWN,
     "cohort.owner_user_id": OWN,
+    # An inferred intention the person deleted on their page.
+    "deleted_intention.user_id": OWN,
     "discount_code.created_by_id": OWN,
     "discount_code_attempt.user_id": OWN,
     "discount_redemption.user_id": OWN,

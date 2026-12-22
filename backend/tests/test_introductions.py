@@ -151,7 +151,8 @@ def export(monkeypatch):
 
 def _ann(app, name="ann", listed=True, **kw):
     user = _user(name, **{"plan": "alpha", "default_ai_usage": "chat",
-                          "preferred_model": "claude-opus-5.5", **kw})
+                          "preferred_model": "claude-opus-5.5",
+                          "intention_matching_enabled": True, **kw})
     if listed:
         app.config["INTRODUCTIONS_USER_IDS"] = (
             app.config["INTRODUCTIONS_USER_IDS"] | {user.id})

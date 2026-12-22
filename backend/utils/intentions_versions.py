@@ -52,6 +52,24 @@ def protected_version(user_id):
     return current
 
 
+def lock_current(user_id):
+    """The current version, its row locked until the next commit, or None.
+    Everything that writes a list on top of the current one takes this
+    lock and asks again which version is current: one that was saved while
+    it waited is seen."""
+    from backend.extensions import db
+    while True:
+        current = UserArtifact.latest_for(user_id, KIND)
+        if current is None:
+            return None
+        db.session.query(UserArtifact.id).filter_by(
+            id=current.id).with_for_update().first()
+        newest = UserArtifact.latest_for(user_id, KIND)
+        if newest is not None and newest.id == current.id:
+            return UserArtifact.query.filter_by(
+                id=current.id).populate_existing().one()
+
+
 def changed_at(version):
     """When the user's version last changed: its last in-place edit (a
     checklist click or "+" insert, routes/artifacts.patch_artifact), else

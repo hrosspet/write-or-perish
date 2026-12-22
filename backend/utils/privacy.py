@@ -407,10 +407,11 @@ TRAIN_REFUSED_CODE = "x_api_no_train"
 X_API_INPUT = "x_api"
 # The documents Loore's models write from the person's writing: profile
 # versions and windows, recent context, the todo list, the artifacts
-# (intentions, memory, digest, ...). Of an account that has had an X API
+# (intentions, memory, digest, ...), and the inferred intentions the
+# person deleted from theirs. Of an account that has had an X API
 # pre-fill, all of them read as X API input (x_api_account).
 DERIVED_TABLES = ("user_profile", "user_recent_context", "user_todo",
-                  "user_artifact")
+                  "user_artifact", "deleted_intention")
 # APICostLog.request_type of an X API pre-fill (tasks/imports): written
 # before the tweets are imported, kept when they are deleted. A partial
 # index (models.APICostLog, ix_api_cost_log_x_prefill_user) makes the

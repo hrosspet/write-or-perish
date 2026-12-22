@@ -97,7 +97,10 @@ from backend.llm_providers import (  # noqa: E402
 )
 from backend.utils.refusal_backoff import REFUSED_REF  # noqa: E402
 from backend.utils.intentions_versions import (  # noqa: E402
-    KEPT_USER_EDIT_REF, changed_at, protected_version,
+    KEPT_USER_EDIT_REF, changed_at, lock_current, protected_version,
+)
+from backend.utils.deleted_intentions import (  # noqa: E402
+    dropped, note as deleted_note,
 )
 # Cheap DB token estimate (sum of the user's AI-readable node token_counts —
 # no decryption, no export build), the same one the heartbeat/trigger checks
@@ -111,6 +114,7 @@ from backend.tasks.recent_context import (  # noqa: E402
 from backend.tasks.intentions import model_for_user, token_limits  # noqa: E402
 
 PROMPT_FILE = "intentions_detection.txt"
+ARCHIVE_HEADING = "# The archive\n"
 KIND = "intentions"
 MAX_RETRIES = 3
 # --batch mode: count -> shrink -> rebuild rounds before giving up on a user.
@@ -188,6 +192,12 @@ def _build_messages(user, template, budget, chronological):
         return None
     # Lambda repl avoids re backreference processing of the export text.
     final_prompt = USER_EXPORT_PATTERN.sub(lambda _m: export, template, count=1)
+    # What the person deleted, before the archive (Introductions).
+    deleted = deleted_note(user)
+    if deleted:
+        at = template.index(ARCHIVE_HEADING)
+        final_prompt = (
+            f"{final_prompt[:at]}{deleted}\n\n{final_prompt[at:]}")
     messages = [{"role": "user",
                  "content": [{"type": "text", "text": final_prompt}]}]
     return messages, export, approximate_token_count(export)
@@ -201,6 +211,7 @@ def _save_intentions(user, model_id, content, input_tokens, output_tokens,
     while the call was out (#412), and nothing but the cost is saved.
     ai_usage follows the user's global default (like the profile); privacy
     stays "private" (the UserArtifact default)."""
+    lock_current(user.id)
     kept = protected_version(user.id) is not None
     cost = calculate_llm_cost_microdollars(
         model_id, input_tokens, output_tokens, batch=batch)
@@ -221,7 +232,7 @@ def _save_intentions(user, model_id, content, input_tokens, output_tokens,
         generated_by=model_id, tokens_used=total_tokens,
         ai_usage=user.default_ai_usage,
     )
-    artifact.set_content(content)
+    artifact.set_content(dropped(user, content))
     db.session.add(artifact)
     db.session.commit()
     version = UserArtifact.query.filter_by(user_id=user.id, kind=KIND).count()

@@ -12,7 +12,8 @@ including the placeholders that keep other people's replies in their
 threads. The rows of the per-user tables (``HIDDEN_ROW_TABLES``: profile,
 recent context, todo list, documents, drafts, shares, saved references,
 prompts, poll answers, Read picks, reference marks, feedback,
-introductions with their lines, searches and pages) have no such column,
+introductions with their lines, searches and pages, the inferred
+intentions the person deleted) have no such column,
 so this module leaves them out of every ORM SELECT instead: a
 ``do_orm_execute`` hook adds "not recorded as hidden" to each query of
 those tables, relationship loads included. A restore deletes the records

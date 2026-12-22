@@ -137,11 +137,18 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
     for a run (A.167), a version of theirs saved since the merge read
     them (``own_base``, utils/intentions_versions.own_moved); for a batch
     of the earlier path, one the admin did not confirm replacing
-    (``confirmed``, may_replace)."""
+    (``confirmed``, may_replace). An inferred intention the person deleted
+    is left out of it (utils/deleted_intentions.dropped)."""
     from backend.extensions import db
     from backend.models import UserArtifact
+    from backend.utils.deleted_intentions import dropped
     from backend.utils.hidden_rows import corpus_changed
-    from backend.utils.intentions_versions import may_replace, own_moved
+    from backend.utils.intentions_versions import (
+        lock_current, may_replace, own_moved)
+    # A save of the person's own (the Intentions page's buttons, its edit
+    # form) takes the same lock: it is in before the check below, or it
+    # sees this version.
+    lock_current(user.id)
     if corpus_changed(user.id, read_at):
         # "Delete all my content" hid the writing these intentions were
         # read from (#590): the cost is logged, nothing saved.
@@ -171,7 +178,7 @@ def _save(user, model_id, content, input_tokens, output_tokens, total_tokens,
         title=UserArtifact.DEFAULT_KINDS.get(KIND, "Intentions"),
         generated_by=model_id, tokens_used=total_tokens,
         ai_usage=user.default_ai_usage)
-    artifact.set_content(content)
+    artifact.set_content(dropped(user, content))
     db.session.add(artifact)
     db.session.commit()
     version = UserArtifact.version_count(user.id, KIND)

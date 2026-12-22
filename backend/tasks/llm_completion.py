@@ -1061,7 +1061,7 @@ def inline_artifact_text(row):
 
 
 def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
-                               rendered=None):
+                               rendered=None, tools=False):
     """Resolve user artifacts for the agentic prompt (#158).
 
     Returns (memory_content, scratchpad_content, intentions_content,
@@ -1080,6 +1080,10 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
     rendered actually carries (None = all of them): a row whose
     placeholder is absent never reaches the payload, so it does not
     report.
+    *tools*: whether the call can write the intentions. Then the inferred
+    ones the person deleted before the conversation started stand under
+    the list, so that they are not inferred again
+    (utils/deleted_intentions; nothing without Introductions).
     """
     artifacts = {
         kind: a for kind, a in (
@@ -1118,6 +1122,19 @@ def get_user_artifacts_context(user_id, pinned_node=None, usage=None,
                              (USER_INTENTIONS_PLACEHOLDER, intentions)):
         if row is not None and _reports(placeholder):
             usage.note_row(placeholder, row, f"the {row.kind} artifact")
+
+    if tools:
+        from backend.utils.deleted_intentions import conversation_note
+        note, noted = conversation_note(
+            user_id, (intentions.get_content() or "") if intentions else "",
+            before=pinned_node.created_at if pinned_node else None)
+        if note:
+            intentions_content = "\n\n".join(
+                t for t in (intentions_content, note) if t)
+            if _reports(USER_INTENTIONS_PLACEHOLDER):
+                for row in noted:
+                    usage.note_row(USER_INTENTIONS_PLACEHOLDER, row,
+                                   "a deleted intention")
 
     index_lines = []
     # Todo first — it's a curated logistics surface, not a freeform artifact.
@@ -2921,6 +2938,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         if write_err is None:
                             new_text, write_err = _resolve_artifact_write(
                                 inp, previous)
+                        if write_err is None and kind == "intentions":
+                            from backend.utils.deleted_intentions import (
+                                again_error)
+                            write_err = again_error(
+                                user_id, previous, new_text)
                         if write_err is not None and previous is not None:
                             # The next round gets the current text to
                             # retry against (_artifact_current_text). Only
@@ -4200,7 +4222,7 @@ def _own_system_values(text, system_node, user_id, usage):
     if rendered:
         memory, scratchpad, intentions, index = get_user_artifacts_context(
             user_id, pinned_node=system_node, usage=usage,
-            rendered=rendered)
+            rendered=rendered, tools=chain_has_agentic_prompt([system_node]))
         values.update({
             USER_MEMORY_PLACEHOLDER: memory or "",
             USER_SCRATCHPAD_PLACEHOLDER: scratchpad or "",
@@ -5255,6 +5277,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     user_id, pinned_node=artifacts_node, usage=context_usage,
                     rendered={p for p in _ARTIFACT_PLACEHOLDERS
                               if _placeholder_node(p) is not None},
+                    tools=chain_tools,
                 )
 
             # Detect if this is an agentic session (enables tools)

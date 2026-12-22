@@ -169,7 +169,7 @@ _ACCOUNT_COLUMNS = (
     User.profile_both_providers, User.profile_both_providers_answered_at,
     User.external_content_set_at, User.glean_enabled, User.glean_sources,
     User.glean_source, User.craft_mode, User.public_sharing_enabled,
-    User.preferred_model, User.timezone, User.default_privacy_level,
+    User.intention_matching_enabled, User.preferred_model, User.timezone, User.default_privacy_level,
     User.default_ai_usage,
 )
 # The values a new account starts with (models.User), which a person's
@@ -201,7 +201,8 @@ def _person_on_record(row):
             row.profile_both_providers_answered_at,
             row.external_content_set_at, row.glean_enabled is not None,
             row.glean_sources, row.glean_source, row.craft_mode,
-            row.public_sharing_enabled, row.preferred_model)):
+            row.public_sharing_enabled, row.intention_matching_enabled,
+            row.preferred_model)):
         return True
     return any(getattr(row, name) not in (None, "", default)
                for name, default in NEW_ACCOUNT_SETTINGS.items())

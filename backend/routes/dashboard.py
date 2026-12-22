@@ -772,6 +772,23 @@ def update_user():
             return jsonify({"error": f"Invalid AI usage value: {val}"}), 400
         current_user.default_ai_usage = val
 
+    # "Look for people whose intentions meet mine" (Introductions), on the
+    # Intentions page and in Settings. After the AI usage above, which it
+    # needs.
+    from backend.utils.introduction_jobs import introductions_available
+    matching_saved = ("intention_matching" in data
+                      and introductions_available(current_user))
+    if matching_saved:
+        from backend.utils import intention_matching
+        val = data["intention_matching"]
+        if not isinstance(val, bool):
+            return jsonify({"error": "intention_matching must be true or "
+                                     "false."}), 400
+        refused = intention_matching.save(current_user, val)
+        if refused is not None:
+            db.session.rollback()
+            return jsonify({"error": refused, "code": "ai_off"}), 409
+
     said_yes = False
     if "prefill_consent" in data:
         val = data["prefill_consent"]
@@ -801,6 +818,9 @@ def update_user():
         if sharing_flipped or renamed_from:
             from backend.utils.public_cache import invalidate_for_user
             invalidate_for_user(current_user, former_handle=renamed_from)
+        if matching_saved:
+            # Turned off, it ends the search that runs.
+            intention_matching.after_save(current_user)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets

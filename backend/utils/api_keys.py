@@ -345,10 +345,12 @@ def rows_lost_licence(rows):
     table this does not know counts as lost, so the render is rebuilt.
     """
     from backend.models import (
-        Node, UserArtifact, UserProfile, UserRecentContext, UserTodo,
+        DeletedIntention, Node, UserArtifact, UserProfile,
+        UserRecentContext, UserTodo,
     )
     models = {m.__tablename__: m for m in (
-        Node, UserArtifact, UserProfile, UserRecentContext, UserTodo)}
+        DeletedIntention, Node, UserArtifact, UserProfile,
+        UserRecentContext, UserTodo)}
     from sqlalchemy import distinct, not_
     from backend.utils.privacy import x_api_account
     for table, ids in (rows or {}).items():

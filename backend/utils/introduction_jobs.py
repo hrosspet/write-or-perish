@@ -36,6 +36,7 @@ from backend.models import (
     APICostLog, Introduction, IntroductionLines, IntroductionSearch,
     PublicPerson, User,
 )
+from backend.utils import intention_matching as matching
 from backend.utils import introductions as pipeline
 from backend.utils import public_people as pool
 from backend.utils.timefmt import iso_utc
@@ -184,7 +185,11 @@ def introductions_user_fields(user):
     is off."""
     if not introductions_on():
         return {}
-    return {"introductions_available": introductions_available(user)}
+    if not introductions_available(user):
+        return {"introductions_available": False}
+    # The switch at the top of the Intentions page, also in Settings.
+    return {"introductions_available": True,
+            "intention_matching": matching.takes_part(user)}
 
 
 def own_model(user):
@@ -233,6 +238,16 @@ def refusal(user):
     except IntroductionError as e:
         return e.code, e.message
     return None
+
+
+def looking_refusal(user):
+    """``refusal`` for the steps that look for people (the lines and the
+    search): also when the person does not take part (intention_matching).
+    The first message of an introduction they act on asks ``refusal``."""
+    why = refusal(user)
+    if why is None and not matching.takes_part(user):
+        return matching.OFF_CODE, matching.OFF
+    return why
 
 
 # ── The requests ────────────────────────────────────────────────────────
@@ -342,22 +357,23 @@ def _lock_user(user):
         .with_for_update().one()
 
 
-def _refuse(user):
-    why = refusal(user)
+def _refuse(user, looking=False):
+    why = looking_refusal(user) if looking else refusal(user)
     if why is not None:
         raise IntroductionError(why[1], 402 if why[0] in (
             "no_subscription", "capped") else 409, why[0])
 
 
-def _user_for_job(user_id):
+def _user_for_job(user_id, looking=False):
     """The account, right before a job reads anything or spends: the gate
-    and every refusal again. Raises IntroductionError."""
+    and every refusal again (``looking``: looking_refusal's). Raises
+    IntroductionError."""
     from backend.utils.hidden_rows import account_on_hold
     user = db.session.get(User, user_id, populate_existing=True)
     if (user is None or account_on_hold(user_id)
             or not introductions_available(user)):
         raise IntroductionError(NOT_AVAILABLE)
-    _refuse(user)
+    _refuse(user, looking)
     return user
 
 
@@ -396,7 +412,7 @@ def start_lines(user):
     """Ask for a draft of *user*'s lines, in the background. The lines
     they have stay until the new ones are there. A draft already under
     way is the answer to a second press."""
-    _refuse(user)
+    _refuse(user, looking=True)
     lines_of(user.id)   # fails a lost draft, before the lock
     _lock_user(user)
     row = _own_lines_row(user)
@@ -451,7 +467,7 @@ def run_lines(row_id, run):
     db.session.commit()
     read_at = _now()
     try:
-        user = _user_for_job(user_id)
+        user = _user_for_job(user_id, looking=True)
         # The whole profile: only the person reads what comes of it.
         profile, intentions = fr._profile_text(user_id), \
             fr._intentions_text(user_id)
@@ -531,7 +547,8 @@ def next_search_at(user):
 
 def people_for(user):
     """The query of the people a search of *user*'s reads: the pool
-    without themselves and without anyone who was shown to them before.
+    without themselves, without anyone who was shown to them before, and
+    without whoever has an account here and does not take part.
     Themselves: by the X account, and by the handle the account was
     pre-filled from, which is all Loore knows of whoever signs in by
     email."""
@@ -540,7 +557,7 @@ def people_for(user):
     shown = db.session.query(Introduction.public_person_id).filter(
         Introduction.user_id == user.id)
     query = pool.pool_query().filter(
-        ~PublicPerson.id.in_([i for (i,) in shown]))
+        ~PublicPerson.id.in_([i for (i,) in shown]), db.not_(matching.away()))
     own = {str(user.twitter_id)} if user.twitter_id else set()
     account = verified_x_account(user)
     if account is not None:
@@ -579,10 +596,15 @@ def _lines_on(row):
 def start_search(user):
     """Start a search, in the background. IntroductionError when one runs
     or none can start now."""
-    _refuse(user)
+    _refuse(user, looking=True)
     lines_of(user.id)   # fail a lost draft or search, before the lock
     latest_search(user.id)
     _lock_user(user)
+    if not matching.takes_part(user):
+        # Turned off meanwhile. From here to the commit it cannot be: the
+        # switch is on the account's row, which is locked.
+        db.session.rollback()
+        raise IntroductionError(matching.OFF, 409, matching.OFF_CODE)
     row = lines_of(user.id)
     blocked = search_blocked(user, row, latest_search(user.id))
     if blocked is not None:
@@ -649,7 +671,7 @@ def run_search(search_id, rng=None):
         db.session.commit()
 
     try:
-        user = _user_for_job(user_id)
+        user = _user_for_job(user_id, looking=True)
         calls = Calls(user, COST_SEARCH, f"introduction_search:{search_id}")
         people = [{"id": p.id, "facts": p.facts}
                   for p in people_for(user).order_by(PublicPerson.id)]
@@ -665,7 +687,7 @@ def run_search(search_id, rng=None):
         chosen = pipeline.shortlist(found, rng)
         progress(state="writing", written_total=len(chosen))
         # The costly part is ahead: is it still allowed?
-        _user_for_job(user_id)
+        _user_for_job(user_id, looking=True)
         db.session.commit()
         written = pipeline.write(
             lines, people, found, chosen, calls,
@@ -690,6 +712,15 @@ def run_search(search_id, rng=None):
             calls.stop()
             calls.log_costs()
         raise
+
+
+def end_search(user, sentence):
+    """End the search of *user*'s that is under way, if one is: its job
+    finds the row no longer its own (``Gone``) and saves nothing. It does
+    not count as their search."""
+    search = latest_search(user.id)
+    if search is not None and search.state in ACTIVE:
+        fail_search(search.id, sentence)
 
 
 def fail_search(search_id, sentence=SEARCH_FAILED):
@@ -1079,13 +1110,14 @@ def overview(user):
     from backend.utils.encryption import prefetch_deks
     lines_row = lines_of(user.id)
     search = latest_search(user.id)
-    why = refusal(user)
+    why = looking_refusal(user)
     blocked = search_blocked(user, lines_row, search)
     settle_messages(user)
     # The newest search first, each in the order the model gave.
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.search_id.desc(), Introduction.position)
             .all())
+    rows = matching.shown(user, rows)
     prefetch_deks([r.content for r in rows])
     return {
         "pool": {"people": pool.pool_query().count()},
