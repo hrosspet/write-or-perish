@@ -1,0 +1,232 @@
+import api from '../api';
+import {
+  endCallNow, followReply, freshSecret, sendTurn, startCall, stopReply, uploadRecording,
+} from './server';
+import {
+  RETRY_MS, createRecordings, sendRecording, transcribeRecording,
+} from './recordings';
+
+jest.mock('../api', () => ({ __esModule: true, default: { post: jest.fn() } }));
+
+const refusal = (status, data = {}) => Object.assign(new Error('no'), { response: { status, data } });
+const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
+const pass = async (ms) => { jest.advanceTimersByTime(ms); await flush(); };
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  api.post.mockReset();
+  api.post.mockResolvedValue({ data: {} });
+});
+afterEach(() => { jest.useRealTimers(); });
+
+test('a call starts in a thread or without one; a secret comes on its own', async () => {
+  api.post.mockResolvedValue({ data: { value: 's' } });
+  await startCall(5);
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', { node_id: 5 });
+  await startCall(null);
+  expect(api.post).toHaveBeenLastCalledWith('/call/start', {});
+  expect(await freshSecret('c')).toEqual({ value: 's' });
+});
+
+describe('a turn', () => {
+  const turn = { call_id: 'c', key: 'k1', text: 'Hello' };
+
+  test('is sent so that it outlives the page', async () => {
+    api.post.mockResolvedValue({ data: { entry_id: 11, reply_id: 12 } });
+    expect(await sendTurn(turn)).toEqual({ entryId: 11, replyId: 12 });
+    expect(api.post.mock.calls[0]).toEqual(['/call/turn', turn, expect.objectContaining({
+      adapter: 'fetch', fetchOptions: { keepalive: true },
+    })]);
+  });
+
+  test('is tried again with the same key until the server answers', async () => {
+    api.post.mockRejectedValueOnce(new Error('Network Error'))
+      .mockRejectedValueOnce(refusal(503, { error: 'Still saving.', code: 'call_busy' }))
+      .mockResolvedValue({ data: { entry_id: 11, reply_id: 12 } });
+    const onTrouble = jest.fn();
+    const answer = sendTurn(turn, { onTrouble });
+    await flush();
+    await pass(400);
+    await pass(1000);
+    expect(await answer).toEqual({ entryId: 11, replyId: 12 });
+    expect(onTrouble).toHaveBeenCalledTimes(2);
+    expect(new Set(api.post.mock.calls.map(([, body]) => body.key))).toEqual(new Set(['k1']));
+  });
+
+  test('without a network it is tried on and on, also after the call; not when its words '
+    + 'went with the end', async () => {
+    api.post.mockRejectedValue(new Error('Network Error'));
+    let taken = false;
+    let answer = null;
+    sendTurn(turn, { isTaken: () => taken }).then((a) => { answer = a; });
+    await flush();
+    for (let i = 0; i < 20; i += 1) await pass(8000);
+    expect(answer).toBe(null);
+    expect(api.post.mock.calls.length).toBeGreaterThan(15);
+    taken = true;
+    await pass(8000);
+    expect(answer).toMatchObject({ refused: true, ends: false });
+  });
+
+  test('a refusal is final, and tells which entry it kept', async () => {
+    api.post.mockRejectedValue(refusal(402, {
+      error: 'subscription_required', message: 'Your entry is saved.', entry_id: 11, reply_id: null,
+    }));
+    expect(await sendTurn(turn)).toEqual({
+      refused: true, entryId: 11, message: 'Your entry is saved.', ends: true,
+    });
+    api.post.mockRejectedValue(refusal(429, { error: 'Too many replies now.', entry_id: 11 }));
+    expect(await sendTurn(turn)).toEqual({
+      refused: true, entryId: 11, message: 'Too many replies now.', ends: false,
+    });
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  test('a server that only fails is given up after four times', async () => {
+    api.post.mockRejectedValue(refusal(500, 'oops'));
+    const answer = sendTurn(turn);
+    await flush();
+    for (let i = 0; i < 5; i += 1) await pass(8000);
+    expect(await answer).toMatchObject({ refused: true, ends: false, message: null });
+    expect(api.post).toHaveBeenCalledTimes(4);
+  });
+});
+
+test('a stop that did not arrive is sent once more', async () => {
+  api.post.mockRejectedValueOnce(new Error('Network Error'));
+  stopReply(12, 40);
+  await flush();
+  await pass(1000);
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[1].slice(0, 2)).toEqual(['/call/stop', { reply_id: 12, heard: 40 }]);
+});
+
+test('the page closes: the words go with a beacon, or a request that outlives it', async () => {
+  const sendBeacon = jest.fn(() => true);
+  Object.defineProperty(navigator, 'sendBeacon', { value: sendBeacon, configurable: true });
+  endCallNow({ callId: 'c', key: 'e', text: 'And then', parentId: 12, seconds: 1.5 });
+  const [url, blob] = sendBeacon.mock.calls[0];
+  expect(url).toMatch(/\/api\/call\/end$/);
+  expect(blob.type).toBe('application/json');
+  expect(api.post).not.toHaveBeenCalled();
+  sendBeacon.mockReturnValue(false);
+  endCallNow({ callId: 'c', key: 'e', text: 'And then', parentId: 12, seconds: 1.5 });
+  expect(api.post.mock.calls[0]).toEqual(['/call/end', {
+    call_id: 'c', key: 'e', text: 'And then', parent_id: 12, seconds: 1.5,
+  }, expect.objectContaining({ fetchOptions: { keepalive: true } })]);
+});
+
+describe('following a reply', () => {
+  let sources;
+  class Source {
+    constructor(url) {
+      this.url = url;
+      this.on = {};
+      this.readyState = 1;
+      sources.push(this);
+    }
+
+    addEventListener(type, listener) { this.on[type] = listener; }
+
+    close() { this.readyState = 2; this.closed = true; }
+
+    say(type, data) { this.on[type]({ data: JSON.stringify(data) }); }
+  }
+  beforeEach(() => { sources = []; });
+
+  test('its events come with the reply they belong to, and the last one ends it', () => {
+    const events = [];
+    followReply(12, (event) => events.push(event), { Source });
+    expect(sources[0].url).toMatch(/\/api\/call\/reply\/12$/);
+    sources[0].say('text', { text: 'And' });
+    sources[0].say('part', { index: 0, url: '/a', seconds: 1, text: 'And' });
+    sources[0].say('done', { text: 'And', speech: true });
+    expect(events.map((e) => [e.type, e.replyId])).toEqual([['text', 12], ['part', 12], ['done', 12]]);
+    expect(sources[0].closed).toBe(true);
+  });
+
+  test('stopped, nothing more comes', () => {
+    const onEvent = jest.fn();
+    followReply(12, onEvent, { Source })();
+    sources[0].say('part', { index: 0 });
+    expect(onEvent).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(60000);
+    expect(sources).toHaveLength(1);
+  });
+
+  test('a refused or silent stream is opened again; in the end the reply is given up', () => {
+    const onEvent = jest.fn();
+    followReply(12, onEvent, { Source });
+    sources[0].readyState = 2;
+    jest.advanceTimersByTime(2000);
+    expect(sources).toHaveLength(2);
+    sources[1].onopen();
+    jest.advanceTimersByTime(46000);
+    expect(sources).toHaveLength(3);
+    expect(onEvent).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(110000);
+    expect(onEvent).toHaveBeenCalledWith({ type: 'failed', replyId: 12, error: null });
+    const opened = sources.length;
+    jest.advanceTimersByTime(60000);
+    expect(sources).toHaveLength(opened);
+  });
+});
+
+describe('recordings', () => {
+  const file = new Blob(['RIFF']);
+  const kept = { callId: 'c', entryId: 11, file };
+
+  test('a file holds the segments asked for; what came before is let go with them', () => {
+    const recordings = createRecordings();
+    recordings.append(1, new Int16Array(480)); // a cough
+    recordings.append(2, new Int16Array(480));
+    recordings.append(3, new Int16Array(960));
+    recordings.append(4, new Int16Array(480));
+    expect(recordings.fileOf([2, 3]).size).toBe(44 + 2 * 1440);
+    recordings.forget([2, 3]);
+    expect(recordings.fileOf([1, 2, 3])).toBe(null);
+    expect(recordings.fileOf([4]).size).toBe(44 + 960);
+    expect(recordings.fileOf([])).toBe(null);
+  });
+
+  test('is sent with the call it is from', async () => {
+    await uploadRecording(kept);
+    const [url, form] = api.post.mock.calls[0];
+    expect(url).toBe('/call/entry/11/audio');
+    expect(form.get('call_id')).toBe('c');
+    expect(form.get('audio_file').name).toBe('entry.wav');
+    await uploadRecording({ ...kept, transcribe: true, reply: false, silent: true });
+    expect(api.post.mock.calls[1][0]).toBe('/call/entry/11/audio?transcribe=1');
+    expect(api.post.mock.calls[1][1].get('reply')).toBe('0');
+    expect(api.post.mock.calls[1][1].get('silent')).toBe('1');
+  });
+
+  test('one after the other; retried, then given up quietly', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    api.post.mockRejectedValue(new Error('Network Error'));
+    const first = sendRecording(kept);
+    const second = sendRecording({ ...kept, entryId: 13 });
+    await flush();
+    for (let i = 0; i < RETRY_MS.length; i += 1) await pass(RETRY_MS[i]);
+    expect(await first).toBe(null);
+    expect(api.post.mock.calls.map(([url]) => url))
+      .toEqual([...new Array(RETRY_MS.length + 1).fill('/call/entry/11/audio'), '/call/entry/13/audio']);
+    api.post.mockRejectedValue(refusal(413));
+    await pass(RETRY_MS[0]);
+    expect(await second).toBe(null);
+    warn.mockRestore();
+  });
+
+  test('the words from a recording: waited for, with the reply unless the call is over', async () => {
+    api.post.mockResolvedValueOnce({ data: { entry_id: 11, reply_id: null, code: 'still_transcribing' } })
+      .mockResolvedValue({ data: { entry_id: 11, reply_id: 12, text: 'Hello' } });
+    expect(await transcribeRecording(kept)).toEqual({ replyId: 12, text: 'Hello', error: null });
+    expect(api.post).toHaveBeenCalledTimes(2);
+    await transcribeRecording(kept, { wantsReply: () => false });
+    expect(api.post.mock.calls[2][1].get('reply')).toBe('0');
+    const noWords = refusal(422, { error: "Loore couldn't hear any words in this.", entry_id: 11 });
+    api.post.mockRejectedValue(noWords);
+    expect(await transcribeRecording(kept)).toEqual({ error: noWords });
+    expect(await transcribeRecording({ ...kept, file: null })).toEqual({ error: null });
+  });
+});

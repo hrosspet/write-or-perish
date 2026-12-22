@@ -44,7 +44,9 @@ jest.mock('../components/ProposalInline', () => () => null);
 
 import React from 'react';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import {
+  MemoryRouter, Route, Routes, useLocation,
+} from 'react-router-dom';
 import VoicePage, { VOICE_NEEDS_AI_TEXT, FINISH_WITHOUT_REPLY_TEXT } from './VoicePage';
 import { WELCOME_QUESTION } from '../utils/entryPrompt';
 
@@ -109,6 +111,41 @@ test('a fresh thread on a chat account records', async () => {
 
   expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
   expect(screen.queryByText('Voice mode needs AI')).not.toBeInTheDocument();
+});
+
+test('"Start a call" only for those who have live calls; it goes on in the thread', async () => {
+  const At = () => {
+    const { pathname, search } = useLocation();
+    return <p>{`at ${pathname}${search}`}</p>;
+  };
+  const open = (path, user) => {
+    mockUserCtx = {
+      user: { username: 'alice', default_ai_usage: 'chat', ...user },
+      markHasOwnEntries: mockMarkHasOwnEntries,
+    };
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/voice" element={<VoicePage />} />
+          <Route path="*" element={<At />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  };
+  const without = open('/voice', {});
+  expect(await screen.findByRole('button', { name: 'Record' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start a call' })).not.toBeInTheDocument();
+  without.unmount();
+
+  const fresh = open('/voice', { live_call: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Start a call' }));
+  expect(screen.getByText('at /call')).toBeInTheDocument();
+  fresh.unmount();
+
+  answerGets({ availability: { 7: { allowed: true } } });
+  open('/voice?parent=7', { live_call: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Start a call' }));
+  expect(screen.getByText('at /call?node=7')).toBeInTheDocument();
 });
 
 test('a thread set to None explains, with the way back to it', async () => {

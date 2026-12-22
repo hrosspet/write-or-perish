@@ -28,6 +28,8 @@ import api from '../api';
 import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
 import { useReflectionSignals } from '../components/cohort/reflectionSignals';
 import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
+import { isExplained, keepPress } from '../call/press';
+import '../call/call.css';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -985,6 +987,22 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
+  // A live call (LIVE_CALL_V1, docs/LIVE-CALL.md) in this thread, or a new
+  // one. This press starts it, once a call has been explained.
+  const callButton = user?.live_call ? (
+    <button
+      type="button"
+      className="start-a-call"
+      disabled={!canRecord}
+      onClick={() => {
+        const tip = threadTip();
+        if (isExplained()) keepPress();
+        navigate(tip ? `/call?node=${tip}` : '/call');
+      }}
+    >
+      Start a call
+    </button>
+  ) : null;
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
 
@@ -1188,6 +1206,8 @@ function VoiceSession({
         {phase === 'ready' && waitingLine}
 
         {phase === 'ready' && gleanButton}
+
+        {phase === 'ready' && callButton}
 
         {phase === 'recording' && (
           streaming.isPaused && !isStopping ? (

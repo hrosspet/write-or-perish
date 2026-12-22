@@ -1,0 +1,419 @@
+// One live call: puts the microphone, the transcription, the rules
+// (engine.js), Loore's voice and the server together. No React here;
+// hooks/useCall starts it and shows what it says.
+
+import { createEngine } from './engine';
+import { askForMicrophone, listenTo } from './microphone';
+import { createPlayer } from './player';
+import { createRecordings, sendRecording, transcribeRecording } from './recordings';
+import {
+  endCall, endCallNow, fetchSound, followReply, freshSecret, mayPass, refusalOf,
+  sendTurn, stopReply,
+} from './server';
+import { createTiming } from './timing';
+import { createTranscriber } from './transcriber';
+import {
+  FRAME_MS, createGate, createLevelMeter, createVoiceDetector,
+} from './voice';
+import { createWave } from './wave';
+
+// INTRODUCED HEURISTICS.
+const TICK_FRAMES = 5; // a tick with every fifth frame: ten a second
+const TICK_MS = 250; // and without frames (no microphone), from a timer
+const MICROPHONE_AGAIN_MS = 3000;
+const END_RETRY_MS = [1000, 3000, 8000, 20000];
+
+export const NO_ANSWER_TEXT = "Loore couldn't answer. What you said is saved. "
+  + 'Say something to try again.';
+export const NOT_SENT_TEXT = "Loore can't be reached. What you said is kept "
+  + 'and goes with your next words.';
+export const NOT_UNDERSTOOD_TEXT = "Loore couldn't make out what you said. Say it once more.";
+
+const randomKey = () => {
+  const bytes = new Uint8Array(9);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ *   context     the audio context the person's press has unlocked
+ *   stream      the microphone
+ *   started     the server's answer to POST /call/start
+ *   craftMode() whether timings are shown in the console
+ *   onView(view)  what the page shows (engine.view), when it has changed
+ *   onOver({reason, message, node, unsaved, trying})  the call has ended.
+ *               *unsaved*: words that are not saved ('' when only their
+ *               sound is known), else null; *trying*: it is tried again,
+ *               and onOver says when it worked
+ */
+export function createSession({
+  context, stream, started, nodeId = null, craftMode = () => false, onView, onOver,
+}) {
+  const callId = started.call_id;
+  const callKey = `${randomKey()}-`;
+  const wave = createWave();
+  const recordings = createRecordings();
+  const detector = createVoiceDetector();
+  const gate = createGate();
+  const meter = createLevelMeter();
+  const timing = createTiming({ showInConsole: craftMode });
+
+  let over = false;
+  let muted = false;
+  let segment = 1; // the one sound goes to now
+  let microphone = null;
+  let microphoneTimer = null;
+  let frames = 0;
+  let shown = '';
+  let wakeLock = null;
+  const following = {};
+  const turnsOnTheWay = new Set();
+  // The segments whose words went with the call's end, not with a turn.
+  let endTook = [];
+  // Which segments an entry's recording in the thread already has.
+  const attached = {};
+
+  const queue = [];
+  let working = false;
+
+  const player = createPlayer({
+    context,
+    fetchSound,
+    onSounding: (replyId) => {
+      timing.mark('firstSound', replyId);
+      dispatch({ type: 'sounding', replyId });
+    },
+    onHeard: (replyId, index) => dispatch({ type: 'heard', replyId, index }),
+  });
+  wave.listenTo(player.analyser);
+
+  const engine = createEngine({
+    clock: () => Date.now(),
+    position: () => player.position(),
+    keyPrefix: callKey,
+    parentId: started.parent_id ?? nodeId,
+  });
+
+  const transcriber = createTranscriber({
+    secret: started.transcription,
+    getSecret: () => freshSecret(callId),
+    onWords: (words) => dispatch({ type: 'words', ...words }),
+    onOffline: () => dispatch({ type: 'offline' }),
+    onOnline: () => dispatch({ type: 'online' }),
+  });
+
+  // Events that come while commands are carried out wait their turn.
+  function dispatch(event) {
+    queue.push(event);
+    if (working) return;
+    working = true;
+    try {
+      while (queue.length) engine.handle(queue.shift()).forEach(carryOut);
+    } finally {
+      working = false;
+    }
+    show();
+  }
+
+  function show() {
+    const view = engine.view();
+    const next = JSON.stringify(view);
+    if (next === shown) return;
+    shown = next;
+    onView(view);
+  }
+
+  // ── The turn ───────────────────────────────────────────────────────────
+
+  async function takeTurn(command) {
+    const { key, pausedAt } = command;
+    timing.start(key, pausedAt);
+    const turn = {
+      call_id: callId,
+      key,
+      text: command.text,
+      parent_id: command.parentId,
+      seconds: transcriber.takeSeconds(),
+      ...(command.replaces ? { replaces: command.replaces } : {}),
+      ...(command.silent ? { silent: true } : {}),
+      ...(command.missing ? { recording: true } : {}),
+    };
+    turnsOnTheWay.add(key);
+    let answer = await sendTurn(turn, {
+      onTrouble: () => dispatch({ type: 'trouble', key }),
+      isTaken: () => command.segments.some((n) => endTook.includes(n)),
+    });
+    if (command.missing && !answer.refused) answer = await fromRecording(command, answer);
+    turnsOnTheWay.delete(key);
+    if (answer.refused) {
+      dispatch({
+        type: 'refused',
+        key,
+        entryId: answer.entryId,
+        ends: answer.ends,
+        message: answer.message || (answer.ends ? null : NOT_SENT_TEXT),
+      });
+      return;
+    }
+    timing.answered(key, answer.replyId);
+    dispatch({ type: 'answered', key, ...answer });
+  }
+
+  // The transcription broke down: the words come from the recording.
+  async function fromRecording(command, { entryId }) {
+    const file = recordings.fileOf(command.segments);
+    const heard = await transcribeRecording({
+      callId, entryId, file, silent: command.silent,
+    }, { wantsReply: () => !over });
+    if (heard.text) attached[entryId] = String(command.segments);
+    // After the end of the call there is no reply to wait for.
+    if (heard.replyId || (over && heard.text)) {
+      return { entryId, replyId: heard.replyId || null, text: heard.text };
+    }
+    // The entry and its recording are saved; the call goes on.
+    return {
+      refused: true, entryId, ends: false,
+      message: refusalOf(heard.error).message || NOT_UNDERSTOOD_TEXT,
+    };
+  }
+
+  const keepRecording = ({ entryId, segments }) => {
+    if (attached[entryId] !== String(segments)) {
+      sendRecording({ callId, entryId, file: recordings.fileOf(segments) });
+    }
+    recordings.forget(segments);
+  };
+
+  const onReply = (event) => {
+    if (event.type === 'text') timing.mark('firstText', event.replyId);
+    if (event.type === 'part') timing.mark('firstPart', event.replyId);
+    dispatch(event.type === 'failed'
+      ? { ...event, error: event.error || NO_ANSWER_TEXT } : event);
+  };
+
+  const stopFollowing = (replyId) => {
+    if (following[replyId]) following[replyId]();
+    delete following[replyId];
+  };
+
+  function carryOut(command) {
+    switch (command.type) {
+      case 'commit':
+        gate.close();
+        segment = command.segment + 1;
+        transcriber.commit(command.segment);
+        break;
+      case 'turn': takeTurn(command); break;
+      case 'follow': following[command.replyId] = followReply(command.replyId, onReply); break;
+      case 'unfollow': stopFollowing(command.replyId); break;
+      case 'load': player.load(command); break;
+      case 'begin': player.begin(command.replyId); break;
+      case 'quieter': player.quieter(); break;
+      case 'louder': player.louder(); break;
+      case 'silence': player.silence(); break;
+      case 'stop': stopReply(command.replyId, command.heard); break;
+      case 'recording': keepRecording(command); break;
+      case 'lessSensitive': detector.lessSensitive(); break;
+      case 'finish': finish(command); break;
+      default:
+    }
+  }
+
+  // ── The microphone ─────────────────────────────────────────────────────
+
+  const onFrame = (samples) => {
+    if (over) return;
+    frames += 1;
+    if (!muted) {
+      detector.loore(player.isSounding());
+      const change = detector.push(meter(samples));
+      if (change) {
+        wave.voice(change.voice, change.since + 40);
+        dispatch({ type: change.voice ? 'sound' : 'silence', since: change.since });
+      }
+      if (over) return;
+      gate.push(samples, detector.voice).forEach((frame) => {
+        transcriber.append(frame);
+        recordings.append(segment, frame);
+      });
+    }
+    wave.frame(samples, FRAME_MS);
+    if (frames % TICK_FRAMES === 0) tick();
+  };
+
+  function tick() {
+    if (over) return;
+    transcriber.tick();
+    dispatch({ type: 'tick' });
+  }
+  const ticking = setInterval(tick, TICK_MS);
+
+  const quietMicrophone = () => {
+    if (detector.voice) wave.voice(false);
+    detector.reset();
+    gate.reset();
+  };
+
+  const openMicrophone = async (from) => {
+    const opened = await listenTo(context, from, {
+      onFrame,
+      onLost: (reason) => {
+        if (over) return;
+        quietMicrophone();
+        dispatch({ type: 'microphone', ok: false });
+        if (reason === 'ended') openAgain();
+      },
+      onBack: () => dispatch({ type: 'microphone', ok: true }),
+    });
+    if (over) { opened.close(); return; }
+    if (microphone) microphone.close();
+    microphone = opened;
+    microphone.mute(muted);
+  };
+
+  // The headset was unplugged, or the browser took the microphone away:
+  // the one there is now is asked for until there is one.
+  function openAgain() {
+    clearTimeout(microphoneTimer);
+    if (over) return;
+    askForMicrophone().then(openMicrophone).then(() => {
+      if (!over) dispatch({ type: 'microphone', ok: true });
+    }).catch(() => {
+      microphoneTimer = setTimeout(openAgain, MICROPHONE_AGAIN_MS);
+    });
+  }
+
+  // ── The screen, and the browser's own interruptions ────────────────────
+
+  const keepAwake = async () => {
+    try {
+      if (!over && navigator.wakeLock && document.visibilityState === 'visible') {
+        wakeLock = await navigator.wakeLock.request('screen');
+        if (over) wakeLock.release();
+      }
+    } catch (e) { /* the browser doesn't let it; the call goes on */ }
+  };
+
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible') return;
+    keepAwake();
+    if (context.state !== 'running') context.resume().catch(() => {});
+  };
+
+  // A phone call or another app has the sound: nothing is heard here until
+  // it is over.
+  let soundGone = false;
+  const onSoundState = () => {
+    if (over) return;
+    if (context.state === 'running') {
+      if (soundGone) dispatch({ type: 'microphone', ok: true });
+      soundGone = false;
+    } else if (context.state !== 'closed') {
+      soundGone = true;
+      quietMicrophone();
+      dispatch({ type: 'microphone', ok: false });
+      context.resume().catch(() => {});
+    }
+  };
+
+  // ── The end ────────────────────────────────────────────────────────────
+
+  const close = () => {
+    clearInterval(ticking);
+    clearTimeout(microphoneTimer);
+    document.removeEventListener('visibilitychange', onVisible);
+    context.removeEventListener('statechange', onSoundState);
+    if (microphone) microphone.close();
+    else stream.getTracks().forEach((track) => track.stop());
+    transcriber.close();
+    Object.keys(following).forEach(stopFollowing);
+    if (wakeLock) wakeLock.release().catch(() => {});
+    player.close();
+    // After the voice has faded out.
+    setTimeout(() => { context.close().catch(() => {}); }, 200);
+  };
+
+  let closing = false; // the page goes away: nothing can be waited for
+  let unsent = null; // an end the server has not taken yet
+
+  async function finish(command) {
+    over = true;
+    endTook = command.segments;
+    const file = command.segments.length ? recordings.fileOf(command.segments) : null;
+    const recording = command.missing && !!file && !closing;
+    const end = {
+      callId,
+      key: `${callKey}end`,
+      text: command.text,
+      parentId: command.text || recording ? command.parentId : null,
+      seconds: transcriber.takeSeconds(),
+      recording,
+    };
+    close();
+    if (closing) {
+      endCallNow(end);
+      return;
+    }
+    const say = (more) => onOver({
+      reason: command.reason, message: command.message, node: engine.view().node,
+      unsaved: null, trying: false, ...more,
+    });
+    let entryId = null;
+    let unsaved = null;
+    for (let i = 0; ; i += 1) {
+      try {
+        entryId = (await endCall(end)).entry_id || null; // eslint-disable-line no-await-in-loop
+        unsaved = null;
+        break;
+      } catch (error) {
+        // Nothing to save: the end itself is not worth waiting for.
+        if (!command.text && !recording) break;
+        unsaved = command.text || '';
+        if (!mayPass(error)) break;
+        // Said meanwhile, so that the words can be seen; tried on as long
+        // as the page is open.
+        unsent = end;
+        say({ unsaved, trying: true });
+        await wait(END_RETRY_MS[Math.min(i, END_RETRY_MS.length - 1)]); // eslint-disable-line no-await-in-loop
+      }
+    }
+    unsent = null;
+    if (entryId && file) {
+      const kept = { callId, entryId, file };
+      if (recording) transcribeRecording(kept, { wantsReply: () => false });
+      else sendRecording(kept);
+    }
+    // The last turn may still be on its way: the thread is its.
+    for (let i = 0; i < 20 && turnsOnTheWay.size && !entryId; i += 1) {
+      await wait(100); // eslint-disable-line no-await-in-loop
+    }
+    say({ node: entryId || engine.view().node, unsaved });
+  }
+
+  return {
+    wave,
+    async open() {
+      context.addEventListener('statechange', onSoundState);
+      document.addEventListener('visibilitychange', onVisible);
+      keepAwake();
+      await openMicrophone(stream);
+      show();
+    },
+    mute(on) {
+      if (over || muted === on) return;
+      muted = on;
+      if (microphone) microphone.mute(on);
+      quietMicrophone();
+      dispatch({ type: on ? 'mute' : 'unmute' });
+    },
+    end() { dispatch({ type: 'end', reason: 'person' }); },
+    // *now*: the page itself closes.
+    leave({ now = false } = {}) {
+      closing = now;
+      if (now && unsent) endCallNow(unsent);
+      dispatch({ type: 'leave' });
+    },
+  };
+}

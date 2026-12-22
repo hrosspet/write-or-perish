@@ -227,7 +227,7 @@ function NavBar() {
           marginLeft: "clamp(1.1rem, 5vw, 2.5rem)",
         }}
       >
-        {currentPath !== '/voice' && <GlobalAudioPlayer />}
+        {currentPath !== '/voice' && currentPath !== '/call' && <GlobalAudioPlayer />}
 
         {/* About dropdown — logged-out visitors only. For logged-in users
             the three pages live in the overflow menu below. Not while the

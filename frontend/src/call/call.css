@@ -1,0 +1,141 @@
+/* A live call (pages/CallPage.js): one line that is the sound, the words
+   under it, and a foot with the state, mute and End. */
+.call {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: calc(100vh - 60px);
+  min-height: calc(100dvh - 60px);
+  overflow: hidden;
+}
+.call-line {
+  display: block;
+  width: 100%;
+  height: clamp(140px, 26vh, 260px);
+  margin-top: 9vh;
+  flex: none;
+}
+.call-words,
+.call-foot {
+  width: 100%;
+  max-width: 40rem;
+  padding: 0 24px;
+}
+.call-words {
+  flex: 1;
+  padding-top: 28px;
+}
+.call-title {
+  margin: 0 0 20px;
+  font-family: var(--serif);
+  font-size: clamp(1.4rem, 2.6vw, 1.75rem);
+  font-style: italic;
+  font-weight: 300;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+.call-said {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: clamp(1.4rem, 2.6vw, 1.75rem);
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+/* The person's words, in the accent of their line (its darker step in the
+   light theme, for the contrast that text needs). */
+.call-said[data-who="you"] {
+  color: var(--accent-hover);
+}
+/* Loore's last sentence once it was said: still there, no longer now. */
+.call-said[data-who="loore"][data-now="false"] {
+  color: var(--text-secondary);
+}
+.call-text {
+  max-width: 34rem;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 300;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+.call-text p + p { margin-top: 0.5rem; }
+.call-said + .call-text { margin-top: 20px; }
+.call-unsaved {
+  color: var(--text-primary);
+  user-select: all;
+}
+.call-link {
+  display: inline-block;
+  margin-top: 16px;
+}
+.call-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 20px;
+  padding-bottom: max(32px, calc(env(safe-area-inset-bottom) + 20px));
+}
+.call-state {
+  flex: 1;
+  font-size: 0.95rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+.call-button,
+.call-button:link,
+.call-button:visited {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 88px;
+  min-height: 44px;
+  padding: 8px 20px;
+  border: 1px solid var(--border-hover);
+  border-radius: 6px;
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 300;
+  color: var(--text-primary);
+}
+.call-start:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+.call-button:focus-visible,
+.call-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@media (max-width: 480px) {
+  .call-line { margin-top: 6vh; }
+  .call-button { padding: 8px 14px; min-width: 80px; }
+}
+/* Low screens (a phone on its side): the foot stays in view. */
+@media (max-height: 460px) {
+  .call-line { height: 90px; margin-top: 8px; }
+  .call-words { padding-top: 12px; }
+}
+
+/* "Start a call" on the Voice page. */
+.start-a-call {
+  min-height: 44px;
+  margin-top: 20px;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  font-size: 0.9rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-hover);
+  text-underline-offset: 5px;
+}
+.start-a-call:not(:disabled):hover { color: var(--text-primary); }
+.start-a-call:disabled { opacity: 0.5; }
+.start-a-call:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

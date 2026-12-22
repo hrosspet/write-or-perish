@@ -35,6 +35,7 @@ import WelcomePage from "./pages/WelcomePage";
 import FirstReflectionPage from "./pages/FirstReflectionPage";
 import HomePage from "./pages/HomePage";
 import VoicePage from "./pages/VoicePage";
+import CallPage from "./pages/CallPage";
 import WritePage from "./pages/WritePage";
 import ProfilePage from "./pages/ProfilePage";
 import TodoPage from "./pages/TodoPage";
@@ -463,6 +464,8 @@ function App() {
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}
           <Route path="/voice" element={<ProtectedRoute><VoicePage /></ProtectedRoute>} />
+          {/* A live voice call (LIVE_CALL_V1); without it, the Voice page. */}
+          <Route path="/call" element={<ProtectedRoute><CallPage /></ProtectedRoute>} />
           <Route path="/textmode" element={<ProtectedRoute><WritePage /></ProtectedRoute>} />
           {/* Profile and Todo */}
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
