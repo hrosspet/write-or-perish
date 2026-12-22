@@ -99,7 +99,66 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         try check("edit-text", AnyView(SheetOver(page: page, sheet: sheet)), compact: false)
     }
 
+    // MARK: A text shorter than its box
+
+    /// Since PR 947 the text's greatest height was a frame that centred it, so
+    /// the hint and the first lines stood a third of the way down the box.
+    func testAShortTextStartsAtTheTopInTextMode() throws {
+        app.router.setPath([.textMode()], for: .reflect)
+        try checkShortText("short-text-mode", AnyView(MainTabView()))
+    }
+
+    func testAShortTextStartsAtTheTopInWriteNewEntry() throws {
+        let page = AnyView(NavigationStack { LooreColor.bgDeep.ignoresSafeArea() })
+        try checkShortText("short-write-new-entry",
+                           AnyView(SheetOver(page: page, sheet: AnyView(WriteNewEntrySheet(craftMode: false)))))
+    }
+
+    /// Without a draft: the empty text (its hint) stands at the box's top,
+    /// before and with focus, and so do two typed lines. The box's top border
+    /// is found in the drawn screen: the focused border's accent colour.
+    private func checkShortText(_ name: String, _ view: AnyView,
+                                file: StaticString = #filePath, line: UInt = #line) throws {
+        StubURLProtocol.install { _ in .json(404, #"{"error":"not found"}"#) }
+        let window = try show(view)
+        let text = try XCTUnwrap(wait(for: { () -> UITextView? in
+            guard let text = self.editor(in: window), self.calls.contains("GET /api/drafts/"),
+                  window.rootViewController?.presentedViewController?.transitionCoordinator == nil
+            else { return nil }
+            return text
+        }), "\(name): the form's text", file: file, line: line)
+        settle(text, in: window)
+        try draw("\(name)-empty", window)
+        let topBefore = text.convert(text.bounds, to: window).minY
+        XCTAssertTrue(text.becomeFirstResponder(), file: file, line: line)
+        settle(text, in: window)
+        XCTAssertEqual(text.convert(text.bounds, to: window).minY, topBefore, accuracy: 1,
+                       "\(name): focus does not move the text", file: file, line: line)
+        text.insertText("First line\nSecond line")
+        settle(text, in: window)
+        let frame = text.convert(text.bounds, to: window)
+        let padding = Placement.editorVerticalPadding / 2
+        let image = try draw("\(name)-typed", window)
+        let visible = visiblePart(of: try XCTUnwrap(enclosingScrollView(of: text), file: file, line: line), in: window)
+        let border = try XCTUnwrap(firstAccentRow(in: image, x: frame.minX + 30, from: visible.minY, to: frame.minY),
+                                   "\(name): the box's top border", file: file, line: line)
+        XCTAssertEqual(frame.minY - border, padding, accuracy: 1.5,
+                       "\(name): the text starts its padding below the box's top", file: file, line: line)
+    }
+
     // MARK: Checking
+
+    /// `view` in a window the size of the screen.
+    private func show(_ view: AnyView) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        self.window = window
+        window.frame = scene.screen.bounds
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: view.environment(app))
+        window.makeKeyAndVisible()
+        return window
+    }
 
     /// Shows `view`, brings the form's box into view as a person would before
     /// tapping it, focuses the text with the caret at the end, checks the
@@ -115,13 +174,7 @@ final class ComposerLayoutTests: StubbedAppTestCase {
     /// the sheet's title) stays in view.
     private func check(_ name: String, _ view: AnyView, compact: Bool,
                        file: StaticString = #filePath, line: UInt = #line) throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        self.window = window
-        window.frame = scene.screen.bounds
-        window.overrideUserInterfaceStyle = .dark
-        window.rootViewController = UIHostingController(rootView: view.environment(app))
-        window.makeKeyAndVisible()
+        let window = try show(view)
         // Focused once the form is ready (an edit form shows its text before it
         // has read the entry, and takes no focus until then) and a sheet is in
         // place, as a person's tap would be.
