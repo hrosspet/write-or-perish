@@ -219,7 +219,9 @@ private struct NodeFormBody: View {
             // An edit form waits until it has read the entry (#799 review).
             .disabled((!config.isEdit && model.uploadedFile != nil) || !model.ready)
             .frame(maxHeight: NodeFormActionPlacement.textMaxHeight(compact: config.compact, focusedMax: focusedMax,
-                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight))
+                                                                    lineHeight: lineHeight, boxMinHeight: boxMinHeight),
+                   // This frame fills the box: a text shorter than it starts at the top.
+                   alignment: .topLeading)
             .padding(.vertical, NodeFormActionPlacement.editorVerticalPadding / 2)
             .padding(.horizontal, 16)
             .frame(minHeight: boxMinHeight, alignment: .topLeading)
