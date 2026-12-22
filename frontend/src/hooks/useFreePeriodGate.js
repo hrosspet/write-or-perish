@@ -59,8 +59,8 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
 
   // Why the dialog opened where the person is: null, a call the server
   // refused there (that page is outside the first reflection); else a
-  // reason the page gave itself (the reflection's limit, Account's button),
-  // and the page stays the person's.
+  // reason the page gave itself (the reflection's limit), and the page
+  // stays the person's.
   const [refusedReason, setRefusedReason] = useState(null);
 
   useEffect(() => {
@@ -81,6 +81,9 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
     if (refusedAt && refusedAt !== here) setRefusedAt(null);
   }, [here, refusedAt]);
 
+  // So does a start that failed.
+  useEffect(() => { setError(null); }, [here]);
+
   const fp = freePeriodOf(user);
   const open = notStarted && !blocked && (outside || refusedAt === here);
   // An uninvited person's question, once their period runs.
@@ -91,7 +94,7 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
   // dialog was opened by the first reflection's own page, its limit), else
   // the address. The dialog's note says the same (notNowNote).
   const notNowTarget = () => {
-    if (refusedAt === here && refusedReason && refusedReason !== 'account') return null;
+    if (refusedAt === here && refusedReason) return null;
     const back = visited.current.filter((p) => p !== here);
     const cohort = user && user.cohort;
     const target = notNowPath(fp, back[back.length - 1], cohort);
@@ -148,6 +151,8 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
     hideRoutes: outside,
     redirectTo,
     routesKey,
+    // Account's own button starts the period at once, without the dialog.
+    accountProps: { onStart, busy, error },
     dialogProps: {
       freePeriod: fp,
       onStart,

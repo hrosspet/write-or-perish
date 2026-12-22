@@ -260,8 +260,8 @@ export const ENDED_LINE = `${ENDED_OPENS} What you wrote is kept, and you `
 export const ENDED_REFLECTION_LINE = `${ENDED_TITLE}. ${ENDED_OPENS}`;
 export const ENDED_REFLECTION_BUTTON = 'Subscribe';
 
-// The Account page before the start (#849): a line with a button that opens
-// the dialog.
+// The Account page before the start (#849): a line with a button that
+// starts the free days.
 export function notStartedAccountText(fp) {
   const days = (fp && fp.days) || 14;
   if (isUninvited(fp)) {

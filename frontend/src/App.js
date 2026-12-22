@@ -526,7 +526,8 @@ function App() {
           {/* Before the free period starts (#849): what is open of the
               Account page (FreePeriodAccount). */}
           <Route path="/account" element={<ProtectedRoute>
-            {freePeriod.notStarted ? <FreePeriodAccount /> : <AccountPage />}
+            {freePeriod.notStarted
+              ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays

@@ -277,7 +277,7 @@ test('a failed start says so and keeps the dialog', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent("Couldn't start your free period.");
 });
 
-test('the Account page shows only what is open, and its button opens the dialog', () => {
+test('the Account page shows only what is open', () => {
   mockUser = held();
   renderAt('/account');
   expect(screen.queryByText('full-account-page')).toBeNull();
@@ -286,10 +286,41 @@ test('the Account page shows only what is open, and its button opens the dialog'
   expect(screen.getByRole('link', { name: 'Sign out' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Download your data' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Delete my account' })).toBeInTheDocument();
+});
+
+test('one click on the Account page starts the days, with no dialog in between', async () => {
+  mockUser = held();
+  let answer;
+  mockStartAnswer = () => new Promise((resolve) => { answer = resolve; });
+  mockDashboardUser = { ...held({ ...NOT_STARTED, state: 'running', paths: undefined }),
+    subscription: { state: 'set_by_hand', ai_replies: true } };
+  renderAt('/account');
   fireEvent.click(screen.getByRole('button', { name: 'Start the 14 days' }));
+  expect(dialog()).toBeNull();
+  // A second click while it starts asks for nothing.
+  const starting = screen.getByRole('button', { name: 'Starting…' });
+  expect(starting).toBeDisabled();
+  fireEvent.click(starting);
+  await act(async () => { answer({ data: { started: true } }); });
+  expect(mockCalls.filter((c) => c[1] === '/free-period/start')).toHaveLength(1);
+  expect(dialog()).toBeNull();
+  expect(where()).toBe('/account');
+  expect(screen.getByText('full-account-page')).toBeInTheDocument();
+});
+
+test('a start that fails on the Account page says so there, and the message stays behind', async () => {
+  mockUser = held();
+  mockStartAnswer = () => Promise.reject({ response: { status: 500 } });
+  renderAt('/account');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start the 14 days' }));
+  });
+  expect(dialog()).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent("Couldn't start your free period.");
+  expect(screen.getByRole('button', { name: 'Start the 14 days' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'go-log' }));
   expect(dialog()).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-  expect(where()).toBe('/node/12');
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('once the period runs, everything opens, and three days before its end a quiet line says when', () => {

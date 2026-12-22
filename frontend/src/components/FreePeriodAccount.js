@@ -5,18 +5,21 @@ import DeleteAccountDialog from "./DeleteAccountDialog";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import {
-  askToStart, freePeriodOf, notStartedAccountText, startLabel,
+  freePeriodOf, notStartedAccountText, startLabel,
 } from "../utils/freePeriod";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
 // The Account page before the free period starts (first letters, #849):
 // only what is open to the account then (D2): a line about the free days
-// with a button that opens the dialog that starts them, signing out, the
-// data download and deleting the account (the subscribe page's own three).
+// with a button that starts them, without the dialog in between (Peter,
+// 2026-12-22: "Only one click should be needed"), signing out, the data
+// download and deleting the account (the subscribe page's own three).
 // The rest of the page asks the server for what such an account does not
 // reach yet.
-export default function FreePeriodAccount() {
+// *onStart*, *busy* and *error*: the gate's (useFreePeriodGate), as the
+// dialog has them.
+export default function FreePeriodAccount({ onStart, busy = false, error = null }) {
   const { user } = useUser();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkSent, setLinkSent] = useState(false);
@@ -70,16 +73,26 @@ export default function FreePeriodAccount() {
         </p>
         <button
           type="button"
-          onClick={() => askToStart("account")}
+          onClick={onStart}
+          disabled={busy}
           style={{
             background: "var(--accent)", color: "var(--bg-deep)",
             border: "1px solid var(--accent)", borderRadius: 6,
-            padding: "10px 18px", minHeight: 44, cursor: "pointer",
+            padding: "10px 18px", minHeight: 44,
+            cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1,
             fontFamily: "var(--sans)", fontWeight: 500, fontSize: "0.92rem",
           }}
         >
-          {startLabel(fp.days)}
+          {busy ? "Starting…" : startLabel(fp.days)}
         </button>
+        {error && (
+          <p role="alert" style={{
+            fontFamily: "var(--sans)", fontSize: "0.88rem",
+            color: "var(--error)", margin: "0.9rem 0 0",
+          }}>
+            {error}
+          </p>
+        )}
       </div>
 
       {linkSent && (
