@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
+import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductions';
 
 // The page a newly activated user lands on (the approval email links
 // here). The updates modal never opens over it (#392).
@@ -7,9 +8,11 @@ export const WELCOME_PATH = '/welcome';
 
 // A letter's page (first letters, /invitation/<code>): the invited person
 // arrives there from X and goes on into a private reflection, so a visit
-// that starts on it does not ask either, as for /welcome.
+// that starts on it does not ask either, as for /welcome. The same for the
+// page of a person somebody wrote to (/introduction/<token>).
 export function isLetterPath(pathname) {
-  return typeof pathname === 'string' && pathname.startsWith('/invitation/');
+  return typeof pathname === 'string'
+    && (pathname.startsWith('/invitation/') || pathname.startsWith(INTRODUCTION_PAGE_PREFIX));
 }
 
 // The account deletion confirmation (emailed link), the restore offer,

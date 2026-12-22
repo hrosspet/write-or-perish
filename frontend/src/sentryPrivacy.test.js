@@ -248,6 +248,27 @@ async function sendErrorFromKeydownListener(options) {
   }
 }
 
+describe('the page of a person somebody wrote to', () => {
+  const TOKEN = 'Zm9yLXRoZS1vdGhlcg';
+
+  it('its token, the key to the page, is in no address', () => {
+    [`/introduction/${TOKEN}`, `/api/introductions/page/${TOKEN}`, `/api/introductions/page/${TOKEN}/answer`,
+      `https://loore.test/introduction/${TOKEN}?a=1`].forEach((url) => {
+      expect(withoutQuery(url)).not.toContain(TOKEN);
+    });
+    expect(withoutQuery(`/api/introductions/page/${TOKEN}/answer`)).toBe('/api/introductions/page/:token/answer');
+    expect(withoutQuery('/api/introductions/12/message')).toBe('/api/introductions/12/message');
+  });
+
+  it('nor in an event or a crumb', () => {
+    const event = scrubEvent({
+      request: { url: `https://loore.test/introduction/${TOKEN}` }, transaction: `/introduction/${TOKEN}`,
+    });
+    const crumb = scrubBreadcrumb({ category: 'xhr', data: { url: `/api/introductions/page/${TOKEN}` } });
+    expect(JSON.stringify([event, crumb])).not.toContain(TOKEN);
+  });
+});
+
 describe('Sentry in the browser', () => {
   beforeAll(() => {
     Object.defineProperty(document, 'referrer', {

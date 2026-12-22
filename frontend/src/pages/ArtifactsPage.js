@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import MarkdownBody from '../components/MarkdownBody';
 import IntentionsView from '../components/IntentionsView';
+import IntroductionsLink from '../components/introductions/IntroductionsLink';
 import api from '../api';
 import ArtifactsNav from '../components/ArtifactsNav';
 import BubbleKebabMenu from '../components/BubbleKebabMenu';
@@ -542,7 +543,12 @@ export default function ArtifactsPage() {
             color: 'var(--text-secondary)', lineHeight: 1.7,
           }}>
             {active.kind === 'intentions'
-              ? <IntentionsView content={active.content} />
+              ? (
+                <>
+                  <IntentionsView content={active.content} />
+                  <IntroductionsLink />
+                </>
+              )
               : (
                 <MarkdownBody
                   onCheckboxToggle={active.created_at ? handleCheckboxToggle : undefined}

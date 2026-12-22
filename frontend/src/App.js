@@ -53,6 +53,9 @@ import SharePage from "./pages/SharePage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
+import IntroductionsPage from "./pages/IntroductionsPage";
+import IntroductionLetterPage from "./pages/IntroductionLetterPage";
+import { INTRODUCTIONS_PATH, INTRODUCTION_PAGE_PREFIX } from "./utils/introductions";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
 import InvitationPage from "./pages/InvitationPage";
@@ -261,6 +264,21 @@ function App() {
         <ForgetArrivalHere />
         <Routes>
           <Route path="/invitation/:code" element={<InvitationPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </>
+    );
+  }
+
+  // The page of a person somebody wrote to (docs/INTRODUCTIONS.md): a
+  // public page of its own, like a letter's: nothing of the app around it
+  // or over it, for everyone who has the link.
+  if (pathname.startsWith(INTRODUCTION_PAGE_PREFIX)) {
+    return (
+      <>
+        <ForgetArrivalHere />
+        <Routes>
+          <Route path="/introduction/:token" element={<IntroductionLetterPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </>
@@ -493,6 +511,9 @@ function App() {
           <Route path="/ai-preferences" element={<Navigate to="/artifacts/ai_preferences" replace />} />
           <Route path="/artifacts" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
           <Route path="/artifacts/:kind" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
+          {/* Introductions (INTRODUCTIONS_V1): the page itself says so when
+              the account does not have it. */}
+          <Route path={INTRODUCTIONS_PATH} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the

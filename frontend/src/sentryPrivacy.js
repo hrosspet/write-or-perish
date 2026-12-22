@@ -42,10 +42,21 @@ export function withoutArtifactNames(url) {
   return url.replace(ARTIFACT_NAME_IN_PATH, `$1${ARTIFACT_NAME_REMOVED}`);
 }
 
+// The page of a person somebody wrote to (docs/INTRODUCTIONS.md) opens for
+// whoever has its address: /introduction/<token>, and its API calls
+// /api/introductions/page/<token>[/answer]. The token never leaves here.
+export const INTRODUCTION_TOKEN_REMOVED = ":token";
+const INTRODUCTION_TOKEN_IN_PATH = /(\/introduction\/|\/introductions\/page\/)[^/\s?#"'<>()[\]{},;]+/g;
+
+export function withoutIntroductionTokens(url) {
+  if (typeof url !== "string" || !url.includes("/introduction")) return url;
+  return url.replace(INTRODUCTION_TOKEN_IN_PATH, `$1${INTRODUCTION_TOKEN_REMOVED}`);
+}
+
 // An address without its query and fragment, and without an artifact's
-// name.
+// name or an introduction page's token.
 export function withoutQuery(url) {
-  return withoutArtifactNames(url.split("?", 1)[0].split("#", 1)[0]);
+  return withoutIntroductionTokens(withoutArtifactNames(url.split("?", 1)[0].split("#", 1)[0]));
 }
 
 const URL_FIELDS = ["url", "from", "to"];

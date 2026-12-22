@@ -1,0 +1,137 @@
+import { renderHook, act } from '@testing-library/react';
+import api from '../api';
+import { POLL_MS, useIntroductions } from './useIntroductions';
+import {
+  DONE, LINES, WITH_LINES, introduction, overview, refused, search,
+} from '../utils/introductionsFixtures';
+
+jest.mock('../api', () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn(),
+  },
+}));
+
+let shown = 'visible';
+Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => shown });
+const look = (state) => act(async () => {
+  shown = state;
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+const pass = (ms) => act(async () => { jest.advanceTimersByTime(ms); });
+const answers = (data) => api.get.mockResolvedValue({ data: overview(data) });
+const open = async () => {
+  const hook = renderHook(() => useIntroductions());
+  await act(async () => {});
+  return hook;
+};
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.resetAllMocks();
+  shown = 'visible';
+});
+afterEach(() => jest.useRealTimers());
+
+test('asks once when nothing runs', async () => {
+  answers(DONE);
+  const { result } = await open();
+  expect(result.current.status).toBe('ready');
+  await pass(POLL_MS * 5);
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+test('asks again while a search runs, and stops when it is done', async () => {
+  answers({ ...WITH_LINES, search: search('reading', { people_read: 25 }) });
+  const { result } = await open();
+  await pass(POLL_MS);
+  await pass(POLL_MS);
+  expect(api.get).toHaveBeenCalledTimes(3);
+  answers(DONE);
+  await pass(POLL_MS);
+  expect(result.current.data.search.state).toBe('done');
+  await pass(POLL_MS * 5);
+  expect(api.get).toHaveBeenCalledTimes(4);
+});
+
+test.each([
+  ['the lines are written', { lines: { state: 'drafting', error: null, lines: [] } }],
+  ['a message is drafted', {
+    ...DONE, introductions: [introduction(1, { message: { state: 'drafting', message: '', for_them: '', error: null } })],
+  }],
+])('asks again while %s', async (_, data) => {
+  answers(data);
+  await open();
+  await pass(POLL_MS);
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test('is quiet in a hidden tab and asks at once when the person is back', async () => {
+  answers({ ...WITH_LINES, search: search('reading') });
+  await open();
+  await look('hidden');
+  await pass(POLL_MS * 10);
+  expect(api.get).toHaveBeenCalledTimes(1);
+  await look('visible');
+  expect(api.get).toHaveBeenCalledTimes(2);
+  await pass(POLL_MS);
+  expect(api.get).toHaveBeenCalledTimes(3);
+});
+
+test('says when the server does not answer, keeps asking, and recovers', async () => {
+  answers({ ...WITH_LINES, search: search('reading') });
+  const { result } = await open();
+  api.get.mockRejectedValue(new Error('offline'));
+  await pass(POLL_MS);
+  await pass(POLL_MS);
+  expect(result.current.lost).toBe(false);
+  await pass(POLL_MS);
+  expect(result.current.lost).toBe(true);
+  expect(result.current.data.search.state).toBe('reading');
+  answers({ ...WITH_LINES, search: search('writing') });
+  await pass(POLL_MS);
+  expect(result.current.lost).toBe(false);
+  expect(result.current.data.search.state).toBe('writing');
+});
+
+test('an answer asked for before a change does not undo it', async () => {
+  const running = { ...DONE, search: search('reading') };
+  answers(running);
+  const { result } = await open();
+  let late;
+  api.get.mockReturnValue(new Promise((ok) => { late = ok; }));
+  await pass(POLL_MS);
+  api.patch.mockResolvedValue({ data: {} });
+  await act(async () => { await result.current.mark(1, 'set_aside', 'too_general', 'x'); });
+  expect(api.patch).toHaveBeenCalledWith('/introductions/1', { state: 'set_aside', reason: 'too_general', note: 'x' });
+  await act(async () => { late({ data: overview(running) }); });
+  expect(result.current.data.introductions[0].state).toBe('set_aside');
+});
+
+test('starting the lines or a search starts the asking', async () => {
+  answers(WITH_LINES);
+  const { result } = await open();
+  api.post.mockResolvedValue({ data: search('queued') });
+  await act(async () => { await result.current.search(); });
+  expect(api.post).toHaveBeenCalledWith('/introductions/search');
+  expect(result.current.data.search.state).toBe('queued');
+  await pass(POLL_MS);
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test('a refused change rejects and leaves everything as it was', async () => {
+  answers(WITH_LINES);
+  const { result } = await open();
+  api.put.mockRejectedValue(refused(400, 'A line is longer than 400 characters.'));
+  await act(async () => {
+    await expect(result.current.saveLines([])).rejects.toThrow('400');
+  });
+  expect(result.current.data.lines.lines).toEqual(LINES);
+});
+
+test('an account without it, and a server that fails, are told apart', async () => {
+  api.get.mockRejectedValueOnce(refused(404, 'Not found'));
+  expect((await open()).result.current.status).toBe('unavailable');
+  api.get.mockRejectedValueOnce(refused(500, 'x'));
+  expect((await open()).result.current.status).toBe('failed');
+});

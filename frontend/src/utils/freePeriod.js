@@ -92,6 +92,8 @@ const OPEN_PAGES = [
 export function opensBeforeStart(pathname, search = '') {
   if (!pathname) return true;
   if (pathname.startsWith('/invitation/')) return true;
+  // Somebody wrote to them: a public page (docs/INTRODUCTIONS.md).
+  if (pathname.startsWith('/introduction/')) return true;
   if (/^\/node\/\d+\/?$/.test(pathname)) return true;
   if (pathname === '/voice' || pathname === '/voice/') {
     // Voice on a thread (the first reflection's, the server decides); a
