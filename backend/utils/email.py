@@ -103,10 +103,23 @@ _NOTE_STYLES = (
     "color: #736b5f; font-size: 12px; font-weight: 300; margin: 0; line-height: 1.5;",
 )
 
+# The logo beside the word "Loore" at the top of the card (Peter,
+# 2026-12-22). Always the public site's image, also from staging and a
+# local server, whose own address a mail program may not reach; and the
+# same address for everybody, so it tells nothing about who opened the
+# mail. Width and height are fixed so that the text does not move when the
+# image loads. The alt text is empty because the word stands next to it.
+# The image has no background and reads on a light card too, for a mail
+# program that recolours the dark one.
+LOGO_URL = "https://loore.org/loore-logo-transparent.png"
+_LOGO = (f'<img src="{LOGO_URL}" width="26" height="26" alt="" '
+         'style="border: 0; vertical-align: middle; margin: -4px 12px 0 0;">')
+
 
 def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=()):
-    """The dark Loore mail card every mail uses. ``heading``, ``paragraphs``
-    and ``footnotes`` are HTML: escape anything a user typed."""
+    """The dark Loore mail card every mail uses, with the logo at its top.
+    ``heading``, ``paragraphs`` and ``footnotes`` are HTML: escape anything
+    a user typed."""
     # The wider gap below the last paragraph is room for the button.
     body = "".join(
         f'\n    <p style="{_P_STYLE.format(gap="28px" if button_url and i == len(paragraphs) - 1 else "8px")}">'
@@ -135,7 +148,7 @@ def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=())
 <body style="font-family: 'Outfit', -apple-system, sans-serif; background: #0e0d0b; color: #ede8dd; padding: 40px 20px; margin: 0;">
   <div style="max-width: 460px; margin: 0 auto; background: #181714; border-radius: 10px; border: 1px solid #302c27; padding: 48px 40px;">
     <div style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-size: 14px; font-weight: 300; text-transform: uppercase; letter-spacing: 0.3em; color: #736b5f; margin-bottom: 32px;">
-      Loore
+      {_LOGO}Loore
     </div>
     <h2 style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-weight: 300; font-size: 28px; color: #ede8dd; margin: 0 0 12px 0;">
       {heading}
