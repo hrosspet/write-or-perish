@@ -143,14 +143,15 @@ def _now():
 def after_new_export():
     """The archive's refresh brought in a new export: the pool forgets the
     posts that are gone, so that no search reads them, and so do the
-    private entries with an introduction in them. Nothing while the switch
+    pages that are up and the private entries with an introduction in
+    them. Nothing while the switch
     is off. Never raises: the refresh goes on, and every search looks up
     its own posts before it shows them."""
     if not introductions_on():
         return None
     try:
         gone = pool.refresh_pool()
-        _check_copied_posts()
+        _check_used_posts()
     except Exception as e:  # noqa: BLE001 - the refresh goes on
         log.warning("Introductions: the pool was not checked against the "
                     "new export (%s)", type(e).__name__)
@@ -301,6 +302,26 @@ def lock_accounts(user_ids):
     checks that the account exists, which a full lock would make wait.)"""
     db.session.query(User.id).filter(User.id.in_(set(user_ids))).order_by(
         User.id).with_for_update(key_share=True).all()
+
+
+def lock_with_people(introduction_id):
+    """An introduction read again under its lock, or None. Locked first,
+    in the order of every other place: the person of the archive (public_
+    people.exclude), then the accounts of the two."""
+    people = db.session.query(
+        Introduction.public_person_id, Introduction.user_id,
+        Introduction.other_user_id).filter_by(id=introduction_id).first()
+    # The commit makes what is read after the locks fresh.
+    db.session.commit()
+    if people is None:
+        return None
+    if people[0] is not None:
+        PublicPerson.query.filter_by(id=people[0]).with_for_update(
+            key_share=True).one()
+    lock_accounts([i for i in people[1:] if i is not None])
+    return Introduction.query.filter_by(
+        id=introduction_id).populate_existing().with_for_update(
+        of=Introduction).first()
 
 
 # ── The requests ────────────────────────────────────────────────────────
@@ -925,39 +946,55 @@ def usable(user, introduction_id):
 
 def _keep_held(row, held, export_id):
     """Leave in an introduction only the posts of *held*, those the export
-    *export_id* still has. Without any the introduction is deleted, unless
-    the user wrote to the person already; its page is taken down. The
-    copies in private entries lose the same posts, and with the last one
-    all that Loore wrote. Returns the content. The caller holds the row's
-    lock and commits."""
+    *export_id* still has. A page that is up shows the same ones. Without
+    any its link stops working, and the introduction is deleted, unless
+    the user wrote to the person already or made them a page: that has
+    words of the user's. The copies in private entries lose the same
+    posts, and with the last one all that Loore wrote. Returns the
+    content. The caller holds the row's lock and commits."""
     from backend.utils import introduction_notes
     content = row.get_json("content")
     before = content["posts"]
     content["posts"] = [p for p in before if p["tweet_id"] in held]
     row.posts_export_id = export_id
+    users_words = row.state == "written" or row.page_made_at is not None
+    page = row.get_json("page")
+    if not content["posts"]:
+        take_page_down(row)
+    elif page:
+        page["posts"] = [post_json(p, row.person.handle)
+                         for p in content["posts"]]
+        row.set_json("page", page)
     if len(content["posts"]) == len(before):
         return content
     introduction_notes.posts_gone(
         row, [p for p in before if p["tweet_id"] not in held])
-    if content["posts"] or row.state == "written":
+    if content["posts"] or users_words:
         row.set_json("content", content)
-        if not content["posts"]:
-            take_page_down(row)
     else:
         db.session.delete(row)
     return content
 
 
-def _check_copied_posts():
-    """A new export: the introductions somebody has thought about in an
-    entry lose the posts that are gone, whether or not anybody opens them.
-    Only these are read (each costs a key); the others are looked up when
-    something is made of them (``_usable``). Commits."""
+def _posts_used(row):
+    """The ids of the posts in an introduction and on its page."""
+    page = row.get_json("page") or {"posts": []}
+    return ([p["tweet_id"] for p in row.get_json("content")["posts"]]
+            + [p["url"].rsplit("/", 1)[1] for p in page["posts"]])
+
+
+def _check_used_posts():
+    """A new export: the introductions whose page is up, or that somebody
+    has thought about in an entry, lose the posts that are gone, whether
+    or not anybody opens them. Only these are read (each costs a key); the
+    others are looked up when something is made of them (``_usable``).
+    Commits."""
     from backend.utils import introduction_notes
     from backend.utils.encryption import prefetch_deks
     from backend.utils.hidden_rows import including_hidden_rows
     query = Introduction.query.filter(
-        Introduction.id.in_(introduction_notes.copied()),
+        db.or_(Introduction.id.in_(introduction_notes.copied()),
+               Introduction.page_made_at.isnot(None)),
         Introduction.public_person_id.isnot(None),
         Introduction.content.isnot(None)).order_by(Introduction.id)
     # Also what a waiting "Delete all my content" hides: a restore must not
@@ -965,8 +1002,7 @@ def _check_copied_posts():
     with including_hidden_rows():
         rows = query.all()
     prefetch_deks([r.content for r in rows])
-    posts = {r.id: [p["tweet_id"] for p in r.get_json("content")["posts"]]
-             for r in rows}
+    posts = {r.id: _posts_used(r) for r in rows}
     db.session.commit()
     if not posts:
         return

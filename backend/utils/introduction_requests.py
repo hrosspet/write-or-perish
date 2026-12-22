@@ -289,10 +289,11 @@ def without_answered(user, rows):
 
 def one(user, introduction_id):
     """GET /api/introductions/<id>: {"yours": …} for whoever searched,
-    {"theirs": …} for the other person."""
+    {"theirs": …} for the other person. Somebody who has not been told of
+    a request (``_unsaid_no``) gets the answer to a number nobody has."""
     from backend.utils import introduction_jobs as jobs
     row = _asked_of(user).filter(Introduction.id == introduction_id).first()
-    if row is None:
+    if row is None or _unsaid_no(row):
         return {"yours": jobs.introduction_json(
             jobs.own_introduction(user, introduction_id))}
     side = other_side(row, matching.Now([row]))
@@ -363,9 +364,8 @@ def ask(user, introduction_id):
     if (theirs is not None and theirs.state == "set_aside"
             and row.answer is None):
         row.answer = "no"   # _unsaid_no
-    if row.answer is None and not _notices_of(
-            row.other_user_id, REQUEST, row).count():
-        _notify(row.other_user_id, REQUEST, row)
+    if row.answer is None:
+        _tell(row)
     db.session.commit()
     return row
 
@@ -411,6 +411,8 @@ def mark(user, introduction_id, state, reason=None, note=None):
             theirs.asked_at is not None):
         if state == "new":
             theirs.answer = theirs.answered_at = None
+            if theirs.state == "asked":
+                _tell(theirs)
         elif theirs.answer is None and theirs.state == "asked":
             theirs.answer = "no"   # _unsaid_no
     jobs.set_state(row, state, reason, note)
@@ -469,6 +471,12 @@ def _notify(user_id, kind, row):
     db.session.add(UserNotification(
         user_id=user_id, type=kind, title=_STORED[kind],
         link=f"{PATH}{row.id}"))
+
+
+def _tell(row):
+    """The notice of a request, once for each pair."""
+    if not _notices_of(row.other_user_id, REQUEST, row).count():
+        _notify(row.other_user_id, REQUEST, row)
 
 
 def _notices_of(user_id, kind, row):
@@ -553,12 +561,17 @@ def forget_account(user_id, before=None):
     end of the time that it did not come about. Returns how many. The
     caller commits, and reads the hidden rows too."""
     from backend.utils import introduction_notes
-    own = db.session.query(Introduction.id).filter(
-        Introduction.user_id == user_id)
+    own = Introduction.user_id == user_id
     if before is not None:
-        own = own.filter(Introduction.created_at <= before)
-    rows = Introduction.query.filter(of_account(user_id, before)).all()
-    ids = [i for (i,) in own] + [r.id for r in rows]
+        own = db.and_(own, Introduction.created_at <= before)
+    # Locked before the copies are looked for: one of them may be made at
+    # this moment (introduction_notes.attach).
+    both = Introduction.query.filter(
+        db.or_(own, of_account(user_id, before))).order_by(
+        Introduction.id).populate_existing().with_for_update(
+        of=Introduction).all()
+    rows = [r for r in both if r.other_user_id == user_id]
+    ids = [r.id for r in both]
     introduction_notes.forget(ids)
     UserNotification.query.filter(
         UserNotification.type.in_(NOTICES),

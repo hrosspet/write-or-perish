@@ -266,6 +266,44 @@ def test_ines_reads_the_same_as_for_silence(two, then):
                                                       "over"]
 
 
+@pytest.mark.parametrize("then", [_says_no, _switches_off, _turned_ai_off])
+def test_taken_back_she_reads_the_same_as_for_silence(two, then):
+    """All she can do with it while the time runs, and what is there
+    afterwards, byte for byte."""
+    two.ask()
+
+    def reads():
+        return [two.page("ines"), two.call("ines", "GET"),
+                "".join(jobs.iter_export_part(two.ines))]
+
+    def seen():
+        out = [two.call("ines", "DELETE", "/ask"), reads(),
+               two.call("ines", "PATCH", state="set_aside"), reads(),
+               two.call("ines", "PATCH", state="new"),
+               two.call("ines", "POST", "/ask"), reads(),
+               two.call("ines", "DELETE", "/ask")]
+        two.later(14)
+        out += [reads(), two.call("ines", "POST", "/ask", status=409)]
+        two.later(-14)
+        return out + [two.call("ines", "POST", "/ask"),
+                      two.notices("ines")]
+    silent = seen()
+    assert silent[0]["state"] == "new" and silent[0]["person"]
+    then(two)
+    _db.session.commit()
+    assert seen() == silent
+    assert UserNotification.query.count() == 1
+
+
+def test_taken_back_it_goes_with_the_words(two):
+    """That his intention is not public any more everybody can see."""
+    two.ask()
+    two.hut.status = "revoked"
+    _db.session.commit()
+    assert two.call("ines", "DELETE", "/ask") is None
+    assert two.page("ines")["introductions"] == []
+
+
 def test_it_did_not_come_about(two):
     two.ask()
     _says_no(two)
@@ -324,6 +362,33 @@ def test_not_for_me_is_his_answer(two):
     assert two.page("ines")["introductions"][0]["state"] == "over"
 
 
+def test_the_number_of_an_unsaid_request_says_nothing(two):
+    """Word for word what a number answers that nobody has."""
+    two.shown_to_daniel("set_aside")
+
+    def answers(url):
+        client = _client(two.app, two.daniel)
+        return [(r.status_code, r.get_data()) for r in (
+            client.get(url), client.post(f"{url}/think"),
+            client.post(f"{url}/answer", json={"kind": "yes"}),
+            client.post(f"{url}/answer", json={"kind": "no"}))]
+    nobodys = answers(f"{API}/999999")
+    assert [status for status, _ in nobodys] == [404] * 4
+    assert answers(two.url) == nobodys
+    two.ask()
+    assert answers(two.url) == nobodys
+    two.later(14)
+    assert answers(two.url) == nobodys
+
+
+def test_a_request_he_was_told_of_is_gone(two):
+    two.ask()
+    assert len(two.notices("daniel")) == 1
+    two.later(14)
+    assert two.call("daniel", "GET", status=404)["code"] == "gone"
+    assert two.call("daniel", "POST", "/think", status=404)["code"] == "gone"
+
+
 def test_he_takes_his_not_for_me_back(two):
     """Then her request reaches him, as it would have without it."""
     back = two.shown_to_daniel("set_aside")
@@ -334,6 +399,7 @@ def test_he_takes_his_not_for_me_back(two):
     page = two.page("daniel")
     assert page["introductions"] == []
     assert [r["state"] for r in page["requests"]] == ["open"]
+    assert len(two.notices("daniel")) == 1
     two.card("daniel", contact="@daniel_hut on X")
     assert client.post(f"{API}/{back.id}/ask").get_json()[
         "code"] == "asked_you"
@@ -983,6 +1049,51 @@ def test_the_copy_goes_with_the_last_post(
     assert Introduction.query.count() == (state == "written")
     from backend.utils.introduction_notes import POSTS_GONE
     assert _item().get_content() == f"*By Loore*\n\n{POSTS_GONE}"
+
+
+def _with_a_page(app, queued):  # noqa: F811
+    ann = _ann(app)
+    _pool(1), _publish(ann, CAFE)
+    jobs.run_search(jobs.start_search(ann).id)
+    row = Introduction.query.one()
+    page = _client(app, ann).post(f"{API}/{row.id}/page", json={
+        "message": "Dear you", "for_them": "Your hall"}).get_json()["page"]
+    return row, row.person.account_id, page["url"].rsplit("/", 1)[1]
+
+
+def _on_the_page(app, token):  # noqa: F811
+    return _stranger(app).get(f"{API}/page/{token}").get_json()
+
+
+def test_a_post_that_is_gone_leaves_the_page(
+        app, model, queued, export):  # noqa: F811
+    """The page is up, and nobody has written an entry about it."""
+    row, n, token = _with_a_page(app, queued)
+    before = _on_the_page(app, token)
+    assert len(before["posts"]) == 2
+    _new_export(export)
+    assert _on_the_page(app, token) == before
+    _new_export(export, f"{n}001")
+    assert _on_the_page(app, token) == {
+        **before, "posts": before["posts"][1:]}
+    # The last one: the link stops working. What the user wrote stays.
+    _new_export(export, f"{n}001", f"{n}002")
+    assert _stranger(app).get(f"{API}/page/{token}").status_code == 404
+    row = Introduction.query.one()
+    assert row.get_json("message")["message"] == "Dear you"
+    assert row.page is None and row.get_json("content")["posts"] == []
+
+
+def test_a_page_stored_with_a_post_the_introduction_has_lost(
+        app, model, queued, export):  # noqa: F811
+    row, n, token = _with_a_page(app, queued)
+    content = row.get_json("content")
+    content["posts"] = content["posts"][1:]
+    row.set_json("content", content)
+    _db.session.commit()
+    _new_export(export, f"{n}001")
+    assert [p["text"] for p in _on_the_page(app, token)["posts"]] == [
+        f"post 2 of {n}"]
 
 
 def test_a_post_that_is_gone_leaves_the_copy(

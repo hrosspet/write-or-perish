@@ -26,12 +26,13 @@ from flask_login import AnonymousUserMixin  # noqa: E402
 
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
-    Introduction, IntroductionSearch, PublicPerson, User,
+    ExternalItem, Introduction, IntroductionSearch, PublicPerson, User,
 )
 from backend.tests import test_payments as tp  # noqa: E402
 from backend.tests.test_introductions import _publish  # noqa: E402
 from backend.utils import intention_matching as matching  # noqa: E402
 from backend.utils import introduction_jobs as jobs  # noqa: E402
+from backend.utils import introduction_notes as notes  # noqa: E402
 from backend.utils import introduction_requests as requests  # noqa: E402
 from backend.utils import introductions as pipeline  # noqa: E402
 from backend.utils import public_people as pool  # noqa: E402
@@ -373,3 +374,78 @@ def test_a_contact_emptied_while_the_other_says_yes(pg_app, monkeypatch):
     with pg_app.app_context():
         row = _db.session.get(Introduction, rows[0])
         assert (row.state, row.contact, row.answer) == ("new", None, None)
+
+
+def _slow_copy(monkeypatch):
+    """The introduction is read, and its copy not stored yet."""
+    body = notes._body
+
+    def slow(*args):
+        text = body(*args)
+        time.sleep(PAUSE)
+        return text
+    monkeypatch.setattr(notes, "_body", slow)
+
+
+def _copies():
+    return [i.get_content() for i in ExternalItem.query.filter_by(
+        source="introduction")]
+
+
+def _think(user_id, introduction_id):
+    return notes.attach(_db.session.get(User, user_id), introduction_id)
+
+
+@pytest.mark.parametrize("first", ["think", "leave"])
+def test_leaving_while_another_user_writes_about_the_person(
+        pg_app, monkeypatch, first):
+    """Bea's entry is being sent when the person answers "Leave me out" on
+    Ann's page: no copy with their posts may be there afterwards."""
+    with pg_app.app_context():
+        ann, bea = _shown_to(User(username="ann", approved=True),
+                             User(username="bea", approved=True))
+        token = _make_page(*ann)
+        _db.session.remove()
+    exclude = pool.exclude
+
+    def slow(*args):
+        exclude(*args)
+        time.sleep(PAUSE)
+    if first == "think":
+        _slow_copy(monkeypatch)
+    else:
+        monkeypatch.setattr(pool, "exclude", slow)
+    delays = (0, PAUSE / 2) if first == "think" else (PAUSE / 2, 0)
+    thought, left = _run(pg_app, (delays[0], lambda: _think(*bea)),
+                         (delays[1], lambda: _leave(token)))
+    assert left == "left_out", repr(left)
+    with pg_app.app_context():
+        assert "post 1" not in "".join(_copies())
+        if first == "think":
+            assert "id" in thought, repr(thought)
+            assert _copies() == [f"*By Loore*\n\n{notes.FORGOTTEN}"]
+        else:
+            assert getattr(thought, "code", None) == "left_out", repr(thought)
+            assert _copies() == []
+
+
+def test_deleting_all_while_the_other_one_writes_about_it(
+        pg_app, monkeypatch):
+    """The same between two accounts: Ben's content is deleted while Ann's
+    entry with his words is being sent."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        rows = _introduced(ids, search_id)
+        _db.session.remove()
+    _slow_copy(monkeypatch)
+
+    def delete():
+        gone = requests.forget_account(ids[1])
+        _db.session.commit()
+        return gone
+    thought, gone = _run(pg_app, (0, lambda: _think(ids[0], rows[0])),
+                         (PAUSE / 2, delete))
+    assert gone == 1, repr(gone)
+    assert "id" in thought, repr(thought)
+    with pg_app.app_context():
+        assert _copies() == [f"*By Loore*\n\n{notes.FORGOTTEN}"]

@@ -269,11 +269,21 @@ class Now:
         return (shown_to_others(self.account(row.other_user_id))
                 and self.comparable(row.other_user_id, other))
 
+    def stands_taken_back(self, row):
+        """The same for one the user asked for and took back. Of the other
+        person only what everybody can see counts: they were asked, and
+        that they stopped taking part would be the user's first word of
+        how that went. Asked again, it reads as before."""
+        own, other = rests_on(row)
+        return (takes_part(self.account(row.user_id))
+                and self.comparable(row.user_id, own)
+                and self.public(row.other_user_id, other))
+
 
 def untouched(row):
     """Whether nothing has come of this introduction yet: with somebody of
     the archive, not set aside, not written to, no message begun, no page,
-    no answer; with an account, not asked for."""
+    no answer; with an account, not asked for at this moment."""
     if row.state in ("asked", "left_out"):
         return False
     if row.public_person_id is None:
@@ -286,4 +296,5 @@ def untouched(row):
 def shown(rows, now=None):
     """*rows* without the untouched ones that no longer stand."""
     now = now or Now(rows)
-    return [r for r in rows if not untouched(r) or now.stands(r)]
+    return [r for r in rows if not untouched(r) or (
+        now.stands(r) if r.asked_at is None else now.stands_taken_back(r))]

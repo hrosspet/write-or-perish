@@ -4621,7 +4621,7 @@ class Introduction(db.Model):
     message_error = db.Column(db.String(500), nullable=True)
     message_started_at = db.Column(db.DateTime, nullable=True)
     # The page: {"sender", "title", "message", "for_them", "posts"}, JSON,
-    # as the user approved it.
+    # as the user approved it, less the posts that are gone since.
     page_token = db.Column(db.String(64), nullable=True, unique=True,
                            index=True)
     page = db.Column(db.Text, nullable=True)

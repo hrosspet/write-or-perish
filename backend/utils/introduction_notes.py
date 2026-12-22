@@ -113,29 +113,34 @@ def attach(user, introduction_id):
     """The reference for the entry *user* is about to save: {"id"}. The
     text as the page shows it now; one the user edited stays theirs. The
     posts of somebody of the archive are looked up first, when there is a
-    newer export: what is gone is not copied. Commits."""
-    from backend.models import Introduction
+    newer export: what is gone is not copied. Commits.
+
+    What is copied is read under the locks of lock_with_people. The other
+    person may be leaving or deleting everything at this moment: either
+    that comes first and there is nothing to copy, or it waits and finds
+    the copy (``forget``)."""
     from backend.utils import introduction_requests as requests
     from backend.utils import introduction_jobs as jobs
     from backend.utils.document_reference import compose
     from backend.utils.hidden_rows import reclaim_external_items
-    row = Introduction.query.filter_by(
-        id=introduction_id, user_id=user.id).first()
-    if row is not None and row.public_person_id is not None:
+    found = requests.one(user, introduction_id)
+    if "yours" in found and found["yours"].get("posts") is not None:
+        # The lookup may take seconds: not under the locks below.
         jobs.usable(user, introduction_id)
+    row = jobs.lock_with_people(introduction_id)
+    if row is not None and row.content and row.public_person_id is not None:
+        jobs._usable(row)   # a newer export since: usually nothing to do
     found = requests.one(user, introduction_id)
     theirs = "theirs" in found
     data = found["theirs"] if theirs else found["yours"]
     if not data.get("person"):
         raise jobs.IntroductionError(jobs.GONE, 409, "gone")
-    row = db.session.get(Introduction, introduction_id)
     text = compose(data["title"], AUTHOR, _body(row, data, theirs))
     key = {"user_id": user.id, "source": SOURCE_INTRODUCTION,
            "external_id": str(introduction_id)}
     reclaim_external_items(user.id, [key["external_id"]],
                            sources=[SOURCE_INTRODUCTION])
-    # Two presses at once must not make two: the account's lock.
-    jobs.lock_accounts([user.id])
+    # Two presses at once do not make two: the account is locked.
     item = ExternalItem.query.filter_by(**key).first()
     if item is None:
         item = ExternalItem(**key, public_source=False)

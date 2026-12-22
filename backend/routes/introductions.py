@@ -16,6 +16,7 @@ from flask import Blueprint, jsonify, request
 from flask_login import current_user
 
 from backend.extensions import db
+from backend.utils import intention_matching as matching
 from backend.utils import introduction_jobs as jobs
 from backend.utils import introduction_notes as notes
 from backend.utils import introduction_requests as requests
@@ -208,10 +209,14 @@ def patch_introduction(introduction_id):
                         methods=["POST", "DELETE"])
 @_error_answers
 def ask(introduction_id):
-    """"Introduce us", and taking it back."""
-    act = requests.ask if request.method == "POST" else requests.withdraw
-    row = act(current_user, introduction_id)
-    return jsonify(jobs.introduction_json(row) if row is not None else None)
+    """"Introduce us", and taking it back. null: taken back, and the page
+    does not show it any more."""
+    if request.method == "POST":
+        return jsonify(jobs.introduction_json(
+            requests.ask(current_user, introduction_id)))
+    row = requests.withdraw(current_user, introduction_id)
+    return jsonify(jobs.introduction_json(row) if row is not None
+                   and matching.shown([row]) else None)
 
 
 @introductions_bp.route("/<int:introduction_id>/answer", methods=["POST"])

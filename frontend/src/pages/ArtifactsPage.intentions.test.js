@@ -74,8 +74,12 @@ const open = async (path = '/artifacts/intentions') => {
       <Routes><Route path="/artifacts/:kind" element={<ArtifactsPage />} /></Routes>
     </MemoryRouter>,
   );
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith('/artifacts'));
-  await act(async () => {});
+  // Two answers, one after the other: the list, and then its buttons, whose
+  // place is kept empty until they are there.
+  await waitFor(() => {
+    expect(view.container).toHaveTextContent('Intentions');
+    expect(view.container.querySelector('.own-acts:empty')).toBeNull();
+  });
   return view;
 };
 const press = (name) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
