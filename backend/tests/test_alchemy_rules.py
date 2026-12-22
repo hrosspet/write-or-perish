@@ -4,6 +4,7 @@ download take with them (utils/alchemy)."""
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -591,3 +592,26 @@ def test_what_is_stored_of_a_person_is_encrypted(app, monkeypatch):
     assert path.locks["storm"]["because"] == "They sleep."
     assert step.my_words == "Slow is enough."
     assert al.pairs_payload(path)[0]["section_title"] == "On water"
+
+
+@pytest.mark.parametrize("line", [
+    "x" + " " * 200_000 + "x", "([" * 100_000, "([](" * 50_000,
+    "(" * 200_000, "(a, " * 50_000,
+], ids=["spaces", "titles", "links", "brackets", "names"])
+def test_no_line_of_the_document_holds_the_server_up(line):
+    started = time.monotonic()
+    (found,) = mine.lines_of(line)
+    assert time.monotonic() - started < 5
+    assert (found.words, found.place) == (line.strip(), "")
+
+
+def test_a_place_is_read_as_it_was_written():
+    at = datetime(2026, 12, 22)
+    for title, link in (("On [the] water (2)", "https://x.example/a_(b) c"),
+                        ("A \\ mark", "https://x.example/"),
+                        ("Only (a) name", None), (None, None)):
+        (line,) = mine.lines_of(mine.with_line("", "My words (mine).",
+                                               title, link, at))
+        assert line.words == "My words (mine)."
+        assert line.place.endswith("22 December 2026)")
+        assert bool(line.link) == bool(link)

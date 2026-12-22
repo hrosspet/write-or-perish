@@ -38,6 +38,9 @@ MY_WORDS_MAX = 1000
 # What they write before the start, and the guide's note for next time.
 ABOUT_ME_MAX = 5000
 NOTE_MAX = 600
+# The person changes that note as they read it, with names in the place of
+# keys: up to this long, whatever is stored.
+NOTE_SHOWN_MAX = 5000
 # Why a lock was opened or closed, one sentence.
 BECAUSE_MAX = 300
 

@@ -140,13 +140,15 @@ def change_path(path_id):
     data = _body()
     about_me = _about_me(data)
     # They change the note as they read it, with names in the place of keys:
-    # that can be longer than what the guide may write.
-    note = _text(data, "note", max(alchemy.NOTE_MAX,
-                                   len(alchemy.note_for_person(path))),
+    # that can be longer than what the guide may write, up to a fixed end.
+    # Without one a note of keys would grow with every save.
+    shown = alchemy.note_for_person(path)
+    note = _text(data, "note", min(max(alchemy.NOTE_MAX, len(shown)),
+                                   alchemy.NOTE_SHOWN_MAX),
                  "That is long for a note")
     if data.get("state") is None and about_me is None and note is None:
         raise AlchemyRefused("Unknown change.")
-    if note == alchemy.note_for_person(path):
+    if note == shown:
         note = None   # saved as it was: the guide keeps its keys
     if about_me is not None or note is not None:
         alchemy.set_texts(path, about_me, note)

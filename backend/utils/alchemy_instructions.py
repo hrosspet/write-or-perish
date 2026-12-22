@@ -29,10 +29,13 @@ WRITER = "alchemy"
 _MONTHS = ("January February March April May June July August September "
            "October November December").split()
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+# As _place_text writes it, at the end of a line without spaces around it.
+# The document is the person's to edit, so no part may read past the next
+# place that could begin one: the time stays in proportion to the line.
 _PLACE = re.compile(
-    r"\s*\((?:\[(?P<title>(?:\\.|[^\]\\])*)\]\((?P<link>[^)\s]*)\), "
+    r"\((?:\[(?P<title>(?:\\.|[^\[\]\\])*)\]\((?P<link>[^()\s]*)\), "
     r"|(?P<plain>[^()]*), )?"
-    r"(?P<date>\d{1,2} (?:" + "|".join(_MONTHS) + r") \d{4})\)\s*$")
+    r"(?P<date>\d{1,2} (?:" + "|".join(_MONTHS) + r") \d{4})\)$")
 
 
 def day(at):

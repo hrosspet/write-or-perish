@@ -5,6 +5,7 @@ The texts are invented."""
 import io
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -531,3 +532,14 @@ def test_a_passage_cannot_end_its_frame(app, ben, sent, model):
     _prepare(app, source_id)
     _run_all(sent)
     assert model.calls[0][1][1]["content"].count("</passage>") == 1
+
+
+@pytest.mark.parametrize("text", [
+    "# a\n" * 200_000,                 # headings and nothing under them
+    "a" * 2_000_000,                   # one word as long as a file may be
+    "a " * 1_000_000,                  # no sentence and no paragraph
+], ids=["headings", "one word", "no sentence"])
+def test_no_file_holds_the_server_up(text):
+    started = time.monotonic()
+    assert cut.split(text)
+    assert time.monotonic() - started < 10

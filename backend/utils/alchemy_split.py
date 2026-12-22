@@ -116,7 +116,8 @@ def _joined(sections, least):
     """Sections under *least* words go with the one after them (the last
     with the one before). The longest of those joined gives its title; the
     other titles stay in the text."""
-    out, waiting = [], []
+    # The words waiting are counted as they come: a file can be headings only.
+    out, waiting, words = [], [], 0
 
     def close():
         main = max(range(len(waiting)),
@@ -127,9 +128,10 @@ def _joined(sections, least):
 
     for section in sections:
         waiting.append(section)
-        if sum(words_of(body) for _, body in waiting) >= least:
+        words += words_of(section[1])
+        if words >= least:
             close()
-            waiting = []
+            waiting, words = [], 0
     if waiting:
         if out:
             waiting.insert(0, out.pop())
@@ -141,13 +143,17 @@ def _slices(text):
     """*text* without paragraphs or sentences to cut at, in pieces of about
     AIM_WORDS, at a space where there is one."""
     step = max(1, int(len(text) * AIM_WORDS / words_of(text)))
-    out = []
-    while len(text) > step:
-        at = text.rfind(" ", step - 100 if step > 200 else 1, step)
-        at = at if at > 0 else step
-        out.append(text[:at].strip())
-        text = text[at:].strip()
-    return [p for p in (*out, text) if p]
+    text = text.strip()
+    out, start = [], 0
+    while len(text) - start > step:
+        at = text.rfind(" ", start + (step - 100 if step > 200 else 1),
+                        start + step)
+        at = at if at > start else start + step
+        out.append(text[start:at].strip())
+        start = at
+        while start < len(text) and text[start].isspace():
+            start += 1
+    return [p for p in (*out, text[start:]) if p]
 
 
 def _pieces(body):

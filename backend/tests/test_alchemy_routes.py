@@ -198,6 +198,23 @@ def test_a_note_that_is_longer_with_names_can_be_changed(app):
     assert out.status_code == 200, out.get_json()
 
 
+
+def test_a_note_does_not_grow_with_every_save(app):
+    url = f"/paths/{_begin(app)['id']}"
+    al.leave_note(AlchemyPath.query.one(), 7, "s002.1, " * 75)
+    _db.session.commit()
+    for _ in range(8):
+        shown = call(app, "ben", "GET", "/").get_json()["path"]["note"]
+        keys = ("s002.1, " * len(shown))[:al.NOTE_SHOWN_MAX].strip()
+        most = min(len(shown), al.NOTE_SHOWN_MAX)
+        out = call(app, "ben", "PATCH", url, {"note": keys[:most]})
+        assert out.status_code == 200, out.get_json()
+        assert len(AlchemyPath.query.one().note) <= al.NOTE_SHOWN_MAX
+    out = call(app, "ben", "PATCH", url,
+               {"note": "a" * (al.NOTE_SHOWN_MAX + 1)})
+    assert out.status_code == 400
+
+
 def test_what_the_guide_set_aside_comes_back_on_the_page(app):
     path = _begin(app)
     walk = AlchemyPath.query.one()

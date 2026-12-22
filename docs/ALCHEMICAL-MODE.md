@@ -146,7 +146,7 @@ The user payload gets `alchemy_available: true` only when let in; the key is abs
 ## Heuristics introduced
 
 - A reply: 6 passages; 1,400 words of a passage; 10 results of a search, of 200 characters at most, each with a line of up to 240 characters.
-- Texts: the note 600 characters; `because` of a lock 300; what somebody writes before the start 5,000; an instruction 1,000; at most 6 locks a book.
+- Texts: the note 600 characters, up to 5,000 when the person changes it with the passages' names in it; `because` of a lock 300; what somebody writes before the start 5,000; an instruction 1,000; at most 6 locks a book.
 - "Talked about": a message in a later meeting, or 4 hours after the thing to try was given.
 - What the guide sees of the walk at the start of a meeting: the 12 newest things to try, the last 12 passages, 40 found before. The page: 200 pairs, 30 meetings.
 - Own material: up to 2,000,000 characters; passages of at most 900 words, about 600 when a section is cut, none under 250 where it can be joined; a section under 60 words goes with the next one (under 250 when there would be more than 1,500 passages); in a text without Markdown, "Chapter 3" and lines in capitals are headings, capitals that come back 4 times are not. A request: 8 passages or 4,000 words, the model's lowest effort, 5 minutes at most; no answer: again after 1, 2, 4 and 8 minutes, then it stops. A job that gave no sign for 20 minutes is sent again. The estimate: 45 seconds a request, 460 tokens a card; a line of its map 220 characters.
