@@ -67,7 +67,7 @@ SHORT_TEXT_WORDS = 12
 # speech), and at most ALIGN_PIECES such pieces of a longer text. Words
 # are compared by their sound at most SOUND_PAIRS times.
 ALIGN_WORDS = 400
-ALIGN_PIECES = 8
+ALIGN_PIECES = 4
 SOUND_PAIRS = 20_000
 # A longer text is first cut into pieces at runs of this many words that
 # each text has exactly once.
