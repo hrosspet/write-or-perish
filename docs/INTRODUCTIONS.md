@@ -1,0 +1,103 @@
+# Introductions: the intention market's first side
+
+Status: built behind `INTRODUCTIONS_V1` (off by default), 22 December 2026. Not part of the Beta release.
+
+## What it is
+
+A person who keeps their intentions in Loore can ask Loore to look for somebody whose life meets theirs in a way neither would have thought to look for. Loore shows at most three such people a week, each with the particular thing that could happen between the two, the other person's own public words it rests on, and what may be wrong with the idea. The person writes to them, or does not. Loore contacts nobody.
+
+It is the first side of the intention market (issue 449). A market needs people on both sides, and a new one has nobody. Here the other side exists already: the people of the Community Archive have said in public what they make, look for, are stuck on and have. One Loore user with one intention is enough for a search, and every message sent brings the idea to a person who is not in Loore yet.
+
+## What a match is (Peter, 2026-12-22)
+
+- It joins intentions that complete each other, not people who are alike.
+- It is particular enough to act on.
+- It is more than "X offers what Y wants".
+- It is surprising in a good way: something a search could not find.
+
+## How it works
+
+1. **Lines.** The person's own model reads their profile and intentions and writes 8 to 15 lines: what they are after with what is in the way, and what they have without offering it. The person edits them. Only the lines are used from here on.
+2. **Everyone.** The small model of the same provider reads every person of the pool, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding.
+3. **Digging.** The person's model takes 24 of them (two drawn at random) and writes what would happen between the two.
+4. **Choosing.** One request sees all of them, rejects ideas that would fit several people, and picks none to three.
+5. **Their words.** The posts an introduction rests on are looked up in the archive's current export. A post that is gone takes its fact with it; an introduction with no post left is not shown.
+
+Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/public_people.py` (the pool), prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
+
+### Why both the reading and the digging
+
+Blind test, 22 December 2026: one person as the seeker, 240 public accounts, 57 introductions, three judges who did not know the source.
+
+| | surprise (0 to 4) | total (0 to 16) | "yes, introduce us" |
+|---|---|---|---|
+| September prompt | 1.6 | 8.6 | 43 % |
+| digging, picked from 30 people | 2.4 | 10.5 | 43 % |
+| digging, a random person | 2.3 | 9.4 | 31 % |
+
+The surprise comes from digging into one person, the wish to meet from picking the right one. The judges agreed with each other (correlation 0.65 to 0.84). They were models; the test with people is still to come.
+
+## The pool of public people
+
+- One row per person (`PublicPerson`): handle, name, 4 to 16 facts, each with the post it rests on. No profile, no judgement of character.
+- Never kept: health, love life, religion, politics, money trouble, other people's names, anything about children. The first request leaves them out; a second request looks only for what slipped through; a person whose facts were not checked does not enter.
+- Left out: minors, organizations and bots, people who say they do not want their posts analysed.
+- Anyone can be left out for good, from the page they are sent, without an account. Their facts are deleted; the row stays so that no later import brings them back.
+- Built away from the server (`python -m backend.scripts.public_people build`), imported with `flask introductions-pool import FILE`.
+
+## Privacy
+
+- The journal, the profile and the intentions are read by the person's own provider only, as in every reply. From step 2 on only the lines are used.
+- An account with AI usage off cannot use it. No provider is ever switched: the small model is the same provider's.
+- The other person sees only what the sender put on the page after reading it in full. The page has a link nobody can guess, is not indexed, and can be taken down.
+- Loore does not tell the sender whether the page was opened. It shows an answer only when the other person gives one.
+- The scores of step 4 are not shown and not kept.
+
+## Server interface
+
+All under `/api/introductions`, signed in, 404 while the feature is not available to the account.
+
+`GET ""` returns
+
+```
+{ "pool": {"people": 228},
+  "lines": {"state": "none|drafting|ready|failed", "error": null,
+            "lines": [{"side": "after|has", "text": "", "from": "", "on": true}]},
+  "search": null | {"id": 1, "state": "queued|reading|writing|choosing|done|failed",
+            "people_total": 228, "people_read": 75, "written_total": 24, "written": 6,
+            "found": 3, "error": null, "started_at": iso, "finished_at": iso},
+  "can_search": true, "next_search_at": null, "refusal": null | {"code": "", "text": ""},
+  "introductions": [ {
+      "id": 1, "search_id": 1, "position": 1, "state": "new|written|set_aside", "created_at": iso,
+      "title": "", "yours": "", "theirs": "", "event": "", "first": "",
+      "gives_you": "", "gives_them": "", "weak": "", "line": {"text": "", "from": ""},
+      "person": {"handle": "", "name": "", "url": "https://x.com/…"},
+      "posts": [{"text": "", "date": "2026-11-05", "url": "https://x.com/…/status/…"}],
+      "message": {"state": "none|drafting|ready|failed", "message": "", "for_them": "", "error": null},
+      "page": null | {"url": "https://…/introduction/<token>", "made_at": iso},
+      "answer": null | {"kind": "yes|no", "note": "", "at": iso} } ],
+  "sender": {"name": "", "handle": "" } }
+```
+
+- `POST /lines/draft` 202. `PUT /lines {"lines": [...]}` returns the `lines` object.
+- `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}` while one runs, before `next_search_at`, with no line on, or with an empty pool.
+- `PATCH /<id> {"state", "reason", "note"}`: reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
+- `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
+- `POST /<id>/page {"message", "for_them"}` makes or updates the page and returns the introduction. `DELETE /<id>/page` takes it down.
+
+Without a session, for the person written to:
+
+- `GET /page/<token>` returns `{"sender": {"name", "handle"}, "title", "message", "for_them", "posts": [...], "answered": null | "yes|no|leave_out"}`, 404 for an unknown or withdrawn token.
+- `POST /page/<token>/answer {"kind": "yes|no|leave_out", "note": ""}`.
+
+Pages: `/introductions` (signed in) and `/introduction/<token>` (anyone with the link, `noindex`).
+
+## Limits
+
+One search a week for each account, none for admins (`INTRODUCTIONS_DAYS_BETWEEN`, 7). A person who was once shown to somebody is not shown to them again. The spending limit of the account applies.
+
+## Not built, waiting for a decision
+
+- Two Loore users introduced to each other. The lines are already the approved records it needs; what is missing is the rule: who may see what, and when a name is revealed.
+- Loore proposing a search on its own.
+- The phone apps. The page works in a phone's browser.

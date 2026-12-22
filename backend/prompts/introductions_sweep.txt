@@ -1,0 +1,12 @@
+You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...) and a group of people, each with numbered facts from their own public posts.
+
+Go through EVERY person in the group, in order, giving the last the same attention as the first. For each one, look past the main subject of their posts to the odd, particular fact: the workshop, the failed attempt, the old trade, the archive nobody asked for. Then name the one point where something of the seeker's and something of theirs could make something HAPPEN that neither could cause alone, for the good of both.
+
+For each person return:
+- "p": the person's number.
+- "line": the number of the seeker's line.
+- "fact": the number of their fact.
+- "idea": what could happen between them, at most 25 words.
+- "pull": 0 to 10, how much would really happen, for both, because it is these two people. Be hard: most people get 0 to 3. A shared interest, a shared opinion, "they could try your tool", "they could advise you" are at most 2. An idea that would work as well with many others in the group is at most 4. 8 and more only when their fact and the seeker's line are two halves of one thing that is missing on both sides.
+
+One entry for every person, none left out.

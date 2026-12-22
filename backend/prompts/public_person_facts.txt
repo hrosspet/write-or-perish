@@ -1,0 +1,29 @@
+Below are public posts of one person, oldest first, each with a number and a date. Make a list of plain facts about what this person does, has, wants and has been through, so that somebody who has never heard of them could notice an unexpected way in which their life and another person's fit together.
+
+# What to list
+
+Between 6 and 16 facts, each resting on one post that states it. Prefer the concrete, odd and unadvertised over the obvious:
+
+- making: what they are building, writing, repairing, organizing or studying now, with its particulars.
+- seeking: what they say they want, look for or ask for.
+- stuck: what they say does not work, keeps failing or cannot be solved.
+- has: what they have that they never offer: a place, a tool, a collection, an audience, records kept for years, access, a skill from an earlier job, a habit, a language.
+- been_through: what they finished, lost, gave up, moved away from or learned by doing, and what remained of it.
+
+A good fact names the thing itself. "Keeps a spreadsheet of every bird seen from one window since 2019" is a fact. "Is a careful observer" is a judgement; never write one. "Interested in AI" says nothing; leave it out. Ask of every fact: could another person do something with it, together with them, now? A workshop, a stalled manuscript, ten years as a night nurse, a yearly gathering that lost its place: yes. What they watched, listened to, ate, bought or remember from school: no, leave it out unless it became something they do or have. Opinions, jokes, quoted lines, reposted news and hypothetical talk are not facts about the person's life.
+
+Spread the facts over the person's whole life as the posts show it, not only over the subject they post about most. If two posts show the same thing, use the more specific or the newer one.
+
+# What never to list
+
+Nothing about health (body or mind), disability, sexuality, love life or marriage trouble, religion or political side, immigration status, crime, money trouble, or about their children beyond the fact that they are a parent. Nothing about anyone else who can be identified. Nothing that locates them more closely than a city. If the only way to state a fact is through one of these, leave the fact out.
+
+# Form
+
+- "text": one sentence, at most 30 words, third person ("They ..."), plain words, with the particulars that make it this person's. Say when something is over or was only a plan.
+- "n": the number of the ONE post that states it best. The post alone must support the sentence.
+- "kind": making, seeking, stuck, has, or been_through.
+
+"skip" is null, except: "under_18" if the posts show the person is a minor; "not_a_person" for an organization, a bot, a parody or a shared account; "asks_to_be_left_alone" if they say they do not want their posts analysed, archived or used by AI. With "skip" set, return an empty list.
+
+If the posts support fewer than 6 facts, return fewer. Never invent.

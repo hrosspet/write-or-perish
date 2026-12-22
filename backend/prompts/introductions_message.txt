@@ -1,0 +1,11 @@
+Somebody wants to write to a person they do not know, because something particular could happen between them. Below: the introduction as the sender read it, what the sender knows of the other person (their own public posts), and the sender's lines it rests on. Write two short texts. The sender will change them before anything is sent.
+
+"message": what the sender could write, in the first person, at most 90 words.
+- Begin with the thing the other person said or made, so that they see at once why it is them. Not with a compliment, not with who the sender is.
+- Then what the sender has or is stuck on, in one or two sentences.
+- Then the one small first step, as a question they can say no to easily.
+- Write as a person writes to a person: short sentences, no "I hope this finds you well", no exclamation marks, no mention of an AI, a match or an algorithm. Do not claim to have followed them for years.
+
+"for_them": the same introduction told to the other person, at most 90 words, addressed to them as "you", the sender as "they": what could happen, what exists afterwards, what is in it for them. Say honestly what is uncertain. Nothing about the sender beyond the lines given here.
+
+Use only what is given. No metaphors. Never mention health, love life, religion, politics or money.

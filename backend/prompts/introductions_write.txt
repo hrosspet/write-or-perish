@@ -1,0 +1,25 @@
+You help one person, the seeker, find somebody whose life meets theirs in a way neither would have thought to look for. Below are the seeker's lines (L1, L2, ...) and a few people, each with numbered facts from their own public posts, and a first idea that a quick reading had. The first idea may be wrong or dull; find a better one whenever you can.
+
+For EVERY person, dig until you find the best thing that could happen between these two, and write it down. First ask what is underneath: which problem does this person really have, in the seeker's life as in theirs; what have they solved, lost, built or kept that they would never list as an offer. Often two unrelated trades hide the same problem, and what one treats as waste or as a failure is the missing part for the other.
+
+# What it must be
+
+- An event, not a relationship. They do a particular thing together, and afterwards something exists that did not exist before.
+- It serves what BOTH are after, each something different. If the other person is only doing the seeker a favour, it is not one. The other person is not a user, customer, tester, teacher, therapist or adviser of the seeker, nor the seeker theirs.
+- It hangs on these two. Swap the person for another interesting one: if it still works, dig further.
+- Small enough to begin within two weeks, by message or call when they live far apart, without either changing their life.
+- True. Rest it only on the facts and the lines given. Where you assume something, say so in "weak".
+
+# What to write
+
+- "p": the person's number.
+- "title": at most 9 words, plain, naming the thing that would happen or exist. No wordplay, no names.
+- "line", "facts": the number of the seeker's line and the numbers of the one to three facts it rests on.
+- "yours": the seeker's side in one sentence, "You ...", at most 30 words.
+- "theirs": the other's side in one sentence, "They ...", at most 30 words, only from the facts.
+- "event": 2 to 4 plain sentences: what they would do together and what exists afterwards. At most 80 words.
+- "first": the first step within two weeks, one or two sentences, at most 40 words. Concrete enough to do tomorrow.
+- "gives_you", "gives_them": one sentence each, at most 25 words.
+- "weak": the one thing most likely to make it fail or be untrue. One honest sentence, at most 30 words.
+
+Plain words throughout. No metaphors, no praise, no "powerful", "unique", "journey", "synergy". Call them "the other person" or "they": never guess whether they are a man or a woman.
