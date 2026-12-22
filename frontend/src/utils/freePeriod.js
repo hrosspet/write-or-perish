@@ -11,6 +11,7 @@
 import api from '../api';
 import { formatPrice } from './subscription';
 import { formatMonthDay } from './date';
+import { prefillAsks, prefillChecking, waitsForStartingPoint } from './tweetSeed';
 
 // The window event api.js raises on a 402 `free_period_not_started`: the
 // backstop that opens the dialog wherever a call outside the letter and
@@ -56,23 +57,34 @@ export function isUninvited(fp) {
   return !!(fp && fp.source === 'signup');
 }
 
-// The question's page.
+// The step between the start and Home: whether to fill the account from the
+// person's tweets, and the wait after a Yes (FirstReflectionPage).
 export const QUESTION_PATH = '/first-reflection';
 
-// The uninvited person's question is still to be shown: their period
-// runs, they have neither answered it nor skipped it, and the account
-// allows AI (the server's `question.pending`).
+// The router's state of the Home an uninvited person lands on after the
+// start: no notice opens over it (EmptyAccountNotice).
+export const AFTER_START = { afterStart: true };
+
+// The uninvited person's question is still to be asked: their period
+// runs, no thread was made for it, and the account allows AI (the server's
+// `question.pending`).
 export function questionPending(fp) {
   return !!(isUninvited(fp) && fp.state === 'running'
     && fp.question && fp.question.pending);
 }
 
-// While the question is pending, every page but its own and the
-// account's and about pages (OPEN_PAGES) shows the question first, until
-// it is answered or skipped.
-export function questionFirst(fp, pathname) {
-  if (!questionPending(fp) || !pathname) return false;
-  if (pathname === QUESTION_PATH) return false;
+// Something comes before Home (A.202): Loore is looking for the person's
+// tweets, asks about them, or brings them in.
+export function stepBeforeHome(user) {
+  return questionPending(freePeriodOf(user))
+    && (waitsForStartingPoint(user.starting_point) || prefillAsks(user)
+      || prefillChecking(user));
+}
+
+// While that step waits, every page but its own and the account's and about
+// pages (OPEN_PAGES) shows it first.
+export function stepFirst(user, pathname) {
+  if (!pathname || pathname === QUESTION_PATH || !stepBeforeHome(user)) return false;
   return !OPEN_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
@@ -273,20 +285,12 @@ export function notStartedAccountText(fp) {
     + 'them.';
 }
 
-// The question's page of an uninvited person, once their period runs
-// (FirstReflectionPage).
-export const FIRST_REFLECTION_EYEBROW = 'Your first reflection';
-export const LISTEN_LABEL = 'Listen to the question';
-export const FIRST_REFLECTION_NOTE = 'It is private unless you share it.';
-export const SKIP_LABEL = 'Not now';
+// The thread that asks an uninvited person their first question, made or
+// opened again (hooks/useFirstQuestion).
 export const OPEN_FAILED = "Couldn't open your first reflection. Please try again.";
 
 export function openFirstReflection(mode) {
   return api.post('/free-period/reflection', { mode });
-}
-
-export function skipFirstQuestion() {
-  return api.post('/free-period/question/dismiss', {});
 }
 
 // After the first reflection's limit (D4): where the reply or the record

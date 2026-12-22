@@ -3,8 +3,9 @@
 // Before the start, every page outside Account's and the about pages shows
 // the same dialog as for an invited person, in words without a letter or a
 // first reflection, and "Not now" goes to Account. After "Start" they land
-// on the question Loore prepares for everyone; every page brings them back
-// to it until they answer it (an ordinary thread, opened) or skip it.
+// on the usual Home page (Peter, 2026-12-22), whose heading is the first
+// sentence of the question Loore prepares for everyone; its Voice and Text
+// open the thread that holds the question until they have written something.
 let mockUser = null;
 const mockUserReaders = new Set();
 jest.mock('./contexts/UserContext', () => {
@@ -67,7 +68,6 @@ jest.mock('./api', () => ({
 jest.mock('./components/MarkdownBody', () => () => null);
 jest.mock('./components/NodeDetailWrapper', () => () => <div>thread-page</div>);
 jest.mock('./components/Log', () => () => <div>log-page</div>);
-jest.mock('./pages/HomePage', () => () => <div>home-page</div>);
 jest.mock('./pages/VoicePage', () => () => <div>voice-page</div>);
 jest.mock('./pages/SubscribePage', () => () => <div>subscribe-page</div>);
 jest.mock('./pages/AccountPage', () => () => <div>full-account-page</div>);
@@ -92,11 +92,13 @@ import { notLetIn } from './utils/subscription';
 const QUESTION = 'What brought you here, at this point in your life? Take a '
   + 'moment to look back at the choices you made, and at the lucky and '
   + 'unlucky events without which you would not be here now.';
+const LEAD = 'What brought you here, at this point in your life?';
+const AUDIO = '/api/free-period/question.mp3?v=k';
 const NOT_STARTED = {
   state: 'not_started', days: 14, started_at: null, ends_at: null,
   ending_soon: false, price: { cents: 3000, currency: 'usd' },
   source: 'signup',
-  question: { text: QUESTION, audio: null, node_id: null, pending: false },
+  question: { text: QUESTION, lead: LEAD, audio: AUDIO, node_id: null, pending: false },
   paths: { letter: null, start: null, reflection: null },
 };
 const RUNNING = {
@@ -131,12 +133,19 @@ const renderAt = (path) => render(
 );
 const where = () => screen.getByTestId('where').textContent;
 const dialog = () => screen.queryByRole('dialog', { name: 'Start your 14 free days' });
+const heading = () => screen.getByRole('heading', { level: 1 }).textContent;
+const card = (name) => screen.getByRole('heading', { name });
 const opened = (fp) => () => Promise.resolve({ data: {
   created: true, reflection_node_id: 11, question_node_id: 12,
-  open: { text: '/node/12', voice: '/voice?parent=12' }, free_period: fp,
+  open: { text: '/node/12', voice: '/voice?resume=12&parent=12' }, free_period: fp,
 } });
 
 beforeEach(() => {
+  window.IntersectionObserver = class {
+    observe() {}
+
+    unobserve() {}
+  };
   mockCalls.length = 0;
   mockReloaded = null;
   Object.keys(mockAnswers).forEach((k) => delete mockAnswers[k]);
@@ -192,105 +201,129 @@ test('Not now goes to Account, which names no letter', () => {
     .toBeInTheDocument();
 });
 
-test('after Start, the person lands on the question', async () => {
-  mockUser = sam();
+const starts = () => {
   mockAnswers['POST /free-period/start'] = () => Promise.resolve({ data: {
     free_period: RUNNING, started: true } });
-  mockAnswers['GET /dashboard'] = () => Promise.resolve({ data: { user: sam(RUNNING) } });
-  renderAt('/log');
+};
+
+test.each(['/log', '/account'])('after Start on %s, the person lands on the usual Home, which asks the first sentence', async (path) => {
+  mockUser = sam();
+  starts();
+  // The account is empty: its notice waits for the next visit to Home.
+  const started = { ...sam(RUNNING), empty_account_notice: true };
+  mockAnswers['GET /dashboard'] = () => Promise.resolve({ data: { user: started } });
+  renderAt(path);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /Start/ }));
   });
   expect(mockCalls).toContainEqual(['POST', '/free-period/start', {}]);
-  expect(where()).toBe('/first-reflection');
-  expect(dialog()).toBeNull();
-  expect(screen.getByTestId('first-question')).toHaveTextContent(QUESTION);
+  expect(where()).toBe('/');
+  expect(heading()).toBe(LEAD);
+  expect(card('Voice')).toBeInTheDocument();
+  expect(card('Text')).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-test('while the question is pending, every page leads to it; Account stays open', () => {
+test('after Start, the question about the tweets comes before Home', async () => {
+  mockUser = sam();
+  starts();
+  mockAnswers['GET /dashboard'] = () => Promise.resolve({ data: { user: {
+    ...sam(RUNNING), prefill_offer: { state: 'ask', kind: 'tweets' } } } });
+  renderAt('/log');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Start/ }));
+  });
+  expect(where()).toBe('/first-reflection');
+  expect(screen.getByRole('button', { name: 'Yes, fill my account' })).toBeInTheDocument();
+});
+
+test('until that question is answered every page leads to it; Account stays open', () => {
+  const asked = { ...sam(RUNNING), prefill_offer: { state: 'ask', kind: 'tweets' } };
   for (const path of ['/', '/log', '/node/5']) {
-    mockUser = sam(RUNNING);
+    mockUser = asked;
     const { unmount } = renderAt(path);
     expect(where()).toBe('/first-reflection');
-    expect(screen.getByTestId('first-question')).toHaveTextContent(QUESTION);
-    expect(screen.queryByTestId('first-question-listen')).toBeNull();
     unmount();
   }
-  mockUser = sam(RUNNING);
+  mockUser = asked;
   renderAt('/account');
   expect(where()).toBe('/account');
 });
 
-test('the question has a Listen button when its audio file is there', () => {
-  mockUser = sam({ ...RUNNING, question: { ...RUNNING.question, audio: '/api/free-period/question.mp3?v=k' } });
-  renderAt('/first-reflection');
-  expect(screen.getByTestId('first-question-listen')).toHaveTextContent('Listen to the question');
-  // The two cards' row has as many columns as cards, so it stays centred
-  // under the question (index.css .loore-choice-row-fit).
-  const row = document.querySelector('.loore-choice-row');
-  expect(row).toHaveClass('loore-choice-row-fit');
-  expect(row.querySelectorAll('button')).toHaveLength(2);
+test('with nothing to ask before Home, every page is open', () => {
+  for (const [path, text] of [['/log', 'log-page'], ['/node/5', 'thread-page']]) {
+    mockUser = sam(RUNNING);
+    const { unmount } = renderAt(path);
+    expect(where()).toBe(path);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    unmount();
+  }
 });
 
-test('answering in text makes the thread and opens it', async () => {
+test.each([
+  ['Text', 'text', '/node/12'],
+  ['Voice', 'voice', '/voice?resume=12&parent=12'],
+])('%s on Home opens the thread that holds the question', async (name, mode, address) => {
   mockUser = sam(RUNNING);
   mockAnswers['POST /free-period/reflection'] = opened(ANSWERED);
-  renderAt('/first-reflection');
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Answer in text' }));
-  });
-  expect(mockCalls).toContainEqual(['POST', '/free-period/reflection', { mode: 'text' }]);
-  expect(where()).toBe('/node/12');
-  expect(screen.getByText('thread-page')).toBeInTheDocument();
+  renderAt('/');
+  await act(async () => { fireEvent.click(card(name)); });
+  expect(mockCalls).toContainEqual(['POST', '/free-period/reflection', { mode }]);
+  expect(where()).toBe(address);
   expect(mockUser.free_period.question.pending).toBe(false);
 });
 
-test('answering by voice opens Voice at the record button under the question', async () => {
-  mockUser = sam(RUNNING);
+test('for a person who gleans, Reflect opens it in the chosen way, and Glean stays Glean', async () => {
+  mockUser = { ...sam(RUNNING), glean_enabled: true };
   mockAnswers['POST /free-period/reflection'] = opened(ANSWERED);
-  renderAt('/first-reflection');
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Answer by voice' }));
-  });
-  expect(where()).toBe('/voice?parent=12');
+  const { unmount } = renderAt('/');
+  expect(heading()).toBe(LEAD);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reflect by voice' })); });
+  expect(where()).toBe('/voice?resume=12&parent=12');
+  unmount();
+  mockCalls.length = 0;
+  mockUser = { ...sam(RUNNING), glean_enabled: true };
+  renderAt('/');
+  fireEvent.click(screen.getByRole('button', { name: 'Glean by voice' }));
+  expect(where()).toBe('/voice?glean=1');
+  expect(mockCalls.filter((c) => c[0] === 'POST')).toEqual([]);
 });
 
-test('a refusal says why and stays on the page', async () => {
+test('a refusal says why and stays on Home', async () => {
   mockUser = sam(RUNNING);
   mockAnswers['POST /free-period/reflection'] = () => Promise.reject({ response: {
     status: 403, data: {
       error: "Your account is set to No AI, so Loore can't hold this conversation.",
       code: 'ai_usage_none' } } });
-  renderAt('/first-reflection');
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Answer in text' }));
-  });
+  renderAt('/');
+  await act(async () => { fireEvent.click(card('Text')); });
   expect(screen.getByRole('alert')).toHaveTextContent('set to No AI');
-  expect(where()).toBe('/first-reflection');
-});
-
-test('Not now skips the question for good and goes home', async () => {
-  mockUser = sam(RUNNING);
-  mockAnswers['POST /free-period/question/dismiss'] = () => Promise.resolve({
-    data: { free_period: SKIPPED } });
-  renderAt('/first-reflection');
-  await act(async () => {
-    fireEvent.click(screen.getByTestId('first-question-skip'));
-  });
-  expect(mockCalls).toContainEqual(['POST', '/free-period/question/dismiss', {}]);
   expect(where()).toBe('/');
-  expect(screen.getByText('home-page')).toBeInTheDocument();
 });
 
-test('once answered or skipped, or with No AI, the question page leads home', () => {
-  for (const fp of [ANSWERED, SKIPPED]) {
+test('opened and left unanswered, Home opens the same thread; after an entry it is the everyday Home', async () => {
+  mockUser = sam(ANSWERED);
+  mockAnswers['POST /free-period/reflection'] = opened(ANSWERED);
+  const { unmount } = renderAt('/');
+  expect(heading()).toBe(LEAD);
+  await act(async () => { fireEvent.click(card('Text')); });
+  expect(where()).toBe('/node/12');
+  unmount();
+  mockCalls.length = 0;
+  mockUser = { ...sam(ANSWERED), has_own_entries: true };
+  renderAt('/');
+  expect(heading()).toBe("What's on your mind?");
+  fireEvent.click(card('Voice'));
+  expect(where()).toBe('/voice');
+  expect(mockCalls.filter((c) => c[0] === 'POST')).toEqual([]);
+});
+
+test('the old address of the question leads home', () => {
+  for (const fp of [RUNNING, ANSWERED, SKIPPED]) {
     mockUser = sam(fp);
     const { unmount } = renderAt('/first-reflection');
     expect(where()).toBe('/');
-    expect(screen.getByText('home-page')).toBeInTheDocument();
+    expect(heading()).toBe(LEAD);
     unmount();
   }
-  mockUser = sam(SKIPPED);
-  renderAt('/log');
-  expect(where()).toBe('/log');
 });

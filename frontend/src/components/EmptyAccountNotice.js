@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import api from "../api";
 import { useUser } from "../contexts/UserContext";
 import { useTheme } from "../contexts/ThemeContext";
@@ -44,6 +44,11 @@ function seenHere(userId) {
 export default function EmptyAccountNotice() {
   const { user, setUser } = useUser();
   const otherDialog = useAppDialogOpen();
+  // Not over the Home a person lands on right after starting their free
+  // days (utils/freePeriod AFTER_START): that one asks them their first
+  // question. The next time they open Home, if they still have no entries.
+  const { state } = useLocation();
+  const afterStart = !!(state && state.afterStart);
   // Decided when Home opens: the server stops saying so once it is shown.
   // While the user this page holds says the account is empty, it is read
   // again first (null meanwhile): it may be older than an entry written
@@ -51,7 +56,8 @@ export default function EmptyAccountNotice() {
   // server's "no entries" is the one that holds now (review of PR 920). A
   // read that fails keeps what the page had.
   const [open, setOpen] = useState(() => (
-    user && user.empty_account_notice && !seenHere(user.id) ? null : false));
+    user && user.empty_account_notice && !afterStart && !seenHere(user.id)
+      ? null : false));
   const told = useRef(false);
   const shown = open === true && !otherDialog;
 

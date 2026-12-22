@@ -3,8 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import {
   FREE_PERIOD_EVENT, QUESTION_PATH, START_FAILED, freePeriodNotStarted,
-  freePeriodOf, notNowNote, notNowPath, opensBeforeStart, questionFirst,
-  questionPending, startFreePeriod,
+  AFTER_START, freePeriodOf, notNowNote, notNowPath, opensBeforeStart,
+  questionPending, startFreePeriod, stepBeforeHome, stepFirst,
 } from '../utils/freePeriod';
 
 // The free period that starts per person (first letters, #849): App's one
@@ -24,8 +24,10 @@ import {
 // A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
 // first reflection before the start: the dialog comes on every page but
 // Account's and the about pages, and "Not now" leads to Account. Once they
-// start, the question Loore prepares for everyone comes first
-// (QUESTION_PATH), on every page but those, until they answer or skip it.
+// start they land on Home, which asks the question Loore prepares for
+// everyone (hooks/useFirstQuestion); before it, only when Loore has their
+// public tweets, the question about those (QUESTION_PATH), on every page
+// but those above, until it is answered.
 //
 // *blocked*: another step comes first (the terms).
 const IN_REFLECTION = /^\/(node\/\d+|voice)/;
@@ -86,8 +88,7 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
 
   const fp = freePeriodOf(user);
   const open = notStarted && !blocked && (outside || refusedAt === here);
-  // An uninvited person's question, once their period runs.
-  const redirectTo = !blocked && questionFirst(fp, location.pathname)
+  const redirectTo = !blocked && stepFirst(user, location.pathname)
     ? QUESTION_PATH : null;
 
   // Where "Not now" leads from here: null when the person stays (the
@@ -136,8 +137,11 @@ export default function useFreePeriodGate(user, setUser, blocked = false) {
       if (fresh) setUser(fresh);
       setRefusedAt(null);
       setRoutesKey((k) => k + 1);
-      // An uninvited person lands on the question.
-      if (fresh && questionPending(fresh.free_period)) navigate(QUESTION_PATH);
+      // An uninvited person lands on Home, or on the step before it.
+      if (fresh && questionPending(fresh.free_period)) {
+        if (stepBeforeHome(fresh)) navigate(QUESTION_PATH);
+        else navigate('/', { state: AFTER_START });
+      }
     } catch (e) {
       setError(START_FAILED);
     } finally {

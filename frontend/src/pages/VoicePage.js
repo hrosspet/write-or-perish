@@ -605,10 +605,14 @@ function VoiceSession({
   const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
-  // Opened under an uninvited person's first question: that question.
-  const question = threadId
-    ? (questionAt(user, threadId) || EVERYDAY_QUESTION)
-    : entryQuestion(user);
+  // Under an uninvited person's first question, until they answer it:
+  // nothing, since Loore says it aloud first; in writing only without its
+  // audio.
+  const questionUnder = (nodeId) => {
+    const first = questionAt(user, nodeId);
+    if (first) return first.spoken ? null : first.text;
+    return EVERYDAY_QUESTION;
+  };
 
   // Glean (#435): a session opened from the Glean card (or continuing a
   // thread started there) shows a Glean button under the record button
@@ -1068,10 +1072,13 @@ function VoiceSession({
 
   // --- READY / RECORDING STATE ---
   if (phase === 'ready' || phase === 'recording') {
+    // The thread's newest message: the page's own ids are of its opening.
+    const question = threadId
+      ? questionUnder(getThreadParentId?.() || threadId) : entryQuestion(user);
     return (
       <div style={containerStyle}>
         {textModeButton}
-        <p style={{
+        {question && <p style={{
           fontFamily: 'var(--serif)',
           fontStyle: 'italic',
           fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
@@ -1082,7 +1089,7 @@ function VoiceSession({
           textAlign: 'center',
         }}>
           {question}
-        </p>
+        </p>}
 
         <EcgAnimation
           key={phase}
