@@ -1,0 +1,507 @@
+"""A live voice call with Loore (docs/LIVE-CALL.md, #153), behind
+LIVE_CALL_V1. The rules are in utils/live_call*.py; here is what a
+request may do: every id in it is checked against the signed-in person,
+and against the call its token names."""
+import re
+import time
+from datetime import datetime
+from functools import wraps
+
+from flask import Blueprint, Response, current_app, jsonify, request
+from flask_login import current_user, login_required
+
+from backend.extensions import db
+from backend.models import Node
+from backend.utils import open_streams
+from backend.utils.live_call import (
+    CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
+    charge_transcription, is_call_reply, live_call_allowed, new_call,
+    new_secret, one_at_a_time, outcome_of, quiet_update, read_call,
+    stop_reply,
+)
+from backend.utils.live_call_stream import reply_events
+from backend.utils.live_call_turns import (
+    WAITING_FOR_RECORDING, call_entry, go_on_with, longest_recording,
+    new_entry, refusal, reply_under, start_reply,
+)
+from backend.utils.request_size import (
+    DEFAULT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, body_limit,
+)
+from backend.utils.spend import require_spend_headroom
+
+call_bp = Blueprint("call", __name__)
+
+_KEY_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+# How long POST /entry/<id>/audio?transcribe=1 waits for the transcript of
+# an entry (usually a few seconds; the proxy gives a request 60).
+TRANSCRIPT_WAIT_SECONDS = 50
+
+CALL_OVER = ({"error": "This call is over. Start a new one.",
+              "code": "call_over"}, 404)
+NOT_FOUND = ({"error": "Not found", "code": "not_found"}, 404)
+BUSY = ({"error": "Loore is still saving what you said before. "
+                  "Please try again.", "code": "call_busy"}, 503)
+NO_SECRET = ({"error": "Loore can't listen right now. Please try again in "
+                       "a moment.", "code": "transcription_unavailable"},
+             503)
+TOO_MANY_SECRETS = (
+    {"error": "Too many calls were started in a short time. Please wait a "
+              "few minutes.", "code": "too_many_secrets"}, 429)
+
+
+def callers_only(view):
+    """404 for everyone who does not have live calls (LIVE_CALL_V1 off,
+    or on for others only), as for a route that does not exist."""
+    @wraps(view)
+    def gated(*args, **kwargs):
+        if not live_call_allowed(current_user):
+            return _say(NOT_FOUND)
+        return view(*args, **kwargs)
+    return gated
+
+
+def _say(answer):
+    body, status = answer
+    return jsonify(body), status
+
+
+def _json():
+    """The request's JSON object, whatever content type it came with (a
+    page that closes sends it as a beacon); {} without one."""
+    data = request.get_json(force=True, silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _id(value):
+    """A node id as sent, None for none; raises ValueError for anything
+    else."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("not an id")
+    return value
+
+
+def _call(data):
+    return read_call(data.get("call_id"), current_user.id)
+
+
+def _user():
+    return current_user._get_current_object()
+
+
+@call_bp.route("/start", methods=["POST"])
+@login_required
+@callers_only
+@require_spend_headroom
+def start():
+    """Whether the person may call here, and what the page needs to begin:
+    ``{call_id, parent_id, transcription: {value, expires_at, url,
+    model}}``. The refusals of a Voice recording's start, with the same
+    codes. No node is made."""
+    try:
+        node_id = _id(_json().get("node_id"))
+    except ValueError:
+        return _say(NOT_FOUND)
+    user, parent = _user(), None
+    if node_id is not None:
+        node = db.session.get(Node, node_id)
+        if node is None or node.human_owner_id != user.id:
+            return _say(NOT_FOUND)
+        if node.deleted_at is not None:
+            return jsonify({"error": "This entry was deleted.",
+                            "code": "entry_deleted"}), 410
+        parent = alive_place(node_id, user.id)[0]
+    refused = refusal(user, parent)
+    if refused is not None:
+        return _say(refused)
+    # The count of recordings and starts, as at a recording's start; the
+    # call holds no recording open, so the account's lock goes at once.
+    from backend.utils.recording_limits import recording_start_refusal
+    refused = recording_start_refusal(user.id, new=True, usage=True)
+    db.session.rollback()
+    if refused is not None:
+        return refused
+    parent_id = parent.id if parent is not None else None
+    try:
+        secret = new_secret(user.id)
+    except SecretRefused:
+        return _say(TOO_MANY_SECRETS)
+    except SecretUnavailable:
+        return _say(NO_SECRET)
+    call, token = new_call(user.id)
+    _warm(call, user, parent_id)
+    return jsonify({"call_id": token, "parent_id": parent_id,
+                    "transcription": secret})
+
+
+def _warm(call, user, parent_id):
+    """Have the call's prompt in the provider's cache before the first
+    words end (Anthropic only, as for a recording). Never in the way of
+    the call."""
+    try:
+        from backend.tasks.llm_completion import prewarm_live_call
+        prewarm_live_call.delay(user.id, call.started.isoformat(), parent_id)
+    except Exception as e:  # noqa: BLE001 - the first turn is slower
+        current_app.logger.warning(
+            "Live call: no warm-up (%s)", type(e).__name__)
+
+
+@call_bp.route("/secret", methods=["POST"])
+@login_required
+@callers_only
+@require_spend_headroom
+def secret():
+    """A fresh transcription secret for a call that goes on."""
+    call = _call(_json())
+    if call is None:
+        return _say(CALL_OVER)
+    try:
+        return jsonify(new_secret(call.user_id))
+    except SecretRefused:
+        return _say(TOO_MANY_SECRETS)
+    except SecretUnavailable:
+        return _say(NO_SECRET)
+
+
+@call_bp.route("/turn", methods=["POST"])
+@login_required
+@callers_only
+def turn():
+    """The entry and the start of its reply: ``{entry_id, reply_id}``.
+
+    A refusal (402, 403, 409, 429) keeps what was said: its body carries
+    ``entry_id`` beside the usual ``error`` and ``code``, and ``reply_id``
+    null. With ``recording`` true the words come from the entry's
+    recording (POST /entry/<id>/audio?transcribe=1), and the reply starts
+    there: ``reply_id`` is null."""
+    received = time.time()
+    data = _json()
+    call = _call(data)
+    if call is None:
+        return _say(CALL_OVER)
+    return _once(call, data, lambda state, key: _turn(
+        call, state, key, data, received))
+
+
+def _once(call, data, act):
+    """Carry out *act* one at a time per account, and answer a repeated
+    request (the same ``key``) with the first one's answer."""
+    key = data.get("key")
+    if key is not None and not (
+            isinstance(key, str) and _KEY_RE.fullmatch(key)):
+        return jsonify({"error": "Invalid key", "code": "invalid"}), 400
+    state = CallState(call)
+    try:
+        with one_at_a_time(call.user_id):
+            answer = state.answer(key)
+            if answer is None:
+                answer = act(state, key)
+                state.remember_answer(key, *answer)
+            return _say(answer)
+    except CallBusy:
+        return _say(BUSY)
+
+
+def _turn(call, state, key, data, received):
+    user = _user()
+    text = data.get("text")
+    text = text.strip() if isinstance(text, str) else ""
+    recording = data.get("recording") is True
+    if not text and not recording:
+        return {"error": "There are no words in this turn.",
+                "code": "empty"}, 400
+    try:
+        parent_id, replaces = _id(data.get("parent_id")), _id(
+            data.get("replaces"))
+    except ValueError:
+        return NOT_FOUND
+    # The same request once more after its entry was written: that entry.
+    written = state.get(f"e:{key}") if key else None
+    entry = call_entry(int(written), call) if written else None
+    if entry is None:
+        entry, refused = _write(
+            call, user, text or WAITING_FOR_RECORDING, parent_id, replaces,
+            data.get("seconds"), len(text))
+        if refused is not None:
+            return refused
+        state.put(entry=entry.id, reply=None,
+                  **({f"e:{key}": entry.id} if key else {}))
+    entry_id = entry.id
+    if recording:
+        return {"entry_id": entry_id, "reply_id": None}, 200
+    return _reply(call, state, user, entry, data.get("silent") is True,
+                  {"turn_received": received})
+
+
+def _write(call, user, text, parent_id, replaces, seconds, chars):
+    """Save *text* as the turn's entry and commit: (entry, None), or
+    (None, answer) for an id that is not the person's."""
+    earlier = 0
+    if replaces is not None:
+        entry = call_entry(replaces, call)
+        if entry is None:
+            gone = db.session.get(Node, replaces)
+            if (gone is None or gone.user_id != user.id
+                    or gone.node_type != "user" or gone.deleted_at is None):
+                return None, NOT_FOUND
+            # Deleted in another window meanwhile: a new entry.
+            parent = (alive_place(gone.parent_id, user.id)[0]
+                      if gone.parent_id else None)
+            entry = new_entry(call, user, text, parent)
+        else:
+            entry, earlier = go_on_with(entry, call, user, text)
+    else:
+        parent = None
+        if parent_id is not None:
+            parent, known = alive_place(parent_id, user.id)
+            if not known:
+                return None, NOT_FOUND
+        entry = new_entry(call, user, text, parent)
+    charge_transcription(user.id, seconds, chars - earlier)
+    db.session.commit()
+    return entry, None
+
+
+def _reply(call, state, user, entry, silent, marks=None):
+    entry_id = entry.id
+    reply_id, refused = start_reply(call, user, entry, silent, marks)
+    if refused is not None:
+        body, status = refused
+        return {**body, "entry_id": entry_id, "reply_id": None}, status
+    state.put(entry=entry_id, reply=reply_id)
+    return {"entry_id": entry_id, "reply_id": reply_id}, 200
+
+
+@call_bp.route("/reply/<int:reply_id>", methods=["GET"])
+@login_required
+@callers_only
+def reply(reply_id):
+    """The reply as it is written and spoken, as server-sent events
+    (utils/live_call_stream). ``?after=<index>``, or the Last-Event-ID a
+    browser sends when it connects again: the last part it has."""
+    if (not is_call_reply(db.session.get(Node, reply_id), current_user.id)
+            and outcome_of(reply_id, current_user.id) is None):
+        return _say(NOT_FOUND)
+    after = request.headers.get("Last-Event-ID") or request.args.get("after")
+    after = int(after) if after and after.isdigit() else -1
+    slot = open_streams.admit(current_user.id)
+    if slot is None:
+        return open_streams.too_many_response()
+    events = reply_events(current_app._get_current_object(), reply_id,
+                          current_user.id, after)
+    db.session.rollback()
+    return Response(
+        open_streams.CountedStream(events, slot),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                 "X-Accel-Buffering": "no"})
+
+
+@call_bp.route("/stop", methods=["POST"])
+@login_required
+@callers_only
+def stop():
+    """The person spoke over the reply: ``{parent_id}``, where their next
+    entry goes (null: the reply is gone and so is what it answered)."""
+    data = _json()
+    try:
+        reply_id = _id(data.get("reply_id"))
+    except ValueError:
+        reply_id = None
+    heard = data.get("heard")
+    if (isinstance(heard, bool) or not isinstance(heard, (int, float))
+            or not 0 <= heard < 10_000_000):
+        heard = 0
+    if reply_id is None:
+        return _say(NOT_FOUND)
+    if outcome_of(reply_id, current_user.id) is None and not is_call_reply(
+            db.session.get(Node, reply_id), current_user.id):
+        return _say(NOT_FOUND)
+    try:
+        with one_at_a_time(current_user.id):
+            tip = stop_reply(reply_id, current_user.id, int(heard))
+    except CallBusy:
+        return _say(BUSY)
+    return jsonify({"parent_id": tip})
+
+
+@call_bp.route("/entry/<int:entry_id>/audio", methods=["POST"])
+@body_limit(DEFAULT_MAX_BODY_BYTES, form=UPLOAD_MAX_BODY_BYTES)
+@login_required
+@callers_only
+def entry_audio(entry_id):
+    """The entry's recording (multipart: ``audio_file``, ``call_id``).
+
+    ``?transcribe=1``: its words come from this recording. The answer
+    waits for them (up to TRANSCRIPT_WAIT_SECONDS) and starts the reply,
+    unless the form says ``reply=0`` (the call has ended):
+    ``{entry_id, reply_id, text}``. 202 with ``reply_id`` null when the
+    transcript takes longer; it still reaches the entry."""
+    call = _call(request.form)
+    if call is None:
+        return _say(CALL_OVER)
+    entry = call_entry(entry_id, call)
+    if entry is None:
+        return _say(NOT_FOUND)
+    from backend.routes.nodes import (
+        MAX_AUDIO_BYTES, _allowed_file, _save_audio_file)
+    file = request.files.get("audio_file")
+    if file is None or not file.filename:
+        return jsonify({"error": "Field 'audio_file' is required"}), 400
+    if not _allowed_file(file.filename):
+        return jsonify({"error": "Unsupported file type"}), 415
+    if (request.content_length or 0) > MAX_AUDIO_BYTES:
+        return jsonify({"error": "File too large"}), 413
+    transcribe = request.args.get("transcribe") == "1"
+    from backend.utils.recording_limits import finalized_upload_seconds
+    seconds = []
+    url = _save_audio_file(
+        file, current_user.id, entry_id, "original",
+        before_encrypt=lambda path: seconds.append(
+            finalized_upload_seconds(path)))
+    if transcribe and entry.transcription_status not in (
+            "pending", "processing", "completed"):
+        started = _transcribe(call, entry, url, file, seconds[0])
+        if started is not None:
+            return started
+        return _with_transcript(call, entry_id)
+    quiet_update(entry_id, audio_original_url=url,
+                 audio_mime_type=file.mimetype)
+    db.session.commit()
+    if transcribe:
+        # The same request once more: its transcript is on its way.
+        return _with_transcript(call, entry_id)
+    return jsonify({"entry_id": entry_id})
+
+
+def _transcribe(call, entry, url, file, seconds):
+    """Queue the entry's recording for the usual transcription. None, or
+    an answer when it is kept without."""
+    from backend.routes.nodes import AUDIO_STORAGE_ROOT
+    from backend.tasks.transcription import transcribe_audio
+    from backend.utils.recording_ai_usage import node_may_transcribe
+    from backend.utils.recording_limits import too_many_uploads_response
+    entry_id = entry.id
+    kept = {"audio_original_url": url, "audio_mime_type": file.mimetype}
+    refused = None
+    if not node_may_transcribe(entry):
+        from backend.utils.recording_ai_usage import recording_refused_response
+        refused = (recording_refused_response(entry.ai_usage, _user())
+                   or _say(NOT_FOUND))
+    elif seconds and seconds > longest_recording(call, datetime.utcnow()):
+        refused = jsonify({"error": "This recording is longer than the call.",
+                           "code": "recording_too_long"}), 400
+    else:
+        refused = too_many_uploads_response(current_user.id)
+    if refused is not None:
+        quiet_update(entry_id, **kept)
+        db.session.commit()
+        return refused
+    quiet_update(entry_id, transcription_status="pending",
+                 audio_pending_seconds=seconds,
+                 upload_activity_at=datetime.utcnow(), **kept)
+    db.session.commit()
+    path = str(AUDIO_STORAGE_ROOT / url.replace("/media/", "", 1))
+    task = transcribe_audio.delay(entry_id, path, file.filename)
+    quiet_update(entry_id, transcription_task_id=getattr(task, "id", None))
+    db.session.commit()
+    return None
+
+
+def _with_transcript(call, entry_id):
+    """Wait for the entry's transcript, then start its reply."""
+    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
+    while True:
+        db.session.rollback()
+        entry = call_entry(entry_id, call)
+        if entry is None:
+            return _say(NOT_FOUND)
+        status = entry.transcription_status
+        if status in ("completed", "failed"):
+            break
+        if time.monotonic() >= deadline:
+            return jsonify({"entry_id": entry_id, "reply_id": None,
+                            "code": "still_transcribing"}), 202
+        time.sleep(0.25)
+    text = entry.get_content() or ""
+    if text.strip() in ("", WAITING_FOR_RECORDING):
+        return jsonify({"entry_id": entry_id, "reply_id": None,
+                        "error": entry.transcription_error
+                        or "Loore couldn't hear any words in this.",
+                        "code": "no_words"}), 422
+    if request.form.get("reply") == "0":
+        return jsonify({"entry_id": entry_id, "reply_id": None,
+                        "text": text})
+    try:
+        with one_at_a_time(call.user_id):
+            state = CallState(call)
+            entry = call_entry(entry_id, call)
+            if entry is None:
+                return _say(NOT_FOUND)
+            started = reply_under(entry, call)
+            if started is not None:
+                body, code = {"entry_id": entry_id,
+                              "reply_id": started}, 200
+            else:
+                body, code = _reply(call, state, _user(), entry,
+                                    request.form.get("silent") == "1",
+                                    {"turn_received": time.time()})
+    except CallBusy:
+        return _say(BUSY)
+    return jsonify({**body, "text": text}), code
+
+
+@call_bp.route("/end", methods=["POST"])
+@login_required
+@callers_only
+def end():
+    """The call is over: ``{entry_id}``. Words not yet sent become an
+    entry without a reply; with ``recording`` true the entry waits for its
+    recording. Also as a beacon, when the page closes."""
+    data = _json()
+    call = _call(data)
+    if call is None:
+        return _say(CALL_OVER)
+    return _once(call, data, lambda state, key: _end(call, state, data))
+
+
+def _end(call, state, data):
+    user = _user()
+    text = data.get("text")
+    text = text.strip() if isinstance(text, str) else ""
+    try:
+        parent_id = _id(data.get("parent_id"))
+    except ValueError:
+        return NOT_FOUND
+    if not text and data.get("recording") is not True:
+        charge_transcription(user.id, data.get("seconds"))
+        db.session.commit()
+        return {"entry_id": None}, 200
+    text = text or WAITING_FOR_RECORDING
+    # Sent twice (a beacon beside the request it was to replace, or a turn
+    # whose answer never came): the entry that is there.
+    newest = state.newest()[0]
+    known = call_entry(newest, call) if newest else None
+    if (known is not None and known.get_content() == text
+            and _is_under(known, parent_id, user.id)):
+        return {"entry_id": known.id}, 200
+    entry, refused = _write(call, user, text, parent_id, None,
+                            data.get("seconds"), len(text))
+    if refused is not None:
+        return refused
+    entry_id = entry.id
+    state.put(entry=entry_id, reply=None)
+    return {"entry_id": entry_id}, 200
+
+
+def _is_under(entry, parent_id, user_id):
+    """Whether *entry* was written for a request that named *parent_id*:
+    directly under that place, or under the Voice prompt put there."""
+    place = (alive_place(parent_id, user_id)[0]
+             if parent_id is not None else None)
+    place = place.id if place is not None else None
+    above = db.session.get(Node, entry.parent_id) if entry.parent_id else None
+    return above is not None and (
+        above.id == place
+        or (above.get_prompt_key() is not None and above.parent_id == place))

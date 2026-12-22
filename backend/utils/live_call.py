@@ -1,0 +1,701 @@
+"""A live voice call with Loore (docs/LIVE-CALL.md, #153): who has it, the
+call's token, what Redis knows of a call, stopping and removing a reply,
+and the short-lived transcription secret.
+
+A call has no table. Its entries and replies are ordinary Voice entries
+and replies in an ordinary thread; the reply is written and spoken by the
+task that writes every reply (tasks/llm_completion, with a call's
+settings: utils/live_call_reply). What the call itself has to remember is
+in Redis, ids only, never a word that was said:
+
+- ``loore:call:<call>``: the newest entry and its reply (what ``replaces``
+  may touch), and the answers already given, by request key;
+- ``loore:call:stop:<reply>``: this reply is to stop;
+- ``loore:call:outcome:<reply>``: whose reply it was and why it is gone
+  (listening, removed);
+- ``loore:call:lock:<user>``: one request of an account changes its call
+  at a time;
+- ``loore:call:secrets:<user>``: the secrets of the last 15 minutes;
+- the channel ``loore:call:wake:<reply>``: "look at the database again".
+"""
+import json
+import logging
+import time
+import uuid
+from collections import OrderedDict, namedtuple
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+import httpx
+from flask import current_app
+from itsdangerous import BadSignature, URLSafeSerializer
+from sqlalchemy import update
+
+from backend.extensions import db
+from backend.models import APICostLog, Node, NodeVersion, TTSChunk
+from backend.utils import run_locks
+from backend.utils.live_call_text import heard_value
+
+logger = logging.getLogger(__name__)
+
+# ── Heuristics (named here, listed in the report) ─────────────────────────
+# How long a call's token is good for. A person may talk for hours (the
+# page takes a new transcription secret every hour); half a day is past
+# any call and ends a token left in an old tab.
+CALL_MAX_SECONDS = 12 * 3600
+# How long Redis keeps what a reply's end and stop need: longer than the
+# reply task can run (celery_app.TASK_TIME_LIMIT, one hour).
+REPLY_KEYS_SECONDS = 2 * 3600
+# One account's requests that change its call (turn, stop, end) run one
+# after the other. The lock lapses by itself after LOCK_SECONDS, and a
+# request waits LOCK_WAIT_SECONDS at most for the one before it.
+LOCK_SECONDS = 30
+LOCK_WAIT_SECONDS = 10
+# Transcription secrets of one account (docs/LIVE-CALL.md: 20 in 15
+# minutes), and how long one may be used to open a connection: long enough
+# for the browser's question about the microphone.
+MAX_SECRETS = 20
+SECRETS_WINDOW_SECONDS = 15 * 60
+SECRET_LIFETIME_SECONDS = 300
+# The fewest seconds of sound that can hold a text: 25 characters a second
+# is faster than anybody speaks (about four words). A page that reports
+# less than that is charged for this.
+MAX_SPOKEN_CHARS_PER_SECOND = 25
+# The most seconds one request can report: a transcription session's
+# length (OpenAI: 60 minutes).
+MAX_REPORTED_SECONDS = 3600
+
+TRANSCRIPTION_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
+SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
+
+_TOKEN_SALT = "loore-live-call-1"
+RUNNING = ("pending", "processing")
+
+
+# ── Who has it ───────────────────────────────────────────────────────────
+
+def live_call_allowed(user, config=None):
+    """Whether *user* may call: LIVE_CALL_V1 on, and an admin, one of
+    LIVE_CALL_USER_IDS, or anybody while LIVE_CALL_FOR_ALL is on."""
+    cfg = config if config is not None else current_app.config
+    if user is None or not cfg.get("LIVE_CALL_V1"):
+        return False
+    return bool(cfg.get("LIVE_CALL_FOR_ALL")
+                or getattr(user, "is_admin", False)
+                or getattr(user, "id", None) in (
+                    cfg.get("LIVE_CALL_USER_IDS") or ()))
+
+
+# ── The call's token ─────────────────────────────────────────────────────
+
+Call = namedtuple("Call", "id user_id started")
+
+
+def _serializer():
+    return URLSafeSerializer(current_app.config["SECRET_KEY"],
+                             salt=_TOKEN_SALT)
+
+
+def new_call(user_id, now=None):
+    """(Call, its token) for a call of *user_id* that starts now."""
+    now = time.time() if now is None else now
+    call_id = uuid.uuid4().hex
+    token = _serializer().dumps([call_id, int(user_id), int(now)])
+    return read_call(token, user_id, now), token
+
+
+def read_call(token, user_id, now=None):
+    """The Call of *token*, or None: not a token of this server, another
+    account's, or older than CALL_MAX_SECONDS."""
+    if not isinstance(token, str) or len(token) > 512:
+        return None
+    try:
+        call_id, owner, started = _serializer().loads(token)
+    except (BadSignature, ValueError, TypeError):
+        return None
+    now = time.time() if now is None else now
+    if owner != user_id or now - started > CALL_MAX_SECONDS:
+        return None
+    return Call(call_id, owner,
+                datetime.fromtimestamp(started, timezone.utc)
+                .replace(tzinfo=None))
+
+
+# ── Redis: ids only ──────────────────────────────────────────────────────
+
+def _redis():
+    """The broker's Redis, or None where there is none (a test app)."""
+    try:
+        return run_locks._client()
+    except Exception:  # noqa: BLE001 - callers go on without it
+        return None
+
+
+def _quietly(what, fn, default=None):
+    client = _redis()
+    if client is None:
+        return default
+    try:
+        return fn(client)
+    except Exception as e:  # noqa: BLE001 - Redis is never worth a turn
+        logger.warning("Live call: %s failed (%s)", what, type(e).__name__)
+        return default
+
+
+def _s(value):
+    return value.decode("utf-8") if isinstance(value, bytes) else value
+
+
+class CallState:
+    """What Redis knows of one call: its newest entry, that entry's reply,
+    and the answers given by request key."""
+
+    def __init__(self, call):
+        self._key = f"loore:call:{call.id}"
+
+    def get(self, field):
+        return _quietly("reading a call",
+                        lambda r: _s(r.hget(self._key, field)))
+
+    def put(self, **fields):
+        def write(r):
+            r.hset(self._key, mapping={
+                k: "" if v is None else str(v) for k, v in fields.items()})
+            r.expire(self._key, CALL_MAX_SECONDS)
+        _quietly("writing a call", write)
+
+    def newest(self):
+        """(entry id, reply id or None) of the newest turn, or
+        (None, None) when it is not known."""
+        entry, reply = self.get("entry"), self.get("reply")
+        return (int(entry) if entry else None, int(reply) if reply else None)
+
+    def answer(self, key):
+        """The (body, status) the request *key* was answered with."""
+        raw = self.get(f"a:{key}") if key else None
+        return tuple(json.loads(raw)) if raw else None
+
+    def remember_answer(self, key, body, status):
+        if key:
+            self.put(**{f"a:{key}": json.dumps([body, status])})
+
+
+class CallBusy(Exception):
+    """Another request of the account has held its call too long."""
+
+
+@contextmanager
+def one_at_a_time(user_id):
+    """One request at a time changes an account's call. Without Redis
+    (tests) nothing is held; the row locks below still are."""
+    client = _redis()
+    if client is None:
+        yield
+        return
+    key, token = f"loore:call:lock:{int(user_id)}", uuid.uuid4().hex
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while not client.set(key, token, nx=True, ex=LOCK_SECONDS):
+        if time.monotonic() >= deadline:
+            raise CallBusy()
+        time.sleep(0.02)
+    try:
+        yield
+    finally:
+        _quietly("releasing the call's lock", lambda r: r.eval(
+            run_locks.RELEASE_SCRIPT, 1, key, token))
+
+
+def request_stop(reply_id):
+    """Tell the task that writes *reply_id* (and speaks it) to stop, also
+    one that has not started yet; and wake the page's stream."""
+    _quietly("asking a reply to stop", lambda r: r.set(
+        f"loore:call:stop:{reply_id}", "1", ex=REPLY_KEYS_SECONDS))
+    wake(reply_id)
+
+
+def stop_requested(reply_id):
+    return bool(_quietly("asking for a stop", lambda r: r.get(
+        f"loore:call:stop:{reply_id}")))
+
+
+def set_outcome(reply_id, user_id, outcome):
+    """Why *user_id*'s *reply_id* is about to be gone: "listening" or
+    "removed"."""
+    _quietly("writing an outcome", lambda r: r.set(
+        f"loore:call:outcome:{reply_id}", f"{int(user_id)}:{outcome}",
+        ex=REPLY_KEYS_SECONDS))
+
+
+def outcome_of(reply_id, user_id):
+    """The outcome of a reply of *user_id*'s that is gone; None for one
+    that is not, or that was another account's."""
+    owner, _, outcome = (_quietly("reading an outcome", lambda r: _s(r.get(
+        f"loore:call:outcome:{reply_id}"))) or "").partition(":")
+    return outcome if owner == str(int(user_id)) and outcome else None
+
+
+def wake(reply_id):
+    """Something about *reply_id* is new in the database: its stream looks
+    at once instead of at its next look. Says nothing about what."""
+    _quietly("waking a stream", lambda r: r.publish(
+        f"loore:call:wake:{reply_id}", "1"))
+
+
+class WakeUps:
+    """The wake-ups of one reply, for its stream. Opened before the first
+    look at the database, so none is missed in between."""
+
+    def __init__(self, reply_id):
+        self._pubsub = None
+
+        def subscribe(r):
+            pubsub = r.pubsub(ignore_subscribe_messages=True)
+            pubsub.subscribe(f"loore:call:wake:{reply_id}")
+            return pubsub
+        self._pubsub = _quietly("subscribing to a reply", subscribe)
+
+    def wait(self, longest, without=0.15):
+        """Return at the next wake-up, after *longest* seconds at most
+        (*without* seconds where there is no Redis)."""
+        if self._pubsub is None:
+            time.sleep(min(longest, without))
+            return
+        try:
+            deadline = time.monotonic() + longest
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                if self._pubsub.get_message(timeout=left) is not None:
+                    # Several at once are one look.
+                    while self._pubsub.get_message(timeout=0) is not None:
+                        pass
+                    return
+        except Exception as e:  # noqa: BLE001 - short looks instead
+            logger.warning("Live call: wake-ups lost (%s)", type(e).__name__)
+            self.close()
+
+    def close(self):
+        pubsub, self._pubsub = self._pubsub, None
+        if pubsub is not None:
+            try:
+                pubsub.close()
+            except Exception:  # noqa: BLE001 - it is over anyway
+                pass
+
+
+# ── The transcription secret and its cost ────────────────────────────────
+
+class SecretRefused(Exception):
+    """MAX_SECRETS in SECRETS_WINDOW_SECONDS are used up."""
+
+
+class SecretUnavailable(Exception):
+    """OpenAI gave none (or there is no key)."""
+
+
+def _count_secret(user_id, now=None):
+    now = time.time() if now is None else now
+    key = f"loore:call:secrets:{int(user_id)}"
+
+    def count(r):
+        pipe = r.pipeline()
+        pipe.zremrangebyscore(key, "-inf", now - SECRETS_WINDOW_SECONDS)
+        pipe.zadd(key, {uuid.uuid4().hex: now})
+        pipe.zcard(key)
+        pipe.expire(key, SECRETS_WINDOW_SECONDS)
+        return int(pipe.execute()[2])
+    if _quietly("counting secrets", count, 0) > MAX_SECRETS:
+        raise SecretRefused()
+
+
+def transcription_session(model):
+    """The session a secret is made for: the page sends 24 kHz mono
+    16-bit sound and says itself where an utterance ends."""
+    return {"type": "transcription", "audio": {"input": {
+        "format": {"type": "audio/pcm", "rate": 24000},
+        "transcription": {"model": model},
+        "turn_detection": None,
+        "noise_reduction": {"type": "far_field"}}}}
+
+
+def new_secret(user_id):
+    """{value, expires_at, url, model}: what the page needs to connect to
+    the live transcription. The secret is for the signed-in person only
+    and is never logged or stored."""
+    from backend.utils.api_keys import get_openai_chat_key
+    from backend.utils.safety_identifier import openai_safety_identifier
+    _count_secret(user_id)
+    api_key = get_openai_chat_key(current_app.config)
+    if not api_key:
+        raise SecretUnavailable()
+    model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
+    try:
+        answer = httpx.post(
+            SECRETS_URL, timeout=10.0,
+            headers={"Authorization": f"Bearer {api_key}",
+                     "OpenAI-Safety-Identifier":
+                         openai_safety_identifier(user_id)},
+            json={"expires_after": {"anchor": "created_at",
+                                    "seconds": SECRET_LIFETIME_SECONDS},
+                  "session": transcription_session(model)})
+        if answer.status_code != 200:
+            # The status only: a body could name the key or the account.
+            logger.error("Live call: no transcription secret (HTTP %s)",
+                         answer.status_code)
+            raise SecretUnavailable()
+        body = answer.json()
+        return {"value": body["value"], "expires_at": body["expires_at"],
+                "url": TRANSCRIPTION_URL, "model": model}
+    except SecretUnavailable:
+        raise
+    except Exception as e:  # noqa: BLE001 - never the exception's text
+        logger.error("Live call: no transcription secret (%s)",
+                     type(e).__name__)
+        raise SecretUnavailable() from None
+
+
+def charge_transcription(user_id, seconds, new_chars=0):
+    """The cost row for *seconds* of sound sent to the live transcription,
+    as the page reports them; at least what *new_chars* characters of
+    speech take. The caller commits."""
+    from backend.utils.cost import calculate_audio_cost_microdollars
+    try:
+        seconds = float(seconds or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not 0 <= seconds <= MAX_REPORTED_SECONDS:   # also NaN
+        seconds = MAX_REPORTED_SECONDS if seconds > 0 else 0.0
+    seconds = max(seconds, max(0, new_chars) / MAX_SPOKEN_CHARS_PER_SECOND)
+    if seconds <= 0:
+        return
+    model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
+    db.session.add(APICostLog(
+        user_id=user_id, model_id=model, request_type="transcription",
+        audio_duration_seconds=seconds,
+        cost_microdollars=calculate_audio_cost_microdollars(model, seconds)))
+
+
+# ── The data key of a call ───────────────────────────────────────────────
+# Everything one call writes is encrypted under one data key: the key
+# service is asked once per call and process, not for each entry, reply and
+# part of the speech (50 to 100 ms each time, on the way to the first
+# sound). A fresh nonce per value, as for an import's entries.
+_keys = OrderedDict()
+MAX_KEYS = 200
+
+
+def call_key(call):
+    """The (key, wrapped key) pair of *call* in this process, or None with
+    encryption off."""
+    from backend.utils.encryption import new_dek
+    if call.id in _keys:
+        _keys.move_to_end(call.id)
+        return _keys[call.id]
+    pair = new_dek()
+    if pair is not None:
+        _keys[call.id] = pair
+        while len(_keys) > MAX_KEYS:
+            _keys.popitem(last=False)
+    return pair
+
+
+# ── A call's reply: finding, stopping, removing ──────────────────────────
+# The mark on every reply a call started (a "_" entry of the reply's tool
+# record, which no page shows): the call's id. Only such a reply can be
+# stopped, followed or removed by a call's routes.
+CALL_MARKER = "_call"
+
+
+def call_of_reply(node):
+    """The id of the call that started the AI reply *node*, or None."""
+    from backend.utils.tool_meta import get_tool_meta_entry
+    if node is None or node.node_type != "llm":
+        return None
+    return (get_tool_meta_entry(node, CALL_MARKER) or {}).get("call")
+
+
+def is_call_reply(node, user_id):
+    return (node is not None and node.human_owner_id == user_id
+            and call_of_reply(node) is not None)
+
+
+def lock_reply(reply_id, user_id):
+    """The nodes of the reply that starts at *reply_id*, locked, from the
+    first to the last (a step that looked something up is followed by the
+    node that goes on from it): only AI replies that *user_id* asked for.
+    [] when it is not one, or is deleted."""
+    from backend.utils.node_deletion import lock_node
+    nodes, seen = [], set()
+    next_id = reply_id
+    while next_id is not None and next_id not in seen:
+        seen.add(next_id)
+        node = lock_node(next_id)
+        if (node is None or node.node_type != "llm"
+                or node.human_owner_id != user_id
+                or node.deleted_at is not None):
+            break
+        nodes.append(node)
+        next_id = node.continuation_node_id
+    return nodes
+
+
+def reply_nodes(reply_id, user_id):
+    """The same nodes without a lock, for reading."""
+    nodes, seen = [], set()
+    next_id = reply_id
+    while next_id is not None and next_id not in seen:
+        seen.add(next_id)
+        node = db.session.get(Node, next_id)
+        if (node is None or node.node_type != "llm"
+                or node.human_owner_id != user_id
+                or node.deleted_at is not None):
+            break
+        nodes.append(node)
+        next_id = node.continuation_node_id
+    return nodes
+
+
+def _others_under(nodes):
+    """Whether anything but the reply's own steps is under *nodes*."""
+    ids = [n.id for n in nodes]
+    return db.session.query(Node.id).filter(
+        Node.parent_id.in_(ids), Node.id.notin_(ids)).first() is not None
+
+
+def _still_worked_on(node):
+    """Whether the reply task has not finished with *node* yet: it is
+    being written, or being spoken."""
+    return (node.llm_task_status in RUNNING or node.tts_task_status in RUNNING)
+
+
+def _mark_removed(node, now):
+    node.deleted_at = now
+    node.pinned_at = None
+    node.streaming_content = None
+    if node.llm_task_status in RUNNING:
+        node.llm_task_status = "cancelled"
+
+
+def remove_reply(reply_id, user_id):
+    """Stop and remove a reply the call has started and that has nothing
+    under it. True when it is gone (or was already), False when it has to
+    stay. The rows are marked deleted at once; what is left of them (rows,
+    sound files) goes with the task that is still writing or speaking the
+    reply, or here when there is none any more. A worker that dies in
+    between leaves deleted rows, which the daily clean-up removes."""
+    nodes = lock_reply(reply_id, user_id)
+    if not nodes:
+        db.session.rollback()
+        node = db.session.get(Node, reply_id)
+        return node is None or node.deleted_at is not None
+    if _others_under(nodes):
+        db.session.rollback()
+        return False
+    working = any(_still_worked_on(n) for n in nodes)
+    ids = [n.id for n in nodes]
+    now = datetime.utcnow()
+    for node in nodes:
+        _mark_removed(node, now)
+    set_outcome(reply_id, user_id, "removed")
+    db.session.commit()
+    request_stop(reply_id)
+    if not working:
+        purge_removed(ids)
+    return True
+
+
+def purge_removed(node_ids):
+    """Delete the rows and the sound files of removed replies of a call,
+    the last step first. A node that is not marked deleted, or that has
+    something under it, is left alone."""
+    from backend.tasks.node_cleanup import _full_purge
+    for node_id in reversed(list(node_ids)):
+        try:
+            node = db.session.get(Node, node_id, with_for_update=True,
+                                  populate_existing=True)
+            if (node is None or node.deleted_at is None
+                    or node.node_type != "llm"
+                    or db.session.query(Node.id).filter_by(
+                        parent_id=node_id).first() is not None):
+                db.session.rollback()
+                continue
+            _full_purge(node)
+            db.session.commit()
+        except Exception:  # noqa: BLE001 - the daily clean-up gets it
+            db.session.rollback()
+            logger.exception("Live call: removed reply %s not purged",
+                             node_id)
+
+
+# Between the texts of a reply's steps, in what the page is sent and in
+# what it counts the characters heard of.
+STEP_GAP = "\n\n"
+
+
+def step_text(node):
+    """What is written of *node* so far."""
+    if node.llm_task_status in RUNNING:
+        return (node.get_streaming_content() or "").strip()
+    if node.llm_task_status != "completed":
+        return ""
+    return (node.get_content() or "").strip()
+
+
+def reply_text(texts):
+    """The text of a whole reply from its steps' texts: what the page is
+    sent, and what the characters heard are counted in."""
+    return STEP_GAP.join(t for t in texts if t)
+
+
+def stop_reply(reply_id, user_id, heard):
+    """The person spoke over the reply: it ends where it is. What is
+    written stays, with the place they began to speak at (*heard*:
+    characters of the reply's text as the page was sent it); a step with
+    nothing written goes. The model's stream and the speech stop within
+    about 0.3 s (request_stop).
+
+    Returns the id of the node the conversation goes on from: the reply's
+    last step, or the entry it answered when nothing of it is left. None
+    when *reply_id* is no reply of this person."""
+    nodes = lock_reply(reply_id, user_id)
+    if not nodes:
+        db.session.rollback()
+        node = db.session.get(Node, reply_id)
+        if (node is not None and node.node_type == "llm"
+                and node.human_owner_id == user_id):
+            # Removed already: the conversation goes on from its entry.
+            return node.parent_id
+        return None
+    working = any(_still_worked_on(n) for n in nodes)
+    texts = [step_text(n) for n in nodes]
+    last = nodes[-1]
+    cut = last.llm_task_status in RUNNING
+    removed = []
+    if cut and not texts[-1]:
+        if _others_under([last]):
+            cut = False
+        else:
+            _mark_removed(last, datetime.utcnow())
+            removed = [last.id]
+            nodes, texts = nodes[:-1], texts[:-1]
+            if nodes:
+                nodes[-1].continuation_node_id = None
+            else:
+                set_outcome(reply_id, user_id, "removed")
+    elif cut:
+        from backend.utils.tokens import approximate_token_count
+        last.set_content(texts[-1])
+        last.token_count = approximate_token_count(texts[-1])
+        last.streaming_content = None
+        last.llm_task_status = "completed"
+        last.llm_task_progress = 100
+    place = 0
+    for node, text in zip(nodes, texts):
+        if not text:
+            continue
+        value = heard_value(text, max(0, heard - place),
+                            cut=cut and node is last)
+        place += len(text) + len(STEP_GAP)
+        if value is not None:
+            node.heard_chars = value
+            if node is not nodes[-1]:
+                # They never heard of the steps after it either.
+                for later in nodes[nodes.index(node) + 1:]:
+                    later.heard_chars = 0
+            break
+    tip = nodes[-1].id if nodes else last.parent_id
+    db.session.commit()
+    request_stop(reply_id)
+    if not working:
+        purge_removed(removed)
+    return tip
+
+
+def drop_speech(node_id):
+    """An interrupted reply whose sound was never finished keeps none of
+    it: its parts go, and the reply can be read aloud as any other later.
+    Called by the speech thread once it has stopped. updated_at stays: the
+    model reads it as the reply's time."""
+    from backend.utils.audio_storage import (
+        AUDIO_STORAGE_ROOT, delete_files, media_rel_path)
+    urls = [u for (u,) in db.session.query(TTSChunk.audio_url).filter_by(
+        node_id=node_id)]
+    TTSChunk.query.filter_by(node_id=node_id).delete(
+        synchronize_session=False)
+    quiet_update(node_id, tts_task_status=None, tts_task_id=None,
+                 tts_task_progress=0, audio_tts_url=None)
+    db.session.commit()
+    paths = []
+    for url in urls:
+        rel = media_rel_path(url)
+        if rel:
+            paths += [AUDIO_STORAGE_ROOT / rel,
+                      AUDIO_STORAGE_ROOT / (rel + ".enc")]
+    delete_files(paths)
+
+
+def quiet_update(node_id, **values):
+    """Set columns of a node without moving its updated_at, which the
+    model reads as the message's time: a later turn must send the same
+    bytes for it (prompt cache). The caller commits."""
+    db.session.execute(
+        update(Node).where(Node.id == node_id).values(
+            updated_at=Node.updated_at, **values)
+        .execution_options(synchronize_session=False))
+    cached = db.session.identity_map.get(
+        db.session.identity_key(Node, node_id))
+    if cached is not None:
+        db.session.expire(cached)
+
+
+# ── Entries ──────────────────────────────────────────────────────────────
+
+def _plain_words(text):
+    return " ".join((text or "").split())
+
+
+def replace_text(entry, text, dek=None):
+    """The person went on speaking: *entry* holds *text* now. Words that
+    are not in the new text are kept as an earlier version of the entry,
+    as an edit keeps them."""
+    from backend.utils.tokens import approximate_token_count
+    old = entry.get_content() or ""
+    if _plain_words(old) not in _plain_words(text):
+        version = NodeVersion(node_id=entry.id)
+        version.set_content(old)
+        db.session.add(version)
+    entry.set_content(text, dek=dek)
+    entry.token_count = approximate_token_count(text)
+    return old
+
+
+def alive_place(node_id, user_id):
+    """The node the next words go under when the page names *node_id*:
+
+    - that node, or for a reply its last step;
+    - its nearest living ancestor when it is gone (a reply that was
+      removed, an entry deleted in another window).
+
+    Only in the person's own thread. Returns (node or None, known):
+    *known* False when there is no such node of theirs, None with True
+    when nothing of the thread is left."""
+    from backend.utils.node_split import split_chain_tip
+    node = db.session.get(Node, node_id)
+    if node is None or node.human_owner_id != user_id:
+        return None, False
+    steps = 0
+    while node is not None and node.deleted_at is not None:
+        node = (db.session.get(Node, node.parent_id)
+                if node.parent_id is not None else None)
+        steps += 1
+        if node is not None and node.human_owner_id != user_id:
+            return None, True
+        if steps > 10_000:
+            return None, True
+    if node is None:
+        return None, True
+    if node.node_type == "llm":
+        nodes = reply_nodes(node.id, user_id)
+        return (nodes[-1] if nodes else node), True
+    return split_chain_tip(node) or node, True

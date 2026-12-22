@@ -1175,6 +1175,12 @@ class Node(db.Model):
     # like `content` (one DEK per generation); written without bumping
     # updated_at; cleared in the same commit that sets the final content.
     streaming_content = db.Column(db.Text, nullable=True)
+    # A live call (docs/LIVE-CALL.md): the person began to speak while this
+    # reply was being said, after they had heard this many characters of
+    # its text. Only the model is shown it, as one line at the nearest
+    # sentence end (utils/live_call_text.with_heard_line); it is in no
+    # text shown to the person and in no export. None: not interrupted.
+    heard_chars = db.Column(db.Integer, nullable=True)
 
     # Session kind of an agentic thread root: the UserPrompt.prompt_key
     # ('voice' / 'textmode') the prompt was attached under. Stamped by
@@ -2772,6 +2778,10 @@ class TTSChunk(db.Model):
     # makes only the rest (#526). Keyed with the app's secret, so it does
     # not stand for the text by itself. None: never reused.
     text_digest = db.Column(db.String(64), nullable=True)
+    # A live call's part only (docs/LIVE-CALL.md): what is said in it, so
+    # the page can show the sentence being spoken. Encrypted as the
+    # reply's text is, under the same data key. None everywhere else.
+    spoken_text = db.Column(db.Text, nullable=True)
 
     # Relationships
     node = db.relationship("Node", backref="tts_chunks")
