@@ -22,7 +22,8 @@ from backend.utils.live_call import (
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
     WAITING_FOR_RECORDING, call_entry, expect_recording, go_on_with,
-    new_entry, refusal, reply_under, start_reply, take_recording,
+    new_entry, recorded_before, recording_expected, refusal, reply_under,
+    start_reply, take_recording,
 )
 from backend.utils.request_size import (
     DEFAULT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, body_limit,
@@ -171,6 +172,12 @@ def secret():
     call = _call(_json())
     if call is None:
         return _say(CALL_OVER)
+    # AI usage set to None since the call began: nothing more is heard.
+    from backend.utils.llm_nodes import (
+        ai_usage_refused_response, voice_turn_refusal)
+    refused = voice_turn_refusal(_user())
+    if refused is not None:
+        return ai_usage_refused_response(refused)
     given, refused = _secret(call)
     return _say(refused or (given, 200))
 
@@ -233,7 +240,7 @@ def _turn(call, state, key, data, received):
     if entry is None:
         entry, refused = _write(
             call, user, text or WAITING_FOR_RECORDING, parent_id, replaces,
-            data.get("seconds"), len(text))
+            data.get("seconds"), len(text), recording)
         if refused is not None:
             return refused
         state.put(entry=entry.id, reply=None,
@@ -246,7 +253,8 @@ def _turn(call, state, key, data, received):
                   {"turn_received": received})
 
 
-def _write(call, user, text, parent_id, replaces, seconds, chars):
+def _write(call, user, text, parent_id, replaces, seconds, chars,
+           recording=False):
     """Save *text* as the turn's entry and commit: (entry, None), or
     (None, answer) for an id that is not the person's."""
     earlier = 0
@@ -262,7 +270,7 @@ def _write(call, user, text, parent_id, replaces, seconds, chars):
                       if gone.parent_id else None)
             entry = new_entry(call, user, text, parent)
         else:
-            entry, earlier = go_on_with(entry, call, user, text)
+            entry, earlier = go_on_with(entry, call, user, text, recording)
     else:
         parent = None
         if parent_id is not None:
@@ -361,7 +369,13 @@ def entry_audio(entry_id):
     waits for them (up to TRANSCRIPT_WAIT_SECONDS) and starts the reply,
     unless the form says ``reply=0`` (the call has ended):
     ``{entry_id, reply_id, text}``. 202 with ``reply_id`` null when the
-    transcript takes longer; it still reaches the entry."""
+    transcript takes longer; it still reaches the entry.
+
+    When the person went on with an entry whose words came from its
+    recording, the entry's recording comes again, from its beginning: it
+    replaces the first, and its words are joined with what the entry says
+    (live_call.heard_words)."""
+    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
     call = _call(request.form)
     if call is None:
         return _say(CALL_OVER)
@@ -378,9 +392,10 @@ def entry_audio(entry_id):
     if (request.content_length or 0) > MAX_AUDIO_BYTES:
         return jsonify({"error": "File too large"}), 413
     transcribe = request.args.get("transcribe") == "1"
-    if transcribe and entry.transcription_status is not None:
+    if (transcribe and entry.transcription_status is not None
+            and not recording_expected(CallState(call), entry_id)):
         # The same request once more: its transcript is on its way, or here.
-        return _with_transcript(call, entry_id)
+        return _with_transcript(call, entry_id, deadline)
     from backend.utils.recording_limits import finalized_upload_seconds
     seconds = []
     url = _save_audio_file(
@@ -394,13 +409,13 @@ def entry_audio(entry_id):
     call_reported(call)
     if not transcribe:
         return jsonify({"entry_id": entry_id})
-    refused = _transcribe(call, entry_id, url, file, seconds[0])
+    refused = _transcribe(call, entry_id, url, file, seconds[0], deadline)
     if refused is not None:
         return refused
-    return _with_transcript(call, entry_id)
+    return _with_transcript(call, entry_id, deadline)
 
 
-def _transcribe(call, entry_id, url, file, seconds):
+def _transcribe(call, entry_id, url, file, seconds, deadline):
     """Queue the entry's recording for the usual transcription, by the
     rules of a recording's end: also for an account that reached its limit
     meanwhile (live_call_turns.take_recording), not where AI may not read.
@@ -414,12 +429,24 @@ def _transcribe(call, entry_id, url, file, seconds):
     if not node_may_transcribe(entry):
         return (recording_refused_response(entry.ai_usage, _user())
                 or _say(NOT_FOUND))
+    # The entry's earlier recording, still being transcribed: one after the
+    # other, so that each finds the words of the one before.
+    if _transcript_status(call, entry_id, deadline) in IN_WORK:
+        return _still_transcribing(entry_id)
+    state = CallState(call)
+    if (recording_expected(state, entry_id)
+            and recorded_before(state, entry_id)):
+        from backend.utils.spend import spend_cap_response, user_is_capped
+        if user_is_capped(_user()):
+            response, status = spend_cap_response(_user())
+            return jsonify({**response.get_json(), "entry_id": entry_id,
+                            "reply_id": None}), status
     refused = too_many_uploads_response(current_user.id)
     if refused is not None:
         return refused
     try:
         with one_at_a_time(call.user_id):
-            if not take_recording(CallState(call), call, entry_id, seconds):
+            if not take_recording(state, call, entry_id, seconds):
                 return jsonify({
                     "error": "This recording can't be turned into text. "
                              "It is saved with your entry.",
@@ -428,33 +455,50 @@ def _transcribe(call, entry_id, url, file, seconds):
     except CallBusy:
         return _say(BUSY)
     quiet_update(entry_id, transcription_status="pending",
+                 transcription_error=None,
                  audio_pending_seconds=seconds,
                  upload_activity_at=datetime.utcnow())
     db.session.commit()
     path = str(AUDIO_STORAGE_ROOT / url.replace("/media/", "", 1))
-    task = transcribe_audio.delay(entry_id, path, file.filename)
+    task = transcribe_audio.delay(entry_id, path, file.filename,
+                                  keep_words=True)
     quiet_update(entry_id, transcription_task_id=getattr(task, "id", None))
     db.session.commit()
     return None
 
 
-def _with_transcript(call, entry_id):
-    """Wait for the entry's transcript, then start its reply."""
-    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
+IN_WORK = ("pending", "processing")
+
+
+def _transcript_status(call, entry_id, deadline):
+    """The state of the entry's transcription once it is no longer being
+    worked on, or as it is at *deadline*; "gone" without the entry."""
     while True:
         db.session.rollback()
         entry = call_entry(entry_id, call)
         if entry is None:
-            return _say(NOT_FOUND)
+            return "gone"
         status = entry.transcription_status
-        if status in ("completed", "failed"):
-            break
-        if time.monotonic() >= deadline:
-            return jsonify({"entry_id": entry_id, "reply_id": None,
-                            "code": "still_transcribing"}), 202
+        if status not in IN_WORK or time.monotonic() >= deadline:
+            return status
         time.sleep(0.25)
+
+
+def _still_transcribing(entry_id):
+    return jsonify({"entry_id": entry_id, "reply_id": None,
+                    "code": "still_transcribing"}), 202
+
+
+def _with_transcript(call, entry_id, deadline):
+    """Wait for the entry's transcript, then start its reply."""
+    status = _transcript_status(call, entry_id, deadline)
+    if status in IN_WORK:
+        return _still_transcribing(entry_id)
+    entry = call_entry(entry_id, call)
+    if entry is None:
+        return _say(NOT_FOUND)
     text = entry.get_content() or ""
-    if text.strip() in ("", WAITING_FOR_RECORDING):
+    if status == "failed" or text.strip() in ("", WAITING_FOR_RECORDING):
         return jsonify({"entry_id": entry_id, "reply_id": None,
                         "error": entry.transcription_error
                         or "Loore couldn't hear any words in this.",
@@ -468,6 +512,10 @@ def _with_transcript(call, entry_id):
             entry = call_entry(entry_id, call)
             if entry is None:
                 return _say(NOT_FOUND)
+            if recording_expected(state, entry_id):
+                # They went on meanwhile: the reply comes after that
+                # recording.
+                return _still_transcribing(entry_id)
             started = reply_under(entry, call)
             if started is not None:
                 body, code = {"entry_id": entry_id,

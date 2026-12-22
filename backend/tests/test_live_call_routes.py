@@ -203,6 +203,16 @@ class TestStart:
         assert response.status_code == 409
         assert response.get_json()["code"] == "approval_pending"
 
+    def test_none_after_ai_was_turned_off(self, call_app, alice):
+        call = _start(call_app, alice)
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        given = len(call_app.sent)
+        response = _client(call_app, alice).post(
+            "/api/call/secret", json={"call_id": call["call_id"]})
+        assert response.status_code == 403
+        assert len(call_app.sent) == given
+
     def _more(self, app, user, call):  # noqa: F811
         return _client(app, user).post(
             "/api/call/secret", json={"call_id": call["call_id"]})
@@ -730,21 +740,31 @@ class TestRecording:
 
     @pytest.fixture
     def transcription(self, monkeypatch):
-        """The usual transcription task, done at once."""
+        """The usual transcription task, done at once. ``said``: the
+        transcripts to come; None: the task has not ended yet."""
         import backend.tasks as tasks
         fake = MagicMock()
+        said = fake.transcribe_audio.delay.said = []
 
-        def transcribe(node_id, path, name):
-            node = _db.session.get(Node, node_id)
-            node.set_content("What I really said.")
-            node.transcription_status = "completed"
-            _db.session.commit()
+        def transcribe(node_id, path, name, keep_words=False):
+            assert keep_words, "what the entry says would be overwritten"
+            text = said.pop(0) if said else "What I really said."
+            if text is not None:
+                self._transcribed(node_id, text)
             return types.SimpleNamespace(id="t-1")
         fake.transcribe_audio.delay.side_effect = transcribe
         monkeypatch.setitem(__import__("sys").modules,
                             "backend.tasks.transcription", fake)
         monkeypatch.setattr(tasks, "transcription", fake, raising=False)
         return fake.transcribe_audio.delay
+
+    @staticmethod
+    def _transcribed(node_id, text):
+        """The end of the task (tasks/transcription, ``keep_words``)."""
+        node = _db.session.get(Node, node_id)
+        node.set_content(live_call.heard_words(node, text))
+        node.transcription_status = "completed"
+        _db.session.commit()
 
     @pytest.fixture
     def older_call(self, call_app, alice, monkeypatch):
@@ -773,6 +793,146 @@ class TestRecording:
                            "?transcribe=1").get_json()
         assert again["reply_id"] == body["reply_id"]
         assert transcription.call_count == 1
+
+    @pytest.mark.parametrize("second", [
+        # The page's: the entry's whole recording. One that leaves out
+        # what was said before. Only what is new.
+        "I was at the river this morning. The water was so low.",
+        "The water was so low."])
+    @pytest.mark.parametrize("sent", [
+        "", "I was at the river this morning."])
+    def test_they_went_on_while_the_live_words_were_still_missing(
+            self, call_app, alice, transcription, older_call, sent, second,
+            monkeypatch, tmp_path):
+        import backend.utils.recording_limits as limits
+        # 25 s, then the whole 45 s: within the minute the call has lasted.
+        lengths = [25.0, 45.0]
+        monkeypatch.setattr(limits, "finalized_upload_seconds",
+                            lambda p: lengths.pop(0))
+        transcription.said[:] = ["I was at the river this morning.", second]
+        first = _turn(call_app, alice, older_call, "",
+                      recording=True).get_json()
+        entry_id = first["entry_id"]
+        answered = self._post(call_app, alice, entry_id, older_call,
+                              "?transcribe=1").get_json()
+        # They go on before the voice, still without a connection.
+        gone_on = _turn(call_app, alice, older_call, sent, recording=True,
+                        replaces=entry_id).get_json()
+        assert gone_on == {"entry_id": entry_id, "reply_id": None}
+        response = _client(call_app, alice).post(
+            f"/api/call/entry/{entry_id}/audio?transcribe=1", data={
+                "call_id": older_call["call_id"],
+                "audio_file": (io.BytesIO(b"both"), "entry.wav")},
+            content_type="multipart/form-data")
+        body = response.get_json()
+        assert response.status_code == 200, body
+        assert transcription.call_count == 2
+        whole = "I was at the river this morning. The water was so low."
+        assert body["text"] == whole
+        entry = _db.session.get(Node, entry_id)
+        assert entry.get_content() == whole
+        assert (tmp_path / entry.audio_original_url[len("/media/"):]
+                ).read_bytes() == b"both"
+        # A new reply, to all of it.
+        assert body["reply_id"] and body["reply_id"] != answered["reply_id"]
+        assert [n.id for n in Node.query.filter_by(parent_id=entry_id,
+                                                   deleted_at=None)
+                ] == [body["reply_id"]]
+
+    def test_the_words_come_live_again(
+            self, call_app, alice, transcription, older_call):
+        """The page never got the recording's words (its request broke
+        off); the next turn is an ordinary one."""
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        transcription.said[:] = [None]
+        import backend.routes.call as call_routes
+        waits = call_routes.TRANSCRIPT_WAIT_SECONDS
+        call_routes.TRANSCRIPT_WAIT_SECONDS = 0
+        try:
+            waiting = self._post(call_app, alice, made["entry_id"],
+                                 older_call, "?transcribe=1")
+        finally:
+            call_routes.TRANSCRIPT_WAIT_SECONDS = waits
+        assert waiting.status_code == 202
+        entry, reply = _said(call_app, alice, older_call,
+                             "And then I went home.",
+                             replaces=made["entry_id"])
+        assert entry.id == made["entry_id"] and reply is not None
+        # The transcript arrives late: nothing sent since is lost.
+        self._transcribed(entry.id, "I was at the river.")
+        text = _db.session.get(Node, entry.id).get_content()
+        assert "And then I went home." in text
+        assert "I was at the river." in text
+
+    def test_one_transcript_after_the_other(
+            self, call_app, alice, transcription, older_call, monkeypatch):
+        """The first recording is still being transcribed when the longer
+        one comes: it is stored, and transcribed when that has ended."""
+        import backend.routes.call as call_routes
+        monkeypatch.setattr(call_routes, "TRANSCRIPT_WAIT_SECONDS", 0)
+        transcription.said[:] = [None, "One two three. Four five six."]
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        entry_id = made["entry_id"]
+        assert self._post(call_app, alice, entry_id, older_call,
+                          "?transcribe=1").status_code == 202
+        _turn(call_app, alice, older_call, "", recording=True,
+              replaces=entry_id)
+        again = self._post(call_app, alice, entry_id, older_call,
+                           "?transcribe=1")
+        assert again.status_code == 202
+        assert again.get_json()["code"] == "still_transcribing"
+        assert transcription.call_count == 1
+        self._transcribed(entry_id, "One two three.")
+        body = self._post(call_app, alice, entry_id, older_call,
+                          "?transcribe=1").get_json()
+        assert body["text"] == "One two three. Four five six."
+        assert body["reply_id"] and transcription.call_count == 2
+
+    def test_the_longer_recording_was_not_understood(
+            self, call_app, alice, transcription, older_call):
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        entry_id = made["entry_id"]
+        self._post(call_app, alice, entry_id, older_call, "?transcribe=1")
+        _turn(call_app, alice, older_call, "", recording=True,
+              replaces=entry_id)
+
+        def fails(node_id, path, name, keep_words=False):
+            node = _db.session.get(Node, node_id)
+            node.transcription_status = "failed"
+            node.transcription_error = "It didn't work."
+            _db.session.commit()
+            return types.SimpleNamespace(id="t-2")
+        transcription.side_effect = fails
+        response = self._post(call_app, alice, entry_id, older_call,
+                              "?transcribe=1")
+        # Said so, instead of an answer to the first half.
+        assert response.status_code == 422
+        assert response.get_json()["error"] == "It didn't work."
+        assert _db.session.get(Node, entry_id).get_content() == (
+            "What I really said.")
+
+    def test_a_longer_one_is_not_heard_at_the_limit(
+            self, call_app, alice, transcription, older_call, monkeypatch):
+        """What was transcribed once is paid again when it comes again:
+        only while the account may still spend."""
+        import backend.utils.spend as spend
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        entry_id = made["entry_id"]
+        self._post(call_app, alice, entry_id, older_call, "?transcribe=1")
+        _turn(call_app, alice, older_call, "", recording=True,
+              replaces=entry_id)
+        monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: True)
+        response = self._post(call_app, alice, entry_id, older_call,
+                              "?transcribe=1")
+        assert response.status_code == 402
+        assert response.get_json()["entry_id"] == entry_id
+        assert transcription.call_count == 1
+        assert _db.session.get(Node, entry_id).get_content() == (
+            "What I really said.")
 
     def test_only_where_the_turn_said_so(
             self, call_app, alice, transcription, older_call):

@@ -753,6 +753,25 @@ def replace_text(entry, text, dek=None):
     return old
 
 
+def heard_words(entry, transcript):
+    """The text of a call's *entry* now that its recording was transcribed
+    (tasks/transcription, ``keep_words``): *transcript* with what the
+    entry already says (live_call_text.joined_words). Words that were
+    heard differently are kept as an earlier version of the entry. The
+    caller holds the row and writes the text."""
+    from backend.utils.live_call_text import joined_words
+    from backend.utils.recording_ai_usage import PLACEHOLDER_CONTENTS
+    old = entry.get_content() or ""
+    if old in PLACEHOLDER_CONTENTS:
+        return (transcript or "").strip()
+    text = joined_words(old, transcript)
+    if _plain_words(old) not in _plain_words(text):
+        version = NodeVersion(node_id=entry.id)
+        version.set_content(old)
+        db.session.add(version)
+    return text
+
+
 def alive_place(node_id, user_id):
     """The node the next words go under when the page names *node_id*:
 

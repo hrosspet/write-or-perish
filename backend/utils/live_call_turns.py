@@ -161,12 +161,15 @@ def _replaceable_reply(entry, call):
     return False, None
 
 
-def go_on_with(entry, call, user, text):
+def go_on_with(entry, call, user, text, recording=False):
     """The person went on with *entry*: its reply is stopped and removed
     (only one this call started, with nothing under it), and the entry
     holds *text*. Returns (entry, its earlier length). Where the entry
     can't be gone on with any more, *text* is a new entry beside it: what
-    was said is never lost."""
+    was said is never lost.
+
+    Where words came from a recording, or will (*recording*), the page may
+    not know all of them, or none: what the entry says stays."""
     from backend.utils.node_deletion import lock_node
     entry_id, parent_id = entry.id, entry.parent_id
     free, reply_id = _replaceable_reply(entry, call)
@@ -177,6 +180,8 @@ def go_on_with(entry, call, user, text):
         if (locked is not None and locked.deleted_at is None
                 and _replaceable_reply(locked, call) == (True, None)):
             from backend.utils.node_split import split_node_into_chain
+            if recording or locked.transcription_status is not None:
+                text = _with_earlier_words(locked, text)
             old = replace_text(locked, text, dek=call_key(call))
             split_node_into_chain(locked)
             return locked, len(old)
@@ -186,6 +191,14 @@ def go_on_with(entry, call, user, text):
     parent = (alive_place(parent_id, user.id)[0]
               if parent_id is not None else None)
     return new_entry(call, user, text, parent), 0
+
+
+def _with_earlier_words(entry, text):
+    from backend.utils.live_call_text import joined_words
+    old = entry.get_content() or ""
+    return joined_words("" if old == WAITING_FOR_RECORDING else old,
+                        "" if text == WAITING_FOR_RECORDING else text
+                        ) or WAITING_FOR_RECORDING
 
 
 # ── The reply ────────────────────────────────────────────────────────────
@@ -280,26 +293,41 @@ def reply_under(entry, call):
 # ── An entry whose words come from its recording ─────────────────────────
 # What was recorded is transcribed also when the account reached its limit
 # meanwhile, as at the end of a recording (#341); so it is bounded another
-# way: once for each entry, only for an entry whose turn (or the call's
-# end) said that its live words were not usable, and all of a call's
-# recordings together are never longer than the call has lasted.
+# way: once for each turn (or the call's end) that said its live words
+# were not usable, and the recordings of a call's entries together are
+# never longer than the call has lasted. When the person went on, the
+# entry's recording comes again, longer: it counts once, at its longest,
+# and is transcribed again only while the account is not at its limit.
 
 def expect_recording(state, entry_id):
     """The turn said the words come from the recording of *entry_id*."""
     state.put(**{f"rec:{entry_id}": "expected"})
 
 
+def recording_expected(state, entry_id):
+    """A turn said so, and that recording was not transcribed yet."""
+    return state.get(f"rec:{entry_id}") == "expected"
+
+
+def recorded_before(state, entry_id):
+    """The seconds of the longest recording of *entry_id* that was
+    transcribed; 0 for none."""
+    return float(state.get(f"recsec:{entry_id}") or 0)
+
+
 def take_recording(state, call, entry_id, seconds, now=None):
     """Whether the recording of *entry_id*, *seconds* long, may be
-    transcribed; True once only."""
-    if state.get(f"rec:{entry_id}") != "expected":
+    transcribed; True once for each turn that said so."""
+    if not recording_expected(state, entry_id):
         return False
     now = now or datetime.utcnow()
-    before = float(state.get("recorded") or 0)
-    if before + seconds > (now - call.started).total_seconds():
+    known = recorded_before(state, entry_id)
+    total = float(state.get("recorded") or 0) + max(0.0, seconds - known)
+    if total > (now - call.started).total_seconds():
         logger.warning("Live call: the recording of entry %s is longer than "
                        "the call; not transcribed", entry_id)
         return False
     state.put(**{f"rec:{entry_id}": "taken",
-                 "recorded": round(before + seconds, 3)})
+                 f"recsec:{entry_id}": round(max(known, seconds), 3),
+                 "recorded": round(total, 3)})
     return True

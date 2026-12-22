@@ -7,7 +7,9 @@ database, no Redis.
 - ``with_heard_line``: what the model is told of an interrupted reply on
   every later turn.
 - ``silence_line`` and the call's note.
+- ``joined_words``: an entry's words and a later transcript of it.
 """
+import difflib
 import functools
 import os
 import re
@@ -37,6 +39,50 @@ def call_note():
     brackets as the mode notes are; the same bytes on every turn."""
     with open(_NOTE_PATH, encoding="utf-8") as f:
         return f"[Mode: Live call. {f.read().strip()}]"
+
+
+# INTRODUCED CONSTANTS (heuristics of joined_words). Two texts are the
+# same speech when at least half of the shorter one's words are found in
+# the other in runs of three or more (single words agree by chance). Then
+# a run of three words that only the earlier text has was said and not
+# heard this time.
+SAME_SPEECH_SHARE = 0.5
+SAME_SPEECH_RUN = 3
+LOST_RUN = 3
+
+
+def joined_words(before, heard):
+    """The words of an entry that already holds *before* and was then
+    transcribed (or sent) as *heard*: nothing said before disappears, and
+    everything is in the order it was said.
+
+    Usually *heard* is the whole entry so far, *before* and what came
+    after it: then it is the text, with the runs of words put back that
+    only *before* has (a transcript can leave a sentence out). When it is
+    other speech, it follows *before*."""
+    before, heard = (before or "").strip(), (heard or "").strip()
+    if not before or not heard:
+        return before or heard
+    old, new = (re.findall(r"\S+\s*", text) for text in (before, heard))
+    keys = [[re.sub(r"\W+", "", word).casefold() for word in words]
+            for words in (old, new)]
+    match = difflib.SequenceMatcher(None, *keys, autojunk=False)
+    shorter = min(len(old), len(new))
+    run = min(SAME_SPEECH_RUN, shorter)
+    same = sum(block.size for block in match.get_matching_blocks()
+               if block.size >= run)
+    if same < SAME_SPEECH_SHARE * shorter:
+        return f"{before} {heard}"
+    out = []
+    for _, i1, i2, j1, j2 in match.get_opcodes():
+        if (i2 - i1) - (j2 - j1) >= LOST_RUN:
+            if out and not out[-1][-1].isspace():
+                out[-1] += " "
+            out.extend(old[i1:i2])
+            if not out[-1][-1].isspace():
+                out[-1] += " "
+        out.extend(new[j1:j2])
+    return "".join(out).strip()
 
 
 _LATER_MARKER_RE = re.compile(r"[ \t]*\[listening\]", re.IGNORECASE)

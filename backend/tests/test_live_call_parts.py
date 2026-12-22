@@ -21,7 +21,7 @@ from backend.utils import encryption, live_call_reply, live_call_turns
 from backend.utils.live_call import Call
 from backend.utils.live_call_text import (
     HEARD_LINE, HEARD_LINE_AT_END, ListeningGate, call_note, heard_value,
-    nearest_sentence_end, with_heard_line, without_marker)
+    joined_words, nearest_sentence_end, with_heard_line, without_marker)
 
 TEXT = "One is here. Two follows it. Three ends."
 
@@ -87,6 +87,35 @@ class TestGate:
     def test_without_marker(self):
         assert without_marker("Go on. [Listening]") == "Go on."
         assert without_marker("I am listening.") == "I am listening."
+
+
+class TestJoinedWords:
+    BEFORE = "I was at the river this morning. It was cold."
+
+    @pytest.mark.parametrize("before, heard, text", [
+        ("", "Hello.\n", "Hello."), ("Hello.", "", "Hello."),
+        ("Hello.", "Hello.", "Hello."),
+        # The whole again, longer, and heard a little differently.
+        (BEFORE, "I was at the liver, this morning. It was cold. So low.",
+         "I was at the liver, this morning. It was cold. So low."),
+        # A first part cut off in a word.
+        ("I was at the riv", "I was at the river this morning.",
+         "I was at the river this morning."),
+        # A sentence that the transcript left out, in the middle, at the
+        # end, at the start.
+        (BEFORE + " The water was so low.",
+         "I was at the river this morning. The water was so low. Yes.",
+         BEFORE + " The water was so low. Yes."),
+        (BEFORE, "I was at the river this morning.", BEFORE),
+        (BEFORE + " The water was so low.", "The water was so low. Yes.",
+         BEFORE + " The water was so low. Yes."),
+        # Other speech: after what was said before.
+        (BEFORE, "The water was so low.", BEFORE + " The water was so low."),
+        (BEFORE, "It was it was it was.", BEFORE + " It was it was it was."),
+        ("Yes.", "No.", "Yes. No."),
+    ])
+    def test_nothing_said_before_disappears(self, before, heard, text):
+        assert joined_words(before, heard) == text
 
 
 def test_the_note_is_in_brackets_and_never_changes():
