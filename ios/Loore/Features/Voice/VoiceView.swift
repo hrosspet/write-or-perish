@@ -124,23 +124,29 @@ struct VoiceView: View {
         }
     }
 
-    /// The question over the record button: "What's on your mind?", or, opened
-    /// under the node that holds an uninvited person's first question (the web's
-    /// `questionAt`), that question.
-    static func prompt(question: FirstQuestion?, threadId: Int?) -> String {
+    /// The question over the record button: "What's on your mind?", or, under
+    /// the node that holds an uninvited person's first question (the web's
+    /// `questionAt`), nothing, since Loore says that one aloud first (Peter,
+    /// 2026-12-22: "the prompt shouldn't be in text in Voice mode"); in writing
+    /// only without its audio. `threadId` is the thread's newest message.
+    static func prompt(question: FirstQuestion?, threadId: Int?) -> String? {
         if let question, let node = question.nodeId, node == threadId, !question.text.isEmpty {
-            return question.text
+            return question.hasAudio ? nil : question.text
         }
-        return "What's on your mind?"
+        return CurrentUser.everydayQuestion
     }
 
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
-                .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
-                .foregroundStyle(LooreColor.textMuted)
-                .padding(.bottom, 40)
+            if let prompt = Self.prompt(question: app.user?.freePeriod?.question,
+                                        threadId: voice.threadParentId ?? routeThreadId) {
+                Text(prompt)
+                    .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .padding(.bottom, 40)
+                    .accessibilityIdentifier("voice.prompt")
+            }
             EcgView(active: recording && !voice.isPaused, showScanline: recording && !voice.isPaused,
                     dim: !recording)
                 .id(recording)

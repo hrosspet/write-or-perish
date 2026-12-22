@@ -25,8 +25,8 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     var source: String?
     /// For an uninvited person: the question Loore asks them first once
     /// their period runs, the server's words (one place for every client).
-    /// The app asks it on its own screen once the period runs
-    /// (FirstQuestionView), and on the welcome card (WelcomeView).
+    /// Home asks it (`CurrentUser.homeQuestion`), and the welcome card
+    /// (WelcomeView).
     var question: FirstQuestion?
 
     /// Before the start: the person's own letter (`/invitation/<code>`, the
@@ -82,31 +82,76 @@ struct FreePeriodState: Decodable, Equatable, Sendable {
     var uninvited: Bool { source == "signup" }
 
     /// An uninvited person whose period runs and whose question is still to
-    /// be shown (the web's `questionPending`): the question's screen comes
-    /// first (FirstQuestionView).
+    /// be asked (the web's `questionPending`): no thread was made for it yet.
     var questionPending: Bool { uninvited && state == "running" && question?.pending == true }
+
+    /// An uninvited person's question as a heading (the web's
+    /// `uninvitedQuestion`): its first sentence. The whole of it is Loore's
+    /// first message in the thread (Peter, 2026-12-22).
+    var questionHeading: String? {
+        guard uninvited, let question else { return nil }
+        return [question.lead ?? "", question.text]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+}
+
+extension CurrentUser {
+    static let everydayQuestion = "What's on your mind?"
+
+    /// Home's heading: an uninvited person's question until they have written
+    /// something, else the everyday one.
+    var homeQuestion: String {
+        guard hasOwnEntries == false, let heading = freePeriod?.questionHeading else { return Self.everydayQuestion }
+        return heading
+    }
+
+    /// Home's Voice and Text open the thread that asks an uninvited person
+    /// their first question (the web's `firstQuestionWaits`): their free period
+    /// runs, they have written nothing yet, the account allows AI, and the
+    /// question waits, or its thread was made and left unanswered (the server
+    /// opens that one again).
+    var firstQuestionWaits: Bool {
+        guard hasOwnEntries == false, !AccountAI.off(defaultAIUsage), let freePeriod, freePeriod.uninvited, freePeriod.state == "running",
+              let question = freePeriod.question, !question.text.isEmpty else { return false }
+        return question.pending || question.nodeId != nil
+    }
+
+    /// Loore asks whether to fill the account from the person's public tweets,
+    /// or brings them in after a Yes (A.202).
+    var asksOrFillsFromTweets: Bool { startingPoint?.keepsWaiting == true || prefillOffer?.asks == true }
+
+    /// Something comes between the start and Home (the web's `stepBeforeHome`):
+    /// Loore looks for the person's tweets, asks about them, or brings them in.
+    /// Not once they have written something: a later Yes on Account holds nobody up.
+    var stepBeforeHome: Bool {
+        freePeriod?.questionPending == true && hasOwnEntries != true
+            && (asksOrFillsFromTweets || prefillOffer?.checking == true)
+    }
 }
 
 /// `free_period.question`: the question Loore asks an uninvited person first,
-/// once their period runs, as the web's `/first-reflection` page asks it.
+/// once their period runs.
 struct FirstQuestion: Decodable, Equatable, Sendable {
     var text: String
+    /// Its first sentence, Home's heading; nil from older servers.
+    var lead: String?
     /// The one audio file made for everyone, or nil while it is not there.
     var audio: String?
-    /// The node that holds it once the person answered it (Voice under it
-    /// shows it in place of its everyday question).
+    /// The node that holds it once its thread was made.
     var nodeId: Int?
-    /// Still to be shown: the period runs, AI is allowed on the account, and
-    /// the person has neither answered it nor skipped it (the server's word).
+    /// Still to be asked: the period runs, AI is allowed on the account, and
+    /// no thread was made for it (the server's word).
     var pending: Bool
 
     enum CodingKeys: String, CodingKey {
-        case text, audio, pending
+        case text, lead, audio, pending
         case nodeId = "node_id"
     }
 
-    init(text: String, audio: String? = nil, nodeId: Int? = nil, pending: Bool = false) {
+    init(text: String, lead: String? = nil, audio: String? = nil, nodeId: Int? = nil, pending: Bool = false) {
         self.text = text
+        self.lead = lead
         self.audio = audio
         self.nodeId = nodeId
         self.pending = pending
@@ -115,6 +160,7 @@ struct FirstQuestion: Decodable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = c.tolerant(.text, default: "")
+        lead = c.tolerant(.lead)
         audio = c.tolerant(.audio)
         nodeId = c.flexibleInt(.nodeId)
         pending = c.tolerant(.pending, default: false)
@@ -124,20 +170,31 @@ struct FirstQuestion: Decodable, Equatable, Sendable {
 }
 
 /// `POST /api/free-period/reflection` → `{created, reflection_node_id,
-/// question_node_id, mode, open, free_period}`, and the dismissal's
-/// `{free_period}`.
-struct FirstQuestionAnswer: Decodable, Sendable {
+/// question_node_id, mode, open: {text, voice}, free_period}`.
+struct FirstQuestionThread: Decodable, Sendable {
     var questionNodeId: Int?
+    /// Where the thread opens, as web paths, per mode.
+    var textPath: String?
+    var voicePath: String?
     var freePeriod: FreePeriodState?
 
     enum CodingKeys: String, CodingKey {
+        case open
         case questionNodeId = "question_node_id"
         case freePeriod = "free_period"
+    }
+
+    private struct Paths: Decodable, Sendable {
+        var text: String?
+        var voice: String?
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         questionNodeId = c.flexibleInt(.questionNodeId)
+        let paths: Paths? = c.tolerant(.open)
+        textPath = paths?.text
+        voicePath = paths?.voice
         freePeriod = c.tolerant(.freePeriod)
     }
 }
@@ -220,6 +277,10 @@ enum FreePeriodText {
         + "it offers a subscription. Nothing is charged unless you choose it then."
 
     static func startLabel(days: Int) -> String { "Start the \(days) days" }
+    /// The button, while a press is answered too.
+    static func startButton(days: Int, starting: Bool) -> String {
+        starting ? "Starting…" : startLabel(days: days)
+    }
     static let notNowLabel = "Not now"
     static let today = "Today"
     static let notNowNote = "\"Not now\" keeps you here. Your first reflection continues at the link in "
@@ -361,20 +422,16 @@ enum FreePeriodText {
     }
 }
 
-/// The question's screen (FirstQuestionView): the web's `FirstReflectionPage`
-/// words (`utils/freePeriod.js`), the same on both.
+/// The words of opening the first question's thread from Home (the web's
+/// `utils/freePeriod.js`).
 enum FirstQuestionText {
-    static let eyebrow = "Your first reflection"
-    static let listen = "Listen to the question"
-    static let stopListening = "Stop"
-    static let answerByVoice = "Answer by voice"
-    static let answerInText = "Answer in text"
-    static let privateNote = "It is private unless you share it."
-    static let notNow = "Not now"
-    static let account = "Account"
     static let openFailed = "Couldn't open your first reflection. Please try again."
 
-    static var all: [String] {
-        [eyebrow, listen, stopListening, answerByVoice, answerInText, privateNote, notNow, account, openFailed]
+    /// The server's sentence for a refusal (No AI, say), else the app's own.
+    static func refusal(_ error: Error) -> String {
+        if let apiError = error as? APIError, let said = apiError.serverMessage, !said.isEmpty {
+            return said
+        }
+        return openFailed
     }
 }

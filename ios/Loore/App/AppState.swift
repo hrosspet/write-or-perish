@@ -553,31 +553,47 @@ final class AppState {
         await loadUser()
     }
 
-    /// An uninvited person answers the question Loore prepares for them, once
-    /// their period runs (the web's `/first-reflection`): `POST
-    /// /api/free-period/reflection` with `{mode}` makes the thread, with the
-    /// question as Loore's first message and no model call, and the app opens
-    /// it on its own screens: Voice at the record button under the question,
-    /// or the thread with its reply form. Throws a refusal (No AI, the period
-    /// not running) for the screen to say.
-    func answerFirstQuestion(byVoice: Bool) async throws {
+    /// Home's Voice and Text for an uninvited person who has written nothing
+    /// (web `hooks/useFirstQuestion.js`): `POST /api/free-period/reflection`
+    /// with `{mode}` makes the thread whose first message is the question
+    /// Loore prepares for them, with no model call, or finds the one made
+    /// before, and the app opens it where the server says: Voice plays the
+    /// question as any reply and then waits at the record button (without its
+    /// audio, at the record button at once), Text is the thread with its reply
+    /// form. Throws a refusal (No AI, the period not running) for Home to say.
+    func openFirstQuestion(byVoice: Bool) async throws {
         let mode = byVoice ? "voice" : "text"
-        let answer: FirstQuestionAnswer = try await api.post(
+        let thread: FirstQuestionThread = try await api.post(
             APIPath.freePeriodReflection, json: .object(["mode": .string(mode)]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
-        guard let node = answer.questionNodeId else { return }
-        open(byVoice ? .voice(parentId: node, resumeLLMId: nil) : .thread(id: node, awaitLLM: nil))
+        if let freePeriod = thread.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+        if let path = byVoice ? thread.voicePath : thread.textPath,
+           let route = AppRoute.parse(path, environment: environment) {
+            open(route)
+        } else if let node = thread.questionNodeId {
+            open(.thread(id: node, awaitLLM: nil))
+        }
     }
 
-    /// The question's "Not now": `POST /api/free-period/question/dismiss`; it
-    /// is not shown again, and the app opens.
-    func skipFirstQuestion() async throws {
-        let answer: FirstQuestionAnswer = try await api.post(
-            APIPath.freePeriodQuestionDismiss, json: .object([:]))
-        if let freePeriod = answer.freePeriod { user?.freePeriod = freePeriod } else { await loadUser() }
+    /// The person just wrote an entry (Voice or Text): Home no longer asks an
+    /// uninvited person their first question (web `markHasOwnEntries`). Set
+    /// here rather than read from the server again.
+    func markHasOwnEntries() {
+        if user?.hasOwnEntries == false { user?.hasOwnEntries = true }
     }
 
-    /// First letters (#849): the dialog's "Start the N days",
+    /// Home is the one an uninvited person lands on right after the start (the
+    /// web's `AFTER_START`): the empty-account notice does not open over it.
+    private var homeAfterStart = false
+
+    func landsOnHomeAfterStart() { homeAfterStart = true }
+
+    /// Whether this Home is that one, asked once; the next visit is an ordinary one.
+    func takeHomeAfterStart() -> Bool {
+        defer { homeAfterStart = false }
+        return homeAfterStart
+    }
+
+    /// First letters (#849): "Start the N days", in the dialog or on the screen,
     /// `POST /api/free-period/start` with a JSON body, then the user read again,
     /// so `RootView` opens the app. A 409 (no period to start: closed, ended,
     /// or access of the account's own) reads the user again too, which shows
@@ -588,6 +604,8 @@ final class AppState {
         } catch let error as APIError where error.status == 409 {
             log.info("free period start refused: \(error.code ?? "", privacy: .public)")
         }
+        // Before the user is read again: Home shows with it.
+        if user?.freePeriod?.uninvited == true { landsOnHomeAfterStart() }
         await loadUser()
     }
 
@@ -812,6 +830,7 @@ final class AppState {
         gleanWaitingTask = nil
         gleanWaiting = nil
         pendingLandingPath = nil
+        homeAfterStart = false
         router.reset()
         toasts.clear()
         nodeTitles.reset()

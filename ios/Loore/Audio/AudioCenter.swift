@@ -23,8 +23,6 @@ final class AudioCenter {
     /// A refused Voice turn's sentence (#651): its clip, else the device's speech.
     @ObservationIgnored let refusalVoice = RefusalVoice()
     @ObservationIgnored private let refusalClips = ClipSpeaker()
-    /// An uninvited person's first question, as its one file (Peter, 2026-12-11).
-    @ObservationIgnored private let questionClip = ClipSpeaker()
 
     /// The Voice screen is on screen (the mini-player hides there).
     var voiceScreenVisible = false
@@ -182,6 +180,7 @@ final class AudioCenter {
         // Account's Glean switch, read live: Glean off takes the button away.
         controller.userGleans = { [weak self] in self?.app?.capabilities.gleanEnabled ?? false }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
+        controller.onEntrySaved = { [weak self] in self?.app?.markHasOwnEntries() }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
             guard let model = self?.makeVoiceApprovals() else { return }
@@ -692,21 +691,6 @@ extension AudioCenter: VoiceAudio {
               !data.isEmpty else { return nil }
         return data
     }
-
-    /// Plays the question an uninvited person's first reflection opens with
-    /// (`GET /api/free-period/question.mp3`, one file made once for everyone);
-    /// false when it could not be fetched or played. Never asks for speech.
-    func playFirstQuestion() async -> Bool {
-        guard let api = app?.api else { return false }
-        var request = APIRequest(.get, APIPath.freePeriodQuestionAudio)
-        request.timeout = 20
-        guard let (data, http) = try? await api.data(for: request), http.statusCode == 200,
-              !data.isEmpty else { return false }
-        session.activateForPlayback()
-        return await questionClip.play(data)
-    }
-
-    func stopFirstQuestion() { questionClip.stop() }
 
     func playInterruptionAlert() { sounds.playInterruptionAlert() }
     func playLongRecordingWarning() { sounds.playLongRecordingWarning() }

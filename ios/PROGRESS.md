@@ -1958,3 +1958,26 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source` "signup"), as on the web:
+
+- **One press starts the free days.** The start screen's "Start the 14 days" sends `POST /api/free-period/start` itself
+  ("Starting…" and disabled meanwhile; a failure is said under it), without the dialog again. The dialog stays where it
+  opens by itself (`FreePeriodView`).
+- **After the start the usual Home shows.** While the person has written nothing (`has_own_entries` false) its heading
+  is the question's first sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and Voice and Text, or
+  the Reflect card in the chosen way, open the thread that holds the question (`CurrentUser.firstQuestionWaits`,
+  `AppState.openFirstQuestion`: `POST /api/free-period/reflection`, then the server's `open` path). The same when that
+  thread was made and left unanswered; not with the account's AI usage at None. Glean and Share stay as they are. A
+  failure is said under the cards. An entry sent from any form, or a Voice turn, ends it without reading the user again
+  (`AppState.markHasOwnEntries`). `FirstQuestionView`, its Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home (`StepBeforeHomeView`,
+  `CurrentUser.stepBeforeHome`), not for a person who has already written something. What the wait left to say stands
+  above Home's greeting. The empty-account notice does not open over the Home right after the start, but at the next
+  visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio the text shows (`VoiceView.prompt`).
+- Tests: `FreePeriodTests`, `StartingPointTests`, `VoiceTurnTests`.

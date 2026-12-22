@@ -550,7 +550,7 @@ final class StartingPointTests: StubbedAppTestCase {
         XCTAssertTrue(model.waitEnded)
         XCTAssertTrue(calls.contains("GET /api/dashboard/"))
         XCTAssertEqual(app.router.workspace, .todo, "no profile opens")
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Your starting point is still being prepared. It will appear when it is ready.")
         XCTAssertEqual(StartingPointModel.text("preparing", kind: "bundle", inFlow: true),
                        "Your public tweets and the profile drafted from them are on their way into your Loore. "
@@ -567,19 +567,19 @@ final class StartingPointTests: StubbedAppTestCase {
     }
 
     /// A.202 review: a check that has not answered within the limit lets the
-    /// person on; a Yes that found nothing says so above the question.
+    /// person on; a Yes that found nothing says so on Home.
     func testAfterTheWaitTheLineThatFits() throws {
         try signIn(["prefill_consent": "yes",
                     "starting_point": ["status": "checking", "waited_out": true]])
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Your starting point is still being prepared. It will appear when it is ready.")
         XCTAssertFalse(app.user?.startingPoint?.keepsWaiting == true)
         try signIn(["prefill_consent": "yes", "prefill_refused": "nothing_found"])
-        XCTAssertEqual(PrefillText.afterWait(app.user?.startingPoint, user: app.user),
+        XCTAssertEqual(PrefillText.afterWait(app.user),
                        "Loore did not find your tweets in the Community Archive. To bring them in, upload your "
                        + "X archive on the Import page.")
         try signIn(["prefill_consent": "no", "prefill_refused": "nothing_found"])
-        XCTAssertNil(PrefillText.afterWait(app.user?.startingPoint, user: app.user))
+        XCTAssertNil(PrefillText.afterWait(app.user))
     }
 
     /// A.202 review: the notice is shown once on this phone too.
@@ -628,7 +628,7 @@ final class StartingPointTests: StubbedAppTestCase {
     /// and goes to Home. The user the app held still said the account was
     /// empty; Home reads it again and shows nothing.
     func testAfterTheFirstAnswerAndAReplyHomeSaysNothing() async throws {
-        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true,
+        try signIn(["approved": true, "terms_up_to_date": true, "empty_account_notice": true, "has_own_entries": false,
                     "free_period": ["state": "running", "days": 14, "source": "signup",
                                     "question": ["text": "Q?", "pending": true]]])
         StubURLProtocol.install { request in
@@ -646,13 +646,16 @@ final class StartingPointTests: StubbedAppTestCase {
                 return .json(404, #"{"error":"No draft"}"#)
             }
         }
-        try await app.answerFirstQuestion(byVoice: false)
+        try await app.openFirstQuestion(byVoice: false)
         XCTAssertTrue(app.user?.emptyAccountNotice == true, "the app still holds the old answer")
+        XCTAssertTrue(app.user?.firstQuestionWaits == true)
         let reply = NodeFormModel(config: NodeFormConfig(parentId: 12), app: app, defaults: defaults)
         await reply.start()
         reply.content = "My first answer."
         await reply.submit()
         XCTAssertTrue(calls.contains("POST /api/nodes/"))
+        XCTAssertFalse(app.user?.firstQuestionWaits ?? true, "answered: Home's cards open as always")
+        XCTAssertEqual(app.user?.homeQuestion, "What's on your mind?")
         let shown = await EmptyAccountNotice.shows(app, defaults: defaults)
         XCTAssertFalse(shown, "Home: no notice")
         XCTAssertFalse(EmptyAccountNotice.seenHere(5, defaults: defaults))

@@ -91,6 +91,8 @@ final class VoiceTurnController {
     /// The gleaning finished, failed, or its wait gave up: the owner opens it in
     /// text mode (the thread page shows either and keeps watching). Never played.
     @ObservationIgnored var onGleaningReady: ((Int) -> Void)?
+    /// The server saved a recording as an entry, whatever becomes of its reply.
+    @ObservationIgnored var onEntrySaved: (() -> Void)?
     @ObservationIgnored private var gleanTask: Task<Void, Never>?
     /// The glean wait's limits, counted only while the app is active: a locked
     /// phone suspends the app after a lock-screen Glean, and that time must not
@@ -1553,6 +1555,7 @@ final class VoiceTurnController {
         hasRecordedMessage = true
         gleanAnchor = nil
         audio.refreshNowPlaying()
+        onEntrySaved?()
     }
 
     private func resetGlean(session: Bool) {

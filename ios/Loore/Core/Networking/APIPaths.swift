@@ -34,13 +34,9 @@ enum APIPath {
     static let termsAccept = "/api/terms/accept"
     /// First letters (#849): the dialog's Start of the free period.
     static let freePeriodStart = "/api/free-period/start"
-    /// An uninvited person's first question as audio: one file made once for
-    /// everyone (404 while it is not there).
-    static let freePeriodQuestionAudio = "/api/free-period/question.mp3"
-    /// Answering that question (`{mode}`): the thread made with the question
-    /// as Loore's first message, no model call. Skipping it for good.
+    /// An uninvited person's first question (`{mode}`): the thread made with
+    /// it as Loore's first message, no model call, or opened again.
     static let freePeriodReflection = "/api/free-period/reflection"
-    static let freePeriodQuestionDismiss = "/api/free-period/question/dismiss"
     /// The period and the first reflection (its letter's path, its limit).
     static let freePeriod = "/api/free-period"
     static let health = "/api/health"
