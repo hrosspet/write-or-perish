@@ -1102,7 +1102,7 @@ function VoiceSession({
             color: 'var(--text-muted)',
             lineHeight: 1.6,
             margin: '0 0 40px 0',
-            maxWidth: '420px',
+            maxWidth: '560px',
             textAlign: 'center',
           }}>
             {gleanLine(gleanSource)}
