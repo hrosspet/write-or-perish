@@ -12,8 +12,14 @@
   background: radial-gradient(ellipse at 50% 40%, rgba(196, 149, 106, 0.06) 0%, transparent 70%);
   text-align: center;
 }
+/* Written out: the build shortens "flex: 1 1 0" to "flex: 1 1", whose 0% counts
+   as the content's height here, and the sound would move with every line. */
 .call-words,
-.call-below { flex: 1 1 0; }
+.call-below {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+}
 
 /* What is said. */
 .call-words {
