@@ -24,7 +24,7 @@ The server's share, measured the same day through its own routes (local, no key 
 |---|---|---|
 | five turns of a new call | 1.75, 1.32, 1.27, 1.64, 1.82 s | 3.49, 2.79, 2.76, 2.84, 4.33 s |
 
-The medians: 2.8 s to the first part, of it the model 1.4 s to its first words, the end of the first sentence 0.25 s, the speech model 1.3 s, and everything Loore does itself 0.2 s (medians of single stages do not add up to the whole). The last turn's first two sentences had 169 characters (the first alone was too short to be a part): the time to make the speech grows with the length of the part.
+The medians: 2.8 s to the first part, of it the model 1.4 s to its first words, the end of the first sentence 0.25 s, the speech model 1.3 s, and everything Loore does itself 0.2 s (medians of single stages do not add up to the whole). The last turn's first two sentences had 169 characters (the first alone was too short to be a part): the time to make the speech grows with the length of the part. Since then a long first sentence is cut at a clause (the rule is under "Server"). The same five sentences made into speech whole and up to the clause: 1.54 and 0.96 s (medians, one try each). Three more turns with it: 2.10, 1.43, 1.13 s to the first words and 4.08, 3.13, 2.89 s to the first part; two of them were cut at a clause (67 and 101 characters). Three turns are too few to say how much a call gains.
 
 ## The rules of the conversation
 
