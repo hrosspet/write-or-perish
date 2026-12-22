@@ -497,10 +497,7 @@ private fun ReplyActions(
         val readModel by model.readModel.collectAsState()
         val user by models.app.user.collectAsState()
         Row(Modifier.padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            LooreButton(
-                model.readLabel, model::gleanHere, kind = ButtonKind.PRIMARY, enabled = !readLoading,
-                modifier = Modifier.semantics { contentDescription = model.readTitle }.testTag("thread.glean"),
-            )
+            ThreadGleanButton(model, models.app, enabled = !readLoading)
             ModelPickerButton(
                 catalog = models.modelCatalog,
                 nodeId = model.gleanTarget,

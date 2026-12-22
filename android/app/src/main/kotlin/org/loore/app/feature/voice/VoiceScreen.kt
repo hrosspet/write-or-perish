@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,10 +35,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -66,7 +63,7 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.listen.Glyphs
-import org.loore.app.feature.thread.GleanSourceMenu
+import org.loore.app.feature.thread.GleanSourceArrow
 import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
@@ -583,39 +580,12 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
             if (gleaning) CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 1.5.dp)
             Text(if (gleaning) "Gleaning" else state.gleanLabel, style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent)
         }
-        if (several) GleanSourceArrow(state, model, enabled)
-    }
-}
-
-/** The Glean button's arrow and its list of sources. Choosing one starts nothing. */
-@Composable
-private fun GleanSourceArrow(state: VoiceScreenState, model: VoiceScreenModel, enabled: Boolean) {
-    val c = Loore.colors
-    var open by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.refreshGleanWaiting() }
-    LaunchedEffect(enabled) { if (!enabled) open = false }
-    val name = state.gleanSources.firstOrNull { it.key == state.gleanSource }?.name.orEmpty()
-    Box(
-        Modifier
-            .width(48.dp)
-            .fillMaxHeight()
-            .clickable(enabled = enabled, role = Role.DropdownList) {
-                open = true
-                model.refreshGleanWaiting()
-            }
-            .semantics { contentDescription = "Glean source: $name" }
-            .testTag("voice.gleanSource"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("▾", style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent, modifier = Modifier.clearAndSetSemantics {})
-        GleanSourceMenu(
-            open, state.gleanSources, state.gleanSource, state.gleanWaiting,
-            onDismiss = { open = false },
-            onChoose = {
-                model.chooseGleanSource(it)
-                open = false
-            },
-        )
+        if (several) {
+            GleanSourceArrow(
+                state.gleanSources, state.gleanSource, state.gleanWaiting, enabled,
+                model::refreshGleanWaiting, model::chooseGleanSource, Modifier.width(48.dp).testTag("voice.gleanSource"),
+            )
+        }
     }
 }
 

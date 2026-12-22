@@ -1935,13 +1935,14 @@ Home are unchanged. Tests: core `VoiceScreenModelTest`.
 
 Voice's Glean button chooses its source (the same day; web `GleanSourceCell`
 on the Voice page): with more than one source an arrow at the button's right
-end opens the list of them with what is waiting in each (`GleanSourceMenu`,
+end opens the list of them with what is waiting in each (`GleanSourceArrow`,
 `AppState.gleanWaiting`). A choice is saved with `AppState.setGleanSource` and
 starts nothing; the name gleans. The two parts are off together while Loore's
 reply is awaited, a glean runs or the phone is offline. With one source:
-"Glean", no arrow. The thread screen's Glean has no such arrow yet
-(`ThreadModel.chooseGleanSource` waits for it); the iPhone's and the web's
-have. Tests: core `VoiceScreenModelTest`, app `VoiceScreenTest`.
+"Glean", no arrow. The Glean button of a thread has the same arrow
+(`ThreadGleanButton`): it starts on the thread's own source, and a choice goes
+through `ThreadModel.chooseGleanSource`. Tests: core `VoiceScreenModelTest`,
+app `VoiceScreenTest`, `ThreadGleanSourceTest`.
 
 ## Differences from the iPhone app
 
