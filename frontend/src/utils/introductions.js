@@ -122,6 +122,7 @@ export const TEXT = {
   page: 'A page they can open',
   pageText: 'Your message, what could happen, and their posts it rests on, on one page. Only people with the link can open it. They can answer there without an account, or ask never to be suggested again.',
   yourName: "Your name, as they'll see it",
+  yourNameHint: (username) => `The page also shows your name on Loore, ${username}.`,
   forThem: 'What could happen, told to them',
   preview: 'See it as they will',
   makePage: 'Make the page',
@@ -134,6 +135,7 @@ export const TEXT = {
 
   // The other person's page
   wrote: (sender) => `${sender} wrote to you`,
+  onLoore: (username) => `${username} on Loore`,
   restsOn: 'What this rests on',
   restsOnText: 'You said this in public. The rest is a guess.',
   yes: "Yes, I'd like that",

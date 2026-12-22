@@ -80,7 +80,7 @@ export default function Letter({
   letter, onAnswer, titleId,
 }) {
   const sender = nameOf(letter.sender);
-  const handle = letter.sender && letter.sender.handle;
+  const { handle, username } = letter.sender || {};
   const { own } = letter;
   const thanksRef = useRef(null);
   const [justNow, setJustNow] = useState(false);
@@ -105,6 +105,11 @@ export default function Letter({
               {' '}
               <a className="intro-link" href={xUrl(handle)} target="_blank" rel="noopener noreferrer">@{handle}</a>
             </>
+          )}
+          {/* The name is the sender's to choose, so the account's stands
+              with it: nobody can pose as somebody else. */}
+          {username && username !== sender && (
+            <span className="intro-letter-account">{TEXT.onLoore(username)}</span>
           )}
         </p>
       </div>

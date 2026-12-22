@@ -30,7 +30,7 @@ export function overview(rest = {}) {
     pool: { people: 1228 },
     lines: { state: 'none', error: null, lines: [] },
     search: null, can_search: true, next_search_at: null, refusal: null,
-    introductions: [], sender: { name: 'Marek Oduya', handle: 'marek_records' }, ...rest,
+    introductions: [], sender: { name: 'marek_o', username: 'marek_o', handle: 'marek_records' }, ...rest,
   };
 }
 

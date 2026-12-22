@@ -81,6 +81,7 @@ export default function WriteToThem({
   };
   const empty = !message.trim();
   const nameless = !name.trim();
+  const username = sender && sender.username;
 
   return (
     <div className="intro-writing intro-spread">
@@ -115,7 +116,9 @@ export default function WriteToThem({
         <p className="intro-text">{TEXT.pageText}</p>
         <label className="intro-label" htmlFor={`intro-name-${id}`}>{TEXT.yourName}</label>
         <input id={`intro-name-${id}`} type="text" className="intro-field intro-field-short" value={name}
-          maxLength={MAX_NAME_CHARS} autoComplete="name" onChange={(e) => setName(e.target.value)} />
+          maxLength={MAX_NAME_CHARS} autoComplete="name" onChange={(e) => setName(e.target.value)}
+          aria-describedby={username ? `intro-name-hint-${id}` : undefined} />
+        {username && <p id={`intro-name-hint-${id}`} className="intro-note">{TEXT.yourNameHint(username)}</p>}
         <label className="intro-label" htmlFor={`intro-for-them-${id}`}>{TEXT.forThem}</label>
         <GrowingText id={`intro-for-them-${id}`} rows={4} value={forThem} disabled={drafting}
           maxLength={MAX_MESSAGE_CHARS}

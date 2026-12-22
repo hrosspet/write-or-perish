@@ -403,7 +403,7 @@ describe('writing to them', () => {
     await openOne({ message: DRAFT });
     api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: PAGE }) });
     await click(TEXT.makePage);
-    expect(api.post).toHaveBeenCalledWith('/introductions/1/page', { message: 'Dear 1', for_them: 'You would listen.', name: 'Marek Oduya' });
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/page', { message: 'Dear 1', for_them: 'You would listen.', name: 'marek_o' });
     expect(screen.getByRole('link', { name: 'loore.test/introduction/abc' })).toHaveAttribute('href', PAGE.url);
     expect(screen.getByText(TEXT.notTold)).toBeInTheDocument();
     expect(button(TEXT.copyLink)).toBeInTheDocument();
@@ -420,10 +420,12 @@ describe('writing to them', () => {
   test('the name they will see: the page\'s, else the sender\'s; changed, it is in the preview and the page', async () => {
     const name = () => screen.getByRole('textbox', { name: TEXT.yourName });
     const { unmount } = await openOne({ message: DRAFT });
-    expect(name()).toHaveValue('Marek Oduya');
+    expect(name()).toHaveValue('marek_o');
+    expect(name()).toHaveAccessibleDescription('The page also shows your name on Loore, marek_o.');
     type(name(), ' Marek ');
     await click(TEXT.preview);
     expect(screen.getByRole('dialog', { name: 'Marek wrote to you' })).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByText('marek_o on Loore')).toBeInTheDocument();
     await click(OWN.close);
     api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: { ...PAGE, name: 'Marek' } }) });
     await click(TEXT.makePage);
@@ -448,7 +450,7 @@ describe('writing to them', () => {
   test('"See it as they will" shows their page, without anything to answer', async () => {
     await openOne({ message: DRAFT });
     await click(TEXT.preview);
-    const preview = within(screen.getByRole('dialog', { name: 'Marek Oduya wrote to you' }));
+    const preview = within(screen.getByRole('dialog', { name: 'marek_o wrote to you' }));
     expect(preview.getByText('Dear 1')).toBeInTheDocument();
     expect(preview.getByText('Post 1')).toBeInTheDocument();
     expect(preview.getByText(TEXT.ownPage)).toBeInTheDocument();

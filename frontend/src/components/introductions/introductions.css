@@ -423,6 +423,7 @@
 .intro-writing > div > h3 + * { margin-top: 0; }
 .intro-writing .intro-label { margin-bottom: 0; }
 .intro-writing .intro-label + .intro-field { margin-top: 0.45rem; }
+.intro-writing .intro-field-short + .intro-note { margin-top: 0.45rem; }
 .intro-page-url { font-size: 0.98rem; color: var(--text-primary); }
 .intro-page-made .intro-note { margin-top: 0.35rem; }
 
@@ -498,6 +499,14 @@
 .intro-letter-message > p + p { margin-top: 0.85em; }
 .intro-letter-message > .intro-letter-from { margin-top: 1.4em; }
 .intro-letter-from .intro-link { font-family: var(--sans); font-weight: 300; font-size: 0.8em; color: var(--intro-quiet); }
+.intro-letter-account {
+  display: block;
+  margin-top: 0.15em;
+  font-family: var(--sans);
+  font-weight: 300;
+  font-size: 0.8em;
+  color: var(--intro-quiet);
+}
 .intro-letter .intro-passage { margin-top: 3.2rem; }
 .intro-letter .intro-passage .intro-posts + .intro-text { margin-top: 1.4rem; }
 .intro-letter .intro-text p + p { margin-top: 0.8em; }

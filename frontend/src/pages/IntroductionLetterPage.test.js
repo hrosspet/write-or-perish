@@ -50,6 +50,19 @@ test('the message, what could happen, their own post and how it came about', asy
   expect(screen.getByText(/Loore contacted nobody. Marek Oduya isn't told whether you opened this page/)).toBeInTheDocument();
 });
 
+test('a chosen name stands with the account\'s, so that nobody poses as somebody else', async () => {
+  const sender = { ...LETTER.sender, username: 'marek_o' };
+  const { unmount } = await open({ sender });
+  expect(screen.getByRole('heading', { level: 1, name: 'Marek Oduya wrote to you' })).toBeInTheDocument();
+  expect(screen.getByText('marek_o on Loore')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '@marek_records' })).toHaveAttribute('href', 'https://x.com/marek_records');
+  unmount();
+  // The account's own name is not said twice.
+  await open({ sender: { ...sender, name: 'marek_o' } });
+  expect(screen.getByRole('heading', { level: 1, name: 'marek_o wrote to you' })).toBeInTheDocument();
+  expect(screen.queryByText('marek_o on Loore')).toBeNull();
+});
+
 test('their own long post is cut later than beside "You"', async () => {
   await open({ posts: [{ ...LETTER.posts[0], text: 'word '.repeat(200) }] });
   const { length } = document.querySelector('blockquote').textContent;
