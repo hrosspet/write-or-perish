@@ -146,8 +146,8 @@ export function useIntroductions(enabled = true) {
     (was) => one(was, id, (i) => ({ message: { ...i.message, message, for_them: forThem } })),
   ), [change]);
 
-  const makePage = useCallback((id, message, forThem) => change(
-    () => api.post(`/introductions/${id}/page`, { message, for_them: forThem }),
+  const makePage = useCallback((id, message, forThem, name) => change(
+    () => api.post(`/introductions/${id}/page`, { message, for_them: forThem, name }),
     (was, got) => one(was, id, (i) => ({
       page: got.page,
       message: { ...i.message, message, for_them: forThem },

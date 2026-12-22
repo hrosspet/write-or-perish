@@ -1,7 +1,7 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState,
 } from 'react';
-import { OWN, TEXT, postDay } from '../../utils/introductions';
+import { OWN, TEXT, postDay, shortPost } from '../../utils/introductions';
 
 // Small pieces shared by the pages of Introductions. Their look is in
 // introductions.css.
@@ -94,13 +94,15 @@ export function AskFirst({ label, question, yes, no, onYes, busy = false, classN
   );
 }
 
-/** Somebody's posts, word for word, each with its day as the link to it. */
-export function Posts({ posts }) {
+/** Somebody's posts, word for word up to *most* characters, each with its day as the link to it. */
+export function Posts({ posts, most }) {
   return (
     <ul className="intro-posts">
       {posts.map((post) => (
         <li key={post.url}>
-          <blockquote cite={post.url}>{post.text}</blockquote>
+          <blockquote cite={post.url}>
+            {shortPost(post.text, most).map((paragraph, i) => <p key={i}>{paragraph}</p>)}
+          </blockquote>
           <a className="intro-link" href={post.url} target="_blank" rel="noopener noreferrer">
             <time dateTime={post.date}>{postDay(post.date)}</time>
           </a>

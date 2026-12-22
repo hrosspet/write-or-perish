@@ -21,6 +21,13 @@ export const MAX_LINES = 16;
 export const MAX_LINE_CHARS = 400;
 export const MAX_MESSAGE_CHARS = 2000;
 export const MAX_NOTE_CHARS = 500;
+export const MAX_NAME_CHARS = 80;
+
+// How much of a post is shown (introduced 2026-12-22, after seeing real
+// posts): beside "You", and on the page of the person who wrote it. The
+// date under it leads to the whole post.
+export const POST_CHARS = 280;
+export const OWN_POST_CHARS = 400;
 
 export const TEXT = {
   menu: 'Introductions',
@@ -45,7 +52,7 @@ export const TEXT = {
   linesText: 'Only the lines you leave in are compared with other people. Your journal, your profile and your intentions are not.',
   sideAfter: "What you're after, and what's in the way",
   sideHas: 'What you have without offering it',
-  from: (name) => `From your intention "${name}"`,
+  from: (name) => `From your intention “${name}”`,
   leaveOut: 'Leave out',
   useAgain: 'Use again',
   addLine: 'Add a line',
@@ -114,6 +121,7 @@ export const TEXT = {
   haveWritten: "I've written to them",
   page: 'A page they can open',
   pageText: 'Your message, what could happen, and their posts it rests on, on one page. Only people with the link can open it. They can answer there without an account, or ask never to be suggested again.',
+  yourName: "Your name, as they'll see it",
   forThem: 'What could happen, told to them',
   preview: 'See it as they will',
   makePage: 'Make the page',
@@ -194,6 +202,30 @@ export function xUrl(handle) {
 /** A post's day. The server sends the day alone, so no time zone may move it. */
 export function postDay(date) {
   return formatLongDate(date, { timeZone: 'UTC', fallback: String(date || '') });
+}
+
+/**
+ * A post's paragraphs, at most *most* characters of it: cut after a whole
+ * word, with " …". Nothing else about the words changes.
+ */
+export function shortPost(text, most) {
+  const shown = [];
+  let left = most;
+  for (const paragraph of String(text || '').split(/\n\s*\n/)) {
+    const words = paragraph.trim();
+    // Characters as people count them: an emoji is one, and is never halved.
+    const chars = Array.from(words);
+    if (chars.length > left) {
+      const head = chars.slice(0, left + 1).join('').replace(/(^|\s+)\S*$/, '');
+      if (head) shown.push(`${head} …`);
+      else if (shown.length) shown.push(`${shown.pop()} …`);
+      else shown.push(`${chars.slice(0, left).join('')} …`); // one endless word
+      return shown;
+    }
+    if (words) shown.push(words);
+    left -= chars.length;
+  }
+  return shown;
 }
 
 /**

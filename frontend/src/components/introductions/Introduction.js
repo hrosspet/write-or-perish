@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  MAX_NOTE_CHARS, OWN, TEXT, failText,
+  MAX_NOTE_CHARS, OWN, POST_CHARS, TEXT, failText,
 } from '../../utils/introductions';
 import { GrowingText, Passage, Posts } from './parts';
 import WriteToThem from './WriteToThem';
@@ -128,7 +128,7 @@ export default function Introduction({
             <a className="intro-link" href={person.url} target="_blank" rel="noopener noreferrer">@{person.handle}</a>
           </p>
           <h3>{TEXT.ownWords}</h3>
-          <Posts posts={posts} />
+          <Posts posts={posts} most={POST_CHARS} />
         </div>
       </div>
 

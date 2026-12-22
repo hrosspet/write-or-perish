@@ -50,6 +50,13 @@ test('the message, what could happen, their own post and how it came about', asy
   expect(screen.getByText(/Loore contacted nobody. Marek Oduya isn't told whether you opened this page/)).toBeInTheDocument();
 });
 
+test('their own long post is cut later than beside "You"', async () => {
+  await open({ posts: [{ ...LETTER.posts[0], text: 'word '.repeat(200) }] });
+  const { length } = document.querySelector('blockquote').textContent;
+  expect(length).toBeGreaterThan(390);
+  expect(length).toBeLessThanOrEqual(402);
+});
+
 test('it is not for search engines, and its address is not passed on', async () => {
   const { unmount } = await open({});
   const meta = (name) => document.head.querySelector(`meta[name="${name}"]`);

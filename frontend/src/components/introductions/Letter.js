@@ -2,7 +2,7 @@ import React, {
   useCallback, useEffect, useRef, useState,
 } from 'react';
 import {
-  MAX_NOTE_CHARS, OWN, TEXT, failText, nameOf, xUrl,
+  MAX_NOTE_CHARS, OWN, OWN_POST_CHARS, TEXT, failText, nameOf, xUrl,
 } from '../../utils/introductions';
 import { AskFirst, GrowingText, Passage, Posts } from './parts';
 
@@ -112,7 +112,7 @@ export default function Letter({
         <Passage title={TEXT.event}><div className="intro-text"><Paragraphs text={letter.for_them} /></div></Passage>
       )}
       <Passage title={TEXT.restsOn}>
-        <Posts posts={letter.posts || []} />
+        <Posts posts={letter.posts || []} most={OWN_POST_CHARS} />
         <p className="intro-text">{TEXT.restsOnText}</p>
       </Passage>
       {own && <p className="intro-letter-own">{TEXT.ownPage}</p>}

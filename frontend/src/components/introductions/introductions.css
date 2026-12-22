@@ -250,6 +250,7 @@
   font-weight: 400;
   font-size: 1.16rem;
 }
+.intro-field-short { max-width: 16rem; padding: 0.5rem 0.9rem; }
 .intro-label {
   display: block;
   margin: 0 0 0.45rem;
@@ -331,6 +332,7 @@
   white-space: pre-line;
   color: var(--text-primary);
 }
+.intro-posts blockquote p + p { margin-top: 0.75em; } /* half a line */
 .intro-posts .intro-link {
   display: inline-block;
   margin-top: 0.35rem;

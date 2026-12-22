@@ -107,7 +107,7 @@ describe('the lines', () => {
   test('stand under their two headings, with the intention they came from', async () => {
     await open(WITH_LINES);
     expect(lines().map((l) => l.value)).toEqual(LINES.map((l) => l.text));
-    expect(screen.getByText('From your intention "Build the rain organ"')).toBeInTheDocument();
+    expect(screen.getByText('From your intention “Build the rain organ”')).toBeInTheDocument();
   });
 
   test('a change saves by itself after a pause, and at once on leaving the line', async () => {
@@ -258,9 +258,21 @@ describe('an introduction', () => {
     ['Yours 1', 'Theirs 1', 'Event 1', 'First 1', 'For you 1', 'For them 1', 'Weak 1'].forEach((text) => {
       expect(first.getByText(text)).toBeInTheDocument();
     });
-    expect(first.getByText('Post 1').tagName).toBe('BLOCKQUOTE');
+    expect(first.getByText('Post 1').parentElement.tagName).toBe('BLOCKQUOTE');
     expect(first.getByRole('link', { name: 'November 5, 2026' })).toHaveAttribute('href', 'https://x.com/person_1/status/1');
     expect(first.getByRole('link', { name: '@person_1' })).toHaveAttribute('href', 'https://x.com/person_1');
+  });
+
+  test('a long post is cut after a word, its blank lines are paragraphs, the date leads to all of it', async () => {
+    const text = `First.\n\n\n\n${'word '.repeat(200)}`;
+    const url = 'https://x.com/person_1/status/2';
+    await open({ ...DONE, introductions: [introduction(1, { posts: [{ text, date: '2026-11-06', url }] })] });
+    const [first, second, ...more] = one(1).querySelectorAll('blockquote p');
+    expect(more).toHaveLength(0);
+    expect(first.textContent).toBe('First.');
+    expect(second.textContent).toMatch(/^(word )+…$/);
+    expect(first.textContent.length + second.textContent.length).toBeLessThanOrEqual(282);
+    expect(screen.getByRole('link', { name: 'November 6, 2026' })).toHaveAttribute('href', url);
   });
 
   test('older ones stay under the day they were found', async () => {
@@ -391,7 +403,7 @@ describe('writing to them', () => {
     await openOne({ message: DRAFT });
     api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: PAGE }) });
     await click(TEXT.makePage);
-    expect(api.post).toHaveBeenCalledWith('/introductions/1/page', { message: 'Dear 1', for_them: 'You would listen.' });
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/page', { message: 'Dear 1', for_them: 'You would listen.', name: 'Marek Oduya' });
     expect(screen.getByRole('link', { name: 'loore.test/introduction/abc' })).toHaveAttribute('href', PAGE.url);
     expect(screen.getByText(TEXT.notTold)).toBeInTheDocument();
     expect(button(TEXT.copyLink)).toBeInTheDocument();
@@ -403,6 +415,26 @@ describe('writing to them', () => {
     await click(TEXT.takeDown);
     expect(api.delete).toHaveBeenCalledWith('/introductions/1/page');
     expect(button(TEXT.makePage)).toBeInTheDocument();
+  });
+
+  test('the name they will see: the page\'s, else the sender\'s; changed, it is in the preview and the page', async () => {
+    const name = () => screen.getByRole('textbox', { name: TEXT.yourName });
+    const { unmount } = await openOne({ message: DRAFT });
+    expect(name()).toHaveValue('Marek Oduya');
+    type(name(), ' Marek ');
+    await click(TEXT.preview);
+    expect(screen.getByRole('dialog', { name: 'Marek wrote to you' })).toBeInTheDocument();
+    await click(OWN.close);
+    api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: { ...PAGE, name: 'Marek' } }) });
+    await click(TEXT.makePage);
+    expect(api.post.mock.calls[0][1].name).toBe('Marek');
+    // A page needs a name.
+    type(name(), ' ');
+    expect(button(TEXT.updatePage)).toBeDisabled();
+    expect(button(TEXT.preview)).toBeDisabled();
+    unmount();
+    await openOne({ message: DRAFT, page: { ...PAGE, name: 'Marek' } });
+    expect(name()).toHaveValue('Marek');
   });
 
   test('a page the server refuses says why and keeps the words', async () => {

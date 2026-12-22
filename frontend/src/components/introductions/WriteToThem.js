@@ -3,7 +3,7 @@ import React, {
 } from 'react';
 import useAutosave from '../../hooks/useAutosave';
 import {
-  MAX_MESSAGE_CHARS, OWN, TEXT, failText,
+  MAX_MESSAGE_CHARS, MAX_NAME_CHARS, OWN, TEXT, failText,
 } from '../../utils/introductions';
 import {
   CopyTextButton, GrowingText, SameWidth, SaveState,
@@ -21,6 +21,9 @@ export default function WriteToThem({
   const { id, message: saved, page, person, posts } = introduction;
   const [message, setMessage] = useState(saved.message || '');
   const [forThem, setForThem] = useState(saved.for_them || '');
+  // A username tells a stranger nothing, so the name is theirs to change;
+  // it is kept with the page.
+  const [name, setName] = useState((page && page.name) || (sender && sender.name) || '');
   const [preview, setPreview] = useState(false);
   const [updated, setUpdated] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -73,10 +76,11 @@ export default function WriteToThem({
     const had = !!page;
     // The page's request carries both texts.
     saving.forget();
-    if (await act(() => actions.makePage(id, message, forThem), OWN.pageFailed)) setUpdated(had);
+    if (await act(() => actions.makePage(id, message, forThem, name.trim()), OWN.pageFailed)) setUpdated(had);
     else saving.changed({ m: message, f: forThem });
   };
   const empty = !message.trim();
+  const nameless = !name.trim();
 
   return (
     <div className="intro-writing intro-spread">
@@ -109,6 +113,9 @@ export default function WriteToThem({
       <div>
         <h3>{TEXT.page}</h3>
         <p className="intro-text">{TEXT.pageText}</p>
+        <label className="intro-label" htmlFor={`intro-name-${id}`}>{TEXT.yourName}</label>
+        <input id={`intro-name-${id}`} type="text" className="intro-field intro-field-short" value={name}
+          maxLength={MAX_NAME_CHARS} autoComplete="name" onChange={(e) => setName(e.target.value)} />
         <label className="intro-label" htmlFor={`intro-for-them-${id}`}>{TEXT.forThem}</label>
         <GrowingText id={`intro-for-them-${id}`} rows={4} value={forThem} disabled={drafting}
           maxLength={MAX_MESSAGE_CHARS}
@@ -124,13 +131,14 @@ export default function WriteToThem({
         )}
         <div className="intro-row">
           {page && <CopyTextButton text={page.url} label={TEXT.copyLink} />}
-          <button type="button" className="intro-btn" onClick={makePage} disabled={busy || drafting || empty}>
+          <button type="button" className="intro-btn" onClick={makePage}
+            disabled={busy || drafting || empty || nameless}>
             {page ? (
               <SameWidth shown={updated ? OWN.updated : TEXT.updatePage} widest={[TEXT.updatePage, OWN.updated]} />
             ) : TEXT.makePage}
           </button>
           <button type="button" ref={previewRef} className="intro-quiet" onClick={() => setPreview(true)}
-            disabled={drafting || empty}>
+            disabled={drafting || empty || nameless}>
             {TEXT.preview}
           </button>
           {page && (
@@ -145,7 +153,7 @@ export default function WriteToThem({
       </div>
       {preview && (
         <LetterPreview
-          letter={{ sender, message, for_them: forThem, posts, answered: null }}
+          letter={{ sender: { ...sender, name: name.trim() }, message, for_them: forThem, posts, answered: null }}
           onClose={() => { setPreview(false); if (previewRef.current) previewRef.current.focus(); }} />
       )}
     </div>
