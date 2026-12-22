@@ -25,6 +25,8 @@ It is the first side of the intention market (issue 449). A market needs people 
 
 Code: `backend/utils/introductions.py` (requests and what is accepted), `backend/utils/public_people.py` (the pool), `backend/utils/introduction_jobs.py` (who may use it, the jobs, what is stored, the page), `backend/routes/introductions.py`, `backend/tasks/introductions.py`, prompts `backend/prompts/introductions_*.txt` and `public_person_*.txt`.
 
+The search, the introduction pages and the editor of the lines change next. Until then they work as described here. The three sections below, about the Intentions page, are what the next form builds on.
+
 ### Why both the reading and the digging
 
 Blind test, 22 December 2026: one person as the seeker, 240 public accounts, 57 introductions, three judges who did not know the source.
@@ -49,6 +51,44 @@ A second blind test of the finished process, the same night: the 24 introduction
 | the three chosen, now | 2.7 | 11.5 | 43 % |
 
 Before, the choosing step ranked against the judges (correlation -0.38): it rewarded the specific and the surprising, and an idea nobody would act on can be both. With the fifth question it agrees with them (0.71 on introductions it had not been tuned on), and the writing step now has to move something the person is after and may not leave them a chore. Three introductions and two judges are few: only the answers of people will tell.
+
+## Inferred intentions: "This is mine" and "Delete"
+
+An intentions document is one Markdown text with the sections `# Endorsed` and `# Inferred` and an entry `## name` for each intention. Entries have no ids. On the Intentions page every inferred entry has two buttons, for an account that has Introductions.
+
+- **"This is mine"** moves the entry to the end of Endorsed. Its status loses "inferred" and "unconfirmed" and says "active"; nothing else of its text changes.
+- **"Delete"** takes the entry out. A line in its place says so and has an "Undo" for as long as the page is open. The undo puts the entry back where it was, or at the end of Inferred when the list has changed since.
+- **Which entry is meant.** A button names its entry by a digest of the entry's exact text (and, of several equal ones, which of them). The server looks it up in the current version. When it is not there word for word, nothing is saved, the answer is 409 `content_changed`, and the page loads the list again. An entry that only looks alike is never changed.
+- **At the same moment as something else.** Both buttons save a new version as the person's own edit. They lock the current version, and an inference run takes the same lock before it saves: the run then sees the person's version and keeps it, or the button sees the run's list and finds the entry there or not.
+- **Not inferred again.** A deleted entry is kept in `deleted_intention`, encrypted. Its name and first sentence (at most 300 characters; the newest 100 entries) go to every place that infers intentions: the last step of a run (`utils/intentions_windows`, the merge, which always runs at the account's own provider), `scripts/backfill_intentions.py`, and a conversation that can write artifacts, under the list, for what was deleted before the conversation started. What a run writes under a deleted name is left out when its list is saved, and the assistant's `update_artifact` is refused with the reason. When the person says an intention is theirs after all, the assistant can add it under Endorsed. An entry whose name is on the list again counts as no longer deleted.
+- One deleted while AI usage was off is not told to a model; its name alone is still left out of what a run saves.
+- The deleted entries are in the data download, and go with "Delete all my content" and with the account.
+
+Code: `utils/intention_entries.py` (the document: text in, text out), `utils/intention_page.py`, `utils/deleted_intentions.py`, `routes/intentions.py`; the page: `components/intentions/`.
+
+## Published intentions
+
+- Every endorsed entry can be published on its own. A dialog shows the text others will read. It starts with the entry's name and its plain sentences, never with a quote ("in their words"), a "noticed from" line or a dated note. The person edits it (at most 2,000 characters) and presses "Publish".
+- It is a share like those of the Share page (`share_draft`, type `intention`): a piece on `/@username` and in the Commons, also listed on the Share page. Both pages publish through `utils/share_publish.py`.
+- An inferred entry cannot be published before "This is mine".
+- The published text never follows the entry. When the entry's name or plain sentences change, the page says so and offers to update the text or to leave it. A new note or status is not such a change.
+- Changing the text makes a new piece at a new address, and replies stay with the earlier one; the same text again brings the same piece back. That is the Share page's rule.
+- A published piece belongs to the entry that reads as it did then, else to the only one with its name, else to the only one with its sentences. One that fits none is listed under the list and can be taken back there.
+- With "Public sharing" off, or for a review account, nothing can be published; the dialog says why. What was published before can always be taken back.
+- A text that comes from X API posts keeps that mark (`unlicensed_input`) as a draft, after an edit and as a public piece.
+
+## Taking part
+
+One switch, "Look for people whose intentions meet mine", at the top of the Intentions page and in Settings. It is off for every account until the person turns it on, and it can't be turned on while AI usage is off.
+
+While it is off:
+
+- Loore writes no lines and starts no search for the person. A search that runs ends, and does not count as the search of the week.
+- Introductions nobody has done anything with are not shown. They come back when the switch is on again. One the person set aside, wrote to or began a message for stays, and can be finished.
+- Others are not shown the person. A Loore account is recognised as somebody of the pool by its X account, its X bookmarks connection or the handle it was made ready for. Its person is left out of others' searches, and an introduction with them that nobody has acted on is no longer shown. An account nobody ever signed in to does not count: nobody there could have chosen.
+- What the person published stays on their public page.
+
+Published intentions are not compared with anybody's yet. Whatever compares them asks `intention_matching.takes_part` for each of the two accounts first.
 
 ## The pool of public people
 
@@ -112,6 +152,31 @@ Without a session, for the person written to:
 
 An answer marks the introduction as written to. The sender sees a yes or a no, with the note; after `leave_out` the introduction is `left_out`, and the link still shows the confirmation. A link to the same person from another user is a 404 from then on, for reading and for answering.
 
+### `/api/intentions`: the Intentions page's buttons
+
+Signed in, 404 while the feature is not available to the account. The document itself is read and edited through `/api/artifacts/intentions`, as before.
+
+`GET ""` returns
+
+```
+{ "artifact": null | {the current version, as in /api/artifacts, with "version_number"},
+  "entries": [ {"key": "", "name": "", "kind": "endorsed|inferred|null",
+                "text": "",                     // endorsed only: what publishing starts from
+                "published": null | {"id": 1, "text": "", "url": "/@name/…" | null,
+                                     "published_at": iso, "changed": false} } ],
+  "published_apart": [ {"id": 1, "text": "", "url": "", "published_at": iso} ],
+  "publishing": null | {"refusal": null | {"code": "", "text": ""}, "max_chars": 2000} }
+```
+
+The entries are all of the document's, in its order. `url` is null while the account's public sharing is off; `publishing` is null on a server without public pages (`SHARE_V1`). Every route below answers with this state after the change.
+
+- `POST /entries/<key>/endorse`. `POST /entries/<key>/delete`, with `"deleted": {"id": 1}` in the answer; `POST /deleted/<id>/restore` undoes it.
+- `POST /entries/<key>/publish {"text"}` publishes, or replaces what is public of the entry. 400 (`invalid`) empty or too long, 403 with the code of `publishing.refusal`, 409 `not_endorsed`, 409 `quotes_not_public` when the text quotes an entry that is not public.
+- `DELETE /published/<id>` takes a piece back.
+- 409 `content_changed`: the entry (or the piece) is no longer as the page showed it. Nothing was saved; load the state again.
+
+The switch: `introductions_available` in the account's payload, and with it `intention_matching` (true or false). `PUT /api/dashboard/user {"intention_matching": true}` sets it; 400 for anything but true and false, 409 `ai_off` while AI usage is off. While it is off, `GET /api/introductions` has the refusal `matching_off`.
+
 Pages: `/introductions` (signed in) and `/introduction/<token>` (anyone with the link, `noindex`).
 
 ## Limits
@@ -119,6 +184,10 @@ Pages: `/introductions` (signed in) and `/introduction/<token>` (anyone with the
 One search a week for each account, none for admins (`INTRODUCTIONS_DAYS_BETWEEN`, 7). A person who was once shown to somebody is not shown to them again. The spending limit of the account applies. The week counts from the start of a search that ended, also one that found nobody; a search that failed does not count.
 
 A job whose worker is gone is shown as failed and can be started again: a draft after 15 minutes, a search after 20 minutes without a sign of life or 2 hours in the queue.
+
+## Columns and tables
+
+`user.intention_matching_enabled` (boolean, not null, default false); `share_draft.intention_entry` (text, null: the entry's name and sentences as they were when it was published, encrypted); `share_draft.unlicensed_input` (string 16, null); the table `deleted_intention`. `introduction_lines`, `introduction_search`, `introduction` and `public_person` came before.
 
 ## Settings
 
@@ -133,4 +202,4 @@ A job whose worker is gone is shown as failed and can be started again: a draft 
 
 - Two Loore users introduced to each other. The lines are already the approved records it needs; what is missing is the rule: who may see what, and when a name is revealed.
 - Loore proposing a search on its own.
-- The phone apps. The page works in a phone's browser.
+- The phone apps. The pages work in a phone's browser. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.
