@@ -123,10 +123,24 @@ def logo_url():
     return (site if site.startswith("https://") else PUBLIC_SITE) + LOGO_PATH
 
 
-def _logo():
-    return (f'<img src="{escape(logo_url())}" width="26" height="26" alt="" '
-            'style="border: 0; vertical-align: middle; '
-            'margin: -4px 12px 0 0;">')
+_BRAND_STYLE = (
+    "font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; "
+    "font-size: 14px; font-weight: 300; text-transform: uppercase; "
+    "letter-spacing: 0.3em; color: #736b5f;")
+
+
+def _brand():
+    """The logo and the word, as two cells of a table: the space between
+    them is the cell's padding, which every mail program keeps. A margin on
+    the image was dropped by one (Peter, 2026-12-22: "there should be
+    little bit more space between the logo and Loore")."""
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0">'
+        '<tr><td style="padding: 0 13px 0 0; vertical-align: middle;">'
+        f'<img src="{escape(logo_url())}" width="26" height="26" alt="" '
+        'style="display: block; border: 0;"></td>'
+        f'<td style="{_BRAND_STYLE} padding: 0; vertical-align: middle;">'
+        'Loore</td></tr></table>')
 
 
 def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=()):
@@ -160,8 +174,8 @@ def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=())
 <html>
 <body style="font-family: 'Outfit', -apple-system, sans-serif; background: #0e0d0b; color: #ede8dd; padding: 40px 20px; margin: 0;">
   <div style="max-width: 460px; margin: 0 auto; background: #181714; border-radius: 10px; border: 1px solid #302c27; padding: 48px 40px;">
-    <div style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-size: 14px; font-weight: 300; text-transform: uppercase; letter-spacing: 0.3em; color: #736b5f; margin-bottom: 32px;">
-      {_logo()}Loore
+    <div style="margin-bottom: 32px;">
+      {_brand()}
     </div>
     <h2 style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-weight: 300; font-size: 28px; color: #ede8dd; margin: 0 0 12px 0;">
       {heading}

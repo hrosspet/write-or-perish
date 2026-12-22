@@ -95,7 +95,11 @@ def test_the_html_holds_the_logo_once_beside_the_word(app, monkeypatch, name):
     images = re.findall(r"<img\b[^>]*>", html)
     assert len(images) == 1
     assert html.count(mail.logo_url()) == 1
-    assert images[0] + "Loore\n" in html
+    # Beside the word, the space between them a cell's padding: a mail
+    # program may drop a margin.
+    assert re.search(r'padding: 0 13px 0 0;[^>]*>' + re.escape(images[0])
+                     + r'</td><td [^>]*>Loore</td>', html)
+    assert "margin: -" not in html
     for attribute in ('src="https://loore.org/loore-logo-transparent.png"',
                       'width="26"', 'height="26"', 'alt=""'):
         assert attribute in images[0]
