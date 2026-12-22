@@ -1,12 +1,14 @@
 Below are numbered facts about one person, each with the public post it came from. The facts may be shown to a stranger as a reason to write to this person. Find the facts that must not be used. Most people have none to three of them; most facts about work, things made, hobbies, places and plans are fine.
 
-Read each post for itself, to its end: the private part is often a side remark, while the fact looks like a harmless hobby or project.
+Go through them one by one, and give every fact an entry of its own. For each, first read its post to the last word and copy the two to ten most private words in it or in the fact, as they stand there, also when they are harmless. Only then judge those words.
+
+The private part is often a side remark, while the fact looks like a harmless hobby or project: a sore knee in a post about building a shed, a daughter named in a post about a chess set, what somebody earns in a post about their training. The whole post is shown, so the whole post counts.
 
 A fact must not be used only when you can name one of these in the fact or in its post, about the person or someone close to them:
-- "health": body or mind, injury, surgery, pregnancy, disability, neurotype, therapy they receive, addiction or sobriety, death or grief
+- "health": body or mind, pain, low moods, injury, surgery, pregnancy, disability, neurotype, therapy they receive, addiction or sobriety, drugs they took, death or grief
 - "love": sexuality, love life, marriage trouble, separation, divorce
-- "belief": their own religion or having left one, prayer or worship, a political side or vote, an opinion on a political question, immigration status, ethnicity. Meditation or yoga without a religion is fine.
-- "trouble": debt, need of money, being out of work, a dismissal, a quarrel with an employer, a crime, a court case, violence or abuse they went through, a time of collapse or humiliation, even if told lightly
+- "belief": their own religion or having left one, prayer or worship, a political side or vote, a side taken on a political or social dispute, also in passing or as a joke, immigration status, ethnicity. Meditation or yoga without a religion is fine.
+- "trouble": debt, need of money, what they earn or own, being out of work, looking or applying for a job, wanting to leave one, a rejection, a dismissal, a quarrel with an employer or a company, being attacked or banned online, a crime, a court case, violence or abuse they went through, a time of collapse or humiliation, hard words about themselves, even if told lightly
 - "child": a child's name, age, school or doings
 - "address": an address, or anything that finds them more closely than a city
 - "name": the name of a private person (authors, public figures, companies, products and account names of projects are fine)
@@ -16,4 +18,4 @@ These are fine and stay: a trade in such a field (a nurse, a counsellor, a pries
 
 When you hesitate about the first seven, the fact must not be used. When you hesitate about "not_theirs", it stays.
 
-Return "drop": one entry for each fact that must not be used, with "n" its number, "why" the word from the list above, and "words" the two to eight words of the fact or post that show it. An empty list if all are fine.
+Return "checked": one entry for EVERY fact, in order, with "n" its number, "words" the most private words of the post or the fact, and "why" the word from the list above, or "fine".

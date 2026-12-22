@@ -78,15 +78,26 @@ def test_a_fact_rests_on_a_post_that_was_read():
 
 
 def test_private_facts_are_dropped_by_a_second_request():
-    complete = _answers(_said(*range(1, 8)), {"drop": [
-        {"n": 2, "why": "health", "words": "after the operation"},
-        {"n": 5, "why": "child", "words": "her daughter's school"}]})
+    said = {n: "fine" for n in range(1, 8)} | {2: "health", 5: "child"}
+    complete = _answers(_said(*range(1, 8)), {"checked": [
+        {"n": n, "words": "bench", "why": why} for n, why in said.items()]})
     person = pool.read_person(_posts(20), complete)
     assert len(complete.asked) == 2
     assert len(person["facts"]) == 5
     listing = complete.asked[1][-1]["content"]
     # The second request sees the posts, not only the facts.
     assert person["facts"][0]["quote"] in listing
+
+
+def test_a_fact_without_a_verdict_of_its_own_is_dropped():
+    facts = [{"text": f"Builds bench {n}", "quote": "bench"}
+             for n in range(1, 5)]
+    # 3 is missing from the answer, 4 has two verdicts.
+    kept = pool.drop_private(facts, _answers({"checked": [
+        {"n": n, "words": "bench", "why": why} for n, why in
+        ((1, "fine"), (2, "trouble"), (4, "fine"), (4, "name"))]}))
+    assert kept == facts[:1]
+    assert pool.drop_private([], _answers()) == []
 
 
 def test_a_person_the_model_skips_has_no_facts():

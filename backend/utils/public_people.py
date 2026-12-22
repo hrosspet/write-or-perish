@@ -93,14 +93,15 @@ CHECKED_FOR = ("health", "love", "belief", "trouble", "child", "address",
 CHECK_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["drop"],
-    "properties": {"drop": {"type": "array", "items": {
+    "required": ["checked"],
+    "properties": {"checked": {"type": "array", "items": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["n", "why", "words"],
+        "required": ["n", "words", "why"],
         "properties": {"n": {"type": "integer"},
-                       "why": {"type": "string", "enum": list(CHECKED_FOR)},
-                       "words": {"type": "string"}}}}},
+                       "words": {"type": "string"},
+                       "why": {"type": "string",
+                               "enum": [*CHECKED_FOR, "fine"]}}}}},
 }
 
 _LEADING_MENTIONS = re.compile(r"^(?:@\w{1,20}\s+)+")
@@ -221,8 +222,11 @@ def drop_private(facts, complete):
     """The facts that may be shown to a stranger. The first request is told
     to leave out health, love life, religion and the rest, and sometimes
     does not (2026-12-22: about one fact in forty), so a second request
-    looks for nothing else. An answer that cannot be read raises: a person
-    whose facts were not checked never enters the pool."""
+    looks for nothing else. It answers for every fact, with the most private
+    words first and the verdict after them: asked only for the bad ones, it
+    missed side remarks in long posts (16 of 500 facts). A fact without a
+    verdict is dropped, and an answer that cannot be read raises: nothing
+    unchecked enters the pool."""
     if not facts:
         return []
     listing = "\n".join(f"[{i}] {f['text']}\n    post: {f['quote']}"
@@ -230,9 +234,11 @@ def drop_private(facts, complete):
     answer = complete(
         [{"role": "system",
           "content": prompt_text("public_person_check").rstrip()},
-         {"role": "user", "content": listing}], CHECK_SCHEMA, 3000)
-    drop = {d["n"] for d in json.loads(answer or "")["drop"]}
-    return [f for i, f in enumerate(facts, 1) if i not in drop]
+         {"role": "user", "content": listing}], CHECK_SCHEMA, 5000)
+    verdicts = {}
+    for entry in json.loads(answer or "")["checked"]:
+        verdicts.setdefault(entry["n"], set()).add(entry["why"])
+    return [f for i, f in enumerate(facts, 1) if verdicts.get(i) == {"fine"}]
 
 
 def read_person(rows, complete, topics=()):
