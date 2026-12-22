@@ -222,6 +222,19 @@ test('muted: nothing of the sound goes out', async () => {
   expect(heard.samples).toBeGreaterThan(0);
 });
 
+test('muted in the middle of a word, and speaking again at once: the first word is heard', async () => {
+  await frames(loud, 600);
+  session.mute(true);
+  await frames(loud, 1000);
+  expect(heard.commits).toEqual([1]);
+  const before = heard.samples;
+  session.mute(false);
+  await frames(loud, 440);
+  await frames(quiet, 700);
+  expect(heard.samples - before).toBeGreaterThanOrEqual(24000 * 0.44);
+  expect(heard.commits).toEqual([1, 2]);
+});
+
 test('the headset is gone: another microphone is asked for', async () => {
   askForMicrophone.mockResolvedValue({ getTracks: () => [] });
   const first = microphone;

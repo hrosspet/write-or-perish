@@ -476,6 +476,38 @@ describe('a sentence with a breath in it', () => {
     expect(c.view().words).toBe('The water was low today and I swam');
   });
 
+  // The connection has stopped and nothing says so, while the person speaks on.
+  test.each([
+    ['nothing', null, 'The water was so low today.'],
+    ['its beginning', 'The water was', 'The water was so low today.'],
+    ['something else', 'Then I', 'The water was so low today.'],
+  ])('its words come from its recording, %s was known: they are not said again', (_, known, text) => {
+    const c = call();
+    c.send('sound');
+    c.wait(1500);
+    if (known) c.send('words', { segment: 1, text: known });
+    c.send('silence');
+    c.wait(400);
+    c.send('sound'); // the first one's sound is sent again
+    expect(again(c)).toEqual([[2, [1], null]]);
+    c.wait(RULES.NOISE_MS + 100); // no word: taken for a noise
+    expect(c.last('turn')).toMatchObject({ missing: true, segments: [1] });
+    c.send('answered', { key: c.last('turn').key, entryId: 11, replyId: 12, text });
+    c.send('silence');
+    c.wait(2000);
+    c.speak(12, REPLY, { done: true });
+    c.at(0, 1);
+    c.send('heard', { replyId: 12, index: 0 });
+    c.send('words', { segment: 2, text: 'The water was so low today.' });
+    c.wait(1000);
+    expect(c.turns()).toHaveLength(1);
+    c.send('words', { segment: 2, text: 'The water was so low today. I could hear the stones.', final: true });
+    c.wait(1000);
+    expect(c.turns()[1]).toMatchObject({
+      text: 'I could hear the stones.', parentId: 12, replaces: null,
+    });
+  });
+
   test('after [listening] too', () => {
     const c = call();
     c.say('What I would like to do is');

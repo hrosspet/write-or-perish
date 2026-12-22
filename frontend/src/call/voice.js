@@ -30,6 +30,9 @@ export const VOICE = {
   LEARN_UP: 12, // per second
 };
 
+// The lowest of a noise lies a little below its middle.
+const LOWEST = 2;
+
 const frames = (ms) => Math.round(ms / FRAME_MS);
 
 // A second-order filter (RBJ's formulas), Q 0.707.
@@ -81,8 +84,7 @@ export function createVoiceDetector() {
       return;
     }
     const lowest = Math.min(...recent);
-    // The lowest of a noise lies a little below its middle.
-    const goal = lowest + 2;
+    const goal = lowest + LOWEST;
     if (goal < room) room += (goal - room) * 0.2;
     else room += Math.min(goal - room, (VOICE.LEARN_UP * FRAME_MS) / 1000);
   };
@@ -134,8 +136,12 @@ export function createVoiceDetector() {
     },
     asSensitive() { extra = 0; },
     // Muted: what comes after has nothing to do with what was before. The
-    // room stays as it was learned.
-    reset() { voice = false; above = []; raw = []; quiet = 0; },
+    // room stays as it was learned, and it counts as quiet until now: a voice
+    // that is there at once has risen from it, not from the words before.
+    reset() {
+      voice = false; above = []; raw = []; quiet = 0;
+      recent = room === null ? [] : [room - LOWEST];
+    },
     get voice() { return voice; },
     // For how long it has been quiet though the voice has not ended yet.
     get dip() { return voice ? quiet * FRAME_MS : 0; },

@@ -791,12 +791,22 @@ export function createEngine({
     numbers.forEach((n) => { segments.get(n).unheard = false; });
     if (!text) return;
     // Its words from the recording, for all of its segments: what the
-    // transcription still says of them would double them.
-    const words = wordsBySegment(numbers);
+    // transcription still says of them would double them. So would the segment
+    // after them, when their sound was sent again with it: *fixed* is what
+    // each of them says, and what was not known before is the last one's.
+    let words = [text];
+    if (numbers.length > 1) {
+      const known = [...wordsBySegment(numbers).values()];
+      const heard = heardAgain(known, text);
+      const added = heard.pop();
+      const last = heard.pop();
+      const isOther = added === text.trim() && hasWords(known.join(' '));
+      words = isOther ? known : [...heard, [last, added].filter(Boolean).join(' ')];
+    }
     numbers.forEach((n, i) => {
       Object.assign(segments.get(n), {
         text: i === 0 ? text : '', spoken: null, from: null, settled: true, again: [],
-        fixed: words.get(n),
+        fixed: words[i],
       });
     });
     entry.sentWords = wordsBySegment(numbers);
