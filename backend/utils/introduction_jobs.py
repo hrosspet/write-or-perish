@@ -873,11 +873,12 @@ def run_message(introduction_id, run):
 
 def sender_of(user, name=None):
     """How the other person sees the user: the *name* they chose for the
-    page, else their username, and their X handle when Loore knows it is
-    theirs. The user sees both before they make a page."""
+    page, else their username; the username in any case; and their X
+    handle when Loore knows it is theirs. The user sees them before they
+    make a page."""
     from backend.utils.own_tweets import verified_x_account
     account = verified_x_account(user)
-    return {"name": name or user.username,
+    return {"name": name or user.username, "username": user.username,
             "handle": account["handle"] if account else ""}
 
 
@@ -948,14 +949,18 @@ def owns_page(row, reader):
 
 def page_json(row, reader):
     """What the person written to sees: nothing of the sender beyond what
-    they put there, and no id. The sender, who holds the link too, gets
-    "own": the page shows itself to them without the answers."""
+    they put there and their username (as it is now), and no id. The
+    sender, who holds the link too, gets "own": the page shows itself to
+    them without the answers."""
     own = {"own": True} if owns_page(row, reader) else {}
     if row.answer == "leave_out":
-        return {"sender": {"name": "", "handle": ""}, "title": "",
+        return {"sender": {"name": "", "username": "", "handle": ""},
+                "title": "",
                 "message": "", "for_them": "", "posts": [],
                 "answered": "leave_out", **own}
-    return {**row.get_json("page"), "answered": row.answer, **own}
+    page = row.get_json("page")
+    page["sender"]["username"] = db.session.get(User, row.user_id).username
+    return {**page, "answered": row.answer, **own}
 
 
 def answer_page(token, kind, note, reader):

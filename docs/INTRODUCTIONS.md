@@ -80,7 +80,7 @@ All under `/api/introductions`, signed in, 404 while the feature is not availabl
       "message": {"state": "none|drafting|ready|failed", "message": "", "for_them": "", "error": null},
       "page": null | {"url": "https://…/introduction/<token>", "made_at": iso, "name": ""},
       "answer": null | {"kind": "yes|no", "note": "", "at": iso} } ],
-  "sender": {"name": "", "handle": "" } }
+  "sender": {"name": "", "username": "", "handle": "" } }
 ```
 
 After the person asked to be left out an introduction is only `{"id", "search_id", "position", "state": "left_out", "created_at"}`, and every route below that changes it answers 409 (`left_out`).
@@ -89,11 +89,11 @@ After the person asked to be left out an introduction is only `{"id", "search_id
 - `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}` while one runs, before `next_search_at`, with no line on, or with an empty pool.
 - `PATCH /<id> {"state", "reason", "note"}`: reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
 - `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
-- `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters; without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
+- `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters, normalised (NFKC), refused (400) with hidden characters, with "loore" in it, or when it looks like an address or a handle ("@", "://", "www."); without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
 
 Without a session, for the person written to:
 
-- `GET /page/<token>` returns `{"sender": {"name", "handle"}, "title", "message", "for_them", "posts": [...], "answered": null | "yes|no|leave_out"}`, 404 for an unknown or withdrawn token. `sender.name` is the name the page was made with.
+- `GET /page/<token>` returns `{"sender": {"name", "username", "handle"}, "title", "message", "for_them", "posts": [...], "answered": null | "yes|no|leave_out"}`, 404 for an unknown or withdrawn token. `sender.name` is the name the page was made with, `sender.username` always the account's name, so that a chosen name never stands alone.
   The signed-in user who made the page also gets `"own": true`: they hold the link too, and the page shows itself to them without the answers. After `leave_out` every text is empty.
 - `POST /page/<token>/answer {"kind": "yes|no|leave_out", "note": ""}` returns the page again. 403 (`own_page`) for the user who made it. An answer is given once: 409 (`answered`) for another one, except that `leave_out` may follow a yes or a no. 429 over the limit for one address (20 in 15 minutes, 100 a day).
 

@@ -102,15 +102,31 @@ def _message_texts(data):
 
 
 def _page_name(data):
-    """The name for the page, or None when the request has none."""
-    if data.get("name") is None:
+    """The name for the page, or None when the request has none. It is
+    freely chosen, so it must not pass for Loore, for an address or for
+    somebody's account, nor hide what it says; the page shows the
+    account's username beside it (jobs.page_json)."""
+    name = data.get("name")
+    if name is None:
         return None
-    name = _text(data, "name", jobs.MAX_NAME_CHARS, "The name")
+    if isinstance(name, str):
+        # One form for each letter: a fullwidth "@" is an "@".
+        name = unicodedata.normalize("NFKC", name)
+    name = _text({"name": name}, "name", jobs.MAX_NAME_CHARS, "The name")
     if not name:
         raise _invalid("The name is empty.")
-    # Line breaks and the other control characters.
-    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in name):
-        raise _invalid("The name must be one line.")
+    # Line breaks and other control characters; characters that cannot be
+    # seen or that turn the writing direction; halves of a character.
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp", "Cf", "Cs")
+           for c in name):
+        raise _invalid("The name must be one line, without hidden "
+                       "characters.")
+    lowered = name.casefold()
+    if "loore" in lowered:
+        raise _invalid("The name can't contain \"Loore\": the page is from "
+                       "you, not from Loore.")
+    if any(mark in lowered for mark in ("@", "://", "www.")):
+        raise _invalid("The name can't be an address or a handle.")
     return name
 
 

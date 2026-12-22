@@ -291,7 +291,7 @@ def test_the_first_page(app, queued):
         "lines": {"state": "none", "error": None, "lines": []},
         "search": None, "can_search": False, "next_search_at": None,
         "refusal": None, "introductions": [],
-        "sender": {"name": "ann", "handle": "ann_x"}}
+        "sender": {"name": "ann", "username": "ann", "handle": "ann_x"}}
 
 
 # ── The model and the refusals ──────────────────────────────────────────
@@ -900,7 +900,7 @@ def test_the_page(app, model, queued):
     assert "noindex" in res.headers["X-Robots-Tag"]
     number = row.person.account_id
     assert res.get_json() == {
-        "sender": {"name": "ann", "handle": "ann_x"},
+        "sender": {"name": "ann", "username": "ann", "handle": "ann_x"},
         "title": row.get_json("content")["title"], "message": "Dear you",
         "for_them": "Your hall", "answered": None,
         "posts": [{"text": f"post {n} of {number}",
@@ -932,8 +932,10 @@ def test_the_name_on_the_page(app, model, queued):
     def named(token):
         shown = next(i for i in _client(app, ann).get(API).get_json()[
             "introductions"] if i["id"] == row.id)["page"]["name"]
+        # The account's name is there whatever the chosen one is.
         assert _stranger(app).get(f"{API}/page/{token}").get_json()[
-            "sender"]["name"] == shown
+            "sender"] == {"name": shown, "username": ann.username,
+                          "handle": ""}
         return shown
     token = _page(app, ann, row)
     assert named(token) == "ann"
@@ -943,12 +945,26 @@ def test_the_name_on_the_page(app, model, queued):
     _page(app, ann, row, message="Dear you again")
     assert named(token) == "Ann of the garden"
     client = _client(app, ann)
-    for bad in ("", "  ", "x" * 81, "Ann\nof", "Ann\u2028of", 5):
+    for bad in ("", "  ", "x" * 81, "Ann\nof", "Ann\u2028of", 5,
+                # Hidden characters: a turned direction, a zero width.
+                "Ann\u202eof", "An\u200bn", "Ann\ud800",
+                # Posing as Loore, as an address, as somebody's account.
+                "Loore", "The LOORE team", "\uff2coore", "@someone",
+                "Ann \uff20someone", "https://ann.example", "WWW.ann.example",
+                "\ufb03" * 40):
         res = client.post(f"{API}/{row.id}/page", json={
             "message": "Dear you", "name": bad})
         assert res.status_code == 400, repr(bad)
         assert res.get_json()["code"] == "invalid"
     assert named(token) == "Ann of the garden"
+    assert _client(app, ann).post(f"{API}/{row.id}/page", json={
+        "message": "Dear you", "name": "\uff21nn Lo O\u2019Re"}
+    ).get_json()["page"]["name"] == "Ann Lo O\u2019Re"
+    ann.username = "ann2"
+    _db.session.commit()
+    assert named(token) == "Ann Lo O\u2019Re"
+    ann.username = "ann"
+    _db.session.commit()
     # A page made again starts from the username.
     _client(app, ann).delete(f"{API}/{row.id}/page")
     assert named(_page(app, ann, row)) == "ann"
@@ -1102,7 +1118,8 @@ def test_leave_me_out(app, model, queued):
 
     res = _stranger(app).post(f"{API}/page/{token}/answer", json={
         "kind": "leave_out", "note": "never again"})
-    blank = {"sender": {"name": "", "handle": ""}, "title": "",
+    blank = {"sender": {"name": "", "username": "", "handle": ""},
+             "title": "",
              "message": "", "for_them": "", "posts": [],
              "answered": "leave_out"}
     assert res.status_code == 200 and res.get_json() == blank
