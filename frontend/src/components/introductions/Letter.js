@@ -29,7 +29,7 @@ function Answer({ onAnswer }) {
   return (
     <div className="intro-answer">
       <label className="intro-label" htmlFor="intro-say-back">{TEXT.sayBack}</label>
-      <GrowingText id="intro-say-back" className="intro-field-words" rows={3} value={note}
+      <GrowingText id="intro-say-back" className="intro-field-words" rows={3} value={note} disabled={busy}
         maxLength={MAX_NOTE_CHARS} onChange={(e) => setNote(e.target.value)} />
       <div className="intro-row">
         <button type="button" className="intro-btn" disabled={busy} onClick={() => answer('yes')}>{TEXT.yes}</button>

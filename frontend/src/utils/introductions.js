@@ -65,15 +65,15 @@ export const TEXT = {
 
   // Searching. Each phase is a sentence, and the count that goes with it.
   queued: 'Starting.',
-  // Before anybody is read, the person's model turns each line around.
-  turning: 'Working out whose life could complete each of your lines.',
+  // The first minute, before anybody is read.
+  turning: 'Working out what kind of people to look for, for each of your lines.',
   reading: (total) => `Reading what ${count(total)} people have said.`,
   writing: (total) => `Thinking through the ${count(total)} who might fit.`,
   soFar: (n) => `${count(n)} so far.`,
   choosing: 'Choosing.',
   choosingRest: 'At most three stay.',
   leave: 'You can leave this page. What Loore finds will be here when you come back.',
-  searchFailed: 'The search stopped before it was done. Nothing was used up.',
+  searchFailed: "The search stopped before it was done. It doesn't count as your search for this week.",
   lookAgain: 'Look again',
 
   // Result
@@ -106,7 +106,7 @@ export const TEXT = {
   setAsideList: (n) => `Set aside (${n})`,
   youWrote: 'You wrote to them.',
   notYet: "I haven't yet",
-  theyLeft: 'Somebody you wrote to asked to be left out. What Loore kept about them is deleted.',
+  theyLeft: 'Somebody you wrote to asked to be left out. Loore deleted this introduction and what it kept about them.',
 
   // Writing
   message: 'Your message',
@@ -122,13 +122,24 @@ export const TEXT = {
   page: 'A page they can open',
   pageText: 'Your message, what could happen, and their posts it rests on, on one page. Only people with the link can open it. They can answer there without an account, or ask never to be suggested again.',
   yourName: "Your name, as they'll see it",
-  yourNameHint: (username) => `The page also shows your name on Loore, ${username}.`,
+  // What stands with the typed name; null when that is nothing.
+  yourNameHint: (name, { username, handle } = {}) => {
+    const also = [
+      username && username !== name && `your name on Loore, ${username}`,
+      handle && `your X account, @${handle}`,
+    ].filter(Boolean);
+    return also.length ? `The page also shows ${also.join(', and ')}.` : null;
+  },
   forThem: 'What could happen, told to them',
   preview: 'See it as they will',
   makePage: 'Make the page',
   copyLink: 'Copy the link',
   updatePage: 'Update the page',
+  pageBehind: 'The page still shows the earlier text. Press “Update the page” to change it.',
+  // When Loore can't tell which text the page shows (after a reload).
+  pageChanges: 'Changes show on the page after you press “Update the page”.',
   takeDown: 'Take it down',
+  takeDownQuestion: 'Take the page down? The link you sent stops working for good. A new page gets a new link.',
   notTold: "Loore doesn't tell you whether they opened it.",
   answeredYes: 'They answered yes.',
   answeredNo: "They answered no, this isn't for them.",
@@ -144,19 +155,19 @@ export const TEXT = {
   afterYes: (sender) => `Thank you. ${sender} will see your answer.`,
   afterNo: (sender) => `Thank you for saying so. ${sender} will see it.`,
   how: 'How did this come about?',
-  howText: (sender) => `${sender} keeps a journal in Loore. Loore compared a few lines ${sender} approved with what people have said in public in the Community Archive, and suggested you. ${sender} read it, changed what they wanted and decided to write to you. Loore contacted nobody. ${sender} isn't told whether you opened this page.`,
+  howText: (sender) => `${sender} keeps a journal in Loore. Loore compared a few lines they approved with what people have said in public in the Community Archive, and suggested you. Loore can draft a page like this; every word was ${sender}'s to change, and writing to you was their decision. Loore contacted nobody, and doesn't tell anybody whether you opened this page.`,
   whatLooreIs: 'What Loore is',
   leaveMeOut: 'Leave me out of this for good',
-  leaveQuestion: "Leave you out for good? What Loore kept about you is deleted, and you won't be suggested to anybody again.",
+  leaveQuestion: "Leave you out for good? Loore deletes what it kept about you and won't suggest you to anybody again. It keeps only your X handle and account number, to recognise you.",
   leaveYes: 'Leave me out',
   cancel: 'Cancel',
-  leftOut: "Done. What Loore kept about you is deleted, and you won't be suggested to anybody again.",
-  ownPage: 'This is what they will see. The answer is theirs to give.',
+  leftOut: "Done. Loore deleted what it kept about you and won't suggest you to anybody again. It keeps only your X handle and account number, to recognise you.",
+  ownPage: 'This is what they will see. Below it they can answer, or ask to be left out for good.',
   gone: "This page isn't here any more. The person who made it may have taken it down.",
 };
 
 export const OWN = {
-  unavailable: 'Not available.',
+  unavailable: "Introductions isn't available for your account.",
   loadFailed: 'This page could not be loaded. Reload it to try again.',
   lost: "Loore isn't answering right now. This page keeps trying.",
   saving: 'Saving',
@@ -164,15 +175,15 @@ export const OWN = {
   updated: 'Updated',
   close: 'Close',
   saveFailed: "Your last change isn't saved. It is still here on the page.",
-  noLineOn: 'Every line is left out. Use at least one again, or add one.',
+  noLineOn: 'There is no line to search with. Use one again, or add one.',
   linesNotStarted: "Loore didn't start on your lines. Try again in a moment.",
   searchNotStarted: "The search didn't start. Try again in a moment.",
   stateFailed: "That wasn't saved. Try again.",
   pageFailed: "The page wasn't saved. Try again.",
-  takeDownFailed: 'The page is still up. Try again.',
+  takeDownFailed: 'The page may still be up. Try again.',
   copyFailed: "Copying didn't work. Select the text and copy it yourself.",
   answerFailed: "Your answer wasn't sent. Try again.",
-  leaveFailed: "That didn't work, and nothing is deleted yet. Try again.",
+  leaveFailed: 'That may not have worked. Try again.',
   somebody: 'Somebody',
 };
 

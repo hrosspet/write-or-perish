@@ -1,10 +1,13 @@
 // "Introductions" (INTRODUCTIONS_V1) is in the ⋮ menu, and its link under
 // the intentions, only for an account whose payload says it has it.
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import {
+  act, render, screen, fireEvent, renderHook,
+} from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import NavBar from './NavBar';
 import IntroductionsLink from './introductions/IntroductionsLink';
+import useAutosave from '../hooks/useAutosave';
 
 let mockUser;
 jest.mock('../contexts/UserContext', () => ({
@@ -55,4 +58,24 @@ test('with it, the intentions lead there', () => {
   render(<MemoryRouter><IntroductionsLink /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Look for somebody whose life meets these' }))
     .toHaveAttribute('href', '/introductions');
+});
+
+test('signing out: a text that was kept because it could not be saved is gone', async () => {
+  mockUser = USER;
+  const offline = () => Promise.reject(new Error('offline'));
+  const field = renderHook(() => useAutosave(offline, '1 lines'));
+  await act(async () => { field.result.current.changed('mine'); await field.result.current.flush(); });
+  field.unmount();
+  await act(async () => {});
+  const kept = () => {
+    const { result, unmount } = renderHook(() => useAutosave(offline, '1 lines'));
+    unmount();
+    return result.current.kept;
+  };
+  expect(kept()).toBe('mine');
+  openMenu();
+  const link = screen.getByRole('link', { name: 'Logout' });
+  link.addEventListener('click', (e) => e.preventDefault()); // jsdom doesn't navigate
+  fireEvent.click(link);
+  expect(kept()).toBeNull();
 });

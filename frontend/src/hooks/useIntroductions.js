@@ -8,6 +8,10 @@ export const POLL_MS = 2000;
 // (heuristic, 2026-12-22).
 const LOST_AFTER = 3;
 
+// Counts the changes made here, in every visit to the page: a save sent on
+// leaving it may still be on its way when the person is back.
+let changes = 0;
+
 /**
  * Everything /introductions shows, from GET /introductions, and what can
  * be done there.
@@ -16,7 +20,9 @@ const LOST_AFTER = 3;
  * drafted) the server is asked again every POLL_MS; not in a hidden tab,
  * and at once when the person is back. An answer to a question asked
  * before a change was made here is dropped: it would show the state from
- * before the change.
+ * before the change. While nothing runs it is asked again each time the
+ * person comes back to the page: somebody may have answered, or something
+ * was changed in another tab or on another device.
  *
  * `status`: 'loading' | 'ready' | 'unavailable' (404: not this account) |
  * 'failed'. `lost`: the polls are failing. The actions return promises
@@ -27,8 +33,8 @@ export function useIntroductions(enabled = true) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState('loading');
   const [lost, setLost] = useState(false);
-  const changes = useRef(0);
   const failures = useRef(0);
+  const loaded = useRef(false);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -37,22 +43,47 @@ export function useIntroductions(enabled = true) {
   }, []);
 
   const read = useCallback(async () => {
-    const at = changes.current;
-    const res = await api.get('/introductions', { headers: { 'Cache-Control': 'no-cache' } });
-    if (alive.current && at === changes.current) setData(res.data);
+    let at;
+    let res;
+    do {
+      at = changes;
+      res = await api.get('/introductions', { headers: { 'Cache-Control': 'no-cache' } });
+      // Dropped, there would be nothing to show yet: ask again.
+    } while (alive.current && !loaded.current && at !== changes);
+    if (!alive.current || at !== changes) return;
+    loaded.current = true;
+    setData(res.data);
+    setStatus('ready');
   }, []);
 
   useEffect(() => {
     if (!enabled) return;
-    read().then(
-      () => { if (alive.current) setStatus('ready'); },
-      (err) => {
-        if (!alive.current) return;
-        setStatus(err.response && err.response.status === 404 ? 'unavailable' : 'failed');
-      });
+    read().catch((err) => {
+      if (!alive.current) return;
+      setStatus(err.response && err.response.status === 404 ? 'unavailable' : 'failed');
+    });
   }, [enabled, read]);
 
   const running = somethingRuns(data);
+  const quiet = enabled && !running && ['ready', 'failed'].includes(status);
+  useEffect(() => {
+    if (!quiet) return undefined;
+    let asking = false;
+    // Without an answer what is on the page stays.
+    const again = async () => {
+      if (asking) return;
+      asking = true;
+      await read().catch(() => {});
+      asking = false;
+    };
+    window.addEventListener('focus', again);
+    const off = onPageReturn(again);
+    return () => {
+      window.removeEventListener('focus', again);
+      off();
+    };
+  }, [quiet, read]);
+
   useEffect(() => {
     if (!running) {
       failures.current = 0;
@@ -101,13 +132,13 @@ export function useIntroductions(enabled = true) {
   // One change on the server, and what of it the page shows. The count is
   // raised before and after, so that a poll that overlaps it is dropped.
   const change = useCallback(async (request, apply) => {
-    changes.current += 1;
+    changes += 1;
     try {
       const res = await request();
       if (alive.current) setData((was) => (was ? apply(was, res.data) : was));
       return res.data;
     } finally {
-      changes.current += 1;
+      changes += 1;
     }
   }, []);
 
@@ -141,16 +172,21 @@ export function useIntroductions(enabled = true) {
     (was) => one(was, id, (i) => ({ message: { ...i.message, state: 'drafting', error: null } })),
   ), [change]);
 
-  const saveMessage = useCallback((id, message, forThem) => change(
-    () => api.put(`/introductions/${id}/message`, { message, for_them: forThem }),
-    (was) => one(was, id, (i) => ({ message: { ...i.message, message, for_them: forThem } })),
-  ), [change]);
+  const saveMessage = useCallback((id, message, forThem) => {
+    const put = (was) => one(was, id, () => ({
+      message: { state: 'ready', message, for_them: forThem, error: null },
+    }));
+    // Before the answer too: the writing part may be closed and opened
+    // again while the request is on its way.
+    if (alive.current) setData((was) => (was ? put(was) : was));
+    return change(() => api.put(`/introductions/${id}/message`, { message, for_them: forThem }), put);
+  }, [change]);
 
   const makePage = useCallback((id, message, forThem, name) => change(
     () => api.post(`/introductions/${id}/page`, { message, for_them: forThem, name }),
-    (was, got) => one(was, id, (i) => ({
+    (was, got) => one(was, id, () => ({
       page: got.page,
-      message: { ...i.message, message, for_them: forThem },
+      message: { state: 'ready', message, for_them: forThem, error: null },
     })),
   ), [change]);
 

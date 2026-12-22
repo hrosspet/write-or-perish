@@ -222,6 +222,7 @@
 .intro-same-width > [aria-hidden] { visibility: hidden; }
 .intro-ask { max-width: 34rem; }
 .intro-ask .intro-row { margin-top: 0.8rem; }
+.intro-row > .intro-ask { flex: 0 0 100%; margin: 0.6rem 0; }
 
 /* ── Fields ── */
 .intro-field {
@@ -432,6 +433,8 @@
 .intro-search + .intro-found + .intro-column-wide .intro-lines { margin-top: 4.5rem; }
 .intro-band + .sr-only + .sr-only + .intro-found + .intro-column-wide .intro-lines { margin-top: 0; }
 .intro-lines > .intro-text { margin-top: 1rem; }
+.intro-lines-failed { margin-bottom: 3.5rem; }
+.intro-lines-failed > * + * { margin-top: 1rem; }
 .intro-lines .intro-spread { margin-top: 2.6rem; }
 /* Sentences on ruled lines rather than boxes: something written down, to
    be corrected. The rule is the field's edge, and lights up in it. */
@@ -452,7 +455,7 @@
   box-shadow: 0 1px 0 var(--intro-action);
 }
 .intro-line[data-on="false"] .intro-field,
-.intro-line[data-on="false"] .intro-note { opacity: 0.42; }
+.intro-line[data-on="false"] .intro-note { opacity: 0.65; }
 .intro-line-foot {
   display: flex;
   justify-content: space-between;
@@ -574,6 +577,8 @@
   .intro-found > section + section { margin-top: 6rem; }
   .intro-lines { margin-top: 5rem; }
   .intro-answer .intro-btn { flex: 1 1 100%; }
+  /* High enough for a finger, also in the middle of a sentence. */
+  .intro-quiet { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (min-width: 1180px) {
   .intro-one > h2 > .intro-light { left: -2.1rem; }

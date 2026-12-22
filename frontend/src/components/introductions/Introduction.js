@@ -55,7 +55,7 @@ function begun({ message, page }) {
  * just now, the introduction leaves a line in its place with Undo.
  */
 export default function Introduction({
-  introduction, sender, actions, waiting = false, lightRef,
+  introduction, sender, account, actions, waiting = false, lightRef,
 }) {
   const { id, state, person, posts, answer, line } = introduction;
   const written = state === 'written';
@@ -142,7 +142,7 @@ export default function Introduction({
 
       {/* Writing opens where its button was; setting aside stays below it. */}
       {writing && (
-        <WriteToThem introduction={introduction} sender={sender} actions={actions}
+        <WriteToThem introduction={introduction} sender={sender} account={account} actions={actions}
           takeFocus={focusWriting} onWritten={written ? null : () => mark('written')} />
       )}
 

@@ -47,7 +47,7 @@ test('the message, what could happen, their own post and how it came about', asy
   expect(screen.getByText('Would you listen?').tagName).toBe('P');
   expect(screen.getByText('You would count the strokes.')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'November 5, 2026' })).toHaveAttribute('href', 'https://x.com/person_1/status/1');
-  expect(screen.getByText(/Loore contacted nobody. Marek Oduya isn't told whether you opened this page/)).toBeInTheDocument();
+  expect(screen.getByText(/writing to you was their decision. Loore contacted nobody, and doesn't tell anybody whether you opened this page/)).toBeInTheDocument();
 });
 
 test('a chosen name stands with the account\'s, so that nobody poses as somebody else', async () => {
@@ -93,6 +93,13 @@ test.each([
   noAnswers();
 });
 
+test('the note stays as it is while the answer is on its way', async () => {
+  await open({});
+  api.post.mockReturnValue(new Promise(() => {}));
+  await click(TEXT.yes);
+  expect(screen.getByRole('textbox', { name: TEXT.sayBack })).toBeDisabled();
+});
+
 test('left out for good only after the question; then nothing of theirs is shown', async () => {
   await open({});
   await click(TEXT.leaveMeOut);
@@ -104,6 +111,10 @@ test('left out for good only after the question; then nothing of theirs is shown
   await click(TEXT.leaveYes);
   expect(api.post).toHaveBeenCalledWith(`${AT}/answer`, { kind: 'leave_out', note: '' });
   expect(screen.getByRole('main').textContent).toBe(TEXT.leftOut);
+  // What is kept is said, before and after.
+  [TEXT.leaveQuestion, TEXT.leftOut].forEach((text) => {
+    expect(text).toMatch(/It keeps only your X handle and account number, to recognise you\.$/);
+  });
 });
 
 test('opened again after an answer: the thanks, and still a way out', async () => {
@@ -141,7 +152,7 @@ test('the person who made it sees the page without anything to answer', async ()
   await open({ own: true });
   const page = within(screen.getByRole('main'));
   expect(page.getByText('You wrote about a loom.')).toBeInTheDocument();
-  expect(page.getByText('This is what they will see. The answer is theirs to give.')).toBeInTheDocument();
+  expect(page.getByText('This is what they will see. Below it they can answer, or ask to be left out for good.')).toBeInTheDocument();
   expect(page.getByText(TEXT.how)).toBeInTheDocument();
   expect(page.queryAllByRole('button')).toHaveLength(0);
   expect(page.queryAllByRole('textbox')).toHaveLength(0);

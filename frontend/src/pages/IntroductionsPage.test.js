@@ -7,7 +7,7 @@ import {
 import { MemoryRouter } from 'react-router-dom';
 import api from '../api';
 import IntroductionsPage from './IntroductionsPage';
-import { AUTOSAVE_MS } from '../hooks/useAutosave';
+import { AUTOSAVE_MS, forgetUnsaved } from '../hooks/useAutosave';
 import { POLL_MS } from '../hooks/useIntroductions';
 import { OWN, TEXT } from '../utils/introductions';
 import {
@@ -48,10 +48,18 @@ const click = (name) => act(async () => { fireEvent.click(button(name)); });
 const type = (el, value) => fireEvent.change(el, { target: { value } });
 const one = (id) => screen.getByRole('article', { name: `Title ${id}` });
 const field = () => screen.queryByTestId('field');
+const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+// A request answered by hand: [the promise, its answer].
+const later = () => {
+  let answer;
+  const request = new Promise((ok, no) => { answer = { ok: () => ok({ data: {} }), no }; });
+  return [request, answer];
+};
 
 beforeEach(() => {
   jest.useFakeTimers();
   jest.resetAllMocks();
+  forgetUnsaved();
   mockUser = { id: 1, introductions_available: true };
 });
 afterEach(() => jest.useRealTimers());
@@ -89,12 +97,36 @@ describe('before a search', () => {
     noButton(TEXT.writeLines);
   });
 
-  test('lines that could not be written: said, and tried again', async () => {
-    await open({ lines: { state: 'failed', error: 'x', lines: [] } });
-    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.draftFailed);
+  test('lines that could not be written: why, tried again, or written by the person', async () => {
+    const why = 'Loore has nothing of yours to read yet. You can write the lines yourself.';
+    await open({ lines: { state: 'failed', error: why, lines: [] } });
+    expect(screen.getByRole('alert')).toHaveTextContent(why);
     api.post.mockRejectedValue(refused(409, 'There is nothing to read yet.'));
     await click(TEXT.tryAgain);
     expect(screen.getByText('There is nothing to read yet.')).toBeInTheDocument();
+    // An empty line stands ready.
+    const line = screen.getByRole('textbox', { name: TEXT.sideAfter });
+    expect(line).toHaveValue('');
+    api.put.mockImplementation((_, body) => Promise.resolve({ data: { state: 'ready', error: null, ...body } }));
+    act(() => line.focus());
+    type(line, 'You bake for the street.');
+    await pass(AUTOSAVE_MS);
+    expect(api.put.mock.calls[0][1].lines).toEqual([{ side: 'after', text: 'You bake for the street.', from: '', on: true }]);
+    // Saved, it is the same field still, with the person in it.
+    expect(line).toHaveFocus();
+    expect(button(TEXT.look)).toBeEnabled();
+    // Now a draft would replace something.
+    api.post.mockClear();
+    await click(TEXT.tryAgain);
+    expect(screen.getByText(TEXT.againQuestion)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test('lines that could not be written again: why, above the ones there are', async () => {
+    await open({ lines: { ...WITH_LINES.lines, state: 'failed', error: null } });
+    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.draftFailed);
+    expect(screen.getByRole('textbox', { name: TEXT.sideAfter })).toHaveValue(LINES[0].text);
+    expect(screen.getByRole('textbox', { name: TEXT.sideHas })).toHaveValue(LINES[1].text);
   });
 });
 
@@ -178,6 +210,73 @@ describe('the lines', () => {
     expect(api.post).toHaveBeenCalledWith('/introductions/lines/draft');
   });
 
+  test('"Write them again" waits for the save, and stays off when it fails', async () => {
+    await open(WITH_LINES);
+    const [request, saved] = later();
+    api.put.mockReturnValueOnce(request).mockRejectedValue(new Error('offline'));
+    api.post.mockResolvedValue({ data: {} });
+    const again = async () => {
+      type(lines()[0], 'Changed.');
+      await click(TEXT.again);
+      await click(TEXT.againYes);
+    };
+    await again();
+    expect(api.post).not.toHaveBeenCalled();
+    await act(async () => { saved.no(new Error('offline')); });
+    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
+    expect(lines()[0]).toHaveValue('Changed.');
+    api.put.mockResolvedValue({ data: {} });
+    await click(TEXT.againYes);
+    expect(api.post).toHaveBeenCalledWith('/introductions/lines/draft');
+  });
+
+  test('a change that is not saved is there after another page of the app, and is sent again', async () => {
+    const { unmount } = await open(WITH_LINES);
+    api.put.mockRejectedValue(new Error('offline'));
+    type(lines()[0], 'Changed.');
+    await pass(AUTOSAVE_MS);
+    unmount();
+    await act(async () => {});
+    await open(WITH_LINES);
+    expect(lines()[0]).toHaveValue('Changed.');
+    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
+    api.put.mockResolvedValue({ data: {} });
+    await click(TEXT.tryAgain);
+    expect(api.put.mock.lastCall[1].lines[0].text).toBe('Changed.');
+    expect(screen.getByText(OWN.saved)).toBeInTheDocument();
+  });
+
+  test('changed in another tab: taken over on coming back, not over what is typed here', async () => {
+    const there = (text) => ({ lines: { state: 'ready', error: null, lines: [{ ...LINES[0], text }, LINES[1]] } });
+    await open(WITH_LINES);
+    answers(there('From the phone.'));
+    await comeBack();
+    expect(lines().map((l) => l.value)).toEqual(['From the phone.', LINES[1].text]);
+
+    // The person is in a line that is the same there: it stays their field.
+    const mine = lines()[1];
+    act(() => mine.focus());
+    answers(there('Once more.'));
+    await comeBack();
+    expect(lines().map((l) => l.value)).toEqual(['Once more.', LINES[1].text]);
+    expect(mine).toHaveFocus();
+
+    // In the line that was changed: not under their hands, but on leaving it.
+    act(() => lines()[0].focus());
+    answers(there('And again.'));
+    await comeBack();
+    expect(lines()[0]).toHaveValue('Once more.');
+    await act(async () => { lines()[0].blur(); });
+    expect(lines()[0]).toHaveValue('And again.');
+
+    // Not saved yet: what is typed here comes first.
+    type(lines()[0], 'Mine.');
+    answers(there('Theirs.'));
+    await comeBack();
+    expect(lines()[0]).toHaveValue('Mine.');
+  });
+
   test('"Look for somebody" waits for the save', async () => {
     await open(WITH_LINES);
     let saved;
@@ -196,7 +295,7 @@ describe('the search', () => {
   const SEARCHING = [
     ['queued', {}, 'Starting.', '1228 still 0 0 0 0'],
     // The model works out what could complete each line: nobody is read yet.
-    ['reading', {}, 'Working out whose life could complete each of your lines.', '1228 still 0 0 0 0'],
+    ['reading', {}, 'Working out what kind of people to look for, for each of your lines.', '1228 still 0 0 0 0'],
     ['reading', { people_read: 75 }, 'Reading what 1,228 people have said. 75 so far.', '1228 reading 75 0 0 0'],
     ['writing', { people_read: 1228, written_total: 24 }, 'Thinking through the 24 who might fit.', '1228 writing 1228 24 0 0'],
     ['writing', { people_read: 1228, written_total: 24, written: 6 }, 'Thinking through the 24 who might fit. 6 so far.', '1228 writing 1228 24 6 0'],
@@ -230,7 +329,7 @@ describe('the search', () => {
 
   test('stopped before it was done: "Look again" starts one', async () => {
     await open({ ...WITH_LINES, search: search('failed', { error: 'x' }) });
-    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.searchFailed);
+    expect(screen.getByRole('alert')).toHaveTextContent("The search stopped before it was done. It doesn't count as your search for this week.");
     api.post.mockResolvedValue({ data: search('queued', { id: 8 }) });
     await click(TEXT.lookAgain);
     expect(api.post).toHaveBeenCalledWith('/introductions/search');
@@ -318,7 +417,7 @@ describe('an introduction', () => {
     await open({ ...DONE, introductions: [introduction(1), left(2, 7), left(3, 5)] });
     expect(screen.getByRole('heading', { level: 1, name: 'One introduction' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'December 10, 2026' })).toBeInTheDocument();
-    expect(screen.getAllByText('Somebody you wrote to asked to be left out. What Loore kept about them is deleted.')).toHaveLength(2);
+    expect(screen.getAllByText('Somebody you wrote to asked to be left out. Loore deleted this introduction and what it kept about them.')).toHaveLength(2);
     expect(screen.getAllByRole('article')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: TEXT.write })).toHaveLength(1);
   });
@@ -347,7 +446,7 @@ describe('an introduction', () => {
 
 describe('writing to them', () => {
   const DRAFT = { state: 'ready', message: 'Dear 1', for_them: 'You would listen.', error: null };
-  const PAGE = { url: 'https://loore.test/introduction/abc', made_at: '2026-12-20T10:00:00Z' };
+  const PAGE = { url: 'https://loore.test/introduction/abc', made_at: '2026-12-20T10:00:00Z', name: 'marek_o' };
   const openOne = (rest) => open({ ...DONE, introductions: [introduction(1, rest)] });
   const message = () => screen.getByRole('textbox', { name: TEXT.message });
   const forThem = () => screen.getByRole('textbox', { name: TEXT.forThem });
@@ -369,10 +468,44 @@ describe('writing to them', () => {
     noButton(TEXT.draft);
   });
 
-  test('a draft that failed is told', async () => {
-    await openOne({ message: { state: 'failed', message: '', for_them: '', error: 'x' } });
-    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.messageFailed);
+  test('a draft that failed is told, with the reason when there is one', async () => {
+    const { unmount } = await openOne({ message: { state: 'failed', message: '', for_them: '', error: 'The month is used up.' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('The month is used up.');
     expect(button(TEXT.draft)).toBeEnabled();
+    unmount();
+    await openOne({ message: { state: 'failed', message: '', for_them: '', error: null } });
+    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.messageFailed);
+  });
+
+  test('a draft would replace both texts: offered only while both are empty', async () => {
+    await openOne();
+    await click(TEXT.write);
+    expect(button(TEXT.draft)).toBeEnabled();
+    type(forThem(), 'My own words.');
+    noButton(TEXT.draft);
+    type(forThem(), '');
+    expect(button(TEXT.draft)).toBeEnabled();
+  });
+
+  test('a draft waits for the save before it, and stays off when that fails', async () => {
+    await openOne();
+    await click(TEXT.write);
+    const [request, saved] = later();
+    api.put.mockReturnValueOnce(request).mockResolvedValue({ data: {} });
+    api.post.mockResolvedValue({ data: {} });
+    // Something typed and taken away again: that is a save, too.
+    type(message(), 'x');
+    type(message(), '');
+    await click(TEXT.draft);
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.post).not.toHaveBeenCalled();
+    expect(message()).toBeDisabled();
+    await act(async () => { saved.no(new Error('offline')); });
+    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
+    expect(message()).toBeEnabled();
+    await click(TEXT.draft);
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/message/draft');
   });
 
   test('what is typed saves by itself and is there after a reload', async () => {
@@ -384,6 +517,60 @@ describe('writing to them', () => {
     unmount();
     await openOne({ message: { ...DRAFT, message: 'Dear 1, hello' } });
     expect(message()).toHaveValue('Dear 1, hello');
+  });
+
+  test('a message that is not saved is there after another page of the app', async () => {
+    const { unmount } = await openOne({ message: DRAFT });
+    api.put.mockRejectedValue(new Error('offline'));
+    type(message(), 'Dear 1, hello');
+    await pass(AUTOSAVE_MS);
+    unmount();
+    await act(async () => {});
+    await openOne({ message: DRAFT });
+    expect(message()).toHaveValue('Dear 1, hello');
+    expect(forThem()).toHaveValue('You would listen.');
+    api.put.mockResolvedValue({ data: {} });
+    await click(TEXT.tryAgain);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.put).toHaveBeenLastCalledWith('/introductions/1/message', { message: 'Dear 1, hello', for_them: 'You would listen.' });
+  });
+
+  test('closed and opened again while the save is on its way: the newest text', async () => {
+    await openOne({ message: DRAFT });
+    api.put.mockReturnValue(new Promise(() => {}));
+    api.patch.mockResolvedValue({ data: {} });
+    type(message(), 'Dear 1, hello');
+    fireEvent.blur(message());
+    await click(TEXT.haveWritten);
+    expect(screen.queryByRole('textbox', { name: TEXT.message })).toBeNull();
+    await click(TEXT.message);
+    expect(message()).toHaveValue('Dear 1, hello');
+  });
+
+  test('changed in another tab: taken over on coming back, not over what is typed here', async () => {
+    const there = (m, f, page = null) => answers({
+      ...DONE, introductions: [introduction(1, { message: { ...DRAFT, message: m, for_them: f }, page })],
+    });
+    await openOne({ message: DRAFT });
+    there('From the phone.', 'You would count.', { ...PAGE, name: 'Marek' });
+    await comeBack();
+    expect(message()).toHaveValue('From the phone.');
+    expect(forThem()).toHaveValue('You would count.');
+    expect(screen.getByRole('textbox', { name: TEXT.yourName })).toHaveValue('Marek');
+
+    // The field the person is in keeps its text until they leave it.
+    act(() => message().focus());
+    there('Once more.', 'You would wait.');
+    await comeBack();
+    expect(message()).toHaveValue('From the phone.');
+    expect(forThem()).toHaveValue('You would wait.');
+    await act(async () => { message().blur(); });
+    expect(message()).toHaveValue('Once more.');
+
+    type(message(), 'Mine.');
+    there('Theirs.', 'You would wait.');
+    await comeBack();
+    expect(message()).toHaveValue('Mine.');
   });
 
   test('"Copy" says "Copied", and that it failed', async () => {
@@ -409,20 +596,69 @@ describe('writing to them', () => {
     expect(button(TEXT.copyLink)).toBeInTheDocument();
     await click(TEXT.updatePage);
     expect(button(OWN.updated)).toBeInTheDocument();
+    // The link may be sent already: taking it down asks first.
     api.delete.mockRejectedValueOnce(refused(500, 'x')).mockResolvedValue({ data: {} });
     await click(TEXT.takeDown);
-    expect(screen.getByRole('alert')).toHaveTextContent(OWN.takeDownFailed);
+    expect(screen.getByText(TEXT.takeDownQuestion)).toBeInTheDocument();
+    await click(TEXT.cancel);
+    expect(api.delete).not.toHaveBeenCalled();
+    await click(TEXT.takeDown);
+    await click(TEXT.takeDown);
+    expect(screen.getByRole('alert')).toHaveTextContent('The page may still be up. Try again.');
     await click(TEXT.takeDown);
     expect(api.delete).toHaveBeenCalledWith('/introductions/1/page');
-    expect(button(TEXT.makePage)).toBeInTheDocument();
+    expect(button(TEXT.makePage)).toHaveFocus();
+  });
+
+  test('a page that is up: whether it shows what stands here', async () => {
+    const { unmount } = await openOne({ message: DRAFT });
+    expect(screen.queryByText(TEXT.pageChanges)).toBeNull();
+    api.put.mockResolvedValue({ data: {} });
+    api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: PAGE }) });
+    await click(TEXT.makePage);
+    expect(screen.getByText(TEXT.pageChanges)).toBeInTheDocument();
+    const name = screen.getByRole('textbox', { name: TEXT.yourName });
+    for (const [el, was] of [[message(), 'Dear 1'], [forThem(), 'You would listen.'], [name, 'marek_o']]) {
+      type(el, 'Changed.');
+      await pass(AUTOSAVE_MS);
+      expect(screen.getByText(TEXT.pageBehind)).toBeInTheDocument();
+      type(el, was);
+      await pass(AUTOSAVE_MS);
+      expect(screen.getByText(TEXT.pageChanges)).toBeInTheDocument();
+    }
+    unmount();
+    // After a reload Loore can't tell, but for the name.
+    await openOne({ message: { ...DRAFT, message: 'Changed.' }, page: PAGE });
+    expect(screen.getByText(TEXT.pageChanges)).toBeInTheDocument();
+    type(screen.getByRole('textbox', { name: TEXT.yourName }), 'Marek');
+    expect(screen.getByText(TEXT.pageBehind)).toBeInTheDocument();
+  });
+
+  test('text typed while the page is being made is saved after it, also when it fails', async () => {
+    await openOne({ message: DRAFT });
+    api.put.mockResolvedValue({ data: {} });
+    for (const [end, text] of [['no', 'Newer.'], ['ok', 'Newest.']]) {
+      const [request, made] = later();
+      api.post.mockReturnValue(request);
+      await click(TEXT.makePage);
+      type(message(), text);
+      await pass(AUTOSAVE_MS);
+      expect(api.put).not.toHaveBeenCalled();
+      await act(async () => { made[end](refused(500, 'x')); });
+      await act(async () => {});
+      expect(message()).toHaveValue(text);
+      expect(api.put.mock.calls).toEqual([['/introductions/1/message', { message: text, for_them: 'You would listen.' }]]);
+      api.put.mockClear();
+    }
   });
 
   test('the name they will see: the page\'s, else the sender\'s; changed, it is in the preview and the page', async () => {
     const name = () => screen.getByRole('textbox', { name: TEXT.yourName });
     const { unmount } = await openOne({ message: DRAFT });
     expect(name()).toHaveValue('marek_o');
-    expect(name()).toHaveAccessibleDescription('The page also shows your name on Loore, marek_o.');
+    expect(name()).toHaveAccessibleDescription('The page also shows your X account, @marek_records.');
     type(name(), ' Marek ');
+    expect(name()).toHaveAccessibleDescription('The page also shows your name on Loore, marek_o, and your X account, @marek_records.');
     await click(TEXT.preview);
     expect(screen.getByRole('dialog', { name: 'Marek wrote to you' })).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).getByText('marek_o on Loore')).toBeInTheDocument();

@@ -5,6 +5,12 @@ import { rememberSubscription } from "../utils/subscription";
 import { forgetInvite } from "../utils/invite";
 import { choicesSignedIn, choicesSignedOut } from "../utils/deviceChoices";
 import { isRecordingActive, subscribeRecording } from "../utils/recordingActivity";
+import { INTRODUCTION_PAGE_PREFIX } from "../utils/introductions";
+
+// The page of somebody a Loore user wrote to (docs/INTRODUCTIONS.md). It
+// asks the server for its letter alone: no account is read there and no
+// time zone stored, whoever opens it. Its links load the app anew.
+const onIntroductionLetter = () => window.location.pathname.startsWith(INTRODUCTION_PAGE_PREFIX);
 
 // Create a new context
 const UserContext = createContext(null);
@@ -12,13 +18,14 @@ const UserContext = createContext(null);
 // Provider component
 export const UserProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !onIntroductionLetter());
   const [error, setError] = useState(null);
 
   // Fetch current user info when the provider mounts. profile=0: only `user`
   // is read here, so the server leaves out the profile and decrypts nothing
   // on an app load (#481); the Profile page asks for the profile itself.
   useEffect(() => {
+    if (onIntroductionLetter()) return;
     api.get("/dashboard", { params: { profile: 0 } })
       .then((response) => {
         const fetchedUser = response.data.user;

@@ -95,7 +95,7 @@ function Opening({ data, onDraft }) {
     }
     setBusy(false);
   };
-  const { state } = data.lines;
+  const drafting = data.lines.state === 'drafting';
   const refusal = data.refusal && data.refusal.text;
   return (
     <header className="intro-column">
@@ -104,12 +104,11 @@ function Opening({ data, onDraft }) {
       <p className="intro-text">{TEXT.about(data.pool.people)}</p>
       <p className="intro-text">{TEXT.aboutLines}</p>
       <div className="intro-first-act">
-        {state === 'drafting' && <p className="intro-wait" role="status">{TEXT.drafting}</p>}
-        {state === 'failed' && <p className="intro-text" role="alert">{TEXT.draftFailed}</p>}
-        {refusal && state !== 'drafting' && <p className="intro-text">{refusal}</p>}
-        {!refusal && state !== 'drafting' && (
+        {drafting && <p className="intro-wait" role="status">{TEXT.drafting}</p>}
+        {refusal && !drafting && <p className="intro-text">{refusal}</p>}
+        {!refusal && !drafting && (
           <button type="button" className="intro-btn intro-btn-main" onClick={draft} disabled={busy}>
-            {state === 'failed' ? TEXT.tryAgain : TEXT.writeLines}
+            {TEXT.writeLines}
           </button>
         )}
         {error && <p className="intro-error" role="alert">{error}</p>}
@@ -123,28 +122,18 @@ function Opening({ data, onDraft }) {
   );
 }
 
-/** The lines once there are any: being written again, not written, or here to edit. */
-function Lines({ data, closed, actions, saveFirst }) {
+/**
+ * The lines once Loore has tried: being written again, or here to edit.
+ * Also when it could not write them, so that nobody depends on that.
+ */
+function Lines({ data, account, closed, actions, saveFirst }) {
   const { lines } = data;
-  const [error, setError] = useState('');
   if (lines.state === 'drafting') {
     return <p className="intro-wait" role="status">{TEXT.drafting}</p>;
   }
-  if (lines.state === 'failed') {
-    const again = async () => {
-      setError('');
-      try { await actions.draftLines(); } catch (err) { setError(failText(err, OWN.linesNotStarted)); }
-    };
-    return (
-      <div className="intro-first-act">
-        <p className="intro-text" role="alert">{TEXT.draftFailed}</p>
-        <button type="button" className="intro-btn intro-btn-main" onClick={again}>{TEXT.tryAgain}</button>
-        {error && <p className="intro-error" role="alert">{error}</p>}
-      </div>
-    );
-  }
   return (
-    <LinesEditor lines={lines.lines} closed={closed} saveFirst={saveFirst}
+    <LinesEditor lines={lines.lines} account={account} closed={closed} saveFirst={saveFirst}
+      failed={lines.state === 'failed' ? lines.error || TEXT.draftFailed : null}
       onSave={actions.saveLines} onSearch={actions.search} onDraft={actions.draftLines} />
   );
 }
@@ -180,7 +169,7 @@ function groupsOf(introductions, search) {
   });
 }
 
-function IntroductionsView() {
+function IntroductionsView({ account }) {
   const actions = useIntroductions();
   const { data, status, lost } = actions;
   const search = data && data.search;
@@ -248,7 +237,7 @@ function IntroductionsView() {
   const nobody = !!(search && search.state === 'done' && !search.found);
   const failed = !!(search && search.state === 'failed');
   const finished = !!(search && search.state === 'done' && search.found);
-  const started = search || data.introductions.length > 0 || data.lines.state === 'ready';
+  const started = search || data.introductions.length > 0 || ['ready', 'failed'].includes(data.lines.state);
   const band = !finished || arriving;
   const groups = groupsOf(here, search);
   const foundNow = finished && groups.length > 0 && groups[0].id === search.id;
@@ -300,7 +289,7 @@ function IntroductionsView() {
           <section key={g.id} aria-labelledby={`intro-group-${g.id}`}>
             <GroupHeading level={at === 0 && foundNow ? 'h1' : 'h2'} id={`intro-group-${g.id}`}>{g.title}</GroupHeading>
             {g.all.map((i) => (i.state === 'left_out' ? <TheyLeft key={i.id} /> : (
-              <Introduction key={i.id} introduction={i} sender={data.sender} actions={actions}
+              <Introduction key={i.id} introduction={i} sender={data.sender} account={account} actions={actions}
                 waiting={arriving && g.id === search.id}
                 lightRef={arriving && g.id === search.id ? (el) => {
                   if (el) lightRefs.current.set(i.id, el); else lightRefs.current.delete(i.id);
@@ -313,7 +302,7 @@ function IntroductionsView() {
 
       {started && !running && (
         <div className="intro-column-wide">
-          <Lines data={data} actions={actions} saveFirst={saveFirst}
+          <Lines data={data} account={account} actions={actions} saveFirst={saveFirst}
             closed={failed ? '' : closedText(data)} />
         </div>
       )}
@@ -335,5 +324,5 @@ export default function IntroductionsPage() {
       </main>
     );
   }
-  return <IntroductionsView />;
+  return <IntroductionsView account={user ? user.id : null} />;
 }

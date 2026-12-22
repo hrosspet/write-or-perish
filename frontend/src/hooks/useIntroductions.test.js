@@ -108,6 +108,59 @@ test('an answer asked for before a change does not undo it', async () => {
   expect(result.current.data.introductions[0].state).toBe('set_aside');
 });
 
+test.each([
+  ['the window has the focus again', () => act(async () => { window.dispatchEvent(new Event('focus')); })],
+  ['the tab is shown again', async () => { await look('hidden'); await look('visible'); }],
+])('with nothing running, asks again once %s: an answer is there', async (_, comeBack) => {
+  answers(DONE);
+  const { result } = await open();
+  const answer = { kind: 'yes', note: 'Send it.', at: 'x' };
+  answers({ ...DONE, introductions: [introduction(1, { answer })] });
+  await comeBack();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(result.current.data.introductions[0].answer).toEqual(answer);
+  // No answer from the server leaves the page as it is.
+  api.get.mockRejectedValue(new Error('offline'));
+  await comeBack();
+  expect(result.current.status).toBe('ready');
+  expect(result.current.data.introductions[0].answer).toEqual(answer);
+});
+
+test('a page that could not be loaded is there once the person comes back', async () => {
+  api.get.mockRejectedValue(new Error('offline'));
+  const { result } = await open();
+  expect(result.current.status).toBe('failed');
+  answers(DONE);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(result.current.status).toBe('ready');
+});
+
+test('a message is in the data as soon as it is sent', async () => {
+  answers(DONE);
+  const { result } = await open();
+  api.put.mockReturnValue(new Promise(() => {}));
+  act(() => { result.current.saveMessage(1, 'Dear 1', 'You would listen.'); });
+  expect(result.current.data.introductions[0].message).toEqual({
+    state: 'ready', message: 'Dear 1', for_them: 'You would listen.', error: null,
+  });
+});
+
+test('opened again while the save of the last visit is on its way: the state after it', async () => {
+  answers(DONE);
+  const first = await open();
+  let saved;
+  api.patch.mockReturnValue(new Promise((ok) => { saved = ok; }));
+  act(() => { first.result.current.mark(1, 'written'); });
+  first.unmount();
+  let early;
+  api.get.mockReturnValueOnce(new Promise((ok) => { early = ok; }));
+  const { result } = await open();
+  await act(async () => { saved({ data: {} }); });
+  answers({ ...DONE, introductions: [introduction(1, { state: 'written' })] });
+  await act(async () => { early({ data: overview(DONE) }); });
+  expect(result.current.data.introductions[0].state).toBe('written');
+});
+
 test('starting the lines or a search starts the asking', async () => {
   answers(WITH_LINES);
   const { result } = await open();

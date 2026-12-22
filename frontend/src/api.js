@@ -12,7 +12,10 @@ const api = axios.create({
 // persistence happens via PATCH /dashboard/timezone in UserContext; this header
 // is a redundant, always-current hint. Detection is wrapped defensively so a
 // missing Intl API never breaks requests.
+// Not with the letter of an introduction (/introduction/<token>): whoever
+// opens that page tells Loore nothing about themselves.
 api.interceptors.request.use((config) => {
+  if ((config.url || "").startsWith("/introductions/page/")) return config;
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (tz) {
