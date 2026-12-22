@@ -60,7 +60,7 @@ def _stored(user, n=1):
     row.set_text("answer_note", f"{MARK} answer")
     row.set_json("message", {"message": f"{MARK} message",
                              "for_them": f"{MARK} for them"})
-    row.set_json("page", {"sender": {"name": "alice", "handle": ""},
+    row.set_json("page", {"sender": {"name": MARK, "handle": ""},
                           "title": MARK, "message": MARK, "for_them": MARK,
                           "posts": []})
     _db.session.add(row)

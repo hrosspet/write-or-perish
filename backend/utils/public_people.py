@@ -11,8 +11,9 @@ the prompt leaves those out.
 
 A fact is used only while its post is public. ``drop_gone_facts`` looks
 the posts up in the server's cached copy of the archive's current export
-and drops the facts of the ones that are gone: for the whole pool after
-an import, for the chosen people before an introduction is stored, and
+and drops the facts of the ones that are gone: for the whole pool
+(``refresh_pool``) after an import and when the archive's refresh brings
+in a new export, for the chosen people before an introduction is stored, and
 for an introduction's own posts before a message is drafted or a page is
 made (utils/introduction_jobs.py). A server without a copy of the export
 cannot look anything up: it uses the quotes stored at the build, and the
@@ -415,21 +416,36 @@ def drop_gone_facts(people):
         [f["tweet_id"] for p in people for f in p.facts or []])
     if held is None:
         return set(), None
-    gone = set()
-    for person in people:
-        facts = person.facts or []
-        kept = [f for f in facts if f["tweet_id"] in held]
-        if len(kept) < len(facts):
-            gone |= {f["tweet_id"] for f in facts} - held
-            person.facts = kept if len(kept) >= MIN_FACTS else None
+    gone = {f["tweet_id"] for p in people for f in p.facts or []} - held
+    _drop_facts(people, gone)
     return gone, export_id
 
 
+def _drop_facts(people, gone):
+    for person in people:
+        facts = person.facts or []
+        kept = [f for f in facts if f["tweet_id"] not in gone]
+        if len(kept) < len(facts):
+            person.facts = kept if len(kept) >= MIN_FACTS else None
+
+
 def refresh_pool():
-    """drop_gone_facts over the whole pool, after an import. Returns the
-    number of facts dropped, or None without a copy of the export.
-    Commits."""
+    """The same for the whole pool: after an import, and when a new export
+    is there. Returns the number of facts dropped, or None without a copy
+    of the export. Commits."""
     from backend.extensions import db
-    gone, export_id = drop_gone_facts(pool_query().all())
+    from backend.models import PublicPerson
+    posts = {p.id: [f["tweet_id"] for f in p.facts] for p in pool_query()}
     db.session.commit()
-    return None if export_id is None else len(gone)
+    held, _ = posts_held([t for ids in posts.values() for t in ids])
+    if held is None:
+        return None
+    gone = {t for ids in posts.values() for t in ids} - held
+    # The lookup takes seconds: the rows are read again under a lock, so
+    # that somebody left out meanwhile does not get their facts back.
+    _drop_facts(pool_query().filter(PublicPerson.id.in_(
+        [i for i, ids in posts.items() if gone.intersection(ids)]))
+        .order_by(PublicPerson.id).populate_existing().with_for_update(),
+        gone)
+    db.session.commit()
+    return len(gone)

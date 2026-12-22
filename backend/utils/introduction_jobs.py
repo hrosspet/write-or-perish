@@ -67,6 +67,8 @@ TOKEN_BYTES = 24
 MAX_TOKEN_CHARS = 64
 MAX_MESSAGE_CHARS = 2000
 MAX_NOTE_CHARS = 500
+# The sender's name on a page.
+MAX_NAME_CHARS = 80
 
 # The small model of each provider. Another provider's is never used in
 # its place.
@@ -128,6 +130,24 @@ class Gone(Exception):
 
 def _now():
     return datetime.utcnow()
+
+
+def after_new_export():
+    """The archive's refresh brought in a new export: the pool forgets the
+    posts that are gone, so that no search reads them. Nothing while the
+    switch is off. Never raises: the refresh goes on, and every search
+    looks up its own posts before it shows them."""
+    if not introductions_on():
+        return None
+    try:
+        gone = pool.refresh_pool()
+    except Exception as e:  # noqa: BLE001 - the refresh goes on
+        log.warning("Introductions: the pool was not checked against the "
+                    "new export (%s)", type(e).__name__)
+        db.session.rollback()
+        return None
+    log.info("Introductions: %s facts dropped with the new export", gone)
+    return gone
 
 
 # ── Who may use it ──────────────────────────────────────────────────────
@@ -851,13 +871,13 @@ def run_message(introduction_id, run):
 
 # ── The page ────────────────────────────────────────────────────────────
 
-def sender_of(user):
-    """How the other person sees the user: their name here, and their X
-    handle when Loore knows it is theirs. The user sees both before they
-    make a page."""
+def sender_of(user, name=None):
+    """How the other person sees the user: the *name* they chose for the
+    page, else their username, and their X handle when Loore knows it is
+    theirs. The user sees both before they make a page."""
     from backend.utils.own_tweets import verified_x_account
     account = verified_x_account(user)
-    return {"name": user.username,
+    return {"name": name or user.username,
             "handle": account["handle"] if account else ""}
 
 
@@ -866,15 +886,17 @@ def post_json(post, handle):
             "url": f"https://x.com/{handle}/status/{post['tweet_id']}"}
 
 
-def make_page(user, introduction_id, message, for_them):
+def make_page(user, introduction_id, message, for_them, name=None):
     """Make the page, or put the new texts on it: the link stays the same
     while the page is up. What it shows is stored with it, as the user
-    read it."""
+    read it. Without a *name* the page keeps the one it has; a new page
+    gets the username."""
     row = own_introduction(user, introduction_id, lock=True)
     content = _usable(row)
+    name = name or _page_name(row)
     save_message(row, message, for_them)
     row.set_json("page", {
-        "sender": sender_of(user), "title": content["title"],
+        "sender": sender_of(user, name), "title": content["title"],
         "message": message, "for_them": for_them,
         "posts": [post_json(p, row.person.handle)
                   for p in content["posts"]]})
@@ -883,6 +905,12 @@ def make_page(user, introduction_id, message, for_them):
         row.page_made_at = _now()
     db.session.commit()
     return row
+
+
+def _page_name(row):
+    """The sender's name on the page that is up, or None."""
+    page = row.get_json("page")
+    return page["sender"]["name"] if page else None
 
 
 def take_page_down(row):
@@ -993,7 +1021,8 @@ def introduction_json(row):
                     "for_them": message.get("for_them", ""),
                     "error": row.message_error},
         "page": ({"url": f"{base_url()}/introduction/{row.page_token}",
-                  "made_at": iso_utc(row.page_made_at)}
+                  "made_at": iso_utc(row.page_made_at),
+                  "name": _page_name(row)}
                  if row.page_made_at is not None else None),
         "answer": ({"kind": row.answer, "note": row.get_text("answer_note"),
                     "at": iso_utc(row.answered_at)}

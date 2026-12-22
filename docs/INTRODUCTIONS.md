@@ -46,7 +46,7 @@ The surprise comes from digging into one person, the wish to meet from picking t
 - An introduction the user had written to them about (the user's mark, or an answer on the page) is emptied instead: its texts, the posts, the message, the page, the notes. The empty row stays with that user as `left_out`, so that they are not left wondering, and so that the person is not shown to them again.
 - That takes effect at once for whoever holds the link, except the sender: when in doubt a person is left out, not kept. The row keeps which introduction's page asked for it. `flask introductions-pool left-out` lists the people left out; `flask introductions-pool include HANDLE` lifts a wrong one: the facts come back with the next import, what was deleted or emptied for a user does not.
 - A newer build that finds a minor, or somebody who asks to be left alone, leaves them out for good as well. One that finds too few facts, an organization or a bot empties the row until a later build has enough.
-- Built away from the server (`python -m backend.scripts.public_people build`), imported with `flask introductions-pool import FILE`, which then drops the facts whose post the archive's current export no longer holds. `flask introductions-pool status` prints counts.
+- Built away from the server (`python -m backend.scripts.public_people build`), imported with `flask introductions-pool import FILE`, which then drops the facts whose post the archive's current export no longer holds. The archive's refresh does the same whenever it brings in a new export, so a deleted post is not even read in a search. `flask introductions-pool status` prints counts.
 
 ## Privacy
 
@@ -78,7 +78,7 @@ All under `/api/introductions`, signed in, 404 while the feature is not availabl
       "person": {"handle": "", "name": "", "url": "https://x.com/…"},
       "posts": [{"text": "", "date": "2026-11-05", "url": "https://x.com/…/status/…"}],
       "message": {"state": "none|drafting|ready|failed", "message": "", "for_them": "", "error": null},
-      "page": null | {"url": "https://…/introduction/<token>", "made_at": iso},
+      "page": null | {"url": "https://…/introduction/<token>", "made_at": iso, "name": ""},
       "answer": null | {"kind": "yes|no", "note": "", "at": iso} } ],
   "sender": {"name": "", "handle": "" } }
 ```
@@ -89,11 +89,11 @@ After the person asked to be left out an introduction is only `{"id", "search_id
 - `POST /search` 202, returns the `search` object; 409 with `{"error", "code"}` while one runs, before `next_search_at`, with no line on, or with an empty pool.
 - `PATCH /<id> {"state", "reason", "note"}`: reason one of `not_me`, `not_them`, `know_them`, `too_general`, or null.
 - `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
-- `POST /<id>/page {"message", "for_them"}` makes or updates the page and returns the introduction. `DELETE /<id>/page` takes it down.
+- `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters; without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
 
 Without a session, for the person written to:
 
-- `GET /page/<token>` returns `{"sender": {"name", "handle"}, "title", "message", "for_them", "posts": [...], "answered": null | "yes|no|leave_out"}`, 404 for an unknown or withdrawn token.
+- `GET /page/<token>` returns `{"sender": {"name", "handle"}, "title", "message", "for_them", "posts": [...], "answered": null | "yes|no|leave_out"}`, 404 for an unknown or withdrawn token. `sender.name` is the name the page was made with.
   The signed-in user who made the page also gets `"own": true`: they hold the link too, and the page shows itself to them without the answers. After `leave_out` every text is empty.
 - `POST /page/<token>/answer {"kind": "yes|no|leave_out", "note": ""}` returns the page again. 403 (`own_page`) for the user who made it. An answer is given once: 409 (`answered`) for another one, except that `leave_out` may follow a yes or a no. 429 over the limit for one address (20 in 15 minutes, 100 a day).
 

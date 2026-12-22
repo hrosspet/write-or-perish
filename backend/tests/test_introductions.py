@@ -925,6 +925,36 @@ def test_the_page(app, model, queued):
     assert _page(app, ann, row) != token
 
 
+def test_the_name_on_the_page(app, model, queued):
+    ann = _ann(app)
+    row = _found(app, ann, model, queued)[0]
+
+    def named(token):
+        shown = next(i for i in _client(app, ann).get(API).get_json()[
+            "introductions"] if i["id"] == row.id)["page"]["name"]
+        assert _stranger(app).get(f"{API}/page/{token}").get_json()[
+            "sender"]["name"] == shown
+        return shown
+    token = _page(app, ann, row)
+    assert named(token) == "ann"
+    assert _page(app, ann, row, name="  Ann of the garden ") == token
+    assert named(token) == "Ann of the garden"
+    # New texts without a name keep the one the page has.
+    _page(app, ann, row, message="Dear you again")
+    assert named(token) == "Ann of the garden"
+    client = _client(app, ann)
+    for bad in ("", "  ", "x" * 81, "Ann\nof", "Ann\u2028of", 5):
+        res = client.post(f"{API}/{row.id}/page", json={
+            "message": "Dear you", "name": bad})
+        assert res.status_code == 400, repr(bad)
+        assert res.get_json()["code"] == "invalid"
+    assert named(token) == "Ann of the garden"
+    # A page made again starts from the username.
+    _client(app, ann).delete(f"{API}/{row.id}/page")
+    assert named(_page(app, ann, row)) == "ann"
+    assert named(_page(app, ann, row, name="x" * 80)) == "x" * 80
+
+
 def test_the_page_is_the_same_for_whoever_holds_the_link(app, model, queued):
     ann = _ann(app)
     row = _found(app, ann, model, queued)[0]

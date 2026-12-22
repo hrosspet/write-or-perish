@@ -8,6 +8,7 @@ field by field, is in docs/INTRODUCTIONS.md, "Server interface".
   session is whether this is the user who made the page: they hold the
   link too, and must not answer for the other person.
 """
+import unicodedata
 from functools import wraps
 
 from flask import Blueprint, jsonify, request
@@ -100,6 +101,19 @@ def _message_texts(data):
                   "The part for them"))
 
 
+def _page_name(data):
+    """The name for the page, or None when the request has none."""
+    if data.get("name") is None:
+        return None
+    name = _text(data, "name", jobs.MAX_NAME_CHARS, "The name")
+    if not name:
+        raise _invalid("The name is empty.")
+    # Line breaks and the other control characters.
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in name):
+        raise _invalid("The name must be one line.")
+    return name
+
+
 # ── The user ────────────────────────────────────────────────────────────
 
 @introductions_bp.route("", methods=["GET"])
@@ -176,11 +190,13 @@ def put_message(introduction_id):
 @introductions_bp.route("/<int:introduction_id>/page", methods=["POST"])
 @_error_answers
 def make_page(introduction_id):
-    message, for_them = _message_texts(_body())
+    data = _body()
+    message, for_them = _message_texts(data)
     if not message:
         raise _invalid("The message is empty.")
     return jsonify(jobs.introduction_json(jobs.make_page(
-        current_user, introduction_id, message, for_them)))
+        current_user, introduction_id, message, for_them,
+        _page_name(data))))
 
 
 @introductions_bp.route("/<int:introduction_id>/page", methods=["DELETE"])

@@ -31,4 +31,4 @@ Under "introductions", one entry for each person:
 - "gives_you", "gives_them": one sentence each, at most 25 words.
 - "weak": the one thing most likely to make it fail or be untrue. One honest sentence, at most 30 words.
 
-Plain words throughout. No metaphors, no praise, no "powerful", "unique", "journey", "synergy". Call them "the other person" or "they": never guess whether they are a man or a woman.
+Never write "I": a doubt is said as "It is assumed that ...". Plain words throughout. No metaphors, no praise, no "powerful", "unique", "journey", "synergy". Call them "the other person" or "they": never guess whether they are a man or a woman.

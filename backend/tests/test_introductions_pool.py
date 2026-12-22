@@ -196,6 +196,67 @@ def test_without_an_export_nothing_is_looked_up(app):  # noqa: F811
     assert pool.current_export_id() is None
 
 
+def _refresh(monkeypatch, export, new_id):  # noqa: F811
+    """The archive's refresh, bringing in the export *new_id*."""
+    from backend.tasks.imports import refresh_community_archive_impl
+    from backend.utils import ca_feed
+
+    def fetched(directory, log=None):
+        export.id = new_id
+        return new_id
+    monkeypatch.setattr(ca_feed, "refresh_snapshot_for_read", fetched)
+    monkeypatch.setattr(ca_feed, "refresh_v1_day_for_read",
+                        lambda directory, log=None: "day")
+    return refresh_community_archive_impl("anywhere")
+
+
+def test_a_new_export_cleans_the_pool(
+        app, export, monkeypatch):  # noqa: F811
+    pool.import_rows([_row(1, facts=5), _row(2)])
+    export.gone = {"1002", "2001"}
+    done = {"export_id": "export-2", "api_v1_day": "day"}
+    app.config["INTRODUCTIONS_V1"] = False
+    assert _refresh(monkeypatch, export, "export-2") == done
+    assert export.lookups == 0
+    # The same export again: nothing is looked up.
+    app.config["INTRODUCTIONS_V1"] = True
+    assert _refresh(monkeypatch, export, "export-2") == done
+    assert export.lookups == 0
+    _refresh(monkeypatch, export, "export-3")
+    assert export.lookups == 1
+    assert len(_person(1).facts) == 4 and _person(2).facts is None
+
+
+def test_a_failed_check_does_not_break_the_refresh(
+        app, export, monkeypatch):  # noqa: F811
+    from backend.utils import community_archive as ca
+    _pool(1)
+
+    def broken(directory, ids):
+        raise OSError("unreadable")
+    monkeypatch.setattr(ca, "fetch_tweets_by_id", broken)
+    assert _refresh(monkeypatch, export, "export-2")[
+        "export_id"] == "export-2"
+    assert pool.pool_query().count() == 1
+
+
+def test_left_out_while_the_posts_are_looked_up(
+        app, export, monkeypatch):  # noqa: F811
+    """Their facts do not come back with the check."""
+    from backend.utils import community_archive as ca
+    pool.import_rows([_row(1, facts=6), _row(2, facts=6)])
+
+    def slow(directory, ids):
+        pool.exclude(_person(1), "asked_on_page", 1)
+        _db.session.commit()
+        return {i: {} for i in ids if i not in ("1002", "2002")}
+    monkeypatch.setattr(ca, "fetch_tweets_by_id", slow)
+    assert pool.refresh_pool() == 2
+    _db.session.expire_all()
+    assert _person(1).facts is None and _person(1).excluded_at
+    assert len(_person(2).facts) == 5
+
+
 # ── The CLI ─────────────────────────────────────────────────────────────
 
 def test_the_cli_prints_counts_only(app, export, tmp_path):  # noqa: F811
