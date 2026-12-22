@@ -1209,7 +1209,9 @@ def overview(user):
             last = None
     members, archive = people_count(user)
     return {
-        "people": {"in_loore": members, "archive": archive},
+        # How many of them are accounts is not said: with few of them it
+        # would tell who takes part, which nobody published.
+        "people": {"total": members + archive, "archive": archive > 0},
         "own": [requests.piece_json(p) for p in own],
         "card": requests.card_json(user),
         "search": last,

@@ -16,58 +16,64 @@ export function count(n) {
   return Number(n || 0).toLocaleString('en-US');
 }
 
-// The server's limits (utils/introductions.py, utils/introduction_jobs.py).
-export const MAX_LINES = 16;
-export const MAX_LINE_CHARS = 400;
+/** The address of one introduction (its notice leads there). */
+export function introductionPath(id) {
+  return `${INTRODUCTIONS_PATH}/${id}`;
+}
+
+/** Where a new private entry with an introduction attached is written. */
+export function thinkPath(id) {
+  return `/textmode?introduction=${id}`;
+}
+
+export const INTENTIONS_PATH = '/artifacts/intentions';
+export const ARCHIVE_URL = 'https://www.community-archive.org';
+// The server's refusal while the person does not take part.
+export const OFF_CODE = 'matching_off';
+
+// The server's limits (routes/introductions.py, utils/introduction_jobs.py,
+// utils/introduction_requests.py).
 export const MAX_MESSAGE_CHARS = 2000;
 export const MAX_NOTE_CHARS = 500;
 export const MAX_NAME_CHARS = 80;
+export const MAX_ABOUT_CHARS = 200;
+export const MAX_CONTACT_CHARS = 200;
 
-// How much of a post is shown (introduced 2026-12-22, after seeing real
-// posts): beside "You", and on the page of the person who wrote it. The
-// date under it leads to the whole post.
+// How much is shown (introduced 2026-12-22). Of a post, after seeing real
+// ones: with the introduction, and on the page of the person who wrote it;
+// the date under it leads to the whole post. Of a published intention: the
+// link with it leads to all of it.
 export const POST_CHARS = 280;
 export const OWN_POST_CHARS = 400;
+export const INTENTION_CHARS = 700;
 
 export const TEXT = {
   menu: 'Introductions',
-  fromIntentions: 'Look for somebody whose life meets these',
+  fromIntentions: 'Look for somebody whose intention meets yours',
 
-  // Nothing yet
+  // Before the first search
   title: 'Introductions',
-  lead: 'Look for somebody whose life meets yours.',
-  about: (people) => `Loore can read what ${count(people)} people have said in public, and look for the few with whom something particular could happen. Something neither of you would have thought to look for. At most three at a time. Sometimes nobody.`,
-  aboutLines: "First, Loore writes down what you're after and what you have, from your profile and your intentions. You change it before anything is compared.",
-  writeLines: 'Write my lines',
-  archiveBefore: 'The people are from the ',
+  lead: 'Look for somebody whose intention meets yours.',
+  about: (people) => `Loore compares the intentions you published with those of ${count(people)} ${people === 1 ? 'person' : 'people'}, and looks for somebody whose intention moves yours forward while yours moves theirs. At most three at a time. Sometimes nobody.`,
+  nobodyYet: 'Loore compares the intentions you published with those of other people. There is nobody new to compare with right now.',
+  archiveBefore: 'Most of these people are not on Loore. Their public posts are in the ',
   archiveName: 'Community Archive',
-  archiveUrl: 'https://www.community-archive.org',
-  archiveAfter: ', where people share their posts openly.',
-  drafting: 'Reading your profile and your intentions. This takes about a minute.',
-  draftFailed: "Loore couldn't write your lines.",
-  tryAgain: 'Try again',
+  archiveAfter: ", and what they're trying to do is Loore's guess from those posts.",
 
-  // Lines
-  linesHeading: 'What Loore will compare',
-  linesText: 'Only the lines you leave in are compared with other people. Your journal, your profile and your intentions are not.',
-  sideAfter: "What you're after, and what's in the way",
-  sideHas: 'What you have without offering it',
-  from: (name) => `From your intention “${name}”`,
-  leaveOut: 'Leave out',
-  useAgain: 'Use again',
-  addLine: 'Add a line',
+  // What is compared
+  compared: 'What Loore compares',
+  comparedText: 'The intentions you published, and nothing else: not your entries, your profile or your other intentions.',
+  nothingPublished: 'You have no published intention yet. On your Intentions page you choose one, and the exact text others can read.',
+  toIntentions: 'Open your intentions',
+  publishMore: 'Publish or change them on your Intentions page',
   look: 'Look for somebody',
-  again: 'Write them again',
-  againQuestion: 'Write the lines again? What you changed here will be replaced.',
-  againYes: 'Replace',
-  againNo: 'Keep mine',
-  next: (iso) => `The next search opens on ${formatLongDate(iso)}. One a week, so there's time to write to somebody.`,
+  next: (iso) => `The next search opens on ${formatLongDate(iso)}. One a week, so there's time to meet somebody.`,
 
   // Searching. Each phase is a sentence, and the count that goes with it.
   queued: 'Starting.',
   // The first minute, before anybody is read.
-  turning: 'Working out what kind of people to look for, for each of your lines.',
-  reading: (total) => `Reading what ${count(total)} people have said.`,
+  turning: 'Working out whose intentions could meet yours.',
+  reading: (total) => `Reading what ${count(total)} people are trying to do.`,
   writing: (total) => `Thinking through the ${count(total)} who might fit.`,
   soFar: (n) => `${count(n)} so far.`,
   choosing: 'Choosing.',
@@ -79,20 +85,81 @@ export const TEXT = {
   // Result
   found: { 1: 'One introduction', 2: 'Two introductions', 3: 'Three introductions' },
   nobody: 'Nobody this time',
-  nobodyText: (total) => `Loore read ${count(total)} people and found no introduction good enough to give you. If you'd like to change something before the next search, say more about what stands in the way. That's what other lives connect to.`,
+  nobodyText: (total) => `Loore compared your intentions with those of ${count(total)} people and found nobody where each would move the other's forward. If you'd like to change something before the next search, say in a published intention what you tried and what is missing.`,
 
   // One introduction
-  you: 'You',
-  they: 'They',
-  ownWords: 'In their own words',
-  event: 'What could happen',
-  first: 'How to begin',
-  givesYou: "What you'd get",
-  givesThem: "What they'd get",
-  weak: 'What may be wrong with this',
+  youGet: 'What you would have',
+  theyGet: (name) => `What ${name} would have`,
+  weak: 'What may not fit',
+  onLoore: (username) => `@${username} on Loore`,
+  notOnLoore: 'Not on Loore',
+  theirIntention: (name) => `${name}'s intention, as published`,
+  guess: "Loore's guess at what they are trying to do, from their public posts",
+  theirPosts: 'The posts it rests on',
+  wholeText: 'Read all of it',
+
+  // What the person who searched can do
+  introduce: 'Introduce us',
+  think: 'Think about it in Loore',
+  notForMe: 'Not for me',
+  unaware: (name) => `${name} doesn't know about this, and won't unless you ask to be introduced.`,
+  writeYourself: (name) => `Loore writes to nobody outside Loore. You can write to ${name} yourself.`,
+  theyRead: (name) => `What ${name} will read`,
+  theyReadContact: (contact) => `If they say yes, they also read how to reach you: ${contact}`,
   write: 'Write to them',
-  notThisOne: 'Not this one',
-  whatsOff: "What's off?",
+
+  // Waiting for the other person
+  asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
+  waiting: (name, iso) => `${name} has until ${formatLongDate(iso)} to answer. If they say no, or don't answer, you read only that it did not come about.`,
+  waitingUnknown: (iso) => `You have an answer by ${formatLongDate(iso)}. The other person's intention is no longer public, so it isn't shown.`,
+  takeBack: 'Take it back',
+
+  // Both said yes
+  saidYes: (name) => `${name} said yes.`,
+  bothYes: 'Both of you said yes.',
+  reach: (name) => `How to reach ${name}`,
+  haveYours: (contact) => `They read how to reach you: ${contact}`,
+  // No, or no answer: the same words, always.
+  over: 'It did not come about.',
+  overFor: (iso) => `You asked to be introduced to somebody on ${formatLongDate(iso)}.`,
+
+  // The person who is asked
+  requests: 'Somebody would like to meet you',
+  requestsMet: 'You said yes',
+  answerBy: (iso) => `You can answer until ${formatLongDate(iso)}.`,
+  requestLead: 'Somebody asked Loore to introduce the two of you.',
+  yes: 'Yes, introduce us',
+  no: 'No',
+  ifNo: (iso) => `If you say no, or don't answer by ${formatLongDate(iso)}, they read only that it did not come about.`,
+  ifYes: (contact) => `If you say yes, you read how to reach them, and they read how to reach you: ${contact}`,
+  ifYesNoContact: 'If you say yes, you read how to reach them, and they read how to reach you.',
+  saidNo: (name, iso) => `You said no. ${name} isn't told. After ${formatLongDate(iso)} they read that it did not come about, as if you hadn't answered.`,
+  changeMind: (iso) => `You can still change this until ${formatLongDate(iso)}.`,
+  all: 'All introductions',
+
+  // What others read of the person
+  card: 'What others read about you',
+  cardText: 'In an introduction the other person reads this with your published intention. They read how to reach you only after both of you said yes.',
+  cardName: "Your name, as they'll read it",
+  cardAbout: 'A sentence about you (optional)',
+  cardAboutHint: 'For example your age, where you live, what you do',
+  cardContact: 'How they can reach you',
+  cardContactHint: 'Your X account, an email address, a phone number',
+  cardAsk: 'Before Loore asks, say what the other person reads about you.',
+  cardYes: 'Before Loore introduces you, say what the other person reads about you.',
+  cardSave: 'Save',
+  cardChange: 'Change',
+  noAbout: 'No sentence about you yet.',
+  noContact: "You haven't said yet how somebody can reach you.",
+  contactIs: (contact) => `How to reach you, after both said yes: ${contact}`,
+
+  tryAgain: 'Try again',
+
+  // Not for me
+  isSetAside: "Not for you. They don't know about it.",
+  isSetAsideArchive: 'Not for you.',
+  undo: 'Undo',
+  whatsOff: 'Say what was off',
   reasons: [
     ['not_me', "It isn't really me"],
     ['not_them', "It isn't really them"],
@@ -100,13 +167,22 @@ export const TEXT = {
     ['too_general', 'Too general'],
   ],
   anythingElse: 'Anything else',
-  setAside: 'Set aside',
-  isSetAside: 'Set aside.',
-  undo: 'Undo',
-  setAsideList: (n) => `Set aside (${n})`,
+  keepReason: 'Keep this',
+  reasonKept: 'Kept with this introduction.',
+  setAsideList: (n) => `Not for you (${n})`,
   youWrote: 'You wrote to them.',
   notYet: "I haven't yet",
   theyLeft: 'Somebody you wrote to asked to be left out. Loore deleted this introduction and what it kept about them.',
+
+  // Thinking about it: a new private entry
+  thinkTitle: 'What do you think about it?',
+  thinkNote: 'A private entry. The introduction below goes with it as a reference, so Loore knows what you mean. The other person never learns of it.',
+  thinkNoteAiOff: 'A private entry. The introduction below goes with it as a reference. The other person never learns of it.',
+  thinkAttached: 'The introduction',
+  thinkBack: 'Back to the introduction',
+  thinkPlaceholder: 'What speaks for it, what against, what you would ask first…',
+  thinkGone: "This introduction isn't here any more. You can still save what you wrote.",
+  thinkLoadFailed: "The introduction couldn't be loaded. Reload the page to try again.",
 
   // Writing
   message: 'Your message',
@@ -144,18 +220,18 @@ export const TEXT = {
   answeredYes: 'They answered yes.',
   answeredNo: "They answered no, this isn't for them.",
 
-  // The other person's page
+  // The page of somebody who is not on Loore
+  event: 'What could happen',
   wrote: (sender) => `${sender} wrote to you`,
-  onLoore: (username) => `${username} on Loore`,
   restsOn: 'What this rests on',
   restsOnText: 'You said this in public. The rest is a guess.',
-  yes: "Yes, I'd like that",
-  no: 'Not for me',
+  letterYes: "Yes, I'd like that",
+  letterNo: 'Not for me',
   sayBack: 'Say something back (optional)',
   afterYes: (sender) => `Thank you. ${sender} will see your answer.`,
   afterNo: (sender) => `Thank you for saying so. ${sender} will see it.`,
   how: 'How did this come about?',
-  howText: (sender) => `${sender} keeps a journal in Loore. Loore compared a few lines they approved with what people have said in public in the Community Archive, and suggested you. Loore can draft a page like this; every word was ${sender}'s to change, and writing to you was their decision. Loore contacted nobody, and doesn't tell anybody whether you opened this page.`,
+  howText: (sender) => `${sender} keeps a journal in Loore. Loore compared an intention they published with what people have said in public in the Community Archive, and suggested you. Loore can draft a page like this; every word was ${sender}'s to change, and writing to you was their decision. Loore contacted nobody, and doesn't tell anybody whether you opened this page.`,
   whatLooreIs: 'What Loore is',
   leaveMeOut: 'Leave me out of this for good',
   leaveQuestion: "Leave you out for good? Loore deletes what it kept about you and won't suggest you to anybody again. It keeps only your X handle and account number, to recognise you.",
@@ -175,8 +251,10 @@ export const OWN = {
   updated: 'Updated',
   close: 'Close',
   saveFailed: "Your last change isn't saved. It is still here on the page.",
-  noLineOn: 'There is no line to search with. Use one again, or add one.',
-  linesNotStarted: "Loore didn't start on your lines. Try again in a moment.",
+  gone: "This introduction isn't here any more.",
+  notAsked: "That wasn't sent. Try again.",
+  cardFailed: "That wasn't saved. Try again.",
+  contactNeeded: 'Say how they can reach you.',
   searchNotStarted: "The search didn't start. Try again in a moment.",
   stateFailed: "That wasn't saved. Try again.",
   pageFailed: "The page wasn't saved. Try again.",
@@ -196,8 +274,7 @@ export function searchRuns(search) {
 /** Whether anything is under way that the page has to keep asking about. */
 export function somethingRuns(data) {
   if (!data) return false;
-  return data.lines.state === 'drafting'
-    || searchRuns(data.search)
+  return searchRuns(data.search)
     || data.introductions.some((i) => i.message && i.message.state === 'drafting');
 }
 
@@ -210,6 +287,18 @@ export function nameOf(person) {
 
 export function xUrl(handle) {
   return `https://x.com/${encodeURIComponent(handle)}`;
+}
+
+/**
+ * Where a contact leads, for the two forms Loore can tell for certain: the
+ * X account it suggests ("@name on X"), and an email address. Else null:
+ * the contact is somebody's own text, shown as it is.
+ */
+export function contactUrl(contact) {
+  const text = String(contact || '').trim();
+  const handle = /^@(\w{1,15}) on X$/.exec(text);
+  if (handle) return xUrl(handle[1]);
+  return /^[^\s@:/?&]+@[^\s@:/?&]+\.[^\s@:/?&.]+$/.test(text) ? `mailto:${text}` : null;
 }
 
 /** A post's day. The server sends the day alone, so no time zone may move it. */

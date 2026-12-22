@@ -1,21 +1,29 @@
 import React, {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { useUser } from '../contexts/UserContext';
 import { useIntroductions } from '../hooks/useIntroductions';
-import { OWN, TEXT, failText, searchRuns } from '../utils/introductions';
+import {
+  ARCHIVE_URL, INTENTIONS_PATH, INTRODUCTIONS_PATH, OFF_CODE, OWN, TEXT, searchRuns,
+} from '../utils/introductions';
 import { prefersReducedMotion } from '../utils/cohort';
 import { formatLongDate } from '../utils/date';
 import PeopleField from '../components/introductions/PeopleField';
 import FoundLights, { LEAVE_MS, TRAVEL_MS } from '../components/introductions/FoundLights';
-import LinesEditor from '../components/introductions/LinesEditor';
+import Card from '../components/introductions/Card';
 import Introduction, { SetAsideList, TheyLeft } from '../components/introductions/Introduction';
+import { Intention } from '../components/introductions/Match';
+import Request, { Requests } from '../components/introductions/Request';
+import useAct from '../components/introductions/useAct';
+import MatchingSwitch from '../components/intentions/MatchingSwitch';
 import '../components/introductions/introductions.css';
 
-// /introductions (docs/INTRODUCTIONS.md): from the lines, through the
-// search, to at most three introductions and the message to one of them.
-// The state is the server's (useIntroductions): a reload, on any device,
-// shows the same place.
+// /introductions (docs/INTRODUCTIONS.md): from the published intentions,
+// through the search, to at most three introductions, and what others asked
+// the person. /introductions/<id>: one introduction, for either of its two
+// people; the notices lead there. The state is the server's
+// (useIntroductions): a reload, on any device, shows the same place.
 //
 // The field (PeopleField) stands at the top while there is a search to
 // come or to follow. When a search this page was watching finds somebody,
@@ -58,92 +66,86 @@ function SearchWords({ search }) {
 
 /** The search stopped: look again, unless no search can start now. */
 function SearchFailed({ closed, onLook }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const look = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      await onLook();
-    } catch (err) {
-      setError(failText(err, OWN.searchNotStarted));
-      setBusy(false);
-    }
-  };
+  const { busy, error, act } = useAct();
   return (
     <section className="intro-column intro-search">
       <p className="intro-statement" role="alert">{TEXT.searchFailed}</p>
       {closed ? <p className="intro-text">{closed}</p> : (
-        <button type="button" className="intro-btn intro-btn-main" onClick={look} disabled={busy}>{TEXT.lookAgain}</button>
+        <button type="button" className="intro-btn intro-btn-main" disabled={busy}
+          onClick={() => act(onLook, OWN.searchNotStarted)}>
+          {TEXT.lookAgain}
+        </button>
       )}
       {error && <p className="intro-error" role="alert">{error}</p>}
     </section>
   );
 }
 
-/** Before the first lines: what this is, and its one button. */
-function Opening({ data, onDraft }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const draft = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      await onDraft();
-    } catch (err) {
-      setError(failText(err, OWN.linesNotStarted));
-    }
-    setBusy(false);
-  };
-  const drafting = data.lines.state === 'drafting';
-  const refusal = data.refusal && data.refusal.text;
+/** Before the first search: what this is. */
+function Opening({ people }) {
   return (
     <header className="intro-column">
       <h1 className="intro-name">{TEXT.title}</h1>
       <p className="intro-statement">{TEXT.lead}</p>
-      <p className="intro-text">{TEXT.about(data.pool.people)}</p>
-      <p className="intro-text">{TEXT.aboutLines}</p>
-      <div className="intro-first-act">
-        {drafting && <p className="intro-wait" role="status">{TEXT.drafting}</p>}
-        {refusal && !drafting && <p className="intro-text">{refusal}</p>}
-        {!refusal && !drafting && (
-          <button type="button" className="intro-btn intro-btn-main" onClick={draft} disabled={busy}>
-            {TEXT.writeLines}
-          </button>
-        )}
-        {error && <p className="intro-error" role="alert">{error}</p>}
-      </div>
-      <p className="intro-note">
-        {TEXT.archiveBefore}
-        <a className="intro-link" href={TEXT.archiveUrl} target="_blank" rel="noopener noreferrer">{TEXT.archiveName}</a>
-        {TEXT.archiveAfter}
-      </p>
+      <p className="intro-text">{people.total ? TEXT.about(people.total) : TEXT.nobodyYet}</p>
+      {people.archive && (
+        <p className="intro-note">
+          {TEXT.archiveBefore}
+          <a className="intro-link" href={ARCHIVE_URL} target="_blank" rel="noopener noreferrer">{TEXT.archiveName}</a>
+          {TEXT.archiveAfter}
+        </p>
+      )}
     </header>
   );
 }
 
 /**
- * The lines once Loore has tried: being written again, or here to edit.
- * Also when it could not write them, so that nobody depends on that.
+ * The person's published intentions, which are all that is compared, and
+ * the start of a search; or why none can start. The switch stands here
+ * while it is off: without it nothing on the page does anything.
  */
-function Lines({ data, account, closed, actions, saveFirst }) {
-  const { lines } = data;
-  if (lines.state === 'drafting') {
-    return <p className="intro-wait" role="status">{TEXT.drafting}</p>;
-  }
+function Compared({ data, closed, onLook, failed }) {
+  const { busy, error, act } = useAct();
+  const off = data.refusal && data.refusal.code === OFF_CODE;
   return (
-    <LinesEditor lines={lines.lines} account={account} closed={closed} saveFirst={saveFirst}
-      failed={lines.state === 'failed' ? lines.error || TEXT.draftFailed : null}
-      onSave={actions.saveLines} onSearch={actions.search} onDraft={actions.draftLines} />
+    <section className="intro-section" aria-labelledby="intro-compared">
+      <h2 id="intro-compared" className="intro-name">{TEXT.compared}</h2>
+      <p className="intro-text">{TEXT.comparedText}</p>
+      {data.own.length > 0 ? (
+        <>
+          <ul className="intro-own">
+            {data.own.map((i) => <li key={i.id}><Intention intention={i} /></li>)}
+          </ul>
+          <p><Link className="intro-link intro-note" to={INTENTIONS_PATH}>{TEXT.publishMore}</Link></p>
+        </>
+      ) : (
+        <>
+          <p className="intro-text">{TEXT.nothingPublished}</p>
+          <p><Link className={off ? 'intro-btn' : 'intro-btn intro-btn-main'} to={INTENTIONS_PATH}>{TEXT.toIntentions}</Link></p>
+        </>
+      )}
+      {off && <MatchingSwitch />}
+      {!off && closed && <p className="intro-text">{closed}</p>}
+      {data.can_search && !failed && (
+        <button type="button" className="intro-btn intro-btn-main" disabled={busy}
+          onClick={() => act(onLook, OWN.searchNotStarted)}>
+          {TEXT.look}
+        </button>
+      )}
+      {error && <p className="intro-error" role="alert">{error}</p>}
+    </section>
   );
 }
 
 // Why no search can start now, in words, or null: the week, or something
 // about the account.
-function closedText({ can_search: canSearch, next_search_at: next, refusal }) {
+function closedText({
+  can_search: canSearch, next_search_at: next, refusal, own, people,
+}) {
   if (canSearch) return null;
   if (refusal && refusal.text) return refusal.text;
-  return next ? TEXT.next(next) : null;
+  if (next) return TEXT.next(next);
+  return own.length && !people.total ? TEXT.nobodyYet : null;
 }
 
 // The introductions of one search under their heading: how many there are
@@ -169,14 +171,21 @@ function groupsOf(introductions, search) {
   });
 }
 
-function IntroductionsView({ account }) {
+function IntroductionsView({ account, takesPart }) {
   const actions = useIntroductions();
-  const { data, status, lost } = actions;
+  const { data, status, lost, reload } = actions;
   const search = data && data.search;
   const running = searchRuns(search);
 
-  // The lines' save, for a search started from another place on the page.
-  const saveFirst = useRef(null);
+  // The switch was turned on or off on this page: what can be done, and
+  // what is shown, changes with it.
+  const took = useRef(takesPart);
+  useEffect(() => {
+    if (took.current === takesPart) return;
+    took.current = takesPart;
+    reload().catch(() => {});
+  }, [takesPart, reload]);
+
   // The search this page saw running: only its end is played.
   const [watched, setWatched] = useState(null);
   useEffect(() => { if (running) setWatched(search.id); }, [running, search]);
@@ -237,7 +246,7 @@ function IntroductionsView({ account }) {
   const nobody = !!(search && search.state === 'done' && !search.found);
   const failed = !!(search && search.state === 'failed');
   const finished = !!(search && search.state === 'done' && search.found);
-  const started = search || data.introductions.length > 0 || ['ready', 'failed'].includes(data.lines.state);
+  const started = !!search || data.introductions.length > 0;
   const band = !finished || arriving;
   const groups = groupsOf(here, search);
   const foundNow = finished && groups.length > 0 && groups[0].id === search.id;
@@ -249,7 +258,7 @@ function IntroductionsView({ account }) {
       style={{ '--intro-travel': `${TRAVEL_MS}ms` }}>
       {band && (
         <div className="intro-band" ref={bandRef} data-low={started && !running && !arriving ? true : undefined}>
-          <PeopleField ref={fieldRef} className="intro-canvas" people={data.pool.people}
+          <PeopleField ref={fieldRef} className="intro-canvas" people={data.people.total}
             seed={search ? search.id : 1}
             phase={fieldPhase(search, arriving ? (travel ? 'gone' : 'leaving') : null)}
             read={search ? search.people_read : 0}
@@ -264,7 +273,8 @@ function IntroductionsView({ account }) {
       </p>
       {!headed && <h1 className="sr-only">{TEXT.title}</h1>}
 
-      {!started && <Opening data={data} onDraft={actions.draftLines} />}
+      <div className="intro-column"><Requests requests={data.requests} /></div>
+      {!started && <Opening people={data.people} />}
       {running && (
         <section className="intro-column intro-search">
           <SearchWords search={search} />
@@ -272,10 +282,7 @@ function IntroductionsView({ account }) {
         </section>
       )}
       {failed && (
-        <SearchFailed closed={closedText(data)} onLook={async () => {
-          if (saveFirst.current && !(await saveFirst.current())) throw new Error(OWN.saveFailed);
-          await actions.search();
-        }} />
+        <SearchFailed closed={closedText(data)} onLook={actions.search} />
       )}
       {nobody && (
         <section className="intro-column intro-search">
@@ -289,7 +296,7 @@ function IntroductionsView({ account }) {
           <section key={g.id} aria-labelledby={`intro-group-${g.id}`}>
             <GroupHeading level={at === 0 && foundNow ? 'h1' : 'h2'} id={`intro-group-${g.id}`}>{g.title}</GroupHeading>
             {g.all.map((i) => (i.state === 'left_out' ? <TheyLeft key={i.id} /> : (
-              <Introduction key={i.id} introduction={i} sender={data.sender} account={account} actions={actions}
+              <Introduction key={i.id} introduction={i} card={data.card} sender={data.sender} account={account} actions={actions}
                 waiting={arriving && g.id === search.id}
                 lightRef={arriving && g.id === search.id ? (el) => {
                   if (el) lightRefs.current.set(i.id, el); else lightRefs.current.delete(i.id);
@@ -300,10 +307,10 @@ function IntroductionsView({ account }) {
         <SetAsideList introductions={aside} actions={actions} />
       </div>
 
-      {started && !running && (
-        <div className="intro-column-wide">
-          <Lines data={data} account={account} actions={actions} saveFirst={saveFirst}
-            closed={failed ? '' : closedText(data)} />
+      {!running && (
+        <div className="intro-column">
+          <Compared data={data} closed={failed ? null : closedText(data)} failed={failed} onLook={actions.search} />
+          <Card card={data.card} onSave={actions.saveCard} />
         </div>
       )}
       {travel && <FoundLights from={travel.from} to={travel.to} onArrived={onArrived} />}
@@ -315,8 +322,33 @@ function GroupHeading({ level: Level, id, children }) {
   return <Level id={id} className="intro-name">{children}</Level>;
 }
 
+/** One introduction, for whoever searched or for the person they asked. */
+function OneIntroduction({ id, account }) {
+  const actions = useIntroductions(id);
+  const { data, status } = actions;
+  if (status === 'loading') return <main className="intro" aria-busy="true" />;
+  const [yours, theirs] = status === 'ready' && data ? [data.introductions[0], data.requests[0]] : [];
+  let gone = null;
+  if (status === 'failed') gone = OWN.loadFailed;
+  else if (!yours && !theirs) gone = OWN.gone;
+  return (
+    <main className="intro">
+      <div className="intro-column intro-single">
+        <Link className="intro-quiet" to={INTRODUCTIONS_PATH}>{TEXT.all}</Link>
+        {gone && <p className="intro-gone">{gone}</p>}
+        {!gone && theirs && <Request request={theirs} card={data.card} actions={actions} />}
+        {!gone && yours && (yours.state === 'left_out' ? <TheyLeft /> : (
+          <Introduction introduction={yours} card={data.card} sender={data.sender} account={account} actions={actions}
+            level="h1" />
+        ))}
+      </div>
+    </main>
+  );
+}
+
 export default function IntroductionsPage() {
   const { user } = useUser();
+  const { id } = useParams();
   if (user && !user.introductions_available) {
     return (
       <main className="intro">
@@ -324,5 +356,11 @@ export default function IntroductionsPage() {
       </main>
     );
   }
-  return <IntroductionsView account={user ? user.id : null} />;
+  const account = user ? user.id : null;
+  if (id !== undefined) {
+    return /^\d+$/.test(id) ? <OneIntroduction key={id} id={Number(id)} account={account} /> : (
+      <main className="intro"><p className="intro-column intro-alone">{OWN.gone}</p></main>
+    );
+  }
+  return <IntroductionsView account={account} takesPart={!!(user && user.intention_matching)} />;
 }

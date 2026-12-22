@@ -321,7 +321,7 @@ def test_the_first_page(app, queued):
     _pool(5)
     body = _client(app, ann).get(API).get_json()
     assert body == {
-        "people": {"in_loore": 0, "archive": 4}, "own": [],
+        "people": {"total": 4, "archive": True}, "own": [],
         "card": {"name": "", "about": "", "contact": "", "username": "ann",
                  "suggested_contact": "@ann_x on X"},
         "search": None, "can_search": False, "next_search_at": None,

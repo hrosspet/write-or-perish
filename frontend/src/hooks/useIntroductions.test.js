@@ -2,7 +2,7 @@ import { renderHook, act } from '@testing-library/react';
 import api from '../api';
 import { POLL_MS, useIntroductions } from './useIntroductions';
 import {
-  DONE, LINES, WITH_LINES, introduction, overview, refused, search,
+  ASKED, CARD, DONE, SENDER, archived, introduction, overview, refused, request, search,
 } from '../utils/introductionsFixtures';
 
 jest.mock('../api', () => ({
@@ -42,7 +42,7 @@ test('asks once when nothing runs', async () => {
 });
 
 test('asks again while a search runs, and stops when it is done', async () => {
-  answers({ ...WITH_LINES, search: search('reading', { people_read: 25 }) });
+  answers({ search: search('reading', { people_read: 25 }) });
   const { result } = await open();
   await pass(POLL_MS);
   await pass(POLL_MS);
@@ -54,20 +54,17 @@ test('asks again while a search runs, and stops when it is done', async () => {
   expect(api.get).toHaveBeenCalledTimes(4);
 });
 
-test.each([
-  ['the lines are written', { lines: { state: 'drafting', error: null, lines: [] } }],
-  ['a message is drafted', {
-    ...DONE, introductions: [introduction(1, { message: { state: 'drafting', message: '', for_them: '', error: null } })],
-  }],
-])('asks again while %s', async (_, data) => {
-  answers(data);
+test('asks again while a message is drafted', async () => {
+  answers({
+    ...DONE, introductions: [archived(1, { message: { state: 'drafting', message: '', for_them: '', error: null } })],
+  });
   await open();
   await pass(POLL_MS);
   expect(api.get).toHaveBeenCalledTimes(2);
 });
 
 test('is quiet in a hidden tab and asks at once when the person is back', async () => {
-  answers({ ...WITH_LINES, search: search('reading') });
+  answers({ search: search('reading') });
   await open();
   await look('hidden');
   await pass(POLL_MS * 10);
@@ -79,7 +76,7 @@ test('is quiet in a hidden tab and asks at once when the person is back', async 
 });
 
 test('says when the server does not answer, keeps asking, and recovers', async () => {
-  answers({ ...WITH_LINES, search: search('reading') });
+  answers({ search: search('reading') });
   const { result } = await open();
   api.get.mockRejectedValue(new Error('offline'));
   await pass(POLL_MS);
@@ -88,7 +85,7 @@ test('says when the server does not answer, keeps asking, and recovers', async (
   await pass(POLL_MS);
   expect(result.current.lost).toBe(true);
   expect(result.current.data.search.state).toBe('reading');
-  answers({ ...WITH_LINES, search: search('writing') });
+  answers({ search: search('writing') });
   await pass(POLL_MS);
   expect(result.current.lost).toBe(false);
   expect(result.current.data.search.state).toBe('writing');
@@ -115,7 +112,7 @@ test.each([
   answers(DONE);
   const { result } = await open();
   const answer = { kind: 'yes', note: 'Send it.', at: 'x' };
-  answers({ ...DONE, introductions: [introduction(1, { answer })] });
+  answers({ ...DONE, introductions: [archived(1, { answer })] });
   await comeBack();
   expect(api.get).toHaveBeenCalledTimes(2);
   expect(result.current.data.introductions[0].answer).toEqual(answer);
@@ -136,7 +133,7 @@ test('a page that could not be loaded is there once the person comes back', asyn
 });
 
 test('a message is in the data as soon as it is sent', async () => {
-  answers(DONE);
+  answers({ ...DONE, introductions: [archived(1)] });
   const { result } = await open();
   api.put.mockReturnValue(new Promise(() => {}));
   act(() => { result.current.saveMessage(1, 'Dear 1', 'You would listen.'); });
@@ -161,8 +158,8 @@ test('opened again while the save of the last visit is on its way: the state aft
   expect(result.current.data.introductions[0].state).toBe('written');
 });
 
-test('starting the lines or a search starts the asking', async () => {
-  answers(WITH_LINES);
+test('starting a search starts the asking', async () => {
+  answers({});
   const { result } = await open();
   api.post.mockResolvedValue({ data: search('queued') });
   await act(async () => { await result.current.search(); });
@@ -173,13 +170,48 @@ test('starting the lines or a search starts the asking', async () => {
 });
 
 test('a refused change rejects and leaves everything as it was', async () => {
-  answers(WITH_LINES);
+  answers({});
   const { result } = await open();
-  api.put.mockRejectedValue(refused(400, 'A line is longer than 400 characters.'));
+  api.put.mockRejectedValue(refused(400, 'The contact is longer than 200 characters.'));
   await act(async () => {
-    await expect(result.current.saveLines([])).rejects.toThrow('400');
+    await expect(result.current.saveCard({ ...CARD, contact: 'x' })).rejects.toThrow('400');
   });
-  expect(result.current.data.lines.lines).toEqual(LINES);
+  expect(result.current.data.card).toEqual(CARD);
+});
+
+test('asking, taking it back, and a contact changed meanwhile', async () => {
+  answers(DONE);
+  const { result } = await open();
+  api.post.mockResolvedValue({ data: introduction(1, { state: 'asked', asked: ASKED }) });
+  await act(async () => { await result.current.ask(1); });
+  expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
+  expect(result.current.data.introductions.map((i) => i.state)).toEqual(['asked', 'new']);
+  api.put.mockResolvedValue({ data: { ...CARD, contact: 'marek@example.org' } });
+  await act(async () => { await result.current.saveCard({ contact: 'marek@example.org' }); });
+  expect(result.current.data.introductions[0].asked.contact).toBe('marek@example.org');
+  api.delete.mockResolvedValue({ data: introduction(1) });
+  await act(async () => { await result.current.withdraw(1); });
+  expect(api.delete).toHaveBeenCalledWith('/introductions/1/ask');
+  expect(result.current.data.introductions[0].state).toBe('new');
+  // Nothing was left of it on the server.
+  api.delete.mockResolvedValue({ data: null });
+  await act(async () => { await result.current.withdraw(1); });
+  expect(result.current.data.introductions.map((i) => i.id)).toEqual([2]);
+});
+
+test('one introduction at its own address, for either of the two; gone, it says so', async () => {
+  api.get.mockResolvedValue({ data: { theirs: request(1), card: CARD, sender: SENDER } });
+  const { result } = renderHook(() => useIntroductions(1));
+  await act(async () => {});
+  expect(api.get.mock.calls[0][0]).toBe('/introductions/1');
+  expect(result.current.data).toEqual({ introductions: [], requests: [request(1)], card: CARD, sender: SENDER });
+  api.post.mockResolvedValue({ data: { theirs: request(1, { state: 'no' }) } });
+  await act(async () => { await result.current.answer(1, 'no'); });
+  expect(api.post).toHaveBeenCalledWith('/introductions/1/answer', { kind: 'no' });
+  expect(result.current.data.requests[0].state).toBe('no');
+  api.get.mockRejectedValue(refused(404, 'x'));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(result.current.status).toBe('unavailable');
 });
 
 test('an account without it, and a server that fails, are told apart', async () => {

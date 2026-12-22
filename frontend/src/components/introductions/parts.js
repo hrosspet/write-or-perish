@@ -1,7 +1,7 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState,
 } from 'react';
-import { OWN, TEXT, postDay, shortPost } from '../../utils/introductions';
+import { OWN, TEXT, contactUrl, postDay, shortPost } from '../../utils/introductions';
 
 // Small pieces shared by the pages of Introductions. Their look is in
 // introductions.css.
@@ -113,11 +113,24 @@ export function Posts({ posts, most }) {
 }
 
 /** A heading and the text under it. */
-export function Passage({ title, children, className = '' }) {
+export function Passage({ title, children, className = '', level: Level = 'h3' }) {
   return (
     <div className={`intro-passage ${className}`}>
-      <h3>{title}</h3>
+      <Level className="intro-head">{title}</Level>
       {children}
+    </div>
+  );
+}
+
+/** How to reach somebody, in their own words; a link where it is certain where that leads. */
+export function Contact({ contact }) {
+  const url = contactUrl(contact);
+  return (
+    <div className="intro-row intro-contact">
+      {url ? (
+        <a className="intro-link" href={url} target="_blank" rel="noopener noreferrer">{contact}</a>
+      ) : <span>{contact}</span>}
+      <CopyTextButton text={contact} label={TEXT.copy} />
     </div>
   );
 }

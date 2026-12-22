@@ -34,7 +34,7 @@ async function open(letter) {
 }
 const click = (name) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
 const noAnswers = () => {
-  [TEXT.yes, TEXT.no].forEach((name) => expect(screen.queryByRole('button', { name })).toBeNull());
+  [TEXT.letterYes, TEXT.letterNo].forEach((name) => expect(screen.queryByRole('button', { name })).toBeNull());
 };
 
 beforeEach(() => jest.resetAllMocks());
@@ -54,13 +54,13 @@ test('a chosen name stands with the account\'s, so that nobody poses as somebody
   const sender = { ...LETTER.sender, username: 'marek_o' };
   const { unmount } = await open({ sender });
   expect(screen.getByRole('heading', { level: 1, name: 'Marek Oduya wrote to you' })).toBeInTheDocument();
-  expect(screen.getByText('marek_o on Loore')).toBeInTheDocument();
+  expect(screen.getByText('@marek_o on Loore')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: '@marek_records' })).toHaveAttribute('href', 'https://x.com/marek_records');
   unmount();
   // The account's own name is not said twice.
   await open({ sender: { ...sender, name: 'marek_o' } });
   expect(screen.getByRole('heading', { level: 1, name: 'marek_o wrote to you' })).toBeInTheDocument();
-  expect(screen.queryByText('marek_o on Loore')).toBeNull();
+  expect(screen.queryByText('@marek_o on Loore')).toBeNull();
 });
 
 test('their own long post is cut later than beside "You"', async () => {
@@ -81,8 +81,8 @@ test('it is not for search engines, and its address is not passed on', async () 
 });
 
 test.each([
-  ['yes', TEXT.yes, 'Thank you. Marek Oduya will see your answer.'],
-  ['no', TEXT.no, 'Thank you for saying so. Marek Oduya will see it.'],
+  ['yes', TEXT.letterYes, 'Thank you. Marek Oduya will see your answer.'],
+  ['no', TEXT.letterNo, 'Thank you for saying so. Marek Oduya will see it.'],
 ])('the answer "%s" goes with the note, once', async (kind, name, thanks) => {
   await open({});
   api.post.mockResolvedValue({ data: {} });
@@ -96,7 +96,7 @@ test.each([
 test('the note stays as it is while the answer is on its way', async () => {
   await open({});
   api.post.mockReturnValue(new Promise(() => {}));
-  await click(TEXT.yes);
+  await click(TEXT.letterYes);
   expect(screen.getByRole('textbox', { name: TEXT.sayBack })).toBeDisabled();
 });
 
@@ -133,17 +133,17 @@ test('an answer that was not sent is told, with the note kept', async () => {
   await open({});
   api.post.mockRejectedValue(new Error('offline'));
   fireEvent.change(screen.getByRole('textbox', { name: TEXT.sayBack }), { target: { value: 'Send it.' } });
-  await click(TEXT.yes);
+  await click(TEXT.letterYes);
   expect(screen.getByRole('alert')).toHaveTextContent(OWN.answerFailed);
   expect(screen.getByRole('textbox', { name: TEXT.sayBack })).toHaveValue('Send it.');
-  expect(screen.getByRole('button', { name: TEXT.yes })).toBeEnabled();
+  expect(screen.getByRole('button', { name: TEXT.letterYes })).toBeEnabled();
 });
 
 test('answered in another tab: the answer the server has', async () => {
   await open({});
   api.post.mockRejectedValue(refused(409, 'You have already answered.', 'answered'));
   api.get.mockResolvedValue({ data: { ...LETTER, answered: 'no' } });
-  await click(TEXT.yes);
+  await click(TEXT.letterYes);
   expect(screen.getByText('Thank you for saying so. Marek Oduya will see it.')).toBeInTheDocument();
   noAnswers();
 });
@@ -162,7 +162,7 @@ test('signed in as its maker meanwhile: the answer is refused and the page is th
   await open({});
   api.post.mockRejectedValue(refused(403, 'This is your own page.', 'own_page'));
   api.get.mockResolvedValue({ data: { ...LETTER, own: true } });
-  await click(TEXT.yes);
+  await click(TEXT.letterYes);
   expect(screen.getByText(TEXT.ownPage)).toBeInTheDocument();
   noAnswers();
 });
@@ -180,6 +180,6 @@ test('an unknown or withdrawn page says so; a failure is not taken for one', asy
 test('taken down while it was open: the answer finds it gone', async () => {
   await open({});
   api.post.mockRejectedValue(refused(404, 'Not found'));
-  await click(TEXT.yes);
+  await click(TEXT.letterYes);
   expect(screen.getByRole('main').textContent).toBe(TEXT.gone);
 });

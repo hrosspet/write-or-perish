@@ -1,20 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  MAX_NOTE_CHARS, OWN, POST_CHARS, TEXT, failText,
+  MAX_NOTE_CHARS, OWN, TEXT, nameOf, thinkPath,
 } from '../../utils/introductions';
-import { GrowingText, Passage, Posts } from './parts';
+import { Contact, GrowingText } from './parts';
+import { CardForm } from './Card';
+import { Intention, Person, Texts } from './Match';
+import useAct from './useAct';
 import WriteToThem from './WriteToThem';
 
-function NotThisOne({ id, busy, onSetAside }) {
+/** What was off with one that is set aside already: optional, and kept with it. */
+function WhatsOff({ id, onKeep }) {
+  const [open, setOpen] = useState(false);
   const [reason, setReason] = useState(null);
   const [note, setNote] = useState('');
+  const [kept, setKept] = useState(false);
+  const { busy, error, act } = useAct();
   const first = useRef(null);
-  useEffect(() => { if (first.current) first.current.focus(); }, []);
+  useEffect(() => { if (open && first.current) first.current.focus(); }, [open]);
+  if (kept) return <p role="status">{TEXT.reasonKept}</p>;
+  if (!open) {
+    return <button type="button" className="intro-quiet" onClick={() => setOpen(true)}>{TEXT.whatsOff}</button>;
+  }
+  const keep = async (e) => {
+    e.preventDefault();
+    if (await act(() => onKeep(reason, note.trim()), OWN.stateFailed)) setKept(true);
+  };
   return (
-    <form className="intro-off" id={`intro-off-${id}`}
-      onSubmit={(e) => { e.preventDefault(); onSetAside(reason, note.trim()); }}>
+    <form className="intro-off" onSubmit={keep}>
       <fieldset>
-        <legend>{TEXT.whatsOff}</legend>
+        <legend className="sr-only">{TEXT.whatsOff}</legend>
         {TEXT.reasons.map(([value, label], i) => (
           <label key={value}>
             <input type="radio" name={`intro-off-${id}`} value={value} checked={reason === value}
@@ -26,8 +41,45 @@ function NotThisOne({ id, busy, onSetAside }) {
       <label className="intro-label" htmlFor={`intro-off-note-${id}`}>{TEXT.anythingElse}</label>
       <GrowingText id={`intro-off-note-${id}`} rows={2} value={note} maxLength={MAX_NOTE_CHARS}
         onChange={(e) => setNote(e.target.value)} />
-      <button type="submit" className="intro-btn" disabled={busy}>{TEXT.setAside}</button>
+      <button type="submit" className="intro-btn" disabled={busy || !(reason || note.trim())}>{TEXT.keepReason}</button>
+      {error && <p className="intro-error" role="alert">{error}</p>}
     </form>
+  );
+}
+
+/** In the place of an introduction that is not for the person, with its way back. */
+function SetAside({ introduction, actions, justNow }) {
+  const { id, title, person } = introduction;
+  const { busy, error, act } = useAct();
+  const undoRef = useRef(null);
+  // The button that set it aside is gone: Undo takes the focus.
+  useEffect(() => { if (justNow && undoRef.current) undoRef.current.focus(); }, [justNow]);
+  const archive = !!person && person.kind === 'archive';
+  return (
+    <div className="intro-one intro-one-aside">
+      <p className="intro-aside-title">{title}</p>
+      <p>
+        <span role="status">{archive ? TEXT.isSetAsideArchive : TEXT.isSetAside}</span>{' '}
+        <button type="button" ref={undoRef} className="intro-quiet" disabled={busy}
+          onClick={() => act(() => actions.mark(id, 'new'), OWN.stateFailed)}>
+          {TEXT.undo}
+        </button>
+      </p>
+      <WhatsOff id={id} onKeep={(reason, note) => actions.mark(id, 'set_aside', reason, note)} />
+      {error && <p className="intro-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/** No, or no answer: the same words. Nothing of the other person is here any more. */
+function Over({ introduction }) {
+  const { asked, own } = introduction;
+  return (
+    <div className="intro-one intro-one-aside intro-over">
+      <p className="intro-aside-title">{TEXT.over}</p>
+      <p>{TEXT.overFor(asked.at)}</p>
+      {own && <Intention intention={own} />}
+    </div>
   );
 }
 
@@ -40,137 +92,197 @@ function AnswerOf({ answer }) {
   );
 }
 
-// Whether there is something in the writing part to come back to.
-function begun({ message, page }) {
-  return !!(page || message.message || message.for_them || message.state === 'drafting' || message.state === 'failed');
+/** Both said yes. `focus`: it stands where the button was just pressed. */
+export function Met({ sentence, name, contact, yours, focus = false }) {
+  const ref = useRef(null);
+  useEffect(() => { if (focus && ref.current) ref.current.focus(); }, [focus]);
+  return (
+    <div className="intro-met" role="status">
+      <p className="intro-met-yes" ref={ref} tabIndex={-1}>{sentence}</p>
+      <p className="intro-label">{TEXT.reach(name)}</p>
+      <Contact contact={contact} />
+      <p className="intro-note">{TEXT.haveYours(yours)}</p>
+    </div>
+  );
 }
 
 /**
- * One introduction, read like a page of a book. The left column is always
- * the reader, the right one always the other person; what the two have
- * together goes across both.
+ * Word for word what the other person reads if they are asked: the same
+ * introduction from their side, and the reader's own card and intention.
+ */
+function TheirSide({ introduction, card, name, onSaveCard }) {
+  const { id, their_side: texts, own, asked } = introduction;
+  const [open, setOpen] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const at = `intro-their-side-${id}`;
+  const contact = asked ? asked.contact : card.contact;
+  return (
+    <div className="intro-their-side">
+      <button type="button" className="intro-quiet" aria-expanded={open} aria-controls={at} onClick={() => setOpen(!open)}>
+        {TEXT.theyRead(name)}
+      </button>
+      {open && (
+        <div id={at} className="intro-other-page">
+          <Texts texts={texts} name={card.name || card.username} level="h3" nested />
+          <Person nested intention={own} person={{
+            kind: 'loore', name: card.name || card.username, username: card.username,
+            about: card.about, url: `/@${card.username}`,
+          }} />
+          {contact && <p className="intro-note">{TEXT.theyReadContact(contact)}</p>}
+          {changing ? (
+            <CardForm id={`${at}-card`} card={card} onCancel={() => setChanging(false)}
+              onSave={async (next) => { await onSaveCard(next); setChanging(false); }} />
+          ) : (
+            <button type="button" className="intro-quiet" onClick={() => setChanging(true)}>{TEXT.cardChange}</button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Whether there is something in the writing part to come back to.
+function begun({ message, page }) {
+  return !!message && !!(page || message.message || message.for_them
+    || message.state === 'drafting' || message.state === 'failed');
+}
+
+/**
+ * One introduction for the person who searched, read in the order that
+ * matters: what the two could do, and then who the other one is.
+ *
+ * With somebody on Loore the person asks Loore to introduce them, and
+ * waits; to somebody of the Community Archive they write themselves.
  *
  * `lightRef` is given the small light beside the title, which the light
- * that leaves the field flies to; `waiting` hides it until then. Set aside
- * just now, the introduction leaves a line in its place with Undo.
+ * that leaves the field flies to; `waiting` hides it until then.
  */
 export default function Introduction({
-  introduction, sender, account, actions, waiting = false, lightRef,
+  introduction, card, sender, account, actions, waiting = false, lightRef, level = 'h2',
 }) {
-  const { id, state, person, posts, answer, line } = introduction;
+  const { id, state, person, answer } = introduction;
   const written = state === 'written';
+  const { busy, error, act } = useAct();
   const [writing, setWriting] = useState(() => !written && begun(introduction));
   const [focusWriting, setFocusWriting] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const undoRef = useRef(null);
-  // The button that set it aside is gone: Undo takes the focus.
-  const [justSetAside, setJustSetAside] = useState(false);
+  const [filling, setFilling] = useState(false); // the card, before Loore asks
+  // What was pressed here, for the focus: its button is gone afterwards.
+  const [pressed, setPressed] = useState(null);
+  // A yes read on arriving is the news and stands at the top.
+  const [metBefore] = useState(state === 'met');
+  const askedRef = useRef(null);
   useEffect(() => {
-    if (justSetAside && state === 'set_aside' && undoRef.current) undoRef.current.focus();
-  }, [justSetAside, state]);
+    if (pressed === 'asked' && state === 'asked' && askedRef.current) askedRef.current.focus();
+  }, [pressed, state]);
 
-  const mark = async (next, reason, note) => {
-    setBusy(true);
-    setError('');
-    try {
-      await actions.mark(id, next, reason, note);
-      setAsking(false);
-      if (next === 'written') setWriting(false);
-      setJustSetAside(next === 'set_aside');
-    } catch (err) {
-      setError(failText(err, OWN.stateFailed));
-    } finally {
-      setBusy(false);
-    }
+  const mark = async (next) => {
+    if (!(await act(() => actions.mark(id, next), OWN.stateFailed))) return;
+    if (next === 'written') setWriting(false);
+    setPressed(next);
   };
-
+  const introduce = async () => {
+    if (!card.contact) {
+      setFilling(true);
+      return;
+    }
+    if (await act(() => actions.ask(id), OWN.notAsked)) setPressed('asked');
+  };
+  const takeBack = () => act(() => actions.withdraw(id), OWN.stateFailed);
   const write = () => {
     setWriting(true);
     setFocusWriting(true);
-    setAsking(false);
   };
 
-  const light = <span className="intro-light" ref={lightRef} data-waiting={waiting} aria-hidden="true" />;
-
   if (state === 'set_aside') {
+    return <SetAside introduction={introduction} actions={actions} justNow={pressed === 'set_aside'} />;
+  }
+  if (state === 'over') return <Over introduction={introduction} />;
+  if (!person) {
+    // Asked, and the other person's intention is not public any more.
     return (
-      <div className="intro-one intro-one-aside" role="status">
-        <p className="intro-aside-title">{introduction.title}</p>
-        <p>
-          {TEXT.isSetAside}{' '}
-          <button type="button" ref={undoRef} className="intro-quiet" disabled={busy} onClick={() => mark('new')}>
-            {TEXT.undo}
-          </button>
-        </p>
+      <div className="intro-one intro-one-aside">
+        <p>{introduction.asked ? TEXT.asked(introduction.asked.at) : OWN.gone}</p>
+        {introduction.asked && <p>{TEXT.waitingUnknown(introduction.asked.until)}</p>}
+        {introduction.asked && (
+          <button type="button" className="intro-quiet" disabled={busy} onClick={takeBack}>{TEXT.takeBack}</button>
+        )}
         {error && <p className="intro-error" role="alert">{error}</p>}
       </div>
     );
   }
 
+  const name = nameOf(person);
+  const archive = person.kind === 'archive';
+  const light = <span className="intro-light" ref={lightRef} data-waiting={waiting} aria-hidden="true" />;
+  const met = state === 'met' && (
+    <Met sentence={TEXT.saidYes(name)} name={name} contact={introduction.contact} yours={introduction.asked.contact} />
+  );
+  const think = <Link className="intro-btn" to={thinkPath(id)}>{TEXT.think}</Link>;
   return (
     <article className="intro-one" aria-labelledby={`intro-title-${id}`}>
-      <h2 id={`intro-title-${id}`}>{light}{introduction.title}</h2>
+      {metBefore && met}
+      <Texts texts={introduction} name={name} titleId={`intro-title-${id}`} light={light} level={level} />
       {answer && <AnswerOf answer={answer} />}
+      <Person person={person} intention={introduction.intention} guess={introduction.guess} posts={introduction.posts} />
 
-      <div className="intro-spread intro-two">
-        <div>
-          <h3>{TEXT.you}</h3>
-          <p className="intro-text">{introduction.yours}</p>
-          {line && line.from && <p className="intro-note">{TEXT.from(line.from)}</p>}
-        </div>
-        <div>
-          <h3>{TEXT.they}</h3>
-          <p className="intro-text">{introduction.theirs}</p>
-          <p className="intro-person">
-            {person.name && `${person.name} `}
-            <a className="intro-link" href={person.url} target="_blank" rel="noopener noreferrer">@{person.handle}</a>
-          </p>
-          <h3>{TEXT.ownWords}</h3>
-          <Posts posts={posts} most={POST_CHARS} />
-        </div>
-      </div>
-
-      <Passage title={TEXT.event} className="intro-event"><p>{introduction.event}</p></Passage>
-      <Passage title={TEXT.first}><p>{introduction.first}</p></Passage>
-      <div className="intro-spread">
-        <Passage title={TEXT.givesYou}><p>{introduction.gives_you}</p></Passage>
-        <Passage title={TEXT.givesThem}><p>{introduction.gives_them}</p></Passage>
-      </div>
-      <Passage title={TEXT.weak}><p>{introduction.weak}</p></Passage>
-
-      {/* Writing opens where its button was; setting aside stays below it. */}
+      {!metBefore && met}
+      {state === 'asked' && (
+        <p className="intro-text intro-asked" ref={askedRef} tabIndex={-1} role="status">
+          {TEXT.asked(introduction.asked.at)} {TEXT.waiting(name, introduction.asked.until)}
+        </p>
+      )}
+      {/* Writing opens where its button was; the other two stay below it. */}
       {writing && (
         <WriteToThem introduction={introduction} sender={sender} account={account} actions={actions}
           takeFocus={focusWriting} onWritten={written ? null : () => mark('written')} />
       )}
-
-      <div className="intro-acts">
-        {written && (
-          <p className="intro-wrote">
-            {TEXT.youWrote}{' '}
-            <button type="button" className="intro-quiet" disabled={busy} onClick={() => mark('new')}>
-              {TEXT.notYet}
+      {filling && state === 'new' && (
+        <CardForm id={`intro-ask-card-${id}`} card={card} needed lead={TEXT.cardAsk} label={TEXT.introduce}
+          onCancel={() => setFilling(false)} onSave={async (next) => {
+            await actions.saveCard(next);
+            await actions.ask(id);
+            setPressed('asked');
+            setFilling(false);
+          }} />
+      )}
+      {!filling && (
+        <div className="intro-acts">
+          {written && (
+            <p className="intro-wrote">
+              {TEXT.youWrote}{' '}
+              <button type="button" className="intro-quiet" disabled={busy} onClick={() => mark('new')}>
+                {TEXT.notYet}
+              </button>
+            </p>
+          )}
+          {archive && !writing && (written ? begun(introduction) && (
+            <button type="button" className="intro-quiet" onClick={write}>{TEXT.message}</button>
+          ) : (
+            <button type="button" className="intro-btn intro-btn-main" onClick={write}>{TEXT.write}</button>
+          ))}
+          {!archive && state === 'new' && (
+            <button type="button" className="intro-btn intro-btn-main" disabled={busy} onClick={introduce}>
+              {TEXT.introduce}
             </button>
-          </p>
-        )}
-        {!writing && (written ? begun(introduction) && (
-          <button type="button" className="intro-quiet" onClick={write}>{TEXT.message}</button>
-        ) : (
-          <button type="button" className="intro-btn intro-btn-main" onClick={write}>{TEXT.write}</button>
-        ))}
-        {!written && (
-          <button type="button" className={writing ? 'intro-quiet' : 'intro-btn'} aria-expanded={asking}
-            aria-controls={`intro-off-${id}`} onClick={() => setAsking(!asking)}>
-            {TEXT.notThisOne}
-          </button>
-        )}
-      </div>
-      {asking && !written && (
-        <NotThisOne id={id} busy={busy} onSetAside={(reason, note) => mark('set_aside', reason, note)} />
+          )}
+          {think}
+          {state === 'new' && (
+            <button type="button" className="intro-btn" disabled={busy} onClick={() => mark('set_aside')}>
+              {TEXT.notForMe}
+            </button>
+          )}
+          {state === 'asked' && (
+            <button type="button" className="intro-quiet" disabled={busy} onClick={takeBack}>{TEXT.takeBack}</button>
+          )}
+        </div>
       )}
       {error && <p className="intro-error" role="alert">{error}</p>}
+      {state === 'new' && !filling && (
+        <p className="intro-note intro-under">{archive ? TEXT.writeYourself(name) : TEXT.unaware(name)}</p>
+      )}
+      {!archive && introduction.their_side && ['new', 'asked'].includes(state) && (
+        <TheirSide introduction={introduction} card={card} name={name} onSaveCard={actions.saveCard} />
+      )}
     </article>
   );
 }
@@ -183,16 +295,8 @@ export function TheyLeft() {
 /** The introductions set aside earlier, folded, each with its way back. */
 export function SetAsideList({ introductions, actions }) {
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState('');
+  const { error, act } = useAct();
   if (!introductions.length) return null;
-  const undo = async (id) => {
-    setError('');
-    try {
-      await actions.mark(id, 'new');
-    } catch (err) {
-      setError(failText(err, OWN.stateFailed));
-    }
-  };
   return (
     <section className="intro-aside">
       <button type="button" className="intro-quiet" aria-expanded={open} aria-controls="intro-aside-list"
@@ -204,11 +308,11 @@ export function SetAsideList({ introductions, actions }) {
           {introductions.map((i) => (
             <li key={i.id}>
               <span className="intro-aside-title">{i.title}</span>
-              <span className="intro-person">
-                {i.person.name && `${i.person.name} `}
-                <a className="intro-link" href={i.person.url} target="_blank" rel="noopener noreferrer">@{i.person.handle}</a>
-              </span>
-              <button type="button" className="intro-quiet" onClick={() => undo(i.id)}>{TEXT.undo}</button>
+              {i.person && <span className="intro-note">{nameOf(i.person)}</span>}
+              <button type="button" className="intro-quiet"
+                onClick={() => act(() => actions.mark(i.id, 'new'), OWN.stateFailed)}>
+                {TEXT.undo}
+              </button>
             </li>
           ))}
         </ul>

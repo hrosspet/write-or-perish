@@ -1,12 +1,13 @@
-/* Introductions (/introductions and /introduction/<token>).
+/* Introductions (/introductions, /introductions/<id> and
+   /introduction/<token>).
 
    Two voices, two typefaces: what Loore wrote is in the sans; what a
    person said or writes, word for word, is in the reading serif, larger
    and at full strength. The display serif is for titles only.
 
-   One grid: the left column is always the reader, the right one always
-   the other person, with a line between them. What the two have together
-   goes across both, and the line ends there. */
+   One order: first what the two people could do, in the reader's column;
+   then, under a line, who the other one is, their name as large as the
+   title and beside it their intention in their own words. */
 
 .intro {
   --intro-lamp: #f2b36a;
@@ -86,7 +87,6 @@
 
 /* ── Columns and type ── */
 .intro-column,
-.intro-column-wide,
 .intro-found {
   max-width: 64rem;
   margin: 0 auto;
@@ -102,7 +102,7 @@
   color: var(--intro-quiet);
 }
 .intro-statement,
-.intro-one > h2 {
+.intro-title {
   margin: 0;
   font-family: var(--serif);
   font-weight: 300;
@@ -113,8 +113,9 @@
   text-wrap: balance;
 }
 .intro-statement { max-width: 17em; }
-.intro-statement-small { font-size: clamp(1.9rem, 1.4rem + 1.8vw, 2.6rem); }
-.intro h3 {
+.intro-title-small { font-size: clamp(1.7rem, 1.4rem + 1.2vw, 2.2rem); }
+.intro h3,
+.intro .intro-head {
   margin: 0 0 0.45rem;
   font-family: var(--serif);
   font-weight: 500;
@@ -264,14 +265,10 @@
   color: var(--intro-quiet);
 }
 
-/* ── Before the lines, and the search ── */
+/* ── Before and during the search ── */
 .intro-column > * + .intro-statement { margin-top: 0.6rem; }
 .intro-column > .intro-text { margin-top: 1.5rem; }
-.intro-column > .intro-text + .intro-text { margin-top: 1rem; }
-.intro-first-act { margin-top: 2.1rem; min-height: 3rem; }
-.intro-first-act > * + * { margin-top: 1rem; }
-.intro-first-act + .intro-note { margin-top: 1.6rem; }
-.intro-wait { font-size: 1.15rem; color: var(--text-primary); }
+.intro-column > .intro-note { margin-top: 1rem; }
 .intro-search .intro-btn { margin-top: 1.8rem; }
 /* The sentence, and under it how far it is: two lines in every phase, so
    nothing below them moves. */
@@ -282,23 +279,11 @@
 }
 .intro-so-far { display: block; color: var(--intro-quiet); }
 
-/* ── You and They ── */
+/* ── Two columns ── */
 .intro-spread {
   display: grid;
   grid-template-columns: 1fr 1fr;
   column-gap: var(--intro-gutter);
-}
-.intro-two > :last-child {
-  position: relative;
-}
-.intro-two > :last-child::before {
-  content: "";
-  position: absolute;
-  top: 0.35rem;
-  bottom: 0;
-  left: calc(var(--intro-gutter) / -2);
-  width: 1px;
-  background: var(--border-hover);
 }
 
 /* ── One introduction ── */
@@ -306,22 +291,62 @@
 .intro-one { padding-top: 2.2rem; }
 .intro-one + .intro-one { padding-top: 9rem; }
 .intro-found > section + section { margin-top: 9rem; }
-.intro-one > h2 { position: relative; max-width: 15em; }
+.intro-title { position: relative; max-width: 15em; }
 /* The light hangs in the margin, in its middle where that is narrow. */
-.intro-one > h2 > .intro-light {
+.intro-title > .intro-light {
   position: absolute;
   top: 0.42em;
   left: calc(var(--intro-side) / -2 - 4px);
 }
-.intro-two { margin-top: 2.8rem; }
-.intro-two .intro-text {
+.intro-match {
+  margin-top: 1.9rem;
+  max-width: 39rem;
+  font-size: 1.24rem;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.intro-match > p + p { margin-top: 1rem; }
+.intro-passage { margin-top: 2.4rem; }
+.intro-passage > p { max-width: 41rem; }
+.intro-lead { margin-bottom: 0.8rem; }
+
+/* Who the other person is. */
+.intro-person {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  column-gap: var(--intro-gutter);
+  margin-top: 3.4rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--border-hover);
+}
+.intro .intro-person-name {
+  margin: 0 0 0.6rem;
+  font-family: var(--serif);
+  font-weight: 300;
+  font-size: clamp(2rem, 1.5rem + 1.8vw, 2.7rem);
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+.intro-person .intro-note { margin-top: 0.6rem; }
+.intro-person .intro-note + .intro-note { margin-top: 0.15rem; }
+.intro-guess {
+  max-width: 34rem;
   font-size: 1.2rem;
   line-height: 1.55;
   color: var(--text-primary);
 }
-.intro-two .intro-note { margin-top: 0.7rem; }
-.intro-person { font-size: 1rem; }
-.intro-two .intro-person { margin: 0.7rem 0 2rem; }
+.intro-guess + .intro-label { margin-top: 1.8rem; }
+.intro-words {
+  margin: 0;
+  max-width: 34rem;
+  font-family: var(--reading-serif);
+  font-weight: 400;
+  font-size: 1.36rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  color: var(--text-primary);
+}
+.intro-words p + p { margin-top: 0.6em; }
 .intro-posts li + li { margin-top: 1.5rem; }
 .intro-posts blockquote,
 .intro-their-answer blockquote {
@@ -340,15 +365,6 @@
   font-size: 0.92rem;
   color: var(--intro-quiet);
 }
-.intro-passage { margin-top: 2.6rem; }
-.intro-passage > p { max-width: 41rem; }
-.intro-one > .intro-event { margin-top: 3.4rem; }
-.intro-event > p {
-  max-width: 38rem;
-  font-size: 1.24rem;
-  line-height: 1.6;
-  color: var(--text-primary);
-}
 .intro-acts {
   display: flex;
   flex-wrap: wrap;
@@ -356,7 +372,54 @@
   gap: 0.75rem 1.1rem;
   margin-top: 2.6rem;
 }
+.intro-under { margin-top: 1rem; }
+.intro-under > .intro-note + .intro-note { margin-top: 0.4rem; }
 .intro-wrote { margin-right: 0.6rem; }
+.intro-asked { margin-top: 2.6rem; }
+.intro-asked + .intro-acts { margin-top: 1.4rem; }
+
+/* Both said yes: how to reach each other. */
+.intro-met {
+  margin: 2.6rem 0 0;
+  padding: 1.5rem 1.6rem 1.4rem;
+  max-width: 41rem;
+  box-sizing: border-box;
+  border: 1px solid var(--intro-action);
+  border-radius: 4px;
+}
+.intro-met:first-child { margin: 0 0 3rem; }
+.intro-met-yes {
+  font-family: var(--serif);
+  font-size: 1.7rem;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+.intro-met > .intro-label { margin: 1.1rem 0 0.3rem; }
+.intro-contact { font-size: 1.16rem; color: var(--text-primary); }
+.intro-met > .intro-note { margin-top: 0.9rem; }
+
+/* What the other person will read: their page, set into this one. */
+.intro-their-side { margin-top: 1.4rem; }
+.intro-other-page {
+  margin-top: 1.2rem;
+  padding: 1.9rem clamp(1.1rem, 3vw, 2.2rem) 1.6rem;
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+}
+.intro-other-page .intro-match { font-size: 1.1rem; }
+.intro-other-page .intro-person { margin-top: 2.6rem; }
+.intro-other-page .intro-person-name { font-size: 1.8rem; }
+.intro-other-page .intro-words { font-size: 1.2rem; }
+.intro-other-page > .intro-note { margin-top: 1.8rem; }
+.intro-other-page > .intro-quiet { margin-top: 0.5rem; }
+
+/* What others read about the person. */
+.intro-card { margin-top: 2.6rem; max-width: 34rem; }
+.intro-card:focus { outline: none; }
+.intro-card > * + * { margin-top: 1.1rem; }
+.intro-section .intro-card { margin-top: 1.2rem; }
+.intro-other-page .intro-card { margin-top: 1.8rem; }
+.intro-card-name { font-size: 1.16rem; color: var(--text-primary); }
 .intro-their-answer {
   margin-top: 1.8rem;
   max-width: 41rem;
@@ -365,16 +428,8 @@
 }
 .intro-their-answer blockquote { margin-top: 0.5rem; }
 
-.intro-off { margin-top: 1.8rem; max-width: 30rem; }
+.intro-off { margin-top: 0.9rem; max-width: 30rem; }
 .intro-off fieldset { margin: 0 0 1.1rem; padding: 0; border: 0; }
-.intro-off legend {
-  padding: 0;
-  margin-bottom: 0.5rem;
-  font-family: var(--serif);
-  font-weight: 500;
-  font-size: 1.32rem;
-  color: var(--intro-quiet);
-}
 .intro-off fieldset label {
   display: flex;
   align-items: center;
@@ -399,7 +454,8 @@
 }
 .intro-off .intro-btn { margin-top: 1rem; }
 
-.intro-one-aside > p + p { margin-top: 0.5rem; }
+.intro-one-aside > * + * { margin-top: 0.5rem; }
+.intro-over .intro-words { margin-top: 0.8rem; font-size: 1.16rem; }
 .intro-aside-title {
   font-family: var(--serif);
   font-size: 1.35rem;
@@ -415,7 +471,7 @@
   padding: 1rem 0;
 }
 .intro-aside li + li { border-top: 1px solid var(--border); }
-.intro-aside li .intro-person { grid-row: 2; }
+.intro-aside li .intro-note { grid-row: 2; }
 .intro-aside li .intro-quiet { grid-area: 1 / 2 / span 2; align-self: center; }
 
 /* ── Writing to them ── */
@@ -428,58 +484,39 @@
 .intro-page-url { font-size: 0.98rem; color: var(--text-primary); }
 .intro-page-made .intro-note { margin-top: 0.35rem; }
 
-/* ── The lines ── */
-.intro-lines { margin-top: 7rem; }
-.intro-search + .intro-found + .intro-column-wide .intro-lines { margin-top: 4.5rem; }
-.intro-band + .sr-only + .sr-only + .intro-found + .intro-column-wide .intro-lines { margin-top: 0; }
-.intro-lines > .intro-text { margin-top: 1rem; }
-.intro-lines-failed { margin-bottom: 3.5rem; }
-.intro-lines-failed > * + * { margin-top: 1rem; }
-.intro-lines .intro-spread { margin-top: 2.6rem; }
-/* Sentences on ruled lines rather than boxes: something written down, to
-   be corrected. The rule is the field's edge, and lights up in it. */
-.intro-line { padding-bottom: 1.5rem; }
-.intro-line .intro-field {
-  padding: 0.35rem 0 0.6rem;
-  border-width: 0 0 1px;
-  border-color: var(--border-hover);
-  border-radius: 0;
-  background: transparent;
-  transition: opacity 0.2s ease, border-color 0.2s ease;
+/* ── What is compared, the card, what others asked ── */
+.intro-section { margin-top: 5.5rem; }
+.intro-section > * + * { margin-top: 1.1rem; }
+.intro-section > .intro-name + * { margin-top: 0.8rem; }
+.intro-section > .intro-btn { margin-top: 1.8rem; }
+.intro-own > li { padding: 1.1rem 0; border-top: 1px solid var(--border); }
+.intro-own > li:last-child { border-bottom: 1px solid var(--border); }
+.intro-own .intro-words { font-size: 1.2rem; }
+.intro-section .own-matching { margin: 1.6rem 0 0; max-width: 34rem; }
+.intro-requests { margin: 0; padding: 3rem 0 0; }
+.intro-requests li { padding: 0.9rem 0; }
+.intro-request:link,
+.intro-request:visited {
+  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
+  line-height: 1.2;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--intro-action);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
 }
-.intro-line .intro-field:hover { border-color: var(--text-muted); }
-.intro-line .intro-field:focus,
-.intro-line .intro-field:focus-visible {
-  outline: none;
-  border-color: var(--intro-action);
-  box-shadow: 0 1px 0 var(--intro-action);
-}
-.intro-line[data-on="false"] .intro-field,
-.intro-line[data-on="false"] .intro-note { opacity: 0.65; }
-.intro-line-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  align-items: baseline;
-  padding-top: 0.2rem;
-}
-/* No second line right under the rule: underlined only when pointed at. */
-.intro-line-foot .intro-quiet {
-  flex-shrink: 0;
-  margin-left: auto;
-  font-size: 0.92rem;
-  text-decoration-color: transparent;
-}
-.intro-line-foot .intro-quiet:hover { text-decoration-color: var(--intro-action); }
-.intro-lines-end {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1rem 1.6rem;
-  margin-top: 2.2rem;
-}
-.intro-lines-end > .intro-text { flex: 0 0 100%; }
-.intro .intro-lines-end > .intro-error { margin-top: 0; }
+.intro-request:hover { text-decoration-thickness: 2px; }
+.intro-requests li > * + * { margin-top: 0.4rem; }
+
+/* ── One introduction at its own address ── */
+.intro-single { padding-top: 2.2rem; }
+.intro-single > .intro-one { padding-top: 2.6rem; }
+.intro-gone { padding-top: 3rem; }
+
+/* ── Under the form of a new entry ── */
+.intro-attached { min-height: 0; margin-top: 2.5rem; padding-bottom: 2rem; }
+.intro-attached > * + * { margin-top: 1rem; }
+.intro-attached .intro-other-page { margin-top: 0; }
 
 /* ── The other person's page ── */
 .intro-letter-page { min-height: 100vh; }
@@ -569,19 +606,19 @@
     padding-bottom: 5rem;
   }
   .intro-spread { grid-template-columns: 1fr; }
-  .intro-two > :last-child { margin-top: 2.2rem; }
-  .intro-two > :last-child::before { display: none; }
-  .intro-lines .intro-spread > div + div,
+  .intro-person { grid-template-columns: minmax(0, 1fr); row-gap: 1.6rem; margin-top: 2.8rem; padding-top: 1.7rem; }
   .intro-writing > div + div { margin-top: 2.8rem; }
   .intro-one + .intro-one { padding-top: 6rem; }
   .intro-found > section + section { margin-top: 6rem; }
-  .intro-lines { margin-top: 5rem; }
+  .intro-section { margin-top: 4.5rem; }
+  .intro-requests { margin-top: 0; padding-top: 2rem; }
+  .intro-acts .intro-btn { flex: 1 1 100%; }
   .intro-answer .intro-btn { flex: 1 1 100%; }
   /* High enough for a finger, also in the middle of a sentence. */
   .intro-quiet { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (min-width: 1180px) {
-  .intro-one > h2 > .intro-light { left: -2.1rem; }
+  .intro-title > .intro-light { left: -2.1rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .intro *, .intro { transition: none !important; }

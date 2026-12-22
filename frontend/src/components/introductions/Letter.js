@@ -32,8 +32,8 @@ function Answer({ onAnswer }) {
       <GrowingText id="intro-say-back" className="intro-field-words" rows={3} value={note} disabled={busy}
         maxLength={MAX_NOTE_CHARS} onChange={(e) => setNote(e.target.value)} />
       <div className="intro-row">
-        <button type="button" className="intro-btn" disabled={busy} onClick={() => answer('yes')}>{TEXT.yes}</button>
-        <button type="button" className="intro-btn" disabled={busy} onClick={() => answer('no')}>{TEXT.no}</button>
+        <button type="button" className="intro-btn" disabled={busy} onClick={() => answer('yes')}>{TEXT.letterYes}</button>
+        <button type="button" className="intro-btn" disabled={busy} onClick={() => answer('no')}>{TEXT.letterNo}</button>
       </div>
       {error && <p className="intro-error" role="alert">{error}</p>}
     </div>

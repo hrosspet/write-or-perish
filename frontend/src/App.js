@@ -514,6 +514,7 @@ function App() {
           {/* Introductions (INTRODUCTIONS_V1): the page itself says so when
               the account does not have it. */}
           <Route path={INTRODUCTIONS_PATH} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
+          <Route path={`${INTRODUCTIONS_PATH}/:id`} element={<ProtectedRoute><IntroductionsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the

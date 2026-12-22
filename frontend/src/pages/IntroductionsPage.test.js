@@ -4,14 +4,14 @@ import React from 'react';
 import {
   render, screen, fireEvent, act, within,
 } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import api from '../api';
 import IntroductionsPage from './IntroductionsPage';
 import { AUTOSAVE_MS, forgetUnsaved } from '../hooks/useAutosave';
 import { POLL_MS } from '../hooks/useIntroductions';
 import { OWN, TEXT } from '../utils/introductions';
 import {
-  DONE, LINES, WITH_LINES, introduction, overview, refused, search,
+  ASKED, CARD, DONE, OWN_INTENTION, SENDER, archived, introduction, over, overview, refused, request, search,
 } from '../utils/introductionsFixtures';
 
 jest.mock('../api', () => ({
@@ -21,7 +21,8 @@ jest.mock('../api', () => ({
   },
 }));
 let mockUser;
-jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+const mockSetUser = jest.fn();
+jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser, setUser: mockSetUser }) }));
 // The field stands in as its numbers.
 jest.mock('../components/introductions/PeopleField', () => {
   const { forwardRef, useImperativeHandle } = jest.requireActual('react');
@@ -36,12 +37,25 @@ jest.mock('../components/introductions/PeopleField', () => {
 
 const pass = (ms) => act(async () => { jest.advanceTimersByTime(ms); });
 const answers = (data) => api.get.mockResolvedValue({ data: overview(data) });
-async function open(data) {
+const page = (at = '/introductions') => (
+  <MemoryRouter initialEntries={[at]}>
+    <Routes>
+      <Route path="/introductions" element={<IntroductionsPage />} />
+      <Route path="/introductions/:id" element={<IntroductionsPage />} />
+    </Routes>
+  </MemoryRouter>
+);
+async function open(data, at) {
   if (data) answers(data);
-  const view = render(<MemoryRouter><IntroductionsPage /></MemoryRouter>);
+  const view = render(page(at));
   await act(async () => {});
   return view;
 }
+// One introduction at its own address.
+const openAt = (id, found) => {
+  api.get.mockResolvedValue({ data: { card: CARD, sender: SENDER, ...found } });
+  return open(null, `/introductions/${id}`);
+};
 const button = (name) => screen.getByRole('button', { name });
 const noButton = (name) => expect(screen.queryByRole('button', { name })).toBeNull();
 const click = (name) => act(async () => { fireEvent.click(button(name)); });
@@ -60,7 +74,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   jest.resetAllMocks();
   forgetUnsaved();
-  mockUser = { id: 1, introductions_available: true };
+  mockUser = { id: 1, introductions_available: true, intention_matching: true };
 });
 afterEach(() => jest.useRealTimers());
 
@@ -78,231 +92,112 @@ test('a page that cannot be loaded says so', async () => {
 });
 
 describe('before a search', () => {
-  test('nothing yet: what this is, the size of the pool, one button', async () => {
+  test('what this is, how many people, the own intentions that are compared, one button', async () => {
     await open({});
     expect(screen.getByRole('heading', { level: 1, name: TEXT.title })).toBeInTheDocument();
-    expect(screen.getByText(/what 1,228 people have said in public/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Community Archive' })).toHaveAttribute('href', TEXT.archiveUrl);
+    expect(screen.getByText(/with those of 1,228 people/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Community Archive' })).toHaveAttribute('href', 'https://www.community-archive.org');
     expect(field()).toHaveTextContent('1228 still 0 0 0 0');
-    api.post.mockResolvedValue({ data: {} });
-    await click(TEXT.writeLines);
-    expect(api.post).toHaveBeenCalledWith('/introductions/lines/draft');
-    expect(screen.getByText(TEXT.drafting)).toBeInTheDocument();
-    noButton(TEXT.writeLines);
+    const own = within(screen.getByRole('region', { name: TEXT.compared }));
+    expect(own.getByText('Build the rain organ.').closest('blockquote')).not.toBeNull();
+    expect(own.getByText('Every valve sticks after the first frost.')).toBeInTheDocument();
+    api.post.mockResolvedValue({ data: search('queued') });
+    await click(TEXT.look);
+    expect(api.post).toHaveBeenCalledWith('/introductions/search');
+    expect(screen.getByText(TEXT.queued)).toBeInTheDocument();
+    noButton(TEXT.look);
   });
 
-  test('an account that cannot use it reads why, without a button', async () => {
+  test('nothing published: said, with the way to the Intentions page', async () => {
+    await open({ own: [], can_search: false });
+    expect(screen.getByText(TEXT.nothingPublished)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: TEXT.toIntentions })).toHaveAttribute('href', '/artifacts/intentions');
+    noButton(TEXT.look);
+  });
+
+  test('nobody to compare with is said', async () => {
+    await open({ people: { total: 0, archive: false }, can_search: false });
+    expect(screen.getAllByText(TEXT.nobodyYet).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'Community Archive' })).toBeNull();
+    noButton(TEXT.look);
+  });
+
+  test('an account that cannot search reads why, without a button', async () => {
     await open({ can_search: false, refusal: { code: 'capped', text: 'The month is used up.' } });
     expect(screen.getByText('The month is used up.')).toBeInTheDocument();
-    noButton(TEXT.writeLines);
+    noButton(TEXT.look);
   });
 
-  test('lines that could not be written: why, tried again, or written by the person', async () => {
-    const why = 'Loore has nothing of yours to read yet. You can write the lines yourself.';
-    await open({ lines: { state: 'failed', error: why, lines: [] } });
-    expect(screen.getByRole('alert')).toHaveTextContent(why);
-    api.post.mockRejectedValue(refused(409, 'There is nothing to read yet.'));
-    await click(TEXT.tryAgain);
-    expect(screen.getByText('There is nothing to read yet.')).toBeInTheDocument();
-    // An empty line stands ready.
-    const line = screen.getByRole('textbox', { name: TEXT.sideAfter });
-    expect(line).toHaveValue('');
-    api.put.mockImplementation((_, body) => Promise.resolve({ data: { state: 'ready', error: null, ...body } }));
-    act(() => line.focus());
-    type(line, 'You bake for the street.');
-    await pass(AUTOSAVE_MS);
-    expect(api.put.mock.calls[0][1].lines).toEqual([{ side: 'after', text: 'You bake for the street.', from: '', on: true }]);
-    // Saved, it is the same field still, with the person in it.
-    expect(line).toHaveFocus();
+  test('while the switch is off it stands here; turned on, the page asks again', async () => {
+    mockUser = { ...mockUser, intention_matching: false };
+    const { rerender } = await open({ can_search: false, refusal: { code: 'matching_off', text: 'Off.' } });
+    noButton(TEXT.look);
+    expect(screen.queryByText('Off.')).toBeNull();
+    const on = { ...mockUser, intention_matching: true };
+    api.put.mockResolvedValue({ data: { user: on } });
+    await act(async () => { fireEvent.click(screen.getByRole('switch')); });
+    expect(api.put).toHaveBeenCalledWith('/dashboard/user', { intention_matching: true });
+    expect(mockSetUser).toHaveBeenCalledWith(on);
+    mockUser = on;
+    answers({});
+    rerender(page());
+    await act(async () => {});
     expect(button(TEXT.look)).toBeEnabled();
-    // Now a draft would replace something.
-    api.post.mockClear();
-    await click(TEXT.tryAgain);
-    expect(screen.getByText(TEXT.againQuestion)).toBeInTheDocument();
-    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.queryByRole('switch')).toBeNull();
   });
 
-  test('lines that could not be written again: why, above the ones there are', async () => {
-    await open({ lines: { ...WITH_LINES.lines, state: 'failed', error: null } });
-    expect(screen.getByRole('alert')).toHaveTextContent(TEXT.draftFailed);
-    expect(screen.getByRole('textbox', { name: TEXT.sideAfter })).toHaveValue(LINES[0].text);
-    expect(screen.getByRole('textbox', { name: TEXT.sideHas })).toHaveValue(LINES[1].text);
+  test('a search that did not start says why', async () => {
+    await open({});
+    api.post.mockRejectedValue(refused(409, 'The next search is not open yet.'));
+    await click(TEXT.look);
+    expect(screen.getByRole('alert')).toHaveTextContent('The next search is not open yet.');
+    expect(button(TEXT.look)).toBeEnabled();
   });
 });
 
-describe('the lines', () => {
-  const lines = () => [
-    ...screen.getAllByRole('textbox', { name: TEXT.sideAfter }),
-    ...screen.getAllByRole('textbox', { name: TEXT.sideHas }),
-  ];
-
-  test('stand under their two headings, with the intention they came from', async () => {
-    await open(WITH_LINES);
-    expect(lines().map((l) => l.value)).toEqual(LINES.map((l) => l.text));
-    expect(screen.getByText('From your intention “Build the rain organ”')).toBeInTheDocument();
+describe('what others read about the person', () => {
+  test('stands on the page and is changed there', async () => {
+    await open({ card: { ...CARD, name: '', about: '', contact: '' } });
+    const card = within(screen.getByRole('region', { name: TEXT.card }));
+    expect(card.getByText('marek_o')).toBeInTheDocument();
+    expect(card.getByText(TEXT.noContact)).toBeInTheDocument();
+    await click(TEXT.cardChange);
+    // The X account Loore knows is offered, and is given to nobody before it is saved.
+    expect(screen.getByLabelText(TEXT.cardContact)).toHaveValue('@marek_records on X');
+    type(screen.getByLabelText(TEXT.cardName), 'Marek Oduya');
+    type(screen.getByLabelText(TEXT.cardAbout), '39, builds instruments');
+    api.put.mockResolvedValue({ data: CARD });
+    await click(TEXT.cardSave);
+    expect(api.put).toHaveBeenCalledWith('/introductions/card', {
+      name: 'Marek Oduya', about: '39, builds instruments', contact: '@marek_records on X',
+    });
+    expect(card.getByText('Marek Oduya')).toBeInTheDocument();
+    expect(button(TEXT.cardChange)).toHaveFocus();
   });
 
-  test('a change saves by itself after a pause, and at once on leaving the line', async () => {
-    await open(WITH_LINES);
-    api.put.mockImplementation((_, body) => Promise.resolve({ data: { state: 'ready', error: null, ...body } }));
-    type(lines()[0], 'Changed.');
-    expect(api.put).not.toHaveBeenCalled();
-    await pass(AUTOSAVE_MS);
-    expect(api.put).toHaveBeenCalledWith('/introductions/lines', { lines: [{ ...LINES[0], text: 'Changed.' }, LINES[1]] });
-    expect(screen.getByText(OWN.saved)).toBeInTheDocument();
-    type(lines()[0], 'Again.');
-    await act(async () => { fireEvent.blur(lines()[0]); });
-    expect(api.put).toHaveBeenCalledTimes(2);
-    expect(lines()[0]).toHaveValue('Again.');
-  });
-
-  test('a failed save is told, the text stays, and it is sent again', async () => {
-    await open(WITH_LINES);
-    api.put.mockRejectedValue(new Error('offline'));
-    type(lines()[0], 'Changed.');
-    await pass(AUTOSAVE_MS);
-    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
-    expect(lines()[0]).toHaveValue('Changed.');
-    // No search on lines the server does not have.
-    await click(TEXT.look);
-    expect(api.post).not.toHaveBeenCalled();
-    api.put.mockResolvedValue({ data: {} });
-    await click(TEXT.tryAgain);
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  test('"Leave out" and "Use again" save; no search with every line left out', async () => {
-    await open({ lines: { state: 'ready', error: null, lines: [LINES[0]] } });
-    api.put.mockResolvedValue({ data: {} });
-    await click(TEXT.leaveOut);
-    expect(api.put.mock.calls[0][1].lines[0].on).toBe(false);
-    await click(TEXT.look);
-    expect(screen.getByRole('alert')).toHaveTextContent(OWN.noLineOn);
-    expect(api.post).not.toHaveBeenCalled();
-    await click(TEXT.useAgain);
-    expect(api.put.mock.calls[1][1].lines[0].on).toBe(true);
-  });
-
-  test('a line can be added; one left empty is none', async () => {
-    await open(WITH_LINES);
-    api.put.mockResolvedValue({ data: {} });
-    const [add] = screen.getAllByRole('button', { name: TEXT.addLine });
-    fireEvent.click(add);
-    expect(lines()[1]).toHaveFocus();
-    await act(async () => { fireEvent.blur(lines()[1]); });
-    expect(lines()).toHaveLength(2);
-    expect(api.put).not.toHaveBeenCalled();
-    fireEvent.click(add);
-    type(lines()[1], 'You bake for the street.');
-    await pass(AUTOSAVE_MS);
-    expect(api.put.mock.calls[0][1].lines[2]).toEqual({ side: 'after', text: 'You bake for the street.', from: '', on: true });
-  });
-
-  test('"Write them again" asks first', async () => {
-    await open(WITH_LINES);
-    await click(TEXT.again);
-    expect(screen.getByText(TEXT.againQuestion)).toBeInTheDocument();
-    await click(TEXT.againNo);
-    expect(api.post).not.toHaveBeenCalled();
-    await click(TEXT.again);
-    api.post.mockResolvedValue({ data: {} });
-    await click(TEXT.againYes);
-    expect(api.post).toHaveBeenCalledWith('/introductions/lines/draft');
-  });
-
-  test('"Write them again" waits for the save, and stays off when it fails', async () => {
-    await open(WITH_LINES);
-    const [request, saved] = later();
-    api.put.mockReturnValueOnce(request).mockRejectedValue(new Error('offline'));
-    api.post.mockResolvedValue({ data: {} });
-    const again = async () => {
-      type(lines()[0], 'Changed.');
-      await click(TEXT.again);
-      await click(TEXT.againYes);
-    };
-    await again();
-    expect(api.post).not.toHaveBeenCalled();
-    await act(async () => { saved.no(new Error('offline')); });
-    expect(api.post).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
-    expect(lines()[0]).toHaveValue('Changed.');
-    api.put.mockResolvedValue({ data: {} });
-    await click(TEXT.againYes);
-    expect(api.post).toHaveBeenCalledWith('/introductions/lines/draft');
-  });
-
-  test('a change that is not saved is there after another page of the app, and is sent again', async () => {
-    const { unmount } = await open(WITH_LINES);
-    api.put.mockRejectedValue(new Error('offline'));
-    type(lines()[0], 'Changed.');
-    await pass(AUTOSAVE_MS);
-    unmount();
-    await act(async () => {});
-    await open(WITH_LINES);
-    expect(lines()[0]).toHaveValue('Changed.');
-    expect(screen.getByRole('alert')).toHaveTextContent(OWN.saveFailed);
-    api.put.mockResolvedValue({ data: {} });
-    await click(TEXT.tryAgain);
-    expect(api.put.mock.lastCall[1].lines[0].text).toBe('Changed.');
-    expect(screen.getByText(OWN.saved)).toBeInTheDocument();
-  });
-
-  test('changed in another tab: taken over on coming back, not over what is typed here', async () => {
-    const there = (text) => ({ lines: { state: 'ready', error: null, lines: [{ ...LINES[0], text }, LINES[1]] } });
-    await open(WITH_LINES);
-    answers(there('From the phone.'));
-    await comeBack();
-    expect(lines().map((l) => l.value)).toEqual(['From the phone.', LINES[1].text]);
-
-    // The person is in a line that is the same there: it stays their field.
-    const mine = lines()[1];
-    act(() => mine.focus());
-    answers(there('Once more.'));
-    await comeBack();
-    expect(lines().map((l) => l.value)).toEqual(['Once more.', LINES[1].text]);
-    expect(mine).toHaveFocus();
-
-    // In the line that was changed: not under their hands, but on leaving it.
-    act(() => lines()[0].focus());
-    answers(there('And again.'));
-    await comeBack();
-    expect(lines()[0]).toHaveValue('Once more.');
-    await act(async () => { lines()[0].blur(); });
-    expect(lines()[0]).toHaveValue('And again.');
-
-    // Not saved yet: what is typed here comes first.
-    type(lines()[0], 'Mine.');
-    answers(there('Theirs.'));
-    await comeBack();
-    expect(lines()[0]).toHaveValue('Mine.');
-  });
-
-  test('"Look for somebody" waits for the save', async () => {
-    await open(WITH_LINES);
-    let saved;
-    api.put.mockReturnValue(new Promise((ok) => { saved = ok; }));
-    api.post.mockResolvedValue({ data: search('queued') });
-    type(lines()[0], 'Changed.');
-    await click(TEXT.look);
-    expect(api.post).not.toHaveBeenCalled();
-    await act(async () => { saved({ data: {} }); });
-    expect(api.post).toHaveBeenCalledWith('/introductions/search');
-    expect(screen.getByText(TEXT.queued)).toBeInTheDocument();
+  test('the username is no name; a text the server refuses stays in its field', async () => {
+    await open({ card: { ...CARD, name: '' } });
+    await click(TEXT.cardChange);
+    api.put.mockRejectedValue(refused(400, 'The contact must be one line.'));
+    await click(TEXT.cardSave);
+    expect(api.put.mock.calls[0][1].name).toBe('');
+    expect(screen.getByRole('alert')).toHaveTextContent('The contact must be one line.');
+    expect(screen.getByLabelText(TEXT.cardContact)).toHaveValue(CARD.contact);
   });
 });
 
 describe('the search', () => {
   const SEARCHING = [
     ['queued', {}, 'Starting.', '1228 still 0 0 0 0'],
-    // The model works out what could complete each line: nobody is read yet.
-    ['reading', {}, 'Working out what kind of people to look for, for each of your lines.', '1228 still 0 0 0 0'],
-    ['reading', { people_read: 75 }, 'Reading what 1,228 people have said. 75 so far.', '1228 reading 75 0 0 0'],
+    // The model works out what could meet each intention: nobody is read yet.
+    ['reading', {}, 'Working out whose intentions could meet yours.', '1228 still 0 0 0 0'],
+    ['reading', { people_read: 75 }, 'Reading what 1,228 people are trying to do. 75 so far.', '1228 reading 75 0 0 0'],
     ['writing', { people_read: 1228, written_total: 24 }, 'Thinking through the 24 who might fit.', '1228 writing 1228 24 0 0'],
     ['writing', { people_read: 1228, written_total: 24, written: 6 }, 'Thinking through the 24 who might fit. 6 so far.', '1228 writing 1228 24 6 0'],
     ['choosing', { people_read: 1228, written_total: 24, written: 24 }, 'Choosing. At most three stay.', '1228 choosing 1228 24 24 0'],
   ];
   test.each(SEARCHING)('%s %j: in words and as the field', async (state, numbers, words, drawn) => {
-    const { container } = await open({ ...WITH_LINES, search: search(state, numbers) });
+    const { container } = await open({ search: search(state, numbers) });
     expect(container.querySelector('.intro-searching').textContent).toBe(words);
     expect(field().textContent).toBe(drawn);
     expect(screen.getByText(TEXT.leave)).toBeInTheDocument();
@@ -310,7 +205,7 @@ describe('the search', () => {
   });
 
   test('the page follows it to the end: the field closes and the introductions are there', async () => {
-    await open({ ...WITH_LINES, search: search('choosing', { people_read: 1228, written_total: 24, written: 24 }) });
+    await open({ search: search('choosing', { people_read: 1228, written_total: 24, written: 24 }) });
     answers(DONE);
     await pass(POLL_MS);
     expect(field().textContent).toBe('1228 leaving 1228 24 24 2');
@@ -320,7 +215,7 @@ describe('the search', () => {
   });
 
   test('a server that does not answer is told, and the numbers stay', async () => {
-    await open({ ...WITH_LINES, search: search('reading', { people_read: 75 }) });
+    await open({ search: search('reading', { people_read: 75 }) });
     api.get.mockRejectedValue(new Error('offline'));
     for (let i = 0; i < 3; i += 1) await pass(POLL_MS);
     expect(screen.getByRole('alert')).toHaveTextContent(OWN.lost);
@@ -328,7 +223,7 @@ describe('the search', () => {
   });
 
   test('stopped before it was done: "Look again" starts one', async () => {
-    await open({ ...WITH_LINES, search: search('failed', { error: 'x' }) });
+    await open({ search: search('failed', { error: 'x' }) });
     expect(screen.getByRole('alert')).toHaveTextContent("The search stopped before it was done. It doesn't count as your search for this week.");
     api.post.mockResolvedValue({ data: search('queued', { id: 8 }) });
     await click(TEXT.lookAgain);
@@ -338,11 +233,11 @@ describe('the search', () => {
 
   test('nobody: said plainly, with the day of the next search', async () => {
     await open({
-      ...WITH_LINES, can_search: false, next_search_at: '2026-12-27T12:00:00Z',
+      can_search: false, next_search_at: '2026-12-27T12:00:00Z',
       search: search('done', { people_read: 1228, written_total: 24, written: 24 }),
     });
     expect(screen.getByRole('heading', { level: 1, name: TEXT.nobody })).toBeInTheDocument();
-    expect(screen.getByText(/Loore read 1,228 people and found no introduction good enough/)).toBeInTheDocument();
+    expect(screen.getByText(/Loore compared your intentions with those of 1,228 people and found nobody/)).toBeInTheDocument();
     expect(screen.getByText(/The next search opens on December 27, 2026/)).toBeInTheDocument();
     expect(field()).toHaveTextContent('1228 nobody');
     noButton(TEXT.look);
@@ -350,22 +245,42 @@ describe('the search', () => {
 });
 
 describe('an introduction', () => {
-  test('is there after a reload without being played, with everything it says', async () => {
+  // What a reader comes past, in this order.
+  const order = (el, texts) => {
+    const all = el.textContent;
+    const at = texts.map((t) => all.indexOf(t));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((x, y) => x - y));
+  };
+
+  test('is there after a reload without being played: what could happen, and only then who it is', async () => {
     await open(DONE);
     expect(field()).toBeNull();
+    order(one(1), ['Title 1', 'Why 1', 'Together 1', TEXT.youGet, 'You get 1', 'What Person 1 would have',
+      'They get 1', TEXT.weak, 'Weak 1', 'About 1', 'Intention 1', TEXT.introduce]);
     const first = within(one(1));
-    ['Yours 1', 'Theirs 1', 'Event 1', 'First 1', 'For you 1', 'For them 1', 'Weak 1'].forEach((text) => {
-      expect(first.getByText(text)).toBeInTheDocument();
-    });
+    expect(first.getByText('Intention 1').parentElement.tagName).toBe('BLOCKQUOTE');
+    expect(first.getByRole('link', { name: '@person_1 on Loore' })).toHaveAttribute('href', '/@person_1');
+    expect(first.getByRole('link', { name: TEXT.think })).toHaveAttribute('href', '/textmode?introduction=1');
+    expect(first.getByText("Person 1 doesn't know about this, and won't unless you ask to be introduced.")).toBeInTheDocument();
+  });
+
+  test('with somebody who is not on Loore: said, the guess is called one, and the person writes themselves', async () => {
+    await open({ ...DONE, introductions: [archived(1)] });
+    const first = within(one(1));
+    order(one(1), ['Weak 1', '@person_1', TEXT.notOnLoore, TEXT.guess, 'Guess 1', 'Post 1', TEXT.write]);
     expect(first.getByText('Post 1').parentElement.tagName).toBe('BLOCKQUOTE');
     expect(first.getByRole('link', { name: 'November 5, 2026' })).toHaveAttribute('href', 'https://x.com/person_1/status/1');
-    expect(first.getByRole('link', { name: '@person_1' })).toHaveAttribute('href', 'https://x.com/person_1');
+    expect(first.getByRole('link', { name: '@person_1 on X' })).toHaveAttribute('href', 'https://x.com/person_1');
+    expect(first.getByRole('link', { name: TEXT.think })).toBeInTheDocument();
+    noButton(TEXT.introduce);
+    expect(first.queryByRole('button', { name: 'What Person 1 will read' })).toBeNull();
   });
 
   test('a long post is cut after a word, its blank lines are paragraphs, the date leads to all of it', async () => {
     const text = `First.\n\n\n\n${'word '.repeat(200)}`;
     const url = 'https://x.com/person_1/status/2';
-    await open({ ...DONE, introductions: [introduction(1, { posts: [{ text, date: '2026-11-06', url }] })] });
+    await open({ ...DONE, introductions: [archived(1, { posts: [{ text, date: '2026-11-06', url }] })] });
     const [first, second, ...more] = one(1).querySelectorAll('blockquote p');
     expect(more).toHaveLength(0);
     expect(first.textContent).toBe('First.');
@@ -383,18 +298,23 @@ describe('an introduction', () => {
       .toEqual(['Two introductions', 'December 10, 2026']);
   });
 
-  test('set aside with a reason, and undone in its place', async () => {
+  test('"Not for me" is one press, undone in its place; what was off can be said after it', async () => {
     await open(DONE);
     api.patch.mockResolvedValue({ data: {} });
-    fireEvent.click(within(one(1)).getByRole('button', { name: TEXT.notThisOne }));
+    await act(async () => { fireEvent.click(within(one(1)).getByRole('button', { name: TEXT.notForMe })); });
+    expect(api.patch).toHaveBeenLastCalledWith('/introductions/1', { state: 'set_aside', reason: null, note: '' });
+    expect(screen.queryByRole('article', { name: 'Title 1' })).toBeNull();
+    expect(screen.getByText(TEXT.isSetAside)).toBeInTheDocument();
+    expect(button(TEXT.undo)).toHaveFocus();
+    await click(TEXT.whatsOff);
+    expect(button(TEXT.keepReason)).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: 'Too general' }));
     type(screen.getByRole('textbox', { name: TEXT.anythingElse }), 'Could be anybody.');
-    await click(TEXT.setAside);
+    await click(TEXT.keepReason);
     expect(api.patch).toHaveBeenLastCalledWith('/introductions/1', { state: 'set_aside', reason: 'too_general', note: 'Could be anybody.' });
-    expect(screen.queryByRole('article', { name: 'Title 1' })).toBeNull();
-    expect(button(TEXT.undo)).toHaveFocus();
+    expect(screen.getByText(TEXT.reasonKept)).toBeInTheDocument();
     await click(TEXT.undo);
-    expect(api.patch.mock.calls[1][1].state).toBe('new');
+    expect(api.patch.mock.calls[2][1].state).toBe('new');
     expect(one(1)).toBeInTheDocument();
   });
 
@@ -402,11 +322,11 @@ describe('an introduction', () => {
     await open({ ...DONE, introductions: [introduction(1), introduction(2, { state: 'set_aside' })] });
     expect(screen.getByRole('heading', { level: 1, name: 'One introduction' })).toBeInTheDocument();
     expect(screen.queryByText('Title 2')).toBeNull();
-    await click('Set aside (1)');
+    await click(TEXT.setAsideList(1));
     api.patch.mockResolvedValue({ data: {} });
     await click(TEXT.undo);
     expect(one(2)).toBeInTheDocument();
-    noButton('Set aside (1)');
+    noButton(TEXT.setAsideList(1));
   });
 
   test('somebody who asked to be left out: one quiet sentence, not counted', async () => {
@@ -414,28 +334,26 @@ describe('an introduction', () => {
     const left = (id, searchId) => ({
       id, search_id: searchId, position: id, state: 'left_out', created_at: '2026-12-10T12:00:00Z',
     });
-    await open({ ...DONE, introductions: [introduction(1), left(2, 7), left(3, 5)] });
+    await open({ ...DONE, introductions: [archived(1), left(2, 7), left(3, 5)] });
     expect(screen.getByRole('heading', { level: 1, name: 'One introduction' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'December 10, 2026' })).toBeInTheDocument();
     expect(screen.getAllByText('Somebody you wrote to asked to be left out. Loore deleted this introduction and what it kept about them.')).toHaveLength(2);
     expect(screen.getAllByRole('article')).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: TEXT.write })).toHaveLength(1);
   });
 
   test('a refusal leaves it where it is and says why', async () => {
     await open(DONE);
     api.patch.mockRejectedValue(refused(500, 'x'));
-    fireEvent.click(within(one(1)).getByRole('button', { name: TEXT.notThisOne }));
-    await click(TEXT.setAside);
+    await act(async () => { fireEvent.click(within(one(1)).getByRole('button', { name: TEXT.notForMe })); });
     expect(within(one(1)).getByRole('alert')).toHaveTextContent(OWN.stateFailed);
   });
 
-  test('their answer stands with it', async () => {
+  test('the answer on a page stands with it', async () => {
     await open({
       ...DONE,
       introductions: [
-        introduction(1, { state: 'written', answer: { kind: 'yes', note: 'Send it.', at: 'x' } }),
-        introduction(2, { state: 'written', answer: { kind: 'no', note: '', at: 'x' } }),
+        archived(1, { state: 'written', answer: { kind: 'yes', note: 'Send it.', at: 'x' } }),
+        archived(2, { state: 'written', answer: { kind: 'no', note: '', at: 'x' } }),
       ],
     });
     expect(within(one(1)).getByText(TEXT.answeredYes)).toBeInTheDocument();
@@ -444,10 +362,157 @@ describe('an introduction', () => {
   });
 });
 
+describe('"Introduce us"', () => {
+  const openOne = (rest, more) => open({ ...DONE, introductions: [introduction(1, rest)], ...more });
+  const waiting = introduction(1, { state: 'asked', asked: ASKED });
+
+  test('is one press for somebody who said how they can be reached', async () => {
+    await openOne();
+    api.post.mockResolvedValue({ data: waiting });
+    await click(TEXT.introduce);
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
+    const said = screen.getByText(/You asked to be introduced on December 22, 2026/);
+    expect(said).toHaveTextContent("Person 1 has until January 5, 2027 to answer. If they say no, or don't answer, you read only that it did not come about.");
+    expect(said).toHaveFocus();
+    noButton(TEXT.introduce);
+    noButton(TEXT.notForMe);
+    api.delete.mockResolvedValue({ data: introduction(1) });
+    await click(TEXT.takeBack);
+    expect(api.delete).toHaveBeenCalledWith('/introductions/1/ask');
+    expect(button(TEXT.introduce)).toBeEnabled();
+  });
+
+  test('asks first how the person can be reached, once', async () => {
+    await openOne({}, { card: { ...CARD, contact: '', suggested_contact: '' } });
+    await click(TEXT.introduce);
+    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.getByText(TEXT.cardAsk)).toBeInTheDocument();
+    await click(TEXT.introduce);
+    expect(api.put).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(OWN.contactNeeded);
+    expect(screen.getByLabelText(TEXT.cardContact)).toHaveFocus();
+    type(screen.getByLabelText(TEXT.cardContact), 'marek@example.org');
+    api.put.mockResolvedValue({ data: { ...CARD, contact: 'marek@example.org' } });
+    api.post.mockResolvedValue({ data: waiting });
+    await click(TEXT.introduce);
+    expect(api.put.mock.calls[0][1].contact).toBe('marek@example.org');
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
+    expect(screen.getByText(/You asked to be introduced on/)).toBeInTheDocument();
+  });
+
+  test('a request that was not sent says why, and can be sent again', async () => {
+    await openOne();
+    api.post.mockRejectedValue(refused(500, 'x'));
+    await click(TEXT.introduce);
+    expect(screen.getByRole('alert')).toHaveTextContent(OWN.notAsked);
+    expect(button(TEXT.introduce)).toBeEnabled();
+  });
+
+  test('before it: exactly what the other person will read', async () => {
+    await openOne();
+    expect(screen.queryByText('Their Why 1')).toBeNull();
+    await click('What Person 1 will read');
+    ['Their Title 1', 'Their Why 1', 'Their Together 1', 'Their You get 1', 'Their They get 1', 'Their Weak 1',
+      CARD.about].forEach((text) => expect(within(one(1)).getByText(text)).toBeInTheDocument());
+    expect(within(one(1)).getByText(TEXT.theyReadContact(CARD.contact))).toBeInTheDocument();
+    expect(within(one(1)).getByText('Build the rain organ.')).toBeInTheDocument();
+  });
+
+  test('a yes: how to reach each other, at the top', async () => {
+    await openOne({ state: 'met', asked: ASKED, contact: '@person_1 on X' });
+    const said = within(one(1));
+    expect(one(1).firstChild).toHaveTextContent('Person 1 said yes.');
+    expect(said.getByRole('link', { name: '@person_1 on X' })).toHaveAttribute('href', 'https://x.com/person_1');
+    expect(said.getByText(TEXT.haveYours(CARD.contact))).toBeInTheDocument();
+    noButton(TEXT.takeBack);
+  });
+
+  test('a contact is a link only where it is certain where it leads', async () => {
+    await openOne({ state: 'met', asked: ASKED, contact: 'javascript:alert(1)' });
+    expect(screen.getByText('javascript:alert(1)').tagName).toBe('SPAN');
+  });
+
+  test('no, or no answer: it did not come about, and nothing about the other person', async () => {
+    await open({ ...DONE, introductions: [over(1)] });
+    expect(screen.getByText(TEXT.over)).toBeInTheDocument();
+    expect(screen.getByText('You asked to be introduced to somebody on December 22, 2026.')).toBeInTheDocument();
+    expect(screen.getByText('Build the rain organ.', { selector: '.intro-over *' })).toBeInTheDocument();
+    expect(screen.queryByText(/Person 1/)).toBeNull();
+    expect(screen.queryByRole('article')).toBeNull();
+  });
+
+  test('while it waits, an intention that is no longer public is not shown', async () => {
+    await openOne({
+      state: 'asked', asked: ASKED, title: null, person: null, intention: null, their_side: null,
+    });
+    expect(screen.getByText(TEXT.waitingUnknown(ASKED.until))).toBeInTheDocument();
+    expect(button(TEXT.takeBack)).toBeEnabled();
+  });
+});
+
+describe('what somebody else asked', () => {
+  test('stands first on the page, and leads to its own', async () => {
+    await open({ requests: [request(5), request(6, { state: 'met', contact: 'ring twice', asked: ASKED })] });
+    expect(within(screen.getByRole('region', { name: TEXT.requests })).getByRole('link', { name: 'Title 5' }))
+      .toHaveAttribute('href', '/introductions/5');
+    expect(screen.getByText(TEXT.answerBy(ASKED.until))).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: TEXT.requestsMet })).getByText('ring twice')).toBeInTheDocument();
+  });
+
+  test('yes is one press; both read how to reach each other', async () => {
+    await openAt(5, { theirs: request(5) });
+    expect(screen.getByRole('heading', { level: 1, name: 'Title 5' })).toBeInTheDocument();
+    expect(screen.getByText(TEXT.requestLead)).toBeInTheDocument();
+    expect(screen.getByText('Intention 5')).toBeInTheDocument();
+    expect(screen.getByText(TEXT.ifNo(ASKED.until))).toBeInTheDocument();
+    api.post.mockResolvedValue({ data: { theirs: request(5, { state: 'met', contact: 'ring twice', asked: ASKED }) } });
+    await click(TEXT.yes);
+    expect(api.post).toHaveBeenCalledWith('/introductions/5/answer', { kind: 'yes' });
+    expect(screen.getByText(TEXT.bothYes)).toHaveFocus();
+    expect(screen.getByText('ring twice')).toBeInTheDocument();
+    noButton(TEXT.yes);
+    noButton(TEXT.no);
+  });
+
+  test('yes without a contact asks for it first', async () => {
+    await openAt(5, { theirs: request(5), card: { ...CARD, contact: '' } });
+    await click(TEXT.yes);
+    expect(api.post).not.toHaveBeenCalled();
+    api.put.mockResolvedValue({ data: CARD });
+    api.post.mockResolvedValue({ data: { theirs: request(5, { state: 'met', contact: 'ring twice', asked: ASKED }) } });
+    await click(TEXT.yes);
+    expect(api.put.mock.calls[0][1].contact).toBe(CARD.suggested_contact);
+    expect(screen.getByText('ring twice')).toBeInTheDocument();
+  });
+
+  test('no is one press, and can become a yes', async () => {
+    await openAt(5, { theirs: request(5) });
+    api.post.mockResolvedValue({ data: { theirs: request(5, { state: 'no' }) } });
+    await click(TEXT.no);
+    expect(api.post).toHaveBeenCalledWith('/introductions/5/answer', { kind: 'no' });
+    expect(screen.getByText(/You said no. Person 5 isn't told./)).toHaveFocus();
+    noButton(TEXT.no);
+    expect(button(TEXT.yes)).toBeEnabled();
+  });
+
+  test('an address that is not theirs, or no longer there', async () => {
+    api.get.mockRejectedValue(refused(404, 'x'));
+    await open(null, '/introductions/5');
+    expect(screen.getByText(OWN.gone)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: TEXT.all })).toHaveAttribute('href', '/introductions');
+  });
+
+  test('the person who asked finds their own at the same address', async () => {
+    await openAt(5, { yours: introduction(5, { state: 'met', asked: ASKED, contact: 'ring twice' }) });
+    expect(screen.getByRole('heading', { level: 1, name: 'Title 5' })).toBeInTheDocument();
+    expect(screen.getByText('Person 5 said yes.')).toBeInTheDocument();
+  });
+});
+
 describe('writing to them', () => {
   const DRAFT = { state: 'ready', message: 'Dear 1', for_them: 'You would listen.', error: null };
   const PAGE = { url: 'https://loore.test/introduction/abc', made_at: '2026-12-20T10:00:00Z', name: 'marek_o' };
-  const openOne = (rest) => open({ ...DONE, introductions: [introduction(1, rest)] });
+  const openOne = (rest) => open({ ...DONE, introductions: [archived(1, rest)] });
   const message = () => screen.getByRole('textbox', { name: TEXT.message });
   const forThem = () => screen.getByRole('textbox', { name: TEXT.forThem });
 
@@ -460,7 +525,7 @@ describe('writing to them', () => {
     await click(TEXT.draft);
     expect(api.post).toHaveBeenCalledWith('/introductions/1/message/draft');
     expect(screen.getByText(TEXT.draftingMessage)).toBeInTheDocument();
-    answers({ ...DONE, introductions: [introduction(1, { message: DRAFT })] });
+    answers({ ...DONE, introductions: [archived(1, { message: DRAFT })] });
     await pass(POLL_MS);
     expect(message()).toHaveValue('Dear 1');
     expect(forThem()).toHaveValue('You would listen.');
@@ -549,7 +614,7 @@ describe('writing to them', () => {
 
   test('changed in another tab: taken over on coming back, not over what is typed here', async () => {
     const there = (m, f, page = null) => answers({
-      ...DONE, introductions: [introduction(1, { message: { ...DRAFT, message: m, for_them: f }, page })],
+      ...DONE, introductions: [archived(1, { message: { ...DRAFT, message: m, for_them: f }, page })],
     });
     await openOne({ message: DRAFT });
     there('From the phone.', 'You would count.', { ...PAGE, name: 'Marek' });
@@ -588,7 +653,7 @@ describe('writing to them', () => {
 
   test('a page is made with both texts, updated and taken down', async () => {
     await openOne({ message: DRAFT });
-    api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: PAGE }) });
+    api.post.mockResolvedValue({ data: archived(1, { message: DRAFT, page: PAGE }) });
     await click(TEXT.makePage);
     expect(api.post).toHaveBeenCalledWith('/introductions/1/page', { message: 'Dear 1', for_them: 'You would listen.', name: 'marek_o' });
     expect(screen.getByRole('link', { name: 'loore.test/introduction/abc' })).toHaveAttribute('href', PAGE.url);
@@ -614,7 +679,7 @@ describe('writing to them', () => {
     const { unmount } = await openOne({ message: DRAFT });
     expect(screen.queryByText(TEXT.pageChanges)).toBeNull();
     api.put.mockResolvedValue({ data: {} });
-    api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: PAGE }) });
+    api.post.mockResolvedValue({ data: archived(1, { message: DRAFT, page: PAGE }) });
     await click(TEXT.makePage);
     expect(screen.getByText(TEXT.pageChanges)).toBeInTheDocument();
     const name = screen.getByRole('textbox', { name: TEXT.yourName });
@@ -661,9 +726,9 @@ describe('writing to them', () => {
     expect(name()).toHaveAccessibleDescription('The page also shows your name on Loore, marek_o, and your X account, @marek_records.');
     await click(TEXT.preview);
     expect(screen.getByRole('dialog', { name: 'Marek wrote to you' })).toBeInTheDocument();
-    expect(within(screen.getByRole('dialog')).getByText('marek_o on Loore')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByText('@marek_o on Loore')).toBeInTheDocument();
     await click(OWN.close);
-    api.post.mockResolvedValue({ data: introduction(1, { message: DRAFT, page: { ...PAGE, name: 'Marek' } }) });
+    api.post.mockResolvedValue({ data: archived(1, { message: DRAFT, page: { ...PAGE, name: 'Marek' } }) });
     await click(TEXT.makePage);
     expect(api.post.mock.calls[0][1].name).toBe('Marek');
     // A page needs a name.

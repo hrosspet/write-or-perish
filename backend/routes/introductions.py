@@ -175,7 +175,8 @@ def start_search():
 def get_introduction(introduction_id):
     """For either of the two: whoever searched, and whom they asked."""
     return jsonify({**requests.one(current_user, introduction_id),
-                    "card": requests.card_json(current_user)})
+                    "card": requests.card_json(current_user),
+                    "sender": jobs.sender_of(current_user)})
 
 
 @introductions_bp.route("/<int:introduction_id>", methods=["PATCH"])

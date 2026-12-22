@@ -247,7 +247,7 @@ const ExternalQuoteBubble = ({ quote, nodeId, onReadChange, onFeedbackChange, on
             }}
           />
         )}
-        {mine && (
+        {mine && quote.source !== 'introduction' && (
           <button
             type="button"
             className="ext-quote-read-toggle"

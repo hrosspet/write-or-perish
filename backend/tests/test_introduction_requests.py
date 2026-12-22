@@ -82,7 +82,8 @@ def test_ines_reads_it_first(two, model):  # noqa: F811
     two.card("daniel", name="Daniel", about="58, lives near Innsbruck",
              contact="daniel@hut.example")
     body = two.page("ines")
-    assert body["people"] == {"in_loore": 0, "archive": 0}   # shown already
+    # Shown already.
+    assert body["people"] == {"total": 0, "archive": False}
     shown, = body["introductions"]
     assert shown == two.call("ines", "GET")["yours"]
     share = _db.session.get(ShareDraft, two.hut.id)
@@ -259,7 +260,7 @@ def test_it_did_not_come_about(two):
     two.call("daniel", "POST", "/answer", status=404, kind="yes")
     two.call("ines", "DELETE", "/ask", status=409)
     two.call("ines", "PATCH", status=409, state="new")
-    assert two.page("ines")["people"]["in_loore"] == 0
+    assert two.page("ines")["people"]["total"] == 0
     assert jobs.matching.others(two.daniel) == []
 
 

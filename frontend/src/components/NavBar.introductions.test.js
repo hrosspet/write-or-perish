@@ -56,7 +56,7 @@ test('with it, the item comes after "Import data" and marks its page', () => {
 test('with it, the intentions lead there', () => {
   mockUser = { ...USER, introductions_available: true };
   render(<MemoryRouter><IntroductionsLink /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'Look for somebody whose life meets these' }))
+  expect(screen.getByRole('link', { name: 'Look for somebody whose intention meets yours' }))
     .toHaveAttribute('href', '/introductions');
 });
 
