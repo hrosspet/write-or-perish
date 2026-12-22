@@ -188,7 +188,7 @@ object TermsText {
         TermsBlock.SectionTitle("15. Contact"),
         TermsBlock.Paragraph("For questions, requests about your account or your data, or a complaint: [info@loore.org](mailto:info@loore.org)."),
         TermsBlock.Rule,
-        TermsBlock.Footnote("*Terms version 3.0. Last updated: 21 December 2026.*"),
+        TermsBlock.Footnote("*Terms version 3.0. Last updated: 22 December 2026.*"),
     )
 
     /** Shown under the text, above "I Agree" (not on the public page). */

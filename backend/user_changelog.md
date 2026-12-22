@@ -21,7 +21,7 @@ Authoring rules:
 -->
 
 <!-- id: beta-opens -->
-## 2026-12-21 — Loore enters its Beta
+## 2026-12-22 — Loore enters its Beta
 
 Today Loore enters its Beta. The Alpha was focused on making reflection reliable and easy to use. The Beta is about the next step: helping you make what you truly want a reality.
 
