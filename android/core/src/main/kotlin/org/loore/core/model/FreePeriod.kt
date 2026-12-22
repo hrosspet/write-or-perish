@@ -225,12 +225,19 @@ object FreePeriodText {
 
     /** "Ends December 24": the person's local today plus the days. */
     fun endText(days: Int, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String =
-        "Ends ${dayMonth(now.atZone(zone).plusDays(days.toLong()).toInstant(), zone)}"
+        "Ends ${endDay(days, now, zone)}"
+
+    /** Under the screen's Start button: what the dialog says about the end and the money (web `accountStartNote`). */
+    fun startNote(days: Int, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String =
+        "Started today, they end on ${endDay(days, now, zone)}. Nothing is charged unless you choose it then."
+
+    private fun endDay(days: Int, now: Instant, zone: ZoneId): String =
+        dayMonth(now.atZone(zone).plusDays(days.toLong()).toInstant(), zone)
 
     /** Every sentence the dialog and its screen show, for the tests' word check. */
     fun all(days: Int): List<String> = listOf(
         title(days), INTRO_LEAD + introStrong(days), AFTERWARDS, startLabel(days), NOT_NOW_LABEL, TODAY, NOT_NOW_NOTE,
-        SCREEN_MESSAGE, screenBody(days), START_FAILED, endText(days), OPEN_LETTER_LABEL, SCREEN_MESSAGE_COMPLETE,
+        SCREEN_MESSAGE, screenBody(days), START_FAILED, endText(days), startNote(days), OPEN_LETTER_LABEL, SCREEN_MESSAGE_COMPLETE,
         screenBodyComplete(days), NOT_NOW_NOTE_COMPLETE,
         INTRO_LEAD_UNINVITED + introStrong(days), NOT_NOW_NOTE_UNINVITED, SCREEN_MESSAGE_UNINVITED, screenBodyUninvited(days),
     )

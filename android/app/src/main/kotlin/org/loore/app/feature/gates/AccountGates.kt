@@ -268,6 +268,8 @@ fun FreePeriodStartScreen(app: AppState) {
     MessagePage(model.title, model.body, "freePeriod") {
         LooreButton(FreePeriodText.startButton(days, s.starting), { session.launch { model.start() } }, kind = ButtonKind.FILLED,
             enabled = !s.starting, modifier = Modifier.testTag("freePeriod.screenStart"))
+        Text(FreePeriodText.startNote(days), style = LooreType.sans(12.8f), color = c.textMuted, textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("freePeriod.startNote"))
         model.letterUrl?.let { url ->
             LooreButton(FreePeriodText.OPEN_LETTER_LABEL, {
                 app.router.presentedWeb.value = WebPresentation(url, WebPresentation.Kind.BROWSER)

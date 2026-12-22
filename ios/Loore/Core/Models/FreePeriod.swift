@@ -326,10 +326,20 @@ enum FreePeriodText {
     /// "Ends December 24": the person's local today plus the days, month first
     /// as the web writes it (Peter, 2026-12-14).
     static func endText(days: Int, from now: Date = Date(), timeZone: TimeZone = .current) -> String {
+        "Ends \(endDay(days: days, from: now, timeZone: timeZone))"
+    }
+
+    /// Under the screen's Start button: what the dialog says about the end and
+    /// the money (web `accountStartNote`).
+    static func startNote(days: Int, from now: Date = Date(), timeZone: TimeZone = .current) -> String {
+        "Started today, they end on \(endDay(days: days, from: now, timeZone: timeZone)). "
+            + "Nothing is charged unless you choose it then."
+    }
+
+    private static func endDay(days: Int, from now: Date, timeZone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let end = calendar.date(byAdding: .day, value: days, to: now) ?? now
-        return "Ends \(dayMonth(end, timeZone: timeZone))"
+        return dayMonth(calendar.date(byAdding: .day, value: days, to: now) ?? now, timeZone: timeZone)
     }
 
     /// "December 24" (the web's `dayMonth`, `formatMonthDay`), in the person's own time.
@@ -415,7 +425,7 @@ enum FreePeriodText {
     static func all(days: Int) -> [String] {
         [title(days: days), introLead + introStrong(days: days), afterwards, startLabel(days: days),
          notNowLabel, today, notNowNote, screenMessage, screenBody(days: days), startFailed,
-         endText(days: days), openLetterLabel, screenMessageComplete, screenBodyComplete(days: days),
+         endText(days: days), startNote(days: days), openLetterLabel, screenMessageComplete, screenBodyComplete(days: days),
          notNowNoteComplete,
          introLeadUninvited + introStrong(days: days), notNowNoteUninvited, screenMessageUninvited,
          screenBodyUninvited(days: days)]

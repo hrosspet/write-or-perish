@@ -60,6 +60,13 @@ struct FreePeriodView: View {
                         .buttonStyle(.looreFilled)
                         .disabled(starting)
                         .accessibilityIdentifier("freePeriod.screenStart")
+                    Text(FreePeriodText.startNote(days: days))
+                        .font(LooreFont.meta)
+                        .foregroundStyle(LooreColor.textMuted)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(4)
+                        .padding(.top, 14)
+                        .accessibilityIdentifier("freePeriod.startNote")
                     // The letter is on the web (the app has no letter page and
                     // takes over no loore.org link): Safari, where the person
                     // read it, opens it.

@@ -1885,7 +1885,9 @@ For an account that signed up without an invitation (`free_period.source`
 - **One press starts the free days.** The start screen's "Start the 14 days"
   sends `POST /api/free-period/start` itself ("Starting…" and disabled
   meanwhile; a failure is said under it), without the dialog again. The
-  dialog stays where it opens by itself.
+  dialog stays where it opens by itself. Under the button: "Started today,
+  they end on January 5. Nothing is charged unless you choose it then."
+  (`FreePeriodText.startNote`, web `accountStartNote`).
 - **After the start the usual Home shows.** While the person has written
   nothing (`has_own_entries` false) its heading is the question's first
   sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and

@@ -415,6 +415,19 @@ final class FreePeriodTests: StubbedAppTestCase {
         XCTAssertEqual(FreePeriodText.endText(days: 30, from: now, timeZone: utc), "Ends January 9")
     }
 
+    /// Under the screen's Start button, which starts the days without the
+    /// dialog: the dialog's own end day and its sentence about the money.
+    func testTheStartScreenSaysWhenTheDaysEndAndThatNothingIsCharged() throws {
+        let prague = try XCTUnwrap(TimeZone(identifier: "Europe/Prague"))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T23:30:00Z"))
+        XCTAssertEqual(FreePeriodText.startNote(days: 14, from: now, timeZone: prague),
+                       "Started today, they end on December 25. Nothing is charged unless you choose it then.")
+        XCTAssertEqual(FreePeriodText.startNote(days: 30, from: now, timeZone: prague),
+                       "Started today, they end on January 10. Nothing is charged unless you choose it then.")
+        XCTAssertTrue(FreePeriodText.afterwards.hasSuffix("Nothing is charged unless you choose it then."))
+        XCTAssertTrue(FreePeriodText.all(days: 14).contains(FreePeriodText.startNote(days: 14)))
+    }
+
     // MARK: The plain screen (the Beta walk of 2026-12-12)
 
     /// The server's answers before the start: the user carries the letter's

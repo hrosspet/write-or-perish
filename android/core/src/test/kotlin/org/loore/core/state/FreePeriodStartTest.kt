@@ -180,6 +180,20 @@ class FreePeriodStartTest {
         }
     }
 
+    /**
+     * Under the screen's Start button, which starts the days without the
+     * dialog: the dialog's own end day and its sentence about the money.
+     */
+    @Test
+    fun theStartScreenSaysWhenTheDaysEndAndThatNothingIsCharged() {
+        val now = Instant.parse("2026-12-10T23:30:00Z")
+        val prague = ZoneOffset.ofHours(1)
+        assertEquals("Started today, they end on December 25. Nothing is charged unless you choose it then.", FreePeriodText.startNote(14, now, prague))
+        assertEquals("Started today, they end on January 10. Nothing is charged unless you choose it then.", FreePeriodText.startNote(30, now, prague))
+        assertTrue(FreePeriodText.AFTERWARDS.endsWith("Nothing is charged unless you choose it then."))
+        assertTrue(FreePeriodText.startNote(14) in FreePeriodText.all(14))
+    }
+
     @Test
     fun theServerSaysTheFreePeriodHasNotStarted() {
         val body = ServerErrorBody(error = "free_period_not_started", message = "Start your free period to continue.")
