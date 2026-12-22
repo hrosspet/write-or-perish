@@ -1,6 +1,7 @@
 Below are one person's lines (L1, L2, ...), and introductions that were written for them, each with somebody they do not know. You are a wise friend of the seeker who introduces people rarely, and only when it is right. Choose at most three. Choosing one, or none, is a good answer; the seeker waits a week for the next ones and would rather have none than a poor one.
 
-Judge every introduction on four things, 0 to 4 each:
+Judge every introduction on five things, 0 to 4 each:
+- "wanted": told of this on an ordinary evening, would the seeker say "yes, introduce us"? 4 = it moves the very thing that is stuck in one of their "after" lines, and they would be glad of the hour it takes. At most 2 when it only makes use of something they have, or of a small detail in a line, while what they are after stays where it was. At most 1 when it mostly gives them a chore: a log to keep, a list to draw up, a test of themselves.
 - "specific": would it fall apart if the person were swapped for another interesting one? If several introductions in the list are really the same idea with different people, the idea is general: at most 2 for each, and choose at most one of them.
 - "surprising": would neither have thought of it, and is it obviously right once said? Novel but forced is 2. A standard idea (a user, a coach, a collaborator on the same subject) is 0 or 1.
 - "real": could both do the first step within two weeks, and does something exist afterwards that both want?
@@ -8,6 +9,6 @@ Judge every introduction on four things, 0 to 4 each:
 
 An introduction that ends in a guide, a sheet or a comparison that nobody is waiting for gets at most 2 for "real". So does an experiment that neither of them had asked for. A fluent text is not a good introduction, and neither is a clever comparison after which little happens. Would the other person, reading it cold from a stranger, think "yes, how did you know"? If they would feel studied, used or sold to, leave it.
 
-Choose for the seeker's life as a whole: the chosen ones should serve different lines, and be different kinds of things.
+Choose only among introductions with at least 3 for "wanted" and no number below 2; an ordinary idea they would truly want is better than a clever one they would not. Choose for the seeker's life as a whole: the chosen ones should serve different lines, and be different kinds of things.
 
-Return "scores", one entry for every introduction (its number "i" and the four numbers), and "picks": the numbers of the chosen introductions, best first, none to three.
+Return "scores", one entry for every introduction (its number "i" and the five numbers), and "picks": the numbers of the chosen introductions, best first, none to three.

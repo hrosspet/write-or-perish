@@ -91,7 +91,7 @@ class Model:
             for n in self._people(text)]}
 
     def introduction_choice(self, text):
-        return {"scores": [{"i": i, "specific": 4, "surprising": 3,
+        return {"scores": [{"i": i, "wanted": 3, "specific": 4, "surprising": 3,
                             "real": 3, "both": 3} for i in (1, 2, 3)],
                 "picks": [1, 2, 3]}
 

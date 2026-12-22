@@ -76,7 +76,7 @@ MESSAGE_TOKENS = 3000
 SIDES = ("after", "has")
 TEXT_FIELDS = ("title", "yours", "theirs", "event", "first", "gives_you",
                "gives_them", "weak")
-JUDGED = ("specific", "surprising", "real", "both")
+JUDGED = ("wanted", "specific", "surprising", "real", "both")
 
 
 def _object(**props):
@@ -354,7 +354,7 @@ def introduction_block(number, w):
 
 def choose(lines, written, complete):
     """The chosen of *written*, best first, at most MAX_PICKS, one per
-    person; each with its four scores under "scores"."""
+    person; each with its five scores under "scores"."""
     if not written:
         return []
     body = "\n\n".join(introduction_block(n, w)
