@@ -139,8 +139,7 @@ def glean_default_on(user):
     WORLD_RISKS_FOR_ALL offers a source that needs no X data
     (news_glean.for_all_offers_a_source), on for everyone: Glean then
     has something to read for an account without X data too (Peter,
-    2026-12-16: News and World risks open to everyone). People stays
-    ticked by default only with X data (glean_sources.default_ticked)."""
+    2026-12-16: News and World risks open to everyone)."""
     from backend.utils.news_glean import for_all_offers_a_source
     if for_all_offers_a_source(current_app.config):
         return True

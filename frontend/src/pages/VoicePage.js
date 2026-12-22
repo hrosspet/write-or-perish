@@ -5,9 +5,10 @@ import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
 import {
-  GLEAN_QUESTION, NEWS, WORLD_RISKS, chosenSource, gleanLabel, gleanLine, gleanPath,
-  gleanSourcesOf,
+  GLEAN_QUESTION, NEWS, WORLD_RISKS, chosenSource, gleanLine, gleanPath,
+  gleanSourcesOf, saveGleanSource,
 } from '../utils/gleanSources';
+import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import OfflineBanner from '../components/OfflineBanner';
@@ -234,7 +235,6 @@ const gleanButtonStyle = (enabled) => ({
   gap: '8px',
   minWidth: '150px',
   minHeight: '44px',
-  marginTop: '22px',
   padding: '10px 24px',
   borderRadius: '999px',
   border: '1px solid var(--accent)',
@@ -243,6 +243,17 @@ const gleanButtonStyle = (enabled) => ({
   fontFamily: 'var(--sans)',
   fontSize: '0.95rem',
   fontWeight: 400,
+  cursor: enabled ? 'pointer' : 'default',
+  opacity: enabled ? 1 : 0.5,
+});
+
+// Its source arrow, the pill's right end (with more than one source).
+const gleanCaretStyle = (enabled) => ({
+  minHeight: '44px',
+  padding: '0 20px 0 4px',
+  borderRadius: '0 999px 999px 0',
+  border: '1px solid var(--accent)',
+  background: 'var(--accent-subtle)',
   cursor: enabled ? 'pointer' : 'default',
   opacity: enabled ? 1 : 0.5,
 });
@@ -598,7 +609,7 @@ function VoiceSession({
   const setThreadParentIdRef = useRef(null);
   const lastLlmNodeIdRef = useRef(null);
 
-  const { user, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries } = useUser();
   const selectedModel = user?.preferred_model || null;
   // First letters (#849): the first reflection's limit, asked when the
   // screen opens on a thread and again after each reply (useFirstReflectionLimit).
@@ -824,19 +835,24 @@ function VoiceSession({
   // Under the record button, once the thread has a recorded message. No
   // tooltip on the voice screen (Peter, 2026-10-14): the button is named
   // by its label, and screen readers still get the description (as the
-  // app's VoiceOver hint), from text that is not shown.
+  // app's VoiceOver hint), from text that is not shown. With several
+  // sources its arrow opens the list of them, as on the thread page.
   const gleanButton = gleanMode && hasMessage ? (
     <>
-      <button
-        type="button"
-        onClick={handleGlean}
-        disabled={!gleanReady}
-        aria-busy={gleaning}
-        aria-describedby={gleanDescId}
-        style={gleanButtonStyle(gleanReady)}
+      <GleanSourceCell
+        sources={gleanSources}
+        source={gleanSource}
+        onSourceChange={(key) => saveGleanSource(key, setUser)}
+        onGlean={handleGlean}
+        busy={!gleanReady}
+        buttonProps={{ 'aria-busy': gleaning, 'aria-describedby': gleanDescId }}
+        buttonStyle={gleanButtonStyle(gleanReady)}
+        caretStyle={gleanCaretStyle(gleanReady)}
+        caretColor="var(--accent)"
+        nameStyle={{ marginTop: '22px' }}
       >
-        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : gleanLabel(gleanSources, gleanSource)}
-      </button>
+        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : null}
+      </GleanSourceCell>
       <span id={gleanDescId} className="sr-only">
         {gleanAnchor || gleaning ? GLEAN_WHAT[gleanSource] || GLEAN_WHAT.people
           : lastEntryNoText ? "Glean needs a transcribed message. This one has no text."
