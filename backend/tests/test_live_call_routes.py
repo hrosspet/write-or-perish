@@ -136,6 +136,8 @@ class TestStart:
             "value": SECRET, "expires_at": 99, "model": "gpt-live-transcribe",
             "url": "wss://api.openai.com/v1/realtime?intent=transcription"}
         assert Node.query.count() == 0
+        # Half a minute of transcription is charged with the secret.
+        assert [r.audio_duration_seconds for r in APICostLog.query] == [30]
         warm = task_mod.prewarm_live_call.delay.call_args.args
         assert warm[0] == alice.id and warm[2] is None
 
@@ -200,16 +202,57 @@ class TestStart:
         assert response.status_code == 409
         assert response.get_json()["code"] == "approval_pending"
 
-    def test_twenty_secrets_in_a_quarter_of_an_hour(self, call_app, alice):
+    def _more(self, app, user, call):  # noqa: F811
+        return _client(app, user).post(
+            "/api/call/secret", json={"call_id": call["call_id"]})
+
+    def test_eight_secrets_in_an_hour(self, call_app, alice, monkeypatch):
+        clock = [1_800_000_000.0]
+        monkeypatch.setattr(live_call.time, "time", lambda: clock[0])
         call = _start(call_app, alice)
-        client = _client(call_app, alice)
-        for _ in range(live_call.MAX_SECRETS - 1):
-            assert client.post("/api/call/secret", json={
-                "call_id": call["call_id"]}).status_code == 200
-        response = client.post("/api/call/secret",
-                               json={"call_id": call["call_id"]})
-        assert response.status_code == 429
-        assert len(call_app.sent) == live_call.MAX_SECRETS
+        for n in range(live_call.MAX_SECRETS - 1):
+            # The page tells of its use, so none is unreported.
+            _client(call_app, alice).post("/api/call/end", json={
+                "call_id": call["call_id"], "seconds": 1})
+            assert self._more(call_app, alice, call).status_code == 200, n
+        _client(call_app, alice).post("/api/call/end", json={
+            "call_id": call["call_id"], "seconds": 1})
+        refused = self._more(call_app, alice, call)
+        assert refused.status_code == 429
+        assert refused.get_json()["code"] == "too_many_secrets"
+        assert _client(call_app, alice).post(
+            "/api/call/start", json={}).status_code == 429
+        assert len(call_app.sent) == live_call.MAX_SECRETS == 8
+        clock[0] += 3601
+        assert self._more(call_app, alice, call).status_code == 200
+
+    def test_three_secrets_nothing_was_reported_on(
+            self, call_app, alice, monkeypatch):
+        clock = [1_800_000_000.0]
+        monkeypatch.setattr(live_call.time, "time", lambda: clock[0])
+        for _ in range(3):
+            _start(call_app, alice)
+            clock[0] += 60
+        start = _client(call_app, alice).post
+        assert start("/api/call/start", json={}).status_code == 429
+        clock[0] += 3600 - 180 + 1
+        assert start("/api/call/start", json={}).status_code == 200
+
+    def test_a_turn_reports_on_its_calls_secrets(self, call_app, alice):
+        calls = [_start(call_app, alice) for _ in range(3)]
+        _said(call_app, alice, calls[1], "Hello.")
+        assert self._more(call_app, alice, calls[1]).status_code == 200
+        assert self._more(call_app, alice, calls[1]).status_code == 429
+
+    def test_no_count_no_secret(self, call_app, alice, monkeypatch):
+        from backend.utils import run_locks
+
+        def gone():
+            raise ConnectionError()
+        monkeypatch.setattr(run_locks, "_client", gone)
+        assert _client(call_app, alice).post(
+            "/api/call/start", json={}).status_code == 503
+        assert not call_app.sent
 
     def test_no_secret_from_openai(self, call_app, alice, monkeypatch,
                                    caplog):
@@ -677,12 +720,11 @@ class TestRecording:
             assert self._post(call_app, alice, node.id,
                               call).status_code == 404
 
-    def test_its_words_are_the_entrys(self, call_app, alice, monkeypatch):
+    @pytest.fixture
+    def transcription(self, monkeypatch):
+        """The usual transcription task, done at once."""
         import backend.tasks as tasks
-        call = _start(call_app, alice)
-        made = _turn(call_app, alice, call, "", recording=True).get_json()
-        assert made["reply_id"] is None
-        transcription = MagicMock()
+        fake = MagicMock()
 
         def transcribe(node_id, path, name):
             node = _db.session.get(Node, node_id)
@@ -690,12 +732,28 @@ class TestRecording:
             node.transcription_status = "completed"
             _db.session.commit()
             return types.SimpleNamespace(id="t-1")
-        transcription.transcribe_audio.delay.side_effect = transcribe
+        fake.transcribe_audio.delay.side_effect = transcribe
         monkeypatch.setitem(__import__("sys").modules,
-                            "backend.tasks.transcription", transcription)
-        monkeypatch.setattr(tasks, "transcription", transcription,
-                            raising=False)
-        response = self._post(call_app, alice, made["entry_id"], call,
+                            "backend.tasks.transcription", fake)
+        monkeypatch.setattr(tasks, "transcription", fake, raising=False)
+        return fake.transcribe_audio.delay
+
+    @pytest.fixture
+    def older_call(self, call_app, alice, monkeypatch):
+        """A call that began a minute ago."""
+        import time
+        real = time.time
+        monkeypatch.setattr(live_call.time, "time", lambda: real() - 60)
+        call = _start(call_app, alice)
+        monkeypatch.setattr(live_call.time, "time", real)
+        return call
+
+    def test_its_words_are_the_entrys(
+            self, call_app, alice, transcription, older_call):
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        assert made["reply_id"] is None
+        response = self._post(call_app, alice, made["entry_id"], older_call,
                               "?transcribe=1")
         body = response.get_json()
         assert response.status_code == 200, body
@@ -703,10 +761,70 @@ class TestRecording:
         reply = _db.session.get(Node, body["reply_id"])
         assert reply.parent_id == made["entry_id"]
         # Sent again: the same reply, and no second transcription.
-        again = self._post(call_app, alice, made["entry_id"], call,
+        again = self._post(call_app, alice, made["entry_id"], older_call,
                            "?transcribe=1").get_json()
         assert again["reply_id"] == body["reply_id"]
-        assert transcription.transcribe_audio.delay.call_count == 1
+        assert transcription.call_count == 1
+
+    def test_only_where_the_turn_said_so(
+            self, call_app, alice, transcription, older_call):
+        entry, _ = _said(call_app, alice, older_call, "Clear words.")
+        response = self._post(call_app, alice, entry.id, older_call,
+                              "?transcribe=1")
+        assert response.status_code == 409
+        assert response.get_json()["code"] == "recording_not_expected"
+        assert not transcription.called
+        assert _db.session.get(Node, entry.id).audio_original_url
+
+    def test_never_longer_than_the_call(
+            self, call_app, alice, transcription, older_call, monkeypatch):
+        import backend.utils.recording_limits as limits
+        # Together: 40 s of the minute, then 40 more.
+        monkeypatch.setattr(limits, "finalized_upload_seconds",
+                            lambda p: 40.0)
+        codes = []
+        for _ in range(2):
+            made = _turn(call_app, alice, older_call, "",
+                         recording=True).get_json()
+            codes.append(self._post(
+                call_app, alice, made["entry_id"], older_call,
+                "?transcribe=1").status_code)
+        assert codes == [200, 409]
+        assert transcription.call_count == 1
+
+    def test_also_at_the_limit_but_no_reply(
+            self, call_app, alice, transcription, older_call, monkeypatch):
+        import backend.utils.spend as spend
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: True)
+        response = self._post(call_app, alice, made["entry_id"], older_call,
+                              "?transcribe=1")
+        assert response.status_code == 402
+        body = response.get_json()
+        assert body["error"] == "monthly_spend_limit_reached"
+        assert (body["text"], body["reply_id"]) == (
+            "What I really said.", None)
+
+    def test_not_where_ai_may_not_read(
+            self, call_app, alice, transcription, older_call):
+        made = _turn(call_app, alice, older_call, "",
+                     recording=True).get_json()
+        alice.default_ai_usage = "none"
+        _db.session.commit()
+        response = self._post(call_app, alice, made["entry_id"], older_call,
+                              "?transcribe=1")
+        assert response.status_code == 403
+        assert not transcription.called
+
+    def test_after_the_end(
+            self, call_app, alice, transcription, older_call):
+        made = _client(call_app, alice).post("/api/call/end", json={
+            "call_id": older_call["call_id"], "recording": True}).get_json()
+        body = self._post(call_app, alice, made["entry_id"], older_call,
+                          "?transcribe=1", reply="0").get_json()
+        assert body == {"entry_id": made["entry_id"], "reply_id": None,
+                        "text": "What I really said."}
 
 
 # ── The end ──────────────────────────────────────────────────────────────
@@ -759,20 +877,31 @@ class TestTranscriptionCost:
 
     def test_the_seconds_the_page_reports(self, call_app, alice):
         call = _start(call_app, alice)
-        _turn(call_app, alice, call, "Hello there.", seconds=30)
-        assert self._seconds() == [30]
-        row = APICostLog.query.one()
-        assert row.request_type == "transcription"
-        assert row.cost_microdollars == 8500   # half a minute at $0.017
+        _turn(call_app, alice, call, "Hello there.", seconds=60)
+        # 30 with the secret, and the rest of the minute.
+        assert self._seconds() == [30, 30]
+        rows = APICostLog.query.all()
+        assert {r.request_type for r in rows} == {"transcription"}
+        assert sum(r.cost_microdollars for r in rows) == 17000   # $0.017
+
+    def test_reported_seconds_use_up_the_first_half_minute(
+            self, call_app, alice):
+        call = _start(call_app, alice)
+        _turn(call_app, alice, call, "One.", seconds=20)
+        _turn(call_app, alice, call, "Two.", seconds=20)
+        _client(call_app, alice).post("/api/call/end", json={
+            "call_id": call["call_id"], "seconds": 5})
+        assert self._seconds() == [30, 10, 5]
 
     def test_at_least_what_the_words_take(self, call_app, alice):
         call = _start(call_app, alice)
+        _turn(call_app, alice, call, "Hello.", seconds=30)
         entry, _ = _said(call_app, alice, call, "x" * 100, seconds=0)
         _said(call_app, alice, call, "x" * 150, seconds="NaN",
               replaces=entry.id)
-        assert self._seconds() == [4.0, 2.0]
+        assert self._seconds() == [30, 4.0, 2.0]
 
     def test_at_most_a_session(self, call_app, alice):
         call = _start(call_app, alice)
         _turn(call_app, alice, call, "Hello", seconds=1e9)
-        assert self._seconds() == [live_call.MAX_REPORTED_SECONDS]
+        assert sum(self._seconds()) == live_call.MAX_REPORTED_SECONDS

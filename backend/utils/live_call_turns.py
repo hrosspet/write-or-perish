@@ -8,9 +8,8 @@ What was said is saved before anything else is asked: a refusal answers
 with the entry it keeps.
 """
 import logging
-from datetime import timedelta
+from datetime import datetime
 
-from flask import current_app
 from sqlalchemy import update
 
 from backend.extensions import db
@@ -277,16 +276,29 @@ def reply_under(entry, call):
     return None
 
 
-# A recording can't be longer than the call it is from; its clock and the
-# page's own differ a little.
-RECORDING_MARGIN = timedelta(seconds=60)
+# ── An entry whose words come from its recording ─────────────────────────
+# What was recorded is transcribed also when the account reached its limit
+# meanwhile, as at the end of a recording (#341); so it is bounded another
+# way: once for each entry, only for an entry whose turn (or the call's
+# end) said that its live words were not usable, and all of a call's
+# recordings together are never longer than the call has lasted.
+
+def expect_recording(state, entry_id):
+    """The turn said the words come from the recording of *entry_id*."""
+    state.put(**{f"rec:{entry_id}": "expected"})
 
 
-def longest_recording(call, now):
-    """The most seconds a recording of *call* can have now."""
-    return (now - call.started + RECORDING_MARGIN).total_seconds()
-
-
-def transcription_model_available():
-    from backend.utils.api_keys import get_openai_chat_key
-    return bool(get_openai_chat_key(current_app.config))
+def take_recording(state, call, entry_id, seconds, now=None):
+    """Whether the recording of *entry_id*, *seconds* long, may be
+    transcribed; True once only."""
+    if state.get(f"rec:{entry_id}") != "expected":
+        return False
+    now = now or datetime.utcnow()
+    before = float(state.get("recorded") or 0)
+    if before + seconds > (now - call.started).total_seconds():
+        logger.warning("Live call: the recording of entry %s is longer than "
+                       "the call; not transcribed", entry_id)
+        return False
+    state.put(**{f"rec:{entry_id}": "taken",
+                 "recorded": round(before + seconds, 3)})
+    return True

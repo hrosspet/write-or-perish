@@ -33,10 +33,10 @@ Goal: the voice starts 3 to 4 s after the person stopped, on a short exchange.
 `backend/routes/call.py`, prefix `/api/call`; helpers in `backend/utils/live_call.py`. Gate as for other new features: `LIVE_CALL_V1`, then admins, `LIVE_CALL_USER_IDS`, `LIVE_CALL_FOR_ALL`. Off or not allowed: 404. The user payload carries `live_call: true` for those who have it.
 
 - `POST /start` `{node_id?}`: a new thread, or go on under a node of one's own thread. Runs the same refusals as the start of a recording (AI usage None, spending, waiting approval, too long, counts; same codes and texts). Warms the reply's prompt cache (Anthropic models only, as for a recording). Answers `{call_id, parent_id, transcription: {value, expires_at, url, model}}`. No node is made yet. Nothing about the call needs a table; `call_id` is a signed token holding the user and the start time, good for 12 hours.
-- `POST /secret` `{call_id}`: a fresh transcription secret, `{value, expires_at, url, model}` (a session lasts 60 minutes at most; a secret opens a connection for 5 minutes). At most 20 secrets in 15 minutes for one account: 429 `too_many_secrets`.
+- `POST /secret` `{call_id}`: a fresh transcription secret, `{value, expires_at, url, model}` (a session lasts 60 minutes at most; a secret opens a connection for 5 minutes). 429 `too_many_secrets` past the limits under "Cost".
 - `POST /turn` `{call_id, key, text, parent_id, replaces?, silent?, seconds, recording?}`: makes the entry and its reply, and starts it. `replaces` is the entry the person went on with: its reply is stopped and removed and its text replaced; only the newest entry of the call, without anything under it but that reply. If the entry can't be gone on with (it was answered or written under in another window), the whole text becomes a new entry beside it, so go on with the `entry_id` of the answer. `silent`: they have said nothing for 8 s, answer now. `key` makes a repeated request answer with the first one's result. `seconds`: the sound sent since the last request that reported seconds. `parent_id` may be any node the server named: the first step of a reply stands for its last one, and a node that is gone for the nearest one above it that is still there. Answers `{entry_id, reply_id}`.
   - A refusal (402, 403, 409, 429, with the usual `error` and `code`) keeps what was said: it carries `entry_id` too, and `reply_id: null`.
-  - `recording: true`: the live words were not usable and the entry's recording follows. The entry is made with the words there are (`text` may be empty), without a reply: `reply_id` is null. The reply starts with the recording's words, see below.
+  - `recording: true`: the live words were not usable and the entry's recording follows. The entry is made with the words there are (`text` may be empty), without a reply: `reply_id` is null. The reply starts with the recording's words, see below. Only such an entry's recording is transcribed, once.
 - `GET /reply/<reply_id>` server-sent events. One stream covers the whole answer, also when Loore looks something up in between:
   - `text` `{text}`: the reply so far, always the whole text.
   - `part` `{index, url, seconds, text}`: as soon as a part of the speech is ready; `text` is what is said in it.
@@ -46,7 +46,7 @@ Goal: the voice starts 3 to 4 s after the person stopped, on a short exchange.
 
   The browser connects again by itself after a break and gets only the parts it does not have (`Last-Event-ID`, or `?after=<index>`). A part reaches the browser within 0.2 s after it is ready: the task wakes the stream through Redis with a message without content; the text and the part are read from the database.
 - `POST /stop` `{reply_id, heard}`: the person spoke over it. Stops the model and the speech, keeps the text written so far, stores the position heard (characters of the reply as `text` sent it). Answers `{parent_id}`: where the next entry goes. A reply without a word yet is removed.
-- `POST /entry/<entry_id>/audio` (multipart: `audio_file`, `call_id`): the entry's recording, attached as for a voice entry; `{entry_id}`. `?transcribe=1`: the live words were not usable, transcribe this recording and use its text. The answer waits for the words (up to 50 s) and starts the reply: `{entry_id, reply_id, text}`. Form fields: `silent=1`; `reply=0` for no reply (after the end of the call). 202 with `reply_id: null` when it takes longer (the words still reach the entry), 422 `no_words` when there were none.
+- `POST /entry/<entry_id>/audio` (multipart: `audio_file`, `call_id`): the entry's recording, attached as for a voice entry; `{entry_id}`. `?transcribe=1`: the live words were not usable, transcribe this recording and use its text. The answer waits for the words (up to 50 s) and starts the reply: `{entry_id, reply_id, text}`. Form fields: `silent=1`; `reply=0` for no reply (after the end of the call). 202 with `reply_id: null` when it takes longer (the words still reach the entry), 422 `no_words` when there were none, 409 `recording_not_expected` for an entry whose turn did not say `recording`, or when a call's recordings together would be longer than the call has lasted; the recording is kept in each case. An account that reached its limit meanwhile gets its words, as at the end of a recording, and no reply (402).
 - `POST /end` `{call_id, text?, parent_id?, seconds?, key?, recording?}`: also as a beacon (any content type); saves words not yet sent as an entry without a reply. `{entry_id}`, null when there was nothing to save.
 - `GET /timing`: the last calls' turns with the seconds of each stage (`backend/utils/voice_timing.py`).
 
@@ -56,7 +56,12 @@ The reply runs in the task that writes every reply, with a call's settings: the 
 
 A reply is encrypted, written and spoken as every other; everything one call writes shares one data key, so the key service is asked once per call and process instead of for every value.
 
-Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcribe`, $0.017 a minute; the page sends no silence). The page reports them; the server takes at least what the text's length implies. Dropped and interrupted replies are charged for what they used.
+Cost: transcription is charged by the seconds of sound sent (`gpt-live-transcribe`, $0.017 a minute; the page sends no silence). Dropped and interrupted replies are charged for what they used. Only the page knows how much sound it sent, and a secret opens a session of up to 60 minutes, so the server bounds what the page reports. All of these numbers are heuristics (`backend/utils/live_call.py`):
+
+- every secret is charged 30 seconds when it is given; the seconds reported later count towards them;
+- a turn is charged at least the time its new characters take to say, at 25 characters a second, and at most 3600 seconds;
+- at most 8 secrets in an hour for one account;
+- after 3 secrets in an hour whose call never reported a turn, an end or any seconds, no further one until the first of them is an hour old.
 
 ## Page
 

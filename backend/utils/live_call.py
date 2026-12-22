@@ -15,7 +15,8 @@ in Redis, ids only, never a word that was said:
   (listening, removed);
 - ``loore:call:lock:<user>``: one request of an account changes its call
   at a time;
-- ``loore:call:secrets:<user>``: the secrets of the last 15 minutes;
+- ``loore:call:secrets:<user>`` and ``loore:call:unreported:<user>``: the
+  secrets of the last hour, all and those not reported on yet;
 - the channel ``loore:call:wake:<reply>``: "look at the database again".
 """
 import json
@@ -51,11 +52,20 @@ REPLY_KEYS_SECONDS = 2 * 3600
 # request waits LOCK_WAIT_SECONDS at most for the one before it.
 LOCK_SECONDS = 30
 LOCK_WAIT_SECONDS = 10
-# Transcription secrets of one account (docs/LIVE-CALL.md: 20 in 15
-# minutes), and how long one may be used to open a connection: long enough
-# for the browser's question about the microphone.
-MAX_SECRETS = 20
-SECRETS_WINDOW_SECONDS = 15 * 60
+# Transcription secrets. One opens a session of up to 60 minutes, and only
+# the page reports what it used, so (security review, 2026-12-22):
+# - at most MAX_SECRETS in SECRETS_WINDOW_SECONDS for one account;
+# - after MAX_UNREPORTED_SECRETS in that time whose call never reported a
+#   turn, an end or any use, no further one until the oldest has passed out
+#   of it;
+# - each is charged SECRET_LEAST_SECONDS when it is given, and the seconds
+#   reported later count towards that (charge_transcription).
+MAX_SECRETS = 8
+MAX_UNREPORTED_SECRETS = 3
+SECRETS_WINDOW_SECONDS = 60 * 60
+SECRET_LEAST_SECONDS = 30
+# How long one may be used to open a connection: long enough for the
+# browser's question about the microphone.
 SECRET_LIFETIME_SECONDS = 300
 # The fewest seconds of sound that can hold a text: 25 characters a second
 # is faster than anybody speaks (about four words). A page that reports
@@ -179,6 +189,17 @@ class CallState:
         if key:
             self.put(**{f"a:{key}": json.dumps([body, status])})
 
+    def seconds(self):
+        """The seconds of transcription charged with the call's secrets
+        and not used yet."""
+        try:
+            return max(0.0, float(self.get("paid") or 0))
+        except ValueError:
+            return 0.0
+
+    def add_seconds(self, seconds):
+        self.put(paid=round(self.seconds() + seconds, 3))
+
 
 class CallBusy(Exception):
     """Another request of the account has held its call too long."""
@@ -287,26 +308,59 @@ class WakeUps:
 # ── The transcription secret and its cost ────────────────────────────────
 
 class SecretRefused(Exception):
-    """MAX_SECRETS in SECRETS_WINDOW_SECONDS are used up."""
+    """The account's secrets of this hour are used up (MAX_SECRETS, or
+    MAX_UNREPORTED_SECRETS nothing was reported on)."""
 
 
 class SecretUnavailable(Exception):
-    """OpenAI gave none (or there is no key)."""
+    """OpenAI gave none (or there is no key, or no count of them)."""
 
 
-def _count_secret(user_id, now=None):
+def _count_secret(call, now=None):
+    """Count one more secret, for *call*. Raises SecretRefused past the
+    limits: a refused one counts too, as nothing is given for it. Without
+    Redis no secret is given: it could not be counted, and no reply could
+    run either."""
     now = time.time() if now is None else now
-    key = f"loore:call:secrets:{int(user_id)}"
+    every = f"loore:call:secrets:{int(call.user_id)}"
+    unreported = f"loore:call:unreported:{int(call.user_id)}"
+    member = f"{call.id}:{uuid.uuid4().hex}"
 
     def count(r):
         pipe = r.pipeline()
-        pipe.zremrangebyscore(key, "-inf", now - SECRETS_WINDOW_SECONDS)
-        pipe.zadd(key, {uuid.uuid4().hex: now})
-        pipe.zcard(key)
-        pipe.expire(key, SECRETS_WINDOW_SECONDS)
-        return int(pipe.execute()[2])
-    if _quietly("counting secrets", count, 0) > MAX_SECRETS:
+        for key in (every, unreported):
+            pipe.zremrangebyscore(key, "-inf", now - SECRETS_WINDOW_SECONDS)
+            pipe.zcard(key)
+        counts = pipe.execute()
+        return int(counts[1]), int(counts[3])
+    counted = _quietly("counting secrets", count)
+    if counted is None:
+        raise SecretUnavailable()
+    if (counted[0] >= MAX_SECRETS or counted[1] >= MAX_UNREPORTED_SECRETS):
         raise SecretRefused()
+
+    def add(r):
+        pipe = r.pipeline()
+        for key in (every, unreported):
+            pipe.zadd(key, {member: now})
+            pipe.expire(key, SECRETS_WINDOW_SECONDS)
+        pipe.execute()
+        return True
+    if not _quietly("counting a secret", add):
+        raise SecretUnavailable()
+
+
+def call_reported(call):
+    """The page of *call* told of a turn, an end or some use: the secrets
+    it was given count as reported on."""
+    key = f"loore:call:unreported:{int(call.user_id)}"
+
+    def forget(r):
+        mine = [m for m in map(_s, r.zrange(key, 0, -1))
+                if m.startswith(f"{call.id}:")]
+        if mine:
+            r.zrem(key, *mine)
+    _quietly("marking a call as reported", forget)
 
 
 def transcription_session(model):
@@ -319,23 +373,26 @@ def transcription_session(model):
         "noise_reduction": {"type": "far_field"}}}}
 
 
-def new_secret(user_id):
-    """{value, expires_at, url, model}: what the page needs to connect to
-    the live transcription. The secret is for the signed-in person only
-    and is never logged or stored."""
+def new_secret(call):
+    """{value, expires_at, url, model}: what the page of *call* needs to
+    connect to the live transcription. The secret is for the signed-in
+    person only and is never logged or stored. SECRET_LEAST_SECONDS are
+    charged for it at once. Asked for under the account's lock
+    (one_at_a_time), so two at the same moment are counted one after the
+    other. Commits."""
     from backend.utils.api_keys import get_openai_chat_key
     from backend.utils.safety_identifier import openai_safety_identifier
-    _count_secret(user_id)
     api_key = get_openai_chat_key(current_app.config)
     if not api_key:
         raise SecretUnavailable()
+    _count_secret(call)
     model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
     try:
         answer = httpx.post(
             SECRETS_URL, timeout=10.0,
             headers={"Authorization": f"Bearer {api_key}",
                      "OpenAI-Safety-Identifier":
-                         openai_safety_identifier(user_id)},
+                         openai_safety_identifier(call.user_id)},
             json={"expires_after": {"anchor": "created_at",
                                     "seconds": SECRET_LIFETIME_SECONDS},
                   "session": transcription_session(model)})
@@ -345,21 +402,34 @@ def new_secret(user_id):
                          answer.status_code)
             raise SecretUnavailable()
         body = answer.json()
-        return {"value": body["value"], "expires_at": body["expires_at"],
-                "url": TRANSCRIPTION_URL, "model": model}
+        secret = {"value": body["value"], "expires_at": body["expires_at"],
+                  "url": TRANSCRIPTION_URL, "model": model}
     except SecretUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - never the exception's text
         logger.error("Live call: no transcription secret (%s)",
                      type(e).__name__)
         raise SecretUnavailable() from None
+    _transcription_row(call.user_id, SECRET_LEAST_SECONDS)
+    db.session.commit()
+    CallState(call).add_seconds(SECRET_LEAST_SECONDS)
+    return secret
 
 
-def charge_transcription(user_id, seconds, new_chars=0):
+def _transcription_row(user_id, seconds):
+    from backend.utils.cost import calculate_audio_cost_microdollars
+    model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
+    db.session.add(APICostLog(
+        user_id=user_id, model_id=model, request_type="transcription",
+        audio_duration_seconds=seconds,
+        cost_microdollars=calculate_audio_cost_microdollars(model, seconds)))
+
+
+def charge_transcription(call, seconds, new_chars=0):
     """The cost row for *seconds* of sound sent to the live transcription,
     as the page reports them; at least what *new_chars* characters of
-    speech take. The caller commits."""
-    from backend.utils.cost import calculate_audio_cost_microdollars
+    speech take. What the call's secrets were charged for already is used
+    up first. The caller commits, and holds the account's lock."""
     try:
         seconds = float(seconds or 0)
     except (TypeError, ValueError):
@@ -367,13 +437,12 @@ def charge_transcription(user_id, seconds, new_chars=0):
     if not 0 <= seconds <= MAX_REPORTED_SECONDS:   # also NaN
         seconds = MAX_REPORTED_SECONDS if seconds > 0 else 0.0
     seconds = max(seconds, max(0, new_chars) / MAX_SPOKEN_CHARS_PER_SECOND)
-    if seconds <= 0:
-        return
-    model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
-    db.session.add(APICostLog(
-        user_id=user_id, model_id=model, request_type="transcription",
-        audio_duration_seconds=seconds,
-        cost_microdollars=calculate_audio_cost_microdollars(model, seconds)))
+    state = CallState(call)
+    paid = min(state.seconds(), seconds)
+    if paid:
+        state.add_seconds(-paid)
+    if seconds > paid:
+        _transcription_row(call.user_id, seconds - paid)
 
 
 # ── The data key of a call ───────────────────────────────────────────────

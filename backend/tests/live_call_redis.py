@@ -68,8 +68,14 @@ class CallRedis(FakeRedis):
     def zcard(self, key):
         return len(self.sets.get(key, {}))
 
-    def zrem(self, key, member):
-        self.sets.get(key, {}).pop(member, None)
+    def zrange(self, key, first, last):
+        assert (first, last) == (0, -1)
+        members = sorted(self.sets.get(key, {}).items(), key=lambda m: m[1])
+        return [m.encode() for m, _ in members]
+
+    def zrem(self, key, *members):
+        for member in members:
+            self.sets.get(key, {}).pop(member, None)
 
     def pipeline(self, transaction=True):
         return _Pipeline(self)

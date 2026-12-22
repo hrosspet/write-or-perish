@@ -15,14 +15,14 @@ from backend.models import Node
 from backend.utils import open_streams
 from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
-    charge_transcription, is_call_reply, live_call_allowed, new_call,
-    new_secret, one_at_a_time, outcome_of, quiet_update, read_call,
-    stop_reply,
+    call_reported, charge_transcription, is_call_reply, live_call_allowed,
+    new_call, new_secret, one_at_a_time, outcome_of, quiet_update,
+    read_call, stop_reply,
 )
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
-    WAITING_FOR_RECORDING, call_entry, go_on_with, longest_recording,
-    new_entry, refusal, reply_under, start_reply,
+    WAITING_FOR_RECORDING, call_entry, expect_recording, go_on_with,
+    new_entry, refusal, reply_under, start_reply, take_recording,
 )
 from backend.utils.request_size import (
     DEFAULT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, body_limit,
@@ -45,8 +45,8 @@ NO_SECRET = ({"error": "Loore can't listen right now. Please try again in "
                        "a moment.", "code": "transcription_unavailable"},
              503)
 TOO_MANY_SECRETS = (
-    {"error": "Too many calls were started in a short time. Please wait a "
-              "few minutes.", "code": "too_many_secrets"}, 429)
+    {"error": "Too many calls were started in the last hour. Please try "
+              "again later.", "code": "too_many_secrets"}, 429)
 
 
 def callers_only(view):
@@ -123,16 +123,26 @@ def start():
     if refused is not None:
         return refused
     parent_id = parent.id if parent is not None else None
-    try:
-        secret = new_secret(user.id)
-    except SecretRefused:
-        return _say(TOO_MANY_SECRETS)
-    except SecretUnavailable:
-        return _say(NO_SECRET)
     call, token = new_call(user.id)
+    given, refused = _secret(call)
+    if refused is not None:
+        return _say(refused)
     _warm(call, user, parent_id)
     return jsonify({"call_id": token, "parent_id": parent_id,
-                    "transcription": secret})
+                    "transcription": given})
+
+
+def _secret(call):
+    """(a transcription secret for *call*, None), or (None, answer)."""
+    try:
+        with one_at_a_time(call.user_id):
+            return new_secret(call), None
+    except SecretRefused:
+        return None, TOO_MANY_SECRETS
+    except SecretUnavailable:
+        return None, NO_SECRET
+    except CallBusy:
+        return None, BUSY
 
 
 def _warm(call, user, parent_id):
@@ -156,12 +166,8 @@ def secret():
     call = _call(_json())
     if call is None:
         return _say(CALL_OVER)
-    try:
-        return jsonify(new_secret(call.user_id))
-    except SecretRefused:
-        return _say(TOO_MANY_SECRETS)
-    except SecretUnavailable:
-        return _say(NO_SECRET)
+    given, refused = _secret(call)
+    return _say(refused or (given, 200))
 
 
 @call_bp.route("/turn", methods=["POST"])
@@ -197,6 +203,8 @@ def _once(call, data, act):
             answer = state.answer(key)
             if answer is None:
                 answer = act(state, key)
+                if answer[1] not in (400, 404):
+                    call_reported(call)
                 state.remember_answer(key, *answer)
             return _say(answer)
     except CallBusy:
@@ -229,6 +237,7 @@ def _turn(call, state, key, data, received):
                   **({f"e:{key}": entry.id} if key else {}))
     entry_id = entry.id
     if recording:
+        expect_recording(state, entry_id)
         return {"entry_id": entry_id, "reply_id": None}, 200
     return _reply(call, state, user, entry, data.get("silent") is True,
                   {"turn_received": received})
@@ -258,7 +267,7 @@ def _write(call, user, text, parent_id, replaces, seconds, chars):
             if not known:
                 return None, NOT_FOUND
         entry = new_entry(call, user, text, parent)
-    charge_transcription(user.id, seconds, chars - earlier)
+    charge_transcription(call, seconds, chars - earlier)
     db.session.commit()
     return entry, None
 
@@ -354,53 +363,57 @@ def entry_audio(entry_id):
     if (request.content_length or 0) > MAX_AUDIO_BYTES:
         return jsonify({"error": "File too large"}), 413
     transcribe = request.args.get("transcribe") == "1"
+    if transcribe and entry.transcription_status is not None:
+        # The same request once more: its transcript is on its way, or here.
+        return _with_transcript(call, entry_id)
     from backend.utils.recording_limits import finalized_upload_seconds
     seconds = []
     url = _save_audio_file(
         file, current_user.id, entry_id, "original",
         before_encrypt=lambda path: seconds.append(
             finalized_upload_seconds(path)))
-    if transcribe and entry.transcription_status not in (
-            "pending", "processing", "completed"):
-        started = _transcribe(call, entry, url, file, seconds[0])
-        if started is not None:
-            return started
-        return _with_transcript(call, entry_id)
+    # Kept whatever comes of its words.
     quiet_update(entry_id, audio_original_url=url,
                  audio_mime_type=file.mimetype)
     db.session.commit()
-    if transcribe:
-        # The same request once more: its transcript is on its way.
-        return _with_transcript(call, entry_id)
-    return jsonify({"entry_id": entry_id})
+    if not transcribe:
+        return jsonify({"entry_id": entry_id})
+    refused = _transcribe(call, entry_id, url, file, seconds[0])
+    if refused is not None:
+        return refused
+    return _with_transcript(call, entry_id)
 
 
-def _transcribe(call, entry, url, file, seconds):
-    """Queue the entry's recording for the usual transcription. None, or
-    an answer when it is kept without."""
+def _transcribe(call, entry_id, url, file, seconds):
+    """Queue the entry's recording for the usual transcription, by the
+    rules of a recording's end: also for an account that reached its limit
+    meanwhile (live_call_turns.take_recording), not where AI may not read.
+    None, or an answer when it is kept without its words."""
     from backend.routes.nodes import AUDIO_STORAGE_ROOT
     from backend.tasks.transcription import transcribe_audio
-    from backend.utils.recording_ai_usage import node_may_transcribe
+    from backend.utils.recording_ai_usage import (
+        node_may_transcribe, recording_refused_response)
     from backend.utils.recording_limits import too_many_uploads_response
-    entry_id = entry.id
-    kept = {"audio_original_url": url, "audio_mime_type": file.mimetype}
-    refused = None
+    entry = db.session.get(Node, entry_id)
     if not node_may_transcribe(entry):
-        from backend.utils.recording_ai_usage import recording_refused_response
-        refused = (recording_refused_response(entry.ai_usage, _user())
-                   or _say(NOT_FOUND))
-    elif seconds and seconds > longest_recording(call, datetime.utcnow()):
-        refused = jsonify({"error": "This recording is longer than the call.",
-                           "code": "recording_too_long"}), 400
-    else:
-        refused = too_many_uploads_response(current_user.id)
+        return (recording_refused_response(entry.ai_usage, _user())
+                or _say(NOT_FOUND))
+    refused = too_many_uploads_response(current_user.id)
     if refused is not None:
-        quiet_update(entry_id, **kept)
-        db.session.commit()
         return refused
+    try:
+        with one_at_a_time(call.user_id):
+            if not take_recording(CallState(call), call, entry_id, seconds):
+                return jsonify({
+                    "error": "This recording can't be turned into text. "
+                             "It is saved with your entry.",
+                    "code": "recording_not_expected",
+                    "entry_id": entry_id, "reply_id": None}), 409
+    except CallBusy:
+        return _say(BUSY)
     quiet_update(entry_id, transcription_status="pending",
                  audio_pending_seconds=seconds,
-                 upload_activity_at=datetime.utcnow(), **kept)
+                 upload_activity_at=datetime.utcnow())
     db.session.commit()
     path = str(AUDIO_STORAGE_ROOT / url.replace("/media/", "", 1))
     task = transcribe_audio.delay(entry_id, path, file.filename)
@@ -475,7 +488,7 @@ def _end(call, state, data):
     except ValueError:
         return NOT_FOUND
     if not text and data.get("recording") is not True:
-        charge_transcription(user.id, data.get("seconds"))
+        charge_transcription(call, data.get("seconds"))
         db.session.commit()
         return {"entry_id": None}, 200
     text = text or WAITING_FOR_RECORDING
@@ -492,6 +505,8 @@ def _end(call, state, data):
         return refused
     entry_id = entry.id
     state.put(entry=entry_id, reply=None)
+    if data.get("recording") is True:
+        expect_recording(state, entry_id)
     return {"entry_id": entry_id}, 200
 
 
