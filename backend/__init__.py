@@ -21,7 +21,7 @@ else:
 from backend.config import Config
 from backend.extensions import db
 from backend.utils.error_privacy import (
-    install_traceback_scrubbing, mask_artifact_names, scrub_sentry_breadcrumb,
+    install_traceback_scrubbing, mask_addresses, scrub_sentry_breadcrumb,
     scrub_sentry_event,
 )
 from flask_migrate import Migrate
@@ -457,8 +457,9 @@ SENTRY_PRIVACY_OPTIONS = {
 
 def _without_query(url):
     """*url* without its query and fragment, and without the artifact
-    name an artifact address carries (mask_artifact_names)."""
-    return mask_artifact_names(url.split("?", 1)[0].split("#", 1)[0])
+    name an artifact address carries or the token of an introduction's
+    page (mask_addresses)."""
+    return mask_addresses(url.split("?", 1)[0].split("#", 1)[0])
 
 
 def _drop_query_strings(event):
@@ -468,11 +469,11 @@ def _drop_query_strings(event):
     query of the page that made the call, and outgoing-HTTP breadcrumbs
     keep each call's query in `http.query`. All are removed; the paths
     stay, so the route is still identifiable, except the name of an
-    artifact, which an artifact address carries in its path
-    (mask_artifact_names). (Access-log lines, which hold whole request
+    artifact, which an artifact address carries in its path, and the
+    token of an introduction's page (mask_addresses). (Access-log lines, which hold whole request
     lines, are kept out by ignore_logger in create_app.)"""
     if isinstance(event.get("transaction"), str):
-        event["transaction"] = mask_artifact_names(event["transaction"])
+        event["transaction"] = mask_addresses(event["transaction"])
     request_info = event.get("request")
     if isinstance(request_info, dict):
         request_info.pop("query_string", None)

@@ -26,6 +26,7 @@ imports the file (``import_rows``). A person who asked to be left out
 """
 import collections
 import heapq
+import html
 import json
 import logging
 import math
@@ -259,6 +260,12 @@ def _valid_fact(fact):
             and fact["tweet_id"].isdigit())
 
 
+def _plain(text):
+    """The archive holds posts and names as X writes them, "&amp;" for
+    "&": decoded once, here, where what the pages show is stored."""
+    return html.unescape(text)
+
+
 def import_rows(rows):
     """Put the build's rows into the pool; a row replaces what the pool
     held of that person. Returns the counts. Commits.
@@ -308,27 +315,36 @@ def import_rows(rows):
             counts["left_out"] += 1
             continue
         counts["updated" if known else "new"] += 1
-        person.display_name = (row.get("display_name") or "")[:128] or None
-        person.facts = facts[:MAX_FACTS]
+        person.display_name = _plain(
+            row.get("display_name") or "")[:128] or None
+        person.facts = [{**f, "text": _plain(f["text"]),
+                         "quote": _plain(f["quote"])}
+                        for f in facts[:MAX_FACTS]]
         person.built_by = (row.get("model") or "")[:64] or None
         person.built_at = datetime.utcnow()
     db.session.commit()
     return counts
 
 
-def exclude(person, why):
+def exclude(person, why, introduction_id=None):
     """Take *person* out of the pool for good: their facts are deleted,
-    the row stays so that a later import cannot bring them back. Every
-    introduction with them is removed for every user, except those the
-    user says they have written to them about; of these the page goes
-    down. The one page that asked for it keeps its link, which then shows
-    the confirmation only. The caller commits."""
+    the row stays so that a later import cannot bring them back. *why* and
+    *introduction_id* (whose page asked for it) stay with it, so that a
+    wrong one can be found and undone (``include``).
+
+    What was written about them goes too, for every user: an introduction
+    is deleted; one the user wrote to them about is emptied and stays as
+    "left_out" (Introduction), so that the user knows. The one page that
+    asked for it keeps its link, which then shows the confirmation only.
+    Of the person only the account's id and handle are left. The caller
+    commits."""
     from backend.extensions import db
     from backend.models import Introduction
     from backend.utils.hidden_rows import including_hidden_rows
     person.excluded_at = person.excluded_at or datetime.utcnow()
     person.excluded_why = (why or "")[:32] or None
-    person.facts = None
+    person.excluded_introduction_id = introduction_id
+    person.facts = person.display_name = None
     db.session.flush()
     # Also the ones a waiting "Delete all my content" hides: a restore
     # must not bring them back.
@@ -336,12 +352,26 @@ def exclude(person, why):
         shown = Introduction.query.filter_by(
             public_person_id=person.id).all()
     for introduction in shown:
-        if introduction.state != "written":
+        if introduction.state not in ("written", "left_out"):
             db.session.delete(introduction)
             continue
-        introduction.page = introduction.page_made_at = None
+        introduction.state, introduction.state_at = "left_out", datetime.utcnow()
+        for field in ("content", "message", "message_state", "message_error",
+                      "message_started_at", "page", "page_made_at", "reason",
+                      "note", "answer_note"):
+            setattr(introduction, field, None)
         if introduction.answer != "leave_out":
             introduction.page_token = None
+            introduction.answer = introduction.answered_at = None
+
+
+def include(person):
+    """Undo ``exclude``: the exclusion is lifted, nothing else. The facts
+    come back with the next import; what was deleted or emptied for a user
+    does not, and nobody is shown to the same user twice. The caller
+    commits."""
+    person.excluded_at = person.excluded_why = None
+    person.excluded_introduction_id = None
 
 
 def pool_query():

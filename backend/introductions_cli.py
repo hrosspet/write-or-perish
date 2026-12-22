@@ -1,6 +1,7 @@
 """CLI for the pool of public people that introductions are looked for in
 (INTRODUCTIONS_V1; utils/public_people.py). Works whatever the switch
-says, and prints counts only: never a name, a handle or a fact.
+says. Import and status print counts only: never a name, a handle or a
+fact.
 
     flask introductions-pool import FILE
         puts the rows of a build (backend/scripts/public_people.py build,
@@ -11,6 +12,13 @@ says, and prints counts only: never a name, a handle or a fact.
     flask introductions-pool status
         how many people and facts there are, how many were left out, and
         how old the build is.
+    flask introductions-pool left-out
+        who is left out, one per line: the day, the public X handle, why,
+        and the introduction whose page asked for it. "asked_on_page" is
+        whoever held that page's link.
+    flask introductions-pool include HANDLE
+        lifts one wrong exclusion. The person's facts come back with the
+        next import; what was deleted for a user does not.
 """
 import json
 
@@ -60,7 +68,7 @@ def status_command():
     from backend.utils import public_people as pool
     people = pool.pool_query().all()
     out = PublicPerson.query.filter(PublicPerson.excluded_at.isnot(None))
-    asked = out.filter(PublicPerson.excluded_why == "asked").count()
+    asked = out.filter(PublicPerson.excluded_why == "asked_on_page").count()
     built = [p.built_at for p in people if p.built_at]
     click.echo(f"People a search can read: {len(people)}")
     click.echo(f"Facts: {sum(len(p.facts) for p in people)}")
@@ -70,3 +78,38 @@ def status_command():
     if built:
         click.echo(f"Imported: {min(built):%Y-%m-%d} to "
                    f"{max(built):%Y-%m-%d}")
+
+
+@introductions_pool_group.command("left-out")
+@with_appcontext
+def left_out_command():
+    """List the people who are left out, newest first."""
+    from backend.models import PublicPerson
+    for person in (PublicPerson.query
+                   .filter(PublicPerson.excluded_at.isnot(None))
+                   .order_by(PublicPerson.excluded_at.desc())):
+        page = (f"  introduction {person.excluded_introduction_id}"
+                if person.excluded_introduction_id else "")
+        click.echo(f"{person.excluded_at:%Y-%m-%d}  @{person.handle}  "
+                   f"{person.excluded_why or ''}{page}")
+
+
+@introductions_pool_group.command("include")
+@click.argument("handle")
+@with_appcontext
+def include_command(handle):
+    """Lift the exclusion of HANDLE (their public X handle)."""
+    from backend.extensions import db
+    from backend.models import PublicPerson
+    from backend.utils import public_people as pool
+    handle = handle.strip().lstrip("@")
+    people = PublicPerson.query.filter(
+        db.func.lower(PublicPerson.handle) == handle.lower(),
+        PublicPerson.excluded_at.isnot(None)).all()
+    if len(people) != 1:
+        raise click.ClickException(
+            f"{len(people)} people with this handle are left out; nothing "
+            "was changed")
+    pool.include(people[0])
+    db.session.commit()
+    click.echo("Included again. Their facts come back with the next import.")

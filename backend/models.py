@@ -4382,7 +4382,7 @@ class FirstMessageDraft(db.Model):
 
 class PublicPerson(db.Model):
     """One person of the pool introductions choose from (INTRODUCTIONS_V1;
-    utils/public_people.py): 4 to 16 facts from their own public posts,
+    utils/public_people.py): 4 to 20 facts from their own public posts,
     each with the post it rests on. Public material, so not encrypted. No
     profile and no judgement of character.
 
@@ -4408,8 +4408,12 @@ class PublicPerson(db.Model):
     built_by = db.Column(db.String(64), nullable=True)
     built_at = db.Column(db.DateTime, nullable=True)
     excluded_at = db.Column(db.DateTime, nullable=True, index=True)
-    # "asked" (on the page they were sent), or the build's reason.
+    # "asked_on_page" (somebody with the link of a page made for them), or
+    # the build's reason ("under_18", "asks_to_be_left_alone").
     excluded_why = db.Column(db.String(32), nullable=True)
+    # The introduction whose page it was: a plain number, not a foreign
+    # key, so that the trace stays when the introduction goes.
+    excluded_introduction_id = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)
 
@@ -4493,9 +4497,13 @@ class Introduction(db.Model):
     name and handle are read from ``public_person``.
 
     The page (``page_token``, ``page``) is what the other person sees
-    without an account; both are empty while there is none. After the
-    person answered "leave me out" the token stays without a page: their
-    link shows the confirmation and nothing else."""
+    without an account; both are empty while there is none.
+
+    After the person asked to be left out (public_people.exclude) an
+    introduction the user wrote to them about stays as an empty row,
+    state "left_out", so that the user is not left wondering: every text
+    is erased. The one whose page asked keeps its token without a page:
+    that link shows the confirmation and nothing else."""
     __tablename__ = "introduction"
 
     id = db.Column(db.Integer, primary_key=True)
@@ -4513,12 +4521,13 @@ class Introduction(db.Model):
     position = db.Column(db.Integer, nullable=False, default=1)
     # {"title", "yours", "theirs", "event", "first", "gives_you",
     #  "gives_them", "weak", "line": {"text", "from"},
-    #  "posts": [{"tweet_id", "text", "date"}]}, JSON.
-    content = db.Column(db.Text, nullable=False)
+    #  "posts": [{"tweet_id", "text", "date"}]}, JSON. NULL only when
+    # the person was left out.
+    content = db.Column(db.Text, nullable=True)
     # The archive export the posts were last looked up in.
     posts_export_id = db.Column(db.String(64), nullable=True)
-    # "new", "written" (the user wrote to them) or "set_aside", why, and
-    # the user's note on it.
+    # "new", "written" (the user wrote to them), "set_aside", why, and
+    # the user's note on it; or "left_out".
     state = db.Column(db.String(16), nullable=False, default="new")
     reason = db.Column(db.String(16), nullable=True)
     note = db.Column(db.Text, nullable=True)

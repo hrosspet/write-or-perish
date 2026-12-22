@@ -158,6 +158,14 @@ def _ann(app, name="ann", listed=True, **kw):
     return user
 
 
+def _stranger(app):
+    """A browser without a session. (The fixture's app context outlives a
+    request, and with it the user flask_login loaded.)"""
+    from flask import g
+    g.pop("_login_user", None)
+    return app.test_client()
+
+
 def _fact(person, n, **kw):
     return {"kind": "making", "text": f"fact {n} of {person}",
             "tweet_id": f"{person}{n:03d}", "date": "2026-05-0%d" % n,
@@ -255,9 +263,7 @@ def test_the_gate(app):
     assert client.get(API).status_code == 200
     assert client.get("/api/dashboard/").get_json()["user"][
         "introductions_available"] is True
-    from flask import g
-    g.pop("_login_user", None)
-    assert app.test_client().get(API).status_code == 401
+    assert _stranger(app).get(API).status_code == 401
 
 
 def test_the_settings_read_an_empty_environment(monkeypatch):
@@ -556,6 +562,12 @@ def test_an_introduction_on_a_private_fact_is_dropped(app, model, queued):
     assert "Post: post 1 of" in model.named("introduction_texts")[0]["user"]
 
 
+def test_the_digging_is_tried_twice(app, model, queued):
+    model.answers["introduction_texts"] = ["not JSON", None]
+    assert len(_found(app, _ann(app), model, queued)) == 3
+    assert len(model.named("introduction_texts")) == 2
+
+
 def test_the_scores_are_not_stored(app, model, queued):
     row = _found(app, _ann(app), model, queued)[0]
     assert set(row.get_json("content")) == set(pipeline.TEXT_FIELDS) | {
@@ -772,12 +784,12 @@ def test_the_posts_are_looked_up_again_only_in_a_newer_export(
     assert export.lookups == 1
     assert [p["text"] for p in body["posts"]] == [f"post 2 of {number}"]
     token = first.page_token
-    assert [p["text"] for p in app.test_client().get(
+    assert [p["text"] for p in _stranger(app).get(
         f"{API}/page/{token}").get_json()["posts"]] == [f"post 2 of {number}"]
     # All posts of the second are gone: it goes with them.
     number = second.person.account_id
     export.gone = {f"{number}001", f"{number}002"}
-    res = client.post(f"{API}/{second.id}/page", json=texts)
+    res = _client(app, ann).post(f"{API}/{second.id}/page", json=texts)
     assert res.status_code == 409 and res.get_json()["code"] == "posts_gone"
     assert _db.session.get(Introduction, second.id) is None
 
@@ -882,7 +894,7 @@ def test_the_page(app, model, queued):
     row = _found(app, ann, model, queued)[0]
     token = _page(app, ann, row)
     assert len(token) == 32  # 24 random bytes
-    res = app.test_client().get(f"{API}/page/{token}")
+    res = _stranger(app).get(f"{API}/page/{token}")
     assert res.status_code == 200
     assert res.headers["Cache-Control"] == "private, no-store"
     assert "noindex" in res.headers["X-Robots-Tag"]
@@ -897,17 +909,17 @@ def test_the_page(app, model, queued):
                           f"{number}00{n}"} for n in (1, 2)]}
     # New texts, the same link.
     assert _page(app, ann, row, message="Dear you again") == token
-    assert app.test_client().get(f"{API}/page/{token}").get_json()[
+    assert _stranger(app).get(f"{API}/page/{token}").get_json()[
         "message"] == "Dear you again"
     client = _client(app, ann)
     assert client.post(f"{API}/{row.id}/page", json={"message": " "}
                        ).status_code == 400
     res = client.delete(f"{API}/{row.id}/page")
     assert res.status_code == 200 and res.get_json()["page"] is None
-    gone = app.test_client().get(f"{API}/page/{token}")
+    gone = _stranger(app).get(f"{API}/page/{token}")
     assert gone.status_code == 404
     assert gone.headers["Cache-Control"] == "private, no-store"
-    assert app.test_client().post(f"{API}/page/{token}/answer", json={
+    assert _stranger(app).post(f"{API}/page/{token}/answer", json={
         "kind": "yes"}).status_code == 404
     # A page made again gets another link.
     assert _page(app, ann, row) != token
@@ -917,16 +929,16 @@ def test_the_page_is_the_same_for_whoever_holds_the_link(app, model, queued):
     ann = _ann(app)
     row = _found(app, ann, model, queued)[0]
     token = _page(app, ann, row)
-    from flask import g
-    g.pop("_login_user", None)
-    plain = app.test_client().get(f"{API}/page/{token}")
+    plain = _stranger(app).get(f"{API}/page/{token}")
     waiting = _ann(app, "dora", listed=False)
     waiting.approved = False
     _db.session.commit()
-    for reader in (ann, waiting):
-        res = _client(app, reader).get(f"{API}/page/{token}")
-        assert res.status_code == 200
-        assert res.get_json() == plain.get_json()
+    res = _client(app, waiting).get(f"{API}/page/{token}")
+    assert res.status_code == 200
+    assert res.get_json() == plain.get_json()
+    # Only the user who made it is told that it is theirs.
+    assert _client(app, ann).get(f"{API}/page/{token}").get_json() == {
+        **plain.get_json(), "own": True}
     assert "Set-Cookie" not in plain.headers
     # Which page somebody read is not recorded.
     _db.session.expire_all()
@@ -940,11 +952,11 @@ def test_the_page_of_an_account_that_is_gone(app, model, queued):
     token = _page(app, ann, row)
     ann.approved = False
     _db.session.commit()
-    assert app.test_client().get(f"{API}/page/{token}").status_code == 404
+    assert _stranger(app).get(f"{API}/page/{token}").status_code == 404
     ann.approved, ann.deleted_at = True, datetime.utcnow()
     _db.session.commit()
-    assert app.test_client().get(f"{API}/page/{token}").status_code == 404
-    assert app.test_client().get(f"{API}/page/{'x' * 65}").status_code == 404
+    assert _stranger(app).get(f"{API}/page/{token}").status_code == 404
+    assert _stranger(app).get(f"{API}/page/{'x' * 65}").status_code == 404
 
 
 def test_the_answer(app, model, queued):
@@ -952,7 +964,7 @@ def test_the_answer(app, model, queued):
     row = _found(app, ann, model, queued)[0]
     token = _page(app, ann, row)
     url = f"{API}/page/{token}/answer"
-    client = app.test_client()
+    client = _stranger(app)
     for bad in ({}, {"kind": "maybe"}, None,
                 {"kind": "yes", "note": "x" * 501}):
         assert client.post(url, json=bad).status_code == 400
@@ -963,9 +975,73 @@ def test_the_answer(app, model, queued):
     assert (shown["answer"]["kind"], shown["answer"]["note"]) == (
         "yes", "Come by")
     assert shown["answer"]["at"].endswith("Z")
-    res = app.test_client().post(url, json={"kind": "no"})
-    assert res.get_json()["answered"] == "no"
-    assert row.answer == "no" and row.get_text("answer_note") == ""
+    client = _stranger(app)
+    # Given once: the same answer sent twice is one, another is refused,
+    # and only "leave me out" may still follow.
+    assert client.post(url, json={"kind": "yes", "note": "Come by"}
+                       ).status_code == 200
+    for other in ({"kind": "no"}, {"kind": "yes", "note": "Or not"}):
+        res = client.post(url, json=other)
+        assert res.status_code == 409
+        assert res.get_json() == {"code": "answered", "error": jobs.ANSWERED}
+    assert (row.answer, row.get_text("answer_note")) == ("yes", "Come by")
+    assert client.post(url, json={"kind": "leave_out"}).status_code == 200
+    assert client.post(url, json={"kind": "leave_out"}).status_code == 200
+    assert client.post(url, json={"kind": "no"}).status_code == 409
+    assert row.answer == "leave_out" and row.get_text("answer_note") == ""
+
+
+def test_the_user_cannot_answer_their_own_page(app, model, queued):
+    """They hold the link too: no answer in the other person's name, and
+    nobody left out of the pool by the user who wrote to them."""
+    ann = _ann(app)
+    row = _found(app, ann, model, queued)[0]
+    token = _page(app, ann, row)
+    client = _client(app, ann)
+    for kind in jobs.ANSWERS:
+        res = client.post(f"{API}/page/{token}/answer", json={"kind": kind})
+        assert res.status_code == 403
+        assert res.get_json() == {"code": "own_page", "error": (
+            "This is your own page. The answer is for the person you wrote "
+            "to.")}
+    assert row.answer is None and row.state == "new"
+    assert row.person.excluded_at is None
+    # Another user of Loore may be that person.
+    bea = _client(app, _ann(app, "bea", listed=False))
+    assert bea.post(f"{API}/page/{token}/answer", json={"kind": "yes"}
+                    ).status_code == 200
+
+
+def test_a_wrong_leave_out_can_be_undone(app, model, queued):
+    ann = _ann(app)
+    row = _found(app, ann, model, queued)[0]
+    person, token = row.person, _page(app, ann, row)
+    _stranger(app).post(f"{API}/page/{token}/answer",
+                        json={"kind": "leave_out"})
+    assert (person.excluded_why, person.excluded_introduction_id) == (
+        "asked_on_page", row.id)
+    run = app.test_cli_runner().invoke
+    listed = run(args=["introductions-pool", "left-out"]).output
+    assert listed.endswith(f"  @{person.handle}  asked_on_page  "
+                           f"introduction {row.id}\n")
+    assert run(args=["introductions-pool", "include", "nobody"]
+               ).exit_code != 0
+    done = run(args=["introductions-pool", "include",
+                     "@" + person.handle.upper()])
+    assert done.exit_code == 0, done.output
+    _db.session.expire_all()
+    assert person.excluded_at is None and person.excluded_why is None
+    assert person.excluded_introduction_id is None
+    # Their facts come with the next import; until then nobody reads them.
+    assert person.facts is None
+    assert pool.import_rows([_row(int(person.account_id))])["updated"] == 1
+    # What was emptied stays so, the confirmation too, and the user is not
+    # shown the same person again.
+    assert row.state == "left_out"
+    assert _stranger(app).get(f"{API}/page/{token}").get_json()[
+        "answered"] == "leave_out"
+    assert person.id in [p.id for p in pool.pool_query()]
+    assert person.id not in [p.id for p in jobs.people_for(ann)]
 
 
 def test_answers_have_a_limit(app, model, queued, monkeypatch):
@@ -974,7 +1050,7 @@ def test_answers_have_a_limit(app, model, queued, monkeypatch):
     ann = _ann(app)
     token = _page(app, ann, _found(app, ann, model, queued)[0])
     url = f"{API}/page/{token}/answer"
-    codes = [app.test_client().post(url, json={"kind": "no"}).status_code
+    codes = [_stranger(app).post(url, json={"kind": "no"}).status_code
              for _ in range(3)]
     assert codes == [200, 200, 429]
 
@@ -994,43 +1070,55 @@ def test_leave_me_out(app, model, queued):
     _db.session.commit()
     ids = {name: r.id for name, r in mine.items()}
 
-    res = app.test_client().post(f"{API}/page/{token}/answer", json={
+    res = _stranger(app).post(f"{API}/page/{token}/answer", json={
         "kind": "leave_out", "note": "never again"})
     blank = {"sender": {"name": "", "handle": ""}, "title": "",
              "message": "", "for_them": "", "posts": [],
              "answered": "leave_out"}
     assert res.status_code == 200 and res.get_json() == blank
     # The link they hold still shows the confirmation, and only that.
-    assert app.test_client().get(f"{API}/page/{token}").get_json() == blank
-    again = app.test_client().post(f"{API}/page/{token}/answer",
-                                   json={"kind": "yes"})
+    assert _stranger(app).get(f"{API}/page/{token}").get_json() == blank
+    again = _stranger(app).post(f"{API}/page/{token}/answer",
+                                json={"kind": "yes"})
     assert again.status_code == 409
     _db.session.expire_all()
     # Out of the pool, facts deleted; a later import brings nothing back.
     person = _db.session.get(PublicPerson, person.id)
     assert person.excluded_at and person.facts is None
-    assert person.excluded_why == "asked"
+    assert person.excluded_why == "asked_on_page"
+    assert person.excluded_introduction_id == ids["ann"]
     counts = pool.import_rows([_row(int(person.account_id))])
     assert counts["excluded"] == 1 and person.facts is None
     assert pool.pool_query().count() == len(people) - 1
-    # Cleo had not written: gone. Bea had: kept, without the page.
+    assert person.display_name is None
+    # Cleo had not written: gone. Ann and Bea had: they are told, and
+    # nothing about the person is left, in the rows or in the answers.
     assert _db.session.get(Introduction, ids["cleo"]) is None
-    kept = _db.session.get(Introduction, ids["bea"])
-    assert kept.state == "written" and kept.page is None
-    assert app.test_client().get(f"{API}/page/{others}").status_code == 404
-    # Ann keeps hers and can make nothing more of it.
-    client = _client(app, ann)
-    shown = next(i for i in client.get(API).get_json()["introductions"]
-                 if i["id"] == ids["ann"])
-    assert shown["state"] == "written"
-    assert shown["page"] is None and shown["answer"] is None
-    for path in ("page", "message/draft"):
-        res = client.post(f"{API}/{ids['ann']}/{path}",
-                          json={"message": "Please"})
-        assert res.status_code == 409
-        assert res.get_json()["code"] == "left_out"
-    assert _db.session.get(Introduction, ids["ann"]).get_text(
-        "answer_note") == ""
+    assert _stranger(app).get(f"{API}/page/{others}").status_code == 404
+    for user in (ann, bea):
+        row = _db.session.get(Introduction, ids[user.username])
+        assert {c.name for c in Introduction.__table__.columns
+                if getattr(row, c.name) is not None} - {
+                    "answer", "answered_at", "page_token"} == {
+            "id", "user_id", "search_id", "public_person_id", "position",
+            "state", "state_at", "created_at"}
+        client = _client(app, user)
+        body = client.get(API).get_json()
+        shown = next(i for i in body["introductions"] if i["id"] == row.id)
+        assert shown == {
+            "id": row.id, "search_id": row.search_id,
+            "position": row.position, "state": "left_out",
+            "created_at": row.created_at.isoformat() + "Z"}
+        assert person.handle not in json.dumps(body)
+        # Every route that would change it refuses.
+        for method, path in _every_route()[4:]:
+            res = client.open(API + path.replace("/1", f"/{row.id}", 1),
+                              method=method, json={"message": "Please",
+                                                   "state": "new"})
+            assert res.status_code == 409, path
+            assert res.get_json() == {"code": "left_out",
+                                      "error": jobs.LEFT_OUT}
+        assert person.id not in [p.id for p in jobs.people_for(user)]
 
 
 def test_left_out_while_a_search_runs(app, model, queued):
@@ -1048,13 +1136,28 @@ def test_left_out_while_a_search_runs(app, model, queued):
         "1000", "1002"]
 
 
+def test_an_error_report_never_has_the_token():
+    from backend import _drop_query_strings
+    from backend.utils.error_privacy import scrub_text
+    assert scrub_text("Exception on /api/introductions/page/abc_1-x/answer "
+                      "[POST]") == ("Exception on /api/introductions/page/"
+                                    ":token/answer [POST]")
+    event = {"request": {"url": f"https://loore.example{API}/page/abc_1-x",
+                         "headers": {"Referer": "https://loore.example/"
+                                                "introduction/abc_1-x?a=1"}}}
+    _drop_query_strings(event)
+    assert "abc_1-x" not in json.dumps(event)
+    assert scrub_text("/api/introductions/7/page") == (
+        "/api/introductions/7/page")
+
+
 def test_the_page_in_the_web_app(app, tmp_path):
     build = tmp_path / "build"
     build.mkdir()
     (build / "index.html").write_text("<html><head><title>Loore</title>"
                                       "</head><body></body></html>")
     app.config["FRONTEND_BUILD_DIR"] = str(build)
-    res = app.test_client().get("/introduction/abc_DEF-123")
+    res = _stranger(app).get("/introduction/abc_DEF-123")
     assert res.status_code == 200 and b"<title>Loore</title>" in res.data
     assert res.headers["Cache-Control"] == "private, no-store"
     assert "noindex" in res.headers["X-Robots-Tag"]

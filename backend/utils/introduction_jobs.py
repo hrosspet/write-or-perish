@@ -78,6 +78,7 @@ COST_SEARCH = "introduction_search"
 COST_MESSAGE = "introduction_message"
 
 ACTIVE = ("queued", "reading", "writing", "choosing")
+# The states a user can set. "left_out" is public_people.exclude's.
 STATES = ("new", "written", "set_aside")
 REASONS = ("not_me", "not_them", "know_them", "too_general")
 ANSWERS = ("yes", "no", "leave_out")
@@ -99,6 +100,9 @@ TOO_SOON = "The next search is not open yet."
 NO_LINES = "There is no line to search with. Turn on or write at least one."
 LINES_BEING_WRITTEN = "Your lines are still being written."
 EMPTY_POOL = "There is nobody new to read right now."
+OWN_PAGE = ("This is your own page. The answer is for the person you wrote "
+            "to.")
+ANSWERED = "This was answered already."
 LEFT_OUT = ("This person asked to be left out of Loore's introductions, so "
             "no message or page can be made for them.")
 POSTS_GONE = ("The posts this introduction rests on are no longer public, "
@@ -373,7 +377,7 @@ def start_lines(user):
     they have stay until the new ones are there. A draft already under
     way is the answer to a second press."""
     _refuse(user)
-    lines_of(user.id)
+    lines_of(user.id)   # fails a lost draft, before the lock
     _lock_user(user)
     row = _own_lines_row(user)
     if row.state == "drafting":
@@ -549,7 +553,8 @@ def start_search(user):
     """Start a search, in the background. IntroductionError when one runs
     or none can start now."""
     _refuse(user)
-    lines_of(user.id), latest_search(user.id)
+    lines_of(user.id)   # fail a lost draft or search, before the lock
+    latest_search(user.id)
     _lock_user(user)
     row = lines_of(user.id)
     blocked = search_blocked(user, row, latest_search(user.id))
@@ -696,6 +701,9 @@ def _store(search_id, lines, people, picks):
 # ── One introduction ────────────────────────────────────────────────────
 
 def own_introduction(user, introduction_id, lock=False):
+    """*user*'s introduction, to change it. IntroductionError when there
+    is none, or when the person asked to be left out: nothing is left of
+    it."""
     query = Introduction.query.filter_by(id=introduction_id,
                                          user_id=user.id)
     if lock:
@@ -703,6 +711,8 @@ def own_introduction(user, introduction_id, lock=False):
     row = query.first()
     if row is None:
         raise IntroductionError("Not found", 404, "not_found")
+    if row.state == "left_out":
+        raise IntroductionError(LEFT_OUT, 409, "left_out")
     return row
 
 
@@ -722,14 +732,11 @@ def settle_message(row):
 
 def _usable(row):
     """The introduction's texts while something may still be made from
-    them: the person has not asked to be left out, and a post it rests on
-    is still public. Looked up again only when the archive has a newer
+    them: a post it rests on is still public. Looked up again only when the archive has a newer
     export than the last time. A post that is gone leaves the
     introduction; without any left it is removed, unless the user wrote
     to the person already. Raises IntroductionError. The caller holds the
     row's lock and commits."""
-    if row.person.excluded_at is not None:
-        raise IntroductionError(LEFT_OUT, 409, "left_out")
     content = row.get_json("content")
     try:
         export_id = pool.current_export_id()
@@ -779,8 +786,6 @@ def start_message(user, introduction_id):
     already under way is the answer to a second press."""
     _refuse(user)
     row = own_introduction(user, introduction_id, lock=True)
-    if row.person.excluded_at is not None:
-        raise IntroductionError(LEFT_OUT, 409, "left_out")
     if row.message_state == "drafting" and not _message_stale(row):
         db.session.rollback()
         return own_introduction(user, introduction_id)
@@ -908,25 +913,37 @@ def page_by_token(token, lock=False):
     return row
 
 
-def page_json(row):
-    """What the person written to sees. Nothing of the sender beyond what
-    they put there, and no id."""
+def owns_page(row, reader):
+    """Whether *reader* (flask_login's current_user) made the page."""
+    return bool(reader.is_authenticated and reader.id == row.user_id)
+
+
+def page_json(row, reader):
+    """What the person written to sees: nothing of the sender beyond what
+    they put there, and no id. The sender, who holds the link too, gets
+    "own": the page shows itself to them without the answers."""
+    own = {"own": True} if owns_page(row, reader) else {}
     if row.answer == "leave_out":
         return {"sender": {"name": "", "handle": ""}, "title": "",
                 "message": "", "for_them": "", "posts": [],
-                "answered": "leave_out"}
-    return {**row.get_json("page"), "answered": row.answer}
+                "answered": "leave_out", **own}
+    return {**row.get_json("page"), "answered": row.answer, **own}
 
 
-def answer_page(token, kind, note):
-    """The other person's answer, or None: no such page. They may change a
-    yes or a no; "leave me out" is final: they are taken out of the pool
-    for good, and every introduction with them goes (public_people.
+def answer_page(token, kind, note, reader):
+    """The other person's answer, or None: no such page. Whoever holds the
+    link can give it, except the user who made the page. It is given
+    once; only "leave me out" may still follow a yes or a no. That takes
+    effect at once (when in doubt a person is left out, not kept): they
+    are out of the pool for good, every introduction with them goes, and
+    which introduction's page asked for it is kept (public_people.
     exclude). An answer shows that the user wrote to them, whatever the
     introduction said until now."""
     row = page_by_token(token)
     if row is None:
         return None
+    if owns_page(row, reader):
+        raise IntroductionError(OWN_PAGE, 403, "own_page")
     # The person before the introduction, always in this order: they may
     # answer on two pages at once, and a search may be storing them.
     PublicPerson.query.filter_by(
@@ -934,18 +951,18 @@ def answer_page(token, kind, note):
     row = page_by_token(token, lock=True)
     if row is None:
         return None
-    if row.answer == "leave_out":
-        if kind != "leave_out":
-            raise IntroductionError(
-                "You asked to be left out, so there is nothing left to "
-                "answer here.", 409, "left_out")
-        return row
+    if row.answer == kind and (kind == "leave_out" or (
+            row.get_text("answer_note") == (note or ""))):
+        return row   # the same answer, sent twice
+    if row.answer is not None and (row.answer == "leave_out"
+                                   or kind != "leave_out"):
+        raise IntroductionError(ANSWERED, 409, "answered")
     row.answer, row.answered_at = kind, _now()
     row.set_text("answer_note", note if kind != "leave_out" else None)
     if row.state != "written":
         set_state(row, "written")
     if kind == "leave_out":
-        pool.exclude(row.person, "asked")
+        pool.exclude(row.person, "asked_on_page", row.id)
     db.session.commit()
     return row
 
@@ -953,7 +970,13 @@ def answer_page(token, kind, note):
 # ── What the page of the user's shows ───────────────────────────────────
 
 def introduction_json(row):
+    """An introduction as docs/INTRODUCTIONS.md gives it. After the person
+    asked to be left out: that, and nothing about them."""
     from backend.utils.public_html import base_url
+    if row.state == "left_out":
+        return {"id": row.id, "search_id": row.search_id,
+                "position": row.position, "state": row.state,
+                "created_at": iso_utc(row.created_at)}
     content = row.get_json("content")
     message = row.get_json("message") or {}
     handle = row.person.handle
@@ -1008,6 +1031,8 @@ def overview(user):
 _ANSWER_WORDS = {"yes": "Yes", "no": "No"}
 _STATE_WORDS = {"new": "New", "written": "Written to",
                 "set_aside": "Not this one"}
+_LEFT_OUT_PART = ("This person asked to be left out. What Loore kept about "
+                  "them is deleted, your message to them included.")
 
 
 def iter_export_part(user):
@@ -1027,6 +1052,11 @@ def iter_export_part(user):
             f"{'' if x['on'] else ', left out'}) {x['text']}"
             for x in lines) + "\n\n---\n\n"
     for number, row in enumerate(rows, 1):
+        if row.state == "left_out":
+            yield (f"## Introduction {number}\n\n**Found:** "
+                   f"{row.created_at:%Y-%m-%d %H:%M:%S UTC}\n\n"
+                   f"{_LEFT_OUT_PART}\n\n---\n\n")
+            continue
         content = row.get_json("content")
         message = row.get_json("message")
         note, answer_note = row.get_text("note"), row.get_text("answer_note")

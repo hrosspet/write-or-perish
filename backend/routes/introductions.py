@@ -4,8 +4,9 @@ field by field, is in docs/INTRODUCTIONS.md, "Server interface".
 * introductions_bp (/api/introductions): the user, signed in. Every route
   answers 404 while the feature is not available to the account.
 * introduction_page_bp (/api/introductions/page): the person written to,
-  with the link and without an account. It reads nothing of a session: the
-  answer is the same for everyone who holds the link.
+  with the link and without an account. The only thing it reads of a
+  session is whether this is the user who made the page: they hold the
+  link too, and must not answer for the other person.
 """
 from functools import wraps
 
@@ -198,7 +199,7 @@ def get_page(token):
     row = jobs.page_by_token(token)
     if row is None:
         return _not_found()
-    return jsonify(jobs.page_json(row))
+    return jsonify(jobs.page_json(row, current_user))
 
 
 @introduction_page_bp.route("/<token>/answer", methods=["POST"])
@@ -216,7 +217,8 @@ def answer_page(token):
     if kind not in jobs.ANSWERS:
         raise _invalid("The answer is yes, no or leave_out.")
     row = jobs.answer_page(token, kind, _text(
-        data, "note", jobs.MAX_NOTE_CHARS, "The note") or None)
+        data, "note", jobs.MAX_NOTE_CHARS, "The note") or None,
+        current_user)
     if row is None:
         return _not_found()
-    return jsonify(jobs.page_json(row))
+    return jsonify(jobs.page_json(row, current_user))
