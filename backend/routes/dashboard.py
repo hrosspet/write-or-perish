@@ -742,13 +742,18 @@ def update_user():
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
+    from backend.utils.introduction_jobs import (
+        introductions_available, introductions_on, own_provider)
+    provider_changed = False
     if "preferred_model" in data:
         model_id = data["preferred_model"]
         # The default model drives replies and background work: never a
         # deprecated or read-only one.
         if model_id and not is_chat_model(model_id):
             return jsonify({"error": f"Model not offered: {model_id}"}), 400
+        provider = own_provider(current_user)
         current_user.preferred_model = model_id
+        provider_changed = own_provider(current_user) != provider
 
     # The user's own answer to the both-providers question (#599), from
     # the dialog or the Account page. Strictly true or false: no admin
@@ -775,7 +780,6 @@ def update_user():
     # "Look for people whose intentions meet mine" (Introductions), on the
     # Intentions page and in Settings. After the AI usage above, which it
     # needs.
-    from backend.utils.introduction_jobs import introductions_available
     matching_saved = ("intention_matching" in data
                       and introductions_available(current_user))
     if matching_saved:
@@ -818,9 +822,12 @@ def update_user():
         if sharing_flipped or renamed_from:
             from backend.utils.public_cache import invalidate_for_user
             invalidate_for_user(current_user, former_handle=renamed_from)
-        if matching_saved:
-            # Turned off, it ends the search that runs.
-            intention_matching.after_save(current_user)
+        if introductions_on() and (matching_saved or provider_changed
+                                   or "default_ai_usage" in data):
+            # What Introductions is doing for them ends when it is no
+            # longer allowed: another provider, AI usage None, the switch.
+            from backend.utils.intention_matching import after_save
+            after_save(current_user, provider_changed)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets

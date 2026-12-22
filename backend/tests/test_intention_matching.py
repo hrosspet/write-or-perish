@@ -10,11 +10,12 @@ from datetime import datetime
 import pytest
 
 from backend.models import (
-    ExternalAccount, Introduction, IntroductionSearch, PublicPerson, User,
+    APICostLog, ExternalAccount, Introduction, IntroductionSearch,
+    PublicPerson, User,
 )
 from backend.tests.test_introductions import (  # noqa: F401 - fixtures
-    API, _ann, _client, _db, _found, _lines, _pool, _write_profile, app,
-    export, model, queued, real_app,
+    API, INTENTIONS, PROFILE, _ann, _client, _db, _found, _lines, _pool,
+    _write_profile, app, export, model, queued, real_app,
 )
 from backend.utils import intention_matching as matching
 from backend.utils import introduction_jobs as jobs
@@ -133,6 +134,169 @@ def test_off_before_the_job_starts(app, model, queued, export):  # noqa: F811
     assert row.error == matching.OFF and model.calls == []
 
 
+# ── A change while a job runs ───────────────────────────────────────────
+
+STEPS = ["introduction_counterparts", "introduction_sweep",
+         "introduction_texts", "introduction_choice"]
+
+
+def _in_settings(app, user, values):  # noqa: F811
+    assert _client(app, user).put(ME, json=values).status_code == 200
+
+
+def _behind_it(app, user, values):  # noqa: F811
+    """The same change without anything that ends the job for it."""
+    names = {"intention_matching": "intention_matching_enabled"}
+    user_id = user.id
+    with app.app_context():
+        User.query.filter_by(id=user_id).update(
+            {names.get(k, k): v for k, v in values.items()})
+        _db.session.commit()
+
+
+def _ended(run):
+    """Whether the job stopped itself, or found itself ended."""
+    try:
+        return run() == "failed"
+    except jobs.Gone:
+        return True
+
+
+CHANGES = [({"default_ai_usage": "none"}, jobs.AI_OFF),
+           ({"intention_matching": False}, matching.OFF),
+           ({"preferred_model": "gpt-6.3-astra"}, jobs.PROVIDER_CHANGED)]
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("change", [_in_settings, _behind_it])
+@pytest.mark.parametrize("values, sentence", CHANGES)
+@pytest.mark.parametrize("step", STEPS)
+def test_a_search_ends_with_the_request_that_is_out(
+        app, model, queued, export, monkeypatch, step,  # noqa: F811
+        values, sentence, change, readable):
+    """AI usage None, the switch off, or another provider, during any
+    request of a search: no request follows, not a second try, not
+    another group and not the next step; and nothing is stored."""
+    monkeypatch.setattr(jobs.pipeline, "SWEEP_GROUP", 2)
+    monkeypatch.setattr(jobs.pipeline, "WRITE_GROUP", 2)
+    monkeypatch.setattr(jobs.pipeline, "SWEEP_POOL", 1)
+    ann = _ann(app)
+    _pool(6)
+    _lines(ann)
+    search_id = jobs.start_search(ann).id
+    model.before[step] = lambda: (model.before.clear(),
+                                  change(app, ann, values))
+    if not readable:
+        model.answers[step] = "no JSON"
+    assert _ended(lambda: jobs.run_search(search_id))
+    assert [c["name"] for c in model.calls].count(step) == 1
+    assert model.calls[-1]["name"] == step
+    _db.session.expire_all()
+    search = IntroductionSearch.query.one()
+    assert (search.state, search.error) == ("failed", sentence)
+    assert search.lines is None and Introduction.query.count() == 0
+    # What was asked before is on the account; the week is not used up.
+    assert APICostLog.query.count() == len(model.calls)
+    assert jobs.next_search_at(ann) is None
+
+
+def test_ai_usage_none_while_the_posts_are_looked_up(
+        app, model, queued, export, monkeypatch):  # noqa: F811
+    """After the last request, before the result is stored."""
+    from backend.utils import public_people
+    ann = _ann(app)
+    _pool()
+    _lines(ann)
+    search = jobs.start_search(ann)
+    held = public_people.posts_held
+
+    def slow(ids):
+        if model.named("introduction_choice"):
+            _behind_it(app, ann, {"default_ai_usage": "none"})
+        return held(ids)
+    monkeypatch.setattr(public_people, "posts_held", slow)
+    assert jobs.run_search(search.id) == "failed"
+    assert search.error == jobs.AI_OFF and Introduction.query.count() == 0
+
+
+def test_another_model_of_the_same_provider_does_not_end_it(
+        app, model, queued, export):  # noqa: F811
+    ann = _ann(app)
+    _pool()
+    _lines(ann)
+    search = jobs.start_search(ann)
+    model.before["introduction_sweep"] = lambda: (
+        model.before.clear(),
+        _in_settings(app, ann, {"preferred_model": "claude-sonnet-5.5"}))
+    assert jobs.run_search(search.id) == "done"
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("change", [_in_settings, _behind_it])
+@pytest.mark.parametrize("values, sentence", CHANGES)
+def test_the_lines_end_too(app, model, queued, values,  # noqa: F811
+                           sentence, change, readable):
+    ann = _ann(app)
+    _write_profile(ann)
+    row = jobs.start_lines(ann)
+    model.before["introduction_lines"] = lambda: change(app, ann, values)
+    if not readable:
+        model.answers["introduction_lines"] = "no JSON"
+    run = row.started_at.isoformat()
+    assert _ended(lambda: jobs.run_lines(row.id, run))
+    _db.session.expire_all()
+    assert len(model.calls) == 1
+    assert (row.state, row.error, row.get_lines()) == ("failed", sentence, [])
+
+
+def test_a_text_set_to_none_is_not_in_the_second_try(
+        app, model, queued):  # noqa: F811
+    ann = _ann(app)
+    _, intentions = _write_profile(ann)
+    row = jobs.start_lines(ann)
+
+    def none():
+        model.before.clear()
+        with app.app_context():
+            type(intentions).query.update({"ai_usage": "none"})
+            _db.session.commit()
+    model.before["introduction_lines"] = none
+    model.answers["introduction_lines"] = ["no JSON", {"lines": [
+        {"side": "has", "text": "A cold hall", "from": ""}]}]
+    assert jobs.run_lines(row.id, row.started_at.isoformat()) == "done"
+    first, second = model.calls
+    assert INTENTIONS in first["user"] and INTENTIONS not in second["user"]
+    assert PROFILE in second["user"]
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("change", [_in_settings, _behind_it])
+@pytest.mark.parametrize("values, sentence", CHANGES)
+def test_the_first_message_ends_too(
+        app, model, queued, export, values, sentence,  # noqa: F811
+        change, readable):
+    """Except with the switch off: what they began they can finish."""
+    ann = _ann(app)
+    row = _found(app, ann, model, queued)[0]
+    _client(app, ann).patch(f"{API}/{row.id}", json={"state": "written"})
+    row = jobs.start_message(ann, row.id)
+    model.calls.clear()
+    model.before["introduction_message"] = lambda: (
+        model.before.clear(), change(app, ann, values))
+    model.answers["introduction_message"] = [
+        None if readable else "{}", None]
+    run = row.message_started_at.isoformat()
+    if "intention_matching" in values:
+        assert jobs.run_message(row.id, run) == "done"
+        assert row.message_state == "ready"
+        return
+    assert _ended(lambda: jobs.run_message(row.id, run))
+    _db.session.expire_all()
+    assert len(model.calls) == 1
+    assert (row.message_state, row.message_error, row.message) == (
+        "failed", sentence, None)
+
+
 # ── What is shown ───────────────────────────────────────────────────────
 
 def test_off_only_introductions_somebody_acted_on_are_shown(
@@ -206,5 +370,48 @@ def test_others_no_longer_see_an_untouched_introduction_with_them(
         _account_of(app, _db.session.get(PublicPerson, n), how,
                     intention_matching_enabled=False)
     # The one ann wrote to stays: what they began they can finish.
-    assert [x["id"] for x in _state(app, ann)["introductions"]] == [
+    state = _state(app, ann)
+    assert [x["id"] for x in state["introductions"]] == [
         second.id, third.id]
+    assert state["search"]["found"] == 2
+
+
+@pytest.mark.parametrize("step", ["introduction_sweep", "introduction_choice"])
+def test_who_stops_taking_part_during_the_search_is_not_in_its_result(
+        app, model, queued, export, step):  # noqa: F811
+    """Nobody takes their place, and the number is of those who can be
+    shown."""
+    ann = _ann(app)
+    people = _pool(3)
+    _lines(ann)
+    them = [_account_of(app, people[0], "x"),
+            _account_of(app, people[1], "handle")]
+    assert jobs.people_for(ann).count() == 3
+    search = jobs.start_search(ann)
+
+    def off():
+        model.before.clear()
+        _behind_it(app, them[0], {"intention_matching": False})
+        _behind_it(app, them[1], {"default_ai_usage": "none"})
+    model.before[step] = off
+    assert jobs.run_search(search.id) == "done"
+    assert [r.public_person_id for r in Introduction.query] == [people[2].id]
+    state = _state(app, ann)
+    assert len(state["introductions"]) == state["search"]["found"] == 1
+    assert _db.session.get(IntroductionSearch, search.id).found == 1
+
+
+def test_the_last_search_while_the_switch_is_off(
+        app, model, queued, export):  # noqa: F811
+    """Its untouched introductions are hidden, and the page does not say
+    that nobody was found."""
+    ann = _ann(app)
+    first = _found(app, ann, model, queued)[0]
+    _set(app, ann, False)
+    state = _state(app, ann)
+    assert state["search"] is None and state["introductions"] == []
+    _set(app, ann, True)
+    assert _state(app, ann)["search"]["found"] == 3
+    _client(app, ann).patch(f"{API}/{first.id}", json={"state": "written"})
+    _set(app, ann, False)
+    assert _state(app, ann)["search"]["found"] == 1

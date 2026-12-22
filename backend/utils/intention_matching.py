@@ -5,7 +5,8 @@ part"; INTRODUCTIONS_V1).
 Off for every account until its person turns it on. While it is off:
 
 * Loore does not look for people for them: no lines are written, no search
-  starts, and one that runs ends (introduction_jobs asks ``takes_part``).
+  starts, and one that runs ends (introduction_jobs asks ``takes_part``
+  before every request it makes, and before it saves).
 * They are not shown to others. Whoever compares people or published
   intentions for somebody else leaves out the accounts that do not take
   part: a search does it by ``away`` below, and a comparison of published
@@ -48,11 +49,19 @@ def save(user, on):
     return None
 
 
-def after_save(user):
-    """A search under way ends when the switch is off. Commits."""
+def after_save(user, provider_changed=False):
+    """After a change of the switch, of AI usage or of the model: what is
+    under way for them and no longer allowed ends at once. The first
+    message of an introduction they act on does not need the switch.
+    Commits."""
     from backend.utils import introduction_jobs as jobs
-    if not takes_part(user):
-        jobs.end_search(user, OFF)
+    from backend.utils.privacy import account_allows_ai
+    if not account_allows_ai(user):
+        jobs.end_jobs(user, jobs.AI_OFF)
+    elif provider_changed:
+        jobs.end_jobs(user, jobs.PROVIDER_CHANGED)
+    elif not takes_part(user):
+        jobs.end_jobs(user, OFF, messages=False)
 
 
 # ── The others ──────────────────────────────────────────────────────────

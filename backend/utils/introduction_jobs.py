@@ -96,6 +96,8 @@ NOTHING_TO_READ = ("Loore has no profile or intentions of yours it may "
 LINES_FAILED = "The lines could not be written. Please try again."
 SEARCH_FAILED = "The search did not finish. Please start it again."
 MESSAGE_FAILED = "The message could not be written. Please try again."
+PROVIDER_CHANGED = ("You changed the provider of your model meanwhile, so "
+                    "Loore stopped here. Please start it again.")
 NOT_AVAILABLE = "Introductions are not available for this account now."
 NOT_QUEUED = "This could not be started. Please try again."
 RUNNING = "A search is already running."
@@ -250,6 +252,51 @@ def looking_refusal(user):
     return why
 
 
+def own_provider(user):
+    """The provider of ``own_model``, or None: none is available here, or
+    the feature is off."""
+    if not introductions_on():
+        return None
+    try:
+        return current_app.config["SUPPORTED_MODELS"][
+            own_model(user)]["provider"]
+    except IntroductionError:
+        return None
+
+
+def _still_allowed(user_id, looking, model_id):
+    """The account and what its person can change while a job of theirs
+    runs, read as it is now: AI usage, their model's provider, and with
+    *looking* whether they take part. Raises IntroductionError. (The
+    subscription and the spending limit are asked where a job starts, and
+    before the costly part of a search.)"""
+    from backend.utils.hidden_rows import account_on_hold
+    from backend.utils.privacy import account_allows_ai
+    user = db.session.get(User, user_id, populate_existing=True)
+    if (user is None or account_on_hold(user_id)
+            or not introductions_available(user)):
+        raise IntroductionError(NOT_AVAILABLE)
+    if not account_allows_ai(user):
+        raise IntroductionError(AI_OFF, 409, "ai_off")
+    if looking and not matching.takes_part(user):
+        raise IntroductionError(matching.OFF, 409, matching.OFF_CODE)
+    if own_provider(user) != current_app.config["SUPPORTED_MODELS"][
+            model_id]["provider"]:
+        raise IntroductionError(PROVIDER_CHANGED)
+    return user
+
+
+def _allowed_to_store(user_id, looking, model_id):
+    """``_still_allowed`` for a job that is about to save its result. The
+    account's row stays locked until the commit, so that a change of
+    these settings is either seen here or comes after the result. (With
+    key_share: a row that is saved for the account checks that the
+    account exists, which a full lock would make wait.)"""
+    db.session.query(User.id).filter(User.id == user_id) \
+        .with_for_update(key_share=True).first()
+    return _still_allowed(user_id, looking, model_id)
+
+
 # ── The requests ────────────────────────────────────────────────────────
 
 def _call_model(model_id, messages, api_keys, **options):
@@ -261,16 +308,21 @@ def _call_model(model_id, messages, api_keys, **options):
 
 class Calls:
     """The pipeline's ``complete`` for one job of *user*. It runs in the
-    pipeline's worker threads, each with an app context of its own and
-    without the database: what a request cost is collected here, and the
-    job's own thread writes it (``log_costs``).
+    pipeline's worker threads, each with an app context of its own: what a
+    request cost is collected here, and the job's own thread writes it
+    (``log_costs``).
+
+    Right before every single request the database is asked whether the
+    job may go on (``_ask``): *own_row* raises Gone when its row is no
+    longer its own, and ``_still_allowed`` has the person's settings.
+    Either ends the job: nothing more is sent, and nothing saved.
 
     A request that fails, is declined or is cut off reads as an answer
     that cannot be read (AnswerUnreadable): the pipeline then tries again
     or goes on without that group. After ``stop()`` no further request is
     sent."""
 
-    def __init__(self, user, request_type, ref):
+    def __init__(self, user, request_type, ref, own_row, looking=False):
         from backend.utils.api_keys import get_api_keys_for_usage
         self.app = current_app._get_current_object()
         self.user_id = user.id
@@ -280,17 +332,37 @@ class Calls:
         self.effort = (current_app.config["SUPPORTED_MODELS"][self.small]
                        .get("lowest_effort"))
         self.request_type, self.ref = request_type, ref
+        self.own_row, self.looking = own_row, looking
         self._lock, self._costs = threading.Lock(), []
         self._stopped = threading.Event()
+        # Held while the database is used during the requests: the threads
+        # take one connection between them, and not while the job's own
+        # thread writes.
+        self.database = threading.Lock()
 
     def stop(self):
         self._stopped.set()
 
+    def _ask(self):
+        with self.database, self.app.app_context():
+            if self._stopped.is_set():
+                raise pipeline.AnswerUnreadable("stopped")
+            try:
+                self.own_row()
+                _still_allowed(self.user_id, self.looking, self.model)
+            except Exception:
+                # Also when the database cannot say.
+                self.stop()
+                raise
+
+    def allowed_to_store(self):
+        """Before the job locks its own row to save the result."""
+        _allowed_to_store(self.user_id, self.looking, self.model)
+
     def __call__(self, messages, schema, name, max_tokens, small):
         from backend.utils import soft_limit
         from backend.utils.cost import llm_cost_log_fields
-        if self._stopped.is_set():
-            raise pipeline.AnswerUnreadable("stopped")
+        self._ask()
         model_id = self.small if small else self.model
         options = {"output_schema": schema, "output_schema_name": name,
                    "user_id": self.user_id,
@@ -466,21 +538,28 @@ def run_lines(row_id, run):
     user_id = _lines_run(row_id, run).user_id
     db.session.commit()
     read_at = _now()
-    try:
-        user = _user_for_job(user_id, looking=True)
-        # The whole profile: only the person reads what comes of it.
+
+    def ask():
+        # The whole profile: only the person reads what comes of it. Read
+        # for each request: either may be set to None between two.
         profile, intentions = fr._profile_text(user_id), \
             fr._intentions_text(user_id)
         if not profile.strip() and not intentions.strip():
             raise IntroductionError(NOTHING_TO_READ)
-        calls = Calls(user, COST_LINES, f"introduction_lines:{row_id}")
         db.session.commit()
+        return pipeline.draft_lines(profile, intentions, calls)
+
+    try:
+        user = _user_for_job(user_id, looking=True)
+        calls = Calls(user, COST_LINES, f"introduction_lines:{row_id}",
+                      lambda: _lines_run(row_id, run), looking=True)
         try:
-            lines = _twice(lambda: pipeline.draft_lines(
-                profile, intentions, calls))
+            lines = _twice(ask)
         finally:
             calls.log_costs()
+        calls.allowed_to_store()
     except (IntroductionError, pipeline.AnswerUnreadable) as e:
+        db.session.rollback()
         fail_lines(row_id, run, getattr(e, "message", LINES_FAILED))
         return "failed"
     row = _lines_run(row_id, run)
@@ -657,22 +736,24 @@ def run_search(search_id, rng=None):
     def progress(**counts):
         """In the job's own thread: the costs so far, then the search's
         row, unless it is no longer this job's."""
-        calls.log_costs()
-        try:
-            row = _search_run(search_id)
-        except Gone:
-            # The groups that wait for a thread are not sent any more.
-            calls.stop()
-            raise
-        for name, value in counts.items():
-            setattr(row, name, getattr(row, name) + value
-                    if name in ("people_read", "written") else value)
-        row.heartbeat_at = _now()
-        db.session.commit()
+        with calls.database:
+            calls.log_costs()
+            try:
+                row = _search_run(search_id)
+            except Gone:
+                # The groups that wait for a thread are not sent any more.
+                calls.stop()
+                raise
+            for name, value in counts.items():
+                setattr(row, name, getattr(row, name) + value
+                        if name in ("people_read", "written") else value)
+            row.heartbeat_at = _now()
+            db.session.commit()
 
     try:
         user = _user_for_job(user_id, looking=True)
-        calls = Calls(user, COST_SEARCH, f"introduction_search:{search_id}")
+        calls = Calls(user, COST_SEARCH, f"introduction_search:{search_id}",
+                      lambda: _search_run(search_id), looking=True)
         people = [{"id": p.id, "facts": p.facts}
                   for p in people_for(user).order_by(PublicPerson.id)]
         if not people:
@@ -695,12 +776,13 @@ def run_search(search_id, rng=None):
         progress(state="choosing")
         picks = _twice(lambda: pipeline.choose(lines, written, calls))
         calls.log_costs()
-        _store(search_id, lines, people, picks)
+        _store(search_id, lines, people, picks, calls)
         return "done"
     except Gone:
         calls.log_costs()
         raise
     except (IntroductionError, pipeline.AnswerUnreadable) as e:
+        db.session.rollback()
         if calls is not None:
             calls.log_costs()
         fail_search(search_id, getattr(e, "message", SEARCH_FAILED))
@@ -714,13 +796,23 @@ def run_search(search_id, rng=None):
         raise
 
 
-def end_search(user, sentence):
-    """End the search of *user*'s that is under way, if one is: its job
-    finds the row no longer its own (``Gone``) and saves nothing. It does
-    not count as their search."""
+def end_jobs(user, sentence, messages=True):
+    """End what is under way for *user*: their search, the draft of their
+    lines and, with *messages*, the drafts of their first messages. Each
+    job finds its row no longer its own (``Gone``), sends nothing more
+    and saves nothing. A search ended like this does not count as
+    theirs. Commits."""
     search = latest_search(user.id)
     if search is not None and search.state in ACTIVE:
         fail_search(search.id, sentence)
+    row = lines_of(user.id)
+    if row is not None and row.state == "drafting":
+        fail_lines(row.id, row.started_at.isoformat(), sentence)
+    if messages:
+        for i, at in db.session.query(
+                Introduction.id, Introduction.message_started_at).filter_by(
+                user_id=user.id, message_state="drafting").all():
+            fail_message(i, at.isoformat(), sentence)
 
 
 def fail_search(search_id, sentence=SEARCH_FAILED):
@@ -731,12 +823,14 @@ def fail_search(search_id, sentence=SEARCH_FAILED):
         pass
 
 
-def _store(search_id, lines, people, picks):
+def _store(search_id, lines, people, picks, calls):
     """The chosen introductions, each with the posts that are still
-    public. One without any is left out, and nobody takes its place. A
-    post counts only while the pool has its fact: a new export or an
+    public. One without any is left out, and so is one with a person who
+    has stopped taking part while the search ran; nobody takes its place.
+    A post counts only while the pool has its fact: a new export or an
     import during the search may have dropped it already, and then the
-    lookup here does not ask about it."""
+    lookup here does not ask about it. Raises IntroductionError when the
+    user's own settings no longer allow the search."""
     chosen = {people[p["person"]]["id"] for p in picks}
     # Locked, so that a person who asks to be left out meanwhile
     # (public_people.exclude) finds these introductions too.
@@ -747,7 +841,11 @@ def _store(search_id, lines, people, picks):
     current = {f["tweet_id"] for r in rows.values() for f in r.facts}
     gone, export_id = pool.drop_gone_facts(list(rows.values()))
     current -= gone
+    # The lookup above takes a while: from here on it is quick.
+    calls.allowed_to_store()
     search = _search_run(search_id)
+    away = {i for (i,) in db.session.query(PublicPerson.id).filter(
+        PublicPerson.id.in_(list(rows)), matching.away())}
     kept = 0
     for pick in picks:
         entry = people[pick["person"]]
@@ -756,7 +854,7 @@ def _store(search_id, lines, people, picks):
                   "date": f["date"]} for f in facts
                  if f["tweet_id"] in current]
         # A person left out while the search ran is not in the pool now.
-        if not posts or entry["id"] not in rows:
+        if not posts or entry["id"] not in rows or entry["id"] in away:
             continue
         kept += 1
         line = lines[pick["line"] - 1]
@@ -918,7 +1016,8 @@ def run_message(introduction_id, run):
         content = _usable(row)
         db.session.commit()
         user = _user_for_job(user_id)
-        calls = Calls(user, COST_MESSAGE, f"introduction:{introduction_id}")
+        calls = Calls(user, COST_MESSAGE, f"introduction:{introduction_id}",
+                      lambda: _message_run(introduction_id, run))
         db.session.commit()
         try:
             text = _twice(lambda: pipeline.draft_message(
@@ -927,7 +1026,9 @@ def run_message(introduction_id, run):
                 [p["text"] for p in content["posts"]], calls))
         finally:
             calls.log_costs()
+        calls.allowed_to_store()
     except (IntroductionError, pipeline.AnswerUnreadable) as e:
+        db.session.rollback()
         fail_message(introduction_id, run,
                      getattr(e, "message", MESSAGE_FAILED))
         return "failed"
@@ -1119,10 +1220,17 @@ def overview(user):
             .all())
     rows = matching.shown(user, rows)
     prefetch_deks([r.content for r in rows])
+    last = search_json(search)
+    if last is not None and last["state"] == "done":
+        # What the page can show of it, not what was there on that day.
+        last["found"] = sum(r.search_id == search.id for r in rows)
+        if not last["found"] and not matching.takes_part(user):
+            # Hidden while they don't take part: not "nobody was found".
+            last = None
     return {
         "pool": {"people": pool.pool_query().count()},
         "lines": lines_json(lines_row),
-        "search": search_json(search),
+        "search": last,
         "can_search": why is None and blocked is None,
         "next_search_at": iso_utc(next_search_at(user)),
         "refusal": {"code": why[0], "text": why[1]} if why else None,

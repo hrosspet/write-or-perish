@@ -169,3 +169,57 @@ def test_leaving_while_a_new_build_is_imported(pg_app, monkeypatch):
         person = PublicPerson.query.one()
         assert person.excluded_at and person.facts is None
         assert person.display_name is None
+
+
+def test_ai_usage_set_to_none_while_a_result_is_stored(pg_app, monkeypatch):
+    """The settings are looked at under a lock on the account: the change
+    waits for the result, so nothing is stored after it. (One that is
+    saved before the look: test_intention_matching.py.)"""
+    pg_app.config.update(
+        INTRODUCTIONS_V1=True, INTRODUCTIONS_FOR_ALL=True,
+        ANTHROPIC_API_KEY="test-key", ANTHROPIC_API_KEY_CHAT=None)
+    model = "claude-opus-5.5"
+    with pg_app.app_context():
+        _import()
+        ann = User(username="ann", approved=True, plan="alpha",
+                   default_ai_usage="chat", preferred_model=model,
+                   intention_matching_enabled=True)
+        _db.session.add(ann)
+        _db.session.flush()
+        search = IntroductionSearch(user_id=ann.id, state="choosing")
+        _db.session.add(search)
+        _db.session.commit()
+        ann_id, search_id = ann.id, search.id
+        person = PublicPerson.query.one()
+        people = [{"id": person.id, "facts": person.facts}]
+        _db.session.remove()
+    monkeypatch.setattr(pool, "posts_held", lambda ids: (set(ids), "e"))
+    away = jobs.matching.away
+
+    def slow():
+        time.sleep(PAUSE)
+        return away()
+    monkeypatch.setattr(jobs.matching, "away", slow)
+
+    class Calls:
+        @staticmethod
+        def allowed_to_store():
+            jobs._allowed_to_store(ann_id, True, model)
+
+    def store():
+        jobs._store(search_id, [{"text": "a line", "from": ""}], people, [
+            {"person": 0, "line": 1, "facts": [1],
+             **{k: k for k in pipeline.TEXT_FIELDS}}], Calls)
+
+    def none():
+        user = _db.session.get(User, ann_id)
+        user.default_ai_usage = "none"
+        _db.session.commit()
+        state = _db.session.get(IntroductionSearch, search_id).state
+        jobs.matching.after_save(user)
+        return state
+    stored, seen = _run(pg_app, (0, store), (PAUSE / 2, none))
+    assert stored is None, repr(stored)
+    assert seen == "done", repr(seen)
+    with pg_app.app_context():
+        assert Introduction.query.count() == 1
