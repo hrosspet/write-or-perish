@@ -304,18 +304,24 @@ export function createEngine({
   };
   const quietFor = () => now - quietSince();
 
+  // Sent once more after a break: its words come one after another again, and
+  // the connection may stop in the middle of them. Only the service can say
+  // which was the last one.
+  const waitsSince = (segment) => (segment.resent
+    ? Math.max(segment.committedAt, segment.wordAt) : segment.committedAt);
+
   // The segment's words may still come.
   const isWaiting = (segment, patience) => {
     if (segment.closed || segment.final) return false;
     if (segment.committedAt === null) return !isNoise();
-    if (!ending && segment.wordAt > segment.committedAt && now - segment.wordAt
+    if (!ending && !segment.resent && segment.wordAt > segment.committedAt && now - segment.wordAt
         >= (endsSentence(segment.text) ? RULES.SENTENCE_END_MS : RULES.LAST_WORD_MS)
         // Of the sound that was sent again only the old words may be there.
         && hasWords(newWordsOf(segment))) {
       return false;
     }
     if (patience) return now - segment.committedAt < patience;
-    if (offlineSince === null) return now - segment.committedAt < RULES.LAST_WORDS_MS;
+    if (offlineSince === null) return now - waitsSince(segment) < RULES.LAST_WORDS_MS;
     return now - offlineSince < RULES.OFFLINE_MS
       || now - segment.committedAt < RULES.PAUSE_MS;
   };
@@ -327,8 +333,8 @@ export function createEngine({
   // has stopped, though nothing says so yet, and what came before may be
   // half a sentence.
   const isLate = (segment) => segment.committedAt !== null
-    && segment.wordAt <= segment.committedAt
-    && now - segment.committedAt >= RULES.LAST_WORDS_MS;
+    && (segment.resent || segment.wordAt <= segment.committedAt)
+    && now - waitsSince(segment) >= RULES.LAST_WORDS_MS;
 
   // Words of this segment were lost, most likely with the connection; only
   // its recording has them (*unheard*: a turn that asks for it is, or was,
@@ -647,6 +653,7 @@ export function createEngine({
       text: '', final: false, lost: false, closed: false, aside: false, echo: false,
       unheard: false, settled: false, from: null, fromCharacter: 0, spoken: null,
       again: again.numbers, skip: again.skip, inside: again.inside, stopped: false, fixed: null,
+      resent: false,
     };
     segments.set(current, segment);
     if (again.numbers.length) {
@@ -860,7 +867,8 @@ export function createEngine({
       lastOffline = { since: offlineSince, until: now };
       offlineSince = null;
       // The kept sound is on its way: its words may take as long as ever.
-      loose().forEach((s) => { if (!s.final && s.committedAt !== null) s.committedAt = now; });
+      loose().filter((s) => !s.final && s.committedAt !== null)
+        .forEach((s) => { Object.assign(s, { committedAt: now, resent: true }); });
     },
     microphone({ ok, blocked: refused = null }) {
       microphone = !!ok;

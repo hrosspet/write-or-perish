@@ -1123,6 +1123,27 @@ describe('the connection', () => {
     expect(c.turns()[1]).toMatchObject({ missing: true, segments: [2], parentId: 12 });
   });
 
+  test('back, but it stops again in the middle of the words: the recording is used', () => {
+    const c = call();
+    c.send('sound');
+    c.wait(1500);
+    c.send('offline');
+    c.wait(1500);
+    c.send('silence');
+    c.wait(1000);
+    c.send('online'); // the kept sound is sent, and its words come once more
+    c.wait(300);
+    c.words(1, 'I had a');
+    c.wait(300);
+    c.words(1, 'I had a free evening');
+    c.wait(RULES.LAST_WORDS_MS - 100); // there may be more
+    expect(c.turns()).toHaveLength(0);
+    c.wait(300);
+    expect(c.turns()).toMatchObject([{
+      text: 'I had a free evening', missing: true, segments: [1],
+    }]);
+  });
+
   test('back for a moment again and again: the patience is not begun anew', () => {
     const c = call();
     c.send('offline');

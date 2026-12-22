@@ -108,6 +108,17 @@ test('the end of a long text begins at a word', () => {
 describe('the same sound heard twice', () => {
   const shown = (olds, text, options) => heardAgain(olds, text, options);
 
+  test('only the last words were sent again, the first of them heard wrongly', () => {
+    const old = ['The water was so low that I could', 'hear it.'];
+    // How many were left out is told by the time, so it is only about right.
+    [0.2, 0.5, 0.8].forEach((skip) => {
+      expect(heardAgain(old, 'Good hear it. Then I swam.', { skip }))
+        .toEqual([...old, 'Then I swam.']);
+    });
+    // One word that is the same may be a new one.
+    expect(heardAgain(old, 'It was cold.', { skip: 0.2 })).toEqual([...old, 'It was cold.']);
+  });
+
   test.each([
     // what was understood alone, then of the whole
     [['The water was so low.'], 'The water was so low that I could hear the stones.',

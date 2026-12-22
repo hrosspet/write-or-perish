@@ -189,20 +189,28 @@ function findAgain(old, words, skip) {
   let i = old.length;
   let j = at;
   let leftOut = 0;
+  let same = 0;
   places[i] = j;
   while (i > 0 && from[i][j]) {
     const way = from[i][j];
-    if (way === 1 && !end && difference(old[i - 1], words[j - 1]) < 1) end = j;
+    if (way === 1 && difference(old[i - 1], words[j - 1]) < 1) {
+      same += 1;
+      if (!end) end = j;
+    }
     if (way === 2 && end) leftOut += 1;
     if (way !== 2) j -= 1;
     if (way !== 3) { i -= 1; places[i] = j; }
   }
   const found = old.length - i;
+  // *skip* comes from the time and may be wrong by a few words. That is no
+  // reason to doubt when two or more of the old words were found.
+  const isSure = !skip || same >= 2;
+  const start = skip ? 0.5 * Math.abs(i - skip) : 0.9 * i;
   return {
     skipped: i,
     places,
     end,
-    holds: end > 0 && last[at] <= found / 2 + (skip ? 0 : 0.9 * i),
+    holds: end > 0 && last[at] - (isSure ? start : 0) <= found / 2,
     whole: leftOut <= Math.max(1, found / 5),
   };
 }
