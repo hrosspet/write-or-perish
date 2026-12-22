@@ -36,6 +36,8 @@ final class Router {
     /// The Log tab's page (web `RecordsHeader`): the Log or References; the
     /// header of either switches it in place.
     var records: RecordsPage = .log
+    /// Hands an address to the phone's own browser (a test takes its place).
+    @ObservationIgnored var openInBrowser: (URL) -> Void = { UIApplication.shared.open($0) }
 
     func path(for tab: AppTab) -> [AppRoute] {
         paths[tab] ?? []
@@ -161,6 +163,9 @@ final class Router {
         switch route {
         case .webPage(let path):
             presentedWeb = WebPresentation(url: environment.frontendURL(path: path), kind: .safari)
+            return
+        case .browserPage(let url):
+            Self.openOutsideApp(url, opener: openInBrowser)
             return
         case .external(let url):
             switch Self.externalHandling(url) {
