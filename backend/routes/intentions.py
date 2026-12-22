@@ -118,6 +118,16 @@ def publish(key):
     return refused if refused is not None else _state()
 
 
+@intentions_bp.route("/entries/<key>/keep", methods=["POST"])
+@_changes
+def keep(key):
+    # Never publishes: with a text that is not public now, 409.
+    data = request.get_json(silent=True)
+    page.keep(current_user, key,
+              data.get("text") if isinstance(data, dict) else None)
+    return _state()
+
+
 @intentions_bp.route("/published/<int:share_id>", methods=["DELETE"])
 def take_back(share_id):
     # Also with public pages or public sharing off: what is not to be read

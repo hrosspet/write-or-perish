@@ -354,6 +354,7 @@ ALLOWED = {
         "introductions_bp.patch_introduction",
         "introductions_bp.put_message", "intentions_bp.endorse",
         "intentions_bp.delete", "intentions_bp.restore",
+        "intentions_bp.keep",
         "prompts.update_prompt",
         "prompts.revert_prompt", "prompts.revert_to_default",
         "prompts.acknowledge_default", "textmode.start_conversation",

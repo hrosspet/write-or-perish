@@ -163,8 +163,10 @@ export default function YourIntentions({ content, onArtifact }) {
     settle.current = keepPlace(key);
     take(state);
   };
+  // Only records it, and only for the text that is public now: this page
+  // may be older than a change in another tab.
   const keepAsItIs = async (key, piece) => {
-    const state = await send(key, () => api.post(`/intentions/entries/${key}/publish`, { text: piece.text }));
+    const state = await send(key, () => api.post(`/intentions/entries/${key}/keep`, { text: piece.text }));
     if (!state) return;
     settle.current = keepPlace(key);
     take(state);

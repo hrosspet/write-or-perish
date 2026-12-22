@@ -20,10 +20,13 @@ and the assistant's update_artifact is refused with the reason
 (``again_error``). The person can put anything back themselves, and so can
 the assistant when they say it is theirs.
 
-A deleted intention whose name is on the person's list again (they wrote
-it, or restored an earlier version) is no longer one. Everything here is
-empty, and no prompt changes, for an account without Introductions.
+A deleted intention whose name is on a list the person saves (they wrote
+it, or restored an earlier version) is no longer one: its row goes
+(``theirs_again``), so that the name counts as theirs also after a run
+gives the intention another one. Everything here is empty, and no prompt
+changes, for an account without Introductions.
 """
+from backend.extensions import db
 from backend.models import DeletedIntention, User, UserArtifact
 from backend.utils import intention_entries as entries
 
@@ -67,6 +70,27 @@ def iter_export_part(user):
 def _open(user_id):
     from backend.utils.introduction_jobs import introductions_available
     return introductions_available(User.query.get(user_id))
+
+
+def endorsed(entry):
+    return entry.kind == entries.ENDORSED
+
+
+def theirs_again(version, which=lambda entry: True):
+    """*version* of a list is saved by the person, or at their word: the
+    deleted intentions that stand on it are not deleted any more. *which*
+    of its entries count: all of them, or those it says. The caller
+    commits, with the version."""
+    if version.kind != KIND or not _open(version.user_id):
+        return
+    rows = rows_of(version.user_id).all()
+    if not rows:
+        return
+    there = {entries.normal_name(e.name)
+             for e in entries.parse(version.get_content()) if which(e)}
+    for row in rows:
+        if entries.normal_name(row.get_entry()["name"]) in there:
+            db.session.delete(row)
 
 
 def _in_force(user_id, listed=None, before=None, for_ai=True):

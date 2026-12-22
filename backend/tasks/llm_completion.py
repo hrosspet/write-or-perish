@@ -3034,6 +3034,11 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                         artifact.set_content(new_text)
                         db.session.add(artifact)
                         db.session.flush()
+                        if kind == "intentions":
+                            # The person said that one is theirs after all.
+                            from backend.utils.deleted_intentions import (
+                                endorsed, theirs_again)
+                            theirs_again(artifact, endorsed)
                         if copies is not None:
                             # The answer shows the model what it wrote:
                             # a later write in the turn may rest on it.

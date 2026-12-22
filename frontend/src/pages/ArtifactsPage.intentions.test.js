@@ -253,8 +253,21 @@ test('an entry changed since: update it from the new text, or leave it', async (
   await press(WORDS.cancel);
   api.post.mockImplementation(() => answer(withPiece()));
   await press(WORDS.keep);
-  expect(actions()).toEqual([['/intentions/entries/s/publish', { text: 'My words.' }]]);
+  // A request of its own, which never publishes.
+  expect(actions()).toEqual([['/intentions/entries/s/keep', { text: 'My words.' }]]);
   expect(screen.queryByText(WORDS.changedSince)).toBeNull();
+});
+
+test('leave it as it is, on a page older than another tab: what is so now is shown', async () => {
+  onServer = withPiece({ changed: true });
+  await open();
+  onServer = FIRST;                              // taken back there
+  api.post.mockImplementation(elsewhere);
+  await press(WORDS.keep);
+  expect(actions()).toEqual([['/intentions/entries/s/keep', { text: 'My words.' }]]);
+  expect(mockAddToast).toHaveBeenCalledWith(WORDS.changedElsewhere, expect.any(Number));
+  expect(screen.queryByText(WORDS.changedSince)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Publish “Sail across”' })).toBeInTheDocument();
 });
 
 test('a text that is refused keeps the dialog and what was written', async () => {

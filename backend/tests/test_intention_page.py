@@ -124,6 +124,7 @@ def test_the_switch_and_who_may_use_it(app, ann):
     for method, path in (("post", f"entries/{key}/endorse"),
                          ("post", f"entries/{key}/delete"),
                          ("post", f"entries/{key}/publish"),
+                         ("post", f"entries/{key}/keep"),
                          ("post", "deleted/1/restore"),
                          ("delete", "published/1")):
         answer = getattr(_client(app, ann), method)(f"{API}/{path}")
@@ -270,6 +271,58 @@ def test_the_very_same_entry_twice(app, ann):
 
 # ── A run or a conversation at the same moment ──────────────────────────
 
+ARTIFACT = "/api/artifacts/intentions"
+
+
+@pytest.mark.parametrize("how", ["edit", "insert", "earlier version", "mine"])
+def test_a_deleted_one_that_is_theirs_again_is_not_deleted_any_more(
+        app, ann, how):
+    """They write it themselves after all; a later run may give it another
+    name, and is not told that the person refused it."""
+    from backend.utils import deleted_intentions as deleted
+    first = UserArtifact.latest_for(ann.id, "intentions").id
+    page = Page(app, ann)
+    page.press("delete", EVENING)
+    gone = page.press("delete", BEGINNER)["deleted"]
+    assert BEGINNER in deleted.message(ann)
+    if how == "mine":
+        # On the list again without the person: "This is mine" says it.
+        _write(ann, DOC.replace(f"## {EVENING}", "## Another"))
+        page = Page(app, ann)
+        page.press("endorse", BEGINNER)
+    elif how == "earlier version":
+        assert page.client.post(
+            f"{ARTIFACT}/revert/{first}").status_code == 200
+    else:
+        text = _text(ann).replace(
+            "# Inferred", f"## {BEGINNER.upper()}\nI do want it.\n\n"
+            "# Inferred")
+        send = page.client.put if how == "edit" else page.client.patch
+        assert send(ARTIFACT, json={"content": text}).status_code == 200
+    _write(ann, "# Endorsed\n## Begin again, with others watching\nYes.\n")
+    told = deleted.message(ann)
+    if how == "earlier version":       # both are on it
+        assert told is None and DeletedIntention.query.count() == 0
+    else:
+        assert EVENING in told and BEGINNER not in told
+        assert DeletedIntention.query.count() == 1
+    Page(app, ann).undo(gone, 409)
+
+
+def test_another_save_of_the_person_keeps_what_they_deleted(app, ann):
+    page = Page(app, ann)
+    gone = page.press("delete", BEGINNER)["deleted"]
+    text = _text(ann).replace("on a Saturday", "on any day")
+    assert page.client.put(
+        ARTIFACT, json={"content": text}).status_code == 200
+    # Without Introductions nothing is looked up or changed.
+    app.config["INTRODUCTIONS_V1"] = False
+    assert page.client.put(
+        ARTIFACT, json={"content": DOC}).status_code == 200
+    app.config["INTRODUCTIONS_V1"] = True
+    assert [r.id for r in DeletedIntention.query] == [gone["id"]]
+
+
 def _run_saves(user, text, base):
     from backend.tasks import intentions as task
     return task._save(user, "claude-opus-5.5", text, 100, 10, 110, True,
@@ -393,11 +446,48 @@ def test_a_later_change_of_the_entry_leaves_what_is_public(app, ann):
     assert entry["published"]["text"] == "What I tell others."
     assert "on any day" in entry["text"]
     assert _public(app) == ["What I tell others."]
-    # "Keep it as it is": the same text, and the page stops asking.
+    # "Leave it as it is": the same text, and the page stops asking.
     node = ShareDraft.query.one().public_node_id
-    page.press("publish", CAFE, text="What I tell others.")
+    page.press("keep", CAFE, text="What I tell others.")
     assert page.entry(CAFE)["published"]["changed"] is False
     assert ShareDraft.query.one().public_node_id == node
+    assert _public(app) == ["What I tell others."]
+
+
+@pytest.mark.parametrize("meanwhile", ["taken back", "replaced", "deleted"])
+def test_leave_it_as_it_is_never_publishes(app, ann, meanwhile):
+    """In another tab the person took the text back, put another in its
+    place, or deleted it on its own page: the button of the older tab
+    brings nothing back."""
+    Page(app, ann).press("publish", CAFE, text="Old words.")
+    _write(ann, DOC.replace("on a Saturday", "on any day"),
+           generated_by="user", tokens_used=0)
+    old, other = Page(app, ann), Page(app, ann)
+    assert old.entry(CAFE)["published"]["changed"] is True
+    if meanwhile == "taken back":
+        other.take_back(other.entry(CAFE)["published"]["id"])
+    elif meanwhile == "replaced":
+        other.press("publish", CAFE, text="New words.")
+    else:
+        Node.query.filter_by(privacy_level="public").one().privacy_level = (
+            "private")
+        _db.session.commit()
+    rows = [(s.id, s.status, s.intention_entry) for s in ShareDraft.query]
+    answer = old.press("keep", CAFE, 409, text="Old words.")
+    assert answer["code"] == "content_changed"
+    _db.session.expire_all()
+    assert _public(app) == (
+        ["New words."] if meanwhile == "replaced" else [])
+    assert [(s.id, s.status, s.intention_entry)
+            for s in ShareDraft.query] == rows
+
+
+def test_leave_it_as_it_is_needs_a_published_text(app, ann):
+    page = Page(app, ann)
+    for name, body in ((CAFE, {"text": CAFE_TEXT}), (CAFE, {}),
+                       (CAFE, {"text": ["x"]}), (BEGINNER, {"text": "x"})):
+        page.press("keep", name, 409, **body)
+    assert ShareDraft.query.count() == 0 and _public(app) == []
 
 
 @pytest.mark.parametrize("old,new,found", [

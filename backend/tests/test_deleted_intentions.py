@@ -152,8 +152,14 @@ def test_when_the_person_says_it_is_theirs_it_is_added(
     _turn(ann, system, "It is mine after all", [
         _resp("Adding it.", tool_calls=[_write(text)]), _resp("Added.")])
     assert _current(ann) == text
-    # And from then on it is not one of the deleted.
+    # And from then on it is not one of the deleted, also when a run gives
+    # it another name.
     assert deleted.message(ann) is None
+    _mk_artifact(ann.id, "intentions", text.replace(NAME, "Teach swimming"),
+                 title="Intentions")
+    _db.session.commit()
+    assert deleted.message(ann) is None
+    assert DeletedIntention.query.count() == 0
 
 
 def test_an_inferred_one_that_is_there_may_stay(app, ann):  # noqa: F811

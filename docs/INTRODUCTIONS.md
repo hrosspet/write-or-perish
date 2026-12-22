@@ -60,7 +60,8 @@ An intentions document is one Markdown text with the sections `# Endorsed` and `
 - **"Delete"** takes the entry out. A line in its place says so and has an "Undo" for as long as the page is open. The undo puts the entry back where it was, or at the end of Inferred when the list has changed since.
 - **Which entry is meant.** A button names its entry by a digest of the entry's exact text (and, of several equal ones, which of them). The server looks it up in the current version. When it is not there word for word, nothing is saved, the answer is 409 `content_changed`, and the page loads the list again. An entry that only looks alike is never changed.
 - **At the same moment as something else.** Both buttons save a new version as the person's own edit. They lock the current version, and an inference run takes the same lock before it saves: the run then sees the person's version and keeps it, or the button sees the run's list and finds the entry there or not.
-- **Not inferred again.** A deleted entry is kept in `deleted_intention`, encrypted. Its name and first sentence (at most 300 characters; the newest 100 entries) go to every place that infers intentions: the last step of a run (`utils/intentions_windows`, the merge, which always runs at the account's own provider), `scripts/backfill_intentions.py`, and a conversation that can write artifacts, under the list, for what was deleted before the conversation started. What a run writes under a deleted name is left out when its list is saved, and the assistant's `update_artifact` is refused with the reason. When the person says an intention is theirs after all, the assistant can add it under Endorsed. An entry whose name is on the list again counts as no longer deleted.
+- **Not inferred again.** A deleted entry is kept in `deleted_intention`, encrypted. Its name and first sentence (at most 300 characters; the newest 100 entries) go to every place that infers intentions: the last step of a run (`utils/intentions_windows`, the merge, which always runs at the account's own provider), `scripts/backfill_intentions.py`, and a conversation that can write artifacts, under the list, for what was deleted before the conversation started. What a run writes under a deleted name is left out when its list is saved, and the assistant's `update_artifact` is refused with the reason. When the person says an intention is theirs after all, the assistant can add it under Endorsed.
+- **Theirs after all.** When a deleted name stands on a list the person saves (the edit form, an earlier version, "This is mine"), or under Endorsed in what the assistant writes for them, its row in `deleted_intention` goes. A run may then rename the entry, and no run is told that the person refused it. An "Undo" of that delete on an open page then answers 409.
 - One deleted while AI usage was off is not told to a model; its name alone is still left out of what a run saves.
 - The deleted entries are in the data download, and go with "Delete all my content" and with the account.
 
@@ -71,7 +72,7 @@ Code: `utils/intention_entries.py` (the document: text in, text out), `utils/int
 - Every endorsed entry can be published on its own. A dialog shows the text others will read. It starts with the entry's name and its plain sentences, never with a quote ("in their words"), a "noticed from" line or a dated note. The person edits it (at most 2,000 characters) and presses "Publish".
 - It is a share like those of the Share page (`share_draft`, type `intention`): a piece on `/@username` and in the Commons, also listed on the Share page. Both pages publish through `utils/share_publish.py`.
 - An inferred entry cannot be published before "This is mine".
-- The published text never follows the entry. When the entry's name or plain sentences change, the page says so and offers to update the text or to leave it. A new note or status is not such a change.
+- The published text never follows the entry. When the entry's name or plain sentences change, the page says so and offers to update the text or to leave it. Leaving it only records that the person has seen the change: it never publishes, and is refused (409) when exactly that text is not public any more. A new note or status is not such a change.
 - Changing the text makes a new piece at a new address, and replies stay with the earlier one; the same text again brings the same piece back. That is the Share page's rule.
 - A published piece belongs to the entry that reads as it did then, else to the only one with its name, else to the only one with its sentences. One that fits none is listed under the list and can be taken back there.
 - With "Public sharing" off, or for a review account, nothing can be published; the dialog says why. What was published before can always be taken back.
@@ -87,6 +88,8 @@ While it is off:
 - Introductions nobody has done anything with are not shown. They come back when the switch is on again. One the person set aside, wrote to or began a message for stays, and can be finished.
 - Others are not shown the person. A Loore account is recognised as somebody of the pool by its X account, its X bookmarks connection or the handle it was made ready for. Its person is left out of others' searches, and an introduction with them that nobody has acted on is no longer shown. An account nobody ever signed in to does not count: nobody there could have chosen.
 - What the person published stays on their public page.
+
+A change while something runs counts at once. Before every single request the job reads the account again: with AI usage None, the switch off, or a model of another provider, the job ends, no further request is sent and nothing is stored. The settings page ends it as well. The same is asked once more under a lock on the account when a result is stored. Another model of the same provider ends nothing. A first message being drafted ends with AI usage None and with another provider, not with the switch. A person who stops taking part while somebody else's search runs is left out when its result is stored.
 
 Published intentions are not compared with anybody's yet. Whatever compares them asks `intention_matching.takes_part` for each of the two accounts first.
 
@@ -136,6 +139,8 @@ All under `/api/introductions`, signed in, 404 while the feature is not availabl
   "sender": {"name": "", "username": "", "handle": "" } }
 ```
 
+`found` counts the introductions of that search that are in the answer. While the account does not take part and none of them is shown, `search` is null once it is done.
+
 After the person asked to be left out an introduction is only `{"id", "search_id", "position", "state": "left_out", "created_at"}`, and every route below that changes it answers 409 (`left_out`).
 
 - `POST /lines/draft` 202. `PUT /lines {"lines": [...]}` returns the `lines` object.
@@ -172,6 +177,7 @@ The entries are all of the document's, in its order. `url` is null while the acc
 
 - `POST /entries/<key>/endorse`. `POST /entries/<key>/delete`, with `"deleted": {"id": 1}` in the answer; `POST /deleted/<id>/restore` undoes it.
 - `POST /entries/<key>/publish {"text"}` publishes, or replaces what is public of the entry. 400 (`invalid`) empty or too long, 403 with the code of `publishing.refusal`, 409 `not_endorsed`, 409 `quotes_not_public` when the text quotes an entry that is not public.
+- `POST /entries/<key>/keep {"text"}`: "Leave it as it is", with the text the page shows as public. 409 when that text is not what is public of the entry now.
 - `DELETE /published/<id>` takes a piece back.
 - 409 `content_changed`: the entry (or the piece) is no longer as the page showed it. Nothing was saved; load the state again.
 

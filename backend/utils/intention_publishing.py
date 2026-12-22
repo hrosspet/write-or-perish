@@ -170,6 +170,18 @@ def publish(user, version, entry, text):
     return touched + [node], None
 
 
+def keep(user, version, entry, text):
+    """The person looked at the *entry* as it is now and leaves what is
+    public of it. Nothing is published here: False when *text* is not what
+    others read of the entry at this moment."""
+    piece = match(entries.parse(version.get_content()),
+                  pieces(user.id))[0].get(entry.key)
+    if piece is None or (piece.node.get_content() or "") != text:
+        return False
+    piece.share.set_intention_entry(_said(entry))
+    return True
+
+
 def _taken_back(user_id, text):
     """The share of this very text the person took back before: publishing
     it again brings the same piece back, with its replies."""

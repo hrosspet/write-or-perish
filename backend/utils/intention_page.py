@@ -14,6 +14,7 @@ from datetime import datetime
 
 from backend.extensions import db
 from backend.models import DeletedIntention, UserArtifact
+from backend.utils import deleted_intentions
 from backend.utils import intention_entries as entries
 from backend.utils import intention_publishing as publishing
 from backend.utils.intentions_versions import KIND, lock_current
@@ -56,8 +57,10 @@ def _save(user, previous, text, back=None):
 def endorse(user, key):
     """"This is mine": the inferred entry *key* moves to Endorsed."""
     version = lock_current(user.id)
-    _entry(version, key, entries.INFERRED)
-    _save(user, version, entries.endorse(version.get_content(), key))
+    name = entries.normal_name(_entry(version, key, entries.INFERRED).name)
+    deleted_intentions.theirs_again(
+        _save(user, version, entries.endorse(version.get_content(), key)),
+        lambda e: entries.normal_name(e.name) == name)
     db.session.commit()
 
 
@@ -120,6 +123,17 @@ def publish(user, key, text):
     db.session.commit()
     _drop_public_pages(nodes)
     return None
+
+
+def keep(user, key, text):
+    """"Leave it as it is": what is public of the endorsed entry *key*
+    stays, and *text* is what the page showed as that. Raises Changed when
+    it is not public any more, or another text is."""
+    version = lock_current(user.id)
+    entry = _entry(version, key, entries.ENDORSED)
+    if not publishing.keep(user, version, entry, text):
+        raise Changed()
+    db.session.commit()
 
 
 def take_back(user, share_id):
