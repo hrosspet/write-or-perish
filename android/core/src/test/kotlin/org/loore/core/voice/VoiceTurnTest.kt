@@ -424,6 +424,37 @@ class VoiceTurnTest : VoiceTurnTestBase() {
         wait("the new reply's audio is requested") { backend.log.contains("tts 201") }
     }
 
+    /**
+     * A person without an invitation's first question (Peter, 2026-12-22: "It
+     * should be read out loud as Loore's first message"): a completed reply
+     * whose speech the server answers at once, played as any reply; then the
+     * record button.
+     */
+    @Test
+    fun theFirstQuestionIsPlayedAsAReplyThenVoiceWaitsForTheAnswer() = test {
+        val clip = "/api/free-period/question.mp3?v=abc"
+        backend.llmStatuses[12] = listOf(llm(12, "completed", tts = null, content = "What brought you here?"))
+        backend.ttsTrigger[12] = TTSTriggerOutcome.Ready(clip)
+        var saved = 0
+        turn.onEntrySaved = { saved += 1 }
+        VoiceRouteParameters(12, 12).applyOnce(turn)
+        wait("the question is queued") { audio.fakeQueue.urls == listOf(clip) }
+        assertEquals(Phase.PLAYBACK, turn.phase)
+        turn.queueFinished()
+        assertEquals(State.DONE, turn.state)
+        assertFalse(turn.hasError)
+        assertEquals("the answer goes under the question", 12, turn.threadParentId)
+        assertEquals(0, saved)
+        turn.continueConversation()
+        wait("recording") { turn.state == State.RECORDING }
+        assertEquals(12, turn.threadParentId)
+        backend.statuses = mutableListOf(status("completed", llm = 101))
+        backend.llmStatuses[101] = listOf(llm(101, "processing", tts = "processing", streaming = true))
+        turn.stop()
+        wait("the reply") { backend.streams[101] != null }
+        assertEquals("the person has written something", 1, saved)
+    }
+
     @Test
     fun aNewVoiceScreenKeepsARecordingInProgress() = test {
         VoiceRouteParameters(7, null).applyOnce(turn)

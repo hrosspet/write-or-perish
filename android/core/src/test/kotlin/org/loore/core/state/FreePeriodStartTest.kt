@@ -115,8 +115,8 @@ class FreePeriodStartTest {
         val before = requests.count { it.requestUrl?.encodedPath == "/api/dashboard/" }
         model.start()
         assertEquals(before + 1, requests.count { it.requestUrl?.encodedPath == "/api/dashboard/" })
-        assertNull(model.state.value.error)
         assertTrue("still not started: the dialog stays", model.state.value.dialogShown)
+        assertEquals("Couldn't start your free period. Please try again.", model.state.value.error)
 
         answer = 500
         model.start()

@@ -100,6 +100,12 @@ data class CurrentUser(
     /** Home tells an account with no entries at all, once, that it is new and empty and where to import (A.202). */
     val emptyAccountNotice: Boolean = false,
     /**
+     * Whether the person has written anything themselves (Voice or Text). Home
+     * asks a person without an invitation their first question until they
+     * have; null from a server that does not say.
+     */
+    val hasOwnEntries: Boolean? = null,
+    /**
      * Home tells an account Loore prepared ahead of its owner, whose owner got
      * no letter, once, that Loore started it from their public tweets (Peter,
      * 2026-12-15): null, or what Loore drafted from them, which picks the words.
@@ -144,7 +150,45 @@ data class CurrentUser(
     val paymentFailed: Boolean
         get() = paymentsEnabled && subscription?.status == "past_due" && subscription.state == "lapsed"
 
+    /**
+     * Home's heading: the question of a person without an invitation until they
+     * have written something, else the everyday one.
+     */
+    val homeQuestion: String
+        get() = freePeriod?.questionHeading?.takeIf { hasOwnEntries == false } ?: EVERYDAY_QUESTION
+
+    /**
+     * Home's Voice and Text open the thread that asks a person without an
+     * invitation their first question (the web's `firstQuestionWaits`): their
+     * free period runs, they have written nothing yet, the account allows AI,
+     * and the question waits, or its thread was made and left unanswered (the
+     * server opens that one again).
+     */
+    val firstQuestionWaits: Boolean
+        get() {
+            val period = freePeriod ?: return false
+            val question = period.question ?: return false
+            return hasOwnEntries == false && !AccountAI.off(defaultAIUsage) && period.uninvited && period.state == "running" &&
+                question.text.isNotEmpty() && (question.pending || question.nodeId != null)
+        }
+
+    /** Loore asks whether to fill the account from the person's public tweets, or brings them in after a Yes (A.202). */
+    val asksOrFillsFromTweets: Boolean get() = startingPoint?.keepsWaiting == true || prefillOffer?.asks == true
+
+    /**
+     * Something comes between the start and Home (the web's `stepBeforeHome`):
+     * Loore looks for the person's tweets, asks about them, or brings them in.
+     * Not once they have written something: a later Yes on Account holds
+     * nobody up.
+     */
+    val stepBeforeHome: Boolean
+        get() = freePeriod?.questionPending == true && hasOwnEntries != true &&
+            (asksOrFillsFromTweets || prefillOffer?.checking == true)
+
     companion object {
+        /** Home's heading, and the line over Voice's record button. */
+        const val EVERYDAY_QUESTION = "What's on your mind?"
+
         fun from(o: JsonObject): CurrentUser = o.bool("payments_enabled", false).let { paymentsEnabled -> CurrentUser(
             id = o.requireInt("id"),
             username = o.string("username", ""),
@@ -197,6 +241,7 @@ data class CurrentUser(
             prefillOffer = o.obj("prefill_offer")?.let(PrefillOffer::from),
             prefillRefused = o.string("prefill_refused"),
             emptyAccountNotice = o.bool("empty_account_notice", false),
+            hasOwnEntries = o.bool("has_own_entries"),
             preparedAccountNotice = o.obj("prepared_account_notice")?.let(PreparedNotice::from),
             paymentsEnabled = paymentsEnabled,
             paymentsOpen = o.bool("payments_open", paymentsEnabled),

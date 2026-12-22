@@ -354,17 +354,20 @@ class VoiceScreenModel(
         /** The dialog's closing time before the thread opens (the iPhone's 0.45 s). */
         const val DIALOG_CLOSE_MS = 450L
 
-        const val DEFAULT_PROMPT = "What's on your mind?"
-
         /**
          * The question over the record button (the iPhone's `VoiceView.prompt`):
-         * "What's on your mind?", or, opened under the node that holds a first
-         * question without an invitation (PR 883, the web's `questionAt`), that question.
+         * "What's on your mind?", or, under the node that holds a first question
+         * without an invitation (the web's `questionAt`), nothing, since Loore
+         * says that one aloud first (Peter, 2026-12-22: "the prompt shouldn't be
+         * in text in Voice mode"); in writing only without its audio.
+         * [threadId] is the thread's newest message.
          */
-        fun prompt(question: org.loore.core.model.FirstQuestion?, threadId: Int?): String {
+        fun prompt(question: org.loore.core.model.FirstQuestion?, threadId: Int?): String? {
             val node = question?.nodeId
-            if (question != null && node != null && node == threadId && question.text.isNotEmpty()) return question.text
-            return DEFAULT_PROMPT
+            if (question != null && node != null && node == threadId && question.text.isNotEmpty()) {
+                return if (question.hasAudio) null else question.text
+            }
+            return CurrentUser.EVERYDAY_QUESTION
         }
     }
 }

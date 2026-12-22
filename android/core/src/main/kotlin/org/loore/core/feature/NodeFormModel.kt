@@ -672,6 +672,7 @@ class NodeFormModel(
         try {
             val result = send(regenerateTts, applyToReplies)
             _state.update { it.copy(loading = false) }
+            if (!config.isEdit) app.markHasOwnEntries()
             onSuccess(result)
         } catch (e: CancellationException) {
             _state.update { it.copy(loading = false) }

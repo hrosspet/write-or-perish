@@ -241,9 +241,10 @@ internal fun DownloadYourData(app: AppState) {
  * First letters (#849): the screen that starts the free period (port of the
  * iPhone's `FreePeriodView`). The dialog shows at once; "Not now" or a tap
  * beside it leaves the plain screen: where the first reflection continues
- * (or that it is complete), "Start the N days" (the dialog again), "Open your
- * letter" (in the browser: the letter is on the web), and what every account
- * can always do (sign out, download its data, delete itself). No price.
+ * (or that it is complete), "Start the N days" (which starts them, without the
+ * dialog again), "Open your letter" (in the browser: the letter is on the web),
+ * and what every account can always do (sign out, download its data, delete
+ * itself). No price.
  */
 @Composable
 fun FreePeriodStartScreen(app: AppState) {
@@ -265,15 +266,17 @@ fun FreePeriodStartScreen(app: AppState) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     MessagePage(model.title, model.body, "freePeriod") {
-        LooreButton(FreePeriodText.startLabel(days), model::showDialog, kind = ButtonKind.FILLED,
-            modifier = Modifier.testTag("freePeriod.screenStart"))
+        LooreButton(FreePeriodText.startButton(days, s.starting), { session.launch { model.start() } }, kind = ButtonKind.FILLED,
+            enabled = !s.starting, modifier = Modifier.testTag("freePeriod.screenStart"))
         model.letterUrl?.let { url ->
             LooreButton(FreePeriodText.OPEN_LETTER_LABEL, {
                 app.router.presentedWeb.value = WebPresentation(url, WebPresentation.Kind.BROWSER)
             }, kind = ButtonKind.OUTLINE, modifier = Modifier.testTag("freePeriod.openLetter"))
         }
         val error = s.error
-        if (error != null && !s.dialogShown) Text(error, style = LooreType.sans(12.8f), color = c.error)
+        if (error != null && !s.dialogShown) {
+            Text(error, style = LooreType.sans(12.8f), color = c.error, modifier = Modifier.testTag("freePeriod.screenError"))
+        }
         val signOut = org.loore.app.feature.account.rememberSignOutRequest(app)
         LooreButton("Sign out", kind = ButtonKind.LINK, onClick = { signOut.request() }, modifier = Modifier.testTag("freePeriod.signOut"))
         org.loore.app.feature.account.SignOutDialog(signOut)
@@ -334,7 +337,7 @@ fun FreePeriodDialog(
         }
         org.loore.app.designsystem.DialogBodyText(FreePeriodText.AFTERWARDS)
         Column(Modifier.padding(top = 4.dp).testTag("freePeriod.start"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            org.loore.app.designsystem.ChoiceButton(if (starting) "Starting…" else FreePeriodText.startLabel(days), accent = true,
+            org.loore.app.designsystem.ChoiceButton(FreePeriodText.startButton(days, starting), accent = true,
                 enabled = !starting, onClick = onStart)
         }
         Column(Modifier.testTag("freePeriod.notNow")) {

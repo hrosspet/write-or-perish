@@ -1700,7 +1700,8 @@ place to buy; dates in words are month first.
   and `question`. The start dialog and its screen in words without a letter
   ("Your account is ready. Loore opens when you start your free period: …",
   "Your free period has not started."); the user is read again after the
-  terms are accepted (the server offers the period only then). Once the
+  terms are accepted (the server offers the period only then). (Replaced on
+  2026-12-22 by Home, "Home asks the first question" below:) Once the
   period runs and the server says the question is pending, the root screen
   is the first question's page (`RootScreen.FIRST_QUESTION`,
   `FirstQuestionScreen`, `FirstQuestionModel`): the server's question,
@@ -1875,6 +1876,41 @@ change.
   as the sheet closes.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
+
+## Home asks the first question of a person without an invitation (2026-12-22)
+
+For an account that signed up without an invitation (`free_period.source`
+"signup"), as on the web and the iPhone:
+
+- **One press starts the free days.** The start screen's "Start the 14 days"
+  sends `POST /api/free-period/start` itself ("Starting…" and disabled
+  meanwhile; a failure is said under it), without the dialog again. The
+  dialog stays where it opens by itself.
+- **After the start the usual Home shows.** While the person has written
+  nothing (`has_own_entries` false) its heading is the question's first
+  sentence (`question.lead`, else `text`; `CurrentUser.homeQuestion`), and
+  Voice and Text, or the Reflect card in the chosen way, open the thread that
+  holds the question (`CurrentUser.firstQuestionWaits`,
+  `FirstQuestionModel.reflect`, `AppState.openFirstQuestion`: `POST
+  /api/free-period/reflection`, then the server's `open` path). The same when
+  that thread was made and left unanswered; not with the account's AI usage
+  at None. Glean and Share stay as they are. A failure is said under the
+  cards. An entry sent from any form, or a Voice turn, ends it without reading
+  the user again (`AppState.markHasOwnEntries`). `FirstQuestionScreen`, its
+  Listen button and "Not now" are gone.
+- **The step about the person's public tweets** and its wait stay before Home
+  (`RootScreen.STEP_BEFORE_HOME`, `StepBeforeHomeScreen`), not for a person
+  who has already written something. What the wait left to say stands above
+  Home's greeting. The empty-account notice does not open over the Home right
+  after the start, but at the next visit (`EmptyAccountNotice.decide`).
+- **Voice says the question aloud**, as any completed reply
+  (`/voice?resume=<id>&parent=<id>`; its speech is
+  `/api/free-period/question.mp3`, which the player asks for through the app's
+  own HTTP client, with the session's cookie), then waits at the record
+  button. Nothing of the question is written there; without its audio the
+  text shows (`VoiceScreenModel.prompt`).
+- Tests: core `FirstQuestionTest`, `FreePeriodStartTest`, `OnboardingTest`,
+  `VoiceTurnTest`; app `FirstVisitScreensTest`, `BetaWalkScreensTest`.
 
 ## Differences from the iPhone app
 

@@ -44,8 +44,8 @@ data class FreePeriodState(
     val source: String? = null,
     /**
      * For a person without an invitation: the question Loore asks them first
-     * once their period runs, the server's words (one place for every client),
-     * asked on its own screen (the iPhone's `FirstQuestionView`).
+     * once their period runs, the server's words (one place for every client).
+     * Home asks it ([CurrentUser.homeQuestion]), and the welcome card.
      */
     val question: FirstQuestion? = null,
 ) {
@@ -57,10 +57,19 @@ data class FreePeriodState(
 
     /**
      * A person without an invitation whose period runs and whose question is
-     * still to be shown (the web's `questionPending`): the question's screen
-     * comes first.
+     * still to be asked (the web's `questionPending`): no thread was made for it yet.
      */
     val questionPending: Boolean get() = uninvited && state == "running" && question?.pending == true
+
+    /**
+     * An uninvited person's question as a heading (the web's
+     * `uninvitedQuestion`): its first sentence. The whole of it is Loore's
+     * first message in the thread (Peter, 2026-12-22).
+     */
+    val questionHeading: String?
+        get() = question?.takeIf { uninvited }?.let { q ->
+            listOf(q.lead ?: "", q.text).map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        }
 
     companion object {
         fun from(o: JsonObject) = FreePeriodState(
@@ -79,16 +88,17 @@ data class FreePeriodState(
 
 /**
  * `free_period.question` (port of the iPhone's `FirstQuestion`): the question
- * Loore asks a person without an invitation first, once their period runs, as
- * the web's `/first-reflection` page asks it.
+ * Loore asks a person without an invitation first, once their period runs.
  */
 data class FirstQuestion(
     val text: String = "",
+    /** Its first sentence, Home's heading; null from older servers. */
+    val lead: String? = null,
     /** The one audio file made for everyone, or null while it is not there. */
     val audio: String? = null,
-    /** The node that holds it once the person answered it (Voice under it shows it in place of its everyday question). */
+    /** The node that holds it once its thread was made. */
     val nodeId: Int? = null,
-    /** Still to be shown: the period runs, AI is allowed on the account, and the person has neither answered it nor skipped it. */
+    /** Still to be asked: the period runs, AI is allowed on the account, and no thread was made for it (the server's word). */
     val pending: Boolean = false,
 ) {
     val hasAudio: Boolean get() = !audio.isNullOrEmpty()
@@ -96,6 +106,7 @@ data class FirstQuestion(
     companion object {
         fun from(o: JsonObject) = FirstQuestion(
             text = o.string("text", ""),
+            lead = o.string("lead"),
             audio = o.string("audio"),
             nodeId = o.flexibleInt("node_id"),
             pending = o.bool("pending", false),
@@ -105,13 +116,21 @@ data class FirstQuestion(
 
 /**
  * `POST /api/free-period/reflection` → `{created, reflection_node_id,
- * question_node_id, mode, open, free_period}`, and the dismissal's
- * `{free_period}` (the iPhone's `FirstQuestionAnswer`).
+ * question_node_id, mode, open: {text, voice}, free_period}` (the iPhone's
+ * `FirstQuestionThread`).
  */
-data class FirstQuestionAnswer(val questionNodeId: Int? = null, val freePeriod: FreePeriodState? = null) {
+data class FirstQuestionThread(
+    val questionNodeId: Int? = null,
+    /** Where the thread opens, as web paths, per mode. */
+    val textPath: String? = null,
+    val voicePath: String? = null,
+    val freePeriod: FreePeriodState? = null,
+) {
     companion object {
-        fun from(o: JsonObject) = FirstQuestionAnswer(
+        fun from(o: JsonObject) = FirstQuestionThread(
             questionNodeId = o.flexibleInt("question_node_id"),
+            textPath = o.obj("open")?.string("text"),
+            voicePath = o.obj("open")?.string("voice"),
             freePeriod = o.obj("free_period")?.let(FreePeriodState::from),
         )
     }
@@ -164,6 +183,9 @@ object FreePeriodText {
         "it offers a subscription. Nothing is charged unless you choose it then."
 
     fun startLabel(days: Int) = "Start the $days days"
+
+    /** The button, while a press is answered too. */
+    fun startButton(days: Int, starting: Boolean) = if (starting) "Starting…" else startLabel(days)
 
     const val NOT_NOW_LABEL = "Not now"
     const val TODAY = "Today"
@@ -374,20 +396,7 @@ object NoSubscriptionText {
     fun showsLetter(user: CurrentUser?): Boolean = user?.freePeriod?.state == "ended"
 }
 
-/**
- * The first question's screen (port of the iPhone's `FirstQuestionText`): the
- * web's `FirstReflectionPage` words (`utils/freePeriod.js`), the same on all.
- */
+/** The words of opening the first question's thread from Home (port of the iPhone's; the web's `utils/freePeriod.js`). */
 object FirstQuestionText {
-    const val EYEBROW = "Your first reflection"
-    const val LISTEN = "Listen to the question"
-    const val STOP_LISTENING = "Stop"
-    const val ANSWER_BY_VOICE = "Answer by voice"
-    const val ANSWER_IN_TEXT = "Answer in text"
-    const val PRIVATE_NOTE = "It is private unless you share it."
-    const val NOT_NOW = "Not now"
-    const val ACCOUNT = "Account"
     const val OPEN_FAILED = "Couldn't open your first reflection. Please try again."
-
-    val all: List<String> = listOf(EYEBROW, LISTEN, STOP_LISTENING, ANSWER_BY_VOICE, ANSWER_IN_TEXT, PRIVATE_NOTE, NOT_NOW, ACCOUNT, OPEN_FAILED)
 }

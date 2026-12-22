@@ -206,15 +206,16 @@ private fun RecordingPhase(state: VoiceScreenState, model: VoiceScreenModel, lev
     val c = Loore.colors
     val turn = state.turn
     val recording = turn.phase == Phase.RECORDING
-    // Under a first question without an invitation, that question (PR 883).
     val user by model.user.collectAsState()
-    Text(
-        VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId),
-        style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
-        color = c.textMuted,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(bottom = 40.dp).semantics { heading() },
-    )
+    VoiceScreenModel.prompt(user?.freePeriod?.question, turn.threadParentId ?: model.routeThreadId)?.let { prompt ->
+        Text(
+            prompt,
+            style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 40.dp).semantics { heading() }.testTag("voice.prompt"),
+        )
+    }
     key(recording) {
         EcgView(active = recording && !turn.isPaused, showScanline = recording && !turn.isPaused, dim = !recording)
     }

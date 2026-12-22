@@ -376,6 +376,9 @@ class VoiceTurnController(
      */
     var onGleaningReady: ((Int) -> Unit)? = null
 
+    /** The server saved a recording as an entry (web `onEntrySaved`): the person has written something. */
+    var onEntrySaved: (() -> Unit)? = null
+
     /** A list arrived from the server for a node of the thread (the owner keeps the dialog's model in step). */
     var onApprovalsListed: ((Int, List<ToolApproval>) -> Unit)? = null
 
@@ -1771,6 +1774,7 @@ class VoiceTurnController(
         hasRecordedMessage = true
         gleanAnchor = null
         audio.refreshNowPlaying()
+        onEntrySaved?.invoke()
     }
 
     private fun resetGlean(session: Boolean) {
