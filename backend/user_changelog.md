@@ -38,7 +38,7 @@ Here is what comes with the Beta, with more to come soon:
 - **References** is a place for the external pages, posts and files that matter to you, so your reflections can draw on what you have read. The [Loore Clipper](https://chromewebstore.google.com/detail/loore-clipper/bnpodlppgfeghdmoobdnflajleeibgem) for Chrome saves the page you are reading there with one key press.
 - **Subscriptions.** Loore has a grander and challenging [vision](https://loore.org/vision#find-your-people), and to get there it needs to be sustainable, so Loore is now becoming a paid product.
 
-As a thank-you for being an early user, please accept an extra month of free use. After it, Loore will ask you to choose one of three [subscription levels](https://loore.org/pricing). If the pricing feels prohibitive, please reach out and we'll figure out how to support you further.
+As a thank-you for being an early user, please accept an extra month of free use. After it, Loore will ask you to choose one of three [subscription levels](https://loore.org/pricing).
 
 Thank you for helping to shape Loore.
 
