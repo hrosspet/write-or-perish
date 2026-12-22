@@ -88,7 +88,7 @@ class ReplyView:
         self.over = True
         return [("done", {
             "text": text, "parent_id": last.id,
-            "speech": not any(n.tts_task_status == "failed" for n in nodes),
+            "speech": all(n.tts_task_status == "completed" for n in nodes),
         }, None)]
 
 

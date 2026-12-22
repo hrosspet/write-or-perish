@@ -108,6 +108,11 @@ class RealtimeResponseFailed(RealtimeSpeechError):
     incomplete, or a connection that closed mid-response."""
 
 
+class RealtimeStopped(RealtimeSpeechError):
+    """A live call: the person began to speak, so the reading was given up
+    (RealtimeSpeaker.stop). Not made again."""
+
+
 class ReadingRejected(RealtimeSpeechError):
     """A check found that the reading left the text. *check* names it."""
 
@@ -587,6 +592,10 @@ class Timeouts:
     session_max: float = 50 * 60
 
 
+# How often a reading of a live call looks whether it is to stop.
+STOP_LOOK_SECS = 0.1
+
+
 class RealtimeConnection:
     """One Realtime session: the WebSocket and its settings. Used for
     the parts of one speech job, one response at a time; each response
@@ -604,6 +613,8 @@ class RealtimeConnection:
         self._ws = None
         self._opened_at = None
         self.connect_s = None
+        # A live call: asked while a reading arrives; True gives it up.
+        self.stop = None
 
     @property
     def is_open(self):
@@ -707,7 +718,10 @@ class RealtimeConnection:
             raise RealtimeTimeout(f"{audio_s:.1f} s of audio in {elapsed:.0f} s")
         wait = min(t.idle, t.cutoff - elapsed)
         try:
-            raw = self._ws.recv(timeout=wait)
+            raw = (self._ws.recv(timeout=wait) if self.stop is None
+                   else self._recv_or_stop(wait, response))
+        except RealtimeStopped:
+            raise
         except TimeoutError as e:
             raise RealtimeTimeout(f"nothing received for {wait:.0f} s "
                                   f"({audio_s:.1f} s of audio so far)") from e
@@ -719,6 +733,22 @@ class RealtimeConnection:
             return json.loads(raw)
         except (TypeError, ValueError) as e:
             raise RealtimeResponseFailed("an event that is not JSON") from e
+
+    def _recv_or_stop(self, wait, response):
+        """The next message within *wait* seconds, looking for a stop
+        every STOP_LOOK_SECS."""
+        until = self._clock() + wait
+        while True:
+            if self.stop():
+                self._cancel(response.id)
+                raise RealtimeStopped("stopped")
+            left = until - self._clock()
+            if left <= 0:
+                raise TimeoutError()
+            try:
+                return self._ws.recv(timeout=min(left, STOP_LOOK_SECS))
+            except TimeoutError:
+                continue
 
     def _cancel(self, response_id):
         """Ask the server to stop the response; the connection is closed
@@ -847,9 +877,22 @@ class RealtimeSpeaker:
         # The readings of the last speak() call, rejected ones included.
         self.readings = []
 
+    @property
+    def stop(self):
+        return self._connection.stop
+
+    @stop.setter
+    def stop(self, stopped):
+        self._connection.stop = stopped
+
+    def open(self):
+        """Connect before the first part is there to read (a live call)."""
+        self._connection.open()
+
     def speak(self, sent, mark=None):
         """A Reading of *sent* that passed every check; raises
-        RealtimeSpeechFailed when every attempt failed."""
+        RealtimeSpeechFailed when every attempt failed, and
+        RealtimeStopped as soon as ``stop`` says so."""
         expected = expected_seconds(sent, self.settings)
         _, longest = duration_bounds(sent, self.settings)
         tokens = max_output_tokens(sent, self.settings)
@@ -862,6 +905,9 @@ class RealtimeSpeaker:
                 reading = self._connection.read(
                     sent, tokens, longest,
                     on_audio=edge.feed if edge else None, mark=mark)
+            except RealtimeStopped as e:
+                self._bill(e.reading, False, edge)
+                raise
             except RealtimeSpeechError as e:
                 self._bill(e.reading, False, edge)
                 last = e

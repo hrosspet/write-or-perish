@@ -49,6 +49,12 @@ from backend.utils.session_helpers import (
     strip_agentic_prompts,
 )
 from backend.utils.timefmt import local_stamp, strip_edge_timestamps
+from backend.utils.live_call_reply import (
+    CALL_MODE, CallReply, CallStopped, call_effort, call_tools,
+)
+from backend.utils.live_call_text import (
+    SILENCE_LINE, with_heard_line, without_marker,
+)
 from backend.utils.llm_stream import ReplyStream
 from backend.utils import voice_timing
 from backend.utils.api_keys import (
@@ -440,15 +446,17 @@ def _raise_for_account_failure(exc, provider, model=None, model_call=True,
                   api_key=api_key)
 
 
-def _start_voice_tts_stream(llm_node, user_id, source_mode):
+def _start_voice_tts_stream(llm_node, user_id, source_mode, call=None):
     """A voice turn's live TTS worker (#367), or None when the reply isn't
     spoken while it is written (not voice, STREAMING_VOICE_TTS off, no TTS
     key). Marks the node's TTS 'processing' first — the SSE the browser
     opens for it refuses otherwise — and the batch path then leaves the
-    node alone."""
+    node alone. *call*: a live call's reply (CallReply), which is always
+    spoken while it is written."""
     from backend.utils.privacy import speech_allowed
     if (source_mode != "voice"
-            or not flask_app.config.get("STREAMING_VOICE_TTS")
+            or not (call is not None
+                    or flask_app.config.get("STREAMING_VOICE_TTS"))
             or llm_node.audio_tts_url
             or not speech_allowed(llm_node, User.query.get(user_id))):
         return None
@@ -460,7 +468,8 @@ def _start_voice_tts_stream(llm_node, user_id, source_mode):
         OpenAITTSAudio, VoiceTTSStream, audio_root_path)
     turn = VoiceTTSStream(
         flask_app, user_id, audio_root_path(),
-        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED)
+        audio=OpenAITTSAudio(api_key, user_id), threaded=TTS_STREAM_THREADED,
+        **({"call": call} if call is not None else {}))
     llm_node.tts_task_status = 'processing'
     llm_node.tts_task_id = LIVE_TTS_TASK_ID
     db.session.commit()
@@ -4336,8 +4345,57 @@ def prewarm_anthropic_cache(system_node_id, user_id, model_id,
         mark_prewarm_done(flask_app.config, done_token, result)
 
 
+@celery.task(name='backend.tasks.llm_completion.prewarm_live_call')
+def prewarm_live_call(user_id, started_iso, parent_id=None):
+    """Have the prompt of a live call that has just begun in the
+    provider's cache before its first words end (Anthropic models only):
+    the system prompt, with a call's tools and effort, which are part of
+    what the cache compares. *parent_id*: the node the call goes on from;
+    None: a new thread, whose first node does not exist yet.
+
+    A thread without a prompt of its own gets one with the first entry:
+    nothing to warm there."""
+    with flask_app.app_context():
+        try:
+            from backend.tasks.streaming_transcription import (
+                _find_thread_system_node)
+            from backend.utils.llm_nodes import voice_turn_model
+            user = db.session.get(User, user_id)
+            if user is None:
+                return {"status": "skipped", "reason": "no_user"}
+            parent = (db.session.get(Node, parent_id)
+                      if parent_id is not None else None)
+            system_node_id = None
+            if parent_id is not None:
+                system_node = _find_thread_system_node(parent_id)
+                if system_node is None:
+                    return {"status": "skipped", "reason": "no_system_node"}
+                system_node_id = system_node.id
+            model_id = voice_turn_model(parent, user)
+        except Exception:
+            db.session.rollback()
+            logger.warning("Live call: pre-warm not started", exc_info=True)
+            return {"status": "failed"}
+        return _prewarm_anthropic_cache(
+            system_node_id, user_id, model_id, call_started=started_iso)
+
+
+def _future_call_root(user_id, started_iso):
+    """The first node of a call's new thread as live_call_turns.new_root
+    will make it, for the render only: the caller rolls back. The same
+    date, so the text begins with the same stamp and the recent window
+    ends at the same moment."""
+    from types import SimpleNamespace
+    from backend.utils.live_call_turns import new_root
+    user = db.session.get(User, user_id)
+    return new_root(
+        SimpleNamespace(started=datetime.fromisoformat(started_iso)), user,
+        user.default_ai_usage or "none")
+
+
 def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
-                             transcript_so_far=None, recording_stamp_iso=None):
+                             transcript_so_far=None, recording_stamp_iso=None,
+                             call_started=None):
     """Pre-warm the Anthropic prompt cache during voice finalize (#187).
 
     Fired at the START of finalize, overlapping the trailing-batch
@@ -4354,6 +4412,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
       system and the transcript, so the two-block transcript warm doesn't
       transfer; the full-prefix warm is tracked in #224.
 
+    *call_started* (a live call, prewarm_live_call): the system block only,
+    with a call's tools and effort; with no *system_node_id* the thread is
+    new and its first node is made for the render and rolled back.
+
     Every failure path is silent — a missed warm just means today's
     uncached behavior.
     """
@@ -4364,7 +4426,9 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             from backend.utils.spend import user_is_capped
             if user_is_capped(user_id):
                 return {"status": "skipped", "reason": "spend_capped"}
-            system_node = Node.query.get(system_node_id)
+            passing = call_started is not None and system_node_id is None
+            system_node = (_future_call_root(user_id, call_started)
+                           if passing else Node.query.get(system_node_id))
             if system_node is None:
                 return {"status": "skipped", "reason": "no_system_node"}
             from backend.utils.privacy import can_user_access_node
@@ -4397,7 +4461,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 get_cached_render, store_render,
             )
             render_variant = _system_render_variant(system_node, user_id)
-            cached = get_cached_render(
+            cached = None if passing else get_cached_render(
                 flask_app.config, system_node, render_variant,
                 user_id=user_id)
             if cached is not None:
@@ -4410,12 +4474,13 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # text, so this is the same filtered verdict generation
                 # stores.
                 unlicensed = usage.reason(sys_content)
-                store_render(flask_app.config, system_node, sys_text,
-                             render_variant, unlicensed=unlicensed,
-                             rows=usage.rows(sys_content),
-                             references=usage.named_references,
-                             inputs=usage.inputs(sys_content),
-                             user_id=user_id)
+                if not passing:
+                    store_render(flask_app.config, system_node, sys_text,
+                                 render_variant, unlicensed=unlicensed,
+                                 rows=usage.rows(sys_content),
+                                 references=usage.named_references,
+                                 inputs=usage.inputs(sys_content),
+                                 user_id=user_id)
 
             key_type = determine_api_key_type([system_node], logger=logger)
             # The render carries the user's own rows, each licensed by
@@ -4451,6 +4516,15 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                      "cache_control": {"type": "ephemeral"}},
                 ]})
 
+            has_tools = chain_has_agentic_prompt([system_node])
+            effort = {}
+            if call_started is not None:
+                found = call_effort(flask_app.config, model_id)
+                effort = {"effort": found} if found else {}
+            if passing:
+                # The node that was made for the render only.
+                db.session.rollback()
+
             response = LLMProvider._call_anthropic(
                 model_config["api_model"],
                 warm_messages,
@@ -4461,8 +4535,10 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                 # A prompt without tools (session_helpers.
                 # TOOLLESS_PROMPT_KEYS) is warmed without them, as its
                 # replies are sent.
-                tools=(gated_voice_tools(flask_app.config)
-                       if chain_has_agentic_prompt([system_node]) else None),
+                tools=((gated_voice_tools if call_started is None
+                        else call_tools)(flask_app.config)
+                       if has_tools else None),
+                **effort,
             )
             cache_write = response.get("cache_creation_input_tokens", 0)
             db.session.add(APICostLog(
@@ -4476,6 +4552,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                         cache_write, system_node_id)
             return {"status": "ok", "cache_write_tokens": cache_write}
         except Exception:
+            if call_started is not None:
+                db.session.rollback()
             logger.warning("Cache pre-warm failed; generation proceeds "
                            "uncached", exc_info=True)
             return {"status": "failed"}
@@ -4484,7 +4562,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
 @celery.task(base=LLMCompletionTask, bind=True)
 def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id: str, user_id: int,
                           source_mode: str = None, cache_split_offset: int = None, ca_live: bool = False,
-                          prewarm_token: str = None):
+                          prewarm_token: str = None, call: dict = None):
     """
     Asynchronously generate an LLM response and update a placeholder node.
 
@@ -4500,6 +4578,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
         prewarm_token: the cache pre-warm finalize sent for this reply
             (#187). The turn's first model call waits until that warm
             has finished (prompt_cache.wait_for_prewarm). None = no wait.
+        call: a turn of a live call (docs/LIVE-CALL.md, with source_mode
+            'voice'): ``{"started": iso, "silent": bool}``. The reply gets
+            a call's settings and can be stopped or removed at any moment
+            (utils/live_call_reply).
     """
     logger.info(f"Starting LLM completion task for parent {parent_node_id}, updating node {llm_node_id}, model={model_id}")
 
@@ -4508,6 +4590,17 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             voice_timing.mark(llm_node_id, "llm_task_start", model=model_id)
         parent_node = Node.query.get(parent_node_id)
         llm_node = Node.query.get(llm_node_id)
+
+        call_reply = None
+        if call is not None:
+            if parent_node is None or llm_node is None:
+                logger.info("Live call: reply %s is gone", llm_node_id)
+                return {"status": "cancelled", "llm_node_id": llm_node_id}
+            call_reply = CallReply(flask_app, llm_node, user_id, model_id,
+                                   call)
+            if not call_reply.begin():
+                call_reply.clean_up()
+                return {"status": "cancelled", "llm_node_id": llm_node_id}
 
         if not parent_node:
             raise ValueError(f"Parent node {parent_node_id} not found")
@@ -4660,18 +4753,30 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         'reason': refused.code,
                     }
 
+            def _progress(node, percent, status, save=True):
+                """How far the reply is, for the pages that show it. Not
+                in a live call: nobody reads it there, and each commit is
+                part of the wait for the first word."""
+                if call_reply is not None:
+                    return
+                self.update_state(state='PROGRESS', meta={
+                    'progress': percent, 'status': status})
+                if save:
+                    node.llm_task_progress = percent
+                    db.session.commit()
+
             # Update status on the new llm_node
-            llm_node.llm_task_status = 'processing'
-            llm_node.llm_task_progress = 10
-            db.session.commit()
+            if call_reply is None:
+                llm_node.llm_task_status = 'processing'
+                llm_node.llm_task_progress = 10
+                db.session.commit()
             if batch_resp is None:
                 speech_turn = _start_voice_tts_stream(
-                    llm_node, user_id, source_mode)
+                    llm_node, user_id, source_mode,
+                    **({"call": call_reply} if call_reply else {}))
 
             # Step 1: Build the chain of nodes for context
-            self.update_state(state='PROGRESS', meta={'progress': 20, 'status': 'Building context'})
-            llm_node.llm_task_progress = 20
-            db.session.commit()
+            _progress(llm_node, 20, 'Building context')
 
             node_chain = _load_node_chain(parent_node, user_id)
             # The nodes read as "deleted" notices, without their text
@@ -4686,9 +4791,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             artifact_copies = ArtifactCopies.at_turn_start(user_id)
 
             # Step 2: Build messages array
-            self.update_state(state='PROGRESS', meta={'progress': 30, 'status': 'Preparing messages'})
-            llm_node.llm_task_progress = 30
-            db.session.commit()
+            _progress(llm_node, 30, 'Preparing messages')
 
             # All placeholder-detection passes below skip soft-deleted
             # ancestors — those are scrubbed in the message-build loop
@@ -5286,7 +5389,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # returns saved references. The pre-warm builds the same
             # config-only list so the cached tool prefix matches (#187).
             agentic_tools = (
-                gated_voice_tools(flask_app.config)
+                (gated_voice_tools(flask_app.config) if call_reply is None
+                 # A live call reads and changes nothing.
+                 else call_tools(flask_app.config))
                 if is_agentic and not in_others_thread else None)
             # The history holds text the requester did not write (another
             # person's node or quote, a saved reference, a Glean reply's
@@ -5311,8 +5416,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
             # Check for pending drafts and inject context notes: only
             # proposals the user can accept (utils/proposals).
+            # Not in a live call, nor the proposals' statuses below: a reply
+            # there is often dropped, and the note would be with it. They
+            # come with the first reply after the call.
             pending_draft_note = None
-            if is_agentic and not in_others_thread:
+            if is_agentic and not in_others_thread and call_reply is None:
                 pending = _find_pending_todo_draft(node_chain, user_id)
                 if pending and is_own_live_proposal(
                         Node.query.get(pending.parent_id), user_id,
@@ -5461,10 +5569,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             proposal_to_mark = []
             inline_shown = set()
             if is_agentic and not in_others_thread:
-                proposal_notes, proposal_to_mark = (
-                    _scan_proposal_statuses(
-                        node_chain, user_id, licence=licence)
-                )
+                if call_reply is None:
+                    proposal_notes, proposal_to_mark = (
+                        _scan_proposal_statuses(
+                            node_chain, user_id, licence=licence)
+                    )
                 # The artifact versions the history replays (#604).
                 _prefetch_replayed_versions(node_chain, user_id)
                 # The versions whose text the prompt shows inline: a
@@ -5843,25 +5952,40 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             streaming_replies = flask_app.config.get(
                 "STREAMING_REPLIES", True)
 
-            def _live_call(target_node, call, stream=True):
+            # The effort of a live call's replies, first call and
+            # continuations alike (the provider's cache holds it): nothing
+            # is sent anywhere else.
+            call_settings = (
+                {"effort": call_reply.effort}
+                if call_reply is not None and call_reply.effort else {})
+
+            def _live_call(target_node, model_call, stream=True):
                 """One model call writing *target_node*'s reply, shown (and
-                in voice, spoken) while it streams (#367). ``call(listener)``
-                makes it. A call that fails after text arrived returns
+                in voice, spoken) while it streams (#367).
+                ``model_call(listener)`` makes it. A call that fails after text arrived returns
                 that text as a cut-off reply instead of raising: the user
                 has already read or heard it."""
                 speech = (speech_turn.node(target_node.id)
                           if speech_turn is not None and stream else None)
-                if speech is not None:
+                if speech is not None or call_reply is not None:
                     voice_timing.mark(target_node.id, "llm_request")
-                if not (stream and streaming_replies) and speech is None:
-                    return call(None)
+                if call_reply is not None:
+                    call_reply.prompt_chars = prompt_size["chars"]
+                if (not (stream and streaming_replies) and speech is None
+                        and call_reply is None):
+                    return model_call(None)
                 reply = ReplyStream(
                     target_node,
                     canonicalize=lambda raw: _canonicalize_quote_labels(
                         raw, quote_labels),
-                    speech=speech, show=stream and streaming_replies)
+                    speech=speech,
+                    show=(stream and streaming_replies
+                          or call_reply is not None),
+                    **({"call": call_reply} if call_reply else {}))
                 try:
-                    return call(reply)
+                    if call_reply is not None:
+                        return call_reply.model_call(model_call, reply)
+                    return model_call(reply)
                 except (PromptTooLongError, Retry, Reject):
                     raise
                 except Exception as e:
@@ -5978,8 +6102,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # whose text the prompt has shown so far (#604).
                 replay_numbers = {}
                 replay_known = set(inline_shown)
+                # A live call's note stands in front of the call's first
+                # entry, on every turn the same bytes at the same place.
+                call_from = (call_reply.first_entry(node_chain)
+                             if call_reply is not None else None)
                 for node in node_chain:
                     msg_start[node.id] = len(messages)
+                    if call_from is not None and node.id == call_from:
+                        messages.append(call_reply.note(user_tz))
                     author = node.user.username if node.user else "Unknown"
                     is_llm_node = node.node_type == "llm" or (node.llm_model is not None)
                     time_prefix = local_stamp(node.updated_at or node.created_at, user_tz)
@@ -6025,6 +6155,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
                     if is_llm_node:
                         role = "assistant"
+                        # A reply a live call broke off: where the person
+                        # began to speak (never stored in the text).
+                        node_content = with_heard_line(
+                            node_content, node.heard_chars)
                         message_text = f"{time_prefix} {node_content}"
                         # Saved references resolve against the requester:
                         # only in their own replies. Another person's
@@ -6332,8 +6466,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     + ([pending_draft_note] if pending_draft_note else [])
                 )
                 # Inject mode indicator only when the mode changes
-                # (or on the first turn to establish the initial mode).
-                if is_agentic and source_mode:
+                # (or on the first turn to establish the initial mode). A
+                # live call has its own note (above).
+                if (is_agentic and source_mode
+                        and call_reply is None):
                     prev_mode = _get_previous_source_mode(
                         node_chain, user_id)
                     if prev_mode != source_mode:
@@ -6409,6 +6545,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
+                if call_reply is not None and call_reply.silent:
+                    notes.append(SILENCE_LINE)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:
@@ -6790,6 +6928,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 listener=listener,
                                 user_id=user_id,
                                 max_tokens=reflection_output_cap,
+                                **call_settings,
                             )),
                         stream=feed_schema is None)
                     if needs_ca:
@@ -6864,6 +7003,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Stripped edge timestamp(s) from LLM response "
                         "(model=%s, node=%s)", model_id, target_node.id)
                     f_llm_text = f_scrubbed
+                if call_reply is not None:
+                    f_llm_text = without_marker(f_llm_text)
                 f_total_tokens = resp["total_tokens"]
                 f_tool_calls = resp.get("tool_calls", [])
                 f_truncated = resp.get("truncated", False)
@@ -6873,10 +7014,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     f"{f_total_tokens} tokens, {len(f_tool_calls)} tool calls")
 
                 # Step 4: Log API cost
-                self.update_state(state='PROGRESS', meta={
-                    'progress': 90, 'status': 'Logging cost'})
-                target_node.llm_task_progress = 90
-                db.session.commit()
+                _progress(target_node, 90, 'Logging cost')
                 # A reply cut off by a provider failure has no usage
                 # figures to log (the call never completed). A batch
                 # result an earlier collect already logged is not logged
@@ -6897,6 +7035,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         resp.get("output_tokens"))
                     raise EmptyTruncatedReplyError()
 
+                if call_reply is not None:
+                    # Paid, whatever becomes of the reply; then: is it
+                    # still this task's to write?
+                    db.session.commit()
+                    if not f_llm_text.strip():
+                        raise CallStopped("listening")
+                    call_reply.own(target_node)
+
                 # A first reflection before the start: the reply is kept
                 # within its visible length and ends at a sentence, also
                 # when the output ceiling cut it (never mid-sentence, never
@@ -6913,8 +7059,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_llm_text = kept
 
                 # Step 5: Update the placeholder LLM node with the response
-                self.update_state(state='PROGRESS', meta={
-                    'progress': 95, 'status': 'Finalizing'})
+                _progress(target_node, 95, 'Finalizing', save=False)
 
                 # Race B guard: re-fetch the target node and bail if it was
                 # soft-deleted while we were generating. Without this we'd
@@ -6945,7 +7090,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     decided_at=quotes_decided_at, picked_by=model_id,
                     already_logged=logged_ext_ids)
 
-                target_node.set_content(f_llm_text)
+                if call_reply is not None:
+                    target_node.set_content(f_llm_text, dek=call_reply.dek)
+                else:
+                    target_node.set_content(f_llm_text)
                 # The partial text goes in the same commit as the final.
                 target_node.streaming_content = None
                 # chars/4, NOT the provider's output_tokens: Node.token_count
@@ -6965,6 +7113,11 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         "Node %s: ignoring %d tool call(s) in a reply in "
                         "someone else's thread", target_node.id,
                         len(f_tool_calls))
+                elif f_tool_calls and call_reply is not None:
+                    # The rounds are used up; a call's tools only read, and
+                    # nobody would see what they found.
+                    logger.info("Live call: %d tool call(s) after the last "
+                                "round not run", len(f_tool_calls))
                 elif f_tool_calls:
                     logger.info(
                         f"Executing {len(f_tool_calls)} tool calls")
@@ -6989,6 +7142,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 # only (2026-10-02).
                 if (is_agentic and not needs_ca and not needs_news
                         and not in_others_thread
+                        and call_reply is None
                         and not resp.get("cut_off")):
                     auto_drafts = _auto_create_drafts(
                         f_llm_text, target_node, node_chain, user_id
@@ -7004,8 +7158,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         f_tool_meta = []
                     f_tool_meta.append({
                         "name": "_mode",
-                        "source_mode": source_mode,
+                        "source_mode": (source_mode if call_reply is None
+                                        else CALL_MODE),
                     })
+                if call_reply is not None:
+                    f_tool_meta = call_reply.tool_meta(
+                        target_node, f_tool_meta)
 
                 if f_tool_meta:
                     # Keep the node's "_batch" history in front of the
@@ -7040,6 +7198,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 if f_dispatch_tts:
                     target_node.tts_task_status = 'pending'
                 db.session.commit()
+                if call_reply is not None:
+                    call_reply.wake()
                 if f_speech is not None:
                     f_speech.release()
                 if f_dispatch_tts:
@@ -7114,6 +7274,10 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 response_tool_calls = (
                     [] if in_others_thread
                     else response.get("tool_calls", []))
+                if call_reply is not None:
+                    response_tool_calls = [
+                        c for c in response_tool_calls
+                        if c.get("name") in RETRIEVAL_TOOLS]
                 # Quote markers ({quote:...} / {quote_ext:...}) are PURE
                 # PRESENTATION — they render as cards and never trigger a
                 # round. Query intent is a separate explicit act: the
@@ -7126,6 +7290,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     response.get("content") or "", quote_labels)
 
                 # Race B guard on the node we're about to write to.
+                if call_reply is not None:
+                    call_reply.check()
                 db.session.refresh(current_node)
                 if current_node.deleted_at is not None:
                     logger.warning(
@@ -7151,6 +7317,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # #179: scrub timestamp echoes from interim text too —
                     # it's stored on the interim node and spoken in voice.
                     interim_text = strip_edge_timestamps(resp_text)
+                    if call_reply is not None:
+                        interim_text = without_marker(interim_text)
                     interim_truncated = response.get("truncated", False)
                     # Interim text is stored (and rendered) — record any
                     # references it already quotes.
@@ -7161,6 +7329,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
                     # Cost for THIS model call (every call costs).
                     _log_api_cost(response, current_node)
+                    if call_reply is not None:
+                        db.session.commit()
 
                     # Execute ALL tool calls on the interim node.
                     tool_results = _execute_tool_calls(
@@ -7268,12 +7438,19 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
 
                     # Finalize the interim node (NO _mode, NO proposal
                     # auto-detect — that belongs to the final answer only).
+                    call_key = {}
+                    if call_reply is not None:
+                        call_reply.own(current_node)
+                        call_key = {"dek": call_reply.dek}
                     current_node.set_content(
-                        interim_text or interim_fallback)
+                        interim_text or interim_fallback, **call_key)
                     current_node.streaming_content = None
                     current_node.token_count = approximate_token_count(
                         interim_text or interim_fallback)
-                    current_node.tool_calls_meta = json.dumps(tool_results)
+                    current_node.tool_calls_meta = json.dumps(
+                        tool_results if call_reply is None
+                        else call_reply.tool_meta(current_node,
+                                                  tool_results))
                     _mark_written_from(current_node)
                     current_node.llm_task_status = 'completed'
                     current_node.llm_task_progress = 100
@@ -7301,7 +7478,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         ai_usage=current_node.ai_usage,
                     )
                     continuation.set_content(
-                        "[LLM response generation pending...]")
+                        "[LLM response generation pending...]", **call_key)
                     continuation.token_count = approximate_token_count(
                         "[LLM response generation pending...]")
                     db.session.add(continuation)
@@ -7324,6 +7501,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             extra_text=None if interim_text
                             else interim_fallback)
                     db.session.commit()
+                    if call_reply is not None:
+                        call_reply.steps.append(continuation.id)
+                        call_reply.wake()
                     if interim_speech is not None:
                         interim_speech.release()
                         speech_turn.open_node(continuation)
@@ -7368,9 +7548,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                         api_keys = get_api_keys_for_usage(
                             flask_app.config, key_type)
 
-                    self.update_state(state='PROGRESS', meta={
-                        'progress': 40,
-                        'status': 'Retrieving and continuing'})
+                    _progress(current_node, 40, 'Retrieving and continuing',
+                              save=False)
                     # Continuation call. The base messages already had export
                     # reduction applied on the first call, and the injection is
                     # char-capped above — but accumulated rounds plus a near-full
@@ -7394,6 +7573,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                                 cache_comparison_response_id=baseline_id,
                                 listener=listener,
                                 user_id=user_id,
+                                **call_settings,
                             ))
 
                     def _call_continuation():
@@ -7453,12 +7633,15 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                             logger.warning(
                                 "Continuation call failed (%s); retrying "
                                 "in %ss", cont_exc, retry_delay)
-                            time.sleep(retry_delay)
+                            (time.sleep if call_reply is None
+                             else call_reply.sleep)(retry_delay)
                     continue
 
                 # FINAL answer: no retrieval (or budget exhausted).
                 return _finalize(current_node, response)
 
+        except CallStopped as stop:
+            return call_reply.stopped(stop, speech_turn)
         except (Retry, Reject):
             # Batch poll re-queue ({ca_tweets}); the node stays 'processing'.
             # Reject: the re-queue could not be published (a worker on its
@@ -7467,6 +7650,9 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # is stale.
             raise
         except Exception as e:
+            if call_reply is not None and call_reply.lost(current_node.id):
+                # Stopped or removed meanwhile: nothing failed.
+                return call_reply.stopped(CallStopped(), speech_turn)
             error = e
             error_message = reply_error_text(e)
             if batch_entry is not None:
@@ -7518,6 +7704,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             current_node.llm_task_error = error_message
             current_node.streaming_content = None
             db.session.commit()
+            if call_reply is not None:
+                call_reply.wake()
             if batch_entry is not None and isinstance(
                     e, (BatchItemFailed, FeedReplyError,
                         EmptyTruncatedReplyError)):
@@ -7533,5 +7721,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # generated before the task ends.
             if speech_turn is not None:
                 speech_turn.finish()
+            if call_reply is not None:
+                call_reply.clean_up()
             for saved_entry in saved_batches:
                 _delete_batch_files(saved_entry)

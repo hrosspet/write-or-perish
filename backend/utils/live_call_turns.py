@@ -252,6 +252,7 @@ def start_reply(call, user, entry, silent=False, marks=None):
     for stage, t in (marks or {}).items():
         voice_timing.mark(reply_id, stage, t=t)
     voice_timing.mark(reply_id, "turn_saved")
+    voice_timing.remember_call_turn(user.id, reply_id)
 
     from backend.tasks.llm_completion import generate_llm_response
     enqueue_reply_job(

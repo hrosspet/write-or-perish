@@ -12,7 +12,7 @@ from flask_login import current_user, login_required
 
 from backend.extensions import db
 from backend.models import Node
-from backend.utils import open_streams
+from backend.utils import open_streams, voice_timing
 from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
     call_reported, charge_transcription, is_call_reply, live_call_allowed,
@@ -308,6 +308,18 @@ def reply(reply_id):
         mimetype="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
                  "X-Accel-Buffering": "no"})
+
+
+@call_bp.route("/timing", methods=["GET"])
+@login_required
+@callers_only
+def timing():
+    """Where the time of the person's own last turns in calls went:
+    ``{turns: [{node_id, marks, facts, stages}], medians}``, newest first
+    (utils/voice_timing.CALL_STAGES). Times only."""
+    turns = voice_timing.recent_call_turns(current_user.id)
+    return jsonify({"turns": turns, "medians": voice_timing.medians(
+        turns, voice_timing.CALL_STAGES)})
 
 
 @call_bp.route("/stop", methods=["POST"])

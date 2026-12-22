@@ -92,6 +92,7 @@ class TestGate:
     ROUTES = (("post", "/api/call/start"), ("post", "/api/call/secret"),
               ("post", "/api/call/turn"), ("post", "/api/call/stop"),
               ("post", "/api/call/end"), ("get", "/api/call/reply/1"),
+              ("get", "/api/call/timing"),
               ("post", "/api/call/entry/1/audio"))
 
     @pytest.mark.parametrize("method, path", ROUTES)
@@ -912,3 +913,30 @@ class TestTranscriptionCost:
         call = _start(call_app, alice)
         _turn(call_app, alice, call, "Hello", seconds=1e9)
         assert sum(self._seconds()) == live_call.MAX_REPORTED_SECONDS
+
+
+# ── Timing ───────────────────────────────────────────────────────────────
+
+def test_the_stages_of_a_turn(call_app, alice, monkeypatch):
+    from backend.tests.test_voice_timing import FakeRedis
+    from backend.utils import voice_timing
+    fake = FakeRedis()
+    monkeypatch.setattr(voice_timing, "_redis", lambda: fake)
+    call = _start(call_app, alice)
+    _, reply = _said(call_app, alice, call, "Hello there.")
+    marks = fake.hashes[f"voice_timing:{reply.id}"]
+    begun = float(marks["t:turn_saved"])
+    for n, stage in enumerate(("llm_task_start", "llm_request", "first_text",
+                               "chunk_cut")):
+        voice_timing.mark(reply.id, stage, t=begun + n + 1)
+    body = _client(call_app, alice).get("/api/call/timing").get_json()
+    turn, = body["turns"]
+    assert turn["node_id"] == reply.id
+    assert turn["stages"]["queue"] == body["medians"]["context"] == 1.0
+    assert 0 <= turn["stages"]["save"] < 5
+    # Another person sees their own only.
+    bob = _user("bob")
+    _db.session.commit()
+    call_app.config["LIVE_CALL_USER_IDS"] = {bob.id}
+    assert _client(call_app, bob).get("/api/call/timing").get_json() == {
+        "turns": [], "medians": {}}

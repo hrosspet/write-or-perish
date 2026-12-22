@@ -365,7 +365,10 @@ class ChunkPlanner:
     heading takes the next index, and a heading with no body before the
     next heading (or the end) produces no chunk."""
 
-    def __init__(self):
+    def __init__(self, min_first=MIN_FIRST_CHUNK_CHARS):
+        """*min_first*: the fewest characters of the first chunk when it
+        is cut at the end of a sentence (a live call: fewer)."""
+        self._min_first = min_first
         self._next_section = 0
         self._section = None          # (index, title) receiving text
         self._heading = None          # (index, title) seen, no body yet
@@ -431,7 +434,7 @@ class ChunkPlanner:
 
     def _split(self, text, limit):
         split = _split_at_sentence(text, limit)
-        if self.cut == 0 and split < MIN_FIRST_CHUNK_CHARS:
+        if self.cut == 0 and split < self._min_first:
             split = _split_at_word(text, limit)
         return split
 
@@ -519,10 +522,12 @@ class SpeechSchedule:
     than the batch schedule's would, and a slowly written one doesn't
     fall silent after its short first chunk."""
 
-    def __init__(self, rates=None):
+    def __init__(self, rates=None, min_first=MIN_FIRST_CHUNK_CHARS):
         """*rates*: the speech engine's timing model
         (audio_processing.speech_rates, #848); the module's figures (the
-        Speech API's) when not given."""
+        Speech API's) when not given. *min_first*: the fewest characters
+        of the turn's very first chunk (a live call: fewer)."""
+        self.min_first = min_first
         self.drain_at = None
         self.gen_rate = rates.gen_chars_per_sec if rates else GEN_RATE
         self.overhead = rates.overhead_secs if rates else OVERHEAD
@@ -555,7 +560,9 @@ class SpeechSchedule:
             return limit, True, 0, wake_at
         refill_at = (None if self.drain_at is None
                      else self.drain_at - self.refill_lead)
-        if refill_at is None or now >= refill_at:
+        if refill_at is None:
+            return limit, True, self.min_first, wake_at
+        if now >= refill_at:
             return limit, True, MIN_FIRST_CHUNK_CHARS, wake_at
         if wake_at is None:
             wake_at = refill_at

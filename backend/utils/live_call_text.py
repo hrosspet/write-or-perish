@@ -39,6 +39,16 @@ def call_note():
         return f"[Mode: Live call. {f.read().strip()}]"
 
 
+_LATER_MARKER_RE = re.compile(r"[ \t]*\[listening\]", re.IGNORECASE)
+_MARKER_START_RE = re.compile(r"[ \t]*\[[a-z]*$", re.IGNORECASE)
+
+
+def without_marker(text):
+    """*text* without a ``[listening]`` written inside or after an answer:
+    it is no word for the person."""
+    return _LATER_MARKER_RE.sub("", text)
+
+
 class ListeningGate:
     """Holds a reply's first characters back while they could still be the
     answer ``[listening]``.
@@ -47,8 +57,9 @@ class ListeningGate:
     ``listening`` turns True as soon as the marker is complete. Spaces and
     an echoed timestamp in front of it are ignored, its case too. What a
     model writes after the marker is dropped with it: the marker means
-    that nothing is said. ``close()`` returns what is still held when the
-    text ended without becoming the marker."""
+    that nothing is said. One further on in an answer is only left out.
+    ``close()`` returns what is still held when the text ended without
+    becoming the marker."""
 
     def __init__(self):
         self._held = ""
@@ -56,9 +67,11 @@ class ListeningGate:
         self.listening = False
 
     def feed(self, text):
-        if not self._open:
-            return "" if self.listening else text
+        if self.listening:
+            return ""
         self._held += text
+        if not self._open:
+            return self._later()
         start = _LEADING_STAMPS_RE.sub("", self._held).lstrip().lower()
         if start.startswith(LISTENING):
             self._open, self.listening = False, True
@@ -68,8 +81,18 @@ class ListeningGate:
                 start.startswith("[") and _is_stamp_prefix(start)):
             return ""
         self._open = False
-        held, self._held = self._held, ""
-        return held
+        return self._later()
+
+    def _later(self):
+        """The answer has begun: all of it but a marker, or what may yet
+        become one."""
+        text = without_marker(self._held)
+        start = _MARKER_START_RE.search(text)
+        if start and LISTENING.startswith(start.group(0).strip().lower()):
+            self._held = text[start.start():]
+            return text[:start.start()]
+        self._held = ""
+        return text
 
     def close(self):
         held, self._held = self._held, ""

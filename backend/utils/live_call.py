@@ -662,11 +662,10 @@ def stop_reply(reply_id, user_id, heard):
         else:
             _mark_removed(last, datetime.utcnow())
             removed = [last.id]
+            set_outcome(last.id, user_id, "removed")
             nodes, texts = nodes[:-1], texts[:-1]
             if nodes:
                 nodes[-1].continuation_node_id = None
-            else:
-                set_outcome(reply_id, user_id, "removed")
     elif cut:
         from backend.utils.tokens import approximate_token_count
         last.set_content(texts[-1])
