@@ -277,11 +277,29 @@ function App() {
     );
   }
 
+  // A public page shown before anything of the app, under the app's
+  // navigation bar as the about pages are (Peter, 2026-12-22). The
+  // providers and the bar stand where the app's own frame has them, so
+  // what is playing goes on when the page opens from the menu. A person
+  // the subscribe page stands for has no bar there, nor here.
+  const publicPage = (page) => (noSubscription ? page(false) : (
+    <AudioProvider>
+      <AppDialogProvider value={false}>
+      <div>
+        <NavBar />
+        {page(true)}
+      </div>
+      </AppDialogProvider>
+    </AudioProvider>
+  ));
+
   // The Terms and the Privacy Policy (#440): public pages for everyone,
-  // with no navigation bar and no acceptance dialog over them (the
-  // dialog's links open them in a new tab, to be read before agreeing).
+  // with no acceptance dialog over them (the dialog's links open them in a
+  // new tab, to be read before agreeing).
   if (LEGAL_PATHS.includes(pathname)) {
-    return <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} />;
+    return publicPage((underNavBar) => (
+      <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} underNavBar={underNavBar} />
+    ));
   }
 
   // The Loore Clipper's privacy page (its Chrome Web Store listing links
@@ -298,12 +316,12 @@ function App() {
   // As on a letter's page, an arrival here is forgotten here, so the next
   // page load is not sent back to the prices.
   if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
-    return (
+    return publicPage((underNavBar) => (
       <>
         <ForgetArrivalHere />
-        <PricingPage />
+        <PricingPage underNavBar={underNavBar} />
       </>
-    );
+    ));
   }
 
   if (noSubscription) {

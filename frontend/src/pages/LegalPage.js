@@ -6,8 +6,8 @@ import terms from "../legal/terms.json";
 import privacy from "../legal/privacy.json";
 
 // /terms and /privacy (#440): public pages for everyone, signed in or not,
-// with no navigation bar and no acceptance dialog over them (App renders
-// them before anything of the app). The text comes from the same JSON the
+// under the navigation bar (Peter, 2026-12-22) and with no acceptance dialog
+// over them (App renders them before anything of the app). The text comes from the same JSON the
 // acceptance dialog and the phone apps use.
 const DOCS = {
   terms: { doc: terms, other: { to: "/privacy", label: "Privacy Policy" } },
@@ -19,7 +19,8 @@ export const LEGAL_PATHS = ["/terms", "/privacy"];
 // The document's own title ("Terms of Service", "Privacy Policy").
 const titleOf = (doc) => (doc.blocks.find((b) => b.type === "title") || {}).text;
 
-export default function LegalPage({ kind }) {
+// underNavBar: the app's navigation bar is over the page (App).
+export default function LegalPage({ kind, underNavBar = false }) {
   const { doc, other } = DOCS[kind];
   const { hash } = useLocation();
   const { user } = useUser() || {};
@@ -43,10 +44,11 @@ export default function LegalPage({ kind }) {
   return (
     <div className="loore-legal-page" style={{
       minHeight: "100vh", background: "var(--bg-deep)", color: "var(--text-primary)",
-      padding: "3rem 1.5rem 5rem",
+      padding: underNavBar ? "6rem 1.5rem 5rem" : "3rem 1.5rem 5rem",
     }}>
       <div style={{ maxWidth: 680, margin: "0 auto" }}>
-        {/* No navigation bar here: the name leads back into Loore. */}
+        {/* Without the navigation bar the name leads back into Loore. */}
+        {!underNavBar && (
         <Link to={user ? "/" : "/landing"} style={{
           display: "inline-block", fontFamily: "var(--sans)", fontSize: "0.72rem",
           letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--text-muted)",
@@ -54,6 +56,7 @@ export default function LegalPage({ kind }) {
         }}>
           Loore
         </Link>
+        )}
         <LegalDocument doc={doc} variant="page" />
         <div style={{
           marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--border)",

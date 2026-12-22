@@ -15,7 +15,7 @@ import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
-const aboutPaths = ["/why-loore", "/vision", "/how-to"];
+const aboutPaths = ["/why-loore", "/vision", "/how-to", "/pricing"];
 
 function NavBar() {
   const { user, loading: userLoading, setUser } = useUser();
@@ -276,7 +276,7 @@ function NavBar() {
                 How To
               </Link>
               {betaOpen && (
-                <Link to="/pricing" style={{ ...dropdownItemStyle, color: "var(--text-muted)" }}>
+                <Link to="/pricing" style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
                   Pricing
                 </Link>
               )}
@@ -577,7 +577,7 @@ function NavBar() {
                   How To
                 </Link>
                 {betaOpen && (
-                  <Link to="/pricing" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: "var(--text-muted)" }}>
+                  <Link to="/pricing" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
                     Pricing
                   </Link>
                 )}

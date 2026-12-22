@@ -37,7 +37,7 @@ test('/terms shows the Terms and links to the Privacy Policy', () => {
   expect(links.every((a) => a.getAttribute('target') === null)).toBe(true);
 });
 
-test('the page has no navigation bar: its name leads back into Loore, and it names the tab', () => {
+test('without the navigation bar its name leads back into Loore, and it names the tab', () => {
   renderAt('/terms');
   expect(screen.getByRole('link', { name: 'Loore' }).getAttribute('href')).toBe('/landing');
   expect(document.title).toBe('Terms of Service — Loore');
