@@ -3,7 +3,10 @@ package org.loore.app
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +42,7 @@ import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.ToolApproval
 import org.loore.core.model.AIUsage
 import org.loore.core.model.CurrentUser
+import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.LLMStatus
 import org.loore.core.model.Plan
 import org.loore.core.net.ApiClient
@@ -329,6 +334,39 @@ class VoiceScreenTest {
         show(state(glean = true))
         compose.onNodeWithTag("voice.glean").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText("Glean").assertIsDisplayed()
+        compose.onNodeWithTag("voice.gleanSource").assertDoesNotExist()
+    }
+
+    /** With more than one source: the name gleans, the arrow opens the list, and choosing starts nothing. */
+    @Test
+    fun theGleanPillsArrowChoosesTheSource() {
+        val several = listOf(GleanSourceRow("people"), GleanSourceRow("news"))
+        val model = model(user = USER.copy(gleanEnabled = true, gleanSources = several, gleanSource = "people"))
+        val shown = state(glean = true).copy(
+            gleanLabel = model.gleanLabel, gleanSources = model.gleanSources, gleanSource = model.gleanSource,
+            gleanWaiting = mapOf("news" to "635 articles, last day"),
+        )
+        show(shown, model)
+        compose.onNodeWithText("Glean: People").assertIsDisplayed()
+        compose.onNodeWithTag("gleanSource.news").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Glean source: People").assertIsEnabled().performClick()
+        compose.onNodeWithTag("gleanSource.people").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithText("635 articles, last day", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("gleanSource.news").assertIsNotSelected().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("gleanSource.news").assertDoesNotExist()
+        assertEquals("Glean: News", model.gleanLabel)
+        assertFalse(model.voice.isGleaning)
+    }
+
+    /** Loore's reply is awaited, or a glean runs: both parts are off together. */
+    @Test
+    fun bothPartsOfTheGleanPillAreOffTogether() {
+        val several = listOf(GleanSourceRow("people"), GleanSourceRow("news"))
+        val model = model(user = USER.copy(gleanEnabled = true, gleanSources = several, gleanSource = "news"))
+        show(state(glean = true).copy(canGlean = false, gleanLabel = model.gleanLabel, gleanSources = several, gleanSource = "news"), model)
+        compose.onNodeWithTag("voice.glean").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithTag("voice.gleanSource").assertIsDisplayed().assertIsNotEnabled()
     }
 
     @Test

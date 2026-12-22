@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.feature.NodePrefetch
 import org.loore.core.model.CurrentUser
+import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.GleanSources
 import org.loore.core.model.ThreadLength
 import org.loore.core.nav.AppRoute
@@ -119,6 +120,23 @@ class VoiceScreenModel(
     /** The Glean button's words: "Glean", or with several sources "Glean: <name>" (the person's chosen source). */
     val gleanLabel: String
         get() = app.capabilities.let { GleanSources.label(it.gleanSources, it.gleanSource) }
+
+    /** The sources behind the Glean button's arrow; with one there is no arrow. */
+    val gleanSources: List<GleanSourceRow> get() = app.capabilities.gleanSources
+
+    /** The source the Glean button gleans. */
+    val gleanSource: String? get() = app.capabilities.gleanSource
+
+    /** What is waiting in each source, once the server has said ([AppState.gleanWaiting]). */
+    val gleanWaiting: StateFlow<Map<String, String>?> get() = app.gleanWaiting
+
+    /** The arrow appeared, or its list opens. */
+    fun refreshGleanWaiting() = app.refreshGleanWaiting()
+
+    /** A source chosen in the list: remembered for the person; nothing starts. The one already chosen changes nothing. */
+    fun chooseGleanSource(key: String) {
+        if (key != gleanSource && gleanSources.any { it.key == key }) app.setGleanSource(key)
+    }
 
     /** The Glean button's hint: what it does, or why it waits. */
     fun gleanHint(turn: VoiceTurnController.Snapshot = voice.snapshot.value): String = when {

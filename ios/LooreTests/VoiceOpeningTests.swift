@@ -157,6 +157,34 @@ final class VoiceOpeningTests: StubbedAppTestCase {
         app.audio.voice.tearDown()
     }
 
+    /// The Glean button's arrow (2026-12-22): only with more than one source,
+    /// and then what is waiting in each is asked for before the list opens.
+    func testTheGleanButtonHasASourceArrowOnlyWithAChoice() async throws {
+        for keys in [["people"], ["people", "news", "world_risks"]] {
+            var user = try decode(CurrentUser.self, Self.userJSON)
+            user.gleanEnabled = true
+            user.gleanSources = keys.map { GleanSourceRow(key: $0) }
+            user.gleanSource = "people"
+            app.useForTesting(api: makeStubbedClient(environment: .local), user: user)
+            StubURLProtocol.install { request in
+                switch request.url?.path(percentEncoded: true) ?? "" {
+                case "/api/voice/availability": return .json(200, #"{"allowed":true}"#)
+                case "/api/drafts/interrupted": return .json(200, "[]")
+                case "/api/tool-approvals": return .json(200, #"{"pending":[]}"#)
+                case "/api/read/sources":
+                    return .json(200, #"{"sources":[{"key":"people","waiting":"1,240 tweets, last day"}],"selected":"people"}"#)
+                default: return .json(404, "{}")
+                }
+            }
+            try await show(VoiceView(parentId: 12, resumeLLMId: nil, glean: true), "voice-glean-\(keys.count)") {
+                await wait("Glean can be pressed") { app.audio.voice.canGlean }
+                if keys.count > 1 { await wait("the lines") { app.gleanWaiting?["people"] == "1,240 tweets, last day" } }
+            }
+            XCTAssertEqual(calls.contains("GET /api/read/sources"), keys.count > 1)
+            app.audio.voice.tearDown()
+        }
+    }
+
     /// The view in a real window while `check` runs, then its picture.
     private func show(_ view: some View, _ picture: String?, _ check: () async -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

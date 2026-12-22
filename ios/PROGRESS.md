@@ -1998,3 +1998,8 @@ question still waits, with a quiet line under it: "Loore looks through today's t
 replies, press Glean." ("today's news" for News, "the latest world risks" for World risks; `GleanSources.question`,
 `GleanSources.line`, `GleanLine`). In Voice both stand until the thread has a message. Reflect and Home are unchanged.
 Tests: `VoiceOpeningTests`.
+
+Voice's Glean button chooses its source (the same day; web `GleanSourceCell` on the Voice page): with more than one
+source an arrow at the button's right end opens the thread screen's list (`GleanSourceList`, with what is waiting in
+each). A choice is saved with `AppState.setGleanSource` and starts nothing; the name gleans. The two parts are off
+together while Loore's reply is awaited, a glean runs or the phone is offline. With one source: "Glean", no arrow.

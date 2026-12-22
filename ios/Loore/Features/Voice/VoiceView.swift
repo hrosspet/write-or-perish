@@ -33,6 +33,8 @@ struct VoiceView: View {
     /// The server's answer for the route's thread (`GET /api/voice/availability`).
     @State private var threadAvailability: VoiceAvailability?
     @State private var availabilityChecked = false
+    /// The list behind the arrow of the Glean button is open.
+    @State private var gleanSourcesOpen = false
 
     init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false) {
         self.parentId = parentId
@@ -349,37 +351,74 @@ struct VoiceView: View {
         if voice.showsGleanButton {
             let enabled = voice.canGlean && online
             // It gleans the user's chosen source (NEWS_GLEAN_V1), named on the
-            // button when they have more than one, as on the web's Voice page.
+            // button when they have more than one, as on the web's Voice page. The
+            // arrow at its right end then opens the thread screen's list; both
+            // parts are off together.
             let caps = app.capabilities
-            Button(action: gleanPressed) {
-                HStack(spacing: 8) {
-                    if voice.isGleaning {
-                        ProgressView().controlSize(.small).tint(LooreColor.accent)
+            let several = caps.choosesGleanSource
+            HStack(spacing: 0) {
+                Button(action: gleanPressed) {
+                    HStack(spacing: 8) {
+                        if voice.isGleaning {
+                            ProgressView().controlSize(.small).tint(LooreColor.accent)
+                        }
+                        Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
+                                                                                key: caps.gleanSource))
                     }
-                    Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
-                                                                            key: caps.gleanSource))
+                    .font(LooreFont.sans(15.2, .regular))
+                    .foregroundStyle(LooreColor.accent)
+                    .padding(.leading, 24)
+                    .padding(.trailing, several ? 6 : 24)
+                    .frame(minWidth: several ? 106 : 150, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .font(LooreFont.sans(15.2, .regular))
-                .foregroundStyle(LooreColor.accent)
-                .padding(.horizontal, 24)
-                .frame(minWidth: 150, minHeight: 44)
-                .background(LooreColor.accentSubtle, in: Capsule())
-                .overlay(Capsule().strokeBorder(LooreColor.accent))
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
+                                   ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
+                                       ?? GleanSources.voiceHints[GleanSources.people] ?? ""
+                                   : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
+                                   : "Glean waits for Loore's reply to your last message")
+                .accessibilityIdentifier("voice.glean")
+                if several { gleanSourceArrow(caps) }
             }
-            .buttonStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(LooreColor.accentSubtle, in: Capsule())
+            .overlay(Capsule().strokeBorder(LooreColor.accent))
+            .contentShape(Capsule())
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.5)
             .padding(.top, 22)
-            .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
-                               ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
-                                   ?? GleanSources.voiceHints[GleanSources.people] ?? ""
-                               : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
-                               : "Glean waits for Loore's reply to your last message")
-            .accessibilityIdentifier("voice.glean")
+            .onChange(of: enabled) { _, on in if !on { gleanSourcesOpen = false } }
+            .task(id: several) { if several { app.refreshGleanWaiting() } }
             // No model picker here, as on the web (#473): a voice glean runs on the
             // server's default, the glean model set for the user's provider. The
             // picker is in the action row of a Glean-card thread.
+        }
+    }
+
+    /// The arrow of the Glean button: the thread screen's list of sources. The
+    /// chosen one is remembered for the user; nothing starts.
+    private func gleanSourceArrow(_ caps: UserCapabilities) -> some View {
+        Button {
+            gleanSourcesOpen = true
+            app.refreshGleanWaiting()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(LooreColor.accent)
+                .frame(width: 44)
+                .frame(minHeight: 44, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Glean source: \(caps.gleanSources.first { $0.key == caps.gleanSource }?.name ?? "")")
+        .accessibilityIdentifier("voice.gleanSource")
+        .popover(isPresented: $gleanSourcesOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+            GleanSourceList(sources: caps.gleanSources, selected: caps.gleanSource, waiting: app.gleanWaiting) { key in
+                if key != caps.gleanSource { app.setGleanSource(key) }
+                gleanSourcesOpen = false
+            }
+            .presentationCompactAdaptation(.popover)
         }
     }
 

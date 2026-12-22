@@ -542,9 +542,8 @@ final class AccountModel {
         + "against what you said and shows you the few worth your time. "
         + "With Glean off, Loore shows no Glean card or button."
 
-    /// The web's helper text in the Glean panel, above "What Glean reads": with
-    /// News open to everyone (NEWS_GLEAN_FOR_ALL) an account without X data
-    /// gleans News only, so the text names the sources, not the tweets.
+    /// The web's helper text in the Glean panel, above "What Glean reads": an
+    /// account may glean News only, so the text names the sources, not the tweets.
     static let gleanSourcesHelper = "When you ask, Loore reads the sources below against what you said "
         + "and shows you the few items worth your time. "
         + "With Glean off, Loore shows no Glean card or button."

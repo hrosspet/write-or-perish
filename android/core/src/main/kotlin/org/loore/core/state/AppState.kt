@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 import org.loore.core.auth.AuthService
 import org.loore.core.json.bool
 import org.loore.core.json.int
+import org.loore.core.json.list
 import org.loore.core.json.obj
 import org.loore.core.json.string
 import org.loore.core.nav.AppRoute
@@ -704,6 +705,9 @@ class AppState(
         changelogBeforeTermsFetched = false
         changelogShownBeforeTerms = emptySet()
         timezoneJob?.cancel()
+        gleanWaitingJob?.cancel()
+        gleanWaitingJob = null
+        _gleanWaiting.value = null
         profileWatcher.stop()
         router.reset()
         toasts.clear()
@@ -777,6 +781,34 @@ class AppState(
                 return@launch
             }
             if (_user.value?.gleanSource == key) replaceUser(answer)
+        }
+    }
+
+    /**
+     * What is waiting in each of Glean's sources ("635 articles, last day"), by
+     * key, from `GET /api/read/sources` (the iPhone's `gleanWaiting`): the last
+     * answer, so a list opens with its lines at once. Null until the first
+     * answer; a list never waits for it.
+     */
+    val gleanWaiting: StateFlow<Map<String, String>?> get() = _gleanWaiting.asStateFlow()
+    private val _gleanWaiting = MutableStateFlow<Map<String, String>?>(null)
+    private var gleanWaitingJob: Job? = null
+
+    /**
+     * Asks for the lines again: when a Glean control with a choice appears, and
+     * when its list opens. One request at a time; a failed one keeps the last answer.
+     */
+    fun refreshGleanWaiting() {
+        if (gleanWaitingJob?.isActive == true) return
+        gleanWaitingJob = scope.launch {
+            try {
+                val rows = api.get(ApiPath.READ_SOURCES) { answer ->
+                    answer.list("sources") { it.string("key", "") to it.string("waiting", "") }
+                }
+                _gleanWaiting.value = rows.filter { (key, line) -> key.isNotEmpty() && line.isNotEmpty() }.toMap()
+            } catch (_: ApiError) {
+                // The lines are extra: the list shows the names without them.
+            }
         }
     }
 

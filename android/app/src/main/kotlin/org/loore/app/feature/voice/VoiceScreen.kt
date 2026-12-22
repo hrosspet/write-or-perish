@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,8 +36,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -62,11 +66,13 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.listen.Glyphs
+import org.loore.app.feature.thread.GleanSourceMenu
 import org.loore.app.feature.thread.ToolApprovalDialog
 import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.feature.ProposalParser
+import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
 import org.loore.core.voice.ChapterTitle
@@ -91,6 +97,11 @@ data class VoiceScreenState(
     val canGlean: Boolean,
     val gleanLabel: String,
     val gleanHint: String,
+    /** With more than one, the Glean button has an arrow that opens the list of them. */
+    val gleanSources: List<GleanSourceRow> = emptyList(),
+    val gleanSource: String? = null,
+    /** What is waiting in each source, by key; null until the server has said. */
+    val gleanWaiting: Map<String, String>? = null,
     val player: ChunkQueue.Snapshot,
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
@@ -121,6 +132,7 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
     val player by model.player.state.collectAsState()
     val level by inputLevel.collectAsState()
     val approvals by model.approvals.model.state.collectAsState()
+    val gleanWaiting by model.gleanWaiting.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(model) {
@@ -140,6 +152,9 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         canGlean = turn.canGlean(gleans),
         gleanLabel = model.gleanLabel,
         gleanHint = model.gleanHint(turn),
+        gleanSources = model.gleanSources,
+        gleanSource = model.gleanSource,
+        gleanWaiting = gleanWaiting,
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
@@ -544,23 +559,63 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
     val c = Loore.colors
     val enabled = state.canGlean && state.online
     val gleaning = state.turn.isGleaning
+    val several = state.gleanSources.size > 1
     Row(
         Modifier
             .padding(top = 22.dp)
             .alpha(if (enabled) 1f else 0.5f)
-            .widthIn(min = 150.dp)
-            .heightIn(min = 44.dp)
+            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(50))
             .background(c.accentSubtle)
-            .border(1.dp, c.accent, RoundedCornerShape(50))
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = state.gleanHint, onClick = model::gleanPressed)
-            .padding(horizontal = 24.dp)
-            .testTag("voice.glean"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .border(1.dp, c.accent, RoundedCornerShape(50)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (gleaning) CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 1.5.dp)
-        Text(if (gleaning) "Gleaning" else state.gleanLabel, style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent)
+        Row(
+            Modifier
+                .widthIn(min = if (several) 106.dp else 150.dp)
+                .heightIn(min = 44.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = state.gleanHint, onClick = model::gleanPressed)
+                .padding(start = 24.dp, end = if (several) 6.dp else 24.dp)
+                .testTag("voice.glean"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (gleaning) CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 1.5.dp)
+            Text(if (gleaning) "Gleaning" else state.gleanLabel, style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent)
+        }
+        if (several) GleanSourceArrow(state, model, enabled)
+    }
+}
+
+/** The Glean button's arrow and its list of sources. Choosing one starts nothing. */
+@Composable
+private fun GleanSourceArrow(state: VoiceScreenState, model: VoiceScreenModel, enabled: Boolean) {
+    val c = Loore.colors
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { model.refreshGleanWaiting() }
+    LaunchedEffect(enabled) { if (!enabled) open = false }
+    val name = state.gleanSources.firstOrNull { it.key == state.gleanSource }?.name.orEmpty()
+    Box(
+        Modifier
+            .width(48.dp)
+            .fillMaxHeight()
+            .clickable(enabled = enabled, role = Role.DropdownList) {
+                open = true
+                model.refreshGleanWaiting()
+            }
+            .semantics { contentDescription = "Glean source: $name" }
+            .testTag("voice.gleanSource"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("▾", style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent, modifier = Modifier.clearAndSetSemantics {})
+        GleanSourceMenu(
+            open, state.gleanSources, state.gleanSource, state.gleanWaiting,
+            onDismiss = { open = false },
+            onChoose = {
+                model.chooseGleanSource(it)
+                open = false
+            },
+        )
     }
 }
 

@@ -13,6 +13,7 @@ import org.loore.core.feature.NodePrefetch
 import org.loore.core.feature.ThreadModel
 import org.loore.core.json.LooreJson
 import org.loore.core.model.AIUsage
+import org.loore.core.model.CurrentUser
 import org.loore.core.model.FirstQuestion
 import org.loore.core.model.FreePeriodState
 import org.loore.core.model.GleanSources
@@ -305,6 +306,45 @@ class VoiceScreenModelTest : StubbedAppTest() {
         )
         app.useForTesting(USER)
         assertEquals("a copied link without Glean", everyday, screen.prompt(fresh))
+    }
+
+    // MARK: The Glean button's source (2026-12-22)
+
+    @Test
+    fun theSourceChosenAtTheGleanButtonIsSavedAndStartsNothing() = test {
+        fun user(source: String) = """{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,
+            "glean_available":true,"glean_enabled":true,"glean_source":"$source",
+            "glean_sources":[{"key":"people","name":"People"},{"key":"news","name":"News"}]}"""
+        app.useForTesting(CurrentUser.from(LooreJson.parseObject(user("people"))))
+        backend.stub { seen ->
+            when (seen.call) {
+                "GET /api/read/sources" -> json(
+                    200,
+                    """{"sources":[{"key":"people","name":"People","waiting":"1,240 tweets, last day"},
+                        {"key":"news","name":"News","waiting":""}],"selected":"people"}""",
+                )
+                "PUT /api/dashboard/user" -> json(200, """{"user":${user("news")}}""")
+                else -> json(404, "{}")
+            }
+        }
+        val screen = model(parentId = 12, glean = true)
+        assertEquals("Glean: People", screen.gleanLabel)
+        assertNull(screen.gleanWaiting.value)
+        screen.refreshGleanWaiting()
+        screen.refreshGleanWaiting()
+        assertTrue(eventually { screen.gleanWaiting.value != null })
+        assertEquals("one request at a time", listOf("GET /api/read/sources"), calls)
+        assertEquals("no line, no entry", mapOf("people" to "1,240 tweets, last day"), screen.gleanWaiting.value)
+
+        screen.chooseGleanSource("people")
+        screen.chooseGleanSource("world_risks")
+        assertEquals("the chosen one, or one not offered: nothing", 1, calls.size)
+        screen.chooseGleanSource("news")
+        assertEquals("Glean: News", screen.gleanLabel)
+        assertTrue(eventually { body("PUT /api/dashboard/user") != null })
+        assertEquals("""{"glean_source":"news"}""", body("PUT /api/dashboard/user").toString())
+        assertTrue("choosing starts no glean", voiceBackend.log.none { it.startsWith("glean") })
+        assertTrue(calls.none { it.startsWith("POST") })
     }
 
     @Test
