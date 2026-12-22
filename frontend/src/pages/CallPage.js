@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { FaMicrophone, FaMicrophoneSlash } from 'react-icons/fa';
+import EcgAnimation from '../components/EcgAnimation';
 import { useOptionalAudio } from '../contexts/AudioContext';
 import { useUser } from '../contexts/UserContext';
 import { useCall } from '../hooks/useCall';
@@ -34,8 +36,23 @@ const EXPLANATIONS = {
 
 // How many characters of a long entry are shown: about six lines.
 const SHOWN = 280;
+// A sentence of Loore's longer than this is set smaller, so that it is seen
+// whole. It appears at once; the person's words grow and keep their size.
+const LONG_SENTENCE = 180;
 
 const threadPath = (node) => (node ? `/node/${node}` : null);
+
+const STARTING_TEXT = 'Starting. Your browser may ask for the microphone.';
+
+// The Voice page's round button, with its name under it.
+function Round({ name, children, ...button }) {
+  return (
+    <button type="button" className="call-round" {...button}>
+      <span className="call-ring">{children}</span>
+      <span className="call-name">{name}</span>
+    </button>
+  );
+}
 
 function Before({ call, onStart, question }) {
   const { problem, phase } = call;
@@ -44,26 +61,35 @@ function Before({ call, onStart, question }) {
     <>
       <div className="call-words">
         <h1 className="call-title">{problem ? "The call hasn't started" : question}</h1>
+      </div>
+      <div className="call-sound">
+        <EcgAnimation active={starting} dim={!starting} showScanline={false} />
+      </div>
+      <div className="call-below">
         {problem ? (
-          <p role="alert" className="call-text">{problem.message}</p>
-        ) : (
           <div className="call-text">
-            <p>Speak as you would on the phone. When you pause, Loore answers aloud.</p>
-            <p>You can speak over it at any time: it stops and listens.</p>
-            <p>Headphones work best. What you both say is saved as a thread.</p>
+            <p role="alert">{problem.message}</p>
+            {problem.code === AI_USAGE_NONE_CODE && (
+              <p><Link to="/account#ai-usage" className="call-link">Account settings</Link></p>
+            )}
+          </div>
+        ) : (
+          <div className="call-text call-first">
+            <div className="call-explained">
+              <p>Speak as you would on the phone. When you pause, Loore answers aloud.</p>
+              <p>You can speak over it at any time: it stops and listens.</p>
+              <p>Headphones work best. What you both say is saved as a thread.</p>
+            </div>
+            <p role="status">{starting ? STARTING_TEXT : ''}</p>
           </div>
         )}
-        {problem && problem.code === AI_USAGE_NONE_CODE && (
-          <Link to="/account#ai-usage" className="call-link">Account settings</Link>
-        )}
-      </div>
-      <div className="call-foot">
-        <span role="status" className="call-state">
-          {starting ? 'Starting. Your browser may ask for the microphone.' : ''}
-        </span>
-        <button type="button" className="call-button call-start" onClick={onStart} disabled={starting}>
-          Start the call
-        </button>
+        <div className="call-foot">
+          <Round name="Start the call" onClick={onStart} disabled={starting}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="8" />
+            </svg>
+          </Round>
+        </div>
       </div>
     </>
   );
@@ -91,25 +117,34 @@ function Live({
           </p>
         )}
         {!words && loore && (
-          <p className="call-said" data-who="loore" data-now={state === 'speaking'}>
+          <p key={loore} className="call-said" data-who="loore" data-now={state === 'speaking'}
+            data-long={loore.length > LONG_SENTENCE}>
             <span className="sr-only">Loore: </span>{tailOf(loore, 2 * SHOWN)}
           </p>
         )}
         {explanation && <p role="alert" className="call-text">{explanation}</p>}
       </div>
-      <div className="call-foot">
-        <span className="call-state" data-state={state} aria-hidden="true">{STATES[state]}</span>
+      <div className="call-sound"><CallLine wave={call.wave} state={state} /></div>
+      <div className="call-below">
+        <p className="call-state" aria-hidden="true">{STATES[state]}</p>
         <span role="status" className="sr-only">{aloud.current}</span>
-        {blocked ? (
-          <button type="button" className="call-button" onClick={onAskAgain} disabled={ending}>
-            Try again
-          </button>
-        ) : (
-          <button type="button" className="call-button" onClick={() => onMute(!muted)} disabled={ending}>
-            {muted ? 'Unmute' : 'Mute'}
-          </button>
-        )}
-        <button type="button" className="call-button" onClick={onEnd} disabled={ending}>End</button>
+        <div className="call-foot">
+          {blocked ? (
+            <Round key="again" name="Try again" onClick={onAskAgain} disabled={ending}>
+              <FaMicrophone aria-hidden="true" />
+            </Round>
+          ) : (
+            <Round key="mute" name={muted ? 'Unmute' : 'Mute'} onClick={() => onMute(!muted)}
+              disabled={ending} data-quiet={!muted}>
+              {muted ? <FaMicrophoneSlash aria-hidden="true" /> : <FaMicrophone aria-hidden="true" />}
+            </Round>
+          )}
+          <Round name="End" onClick={onEnd} disabled={ending}>
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="3" width="14" height="14" rx="2" />
+            </svg>
+          </Round>
+        </div>
       </div>
     </>
   );
@@ -129,6 +164,11 @@ function Over({ call, onStart }) {
     <>
       <div className="call-words">
         <h1 className="call-title">The call is over</h1>
+      </div>
+      <div className="call-sound">
+        <EcgAnimation active={false} dim showScanline={false} />
+      </div>
+      <div className="call-below">
         <div className="call-text" role="status">
           {why && <p>{why}</p>}
           {unsaved !== null && (
@@ -142,21 +182,23 @@ function Over({ call, onStart }) {
           {unsaved && <p className="call-unsaved">{unsaved}</p>}
           {unsaved === null && node && <p>What you both said is in the thread.</p>}
         </div>
-      </div>
-      <div className="call-foot">
-        <span className="call-state" />
-        {thread && <Link to={threadPath(thread)} className="call-button">Open the thread</Link>}
-        {!trying && (
-          <button type="button" className="call-button" onClick={onStart}>Start again</button>
-        )}
+        <div className="call-foot">
+          {thread && <Link to={threadPath(thread)} className="call-button">Open the thread</Link>}
+          {!trying && (
+            <button type="button" className={thread ? 'call-link' : 'call-button'} onClick={onStart}>
+              Start again
+            </button>
+          )}
+        </div>
       </div>
     </>
   );
 }
 
 // A live call with Loore: /call, or /call?node=<id> to go on in a thread.
-// One line is the sound itself, under it the words; everything else is
-// quiet. The rules of the conversation are in call/engine.js.
+// The look is the Voice page's; where its pulse and its bars are drawn, one
+// line is the sound itself. What is said stands above it, what the call does
+// and its buttons below. The rules of the conversation are in call/engine.js.
 function Call({ nodeId }) {
   const navigate = useNavigate();
   const { user, markHasOwnEntries } = useUser();
@@ -191,7 +233,6 @@ function Call({ nodeId }) {
 
   return (
     <div className="call" data-phase={call.phase}>
-      <CallLine wave={call.wave} />
       {(call.phase === 'before' || call.phase === 'starting') && (
         <Before call={call} question={question} onStart={() => begin()} />
       )}
