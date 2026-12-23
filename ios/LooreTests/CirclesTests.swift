@@ -962,7 +962,8 @@ final class CirclesFormTests: StubbedAppTestCase {
 
     func testTheTickIsOffAndIsSentWhenSet() async {
         StubURLProtocol.install(threadOnlyEdit(saved: false))
-        let model = editForm()
+        let (model, _) = form(NodeFormConfig(edit: .init(nodeId: 9, initialContent: "same", initialPrivacy: .circles,
+                                                         initialAIUsage: .chat, hasChildren: true)))
         await model.start()
         XCTAssertFalse(model.audience.readsOnlyThread)
         await waitForSentence(model)
@@ -970,11 +971,11 @@ final class CirclesFormTests: StubbedAppTestCase {
         await model.submit()
         XCTAssertNotNil(body(of: "PUT /api/nodes/9"))
         XCTAssertNil(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"])
-        // Setting it alone is a change of the audience.
-        XCTAssertFalse(model.audience.changed)
+        // The tick is the thread's: set alone, it asks nothing about the replies.
         model.audience.readsOnlyThread = true
-        XCTAssertTrue(model.audience.changed)
+        XCTAssertFalse(model.audience.changed)
         await model.submit()
+        XCTAssertNil(model.dialog)
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"] as? Bool, true)
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_usernames"] as? [String], ["ben"])
     }
@@ -984,10 +985,8 @@ final class CirclesFormTests: StubbedAppTestCase {
         let model = editForm()
         await model.start()
         XCTAssertTrue(model.audience.readsOnlyThread)
-        XCTAssertFalse(model.audience.changed)
         await waitForSentence(model)
         model.audience.readsOnlyThread = false
-        XCTAssertTrue(model.audience.changed)
         await model.submit()
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"] as? Bool, false)
     }

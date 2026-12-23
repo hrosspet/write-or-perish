@@ -557,6 +557,30 @@ def _leave_answer(author, entry, plan):
     return {"author": author.username, "closes": plan.closes}
 
 
+@circles_bp.route("/line-on-home", methods=["GET"])
+@login_required
+def line_on_home():
+    """The one line Home shows when somebody wrote in a thread of two, or
+    null (thread_of_two.line_on_home)."""
+    from backend.utils.thread_of_two import line_on_home as line
+    return jsonify({"line": line(current_user.id)}), 200
+
+
+@circles_bp.route("/threads/<int:entry_id>/tells", methods=["PUT"])
+@login_required
+def set_thread_tells(entry_id):
+    """Turn the line on Home on or off for one thread of two, for the
+    user alone. The same 404 for every entry that isn't one of theirs."""
+    from backend.utils.thread_of_two import set_tells
+    on = (request.get_json(silent=True) or {}).get("on")
+    if not isinstance(on, bool):
+        return jsonify({"error": "on must be true or false"}), 400
+    if not set_tells(entry_id, current_user.id, on):
+        return jsonify({"error": "Not found"}), 404
+    db.session.commit()
+    return jsonify({"tells": on}), 200
+
+
 @circles_bp.route("/leave/preview", methods=["POST"])
 @login_required
 def leave_preview():

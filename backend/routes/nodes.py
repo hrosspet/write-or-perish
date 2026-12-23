@@ -2186,6 +2186,10 @@ def get_node(node_id):
     if focal.get("read_reply"):
         from backend.utils.ca_feed import mark_read_reply_opened
         mark_read_reply_opened(node, current_user.id)
+    # A thread of two is on the screen: Home has no line about what the
+    # other person wrote there until now. It commits too.
+    from backend.utils.thread_of_two import mark_opened
+    mark_opened(node, current_user.id)
     return jsonify(node_data), 200
 
 # Resolve {quote:ID} placeholders in a node's content for frontend rendering.
