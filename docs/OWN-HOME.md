@@ -48,6 +48,7 @@ The page talks to Loore through a fixed list (`frontend/src/ownHome/bridge.js`).
 - It reads only what its first line names and the person agreed to, and only entries it was given in the list of the last ones.
 - It does something only within five seconds of a real press, one thing per press. A page can't switch the microphone on by itself, and Back or a reload doesn't either.
 - A question is put above a recording only if it stands in the page's code word for word. Otherwise a page could make a question out of an entry marked None, and the question goes to a model.
+- An intention's text comes without its first sentence when that only repeats the title.
 - What it keeps may not hold six words in a row of what it was given to read. An entry would otherwise live on there after it was deleted.
 - Publishing, sharing, deleting, privacy, AI usage and spending are not on the list. Anything not on the list is refused.
 
@@ -69,7 +70,7 @@ Result of 23 December 2026, Chrome 159, and the same pages in WebKit (`webkit.sw
 | **As built** | **nothing, no name** | **nothing** |
 | As built, a script that imports | nothing: it isn't run | nothing |
 | The script, with only the policy left | nothing | nothing |
-| No policy, only the missing names and the list of elements | nothing | nothing (measured before the check for `import(`, which was the one way out) |
+| No policy, only the missing names and the list of elements | nothing | 1, `import()` of an address, measured before the check for it was added |
 | What is drawn, with only the policy left | 2 connections (`prerender`, `preconnect`) and 2 looked-up names | 1 connection |
 | The same, and no `frame-src` on Loore's page | the frame leads itself away as well (`meta refresh`) | the same |
 
