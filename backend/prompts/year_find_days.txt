@@ -1,0 +1,12 @@
+This is part {part} of {parts} of the entries. In the course of the year the person wished for this:
+
+{wishes}
+
+Go through every entry of this part, one by one, and choose the entries somebody should read who wants to know what came of these wishes:
+ - an entry that says what came of one of them, or that it was given up, or that nothing happened;
+ - an entry in which something of it was true for once, also in part, by accident, or only for a moment, also when the entry is about something else and the person says nothing about the wish. For this, think for each wish what would be true in the world if it had come about, and look at the plain facts in every sentence;
+ - an entry in which the reason why it did not come about is written down in passing.
+The short entries matter as much as the long ones. When you are not sure, take it. At most {max_days}, the most telling first.
+
+Answer with one JSON object and nothing else:
+{"days": [{"entry": 90, "wish": 2}]}

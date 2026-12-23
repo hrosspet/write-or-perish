@@ -6409,6 +6409,18 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     notes.append(news_note)
                 if is_agentic and in_others_thread:
                     notes.append(OTHERS_THREAD_NOTE)
+                if is_agentic and not in_others_thread:
+                    # A session that goes on from the person's year
+                    # (YEAR_V1): the year as their page shows it now, and
+                    # what the session is for. With the turn's notes, made
+                    # at every turn, so a quote is gone from here as soon
+                    # as its entry is.
+                    from backend.utils.year_page import session_note
+                    year_note = session_note(
+                        User.query.get(user_id),
+                        node_chain[0] if node_chain else None)
+                    if year_note:
+                        notes.append(year_note)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:

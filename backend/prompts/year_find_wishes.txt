@@ -1,0 +1,7 @@
+This is part {part} of {parts} of the entries. Somebody else will write about the year later and can read only a small part of it, so you choose. Go through every entry of this part.
+
+"wishes": every sentence in which the person sets out to do something or wishes for something that takes longer than a day: a resolution, a plan, "I want to", "from now on I", also a small one. Copy the sentence word for word. At most {max_wishes}, those that seem to matter most to them.
+"returning": persons, things or questions that are not settled and that come up in several entries: a name of two to five words, and the numbers of the entries. At most eight.
+
+Answer with one JSON object and nothing else:
+{"wishes": [{"entry": 3, "words": "..."}], "returning": [{"name": "...", "entries": [3, 17]}]}

@@ -32,6 +32,7 @@ from backend.utils.own_tweets import offered_handle as own_tweets_offered_handle
 from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
+from backend.utils.year_page import user_fields as year_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.news_glean import news_glean_available
@@ -198,6 +199,9 @@ def _serialize_current_user():
         # no key while it is off): null, or its state, days, start, end,
         # whether it ends soon, and the price the web dialog names.
         **free_period_user_fields(current_user),
+        # Your year (YEAR_V1; no key while it is off): the menu's item, and
+        # Home's line between 26 December and 15 January.
+        **year_user_fields(current_user),
         # Both providers for background tasks (#599): the user's answer
         # (null: never answered), the provider a no keeps them to, and
         # where the client asks now (profile_providers.both_providers_ask).

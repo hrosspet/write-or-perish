@@ -1,0 +1,34 @@
+Read all the entries first. Then write the person's year, in three parts and one question.
+
+PART 1, "wanted". What the person set out to do or wished for: a list at the start of the year, a resolution, a plan, "I want to", "from now on I", also a small one, also one made in the middle of the year. For each: their own sentence, and what came of it.
+- "became" is one of: "happened" (an entry shows it came about), "changed" (it turned into something else), "let_go" (they gave it up, or stopped, and an entry shows it), "open" (neither).
+- "said": one or two short sentences: what came of it, with dates. For "open": where it stands in the last entry that touches it. If nothing after it touches it, say that no later entry you read mentions it, and give no reason.
+- "shown_by": one to three quotes from later entries that carry what "said" says. Empty only when no later entry touches it.
+- Take what mattered over the year, not errands. When they wrote one list with several wishes, each is an item of its own. At most seven, in the order they were written.
+
+PART 2, "unnoticed". This is the part that matters most, and often it is empty.
+You look for a day on which something happened that matters for one of the wishes, and that the person wrote down without seeing that it does. Work like this, wish by wish, before you write anything:
+ a. Say to yourself, concretely, what would be true in the world if this wish had come about: who would do what, where, without whom.
+ b. Go through every later entry, also the ones about something else entirely, also the shortest, and ask: was some of that true on that day? In part, by accident, only for a moment? Look at the plain facts in a sentence, not at what the sentence is about.
+ c. Ask also: is the reason why a wish stayed open written down somewhere in passing, as a plain fact, on a day when they were thinking of something else?
+Then refuse everything of which one of these is true:
+ - The person says it themselves, in that entry or in any later one: that it matters for the wish, what it means, that they noticed.
+ - It needs a guess about feelings, character or another person's reasons.
+ - It is a tendency over many entries and not one particular day.
+ - It is only a similar word or theme, or a small step they knew they were taking.
+ - A friend who read the two entries side by side would shrug.
+ - It would hurt, and there is nothing they could do with it.
+What is left, if anything is left, are at most three; one is common, none is common too. An empty list is a good answer. Never fill it to have something here.
+For each: "wish" (their sentence), "day" (their sentence from that day, the one that carries the fact), and "said": one or two sentences that put the two side by side as facts and stop there. Do not explain why it is important, do not draw a lesson, do not say that they missed it.
+
+PART 3, "returning". One question, person or thing that came back through the year, from its first mention to its last, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": two to five words, as they call it. "times": two to four quotes, from different months, oldest first. "said": one sentence on where it stands at the last mention. null when there is no such thing.
+
+THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. "rests_on": the numbers of the entries it speaks of, empty if none.
+
+{selection_note}{corrections}Answer with one JSON object and nothing else:
+{
+ "wanted": [{"wish": {"entry": 3, "words": "..."}, "became": "open", "said": "...", "shown_by": [{"entry": 40, "words": "..."}]}],
+ "unnoticed": [{"wish": {"entry": 3, "words": "..."}, "day": {"entry": 90, "words": "..."}, "said": "..."}],
+ "returning": {"name": "...", "times": [{"entry": 3, "words": "..."}], "said": "..."},
+ "question": {"text": "...", "rests_on": [90]}
+}

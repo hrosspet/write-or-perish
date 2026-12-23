@@ -1,0 +1,120 @@
+"""Your year (YEAR_V1, A.232): one making of somebody's year, in the
+background (utils/year_making; docs/YOUR-YEAR.md).
+
+Only the person starts it (routes/year.py). It ends as a saved year, or as
+a row that says why it stopped, and is never started again by itself: a
+message delivered twice finds the row past "waiting" and does nothing."""
+import logging
+from datetime import datetime
+
+from backend.celery_app import celery, flask_app
+from backend.extensions import db
+from backend.models import User, YearReview
+
+logger = logging.getLogger(__name__)
+
+
+def _stop(row_id, code):
+    db.session.rollback()
+    row = db.session.get(YearReview, row_id)
+    if row is not None and row.state in ("waiting", "running"):
+        row.state, row.step, row.error = "failed", None, code
+        db.session.commit()
+
+
+def _refusal(user):
+    """Why no (further) request may be made for *user* now, or None."""
+    from backend.utils.hidden_rows import account_on_hold
+    from backend.utils.privacy import account_allows_ai
+    from backend.utils.spend import user_is_capped
+    from backend.utils.subscriptions import ai_replies_allowed
+    if account_on_hold(user.id):
+        return "changed"
+    if not account_allows_ai(user):
+        return "ai_off"
+    if not ai_replies_allowed(user):
+        return "no_access"
+    if user_is_capped(user):
+        return "capped"
+    return None
+
+
+def _run(row):
+    from backend.utils import year_entries as ye
+    from backend.utils import year_making as ym
+    from backend.utils import year_page as yp
+    from backend.utils.privacy import X_API_INPUT, X_API_PROVENANCES
+    row_id, user_id, year = row.id, row.user_id, row.year
+
+    def may_go_on():
+        user = db.session.get(User, user_id, populate_existing=True)
+        code = "stopped" if user is None else _refusal(user)
+        if code is None and making is not None and ym.provider_of(
+                ym.models_for(user)[0]) != making.provider:
+            # The person chose a model of another provider meanwhile: what
+            # is not sent yet does not go to the one before.
+            code = "stopped"
+        if code is not None:
+            raise ym.YearFailed(code)
+
+    def on_step(step):
+        YearReview.query.filter_by(id=row_id).update({"step": step})
+        db.session.commit()
+
+    making = None
+    may_go_on()
+    user = db.session.get(User, user_id)
+    read_at = datetime.utcnow()
+    entries = ye.collect(user, year)
+    if len(entries) < ye.MIN_ENTRIES:
+        raise ym.YearFailed("too_little")
+    making = ym.Making(user, year, on_step=on_step, may_go_on=may_go_on)
+    before = yp.latest_done(user_id, year)
+    earlier = yp.content_of(before)["passages"] if before else []
+    data = ym.write_year(
+        making, entries, earlier=earlier,
+        is_alive=yp.whole_now(user, ym.corrected(earlier)))
+    row = db.session.get(YearReview, row_id, populate_existing=True)
+    user = db.session.get(User, user_id, populate_existing=True)
+    if row is None or user is None or row.state != "running":
+        return "gone"
+    row.model_id = making.chat
+    row.ai_usage = user.default_ai_usage
+    if any(e.provenance in X_API_PROVENANCES for e in entries):
+        row.unlicensed_input = X_API_INPUT
+    yp.finish(row, user, data, read_at)
+    return "done"
+
+
+@celery.task(name="backend.tasks.year.make_year")
+def make_year(row_id):
+    from backend.utils import run_locks, soft_limit
+    from backend.utils import year_page as yp
+    from backend.utils.year_making import YearFailed
+    with flask_app.app_context():
+        row = db.session.get(YearReview, row_id)
+        if row is None or row.state != "waiting":
+            return "nothing to do"
+        lock = run_locks.RunLock(
+            yp.RUN_KEY.format(user_id=row.user_id), f"year-{row_id}",
+            yp.RUN_TTL)
+        if not lock.acquire():
+            _stop(row_id, "stopped")
+            return "running elsewhere"
+        try:
+            with run_locks.heartbeat(lock, yp.RUN_BEAT_EVERY):
+                row.state, row.step = "running", "reading"
+                db.session.commit()
+                return _run(row)
+        except YearFailed as e:
+            _stop(row_id, e.code)
+            logger.info("Year %s stopped: %s", row_id, e.code)
+            return e.code
+        except Exception as e:  # noqa: BLE001 - the page says it stopped
+            from backend.utils.error_privacy import describe_exception
+            _stop(row_id, "stopped")
+            soft_limit.reraise(e)
+            logger.error("Year %s failed: %s", row_id, describe_exception(e))
+            raise
+        finally:
+            lock.release()
