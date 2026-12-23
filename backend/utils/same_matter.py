@@ -33,6 +33,9 @@ from backend.utils.encryption import prefetch_deks
 from backend.utils.privacy import (
     AI_ALLOWED, account_allows_ai, withheld_prefill_clauses)
 from backend.utils.profile_providers import kept_from_embeddings
+from backend.utils.public_html import plain_excerpt
+from backend.utils.quotes import (
+    EXT_QUOTE_PLACEHOLDER_PATTERN, QUOTE_PLACEHOLDER_PATTERN)
 from backend.utils.thread_tree import subtree_rows, subtree_walk
 from backend.utils.timefmt import iso_utc
 
@@ -120,11 +123,11 @@ def _readable(user_id):
 
 
 def find(node, user):
-    """{"entries": [ids], "replies": [ids], "more": bool} of the person's
-    entries and Loore's replies that seem to be about the same as *node*,
-    the nearest first. The caller has checked that *node* is the person's
-    and taken back."""
-    nothing = {"entries": [], "replies": [], "more": False}
+    """{"ids": [...], "replies": how many of them are Loore's, "more": bool}
+    of the person's entries and Loore's replies that seem to be about the
+    same as *node*, the nearest first. The caller has checked that *node* is
+    the person's and taken back."""
+    nothing = {"ids": [], "replies": 0, "more": False}
     if not worth_asking(user):
         return nothing
     below = _below(node, user.id)
@@ -159,8 +162,8 @@ def find(node, user):
     rows.sort(key=lambda r: (-best[r.id], r.id))
     shown = rows[:MAX_SHOWN]
     return {
-        "entries": [r.id for r in shown if r.user_id == user.id],
-        "replies": [r.id for r in shown if r.user_id != user.id],
+        "ids": [r.id for r in shown],
+        "replies": sum(r.user_id != user.id for r in shown),
         "more": len(rows) > MAX_SHOWN,
     }
 
@@ -169,6 +172,8 @@ def find(node, user):
 
 _WORD = re.compile(r"[^\W\d_]{4,}|\d{2,}")
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+_QUOTE = re.compile(
+    f"{QUOTE_PLACEHOLDER_PATTERN}|{EXT_QUOTE_PLACEHOLDER_PATTERN}")
 
 
 _ENDING = re.compile(r"(?<=.{4})(?:es|en|s|e|n)$")
@@ -180,12 +185,19 @@ def _stems(text):
     return {_ENDING.sub("", word)[:6] for word in _WORD.findall(text.lower())}
 
 
+def _plain(text):
+    """*text* without its formatting and quotes, line by line."""
+    lines = (plain_excerpt(line, limit=len(line) + 1)
+             for line in _QUOTE.sub("", text or "").splitlines())
+    return "\n".join(line for line in lines if line)
+
+
 def passage(text, taken_back):
     """(passage, cut before, cut after): *text* whole when it is short, else
     the sentences that share the most words with the texts in *taken_back*;
     a word counts less the more sentences of *text* have it. The beginning
     when none is shared."""
-    text = (text or "").strip()
+    text = _plain(text)
     if len(text) <= PASSAGE_CHARS:
         return text, False, False
     sentences = [s for s in _SENTENCE_END.split(text) if s.strip()]

@@ -49,6 +49,8 @@ import AccountDeletedPage from "./pages/AccountDeletedPage";
 import AccountRestorePage from "./pages/AccountRestorePage";
 import PreparedAccountPage from "./pages/PreparedAccountPage";
 import ArtifactsPage from "./pages/ArtifactsPage";
+import SameMatterPage from "./pages/SameMatterPage";
+import { SAME_MATTER_PATH } from "./utils/sameMatter";
 import SharePage from "./pages/SharePage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
@@ -530,6 +532,8 @@ function App() {
               ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
+          {/* The entries named after one was taken back (A.243). */}
+          <Route path={SAME_MATTER_PATH} element={<ProtectedRoute><SameMatterPage /></ProtectedRoute>} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays
               on it; the bare /admin shows the default tab (AdminPanel). */}
           <Route path="/admin/:tab?" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />

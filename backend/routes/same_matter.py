@@ -2,8 +2,8 @@
 or set to AI usage None (A.243, SPEAKS_OF_IT_V1; both routes answer 404 while
 it is off; see utils/same_matter).
 
-GET  /api/same-matter/<id>        {"entries": [ids], "replies": [ids],
-                                   "more": bool}
+GET  /api/same-matter/<id>        {"ids": [...], "replies": how many of
+                                   them are Loore's, "more": bool}
 POST /api/same-matter/<id>/look   {"ids": [...]} -> {"items": [...],
                                    "pages": [...]}
 

@@ -104,7 +104,7 @@ def _take_back(app, user, node, **params):
     return answer.get_json()
 
 
-NOTHING = {"entries": [], "replies": [], "more": False}
+NOTHING = {"ids": [], "replies": 0, "more": False}
 
 
 def test_the_nearest_stand_first_and_only_the_persons_own(app, nes):
@@ -114,17 +114,18 @@ def test_the_nearest_stand_first_and_only_the_persons_own(app, nes):
     _entry(_user("somebody"), "my own loan", LOAN)
     loan = _entry(nes, "I have not told dad about the loan", LOAN)
     assert _take_back(app, nes, loan) == {
-        "entries": [nearer.id, near.id], "replies": [], "more": False}
+        "ids": [nearer.id, near.id], "replies": 0, "more": False}
 
 
 def test_loores_replies_are_named_apart_and_not_under_a_found_entry(app, nes):
     found = _entry(nes, "the 18,000 again", NEAR)
     _entry(nes, "You owe 18,000.", LOAN, parent=found, loore=True)
     alone = _entry(nes, "dentist", OTHER)
-    reply = _entry(nes, "And the loan?", NEAR, parent=alone, loore=True)
+    reply = _entry(nes, "And the loan?", [0.75, 0.66, 0.0], parent=alone,
+                   loore=True)
     loan = _entry(nes, "the loan", LOAN)
     assert _take_back(app, nes, loan) == {
-        "entries": [found.id], "replies": [reply.id], "more": False}
+        "ids": [found.id, reply.id], "replies": 1, "more": False}
 
 
 def test_what_loore_no_longer_reads_is_not_named(app, nes):
@@ -149,8 +150,7 @@ def test_what_goes_along_and_what_stands_below_does_not_count(app, nes):
     loan = _entry(nes, "the loan", LOAN)
     _entry(nes, "Does he know?", LOAN, parent=loan, loore=True)
     found = _take_back(app, nes, loan, delete_descendants="true")
-    assert not {loan.id, loan.id + 1} & set(
-        found["entries"] + found["replies"])
+    assert not {loan.id, loan.id + 1} & set(found["ids"])
 
 
 def test_a_whole_thread_is_compared_by_what_the_person_wrote_in_it(app, nes):
@@ -161,14 +161,14 @@ def test_a_whole_thread_is_compared_by_what_the_person_wrote_in_it(app, nes):
     # Loore's words about another matter lead nowhere.
     _entry(nes, "How was the perm?", OTHER, parent=first, loore=True)
     found = _take_back(app, nes, root, delete_descendants="true")
-    assert found == {"entries": [elsewhere.id], "replies": [], "more": False}
+    assert found == {"ids": [elsewhere.id], "replies": 0, "more": False}
 
 
 def test_a_reply_of_loores_that_was_chosen_itself_is_compared(app, nes):
     elsewhere = _entry(nes, "dad and the loan", NEAR)
     entry = _entry(nes, "dentist", OTHER)
     reply = _entry(nes, "And the loan?", LOAN, parent=entry, loore=True)
-    assert _take_back(app, nes, reply)["entries"] == [elsewhere.id]
+    assert _take_back(app, nes, reply)["ids"] == [elsewhere.id]
 
 
 def test_after_ai_usage_none_with_its_replies(app, nes):
@@ -182,7 +182,7 @@ def test_after_ai_usage_none_with_its_replies(app, nes):
     assert answer["ask_same_matter"] is True
     assert _db.session.get(Node, below.id).ai_usage == "none"
     assert client.get(f"/api/same-matter/{root.id}").get_json() == {
-        "entries": [elsewhere.id], "replies": [], "more": False}
+        "ids": [elsewhere.id], "replies": 0, "more": False}
 
 
 def test_only_a_step_back_is_answered(app, nes):
@@ -254,7 +254,7 @@ def test_more_than_the_list_holds(app, nes):
     for _ in range(same_matter.MAX_SHOWN + 1):
         _entry(nes, "the loan again", NEAR)
     found = _take_back(app, nes, _entry(nes, "the loan", LOAN))
-    assert len(found["entries"]) == same_matter.MAX_SHOWN
+    assert len(found["ids"]) == same_matter.MAX_SHOWN
     assert found["more"] is True
 
 
@@ -331,6 +331,9 @@ def test_passages():
     text, before, after = passage(
         " ".join([*long, "Two loans now."]), ["the perm and the loan"])
     assert text.endswith("Two loans now.") and (before, after) == (True, False)
+    # Without the formatting; lines stay lines.
+    assert passage("# Loan\n\n- **18,000**\n{quote:12}\n[dad](/node/3)", [])[0] \
+        == "Loan\n18,000\ndad"
     # One sentence without an end.
     text, before, after = passage("word " * 200, [])
     assert len(text) <= same_matter.PASSAGE_CHARS and after and not before
