@@ -18,7 +18,9 @@ import { useToast } from '../contexts/ToastContext';
  * @param {Function} onRecordingStart - Called when recording starts (before streaming init)
  * @param {Function} onTranscriptUpdate - Called with updated transcript text
  * @param {Function} onComplete - Called when recording and transcription is complete
- * @param {Function} onError - Called on errors
+ * @param {Function} onError - Called on errors, also on one of a single part while the recording goes on
+ * @param {Function} onStateChange - Called with the recorder's state: 'idle', 'initializing', 'recording',
+ *   'finalizing', 'complete' or 'error'
  * @param {boolean} disabled - Whether the button is disabled
  */
 export default function StreamingMicButton({
@@ -29,6 +31,7 @@ export default function StreamingMicButton({
   onTranscriptUpdate = null,
   onComplete = null,
   onError = null,
+  onStateChange = null,
   disabled = false,
   disabledReason = '',
 }) {
@@ -57,6 +60,9 @@ export default function StreamingMicButton({
     onLimitReached: () => stopRef.current?.(),
   });
   stopRef.current = stopStreaming;
+  useEffect(() => {
+    if (onStateChange) onStateChange(sessionState);
+  }, [sessionState, onStateChange]);
 
   // #127: at 59 minutes, say that one recording is turned into text up to
   // two hours (useLongRecordingWarning). Fires once per recording, with a

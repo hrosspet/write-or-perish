@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import DiffRows from "./DiffRows";
-import { ISSUE_PUBLIC_NOTICE } from "./ProposalInline";
+import { issuePublicNotice } from "./ProposalInline";
+import { useUser } from "../contexts/UserContext";
 import { collapseUnchanged, refineWordDiffs } from "../utils/diff";
 
 // Peter, 2026-11-12: in a thread whose history holds text the user didn't
@@ -91,6 +92,7 @@ const buttonStyle = (primary) => ({
 });
 
 function ItemBody({ item }) {
+  const { user } = useUser() || {};
   if (item.tool === "update_artifact") {
     const rows = collapseUnchanged(refineWordDiffs(item.lines || []), 2);
     return (
@@ -122,7 +124,7 @@ function ItemBody({ item }) {
     <>
       {item.stale && <p style={noteStyle}>Already applied or replaced.</p>}
       {item.tool === "apply_github_issue" && !item.stale && (
-        <p style={noteStyle}>{ISSUE_PUBLIC_NOTICE}</p>
+        <p style={noteStyle}>{issuePublicNotice(user)}</p>
       )}
       {item.proposal_text && (
         <div style={{ ...previewStyle, whiteSpace: "pre-wrap", ...noteStyle }}>

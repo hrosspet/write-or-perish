@@ -1696,6 +1696,29 @@ class Config:
     # notifications). Unset = endpoint disabled (returns 503).
     GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET")
 
+    # --- The person who asked tries the fix (docs/FIX-COPIES.md) ---
+    # Default off: every /api/fix-requests route answers 404, nothing is
+    # recorded and no page or menu item shows. On: an issue a person files
+    # from Loore is noted as their request (its GitHub issue carries no
+    # username; `flask fix-requests list` says whose it is), they hear when
+    # a version is ready, try it in a private copy and say whether it works.
+    FIX_REQUESTS_V1 = os.environ.get(
+        "FIX_REQUESTS_V1", "false").lower() in ("1", "true", "yes")
+    # The service that makes the copies (deploy/copies), reached from this
+    # server only, and the secret they share. Unset: no copy can be made,
+    # and no version can be offered.
+    FIX_COPIES_URL = (os.environ.get("FIX_COPIES_URL") or "").rstrip("/")
+    FIX_COPIES_SECRET = os.environ.get("FIX_COPIES_SECRET") or None
+    # Which addresses the page around a copy may show in its frame, as a
+    # Content-Security-Policy source ("https://*.copies.example").
+    FIX_COPIES_FRAME_SRC = (
+        os.environ.get("FIX_COPIES_FRAME_SRC") or "").strip()
+    # Whether a person may bring their own entries into a copy. Off until
+    # somebody who didn't build the copies has tested their walls
+    # (docs/FIX-COPIES.md); a sample person and an empty Loore work without.
+    FIX_COPIES_OWN_ENTRIES = os.environ.get(
+        "FIX_COPIES_OWN_ENTRIES", "false").lower() in ("1", "true", "yes")
+
     # GCP Cloud KMS configuration for content encryption at rest
     # Format: projects/{project}/locations/{location}/keyRings/{keyring}/cryptoKeys/{key}
     GCP_KMS_KEY_NAME = os.environ.get("GCP_KMS_KEY_NAME")

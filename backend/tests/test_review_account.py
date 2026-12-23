@@ -392,6 +392,7 @@ ALLOWED = {
         "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
+        "fix_requests_bp.erase_copy",
     },
     # Its own settings and state (the settings are checked value by value,
     # settings_refusal), answers to Loore's own updates and polls, reading

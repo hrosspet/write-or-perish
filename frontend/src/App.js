@@ -3,6 +3,9 @@ import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 're
 import LandingPage from "./components/LandingPage";
 import Log from "./components/Log";
 import NavBar from "./components/NavBar";
+import RequestsPage from "./pages/RequestsPage";
+import RequestPage from "./pages/RequestPage";
+import TryCopyPage from "./pages/TryCopyPage";
 import NodeFormModal from "./components/NodeFormModal";
 import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
@@ -166,6 +169,17 @@ function RootRoute() {
   return <HomePage />;
 }
 
+// What the person asked for (FIX_REQUESTS_V1): Home while it is off.
+function RequestsRoute({ children }) {
+  const { user } = useUser();
+  if (user && !user.fix_requests_enabled) return <Navigate to="/" replace />;
+  return <ProtectedRoute>{children}</ProtectedRoute>;
+}
+
+// The page a private copy is tried on: Loore's strip and the copy, without
+// the navigation bar or anything of the app around it (TryCopyPage).
+const TRY_PATH = /^\/requests\/\d+\/try\/?$/;
+
 // Where the terms dialog stands while the changelog is asked for before
 // it (A.226): its dimmed backdrop, without the dialog, over everything.
 const BEFORE_TERMS_COVER = {
@@ -218,8 +232,10 @@ function App() {
   // dialog that starts the period instead (useFreePeriodGate).
   const freePeriod = useFreePeriodGate(user, setUser, showTerms);
   const quiet = noSubscription || freePeriod.notStarted;
+  // Nothing of the app comes over a copy that is being tried.
+  const trying = TRY_PATH.test(pathname);
   const [updates, clearUpdates, waitingBeforeTerms] = useSessionUpdates(
-    quiet ? null : user, pathname);
+    quiet || trying ? null : user, pathname);
   // Before the terms (A.226; Peter, 2026-12-21): unread changelog sections
   // first, in place of the terms dialog, which follows however they are
   // closed. Until the ask for them answers, a plain cover stands there
@@ -230,7 +246,7 @@ function App() {
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
-    quiet ? null : user, pathname,
+    quiet || trying ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
 
   // One of the dialogs above is open: a page's dialog that opens by itself
@@ -274,6 +290,19 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </>
+    );
+  }
+
+  // Not while a dialog of the app has to come first (the terms, a free
+  // period not started, no subscription): the request's page shows it.
+  if (trying) {
+    if (showTerms || quiet) {
+      return <Navigate to={pathname.replace(/\/try\/?$/, '')} replace />;
+    }
+    return (
+      <Routes>
+        <Route path="/requests/:id/try" element={<RequestsRoute><TryCopyPage /></RequestsRoute>} />
+      </Routes>
     );
   }
 
@@ -511,6 +540,9 @@ function App() {
           <Route path="/prompts" element={<ProtectedRoute><PromptsPage /></ProtectedRoute>} />
           <Route path="/prompts/:promptKey" element={<ProtectedRoute><PromptDetailPage /></ProtectedRoute>} />
           <Route path="/import" element={<ProtectedRoute><ImportPage /></ProtectedRoute>} />
+          {/* What the person asked for (FIX_REQUESTS_V1). */}
+          <Route path="/requests" element={<RequestsRoute><RequestsPage /></RequestsRoute>} />
+          <Route path="/requests/:id" element={<RequestsRoute><RequestPage /></RequestsRoute>} />
           {/* The Chrome clipper's Connect step (A.175): it asks a signed-out
               person to sign in itself, so no ProtectedRoute. */}
           <Route path="/clipper/connect" element={<ClipperConnectPage />} />
