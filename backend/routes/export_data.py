@@ -3273,6 +3273,8 @@ def iter_user_export(user):
         if not pieces:
             yield NO_THREADS_TEXT
             yield from iter_drafts_part(user)
+            yield from iter_export_part(user)
+            yield from iter_deleted_part(user)
             return
         yield "\n".join(_export_header_lines(user, len(roots))) + "\n"
         for piece in pieces:

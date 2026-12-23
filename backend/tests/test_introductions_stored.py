@@ -183,6 +183,23 @@ def test_the_download_ends_with_them(app, world):
             < text.index("*End of Export*"))
 
 
+def test_the_download_of_an_account_without_entries(app, world):
+    """Nothing written in Loore yet, but a card, introductions and a
+    deleted intention."""
+    from backend.models import User
+    from backend.routes.export_data import NO_THREADS_TEXT, iter_user_export
+    nora = User(username="nora", approved=True, plan="alpha")
+    _db.session.add(nora)
+    _db.session.commit()
+    assert "".join(iter_user_export(nora)) == NO_THREADS_TEXT
+    _stored(nora)
+    text = "".join(iter_user_export(nora))
+    assert text.startswith(NO_THREADS_TEXT)
+    assert f"**Name:** {MARK} name" in text
+    assert (text.index("# Introductions")
+            < text.index("# Intentions you deleted"))
+
+
 def test_delete_all_my_content_and_restore(app, world, stubs):
     _, _, row = _stored(world.alice)
     _stored(world.bob)
