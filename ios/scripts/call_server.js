@@ -38,6 +38,7 @@ const mode = {
   turn: null, // a refusal of a turn: limit
   signedOut: false, // 401 for everything
   aiUsage: 'chat',
+  liveCall: true,
   firstWord: 900, // ms until a reply begins
 };
 const events = [];
@@ -264,7 +265,7 @@ const REFUSALS = {
 };
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../LooreTests/Fixtures/${name}.json`)));
 const me = () => ({
-  ...fixture('dashboard').user, username: user, email: `${user}@example.invalid`, live_call: true,
+  ...fixture('dashboard').user, username: user, email: `${user}@example.invalid`, live_call: mode.liveCall,
   voice_mode_enabled: true, default_ai_usage: mode.aiUsage, has_own_entries: true,
 });
 const secret = () => ({ value: 'secret', url: `ws://127.0.0.1:${port}/transcription`, expires_at: null, model: 'fake' });

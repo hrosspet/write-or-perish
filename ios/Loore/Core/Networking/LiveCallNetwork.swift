@@ -2,15 +2,23 @@ import Foundation
 import UIKit
 import os
 
+/// What the app needs of a call's network beside (`CallController`).
+@MainActor
+protocol CallPhoneNetwork: CallNetwork {
+    /// iOS is closing the app: what is sent now has to be waited for.
+    var appCloses: Bool { get set }
+    func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer
+    func loadSound(_ url: String) async -> CallPlayer.Loaded
+}
+
 /// The live call's network (`CallNetwork`): Loore's server through the app's
 /// own `APIClient`, and the transcription service straight from the phone,
 /// with its own short-lived key and without Loore's cookies.
 @MainActor
-final class LiveCallNetwork: CallNetwork {
+final class LiveCallNetwork: CallPhoneNetwork {
     private let api: APIClient
     /// What is not Loore's server: no cookies, and nothing written to the phone.
     private let outside: URLSession
-    /// iOS is closing the app: what is sent now has to be waited for.
     var appCloses = false
     /// INTRODUCED: iOS gives a closing app about five seconds.
     private static let closingWait = 3.0
@@ -129,7 +137,9 @@ final class LiveCallNetwork: CallNetwork {
             guard (200..<300).contains(http.statusCode) else {
                 return .failed(mayPass: http.statusCode == 408 || http.statusCode == 429 || http.statusCode >= 500)
             }
-            guard let samples = CallSoundFile.samples(data) else { return .failed(mayPass: false) }
+            // Beside the main thread: a long part takes longer than a picture on the screen.
+            let decoded = await Task.detached(priority: .userInitiated) { CallSoundFile.samples(data) }.value
+            guard let samples = decoded else { return .failed(mayPass: false) }
             return .samples(samples)
         } catch {
             return .failed(mayPass: true)

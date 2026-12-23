@@ -19,6 +19,8 @@ final class CallLiveActivity {
     // It says "The call is over" when nothing has come from the app for this long.
     private static let staleAfter = 5.0 * 60
     private static let refreshEvery: UInt64 = 60
+    /// Of the about five seconds a closing app has; the last words take up to three.
+    private static let closingWait = 1.0
 
     private func content(_ state: State) -> ActivityContent<State> {
         ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter))
@@ -65,6 +67,20 @@ final class CallLiveActivity {
         activity = nil
         refreshing?.cancel()
         Task { await current.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    /// iOS closes the app: waited for here, on the main thread, as nothing runs once
+    /// this returns.
+    func endNow() {
+        guard #available(iOS 18.0, *), let current = activity else { return }
+        activity = nil
+        refreshing?.cancel()
+        let isGone = DispatchSemaphore(value: 0)
+        Task.detached {
+            await current.end(nil, dismissalPolicy: .immediate)
+            isGone.signal()
+        }
+        _ = isGone.wait(timeout: .now() + Self.closingWait)
     }
 
     /// Activities a killed app left behind.

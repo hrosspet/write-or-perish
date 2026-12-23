@@ -38,6 +38,9 @@ final class AudioCenter {
     }()
     /// A live call begins: what plays stops, and the lock screen is the call's.
     private func makeRoomForCall() {
+        // An entry whose sound is still loading would begin in the middle of the call.
+        listenTask?.cancel()
+        setLoading(nil)
         if player.isPlaying { player.pause() }
         sounds.stopCue()
         refusalVoice.stop()
@@ -87,6 +90,7 @@ final class AudioCenter {
 
     init() {
         player.willPlay = { [weak self] in self?.prepareSessionForPlayback() }
+        player.mayPlay = { [weak self] in self?.call.isOn != true }
         player.onStateChange = { [weak self] in self?.refreshNowPlaying() }
         player.onDrained = { [weak self] in
             guard let self, self.player.source == .voice else { return }
@@ -168,12 +172,13 @@ final class AudioCenter {
     // MARK: A recording in progress (#438)
 
     /// A Voice turn from its recording to its transcript, a dictation from its
-    /// recording to its transcript, or a chunked upload until its finalize. While
+    /// recording to its transcript, a live call (and its words that are not saved, on
+    /// its screen), or a chunked upload until its finalize. While
     /// one is, the app does not switch to the not-let-in screen (`RootView`): the
     /// server still takes that recording's chunks and finalize when the account
     /// stops being let in, and the screen's going away would stop it.
     var recordingInProgress: Bool {
-        isRecordingSound || call.isOn || uploadsInProgress > 0
+        isRecordingSound || call.needsItsScreen || uploadsInProgress > 0
     }
 
     /// A Voice turn or a dictation is being recorded or sent.

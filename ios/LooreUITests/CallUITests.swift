@@ -63,8 +63,9 @@ final class CallUITests: XCTestCase {
         (try server()["events"] as? [[String: Any]] ?? []).filter { $0["what"] as? String == what }
     }
 
-    private func launch(explained: Bool, route: String = "/voice") throws {
-        try server(["down": false, "start": NSNull(), "turn": NSNull(), "signedOut": false, "aiUsage": "chat"])
+    private func launch(explained: Bool, route: String = "/voice", liveCall: Bool = true) throws {
+        try server(["down": false, "start": NSNull(), "turn": NSNull(), "signedOut": false, "aiUsage": "chat",
+                    "liveCall": liveCall])
         let folder = try XCTUnwrap(value("LOORE_CALL_SOUND"))
         app = XCUIApplication()
         app.launchArguments += ["-LooreEnvironment", "local", "-LooreResetState", "YES", "-LooreSessionCookie", "ines",
@@ -260,6 +261,22 @@ final class CallUITests: XCTestCase {
         try wait("the sign-in screen") { !self.element("call.why").exists }
         pass(1.5)
         snapshot("sign-in")
+    }
+
+    /// A link to a call: its page waits for the button, and without live calls Voice opens.
+    func testALinkToACall() throws {
+        try launch(explained: true, route: "/call?node=501")
+        XCTAssertTrue(element("call.start").waitForExistence(timeout: 20))
+        pass(1)
+        snapshot("link")
+        XCTAssertTrue(try happened("start").isEmpty, "a link starts nothing")
+        app.terminate()
+        try launch(explained: true, route: "/call?node=501", liveCall: false)
+        XCTAssertTrue(element("voice.record").waitForExistence(timeout: 20))
+        pass(1)
+        snapshot("link-without-live-calls")
+        XCTAssertFalse(element("call.start").exists)
+        XCTAssertFalse(element("voice.startCall").exists)
     }
 
     /// The card on the lock screen, and Mute on it (iOS 18).

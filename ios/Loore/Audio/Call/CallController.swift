@@ -11,6 +11,25 @@ struct CallProblem: Error, Equatable {
     var isAccountSettings = false
 }
 
+/// What a call needs of the phone's audio session (`AudioSessionController`).
+/// A seam, as `CallPhoneNetwork`: the tests drive the controller without a phone.
+@MainActor
+protocol CallAudio: AnyObject {
+    var microphone: AVAudioApplication.recordPermission { get }
+    func askForMicrophone() async -> Bool
+    func activateForCall() throws
+    func reactivateForCall(on place: CallPlace) throws
+    func deactivateCall()
+    func apply(_ place: CallPlace)
+    func currentCallPlace() -> CallPlace
+    func callPlaces() -> [CallPlace]
+}
+
+extension AudioSessionController: CallAudio {
+    var microphone: AVAudioApplication.recordPermission { Self.recordPermission }
+    func askForMicrophone() async -> Bool { await Self.requestRecordPermission() }
+}
+
 /// The live call of the app (`docs/LIVE-CALL.md`, "iPhone"): what the web's
 /// `useCall` and `CallPage` do, and what only a phone has: its audio session,
 /// places for the sound, phone calls, the lock screen, another network.
@@ -49,6 +68,8 @@ final class CallController {
 
     /// A call begins, is on, or ends.
     var isOn: Bool { [.starting, .live, .ending].contains(phase) }
+    /// The call is on, or its screen shows words that are nowhere else.
+    var needsItsScreen: Bool { isOn || over?.unsaved != nil }
     /// The sign-in ended with the call: leaving its screen leads to the sign-in.
     var isSignedOut: Bool { signOutWaits != nil }
     /// iOS asks whether Loore may use the microphone.
@@ -63,21 +84,28 @@ final class CallController {
     @ObservationIgnored var willStart: () -> Void = {}
     @ObservationIgnored var didEnd: (_ node: Int?) -> Void = { _ in }
 
-    @ObservationIgnored private let audio: AudioSessionController
+    @ObservationIgnored private let audio: CallAudio
     @ObservationIgnored private let api: () -> APIClient
     /// Debug builds: files instead of the microphone and the loudspeaker.
     @ObservationIgnored private let debugFolder: URL?
-    @ObservationIgnored private let time: CallTime = RealCallTime()
+    @ObservationIgnored private let time: CallTime
+    @ObservationIgnored private let makeNetwork: @MainActor (APIClient) -> CallPhoneNetwork
+    @ObservationIgnored private let makePhoneSound: @MainActor (CallTime) -> CallSound
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "call")
     @ObservationIgnored private let liveActivity = CallLiveActivity()
-    @ObservationIgnored private let lastWords = CallBackgroundTime()
+    @ObservationIgnored private var lastWords = CallBackgroundTime()
 
     @ObservationIgnored private var session: CallSession?
+    /// Calls whose screen is gone while their last words are on the way.
+    @ObservationIgnored private var leaving: [(session: CallSession, network: CallPhoneNetwork?)] = []
     @ObservationIgnored private var sound: CallSound?
-    @ObservationIgnored private var network: LiveCallNetwork?
+    @ObservationIgnored private var network: CallPhoneNetwork?
     /// Counted up with every start and every end: what an old start still brings is ignored.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var pressedAt: Date?
+    /// When another app took the sound, and what ends the call after too long.
+    @ObservationIgnored private var heldSince: Double?
+    @ObservationIgnored private var heldTooLong: CallTimer?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var wasOnline = true
     @ObservationIgnored private var interfaceWas: NWInterface.InterfaceType?
@@ -85,9 +113,14 @@ final class CallController {
     private var signOutWaits: APIEvent?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    init(audio: AudioSessionController, api: @escaping () -> APIClient, debugFolder: URL?) {
+    init(audio: CallAudio, api: @escaping () -> APIClient, debugFolder: URL?, time: CallTime? = nil,
+         makeNetwork: @escaping @MainActor (APIClient) -> CallPhoneNetwork = { LiveCallNetwork(api: $0) },
+         makeSound: @escaping @MainActor (CallTime) -> CallSound = { PhoneCallSound(time: $0) }) {
         self.audio = audio
         self.api = api
+        self.time = time ?? RealCallTime()
+        self.makeNetwork = makeNetwork
+        makePhoneSound = makeSound
         self.debugFolder = debugFolder
         CallActivityCommands.handler = { [weak self] in await self?.run($0) }
         // No queue: iOS ends the app as soon as the observer returns.
@@ -119,14 +152,15 @@ final class CallController {
         if isPressed, UserDefaults.standard.bool(forKey: Self.explainedKey) { start() }
     }
 
-    /// The screen is gone: what is still said ends here, and goes out.
+    /// The screen is gone: the call ends here, and what was said last goes out.
     func closed() {
         attempt += 1
-        if let session {
-            askForTime(session)
-            session.closeNow()
-        }
         let wasOn = isOn || session != nil
+        if let session {
+            askForTime()
+            leaving.append((session, network))
+            session.leave()
+        }
         letGo()
         phase = .before
         over = nil
@@ -188,9 +222,9 @@ final class CallController {
     private func begin(_ attempt: Int) async {
         // First the microphone: every start uses one of the few transcription
         // secrets an account gets in an hour.
-        if debugFolder == nil, AudioSessionController.recordPermission != .granted {
-            asksForMicrophone = AudioSessionController.recordPermission == .undetermined
-            let isAllowed = asksForMicrophone ? await AudioSessionController.requestRecordPermission() : false
+        if debugFolder == nil, audio.microphone != .granted {
+            asksForMicrophone = audio.microphone == .undetermined
+            let isAllowed = asksForMicrophone ? await audio.askForMicrophone() : false
             asksForMicrophone = false
             guard attempt == self.attempt else { return }
             guard isAllowed else { return fail(attempt, CallProblem(text: Self.microphoneOffText)) }
@@ -219,12 +253,12 @@ final class CallController {
         #if DEBUG
         if let debugFolder { return FileCallSound(folder: debugFolder, time: time) }
         #endif
-        return PhoneCallSound(time: time)
+        return makePhoneSound(time)
     }
 
     private func askServer() async -> Result<CallStart, CallProblem> {
         let body: [String: JSONValue] = nodeId.map { ["node_id": .from($0)] } ?? [:]
-        let network = LiveCallNetwork(api: api())
+        let network = makeNetwork(api())
         self.network = network
         switch await network.ask(CallPath.start, body) {
         case .success(let body):
@@ -238,23 +272,32 @@ final class CallController {
 
     private func goLive(_ started: CallStart, _ sound: CallSound, _ mixer: CallMixer) {
         guard let network else { return }
+        // A call that was left may still report: it is told by its number.
+        let number = attempt
+        let isNow = { [weak self] in self?.attempt == number }
+        let lastWords = CallBackgroundTime()
+        self.lastWords = lastWords
         let queue = CallRecordingQueue(network: network, time: time)
         let player = CallPlayer(time: time, mixer: mixer) { url, done in
             Task { done(await network.loadSound(url)) }
         }
         let timing = CallTiming(time: time) { [weak self] in self?.report($0, $1) }
         let session = CallSession(time: time, network: network, queue: queue, player: player, timing: timing,
-                                  started: started, nodeId: nodeId, onView: { [weak self] in self?.show($0) },
-                                  onOver: { [weak self] in self?.ended($0) })
+                                  started: started, nodeId: nodeId, onView: { [weak self] in if isNow() { self?.show($0) } },
+                                  onOver: { [weak self] in if isNow() { self?.ended($0) } })
         self.session = session
         wave = session.wave
         // From the press on End the microphone is off, also while the last words
         // are still on their way.
-        session.onDeaf = { [weak self, weak session] in
-            if let session { self?.askForTime(session) }
+        session.onDeaf = { [weak self] in
+            guard isNow() else { return }
+            self?.askForTime()
             self?.closeSound()
         }
-        session.onSettled = { [lastWords] in lastWords.end(when: queue) }
+        session.onSettled = { [weak self, weak session] in
+            lastWords.end(when: queue)
+            self?.leaving.removeAll { $0.session === session }
+        }
         sound.onFrame = { [weak session] in session?.frame($0) }
         sound.onLost = { [weak self, weak session] in
             session?.microphoneLost(blocked: self?.isHeld == true ? Self.heldText : nil)
@@ -297,7 +340,7 @@ final class CallController {
     private func closeSound() {
         guard let sound else { return }
         self.sound = nil
-        isHeld = false
+        notHeld()
         UIDevice.current.isProximityMonitoringEnabled = false
         UIApplication.shared.isIdleTimerDisabled = false
         sound.stop { [weak self] in
@@ -319,13 +362,19 @@ final class CallController {
 
     /// Without a microphone iOS lets a locked phone's app sleep at once: time is
     /// asked for until the last words and recordings are sent.
-    private func askForTime(_ session: CallSession) { lastWords.begin() }
+    private func askForTime() { lastWords.begin() }
 
-    /// iOS closes the app (swiped away) with a call on.
+    /// iOS closes the app (swiped away) with a call on, or one that was just left.
     private func appCloses() {
-        guard let session else { return }
-        network?.appCloses = true
-        session.closeNow()
+        for call in leaving {
+            call.network?.appCloses = true
+            call.session.closeNow()
+        }
+        if let session {
+            network?.appCloses = true
+            session.closeNow()
+        }
+        liveActivity.endNow()
         letGo()
     }
 
@@ -335,8 +384,10 @@ final class CallController {
     func signedOut() {
         attempt += 1
         session?.drop()
+        leaving.forEach { $0.session.drop() }
         letGo()
         phase = .before
+        picture = nil
         problem = nil
         over = nil
         nodeId = nil
@@ -357,6 +408,8 @@ final class CallController {
     func interruptionBegan() {
         guard let sound, !isHeld else { return }
         isHeld = true
+        heldSince = time.now
+        heldTooLong = time.after(CallRules.nobodySpoke) { [weak self] in self?.endIfHeldTooLong() }
         sound.hold()
         liveActivity.sync(activityState())
     }
@@ -365,18 +418,39 @@ final class CallController {
         if shouldResume || UIApplication.shared.applicationState == .active { goOn() }
     }
 
-    /// Back in the app: the end of an interruption is not always told.
-    func appBecameActive() { goOn() }
+    /// Three minutes without a word end a call, also when Loore was in the middle of
+    /// its answer: after an hour on the phone nobody expects it to go on aloud.
+    @discardableResult
+    private func endIfHeldTooLong() -> Bool {
+        guard isHeld, let session, let heldSince, time.now - heldSince >= CallRules.nobodySpoke else { return false }
+        session.end(.quiet)
+        return true
+    }
+
+    private func notHeld() {
+        isHeld = false
+        heldSince = nil
+        heldTooLong?.cancel()
+        heldTooLong = nil
+    }
+
+    /// Back in the app: the end of an interruption is not always told, and iOS
+    /// gives a card on the lock screen only to an app in front.
+    func appBecameActive() {
+        if phase == .live { liveActivity.start(activityState()) }
+        goOn()
+    }
 
     /// "Continue", and by itself where iOS allows it. While the other app still
     /// has the sound it can't, and the call waits on.
     @discardableResult
     func goOn() -> Bool {
-        guard isHeld, let sound else { return false }
+        // First of all: the app may have slept, and no timer came.
+        guard isHeld, let sound, !endIfHeldTooLong() else { return false }
         do {
             if debugFolder == nil { try audio.reactivateForCall(on: place) }
             try sound.goOn()
-            isHeld = false
+            notHeld()
         } catch {
             log.info("call: the sound is still taken")
         }
@@ -393,7 +467,9 @@ final class CallController {
 
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason, from old: AudioRoute, to new: AudioRoute) {
         guard hasSound, !isHeld else { return }
-        if CallPlace.headsetGone(from: old, to: new), CallPlace.current(new) == .speaker {
+        // Not after a change the person made, nor one of the call's own session: `place`
+        // is where the call was until now.
+        if reason == .oldDeviceUnavailable, place.kind == .headset, CallPlace.current(new) == .speaker {
             audio.apply(.phone)
         } else if reason == .newDeviceAvailable, CallPlace.current(new).kind != .headset,
                   let headset = audio.callPlaces().first(where: { $0.kind == .headset }) {
@@ -511,15 +587,16 @@ final class CallBackgroundTime {
 
     func begin() {
         guard task == .invalid else { return }
-        task = UIApplication.shared.beginBackgroundTask(withName: "loore.call.last") { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+        task = UIApplication.shared.beginBackgroundTask(withName: "loore.call.last") {
+            MainActor.assumeIsolated { self.end() }
         }
     }
 
-    /// When the recordings are sent, too.
+    /// When the recordings are sent, too. The queue holds it until then: iOS closes an
+    /// app that doesn't give its time back.
     func end(when queue: CallRecordingQueue) {
         if queue.isEmpty { return end() }
-        queue.onEmpty = { [weak self] in self?.end() }
+        queue.onEmpty = { self.end() }
     }
 
     /// Until everything is sent, or iOS gives no more time.
