@@ -20,6 +20,9 @@ function CircleAudiencePicker({
   // { checked, onChange }: the entry has something above it in its
   // thread, which is shared only when this box is ticked.
   pathShare = null,
+  // { checked, onChange }: "Loore reads only this thread", for every
+  // reply anybody asks for in the entry's thread.
+  threadOnly = null,
   // The entry being edited: a circle it is already shared with keeps the
   // time of that share, so a person added to it since with "Only new
   // entries" does not read it and is not named. Null for a new entry.
@@ -244,6 +247,33 @@ function CircleAudiencePicker({
             prompt and the AI replies on the way. People's AI replies use
             the prompt with their own artifacts, never yours. Without it,
             only this entry is shared.
+          </div>
+        </div>
+      )}
+      {threadOnly && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+          <label style={{
+            display: 'flex', alignItems: 'center', gap: '12px', minHeight: '44px',
+            fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.94rem',
+            color: 'var(--text-primary)', cursor: disabled ? 'default' : 'pointer',
+          }}>
+            <input
+              type="checkbox"
+              checked={!!threadOnly.checked}
+              disabled={disabled}
+              onChange={(e) => threadOnly.onChange(e.target.checked)}
+              style={{ width: '20px', height: '20px', accentColor: 'var(--accent)', margin: 0 }}
+            />
+            Loore reads only this thread
+          </label>
+          <div style={{
+            fontSize: '0.8rem', lineHeight: 1.5, color: 'var(--text-secondary)',
+            fontFamily: 'var(--sans)', fontWeight: 300,
+          }}>
+            Whoever asks Loore here gets an answer written from this thread
+            alone. Without it, Loore also reads the profile and the other
+            entries of the person who asks. An answer is always Only me
+            until that person shares it.
           </div>
         </div>
       )}

@@ -40,6 +40,15 @@ const PrivacySelector = ({
   // { checked, onChange } for "Share also the discussion leading up to
   // this node?". Null: no such box.
   pathShare = null,
+  // The same entry: { checked, onChange } for "Loore reads only this
+  // thread". Null: not offered.
+  threadOnly = null,
+  // An AI reply: one sentence saying what Loore wrote it with (GET
+  // /nodes/<id>/audience written_with). Shown once somebody else is to
+  // read the reply. A statement, nothing to confirm.
+  writtenWith = null,
+  // Only "Who can read this", without the AI usage part.
+  privacyOnly = false,
   // A reply under the user's own node that only they read, in a thread
   // someone else shared: Only me is the one choice (the server refuses
   // Everyone and any other audience there).
@@ -203,6 +212,7 @@ const PrivacySelector = ({
               onChange={onAudienceChange || (() => {})}
               onResolved={onAudienceResolved}
               pathShare={pathShare}
+              threadOnly={threadOnly}
               disabled={disabled}
               nodeId={audienceNodeId}
               commitSignal={audienceCommitSignal}
@@ -215,6 +225,14 @@ const PrivacySelector = ({
         )}
         {privacyLevel === 'public' && (
           <div style={descStyle}>Anyone can read this, also people who are not signed in.</div>
+        )}
+        {writtenWith && privacyLevel !== 'private' && (
+          <div style={{
+            ...descStyle, marginTop: '10px', fontSize: '0.94rem',
+            lineHeight: 1.5, color: 'var(--text-primary)',
+          }}>
+            {writtenWith}
+          </div>
         )}
       </div>
     );
@@ -253,7 +271,7 @@ const PrivacySelector = ({
     }}>
       {privacyPart}
 
-      <div>
+      {!privacyOnly && <div>
         <label style={labelStyle}>
           AI Usage
         </label>
@@ -282,7 +300,7 @@ const PrivacySelector = ({
         {accountAiOff && (
           <div style={descStyle}>{ACCOUNT_AI_OFF_TEXT}</div>
         )}
-      </div>
+      </div>}
     </div>
   );
 };

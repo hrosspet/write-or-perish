@@ -19,6 +19,7 @@ the audience of an entry, setting and clearing it, the note a reader gets,
 the per-reader mute of a sender and a reader leaving an audience. Ids,
 usernames and timestamps only: nothing here decrypts content.
 """
+import json
 import logging
 import threading
 import time
@@ -398,6 +399,8 @@ def audience_for_viewer(node, viewer_id):
         "is_entry": entry.id == node.id,
         # May a model read the entry (an AI reply in the thread)?
         "entry_ai_usage": entry.ai_usage,
+        # "Loore reads only this thread": shown to everybody in it.
+        "reads_only_thread": reads_only_thread(entry),
     }
     if is_author and entry.id == node.id:
         data["circle_ids"] = [cid for (cid,) in db.session.query(
@@ -818,6 +821,242 @@ def chain_for_reply(node, user_id):
             if n.ai_usage in AI_ALLOWED]
 
 
+# ── "Loore reads only this thread" ──────────────────────────────────────
+#
+# A setting of the shared entry (Node.circle_loore_reads) for its whole
+# thread, whoever asks. An AI reply there is written from the entry, what
+# was shared with it and the entries below it on the way to the one that is
+# answered. Nothing comes from anybody's profile, memory, other documents
+# or other entries, no prompt of the thread fills anything, and there are
+# no tools. What the asker wrote for themselves below the entry is read
+# when they ask under it: a reply there can be shared only after that entry
+# is (apply_requested_sharing), so it takes nothing out.
+#
+# Off for an ordinary share (Peter, 2026-11-11 and 2026-11-12: the reply
+# reads what its requester reads, the prompts read their artifacts). On, and
+# nobody can turn it off, in a thread Loore opened for two people
+# (utils/thread_of_two).
+LOORE_READS_THREAD = "thread"
+# Glean reads its asker's profile and intentions against the day's tweets
+# or articles, so it has no place here: refused, so that the line the
+# thread shows ("Loore reads only this thread") holds without exceptions.
+GLEAN_IN_THREAD_MESSAGE = (
+    "Loore reads only this thread here, and Glean needs your profile and "
+    "intentions. Start Glean from the Glean page or from an entry of your "
+    "own.")
+
+
+def reads_only_thread(entry) -> bool:
+    """The shared entry *entry* has the setting."""
+    return (entry is not None
+            and entry.circle_loore_reads == LOORE_READS_THREAD)
+
+
+def reply_reads_only_thread(llm_node) -> bool:
+    """The AI reply *llm_node* is written from its thread alone: it was
+    asked for so (its record, made with the node), or the thread has the
+    setting now. A change in between only ever narrows what is read."""
+    if llm_node.audience_root_id is None:
+        return False
+    if (written_with(llm_node) or {}).get("thread_only"):
+        return True
+    return reads_only_thread(db.session.get(Node, llm_node.audience_root_id))
+
+
+def thread_only_chain(chain, entry_id):
+    """The nodes of *chain* (root first) a reply that reads only the
+    thread of the shared entry *entry_id* is written from: the entry and
+    what is below it, and above it what was shared with it or is public.
+    No prompt node of any kind, whoever put it there and whatever it says
+    (Node.is_system_prompt): prompts name documents to fill in and turn
+    tools on. [] when the entry is not in *chain*: with nothing to go by,
+    nothing is read."""
+    at = next((i for i, n in enumerate(chain) if n.id == entry_id), None)
+    if at is None:
+        return []
+    above = [n for n in chain[:at]
+             if n.privacy_level == PrivacyLevel.PUBLIC.value
+             or (n.privacy_level == CIRCLES
+                 and n.audience_root_id == entry_id)]
+    return [n for n in above + list(chain[at:]) if not n.is_system_prompt]
+
+
+# ── What an AI reply was written with ───────────────────────────────────
+
+# The tools that read, by what the share step says they looked in.
+_READING_TOOLS = {
+    "semantic_search": "entries", "read_full": "entries",
+    "read_artifact": "documents", "read_todo": "documents",
+    "update_artifact": "documents",
+}
+# How the statement names what was filled in, where it is shorter than the
+# name in the dialog (_PLACEHOLDER_NAMES).
+_SHORT_NAMES = {
+    "summary of recent writing": "recent writing",
+    "recent writing, word for word": "recent writing",
+    "list of artifacts": "list of documents",
+    "whole archive of writing": "archive",
+}
+WRITTEN_WITH_UNKNOWN = "Loore has no record of what this was written with."
+WRITTEN_WITH_THREAD = "Loore wrote this from this thread only."
+WRITTEN_WITH_NOTHING_PRIVATE = (
+    "Loore wrote this from entries that everybody here can read.")
+
+
+def written_with(node):
+    """The record of what *node*'s request held (Node.written_with), or
+    None when there is none or it cannot be read."""
+    if node is None or not node.written_with:
+        return None
+    try:
+        record = json.loads(node.written_with)
+    except (ValueError, TypeError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def record_written_with(node, *, thread_only=False, own=None, nodes=None,
+                        tools=None):
+    """Write what the request behind the AI reply *node* held: the names of
+    the asker's documents that were filled in (*own*, _PLACEHOLDER_NAMES),
+    the ids of the entries whose text it carried (*nodes*, quoted ones
+    included), the reading tools the model used (*tools*), and whether it
+    read the thread alone. *nodes* None: asked for, not made yet."""
+    node.written_with = json.dumps({
+        "thread_only": bool(thread_only), "own": list(own or ()),
+        "nodes": sorted(nodes) if nodes is not None else None,
+        "tools": sorted(tools or ()),
+    })
+
+
+def own_documents(texts, there):
+    """The names (_PLACEHOLDER_NAMES) of what the placeholders in *texts*
+    fill in. ``there(placeholder)``: whether the asker has such a document,
+    so nothing is named that was empty."""
+    return [name for placeholder, name in _PLACEHOLDER_NAMES
+            if any(placeholder in (t or "") for t in texts)
+            and there(placeholder)]
+
+
+def _joined(parts):
+    return (parts[0] if len(parts) == 1
+            else ", ".join(parts[:-1]) + " and " + parts[-1])
+
+
+def _not_read_by_all(node_ids, entry_id, user_id):
+    """(own, others): how many of *node_ids* the people of the thread of
+    *entry_id* cannot all read now, *user_id*'s own and other people's. An
+    entry that is gone counts among the others'. Without *entry_id* (the
+    reply is in no shared thread) only a public entry counts as read."""
+    rows = {r.id: r for r in db.session.query(
+        Node.id, Node.privacy_level, Node.audience_root_id, Node.user_id,
+        Node.human_owner_id, Node.deleted_at).filter(Node.id.in_(node_ids))}
+    own = others = 0
+    for nid in node_ids:
+        r = rows.get(nid)
+        if r is not None and r.deleted_at is None and (
+                r.privacy_level == PrivacyLevel.PUBLIC.value
+                or (entry_id is not None and r.privacy_level == CIRCLES
+                    and r.audience_root_id == entry_id)):
+            continue
+        if r is not None and (r.human_owner_id or r.user_id) == user_id:
+            own += 1
+        else:
+            others += 1
+    return own, others
+
+
+def written_with_line(node):
+    """One sentence for the owner of the AI reply *node*, shown where they
+    share it: what Loore wrote it with that the people they share it with
+    cannot read. Worked out from the record of the reply's own request; an
+    entry shared or taken back since counts as it is now. A statement,
+    nothing to confirm. None for a node that is no AI reply."""
+    if node is None or node.node_type != "llm":
+        return None
+    record = written_with(node)
+    if record is None or record.get("nodes") is None:
+        return WRITTEN_WITH_UNKNOWN
+    if record.get("thread_only"):
+        return WRITTEN_WITH_THREAD
+    owner_id = node.human_owner_id or node.user_id
+    own, others = _not_read_by_all(
+        record["nodes"], node.audience_root_id, owner_id)
+    yours = list(dict.fromkeys(
+        _SHORT_NAMES.get(n, n) for n in record.get("own") or ()))
+    number = "one" if own == 1 else str(own)
+    if own and yours:
+        yours.append(f"{number} private "
+                     + ("entry" if own == 1 else "entries"))
+    looked = sorted({_READING_TOOLS[t] for t in record.get("tools") or ()
+                     if t in _READING_TOOLS}, reverse=True)
+    said = []
+    if yours:
+        said.append(f"Loore wrote this with your {_joined(yours)} in view.")
+    elif own:
+        said.append(f"Loore wrote this with {number} of your private entries "
+                    "in view.")
+    if others:
+        what = ("an entry" if others == 1 else f"{others} entries")
+        said.append(
+            f"It also had {what} that not everybody here can read." if said
+            else f"Loore wrote this with {what} in view that not everybody "
+                 "here can read.")
+    if looked:
+        said.append(("It also" if said else "Loore")
+                    + f" looked things up in your {_joined(looked)}.")
+    return " ".join(said) or WRITTEN_WITH_NOTHING_PRIVATE
+
+
+# ── Right before a request ──────────────────────────────────────────────
+
+THREAD_CHANGED = (
+    "Something in this thread was taken back, deleted or set to no AI a "
+    "moment ago, so Loore didn't send it anywhere. You can ask again.")
+
+
+def request_still_allowed(entry_id, user_id, node_ids) -> bool:
+    """Asked right before each request of a reply goes out that carries
+    entries of a shared thread, of the database and not of the session's
+    copies: may the text of *node_ids* still go to a model for *user_id*?
+    No, when one of them is gone, deleted or marked None, when its owner's
+    account allows no AI or is being deleted, or when *user_id* no longer
+    reads one of them. *entry_id*: the shared entry whose thread the reply
+    is written in (None: one outside, which quotes such an entry); *user_id*
+    must still read that thread. What cannot be placed counts as not
+    allowed."""
+    from backend.utils.privacy import (
+        AI_ALLOWED, circle_sets, owners_without_ai)
+    node_ids = {i for i in node_ids if i is not None}
+    if not node_ids:
+        return False
+    rows = db.session.query(
+        Node.id, Node.ai_usage, Node.deleted_at, Node.privacy_level,
+        Node.audience_root_id, Node.user_id, Node.human_owner_id).filter(
+        Node.id.in_(node_ids)).all()
+    if len(rows) != len(node_ids):
+        return False
+    owners = {r.human_owner_id or r.user_id for r in rows} | {user_id}
+    if owners_without_ai(owners) or db.session.query(User.id).filter(
+            User.id.in_(owners), User.deleted_at.isnot(None)).first():
+        return False
+    forget_circle_access()
+    sets = circle_sets(user_id)
+    if entry_id is not None and entry_id not in sets.own_entries and (
+            entry_id not in sets.readable):
+        return False
+    open_entries = sets.own_entries | sets.readable
+    for r in rows:
+        if r.deleted_at is not None or r.ai_usage not in AI_ALLOWED:
+            return False
+        if ((r.human_owner_id or r.user_id) != user_id
+                and r.privacy_level != PrivacyLevel.PUBLIC.value
+                and not (r.privacy_level == CIRCLES
+                         and r.audience_root_id in open_entries)):
+            return False
+    return True
+
+
 def ai_reply_reads(node, user_id):
     """``(names, key)`` of ai_reply_reads_info."""
     info = ai_reply_reads_info(node, user_id)
@@ -856,6 +1095,10 @@ def ai_reply_reads_info(node, user_id):
     nodes, each once."""
     from backend.utils.privacy import acting_prompts
     from backend.utils.session_helpers import chain_has_agentic_prompt
+    if reads_only_thread(reply_thread_entry(node, user_id)):
+        # The thread alone: no prompt fills anything, nothing to agree to.
+        return {"ai_reads": [], "ai_reads_key": "",
+                "ai_reads_older_default": False}
     chain = chain_for_reply(node, user_id)
     texts = {}
 
@@ -1069,13 +1312,17 @@ def reply_thread_entry(parent, user_id):
         # (thread_source). An AI reply asked for in that branch is a reply
         # in the thread like any other of theirs: Only me, and closed and
         # deleted with their access to the entry. The author's own
-        # private branches stay as they are.
+        # private branches stay as they are, except where Loore reads only
+        # the thread: a reply asked for there could be shared later with
+        # the entry it answers, so the setting has to hold for it.
         if (parent.privacy_level != PrivacyLevel.PRIVATE.value
                 or (parent.human_owner_id or parent.user_id) != user_id):
             return None
         source = thread_source(parent)
-        if (source is None or source.entry_id is None
-                or not source.is_someone_elses(user_id)):
+        if source is None or source.entry_id is None:
+            return None
+        if not source.is_someone_elses(user_id) and not reads_only_thread(
+                db.session.get(Node, source.entry_id)):
             return None
         pointer = source.entry_id
     entry = (parent if pointer == parent.id
@@ -1118,6 +1365,7 @@ def leave_audience(node):
     (thread_source)."""
     if node.audience_root_id is not None and node.audience_root_id == node.id:
         clear_audience(node)
+        node.circle_loore_reads = None
     forget_circle_access()
 
 
@@ -1234,6 +1482,11 @@ def apply_requested_sharing(node, user, data, *, old_privacy=None,
     readers = set_audience(node, user, data.get("circle_ids"),
                            data.get("circle_usernames"),
                            usernames_from=data.get("circle_usernames_from"))
+    if "circle_reads_only_thread" in data:
+        # The tick "Loore reads only this thread". An app that doesn't
+        # know it sends nothing and changes nothing.
+        node.circle_loore_reads = (
+            LOORE_READS_THREAD if data["circle_reads_only_thread"] else None)
     share_thread_path(node, user, data)
     return readers
 

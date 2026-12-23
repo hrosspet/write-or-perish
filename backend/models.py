@@ -1228,6 +1228,16 @@ class Node(db.Model):
     # into, and it must outlive the entry. A pointer whose entry is gone
     # reads as "someone else's, closed" (privacy.py, circles.py).
     audience_root_id = db.Column(db.Integer, nullable=True, index=True)
+    # Circles, on a shared entry: what an AI reply asked for in its thread
+    # may be written from. NULL: what the person who asks can read, with
+    # the prompts of the thread filled from their own profile, memory and
+    # the rest. "thread": this thread alone (circles.LOORE_READS_THREAD).
+    circle_loore_reads = db.Column(db.String(16), nullable=True)
+    # Circles, on an AI reply: what its request held, recorded when it was
+    # made, as JSON (circles.record_written_with): kinds of documents, ids
+    # of entries and names of tools, never their text. The share step tells
+    # the reply's owner. NULL: not recorded.
+    written_with = db.Column(db.Text, nullable=True)
 
     # Soft-delete: non-NULL means scheduled for cleanup after SOFT_DELETE_GRACE_DAYS.
     deleted_at = db.Column(db.DateTime, nullable=True, index=True)

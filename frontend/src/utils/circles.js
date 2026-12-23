@@ -96,6 +96,8 @@ export function replyAudienceNames(audience, myUsername) {
     .filter((name) => name && name !== myUsername);
 }
 
+export const READS_ONLY_THREAD = 'Loore reads only this thread.';
+
 // The banner over a shared entry, for a reader.
 export function sharedBannerText(audience) {
   const author = atName(audience.author);
@@ -107,7 +109,8 @@ export function sharedBannerText(audience) {
     ? `Only you and ${author} can read it`
     : 'Only they can read it';
   return `${author} shared this with ${whom}. ${only}, and nobody but `
-    + `${author} can make it public.`;
+    + `${author} can make it public.`
+    + (audience.reads_only_thread ? ` ${READS_ONLY_THREAD}` : '');
 }
 
 // "Don't ask again in this thread": per thread, per user, on this device.

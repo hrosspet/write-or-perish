@@ -141,6 +141,11 @@ const NodeForm = forwardRef(
     const myId = user?.id;
     const myUsername = user?.username;
     const [sharePath, setSharePath] = useState(false);
+    // "Loore reads only this thread": the tick now, and as it was saved.
+    const [threadOnly, setThreadOnly] = useState(false);
+    const [savedThreadOnly, setSavedThreadOnly] = useState(false);
+    // Editing an AI reply: what Loore wrote it with, in one sentence.
+    const [writtenWith, setWrittenWith] = useState(null);
     const [pickerKey, setPickerKey] = useState(0);
     const [showCircleReplyDialog, setShowCircleReplyDialog] = useState(false);
     const audienceKey = (a) =>
@@ -388,6 +393,7 @@ const NodeForm = forwardRef(
           setThreadPath(path);
           setSharePath(!!path?.shared);
           setEditHasRecording(!!res.data.has_recording);
+          setWrittenWith(res.data.written_with || null);
           const own = res.data.audience;
           if (own && own.is_entry && own.is_author) {
             const seeded = {
@@ -396,6 +402,8 @@ const NodeForm = forwardRef(
             };
             setAudience(seeded);
             setSavedAudienceKey(audienceKey(seeded));
+            setThreadOnly(!!own.reads_only_thread);
+            setSavedThreadOnly(!!own.reads_only_thread);
             setStartedNames(own.usernames || []);
             setPickerKey((k) => k + 1);
           } else {
@@ -678,12 +686,14 @@ const NodeForm = forwardRef(
     const audienceFields = () => ({
       circle_ids: audience.circleIds || [],
       circle_usernames: splitNames(audience.namesText),
+      circle_reads_only_thread: threadOnly,
       ...(editMode && startedNames && { circle_usernames_from: startedNames }),
       ...(threadPath && (sharePath || threadPath.shared)
         && { share_path: sharePath }),
     });
     const audienceChanged = sharesEntry
-      && savedAudienceKey !== audienceKey(audience);
+      && (savedAudienceKey !== audienceKey(audience)
+        || savedThreadOnly !== threadOnly);
 
     // The second step for entries created on a path that carries no
     // audience (a recording, an upload, a Text-mode start): until this
@@ -1299,8 +1309,12 @@ const NodeForm = forwardRef(
         )}
 
         {/* Privacy Settings */}
-        {!hidePowerFeatures && (
+        {/* With Circles on, "Who can read this" is part of editing an
+            entry also without Craft mode: it is the one place where an
+            entry, or an AI reply, is shared and taken back. */}
+        {(!hidePowerFeatures || (circlesOn && editMode)) && (
           <PrivacySelector
+            privacyOnly={hidePowerFeatures}
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
             onPrivacyChange={choosePrivacy}
@@ -1321,6 +1335,9 @@ const NodeForm = forwardRef(
             audienceCommitSignal={audienceCommitSignal}
             pathShare={threadPath && !threadAudience
               ? { checked: sharePath, onChange: setSharePath } : null}
+            threadOnly={threadAudience
+              ? null : { checked: threadOnly, onChange: setThreadOnly }}
+            writtenWith={editMode && aiReply ? writtenWith : null}
             pickerKey={pickerKey}
             trainRefused={trainRefused}
             // Readers of a shared entry can play its original recording,
@@ -1598,7 +1615,7 @@ const NodeForm = forwardRef(
                 ? "Waiting to transcribe..."
                 : loading
                 ? "Sending..."
-                : sharesEntry && !hidePowerFeatures
+                : sharesEntry && (!hidePowerFeatures || editMode)
                 ? shareButtonLabel({
                   circles: audienceInfo.circles,
                   circleIds: audience.circleIds,

@@ -1495,6 +1495,10 @@ def get_node_audience(node_id):
         # "keep & say so"). For its owner only.
         "has_recording": bool(own and (node.audio_original_url
                                        or node.streaming_transcription)),
+        # An AI reply: what Loore wrote it with that the people it is
+        # shared with cannot read, in one sentence for its owner
+        # (circles.written_with_line). None for any other node.
+        "written_with": cz.written_with_line(node) if own else None,
     }), 200
 
 
@@ -1503,7 +1507,8 @@ def get_node_audience(node_id):
 def set_node_audience(node_id):
     """Circles: share an entry of the user's own with circles and/or
     people named for it (``circle_ids``, ``circle_usernames``), replacing
-    its audience. The second step for entries created on a path that
+    its audience; ``circle_reads_only_thread`` sets whether Loore reads
+    only this thread (circles.LOORE_READS_THREAD). The second step for entries created on a path that
     carries no audience (a recording, an upload, a Text-mode start):
     until it lands such an entry is "circles" with nobody chosen, which
     reads as private. The parts of a long entry go with it; an AI reply
@@ -1539,8 +1544,8 @@ def set_node_audience(node_id):
             "circle_usernames": data.get("circle_usernames") or [],
             # The names the form started with (circles.names_not_taken_off).
             "circle_usernames_from": data.get("circle_usernames_from"),
-            **({"share_path": data["share_path"]}
-               if "share_path" in data else {}),
+            **{key: data[key] for key in (
+                "share_path", "circle_reads_only_thread") if key in data},
         }, old_privacy=old_privacy)
     except cz.AudienceError as e:
         db.session.rollback()

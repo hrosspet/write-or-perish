@@ -437,6 +437,16 @@ class _Chain:
                         in news_glean.NEWS_PROMPT_KEYS)):
                 self.reads.add(n.id)
 
+    def only(self, nodes):
+        """This chain without the nodes that are not in *nodes* (rows or
+        objects), for a reply that is written from those alone (Circles,
+        circles.thread_only_chain)."""
+        import copy
+        keep = {n.id for n in nodes}
+        cut = copy.copy(self)
+        cut.nodes = [n for n in self.nodes if n.id in keep]
+        return cut
+
     def foreign_shared(self, user_id):
         """The nearest node of the chain that is another person's
         circle-shared content for *user_id* (privacy.foreign_shared) and
@@ -911,9 +921,28 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
         if parent_node.ai_usage not in AI_ALLOWED:
             return AIUsageRefused()
         return None
-    if chain.unreadable(user_id) is not None:
+    # Where Loore reads only the thread, only the thread is asked: an entry
+    # above it that keeps AI out is not sent, so it refuses nothing.
+    if thread_only_part(chain, parent_node, user_id).unreadable(
+            user_id) is not None:
         return AIUsageRefused()
     return None
+
+
+def thread_only_part(chain, parent_node, user_id):
+    """*chain* cut to what an AI reply under *parent_node* for *user_id* is
+    written from when it is in a thread where Loore reads only the thread
+    (circles.LOORE_READS_THREAD); else *chain* as it is."""
+    from backend.utils.circles import (
+        reads_only_thread, reply_thread_entry, thread_only_chain)
+    entry = reply_thread_entry(parent_node, user_id)
+    if not reads_only_thread(entry):
+        return chain
+    nodes = {n.id: n for n in Node.query.filter(
+        Node.id.in_([n.id for n in chain.nodes]))}
+    return chain.only(thread_only_chain(
+        [nodes[n.id] for n in reversed(chain.nodes) if n.id in nodes],
+        entry.id))
 
 
 # ── AI replies in shared threads (Peter, 2026-11-12) ─────────────────────
@@ -1421,6 +1450,12 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     if news_turn in ("read", "read_again"):
         turn = news_turn
     is_read_turn = turn in ("read", "read_again")
+    from backend.utils.circles import (
+        GLEAN_IN_THREAD_MESSAGE, reads_only_thread, record_written_with)
+    thread_only = reads_only_thread(thread_entry)
+    if thread_only and is_read_turn:
+        # "Loore reads only this thread" has no exceptions.
+        raise AIUsageRefused(GLEAN_IN_THREAD_MESSAGE, "thread")
     if is_read_turn:
         model_id = _read_turn_model(parent, owner, model_id, chain,
                                     checked=read_model_checked)
@@ -1454,8 +1489,10 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     # refusal recorded for a read before #717 counted a whole day.
     if not is_read_turn:
         from backend.utils.thread_size import thread_length_refusal
-        too_long = thread_length_refusal(parent, human_owner_id, model_id,
-                                         chain=chain, user=owner)
+        too_long = thread_length_refusal(
+            parent, human_owner_id, model_id, user=owner,
+            chain=(thread_only_part(chain, parent, human_owner_id)
+                   if thread_only else chain))
         if too_long is not None:
             raise too_long
 
@@ -1495,6 +1532,9 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
         # share it with the thread (Peter, 2026-11-12).
         from backend.utils.circles import join_ai_reply
         join_ai_reply(llm_node, thread_entry)
+        # What it is written from is settled now: a thread opened up a
+        # second later does not widen it (circles.reply_reads_only_thread).
+        record_written_with(llm_node, thread_only=thread_only)
     llm_node.set_content(placeholder_text)
     meta = _with_read_marker(meta, is_read_turn, read_live)
     client = client or request_client()

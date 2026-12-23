@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { atName } from '../utils/circles';
+import { atName, READS_ONLY_THREAD } from '../utils/circles';
 
 // Two overlapping rings, stroke only: the mark of a shared entry.
 export function CirclesIcon({ size = 18, color = 'var(--accent)' }) {
@@ -104,6 +104,14 @@ function CircleReaders({ audience, myUsername }) {
             Can read this entry and its replies
           </span>
           {people.map((p) => <span key={p}>{p}</span>)}
+          {audience.reads_only_thread && (
+            <span style={{
+              marginTop: '6px', fontSize: '0.8rem',
+              color: 'var(--text-secondary)',
+            }}>
+              {READS_ONLY_THREAD}
+            </span>
+          )}
         </span>
       )}
     </span>
