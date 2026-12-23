@@ -30,6 +30,8 @@ THERE, UNREAD, NOT_THERE = "there", "unread", "not_there"
 # Loore couldn't open the page, but the sentence stands in the text the model
 # had been given of it.
 GIVEN = "given"
+# How a quote ends that was longer than what is kept (errand_text._quote).
+CUT = " [...]"
 
 USER_AGENT = "LooreErrand/0.1 (+https://loore.org)"
 ACCEPT = "text/html, application/xhtml+xml, application/pdf, text/plain;q=0.8"
@@ -272,6 +274,11 @@ def stands_in(sentence, page):
     return False
 
 
+def _bare_quote(finding):
+    """What of a finding's quote has to stand on its page."""
+    return bare((finding.get("sentence") or "").removesuffix(CUT))
+
+
 def mark_given(findings, opened):
     """Each finding with ``given``: its sentence stands in the text the
     model had of the page. *opened*: (address, text) of the pages."""
@@ -285,7 +292,7 @@ def mark_given(findings, opened):
         if not (f.get("url") and f.get("sentence")):
             return False
         try:
-            return any(stands_in(bare(f["sentence"]), bare(text))
+            return any(stands_in(_bare_quote(f), bare(text))
                        for text in texts.get(name(f["url"]), ()))
         except TimeoutError:
             return False
@@ -313,7 +320,7 @@ def unchecked(findings):
 
 
 def _found(finding, pages):
-    sentence = bare(finding.get("sentence"))
+    sentence = _bare_quote(finding)
     if not sentence:
         return ""
     page = pages.get(finding.get("url"))

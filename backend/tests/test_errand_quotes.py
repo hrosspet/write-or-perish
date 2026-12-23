@@ -510,3 +510,60 @@ def test_the_same_remarks_in_the_session_and_for_the_page():
         "Loore did not find 1 of the quoted sentences on its page.")
     lead = et.result_entry(result).split("\n\n**")[0].split("\n\n")
     assert lead[2:] == et.remarks(result)
+
+
+# ── A long quote ────────────────────────────────────────────────────────
+
+def quote_of(sentence):
+    return et.read_result(json.dumps({**RESULT, "findings": [
+        {**RESULT["findings"][0], "sentence": sentence}]}))["findings"]
+
+
+def found_in(findings, page):
+    return eq.look_up(findings, read=lambda url: eq.bare(page))[0]["found"]
+
+
+TWO = ("The group policy covers what the members and helpers cause "
+       "by carelessness while they repair, " + "also in a borrowed hall, " * 9
+       + "and what they have to pay to visitors. It doesn't cover what "
+       "somebody has promised beyond the law, " + "nor their own tools, " * 9
+       + "unless the insurer has agreed to it in writing.")
+
+
+def test_two_sentences_are_kept_whole():
+    assert 500 < len(TWO) < 800
+    findings = quote_of(TWO)
+    assert findings[0]["sentence"] == TWO
+    assert found_in(findings, "Before. " + TWO + " After.") == eq.THERE
+
+
+@pytest.mark.parametrize("shift", range(0, 24))
+@pytest.mark.parametrize("words", [
+    "Whoever signs has to pay for damage to the hall, ",
+    "Haftpflicht- und Unfallversicherung für Vereins- mitglieder. ",
+    "l'assurance n'est pas obligatoire – sauf accord écrit ; ",
+    "\u5b98\u5385\u7684\u5927\u5385\u53ef\u4ee5\u501f\u7528\uff0c"])
+def test_a_quote_too_long_ends_behind_a_word_and_is_found(words, shift):
+    """Wherever the limit falls: also in a word, behind the hyphen a PDF
+    divides one with, or in a language without spaces."""
+    whole = ("x" * shift + " " + words * (2000 // len(words))).strip()
+    findings = quote_of(whole)
+    kept = findings[0]["sentence"]
+    assert 700 < len(kept) <= et.MAX_SENTENCE_CHARS
+    assert kept.endswith(" [...]")
+    start = kept.removesuffix(" [...]")
+    assert whole.startswith(start) and start[-1] not in "-\u2013"
+    for page in (whole, whole.replace("- mitglieder", "mitglieder")):
+        assert found_in(findings, "Before. " + page) == eq.THERE
+        given = eq.mark_given(findings, [(findings[0]["url"], page)])
+        assert given[0]["given"] is True
+    assert found_in(findings, "Something else.") == eq.NOT_THERE
+    # It is shown as cut, and nothing says that it wasn't found.
+    findings = eq.look_up(findings, read=lambda url: eq.bare(whole))
+    entry = et.result_entry({**et.read_result(json.dumps(RESULT)),
+                             "findings": findings})
+    assert r"\[...\]”" in entry and "did not find" not in entry
+
+
+def test_one_long_word_is_no_quote():
+    assert quote_of("x" * 5000)[0]["sentence"] == ""

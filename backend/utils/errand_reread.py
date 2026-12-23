@@ -33,7 +33,8 @@ def pages(findings, read=None):
     quoted = {}
     for f in findings:
         if f.get("url"):
-            quoted.setdefault(f["url"], []).append(f.get("sentence"))
+            quoted.setdefault(f["url"], []).append(
+                (f.get("sentence") or "").removesuffix(eq.CUT))
     if not quoted:
         return "", ""
     with ThreadPoolExecutor(eq.PAGES_AT_ONCE,
