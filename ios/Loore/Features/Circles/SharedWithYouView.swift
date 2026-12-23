@@ -91,7 +91,7 @@ struct SharedWithYouView: View {
 
     static let intro = "Entries that people chose to show you. They stay here; nothing is added to your own log or your profile."
     static let nothing = "Nothing is shared with you right now."
-    static let nobodySees = "Nobody sees whether you have read an entry."
+    static let nobodySees = "No other user sees whether you have read an entry."
     static let hiddenNote = "You get no notes and see no entries from them. They are not told."
 
     static func hideTitle(_ name: String) -> String { "Stop showing \(CirclesWording.possessive(name)) entries?" }

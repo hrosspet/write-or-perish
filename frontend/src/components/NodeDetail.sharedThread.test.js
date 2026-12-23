@@ -167,7 +167,7 @@ test('my private AI reply under a public entry says only I see it', async () => 
   renderAt('/node/10');
   await screen.findByText('A public entry.');
 
-  expect(screen.getByText(/Only you see this reply/)).toBeInTheDocument();
+  expect(screen.getByText(/No other user sees this reply/)).toBeInTheDocument();
 });
 
 test('no note under a private entry, nor on a public reply', async () => {
@@ -180,12 +180,12 @@ test('no note under a private entry, nor on a public reply', async () => {
   });
   const first = renderAt('/node/10');
   await screen.findByText('A private entry.');
-  expect(screen.queryByText(/Only you see this reply/)).toBeNull();
+  expect(screen.queryByText(/No other user sees this reply/)).toBeNull();
   first.unmount();
 
   renderAt('/node/20');
   await screen.findByText('A public entry.');
-  expect(screen.queryByText(/Only you see this reply/)).toBeNull();
+  expect(screen.queryByText(/No other user sees this reply/)).toBeNull();
 });
 
 test('the focal AI reply carries the note under a circles entry', async () => {
@@ -197,7 +197,7 @@ test('the focal AI reply carries the note under a circles entry', async () => {
   renderAt('/node/11');
   await screen.findByText('AI reply 11');
 
-  expect(screen.getByText(/Only you see this reply/)).toBeInTheDocument();
+  expect(screen.getByText(/No other user sees this reply/)).toBeInTheDocument();
 });
 
 test("someone else's private AI reply shows no note", async () => {
@@ -208,5 +208,5 @@ test("someone else's private AI reply shows no note", async () => {
   renderAt('/node/10');
   await screen.findByText('A public entry.');
 
-  expect(screen.queryByText(/Only you see this reply/)).toBeNull();
+  expect(screen.queryByText(/No other user sees this reply/)).toBeNull();
 });

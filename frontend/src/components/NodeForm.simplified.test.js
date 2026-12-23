@@ -171,15 +171,15 @@ describe('a new entry starts from the account\'s defaults', () => {
   test('craft mode: the selectors start at the defaults, not at what the last entry used', async () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     renderForm(false);
-    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Private · No other user can see this/)).toBeInTheDocument();
     expect(screen.getByDisplayValue(/Chat · AI can use for responses/)).toBeInTheDocument();
     fireEvent.change(screen.getByDisplayValue(/Chat · AI can use for responses/), { target: { value: 'train' } });
-    fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
+    fireEvent.change(screen.getByDisplayValue(/Private · No other user can see this/), { target: { value: 'public' } });
     cleanup();
     expect(localStorage.getItem('loore_last_ai_usage')).toBeNull();
     expect(localStorage.getItem('loore_last_privacy_level')).toBeNull();
     renderForm(false);
-    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Private · No other user can see this/)).toBeInTheDocument();
     expect(screen.getByDisplayValue(/Chat · AI can use for responses/)).toBeInTheDocument();
     cleanup();
     const { calls } = await sendEntry(true);
@@ -214,7 +214,7 @@ describe('replies and edits keep their own source', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByDisplayValue(/Train · AI can use for training/)).toBeInTheDocument();
-    expect(screen.getByDisplayValue(/Private · Only I can see this/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Private · No other user can see this/)).toBeInTheDocument();
   });
 
   test('an edit shows the entry\'s own settings', () => {
@@ -285,7 +285,7 @@ describe('the line that says a new entry will be public', () => {
   test('simplified form, Public chosen in an earlier full form: not carried over, no line', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     render(form({ hidePowerFeatures: false }));
-    fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
+    fireEvent.change(screen.getByDisplayValue(/Private · No other user can see this/), { target: { value: 'public' } });
     cleanup();
     localStorage.setItem('loore_last_privacy_level', 'public');
     render(form({ hidePowerFeatures: true }));
@@ -309,7 +309,7 @@ describe('the line that says a new entry will be public', () => {
     const { rerender } = render(form({ hidePowerFeatures: true }));
     expect(line()).toBeNull();
     rerender(form({ hidePowerFeatures: false }));
-    fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
+    fireEvent.change(screen.getByDisplayValue(/Private · No other user can see this/), { target: { value: 'public' } });
     rerender(form({ hidePowerFeatures: true }));
     expect(line()).toHaveTextContent('This entry will be public.');
     rerender(form({ hidePowerFeatures: false }));

@@ -85,7 +85,7 @@ test('typed names: commas or spaces, @ optional, no repeats', () => {
 
 test('the sentence before saving', () => {
   expect(readersSentence(['anna', 'ben', 'chidi'])).toBe(
-    '@anna, @ben and @chidi can read this entry and reply to it. Nobody else can.');
+    '@anna, @ben and @chidi can read this entry and reply to it. No other user can.');
   expect(readersSentence([])).toBe('');
 });
 
@@ -114,13 +114,13 @@ test('a reply is seen by the author and the readers, not named to its writer', (
 
 test('the banner over a shared entry', () => {
   expect(sharedBannerText({ author: 'anna', readers: ['ben', 'chidi', 'dana'] })).toBe(
-    '@anna shared this with you and two other people. Only they can read it, '
+    '@anna shared this with you and two other people. No other user can read it, '
     + 'and nobody but @anna can make it public.');
   expect(sharedBannerText({ author: 'anna', readers: ['ben', 'chidi'] })).toBe(
-    '@anna shared this with you and one other person. Only they can read it, '
+    '@anna shared this with you and one other person. No other user can read it, '
     + 'and nobody but @anna can make it public.');
   expect(sharedBannerText({ author: 'anna', readers: ['ben'] })).toBe(
-    '@anna shared this with you. Only you and @anna can read it, '
+    '@anna shared this with you. No other user can read it, '
     + 'and nobody but @anna can make it public.');
 });
 
@@ -174,13 +174,13 @@ describe('a thread Loore opened for two', () => {
 
   test('the banner names the other one, and says when only one reads it', () => {
     expect(sharedBannerText(both)).toBe(
-      'Loore opened this thread for you and @ben. Only you two can read it. '
+      'Loore opened this thread for you and @ben. No other user can read it. '
       + 'Loore reads only this thread.');
     expect(sharedBannerText({ ...both, readers: ['anna'] })).toBe(
-      'Loore opened this thread for you and @ben. Only you read it now. '
+      'Loore opened this thread for you and @ben. No user but you can read it now. '
       + 'Loore reads only this thread.');
     expect(sharedBannerText({ ...both, other: null, readers: ['anna'] })).toBe(
-      'Loore opened this thread for two people. Only you read it now. '
+      'Loore opened this thread for two people. No user but you can read it now. '
       + 'Loore reads only this thread.');
   });
 
@@ -192,9 +192,9 @@ describe('a thread Loore opened for two', () => {
     const preview = { author: null, by_loore: true, other: 'ben', closes: 1, last: false };
     expect(leaveEntryBody(preview)).toBe(
       'You will no longer read this thread or write in it. @ben gets no '
-      + 'note, and sees that only they read it now.');
+      + 'note, and sees that no other user can read it now.');
     expect(leaveEntryBody({ ...preview, last: true })).toBe(
-      'You will no longer read this thread or write in it. Nobody else '
+      'You will no longer read this thread or write in it. No other user '
       + 'reads it, so what Loore wrote in it is deleted.');
     expect(leaveEntryNote(preview)).toBe(
       'Your replies stay, with your name. If one should not stay, delete '
@@ -206,6 +206,6 @@ describe('a thread Loore opened for two', () => {
 test('the banner says when Loore reads only the thread', () => {
   expect(sharedBannerText({
     author: 'anna', readers: ['ben'], reads_only_thread: true,
-  })).toBe('@anna shared this with you. Only you and @anna can read it, and '
+  })).toBe('@anna shared this with you. No other user can read it, and '
     + 'nobody but @anna can make it public. Loore reads only this thread.');
 });

@@ -68,11 +68,11 @@ test('Circles opens the picker and names the readers before saving', async () =>
     .toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByLabelText('Or name people for this entry only')).toBeInTheDocument();
   expect(await screen.findByText(
-    '@ben and @chidi can read this entry and reply to it. Nobody else can.',
+    '@ben and @chidi can read this entry and reply to it. No other user can.',
   )).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith('/circles/audience-preview',
     { circle_ids: [1], usernames: [] });
-  expect(screen.getByText('You can change this later, or take the entry back to only you.'))
+  expect(screen.getByText('You can change this later, or take the entry back to Only me.'))
     .toBeInTheDocument();
   await waitFor(() => expect(onResolved).toHaveBeenLastCalledWith(
     expect.objectContaining({ readers: ['ben', 'chidi'], error: '' })));
@@ -97,7 +97,7 @@ test('a reply in a shared thread shows the people, not a choice', () => {
     threadAudience: ['anna', 'chidi'],
   });
   expect(screen.getByText(
-    '@anna and @chidi will see it, with your name. Nobody else can.',
+    '@anna and @chidi will see it, with your name. No other user can.',
   )).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Only me' })).toBeNull();
 });
@@ -110,7 +110,7 @@ test('an AI reply in a shared thread: Only me or the thread, not Everyone, no ci
   expect(screen.getByRole('button', { name: 'Circles' }))
     .toHaveAttribute('aria-pressed', 'true');
   expect(screen.queryByRole('button', { name: 'Everyone' })).toBeNull();
-  expect(screen.getByText('@anna and @chidi can read this reply. Nobody else can.'))
+  expect(screen.getByText('@anna and @chidi can read this reply. No other user can.'))
     .toBeInTheDocument();
   expect(screen.queryByLabelText('Or name people for this entry only')).toBeNull();
   expect(api.get).not.toHaveBeenCalled();

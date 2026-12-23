@@ -50,7 +50,7 @@ enum CirclesWording {
     /// The sentence under the picker, before saving.
     static func readersSentence(_ readers: [String], what: String = "entry") -> String {
         guard !readers.isEmpty else { return "" }
-        return "\(joinNames(readers)) can read this \(what) and reply to it. Nobody else can."
+        return "\(joinNames(readers)) can read this \(what) and reply to it. No other user can."
     }
 
     /// The save button: "Share with Close friends" for one circle and no extra
@@ -78,8 +78,7 @@ enum CirclesWording {
         let author = at(audience.author)
         let others = max(audience.readers.count - 1, 0)
         let whom = others == 0 ? "you" : "you and \(countWord(others)) other \(others == 1 ? "person" : "people")"
-        let only = others == 0 ? "Only you and \(author) can read it" : "Only they can read it"
-        return "\(author) shared this with \(whom). \(only), and nobody but \(author) can make it public."
+        return "\(author) shared this with \(whom). No other user can read it, and nobody but \(author) can make it public."
             + (audience.readsOnlyThread ? " \(readsOnlyThread)" : "")
     }
 
@@ -90,7 +89,7 @@ enum CirclesWording {
         let other = at(audience.other ?? "")
         let alone = audience.readers.count < 2
         return "Loore opened this thread for \(other.isEmpty ? "two people" : "you and \(other)"). "
-            + (alone ? "Only you read it now." : "Only you two can read it.")
+            + (alone ? "No user but you can read it now." : "No other user can read it.")
             + " \(readsOnlyThread)"
     }
 
@@ -148,10 +147,10 @@ enum CirclesWording {
 
     /// For a reader, over the reply form of someone else's shared thread, under
     /// a node of their own (where LLM Response is).
-    static let foreignSharedNote = "Before your reply is sent, Loore names the people who will see it. An AI reply is generated here only when you press LLM Response, and only you see it until you share it."
+    static let foreignSharedNote = "Before your reply is sent, Loore names the people who will see it. An AI reply is generated here only when you press LLM Response, and no other user sees it until you share it."
     /// The same under someone else's node: no LLM Response there (the public
     /// rule, Peter 2026-11-12), so it says how to ask.
-    static let foreignSharedNoteOthers = "Before your reply is sent, Loore names the people who will see it. To ask your AI, write your reply first and press LLM Response under it. Only you see the AI reply until you share it."
+    static let foreignSharedNoteOthers = "Before your reply is sent, Loore names the people who will see it. To ask your AI, write your reply first and press LLM Response under it. No other user sees the AI reply until you share it."
 
     static let aiReplyDialogTitle = "Generate an AI reply?"
     static let aiReplyDialogConfirm = "Generate"
@@ -175,7 +174,7 @@ enum CirclesWording {
 
     /// The dialog before an AI reply in a thread with an `ai_reads_key`.
     static func aiReplyPrivateDialogBody(aiReads: [String]) -> String {
-        let first = "Only you will see it."
+        let first = "No other user will see it."
         return aiReadsPrivateSentence(aiReads).map { "\(first) \($0)" } ?? first
     }
 
@@ -183,7 +182,7 @@ enum CirclesWording {
     /// default (`ai_reads_older_default`; Peter, 2026-11-12: "show the dialog
     /// for older defaults, but warn the user that they are old").
     static func aiReplyOlderDefaultDialogBody(aiReads: [String]) -> String {
-        let first = "This thread uses an older version of Loore's own prompt. Only you will see the reply."
+        let first = "This thread uses an older version of Loore's own prompt. No other user will see the reply."
         let list = joinPlain(aiReads)
         return list.isEmpty ? first : "\(first) Your AI reads your \(list) for it."
     }
@@ -276,9 +275,9 @@ enum CirclesWording {
     static func leaveThreadBody(_ plan: CircleLeavePlan) -> String {
         guard plan.byLoore else { return leaveThreadBody(author: plan.author, closes: plan.closes) }
         let first = "You will no longer read this thread or write in it."
-        if plan.last { return "\(first) Nobody else reads it, so what Loore wrote in it is deleted." }
+        if plan.last { return "\(first) No other user reads it, so what Loore wrote in it is deleted." }
         let named = at(plan.other ?? "")
-        return "\(first) \(named.isEmpty ? "The other person" : named) gets no note, and sees that only they read it now."
+        return "\(first) \(named.isEmpty ? "The other person" : named) gets no note, and sees that no other user can read it now."
     }
 
     static func leaveThreadNote(_ plan: CircleLeavePlan) -> String {

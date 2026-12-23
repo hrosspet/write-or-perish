@@ -51,7 +51,7 @@ export function aiReadsPrivateSentence(aiReads) {
 export function aiReadsOlderDefaultBody(aiReads) {
   const list = joinPlain(aiReads);
   return "This thread uses an older version of Loore's own prompt. "
-    + 'Only you will see the reply.'
+    + 'No other user will see the reply.'
     + (list ? ` Your AI reads your ${list} for it.` : '');
 }
 
@@ -73,7 +73,7 @@ export function splitNames(text) {
 export function readersSentence(readers, what = 'entry') {
   if (!readers || readers.length === 0) return '';
   return `${joinNames(readers)} can read this ${what} and reply to it. `
-    + 'Nobody else can.';
+    + 'No other user can.';
 }
 
 // The save button: "Share with Close friends" for one circle and no
@@ -106,11 +106,8 @@ export function sharedBannerText(audience) {
   const whom = others === 0
     ? 'you'
     : `you and ${countWord(others)} other ${others === 1 ? 'person' : 'people'}`;
-  const only = others === 0
-    ? `Only you and ${author} can read it`
-    : 'Only they can read it';
-  return `${author} shared this with ${whom}. ${only}, and nobody but `
-    + `${author} can make it public.`
+  return `${author} shared this with ${whom}. No other user can read it, `
+    + `and nobody but ${author} can make it public.`
     + (audience.reads_only_thread ? ` ${READS_ONLY_THREAD}` : '');
 }
 
@@ -121,7 +118,7 @@ export function threadOfTwoText(audience) {
   const other = audience.other ? atName(audience.other) : null;
   const alone = (audience.readers || []).length < 2;
   return `Loore opened this thread for ${other ? `you and ${other}` : 'two people'}. `
-    + (alone ? 'Only you read it now.' : 'Only you two can read it.')
+    + (alone ? 'No user but you can read it now.' : 'No other user can read it.')
     + ` ${READS_ONLY_THREAD}`;
 }
 
@@ -185,10 +182,10 @@ export function leaveEntryBody(preview) {
   if (preview?.by_loore) {
     const base = 'You will no longer read this thread or write in it.';
     if (preview.last) {
-      return `${base} Nobody else reads it, so what Loore wrote in it is deleted.`;
+      return `${base} No other user reads it, so what Loore wrote in it is deleted.`;
     }
     const other = preview.other ? atName(preview.other) : 'The other person';
-    return `${base} ${other} gets no note, and sees that only they read it now.`;
+    return `${base} ${other} gets no note, and sees that no other user can read it now.`;
   }
   const author = atName(preview?.author);
   const others = Math.max((preview?.closes || 0) - 1, 0);
@@ -269,7 +266,7 @@ export function leaveRequest(client, target) {
 export const RECORDING_SHARED_NOTE = 'They can also play its original '
   + 'recording, even after you edit the text.';
 
-export const NO_READERS_MESSAGE = "Nobody could read this entry yet. Choose "
+export const NO_READERS_MESSAGE = "No other user could read this entry yet. Choose "
   + "a circle with people in it, or name a person.";
 
 // The check before sharing found readers the sentence on the screen did

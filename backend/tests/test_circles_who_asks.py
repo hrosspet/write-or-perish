@@ -18,7 +18,7 @@ pytestmark = pytest.mark.usefixtures("app", "circles")
 
 
 def _reads(name):
-    return (f"Only @{name} reads it until they share it with the others. "
+    return (f"No user but @{name} reads it until they share it with the others. "
             f"Write it to @{name}: ")
 
 
@@ -94,7 +94,7 @@ def test_a_reply_the_others_read_already_is_not_said_to_be_private():
                           w["ben"].id)
     closing = _closing()
     assert "Write it to @ben: " in closing
-    assert "Only @ben" not in closing
+    assert "No user but @ben" not in closing
     assert NOT_TO_OTHERS in closing
 
 
@@ -122,7 +122,7 @@ def test_the_authors_private_question_below_a_readers_reply():
     assert _ask(w["anna"], note).audience_root_id is None
     assert "author chidi: CHIDI ANSWERS" in _messages()[-3]["text"]
     closing = _closing()
-    assert "This reply is asked for by @anna. Only @anna" in closing
+    assert "This reply is asked for by @anna. No user but @anna" in closing
     assert _reads("anna") in closing and NOT_TO_OTHERS in closing
 
 

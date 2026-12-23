@@ -110,7 +110,7 @@ export function CircleReplyDialog({
   if (ai) {
     body = olderDefault
       ? aiReadsOlderDefaultBody(aiReads)
-      : `Only you will see it.${privateReads ? ` ${privateReads}` : ''}`;
+      : `No other user will see it.${privateReads ? ` ${privateReads}` : ''}`;
   }
   return (
     <Shell onClose={onClose} labelledBy="circle-reply-title">

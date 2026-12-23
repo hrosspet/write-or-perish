@@ -144,7 +144,7 @@ const PrivacySelector = ({
       <div style={{ marginBottom: '12px' }}>
         <label style={labelStyle}>Who can read this</label>
         <div style={descStyle}>
-          Only you. You are replying under a node only you can read, in a
+          No other user. The node you are replying under is Only me, in a
           thread someone else shared.
         </div>
       </div>
@@ -156,7 +156,7 @@ const PrivacySelector = ({
         <label style={labelStyle}>Who can read this</label>
         <div style={descStyle}>
           {joinNames(threadAudience)
-            ? `${joinNames(threadAudience)} will see it, with your name. Nobody else can.`
+            ? `${joinNames(threadAudience)} will see it, with your name. No other user can.`
             : 'The people this thread is shared with.'}
         </div>
       </div>
@@ -200,7 +200,7 @@ const PrivacySelector = ({
         {privacyLevel === 'circles' && allowCircles && (
           threadAudience ? (
             <div style={descStyle}>
-              {`${joinNames(threadAudience)} can read this reply. Nobody else can.`}
+              {`${joinNames(threadAudience)} can read this reply. No other user can.`}
             </div>
           ) : (
             <CircleAudiencePicker
@@ -219,7 +219,7 @@ const PrivacySelector = ({
           )
         )}
         {privacyLevel === 'private' && (
-          <div style={descStyle}>Only you can read this.</div>
+          <div style={descStyle}>No other user can read this.</div>
         )}
         {privacyLevel === 'public' && (
           <div style={descStyle}>Anyone can read this, also people who are not signed in.</div>
@@ -246,7 +246,7 @@ const PrivacySelector = ({
           disabled={disabled}
           style={selectStyle}
         >
-          <option value="private">🔒 Private · Only I can see this</option>
+          <option value="private">🔒 Private · No other user can see this</option>
           {/* Not selectable until Circles is on for the account, as on the
               Account page: /textmode/start refuses it. An entry already
               saved with it keeps showing it. */}
@@ -254,8 +254,8 @@ const PrivacySelector = ({
           <option value="public">🌐 Public · Anyone can see this</option>
         </select>
         <div style={descStyle}>
-          {privacyLevel === 'private' && 'This note is private and only visible to you.'}
-          {privacyLevel === 'circles' && 'Circles is coming soon. Until then this note is only visible to you.'}
+          {privacyLevel === 'private' && 'This note is private. No other user can see it.'}
+          {privacyLevel === 'circles' && 'Circles is coming soon. Until then no other user can see this note.'}
           {privacyLevel === 'public' && 'This note will be visible to all users.'}
         </div>
       </div>

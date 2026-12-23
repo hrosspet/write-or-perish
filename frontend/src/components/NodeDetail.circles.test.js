@@ -126,7 +126,7 @@ describe('a reader in someone else\'s shared thread', () => {
     expect(screen.queryByRole('button', { name: 'LLM Response' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Ask my AI' })).toBeNull();
     expect(screen.getByText(
-      /To ask your AI, write your reply first and press LLM Response under it\. Only you see the AI reply until you share it\./,
+      /To ask your AI, write your reply first and press LLM Response under it\. No other user sees the AI reply until you share it\./,
     )).toBeInTheDocument();
     // Voice Mode and auto-generate stay the author's.
     expect(screen.queryByText('Voice Mode')).toBeNull();
@@ -140,7 +140,7 @@ describe('a reader in someone else\'s shared thread', () => {
     expect(screen.getByRole('button', { name: 'LLM Response' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Ask my AI' })).toBeNull();
     expect(screen.getByText(
-      /An AI reply is generated here only when you press LLM Response, and only you see it until you share it\./,
+      /An AI reply is generated here only when you press LLM Response, and no other user sees it until you share it\./,
     )).toBeInTheDocument();
   });
 
@@ -240,7 +240,7 @@ describe('what the reply reads is agreed to exactly (ai_reads_key)', () => {
     const dialog = screen.getByRole('dialog');
     expect(screen.getByRole('heading', { name: 'Generate an AI reply?' })).toBeInTheDocument();
     expect(dialog).toHaveTextContent(
-      'Only you will see it. Your AI reads your profile and memory for this reply, '
+      'No other user will see it. Your AI reads your profile and memory for this reply, '
       + 'as the prompt shared in this thread asks.');
     expect(dialog).not.toHaveTextContent('@anna');
     expect(dialog).not.toHaveTextContent('could share private information');
@@ -265,7 +265,7 @@ describe('what the reply reads is agreed to exactly (ai_reads_key)', () => {
     await press('LLM Response');
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent(
-      "This thread uses an older version of Loore's own prompt. Only you will see the reply. "
+      "This thread uses an older version of Loore's own prompt. No other user will see the reply. "
       + 'Your AI reads your profile and memory for it.');
     expect(dialog).not.toHaveTextContent('as the prompt shared in this thread asks');
     await press('Generate');
@@ -284,7 +284,7 @@ describe('what the reply reads is agreed to exactly (ai_reads_key)', () => {
     await press('LLM Response');
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent(
-      "This thread uses an older version of Loore's own prompt. Only you will see the reply. "
+      "This thread uses an older version of Loore's own prompt. No other user will see the reply. "
       + 'Your AI reads your profile for it.');
   });
 
@@ -378,7 +378,7 @@ describe('what the reply reads is agreed to exactly (ai_reads_key)', () => {
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(mockPost.mock.calls[0][1].ai_reads_ack).toBe('private:key-1');
     expect(dialog).toHaveTextContent(
-      'Only you will see it. Your AI reads your profile and whole archive of writing '
+      'No other user will see it. Your AI reads your profile and whole archive of writing '
       + 'for this reply, as the prompt shared in this thread asks.');
 
     await press('Generate');
@@ -499,7 +499,7 @@ describe('the author in her own shared thread', () => {
   });
 });
 
-describe('"Only you see this reply" in a shared thread', () => {
+describe('"No other user sees this reply" in a shared thread', () => {
   const privateAiReply = (overrides = {}) => ({
     id: 20, node_type: 'llm', llm_model: 'claude-fable-5.2',
     user: { id: 9, username: 'claude-fable-5.2' }, user_id: 9,
@@ -519,7 +519,7 @@ describe('"Only you see this reply" in a shared thread', () => {
     routes['/nodes/20'] = privateAiReply();
     renderAt('/node/20');
     await screen.findByText('My private AI reply.');
-    expect(screen.getByText(/Only you see this reply/)).toBeInTheDocument();
+    expect(screen.getByText(/No other user sees this reply/)).toBeInTheDocument();
   });
 
   test('once shared with the thread the note goes', async () => {
@@ -529,7 +529,7 @@ describe('"Only you see this reply" in a shared thread', () => {
     });
     renderAt('/node/20');
     await screen.findByText('My private AI reply.');
-    expect(screen.queryByText(/Only you see this reply/)).toBeNull();
+    expect(screen.queryByText(/No other user sees this reply/)).toBeNull();
   });
 
   test('under the entry, the note sits on ben\'s reply in the list of replies', async () => {
@@ -544,7 +544,7 @@ describe('"Only you see this reply" in a shared thread', () => {
     });
     renderAt('/node/10');
     await screen.findByText('A shared entry.');
-    expect(await screen.findByText(/Only you see this reply/)).toBeInTheDocument();
+    expect(await screen.findByText(/No other user sees this reply/)).toBeInTheDocument();
   });
 });
 

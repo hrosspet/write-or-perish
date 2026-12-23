@@ -303,7 +303,7 @@ final class CirclesWordingTests: XCTestCase {
 
     func testTheReadersSentenceAndTheSaveButton() {
         XCTAssertEqual(CirclesWording.readersSentence(["anna", "ben", "chidi"]),
-                       "@anna, @ben and @chidi can read this entry and reply to it. Nobody else can.")
+                       "@anna, @ben and @chidi can read this entry and reply to it. No other user can.")
         XCTAssertEqual(CirclesWording.readersSentence([]), "")
         let circles = [PeopleCircle(id: 3, name: "Close friends"), PeopleCircle(id: 4, name: "Family")]
         XCTAssertEqual(CirclesWording.shareButtonLabel(circles: circles, circleIds: [3], names: [], readers: ["a", "b"]),
@@ -317,18 +317,18 @@ final class CirclesWordingTests: XCTestCase {
 
     func testTheBannerNamesTheAuthorAndCountsTheOthers() {
         XCTAssertEqual(CirclesWording.sharedBannerText(audience(readers: ["ben", "chidi", "me"])),
-                       "@anna shared this with you and two other people. Only they can read it, and nobody but @anna can make it public.")
+                       "@anna shared this with you and two other people. No other user can read it, and nobody but @anna can make it public.")
         XCTAssertEqual(CirclesWording.sharedBannerText(audience(readers: ["ben", "me"])),
-                       "@anna shared this with you and one other person. Only they can read it, and nobody but @anna can make it public.")
+                       "@anna shared this with you and one other person. No other user can read it, and nobody but @anna can make it public.")
         XCTAssertEqual(CirclesWording.sharedBannerText(audience(readers: ["me"])),
-                       "@anna shared this with you. Only you and @anna can read it, and nobody but @anna can make it public.")
+                       "@anna shared this with you. No other user can read it, and nobody but @anna can make it public.")
     }
 
     func testTheBannerSaysWhenLooreReadsOnlyTheThread() {
         var only = audience(readers: ["me"])
         only.readsOnlyThread = true
         XCTAssertEqual(CirclesWording.sharedBannerText(only),
-                       "@anna shared this with you. Only you and @anna can read it, and nobody but @anna can make it public. Loore reads only this thread.")
+                       "@anna shared this with you. No other user can read it, and nobody but @anna can make it public. Loore reads only this thread.")
         XCTAssertEqual(CirclesWording.threadOnlyLabel, "Loore reads only this thread")
         XCTAssertEqual(CirclesWording.threadOnlyNote,
                        "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore can also read the profile and the other entries of the person who asks. An answer is always Only me until that person shares it.")
@@ -341,22 +341,22 @@ final class CirclesWordingTests: XCTestCase {
                          byLoore: true, other: other)
         }
         XCTAssertEqual(CirclesWording.sharedBannerText(opened()),
-                       "Loore opened this thread for you and @ben. Only you two can read it. Loore reads only this thread.")
+                       "Loore opened this thread for you and @ben. No other user can read it. Loore reads only this thread.")
         XCTAssertEqual(CirclesWording.sharedBannerText(opened(readers: ["me"])),
-                       "Loore opened this thread for you and @ben. Only you read it now. Loore reads only this thread.")
+                       "Loore opened this thread for you and @ben. No user but you can read it now. Loore reads only this thread.")
         XCTAssertEqual(CirclesWording.sharedBannerText(opened(other: nil, readers: ["me"])),
-                       "Loore opened this thread for two people. Only you read it now. Loore reads only this thread.")
+                       "Loore opened this thread for two people. No user but you can read it now. Loore reads only this thread.")
         // It belongs to neither of them: the readers list has no author line.
         XCTAssertEqual(CirclesWording.readerLines(opened(), me: "me"), ["@ben", "You"])
         XCTAssertEqual(CirclesWording.replyAudienceNames(opened(), me: "me"), ["ben"])
 
         let plan = CircleLeavePlan(author: "", closes: 1, byLoore: true, other: "ben")
         XCTAssertEqual(CirclesWording.leaveThreadBody(plan),
-                       "You will no longer read this thread or write in it. @ben gets no note, and sees that only they read it now.")
+                       "You will no longer read this thread or write in it. @ben gets no note, and sees that no other user can read it now.")
         XCTAssertEqual(CirclesWording.leaveThreadBody(CircleLeavePlan(author: "", closes: 1, byLoore: true)),
-                       "You will no longer read this thread or write in it. The other person gets no note, and sees that only they read it now.")
+                       "You will no longer read this thread or write in it. The other person gets no note, and sees that no other user can read it now.")
         XCTAssertEqual(CirclesWording.leaveThreadBody(CircleLeavePlan(author: "", closes: 1, byLoore: true, last: true)),
-                       "You will no longer read this thread or write in it. Nobody else reads it, so what Loore wrote in it is deleted.")
+                       "You will no longer read this thread or write in it. No other user reads it, so what Loore wrote in it is deleted.")
         XCTAssertEqual(CirclesWording.leaveThreadNote(plan),
                        "Your replies stay, with your name. If one should not stay, delete it before you leave.")
         // Any other shared thread: as before.
@@ -412,16 +412,16 @@ final class CirclesWordingTests: XCTestCase {
         XCTAssertEqual(CircleReplyDialog.title(aiReply: true), "Generate an AI reply?")
         // Every AI reply is its requester's alone (Peter, 2026-11-12): the
         // dialog names nobody, whoever reads the thread.
-        XCTAssertEqual(CircleReplyDialog.body(names: ["anna", "ben"], aiReply: true), "Only you will see it.")
-        XCTAssertEqual(CircleReplyDialog.body(names: ["anna"], aiReply: true, aiReads: []), "Only you will see it.")
+        XCTAssertEqual(CircleReplyDialog.body(names: ["anna", "ben"], aiReply: true), "No other user will see it.")
+        XCTAssertEqual(CircleReplyDialog.body(names: ["anna"], aiReply: true, aiReads: []), "No other user will see it.")
         XCTAssertNil(CirclesWording.aiReadsPrivateSentence([]))
         // What the prompt someone else wrote reads of the requester's data: named, without "@".
         XCTAssertEqual(CircleReplyDialog.body(names: ["anna"], aiReply: true, aiReads: ["profile", "memory", "to-do list"]),
-                       "Only you will see it. Your AI reads your profile, memory and to-do list for this reply, as the prompt shared in this thread asks.")
+                       "No other user will see it. Your AI reads your profile, memory and to-do list for this reply, as the prompt shared in this thread asks.")
         XCTAssertEqual(CirclesWording.joinPlain(["profile", "memory"]), "profile and memory")
         XCTAssertEqual(CirclesWording.aiReadsPrivateSentence(["list of artifacts", "anything else its tools look up (your artifacts, to-do list and writing)"]),
                        "Your AI reads your list of artifacts and anything else its tools look up (your artifacts, to-do list and writing) for this reply, as the prompt shared in this thread asks.")
-        XCTAssertEqual(CirclesWording.aiReplyPrivateDialogBody(aiReads: []), "Only you will see it.")
+        XCTAssertEqual(CirclesWording.aiReplyPrivateDialogBody(aiReads: []), "No other user will see it.")
         // The share note's title is the server's, printed as it comes: no second "@".
         XCTAssertEqual(CirclesWording.at("@anna"), "@anna")
         // A typed reply's dialog never carries the sentence.
@@ -432,7 +432,7 @@ final class CirclesWordingTests: XCTestCase {
                        "Everything from the start of this thread down to this entry is then shared with the same people, including the thread's prompt and the AI replies on the way. People's AI replies use the prompt with their own artifacts, never yours. Without it, only this entry is shared.")
         XCTAssertEqual(CircleReplyDialog.confirmLabel(aiReply: true), "Generate")
         XCTAssertEqual(CirclesWording.foreignSharedNote,
-                       "Before your reply is sent, Loore names the people who will see it. An AI reply is generated here only when you press LLM Response, and only you see it until you share it.")
+                       "Before your reply is sent, Loore names the people who will see it. An AI reply is generated here only when you press LLM Response, and no other user sees it until you share it.")
     }
 
     func testTheAIReplyControlIsOffWithItsReason() {
@@ -496,7 +496,7 @@ final class CirclesWordingTests: XCTestCase {
         XCTAssertEqual(SharedWithYouView.hideTitle("anna"), "Stop showing @anna's entries?")
         XCTAssertEqual(SharedWithYouView.hideBody("anna"),
                        "You will get no notes about @anna's entries and will not see them here. @anna is not told what you choose. You can undo this at the bottom of this page.")
-        XCTAssertEqual(SharedWithYouView.nobodySees, "Nobody sees whether you have read an entry.")
+        XCTAssertEqual(SharedWithYouView.nobodySees, "No other user sees whether you have read an entry.")
         XCTAssertEqual(CirclesView.empty,
                        "You have no circles yet. Make one, add people by their Loore name, and choose it under \"Who can read this\" when you edit an entry.")
     }
@@ -527,7 +527,7 @@ final class CirclesWordingTests: XCTestCase {
         XCTAssertEqual(PrivacySelectorView.choices(allowCircles: true).map(\.0.rawString), ["private", "circles", "public"])
         XCTAssertEqual(PrivacySelectorView.choices(allowCircles: false).map(\.1), ["Only me", "Everyone"])
         XCTAssertEqual(PrivacySelectorView.threadNote(["anna", "ben"]),
-                       "@anna and @ben will see it, with your name. Nobody else can.")
+                       "@anna and @ben will see it, with your name. No other user can.")
         // An AI reply in a shared thread: Only me or the thread's people, never Everyone.
         XCTAssertEqual(PrivacySelectorView.choices(allowCircles: true, allowPublic: false).map(\.1), ["Only me", "Circles"])
     }
@@ -665,7 +665,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertTrue(model.isForeignShared)
         XCTAssertFalse(model.isOwner)
         XCTAssertEqual(model.audience.map(CirclesWording.sharedBannerText),
-                       "Loore opened this thread for you and @ben. Only you two can read it. Loore reads only this thread.")
+                       "Loore opened this thread for you and @ben. No other user can read it. Loore reads only this thread.")
         StubURLProtocol.install { [self] request in
             path(request).hasPrefix("/api/circles/leave")
                 ? .json(200, #"{"author":null,"by_loore":true,"other":"ben","closes":1,"last":true}"#) : .json(200, "{}")
@@ -808,7 +808,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertNil(result())
         XCTAssertFalse(calls.contains("POST /api/nodes/"))
         XCTAssertEqual(model.error, CircleAudienceState.readersChangedMessage)
-        XCTAssertEqual(model.audience.sentence, "@anna, @ben and @dana can read this entry and reply to it. Nobody else can.")
+        XCTAssertEqual(model.audience.sentence, "@anna, @ben and @dana can read this entry and reply to it. No other user can.")
         await model.submit()
         XCTAssertEqual(result()?.id, 42)
         let sent = body(of: "POST /api/nodes/")
@@ -1313,7 +1313,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertFalse(model.showCraftBar(craftMode: true, autoGenerate: true))
         XCTAssertFalse(model.showCraftBar(craftMode: false, autoGenerate: false))
         XCTAssertEqual(CirclesWording.foreignSharedNoteOthers,
-                       "Before your reply is sent, Loore names the people who will see it. To ask your AI, write your reply first and press LLM Response under it. Only you see the AI reply until you share it.")
+                       "Before your reply is sent, Loore names the people who will see it. To ask your AI, write your reply first and press LLM Response under it. No other user sees the AI reply until you share it.")
     }
 
     func testAReaderGeneratesAnAIReplyWithTheNormalRequest() async {
@@ -1366,7 +1366,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertTrue(model.showAIReplyDialog)
         XCTAssertFalse(calls.contains("POST /api/nodes/31/llm"), "no key is sent before the user saw the list")
         XCTAssertEqual(CircleReplyDialog.body(names: model.aiReplyNames, aiReply: true, aiReads: model.aiReplyReads),
-                       "Only you will see it. Your AI reads your profile and memory for this reply, as the prompt shared in this thread asks.")
+                       "No other user will see it. Your AI reads your profile and memory for this reply, as the prompt shared in this thread asks.")
         model.aiReplyConfirmed(dontAskAgain: true)
         await waitFor("POST /api/nodes/31/llm")
         let sent = body(of: "POST /api/nodes/31/llm")
@@ -1388,9 +1388,9 @@ final class CirclesFormTests: StubbedAppTestCase {
         clearAIReplyMemory()
         defer { clearAIReplyMemory() }
         XCTAssertEqual(CircleReplyDialog.body(names: [], aiReply: true, aiReads: ["profile", "memory"], olderDefault: true),
-                       "This thread uses an older version of Loore's own prompt. Only you will see the reply. Your AI reads your profile and memory for it.")
+                       "This thread uses an older version of Loore's own prompt. No other user will see the reply. Your AI reads your profile and memory for it.")
         XCTAssertEqual(CircleReplyDialog.body(names: [], aiReply: true, aiReads: [], olderDefault: true),
-                       "This thread uses an older version of Loore's own prompt. Only you will see the reply.")
+                       "This thread uses an older version of Loore's own prompt. No other user will see the reply.")
         let older = keyedParent("k1", reads: #"["profile","memory"]"#)
             .replacingOccurrences(of: #""ai_reads_key": "k1""#, with: #""ai_reads_key": "k1", "ai_reads_older_default": true"#)
         let model = await thread(older)
@@ -1459,7 +1459,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertTrue(model.showAIReplyDialog, "the key is not sent before the user saw the list")
         XCTAssertFalse(calls.contains("POST /api/nodes/31/llm"))
         XCTAssertEqual(CircleReplyDialog.body(names: model.aiReplyNames, aiReply: true, aiReads: model.aiReplyReads),
-                       "Only you will see it. Your AI reads your profile for this reply, as the prompt shared in this thread asks.")
+                       "No other user will see it. Your AI reads your profile for this reply, as the prompt shared in this thread asks.")
         model.aiReplyConfirmed(dontAskAgain: true)
         await waitFor("POST /api/nodes/31/llm")
         XCTAssertEqual(body(of: "POST /api/nodes/31/llm")?["ai_reads_ack"] as? String, "private:k1")
@@ -1544,7 +1544,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertEqual(calls.filter { $0 == "POST /api/nodes/31/llm" }.count, 1, "no retry before the user agrees")
         XCTAssertTrue(app.toasts.toasts.isEmpty, "this answer is not an error to show")
         XCTAssertEqual(CircleReplyDialog.body(names: model.aiReplyNames, aiReply: true, aiReads: model.aiReplyReads),
-                       "Only you will see it. Your AI reads your profile and whole archive of writing for this reply, as the prompt shared in this thread asks.")
+                       "No other user will see it. Your AI reads your profile and whole archive of writing for this reply, as the prompt shared in this thread asks.")
         model.aiReplyConfirmed(dontAskAgain: false)
         for _ in 0..<40 where calls.filter({ $0 == "POST /api/nodes/31/llm" }).count < 2 {
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -1705,7 +1705,7 @@ final class CirclesFormTests: StubbedAppTestCase {
             + #""privacy_level":"circles","ai_usage":"chat"}]}"#
         let model = await thread(json)
         XCTAssertTrue(model.focalShowsPrivateReplyNote)
-        XCTAssertEqual(SharedThread.privateReplyNote, "Only you see this reply")
+        XCTAssertEqual(SharedThread.privateReplyNote, "No other user sees this reply")
         // In the list of replies under anna's entry the reply is the viewer's by
         // its requester's name, though the node it answers is anna's.
         XCTAssertTrue(model.showsPrivateReplyNote(nodeType: .llm, llmModel: "gpt-6-luna", userId: 9, parentUserId: 8,

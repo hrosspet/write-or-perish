@@ -38,7 +38,7 @@ from backend.utils.system_accounts import INTRODUCTIONS_USERNAME
 
 logger = logging.getLogger(__name__)
 
-THREAD_STAYS_PRIVATE = "This thread stays between the two of you."
+THREAD_STAYS_PRIVATE = "This thread can't be made public."
 # The account of one of the two keeps AI out. The sentence says it of the
 # thread: the other person learns nothing of that account's setting, as
 # everywhere (privacy.speech_refused_message).
@@ -231,7 +231,7 @@ def opening_text(first, second, first_text, second_text):
     title = (f"# @{first.username} and @{second.username}\n\n"
              "You both said yes to this introduction. Here is what "
              f"{'you both' if same else 'each of you'} read before that. "
-             "Under it you can write to each other. Nobody else can read "
+             "Under it you can write to each other. No other user can read "
              "any of it, and either of you can leave at any time.\n\n")
     if same:
         return f"{title}{first_text}"

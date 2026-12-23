@@ -97,7 +97,7 @@ struct BubbleData: Identifiable, Equatable {
     var promptKey: String?
     var hasOriginalAudio = false
     var isPublic = false
-    /// "Only you see this reply" under the footer (the owner's private AI reply
+    /// "No other user sees this reply" under the footer (the owner's private AI reply
     /// under a node others can read).
     var privateReplyNote = false
 
@@ -295,7 +295,7 @@ struct BubbleView: View {
     }
 }
 
-/// A lock and "Only you see this reply": a private AI reply under a node others
+/// A lock and "No other user sees this reply": a private AI reply under a node others
 /// can read, shown to its owner only (2026-11-12). Footer type, muted; the lock
 /// of the Private privacy option, drawn as the footer's outline symbols are.
 struct PrivateReplyNote: View {

@@ -217,7 +217,7 @@ function SharedWithYouPage() {
           margin: 0, fontFamily: 'var(--serif)', fontStyle: 'italic',
           fontSize: '1.125rem', color: 'var(--text-secondary)',
         }}>
-          Nobody sees whether you have read an entry.
+          No other user sees whether you have read an entry.
         </p>
         {hidden.length > 0 && (
           <section aria-label="People you have hidden" style={{

@@ -900,7 +900,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // For LLM nodes: parent node's owner must match current user (they requested the response)
   // (In a shared thread the server names the requester of an AI reply,
   // human_owner_username; see ownedByMe.)
-  // "Only you see this reply": the viewer's own AI reply, private, under
+  // "No other user sees this reply": the viewer's own AI reply, private, under
   // a node other people can read (public, or shared with circles).
   const privateNoteFor = (n, parentPrivacy) => onlyYouSeeReply(
     n, parentPrivacy, ownedByMe(n));
@@ -2381,11 +2381,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           {isOwner
             ? 'Before your reply is sent, Loore names the people who will '
               + 'see it. An AI reply is generated here only when you press '
-              + 'LLM Response, and only you see it until you share it.'
+              + 'LLM Response, and no other user sees it until you share it.'
             : 'Before your reply is sent, Loore names the people who will '
               + 'see it. To ask your AI, write your reply first and press '
-              + 'LLM Response under it. Only you see the AI reply until you '
-              + 'share it.'}
+              + 'LLM Response under it. No other user sees the AI reply '
+              + 'until you share it.'}
         </div>
       )}
       {showInlineInput && (

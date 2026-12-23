@@ -542,7 +542,7 @@ final class NodeFormModel {
             _ = try await app.api.put(APIPath.nodeAudience(createdId), json: .object(body), as: NodeAudienceSetAnswer.self)
         } catch {
             let why = (error as? APIError)?.userMessage(fallback: "") ?? error.localizedDescription
-            app.toasts.show("The entry is saved and only you can read it. Sharing it did not work: \(why)", duration: 12)
+            app.toasts.show("The entry is saved and no other user can read it. Sharing it did not work: \(why)", duration: 12)
         }
     }
 

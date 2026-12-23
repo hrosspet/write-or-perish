@@ -31,7 +31,7 @@ const chatAnalyzed = {
 
 const noPrivacyChoice = () => {
   expect(screen.queryByText('Privacy Level')).toBeNull();
-  expect(screen.queryByDisplayValue(/Private · Only I can see this/)).toBeNull();
+  expect(screen.queryByDisplayValue(/Private · No other user can see this/)).toBeNull();
   expect(screen.getByText(NOTE)).toBeTruthy();
   // The AI usage choice stays.
   expect(screen.getByDisplayValue(/· (No AI access|AI can use)/)).toBeTruthy();
@@ -83,7 +83,7 @@ test('a result that was imported private after an older request says so', async 
 test('control: the shared selector still offers Public where nothing is left out', () => {
   render(<PrivacySelector privacyLevel="private" onPrivacyChange={() => {}}
     onAIUsageChange={() => {}} />);
-  const select = screen.getByDisplayValue(/Private · Only I can see this/);
+  const select = screen.getByDisplayValue(/Private · No other user can see this/);
   expect(Array.from(select.querySelectorAll('option')).map((o) => o.value))
     .toEqual(['private', 'circles', 'public']);
 });

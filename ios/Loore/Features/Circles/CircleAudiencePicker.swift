@@ -58,7 +58,7 @@ final class CircleAudienceState {
         self.api = api
     }
 
-    static let noReadersMessage = "Nobody could read this entry yet. Choose a circle with people in it, or name a person."
+    static let noReadersMessage = "No other user could read this entry yet. Choose a circle with people in it, or name a person."
     /// The check before saving found readers the sentence did not name.
     static let readersChangedMessage = "Who can read this has changed. Check the names above, then share again."
     static let previewFailed = "The readers could not be worked out. Try again."
@@ -117,7 +117,7 @@ final class CircleAudienceState {
         if let loadError { return loadError }
         if let error { return error }
         if nothingChosen {
-            return "Choose a circle or name a person. Until then nobody but you can read this entry."
+            return "Choose a circle or name a person. Until then no other user can read this entry."
         }
         if !readers.isEmpty { return CirclesWording.readersSentence(readers) }
         if pending { return "Looking up who can read this…" }
@@ -363,7 +363,7 @@ struct CircleAudiencePicker: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("circles.recordingNote")
             }
-            Text("You can change this later, or take the entry back to only you.")
+            Text("You can change this later, or take the entry back to Only me.")
                 .font(LooreFont.sans(12.8, .light))
                 .foregroundStyle(LooreColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

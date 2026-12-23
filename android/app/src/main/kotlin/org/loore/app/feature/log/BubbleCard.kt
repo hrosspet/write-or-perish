@@ -61,7 +61,7 @@ data class BubbleData(
     val promptKey: String? = null,
     val hasOriginalAudio: Boolean = false,
     val isPublic: Boolean = false,
-    /** "Only you see this reply": the owner's private AI reply under a node others can read. */
+    /** "No other user sees this reply": the owner's private AI reply under a node others can read. */
     val privateReplyNote: Boolean = false,
 ) {
     val text: String? get() = (content ?: preview)?.let(BubblePreview::stripQuoteMarkers)

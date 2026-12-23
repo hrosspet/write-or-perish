@@ -148,7 +148,7 @@ final class CirclesUITests: XCTestCase {
         chip.tap()
         let sentence = element(app, "circles.sentence")
         // dana joined Close friends with "Only new entries": a new entry is hers to read.
-        let named = NSPredicate(format: "label == %@", "@ben and @dana can read this entry and reply to it. Nobody else can.")
+        let named = NSPredicate(format: "label == %@", "@ben and @dana can read this entry and reply to it. No other user can.")
         wait(for: [expectation(for: named, evaluatedWith: sentence)], timeout: 10)
         bringIntoView(app, sentence)
         let send = element(app, "nodeForm.send.new")
@@ -247,7 +247,7 @@ final class CirclesUITests: XCTestCase {
         // nothing to ask, the reply is made.
         XCTAssertFalse(app.buttons["circles.replyConfirm"].waitForExistence(timeout: 3), "a dialog with nothing to ask")
         XCTAssertTrue(text(app, containing: "Stub reply from").waitForExistence(timeout: 30), "no AI reply appeared")
-        XCTAssertTrue(text(app, containing: "Only you see this reply").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, containing: "No other user sees this reply").waitForExistence(timeout: 10))
         sleep(2)
         snapshot("24-ben-ai-reply-no-dialog")
     }
@@ -279,7 +279,7 @@ final class CirclesUITests: XCTestCase {
     func test9AReplyUnderOnesOwnPrivateAIReplyIsOnlyMe() throws {
         let app = try launch(as: "ben", route: "/node/\(try id("bens_private_ai"))")
         waitForFocal(app)
-        let note = text(app, containing: "You are replying under a node only you can read")
+        let note = text(app, containing: "The node you are replying under is Only me")
         bringIntoView(app, note, swipes: 10)
         XCTAssertTrue(note.exists, "the reply form does not say the reply is Only me")
         XCTAssertFalse(app.buttons["privacy.choice.circles"].exists, "Circles is offered where the server refuses it")
@@ -302,7 +302,7 @@ final class CirclesUITests: XCTestCase {
         let confirm = app.buttons["circles.replyConfirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), "the private AI dialog did not open")
         XCTAssertTrue(app.staticTexts["Generate an AI reply?"].exists)
-        XCTAssertTrue(text(app, containing: "Only you will see it. Your AI reads your profile").exists)
+        XCTAssertTrue(text(app, containing: "No other user will see it. Your AI reads your profile").exists)
         XCTAssertFalse(text(app, containing: "will see it, marked with your name").exists)
         snapshot("\(shot)a-dialog")
         confirm.tap()
@@ -328,7 +328,7 @@ final class CirclesUITests: XCTestCase {
         let sentence = element(app, "circles.sentence")
         XCTAssertTrue(sentence.waitForExistence(timeout: 15), "no readers sentence in the edit form")
         bringIntoView(app, sentence)
-        let named = NSPredicate(format: "label == %@", "@ben and @chidi can read this entry and reply to it. Nobody else can.")
+        let named = NSPredicate(format: "label == %@", "@ben and @chidi can read this entry and reply to it. No other user can.")
         wait(for: [expectation(for: named, evaluatedWith: sentence)], timeout: 10)
         XCTAssertFalse(sentence.label.contains("@dana"), "dana was added after the entry was shared: she does not read it")
         snapshot("32-anna-edit-sentence")
@@ -348,7 +348,7 @@ final class CirclesUITests: XCTestCase {
         bringIntoView(app, chip)
         chip.tap()
         let sentence = element(app, "circles.sentence")
-        let before = NSPredicate(format: "label == %@", "@ben and @dana can read this entry and reply to it. Nobody else can.")
+        let before = NSPredicate(format: "label == %@", "@ben and @dana can read this entry and reply to it. No other user can.")
         wait(for: [expectation(for: before, evaluatedWith: sentence)], timeout: 10)
         let names = element(app, "circles.names")
         bringIntoView(app, names)
@@ -360,7 +360,7 @@ final class CirclesUITests: XCTestCase {
         let stopped = text(app, containing: "Who can read this has changed. Check the names above, then share again.")
         XCTAssertTrue(stopped.waitForExistence(timeout: 10), "a reader the sentence did not name was shared with")
         let after = NSPredicate(format: "label == %@",
-                                "@ben, @chidi and @dana can read this entry and reply to it. Nobody else can.")
+                                "@ben, @chidi and @dana can read this entry and reply to it. No other user can.")
         wait(for: [expectation(for: after, evaluatedWith: sentence)], timeout: 10)
         sleep(1)
         snapshot("33-anna-share-stopped")

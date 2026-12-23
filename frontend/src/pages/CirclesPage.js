@@ -364,8 +364,8 @@ function CirclesPage() {
           margin: 0, fontSize: '0.94rem', lineHeight: 1.55,
           color: 'var(--text-secondary)', maxWidth: '560px',
         }}>
-          A circle is a list of people you choose. Only you see your
-          circles and who is in them. The people in a circle see the
+          A circle is a list of people you choose. No other user sees your
+          circles or who is in them. The people in a circle see the
           entries you share with it, with your name.
         </p>
         <Link to="/shared" style={{ fontSize: '0.875rem', color: 'var(--accent)', textDecoration: 'none' }}>

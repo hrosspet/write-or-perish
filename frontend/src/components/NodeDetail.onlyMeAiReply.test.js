@@ -100,7 +100,7 @@ test('the private dialog is shown and its key is sent', async () => {
   await press('LLM Response');
   expect(screen.getByRole('heading', { name: 'Generate an AI reply?' })).toBeInTheDocument();
   expect(screen.getByText(
-    'Only you will see it. Your AI reads your profile for this reply, '
+    'No other user will see it. Your AI reads your profile for this reply, '
     + 'as the prompt shared in this thread asks.',
   )).toBeInTheDocument();
   expect(mockPost).not.toHaveBeenCalled();

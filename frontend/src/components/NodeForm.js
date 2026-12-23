@@ -712,12 +712,12 @@ const NodeForm = forwardRef(
           // the entry stays Only me, and the dialog names the quote.
           setQuotesRefusal({
             ...quotesErr,
-            message: `The entry is saved and only you can read it. ${quotesErr.message}`,
+            message: `The entry is saved and no other user can read it. ${quotesErr.message}`,
           });
           return;
         }
         addToast(
-          'The entry is saved and only you can read it. Sharing it did '
+          'The entry is saved and no other user can read it. Sharing it did '
           + `not work: ${err.response?.data?.error || err.message}`, 12000);
       }
     };
