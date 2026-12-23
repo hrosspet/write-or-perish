@@ -1367,18 +1367,19 @@ def _others_circle_reply_label(node, user_id):
 
 def _circle_thread_note(llm_node, node_chain, user_id, model_id,
                         with_profile=False):
-    """The closing note of a reply written in a circle-shared thread
-    that other people write in: who the reply is for and how the
-    replies are named, so the model can follow the discussion. None
-    outside shared threads, and in a shared thread that holds only the
-    requester's own nodes (the prompt then reads as in a private
-    thread)."""
-    if llm_node.audience_root_id is None:
-        return None
-    others = any(
-        n.audience_root_id is not None
-        and (n.human_owner_id or n.user_id) != user_id for n in node_chain)
-    if not others:
+    """The closing note of a reply written in a circle-shared thread: how
+    the entries are named, so the model can follow the discussion; who
+    asked, that only they read the reply until they share it (every new
+    reply is Only me), and that it is written to them. The question may be
+    one they put to another person of the thread, so without this a reply
+    can turn to somebody who will not see it. Also in the author's private
+    branch below a reader's reply (the reply points at no entry, and the
+    reader's text is in the prompt). None everywhere else."""
+    in_thread = llm_node.audience_root_id is not None
+    if not in_thread and not any(
+            n.audience_root_id is not None
+            and (n.human_owner_id or n.user_id) != user_id
+            for n in node_chain):
         return None
     from backend.utils.llm_nodes import circle_reply_label
     requester = User.query.get(user_id)
@@ -1387,9 +1388,16 @@ def _circle_thread_note(llm_node, node_chain, user_id, model_id,
         "[This is a thread shared between several people. Each entry "
         "names its author. A reply marked \"<model> via @<name>\" was "
         "written by that person's AI; your own earlier replies are the "
-        "unmarked assistant turns. This reply is asked for by "
-        f"@{name} and will be shown as "
-        f"\"{circle_reply_label(model_id, name)}\".")
+        f"unmarked assistant turns. This reply is asked for by @{name}")
+    if in_thread:
+        note += (f" and will be shown as "
+                 f"\"{circle_reply_label(model_id, name)}\"")
+    note += "."
+    if llm_node.privacy_level == "private":
+        note += (f" Only @{name} reads it until they share it with the "
+                 f"others.")
+    note += (f" Write it to @{name}: you can write about the others, but "
+             f"do not address them.")
     if with_profile:
         note += (f" The profile and other personal context in the "
                  f"prompt above are @{name}'s.")
