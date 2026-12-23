@@ -8,6 +8,7 @@ import {
   COMPANY, ERASED_BECAUSE, errorText, formatEnd, whatComesAlong, whereItStands,
 } from '../utils/fixRequests';
 import { formatDate } from '../utils/date';
+import AnswerPanel from '../components/fixRequests/AnswerPanel';
 import { Forget } from './TryCopyPage';
 import '../components/fixRequests/requests.css';
 
@@ -83,7 +84,7 @@ function Starts({ version, seed, setSeed, size, outside }) {
 
 // `offered`: this version can be tried now. After "not yet" it can't, and a
 // copy made before is still here to open or to erase.
-function TryIt({ request, version, offered }) {
+function TryIt({ request, version, offered, onSaid }) {
   const { id } = request;
   const { user } = useUser() || {};
   const [copies, setCopies] = useState(null);
@@ -92,6 +93,11 @@ function TryIt({ request, version, offered }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [forget, setForget] = useState('');
+  // Somebody who has tried it finds the answer here; another copy is there
+  // to open.
+  const [again, setAgain] = useState(!version.tried && request.state !== 'accepted');
+  const [verdict, setVerdict] = useState('');
+  const [texts, setTexts] = useState({ works: '', not_yet: '' });
 
   const load = useCallback(() => (
     api.get(`/fix-requests/${id}/copy`)
@@ -163,6 +169,41 @@ function TryIt({ request, version, offered }) {
       </>
     );
   }
+  if (!again) {
+    return (
+      <section className="asked-part">
+        <Forget address={forget} />
+        {request.state === 'ready' && <h2>You tried this version</h2>}
+        <p role="status">
+          {erased || (request.state === 'ready' && 'Your copy is gone.')}{' '}
+          {request.state === 'ready' ? 'You can still say whether it works.'
+            : 'If you find something wrong after all, say so here.'}
+        </p>
+        <div className="asked-row">
+          {['not_yet', 'works'].filter((v) => v === 'not_yet' || request.state === 'ready').map((v) => (
+            <button key={v} type="button" className="btn-plain" aria-expanded={verdict === v} onClick={() => setVerdict(verdict === v ? '' : v)}>
+              {v === 'works' ? 'It works' : 'Not yet'}
+            </button>
+          ))}
+          <button type="button" className="btn-link" onClick={() => setAgain(true)}>Try it again</button>
+        </div>
+        {verdict && (
+          <div className="try-side asked-answer">
+            <AnswerPanel
+              key={verdict}
+              request={request}
+              version={version}
+              verdict={verdict}
+              text={texts[verdict]}
+              setText={(t) => setTexts((all) => ({ ...all, [verdict]: t }))}
+              onSent={(next) => { setVerdict(''); onSaid(next); }}
+              onClose={() => setVerdict('')}
+            />
+          </div>
+        )}
+      </section>
+    );
+  }
   if (!copies.possible) {
     return (
       <section className="asked-part">
@@ -227,7 +268,8 @@ function TryIt({ request, version, offered }) {
 
 const SAID = { works: 'You said it works.', not_yet: 'You said: not yet.' };
 
-function Thread({ request }) {
+// The version offered now is described above the thread already.
+function Thread({ request, offered }) {
   return (
     <section className="asked-part">
       <h2>What happened so far</h2>
@@ -249,7 +291,7 @@ function Thread({ request }) {
               <div className="asked-when">
                 {i === 0 ? 'The first version' : 'A new version'}, {formatDate(v.offered_at)}
               </div>
-              <p>{v.changed}</p>
+              {!(offered && v.current) && <p>{v.changed}</p>}
             </li>
             {v.answers.map((a) => (
               <li key={a.created_at + a.answer} className="is-mine">
@@ -293,7 +335,7 @@ export default function RequestPage() {
       {request && (
         <>
           <h1>{request.title}</h1>
-          <p className={`asked-now${request.state === 'ready' ? ' is-ready' : ''}`}>
+          <p className={`asked-now${request.state === 'ready' ? ' is-ready' : ''}`} role="status">
             {whereItStands(request)}
           </p>
           {offered && (
@@ -309,9 +351,15 @@ export default function RequestPage() {
             </>
           )}
           {version && (
-            <TryIt key={version.id} request={request} version={version} offered={offered} />
+            <TryIt
+              key={version.id}
+              request={request}
+              version={version}
+              offered={offered}
+              onSaid={(next) => { setRequest(next); window.scrollTo(0, 0); }}
+            />
           )}
-          <Thread request={request} />
+          <Thread request={request} offered={offered} />
         </>
       )}
     </main>

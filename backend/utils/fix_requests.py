@@ -677,6 +677,8 @@ def detail(row):
     versions = FixVersion.query.filter(
         FixVersion.issue_number == row.issue_number,
         FixVersion.offered_at.isnot(None)).order_by(FixVersion.number).all()
+    tried = {i for (i,) in db.session.query(FixCopy.version_id).filter(
+        FixCopy.request_id == row.id, FixCopy.entered_at.isnot(None))}
     return {
         **summary(row),
         "words": _words(row),
@@ -687,6 +689,7 @@ def detail(row):
             "suggested_why": v.suggested_why,
             "needs_microphone": v.needs_microphone,
             "current": current is not None and v.id == current.id,
+            "tried": v.id in tried,
             "answers": said.get(v.id, []),
         } for v in versions],
         # What appears on GitHub after an answer, word for word; null:

@@ -200,7 +200,7 @@
   white-space: nowrap;
 }
 .try-actions button[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
-.try-actions .try-look { border-color: transparent; }
+.try-actions .try-look, .try-actions .try-look[aria-expanded="true"] { border-color: transparent; background: none; }
 .try-menu { position: relative; }
 .try-menu > button {
   width: 34px;
@@ -250,6 +250,7 @@
   border: 2px solid var(--accent);
   background: var(--bg-deep);
 }
+.try-copy.is-gone { border-color: var(--border); }
 .try-copy iframe { display: block; width: 100%; height: 100%; border: 0; }
 .try-wait {
   height: 100%;
@@ -332,7 +333,11 @@
      being written. */
   .try-side { order: -1; flex: 0 1 auto; max-height: 55%; padding: 0.4rem 0.9rem 0.9rem; }
   .try-side textarea { min-height: 84px; }
+  /* Read on the page before; the copy needs the room. */
+  .try-changed { display: none; }
 }
+/* The same panel on the request's page, when the copy is gone */
+.try-side.asked-answer { max-height: none; margin-top: 1.4rem; padding: 0; overflow: visible; }
 @media (prefers-reduced-motion: reduce) {
   .try-bar.is-open i { animation: none; width: 100%; opacity: 0.5; }
 }

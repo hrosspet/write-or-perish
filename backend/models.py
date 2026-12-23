@@ -4527,6 +4527,9 @@ class FixCopy(db.Model):
     # try to send words of an entry marked AI usage None. Numbers only, for
     # the one who builds.
     alarms = db.Column(db.JSON, nullable=True)
+    # When the person first went in: they tried the version, and can say so
+    # after the copy is gone.
+    entered_at = db.Column(db.DateTime, nullable=True)
     until = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)

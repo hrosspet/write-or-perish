@@ -27,7 +27,7 @@ const VERSION = {
   id: 7, changed: 'It asks first.', look_at: 'Open Version History.',
   offered_at: '2026-12-21T09:00:00Z', suggested_seed: 'sample',
   suggested_why: 'her list has earlier versions.', needs_microphone: false,
-  current: true, answers: [],
+  current: true, tried: false, answers: [],
 };
 const REQUEST = {
   id: 3, title: 'Revert acts at once', state: 'ready', state_at: '2026-12-21T09:00:00Z',
@@ -119,6 +119,27 @@ describe('one request', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Make my copy' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(
       '/fix-requests/3/copy', { version_id: 7, seed: 'sample' }));
+  });
+
+  test('after "It works" nothing asks to be tried; it can be opened', async () => {
+    const said = { answer: 'works', text: '', created_at: '2026-12-22T09:00:00Z' };
+    served.request = { ...REQUEST, state: 'accepted', versions: [{ ...VERSION, tried: true, answers: [said] }] };
+    open('/requests/3');
+    const again = await screen.findByRole('button', { name: 'Try it again' });
+    expect(screen.queryByRole('radio')).toBeNull();
+    fireEvent.click(again);
+    expect(screen.getByRole('button', { name: 'Make my copy' })).toBeInTheDocument();
+  });
+
+  test('after the copy is gone, somebody who tried it can still say so', async () => {
+    window.scrollTo = jest.fn();
+    served.request = { ...REQUEST, versions: [{ ...VERSION, tried: true }] };
+    open('/requests/3');
+    fireEvent.click(await screen.findByRole('button', { name: 'It works' }));
+    expect(screen.getByText(/The person who asked tried this version and says it works/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send “It works”' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      '/fix-requests/3/answer', { version_id: 7, answer: 'works', text: '' }));
   });
 
   test('a copy made for another request is named before it is replaced', async () => {
@@ -234,7 +255,7 @@ describe('trying', () => {
     open('/requests/3/try');
     await frame();
     fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
-    const send = screen.getByRole('button', { name: 'Send to the people who build Loore' });
+    const send = screen.getByRole('button', { name: 'Send “Not yet”' });
     expect(send).toBeDisabled();
     expect(screen.getByText(REQUEST.public_sentences.not_yet)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('What is wrong'), { target: { value: 'Which version?' } });
@@ -258,7 +279,7 @@ describe('trying', () => {
     act(() => mockMic.onTranscriptUpdate('It asks'));
     act(() => mockMic.onComplete({ content: 'It asks the wrong thing.', sessionId: 's1' }));
     expect(field).toHaveValue('Two things.\n\nIt asks the wrong thing.');
-    fireEvent.click(screen.getByRole('button', { name: 'Send to the people who build Loore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send “Not yet”' }));
     await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s1/discard'));
   });
 
@@ -297,10 +318,15 @@ describe('trying', () => {
     served.copy = copies(COPY);
     open('/requests/3/try');
     await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    fireEvent.change(screen.getByLabelText('What is wrong'), { target: { value: 'It asks twice.' } });
     served.copy = copies(null, { erased_because: 'provider' });
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(await screen.findByText(/you changed to a model of another company/)).toBeInTheDocument();
     expect(screen.queryByTitle('Your copy of Loore')).toBeNull();
+    // What was being written about it stays, and can be sent.
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks twice.');
+    expect(screen.getByRole('button', { name: 'Send “Not yet”' })).toBeEnabled();
   });
 
   test('an open copy stays open when Loore does not answer for a moment', async () => {

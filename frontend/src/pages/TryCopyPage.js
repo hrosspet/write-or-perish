@@ -94,6 +94,8 @@ export default function TryCopyPage() {
   const [forget, setForget] = useState('');
   const address = useRef('');
   const opened = useRef(false);
+  // They were in it: what they found can be said after the copy is gone.
+  const [tried, setTried] = useState(false);
   const erasing = useRef(false);
 
   const back = `/requests/${id}`;
@@ -131,11 +133,12 @@ export default function TryCopyPage() {
     try {
       const res = await api.post(`/fix-requests/${id}/copy/ticket`, { for: 'enter' });
       setFrame(res.data.url);
+      setTried(true);
       return true;
     } catch (err) {
       const why = ERASED_BECAUSE[err.response && err.response.data
         && err.response.data.erased_because];
-      if (why) setStop({ title: 'Your copy was erased', text: why });
+      if (why) setStop({ title: 'This copy is gone', text: why });
       else if (errorCode(err) === 'gone') setStop({ title: 'This copy is gone', text: ENDED.erased });
       else {
         setStop({
@@ -162,7 +165,7 @@ export default function TryCopyPage() {
         .catch(() => null);
       const why = now && ERASED_BECAUSE[now.data.erased_because];
       if (why) {
-        setStop({ title: 'Your copy was erased', text: why });
+        setStop({ title: 'This copy is gone', text: why });
         return false;
       }
       // A part of them is not a copy to try anything in.
@@ -206,7 +209,7 @@ export default function TryCopyPage() {
             : now
               ? { title: 'This copy is gone', text: ENDED[now.ended] || ENDED.erased }
               : ERASED_BECAUSE[data.erased_because]
-                ? { title: 'Your copy was erased', text: ERASED_BECAUSE[data.erased_because] }
+                ? { title: 'This copy is gone', text: ERASED_BECAUSE[data.erased_because] }
                 : { title: 'No copy is open', text: 'You can make one from your request.' });
           return;
         } else {
@@ -275,7 +278,7 @@ export default function TryCopyPage() {
     setSent('');
     setPanel((p) => (p === name && !sent ? '' : name));
   };
-  const answerable = version && version.current && !stop;
+  const answerable = version && version.current && (tried || !stop);
   const title = request ? request.title : '';
 
   let inside;
@@ -370,7 +373,7 @@ export default function TryCopyPage() {
         </p>
       )}
       <div className="try-body">
-        <div className="try-copy">{inside}</div>
+        <div className={`try-copy${stop ? ' is-gone' : ''}`}>{inside}</div>
         <Forget address={forget} />
         {panel && version && (
           <aside className="try-side" aria-label={sent ? SENT[sent][0] : undefined}>
@@ -398,12 +401,16 @@ export default function TryCopyPage() {
                   <button type="button" onClick={() => setPanel('')}>Close</button>
                 </div>
                 <p>{version.look_at}</p>
-                <h3>What was changed</h3>
-                <p>{version.changed}</p>
-                <p className="try-small">
-                  Everything inside the line is your copy, until {formatEnd(copy.until)}.
-                  Nothing you do there changes your real Loore.
-                </p>
+                <div className="try-changed">
+                  <h3>What was changed</h3>
+                  <p>{version.changed}</p>
+                </div>
+                {!stop && (
+                  <p className="try-small">
+                    Everything inside the line is your copy, until {formatEnd(copy.until)}.
+                    Nothing you do there changes your real Loore.
+                  </p>
+                )}
               </>
             ) : answerable && (
               <AnswerPanel
@@ -411,6 +418,7 @@ export default function TryCopyPage() {
                 request={request}
                 version={version}
                 verdict={panel}
+                open={!stop}
                 text={texts[panel]}
                 setText={(t) => setTexts((all) => ({ ...all, [panel]: t }))}
                 onSent={(next, verdict) => {

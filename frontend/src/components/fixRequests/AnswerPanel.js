@@ -7,15 +7,16 @@ import { ACCOUNT_AI_OFF_TEXT, accountAiOff } from '../../utils/aiUsage';
 import { errorText } from '../../utils/fixRequests';
 
 /**
- * "Not yet" and "It works", beside the copy: what the person writes or says
+ * "Not yet" and "It works", beside the copy (`open`) or on the request's page: what the person writes or says
  * goes to the people who build Loore when they press the button, and the
  * small print names all of it that anybody else can see.
  */
 const PANELS = {
   not_yet: {
     title: 'Not yet',
-    ask: 'What is wrong? Write it, or record it. You can go on using the copy meanwhile.',
-    send: 'Send to the people who build Loore',
+    ask: 'What is wrong? Write it, or record it.',
+    askOpen: ' You can go on using the copy meanwhile.',
+    send: 'Send “Not yet”',
     label: 'What is wrong',
   },
   works: {
@@ -27,7 +28,7 @@ const PANELS = {
 };
 
 export default function AnswerPanel({
-  request, version, verdict, text, setText, onSent, onClose,
+  request, version, verdict, text, setText, onSent, onClose, open = false,
 }) {
   const { user } = useUser() || {};
   const panel = PANELS[verdict];
@@ -71,7 +72,7 @@ export default function AnswerPanel({
         <h2>{panel.title}</h2>
         <button type="button" onClick={onClose}>Close</button>
       </div>
-      <p>{panel.ask}</p>
+      <p>{panel.ask}{open && panel.askOpen}</p>
       <textarea
         ref={field}
         value={text}
@@ -79,7 +80,7 @@ export default function AnswerPanel({
         onChange={(e) => setText(e.target.value)}
         readOnly={recording}
       />
-      <div className="asked-row" style={{ marginTop: '0.6rem' }}>
+      <div className="asked-row" style={{ marginTop: '0.7rem' }}>
         <StreamingMicButton
           aiUsage="chat"
           disabled={aiOff || sending}
@@ -96,16 +97,14 @@ export default function AnswerPanel({
           }}
           onError={() => setRecording(false)}
         />
-      </div>
-      <div className="asked-row" style={{ marginTop: '0.8rem' }}>
         <button type="button" className="btn-main" onClick={send} disabled={!may}>
           {sending ? 'Sending…' : panel.send}
         </button>
       </div>
       {error && <p className="asked-error" role="alert">{error}</p>}
       <p className="try-small">
-        They get this text and which of your requests it is about. Nobody looks
-        into your copy.
+        The people who build Loore get this text, and which of your requests it is
+        about. Nobody looks into your copy.
       </p>
       {sentence && (
         <p className="try-small">

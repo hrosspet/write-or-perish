@@ -5,9 +5,12 @@ copy to try a version in, and the answer.
 Every route finds the request by the signed-in account, so another
 person's is not found, for an admin too.
 """
+from datetime import datetime
+
 from flask import Blueprint, abort, current_app, jsonify, request
 from flask_login import current_user, login_required
 
+from backend.extensions import db
 from backend.models import FixRequest
 from backend.utils import fix_copies, fix_requests
 from backend.utils.fix_copies import CopiesError
@@ -153,6 +156,9 @@ def copy_ticket(request_id):
         if e.code == "not_ready":
             raise Refused("The copy isn't ready yet.", 409, "not_ready")
         raise fix_requests.refusal_of(e)
+    if purpose == "enter" and copy.entered_at is None:
+        copy.entered_at = datetime.utcnow()
+        db.session.commit()
     return jsonify({"url": ticket["url"]})
 
 

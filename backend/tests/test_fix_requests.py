@@ -874,3 +874,20 @@ def test_a_copy_made_for_another_request_is_named_first(app, ready, service):
     _db.session.query(FixCopy).update({"until": datetime(2020, 1, 1)})
     _db.session.commit()
     assert c.get(there).get_json()["other"] is None
+
+
+def test_who_was_in_a_copy_can_say_so_after_it_is_gone(app, ready, service):
+    c, path = make(app, ready, "sample")
+    row, version = ready
+    one = f"/api/fix-requests/{row.id}"
+
+    def tried():
+        return c.get(one).get_json()["request"]["versions"][0]["tried"]
+    assert tried() is False
+    c.get(path)                      # ready by now
+    assert c.post(path + "/ticket", json={"for": "enter"}).status_code == 200
+    assert tried() is True
+    assert c.delete(path).get_json() == {"erased": True}
+    assert c.post(one + "/answer", json={
+        "version_id": version.id, "answer": "works"}).status_code == 200
+    assert c.get(one).get_json()["request"]["state"] == "accepted"
