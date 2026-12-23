@@ -389,8 +389,8 @@ def test_a_shared_prompt_is_filled_with_the_requesters_artifacts(
     stored = {}
     monkeypatch.setattr(
         pc, "get_cached_render",
-        lambda config, node, variant, user_id=None: stored.get(
-            (node.id, variant)))
+        lambda config, node, variant, user_id=None, call_root=None:
+        stored.get((node.id, variant)))
     monkeypatch.setattr(
         pc, "store_render",
         lambda config, node, text, variant, unlicensed=None, rows=None,
