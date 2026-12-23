@@ -238,19 +238,42 @@ test('when no answer comes it is said, and the button can be pressed again', asy
   expect(screen.getByText('It was already running.')).toBeInTheDocument();
 });
 
-test('two passages put back at once are both back, whichever answer comes first', async () => {
-  const wish = passage({ out: true });
-  await open(page({ review: review({ passages: [wish, OUT] }) }));
-  const [first, second] = [later(), later()];
-  api.put.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-  const [one, two] = screen.getAllByText('Put it back');
-  await act(async () => { one.click(); two.click(); });
-  const both = review({ passages: [passage(), FIND] });
-  api.get.mockResolvedValue({ data: page({ review: both }) });
-  await act(async () => { second.resolve({ data: { review: both } }); });
-  await act(async () => { first.resolve({ data: { review: review({ passages: [passage(), OUT] }) } }); });
-  expect(screen.queryByText('Put it back')).toBeNull();
-});
+// Each answer knows only of its own change; the page's own load of both.
+test.each([['first', 0, 1], ['second', 1, 0]])(
+  'two passages put back at once are both back when the %s answer comes first', async (_name, a, b) => {
+    const wish = passage({ out: true });
+    await open(page({ review: review({ passages: [wish, OUT] }) }));
+    const puts = [later(), later()];
+    const answers = [review({ passages: [passage(), OUT] }), review({ passages: [wish, FIND] })];
+    api.put.mockReturnValueOnce(puts[0].promise).mockReturnValueOnce(puts[1].promise);
+    const [one, two] = screen.getAllByText('Put it back');
+    await act(async () => { one.click(); two.click(); });
+    const load = later();
+    api.get.mockReturnValue(load.promise);
+    await act(async () => { puts[a].resolve({ data: { review: answers[a] } }); });
+    await act(async () => { puts[b].resolve({ data: { review: answers[b] } }); });
+    await act(async () => { load.resolve({ data: page({ review: review({ passages: [passage(), FIND] }) }) }); });
+    expect(api.get).toHaveBeenLastCalledWith('/year/2026', { params: { version: 7 } });
+    expect(screen.queryByText('Put it back')).toBeNull();
+    expect(screen.getByText('On 10 October it ran.')).toBeInTheDocument();
+  });
+
+test.each(['Put it back', 'Look back again'])(
+  '%s: another version opened before the answer comes is the one on the screen', async (name) => {
+    const versions = [{ id: 7, made_at: '2026-12-29T09:20:00Z' }, { id: 1, made_at: '2026-12-28T09:20:00Z' }];
+    await open(page({ review: review({ passages: [OUT] }), versions }));
+    const [press, load] = [later(), later()];
+    api.put.mockReturnValue(press.promise);
+    api.post.mockReturnValue(press.promise);
+    api.get.mockReturnValue(load.promise);
+    await act(async () => { screen.getAllByText(name).pop().click(); });
+    await act(async () => { fireEvent.click(document.querySelector('a[href="/year/2026?version=1"]')); });
+    await act(async () => { press.resolve({ data: { ...page({ review: review() }) } }); });
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Your 2026');
+    await act(async () => { load.resolve({ data: page({ versions, review: review({ id: 1, latest: false }) }) }); });
+    expect(screen.getByText(/This is an earlier version/)).toBeInTheDocument();
+    expect(api.get).toHaveBeenLastCalledWith('/year/2026', { params: { version: '1' } });
+  });
 
 test('of a long year it says that something can be missing', async () => {
   await open(page({ review: review({ in_part: true }) }));

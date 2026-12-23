@@ -453,6 +453,11 @@ function Review({ page, review, edit }) {
   );
 }
 
+/** *page* after a change: with the version it was written under, which
+ * stays open to changes, and a word when a newer one is there. */
+const withSaved = (page, { latest, ...review }) => (
+  { ...page, review: { ...review, latest: true }, newer: !latest });
+
 /** /year: this year's page, or the last one's before December. */
 export function YearRedirect() {
   const [year, setYear] = useState(null);
@@ -489,11 +494,15 @@ export default function YearPage() {
     setWriting(open.current);
   }, []);
 
-  const load = useCallback(() => {
+  /** The page as it is now. After a change: with the version the change was
+   * saved in (*saved*, its id), also when a newer one is there. */
+  const load = useCallback((saved) => {
     const mine = ++asked.current;
-    return api.get(`/year/${year}`, version ? { params: { version } } : undefined).then((res) => {
+    const wanted = saved || version;
+    return api.get(`/year/${year}`, wanted ? { params: { version: wanted } } : undefined).then((res) => {
       if (mine !== asked.current) return;
-      setPage((p) => (open.current && p && p.review && res.data.review && p.review.id !== res.data.review.id
+      if (saved) setPage(withSaved(res.data, res.data.review));
+      else setPage((p) => (open.current && p && p.review && res.data.review && p.review.id !== res.data.review.id
         ? { ...res.data, review: p.review, newer: true } : res.data));
       setOffline(false);
     }).catch((err) => {
@@ -503,7 +512,11 @@ export default function YearPage() {
     });
   }, [year, version]);
 
+  // The view on the screen now. An answer to a press made in another one is
+  // not put into it: it is loaded again.
+  const here = useRef(load);
   useEffect(() => {
+    here.current = load;
     setPage(null);
     setMissing(false);
     load();
@@ -518,7 +531,7 @@ export default function YearPage() {
   const running = !!run && run.state !== 'failed';
   useEffect(() => {
     if (!running && !offline) return undefined;
-    const timer = setInterval(load, POLL_MS);
+    const timer = setInterval(() => load(), POLL_MS);
     return () => clearInterval(timer);
   }, [running, offline, load]);
   const newer = !!page && !!page.newer;
@@ -532,23 +545,32 @@ export default function YearPage() {
 
   const act = (request) => press(async () => {
     const res = await request();
+    if (here.current !== load) return here.current();
     asked.current += 1;
     setPage(res.data);
     window.scrollTo(0, 0);
+    return undefined;
   });
   const onStart = () => act(() => api.post(`/year/${year}/start`));
   const onDelete = () => act(() => api.delete(`/year/${year}`));
-  const changed = useRef(0);
+  const changes = useRef({ begun: 0, over: 0 });
   const onChange = async (id, body) => {
-    const mine = ++changed.current;
-    const res = await api.put(`/year/reviews/${page.review.id}/passages/${id}`, body);
+    const from = page.review.id;
+    const count = changes.current;
+    const alone = count.begun === count.over;
+    const mine = ++count.begun;
+    let res;
+    try {
+      res = await api.put(`/year/reviews/${from}/passages/${id}`, body);
+    } finally {
+      count.over += 1;
+    }
+    if (here.current !== load) return here.current();
+    // Two changes at once: neither answer may know of the other, whichever
+    // comes first.
+    if (!alone || mine !== count.begun) return load(from);
     asked.current += 1;
-    // Another passage was changed meanwhile: its answer may have been here
-    // first, and this one may not know of it.
-    if (mine !== changed.current) return load();
-    // Saved in the version it was written under, and carried into a newer.
-    const { latest, ...review } = res.data.review;
-    setPage((p) => ({ ...p, review: { ...review, latest: true }, newer: !latest }));
+    setPage((p) => withSaved(p, res.data.review));
     return undefined;
   };
   const onClose = () => act(() => api.delete(`/year/${year}/failed`));
