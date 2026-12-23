@@ -453,3 +453,60 @@ def test_nothing_in_an_entry_becomes_a_card_for_sharing():
         assert "Publish me." in text and "\\:::share" in text
         assert not re.search(r"^[>\s]*:::", text, re.M)
         assert not parse_share(text)["shares"]
+
+
+ODD = [5, True, None, 1.5, {"a": 1}, [5, None], [[1]], [{"claim": 5}]]
+
+
+@pytest.mark.parametrize("odd", ODD)
+@pytest.mark.parametrize("field", [
+    "sure", "findings", "details", "not_found", "draft", "next"])
+def test_a_field_in_another_form_is_left_out(field, odd):
+    """The result is paid for: the rest of it comes."""
+    whole = et.read_result(json.dumps(RESULT))
+    result = et.read_result(json.dumps({**RESULT, field: odd}))
+    assert result == {**whole, field: type(whole[field])()}
+    assert et.result_entry(result)
+
+
+@pytest.mark.parametrize("odd", ODD)
+@pytest.mark.parametrize("field", ["url", "title", "sentence"])
+def test_a_finding_with_a_field_in_another_form(field, odd):
+    finding = {**RESULT["findings"][0], field: odd}
+    result = et.read_result(json.dumps({**RESULT, "findings": [finding]}))
+    assert result["findings"][0] == {
+        **et.read_result(json.dumps(RESULT))["findings"][0], field: ""}
+
+
+def test_one_finding_without_its_list():
+    result = et.read_result(json.dumps(
+        {**RESULT, "findings": RESULT["findings"][0]}))
+    assert len(result["findings"]) == 1
+
+
+@pytest.mark.parametrize("odd", ODD)
+def test_a_change_that_cannot_be_read_changes_nothing(odd):
+    changes = et.read_changes(json.dumps({
+        "objections": odd, "change": {"details": odd, "sure": "", "draft": "D"},
+        "add_findings": odd}))
+    assert changes["change"] == {"sure": "", "draft": "D"}
+    assert changes["objections"] == changes["add"] == changes["drop"] == []
+    assert et.read_changes(json.dumps({"objections": [], "change": odd}))[
+        "change"] == {}
+
+
+def test_nested_without_an_end_is_no_answer():
+    assert et.json_in('{"a": ' + "[" * 200_000 + "}") is None
+
+
+def test_the_same_remarks_in_the_session_and_for_the_page():
+    result = {**et.read_result(json.dumps(RESULT)), "once": "money",
+              "why": "The time for this errand is used up."}
+    assert et.remarks(result) == [
+        "The time for this errand is used up. Loore stopped searching there; "
+        "this is what it had by then.", et.ONCE["money"]]
+    result["findings"][0]["found"] = et.NOT_THERE
+    assert et.remarks(result)[2] == (
+        "Loore did not find 1 of the quoted sentences on its page.")
+    lead = et.result_entry(result).split("\n\n**")[0].split("\n\n")
+    assert lead[2:] == et.remarks(result)

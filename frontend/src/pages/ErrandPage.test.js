@@ -134,6 +134,20 @@ test('on its way it says what it looks for, and can be stopped', async () => {
   expect(screen.getByText('Looking for what the lender of a hall may ask')).toBeInTheDocument();
 });
 
+test('what has to be said beside the answer stands directly under it', async () => {
+  const remarks = [
+    'The time for this errand is used up. Loore stopped searching there; this is what it had by then.',
+    'Loore did not find 1 of the quoted sentences on its page.',
+  ];
+  await open({ ...back, result: { ...back.result, remarks } });
+  let at = await screen.findByText(back.result.answer);
+  remarks.forEach((remark) => {
+    at = at.nextElementSibling;
+    expect(at).toHaveTextContent(remark);
+  });
+  expect(at.nextElementSibling).toHaveTextContent('it ran without you');
+});
+
 test('it is back: the answer, the way to the session, and "Send it again" asks what is missing', async () => {
   await open(back);
   expect(screen.getByText('You would be liable for what you cause.')).toBeInTheDocument();
