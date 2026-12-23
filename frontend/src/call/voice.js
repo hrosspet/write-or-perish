@@ -222,16 +222,20 @@ export function createVoiceDetector() {
   };
 }
 
-// Which frames are sent: from 0.4 s before the voice until 0.5 s after it,
-// or until the segment is closed. No silence is sent, and no frame twice.
+// Which frames are sent: from 0.4 s before the voice began until 0.5 s after
+// it, or until the segment is closed. No silence is sent, and no frame twice.
+// A voice is known only a while after it began (*since*, in ms; a whisper more
+// than a second), so that much more is kept.
 export function createGate({ before = 400, after = 300 } = {}) {
   let kept = [];
   let left = 0;
+  const longest = frames(before) + VOICE.WHISPER_WITHIN;
   return {
     // *after* counts from the detector's "ended", 200 ms after the voice.
-    push(frame, voice) {
+    push(frame, voice, since = 0) {
       if (voice) {
-        const all = [...kept, frame];
+        const from = Math.max(0, kept.length - frames(before) - frames(since));
+        const all = [...kept.slice(from), frame];
         kept = [];
         left = frames(after);
         return all;
@@ -241,7 +245,7 @@ export function createGate({ before = 400, after = 300 } = {}) {
         return [frame];
       }
       kept.push(frame);
-      if (kept.length > frames(before)) kept.shift();
+      if (kept.length > longest) kept.shift();
       return [];
     },
     close() { left = 0; },

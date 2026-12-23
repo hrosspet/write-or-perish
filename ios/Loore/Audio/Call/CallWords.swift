@@ -8,7 +8,7 @@ enum CallWords {
     /// INTRODUCED HEURISTIC (as all numbers and lists here, the web's): words
     /// that show the person is listening and, on their own, don't stop Loore.
     private static let agreeing = [
-        "mhm", "mmhmm", "mm", "mmm", "m h m", "uhhuh", "aha", "ah", "oh", "yeah", "yea", "yep",
+        "mhm", "mhmm", "mmhm", "mmhmm", "mmmhmm", "mm", "mmm", "m h m", "uhhuh", "aha", "ah", "oh", "yeah", "yea", "yep",
         "yup", "yes", "right", "ok", "okay", "sure", "exactly", "true", "indeed",
         "i see", "got it", "of course", "makes sense", "go on",
         "jo", "jojo", "jasně", "přesně", "dobře", "ano",

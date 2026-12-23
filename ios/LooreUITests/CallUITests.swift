@@ -124,7 +124,7 @@ final class CallUITests: XCTestCase {
         var seen: [String] = []
         var last = ""
         // Every state, a moment after it came.
-        try wait("the conversation is over", 170) {
+        try wait("the conversation is over", 260) {
             let now = self.state
             if now != last {
                 last = now

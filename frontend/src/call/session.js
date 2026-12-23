@@ -268,7 +268,7 @@ export function createSession({
         dispatch({ type: change.voice ? 'sound' : 'silence', since: change.since });
       }
       if (over) return;
-      gate.push(samples, detector.voice).forEach((frame) => {
+      gate.push(samples, detector.voice, change?.voice ? change.since : 0).forEach((frame) => {
         transcriber.append(frame);
         recordings.append(segment, frame);
       });
