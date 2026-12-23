@@ -529,6 +529,7 @@ final class ThreadModel {
             firstLoadDone = true
             refreshQuotesIfNeeded()
             resumePendingIfNeeded()
+            sayWhatIsShown()
         } catch let error as APIError {
             loading = false
             if error.status == 404 || error.status == 403 {
@@ -541,6 +542,22 @@ final class ThreadModel {
         } catch {
             loading = false
             pageError = "Error fetching node details."
+        }
+    }
+
+    @ObservationIgnored private(set) var shownReport: Task<Void, Never>?
+
+    /// In a thread of two the page says which entries it has on the screen, and
+    /// Home has no line about them any more (web `useThreadShown`). Only the page
+    /// says it: the Reply and Edit forms read an entry too and show none of the
+    /// others. Not heard, Home keeps its line until the next page.
+    private func sayWhatIsShown() {
+        guard let app, let node, let audience = node.audience, audience.tells != nil else { return }
+        let ids = node.shownIds
+        shownReport = Task {
+            let _: JSONValue? = try? await app.api.post(
+                APIPath.circlesShown(audience.entryId),
+                json: .object(["nodes": .array(ids.map { .number(Double($0)) })]))
         }
     }
 

@@ -12,7 +12,7 @@ An entry can be read by people its author chose. Dark behind `CIRCLES_V1` (every
 
 ## Asking Loore in a shared thread
 
-Whoever asks, asks for themselves: under a node of their own, with their own model, on the chat key, at their cost. The answer is Only me until they share it.
+Whoever asks, asks for themselves: under a node of their own, with their own model, on the chat key, at their cost. The answer is Only me until they share it. The end of the request tells the model so: who asked, that only they read the answer until they share it, and that it is written to them and may speak about the others, not to them (`_circle_thread_note`).
 
 What a request holds, in an ordinary shared thread:
 
@@ -22,7 +22,7 @@ What a request holds, in an ordinary shared thread:
 | What stands above the shared entry | **yes**, also when it is not shared: the author can read it | no |
 | Profile, memory, intentions, to-do list, recent writing | when a prompt of the thread names them | the **reader's own**, when a prompt shared with them names them |
 | Tools (look things up, change documents) | when the thread is a session | the same, on the reader's own data |
-| A reply marked AI usage None | left out; asked right under it: refused | the same |
+| A reply marked AI usage None | asked anywhere below it: refused, as in a private thread | left out; asked right under it: refused |
 
 So an answer can hold something private **of the person who asks**, never of somebody else. Two things stand between that and the thread: the answer is Only me, and the sentence below.
 

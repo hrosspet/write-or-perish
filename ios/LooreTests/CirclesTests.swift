@@ -210,6 +210,7 @@ final class CirclesModelTests: XCTestCase {
 
         XCTAssertEqual(APIPath.canonical(APIPath.circlesLineOnHome), "/api/circles/line-on-home")
         XCTAssertEqual(APIPath.canonical(APIPath.circlesTells(50)), "/api/circles/threads/50/tells")
+        XCTAssertEqual(APIPath.canonical(APIPath.circlesShown(50)), "/api/circles/threads/50/shown")
     }
 
     func testSharedWithYouStandsUnderTheOtherPersonOrLoore() throws {
@@ -698,6 +699,26 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertFalse(on)
         XCTAssertEqual(body(of: "PUT /api/circles/threads/31/tells")?["on"] as? Bool, true)
         XCTAssertEqual(model.audience?.tells, false)
+    }
+
+    /// The page of a thread of two says which entries it draws; a deleted one
+    /// is not among them. The page of an ordinary shared entry says nothing.
+    func testThePageOfAThreadOfTwoSaysWhatItShows() async {
+        let two = #"""
+            {"id": 31, "node_type": "user", "user": {"id": 9, "username": "ben"}, "content": "One.",
+             "privacy_level": "circles", "ai_usage": "chat",
+             "audience": {"entry_id": 30, "author": null, "by_loore": true, "other": "ben", "readers": ["ben", "seowriter"],
+                          "is_author": false, "is_entry": false, "entry_ai_usage": "chat", "tells": false},
+             "ancestors": [{"id": 30, "node_type": "user", "content": "The opening."}, {"id": 29, "deleted": true}],
+             "children": [{"id": 32, "node_type": "user", "content": "Two.", "children": [
+                              {"id": 34, "node_type": "user", "content": "Three.", "children": []}]},
+                          {"id": 33, "deleted": true, "children": [
+                              {"id": 35, "node_type": "user", "content": "Four.", "children": []}]}]}
+            """#
+        _ = await thread(two)
+        XCTAssertEqual(body(of: "POST /api/circles/threads/30/shown")?["nodes"] as? [Int], [30, 31, 32, 34, 35])
+        _ = await thread(sharedParent)
+        XCTAssertFalse(calls.contains { $0.hasSuffix("/shown") })
     }
 
     func testNothingToLeaveOpensNoDialog() async {
@@ -1245,6 +1266,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         }
         let model = ThreadModel(nodeId: 31, awaitLLM: nil, app: app)
         await model.load()
+        await model.shownReport?.value
         return model
     }
 

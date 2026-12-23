@@ -206,6 +206,8 @@ enum APIPath {
     static let circlesLineOnHome = "/api/circles/line-on-home"
     /// `{"on"}`: whether Home says so for this thread.
     static func circlesTells(_ entryId: Int) -> String { "/api/circles/threads/\(entryId)/tells" }
+    /// `{"nodes": [ids]}`: the entries of a thread of two its page has on the screen.
+    static func circlesShown(_ entryId: Int) -> String { "/api/circles/threads/\(entryId)/shown" }
     static let commonsFeed = "/api/commons/feed"
     static func commonsPermalink(username: String, slug: String) -> String {
         "/api/commons/permalink/\(escape(username))/\(escape(slug))"
