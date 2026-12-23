@@ -801,6 +801,11 @@ def update_user():
         if sharing_flipped or renamed_from:
             from backend.utils.public_cache import invalidate_for_user
             invalidate_for_user(current_user, former_handle=renamed_from)
+        if "default_ai_usage" in data or "preferred_model" in data:
+            # A private copy made with AI, or for another company's model,
+            # does not outlive the setting (FIX_REQUESTS_V1).
+            from backend.utils.fix_requests import settings_changed
+            settings_changed(current_user)
         if said_yes:
             # A Yes loads the person's prepared material when the lab
             # made some for their X id (#698), or fetches their tweets

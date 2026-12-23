@@ -279,6 +279,17 @@ def current_version(row):
     return version
 
 
+def alarms_of(version):
+    """What the doors of *version*'s copies refused it, by kind, over all
+    copies: {} is what a good version has."""
+    total = {}
+    for (alarms,) in db.session.query(FixCopy.alarms).filter(
+            FixCopy.version_id == version.id, FixCopy.alarms.isnot(None)):
+        for kind, n in (alarms or {}).items():
+            total[kind] = total.get(kind, 0) + n
+    return total
+
+
 def next_number(issue_number):
     last = db.session.query(db.func.max(FixVersion.number)).filter(
         FixVersion.issue_number == issue_number).scalar()
@@ -389,6 +400,8 @@ def _take(copy, said):
     """Keep what the service said about *copy*. Commits."""
     copy.state = said.get("state") or copy.state
     copy.until = _parse(said.get("until")) or copy.until
+    if said.get("alarms"):
+        copy.alarms = {str(k): int(v) for k, v in said["alarms"].items()}
     if copy.state in ("failed", "gone") and copy.ended_at is None:
         copy.ended_at = _now()
     db.session.commit()
@@ -404,6 +417,100 @@ def look(copy):
         if e.code in ("unknown", "gone"):
             return _take(copy, {"state": "gone", "reason": "lost"})
         raise
+
+
+def _account_now(user):
+    """*user* as the database has it at this moment, not as this session
+    read it before."""
+    return User.query.filter_by(id=user.id).populate_existing().one()
+
+
+def _not_allowed_now(copy, user):
+    """Why *copy* may not go on under *user*'s settings of this moment, or
+    None. A copy without a model reaches nobody and may stay."""
+    if not copy.ai:
+        return None
+    if not account_allows_ai(user):
+        return "ai_off"
+    if provider_of(user) != copy.provider:
+        return "provider"
+    return None
+
+
+def settle_copy(user):
+    """Erase *user*'s copy when it was made for something their account no
+    longer allows: a model at all, or that company's. Asked when either
+    setting is saved, and again before every use of a copy, each time from
+    the database. Returns why, or None when the copy may be used."""
+    copy = copy_of(user.id)
+    if copy is None:
+        return None
+    db.session.refresh(copy)
+    why = copy.erased_because or _not_allowed_now(copy, _account_now(user))
+    if why is None:
+        return None
+    if copy.erased_because is None:
+        # Kept before the service is asked: no way in from here on, whether
+        # it answers or not.
+        copy.erased_because = why
+        db.session.commit()
+        logger.info("Copy %s erased: %s", copy.id, why)
+    erase_surely(copy)
+    return why
+
+
+def settings_changed(user):
+    """The Account page saved AI usage or the model. Never fails the save."""
+    try:
+        settle_copy(user)
+    except Exception:  # noqa: BLE001 - checked again before every use
+        db.session.rollback()
+        logger.exception("Copy of user %s not settled", user.id)
+
+
+def erase_surely(copy):
+    """Erase *copy* now, and go on in the background until the service says
+    that nothing is left."""
+    erase(copy)
+    if copy.ended_at is not None:
+        return
+    try:
+        from backend.tasks.fix_requests import erase_copy
+        erase_copy.delay(copy.id)
+    except Exception:  # noqa: BLE001 - it ends by itself at its time
+        logger.exception("Erasing copy %s was not queued", copy.id)
+
+
+def erased_by_now(copy_id):
+    """One step of the background job: ask for it once more. True when
+    there is nothing left to do."""
+    copy = db.session.get(FixCopy, copy_id)
+    if copy is None or copy.ended_at is not None:
+        return True
+    erase(copy)
+    if copy.ended_at is not None:
+        return True
+    # A copy ends by itself at its time; an hour past it the service has had
+    # its chance.
+    last = copy.until or copy.created_at + timedelta(days=2)
+    if _now() > last + timedelta(hours=1):
+        logger.error("Copy %s: the service never said that it is gone",
+                     copy.id)
+        return True
+    return False
+
+
+def erased_because(row, user):
+    """Why the last copy for *row* was erased without the person asking,
+    until they make another; else None. The page adds what a new copy would
+    be, so a setting changed back since says nothing any more."""
+    last = FixCopy.query.filter_by(request_id=row.id).order_by(
+        FixCopy.id.desc()).first()
+    if last is None or last.erased_because is None:
+        return None
+    off = last.erased_because == "ai_off"
+    return last.erased_because if off != account_allows_ai(
+        _account_now(user)) else None
 
 
 def erase(copy):
@@ -426,7 +533,7 @@ def erase_all(user_id):
     account: it may hold their entries."""
     for copy in FixCopy.query.filter(FixCopy.user_id == user_id,
                                      FixCopy.ended_at.is_(None)).all():
-        erase(copy)
+        erase_surely(copy)
 
 
 def provider_of(user):
@@ -445,9 +552,7 @@ def wait_until_gone(copy, seconds=OLD_COPY_WAIT_SECONDS):
 
 UNREACHABLE = ("Copies can't be made at the moment. Your request stays where "
                "it is. Try again later.")
-FULL = ("All places for copies are taken at the moment. Try again later: "
-        "the next one is free at the latest in two days, mostly much "
-        "sooner.")
+FULL = "All places for copies are taken at the moment. Try again later."
 
 
 def refusal_of(e):
@@ -469,7 +574,7 @@ def make_copy(user, row, version_id, seed):
     if seed not in SEEDS:
         raise Refused("Choose what the copy starts with.", 400, "seed")
     today = FixCopy.query.filter(
-        FixCopy.user_id == user.id,
+        FixCopy.user_id == user.id, FixCopy.state != "failed",
         FixCopy.created_at > _now() - timedelta(days=1)).count()
     if today >= COPIES_A_DAY:
         raise Refused(f"You have made {COPIES_A_DAY} copies in the last 24 "
@@ -478,26 +583,46 @@ def make_copy(user, row, version_id, seed):
     try:
         old = copy_of(user.id)
         while old is not None:
-            if not erase(old) or not wait_until_gone(old):
+            if not erase(old):
+                raise CopiesError("unreachable")
+            if not wait_until_gone(old):
                 raise Refused("Your earlier copy is still being erased. Try "
                               "again in a minute.", 503, "erasing")
             old = copy_of(user.id)
+        now = _account_now(user)
         copy = FixCopy(user_id=user.id, request_id=row.id,
-                       version_id=version.id, seed=seed)
+                       version_id=version.id, seed=seed,
+                       # An account that doesn't allow AI reaches no model
+                       # from its copy either, whoever's entries are in it.
+                       ai=account_allows_ai(now), provider=provider_of(now))
         db.session.add(copy)
         db.session.flush()
         copy.service_id = f"{copy.id}{secrets.token_hex(2)}"
         db.session.commit()
         try:
-            return copy, _take(copy, fix_copies.make(
-                copy.service_id, version, provider_of(user), seed,
-                # An account at AI usage None reaches no model from its
-                # copy either, whoever's entries are in it.
-                answers=account_allows_ai(user)))
-        except CopiesError:
-            copy.state, copy.ended_at = "failed", _now()
-            db.session.commit()
+            said = fix_copies.make(copy.service_id, version, copy.provider,
+                                   seed, ai=copy.ai)
+        except CopiesError as e:
+            if e.code == "unreachable":
+                # It can have been made all the same: looked for until the
+                # service says that there is none.
+                erase_surely(copy)
+            else:
+                copy.state, copy.ended_at = "failed", _now()
+                db.session.commit()
             raise
+        # The setting can have changed while the service was asked: the
+        # check then found a copy that wasn't there yet.
+        db.session.refresh(copy)
+        if copy.ended_at is not None:
+            copy.ended_at = None
+            db.session.commit()
+        why = settle_copy(user)
+        if why:
+            raise Refused("Your account's settings changed while the copy "
+                          "was made, so it was erased. Make a new one.",
+                          code="settings")
+        return copy, _take(copy, said)
     except CopiesError as e:
         logger.warning("No copy for request %s: %s", row.id, e.code)
         raise refusal_of(e) from None

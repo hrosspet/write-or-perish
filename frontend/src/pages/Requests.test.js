@@ -39,8 +39,8 @@ const REQUEST = {
   },
 };
 const COPY = {
-  id: 1, version_id: 7, seed: 'sample', state: 'ready', step: null, own: null,
-  ai: 'open', ended: null, until: '2026-12-25T10:00:00Z',
+  id: 1, version_id: 7, seed: 'sample', uses_ai: true, state: 'ready', step: null, own: null,
+  ai: 'open', ended: null, address: 'http://copy-1.test', until: '2026-12-25T10:00:00Z',
 };
 let served;
 const copies = (copy, more = {}) => ({
@@ -128,6 +128,25 @@ describe('one request', () => {
     expect(button).toBeEnabled();
   });
 
+  test('before own entries are chosen: they stay in the copy as they are now', async () => {
+    open('/requests/3');
+    const own = await screen.findByLabelText(/Your own entries/);
+    expect(own).not.toBeChecked();
+    expect(screen.getByText(/as it is at this moment/)).toHaveTextContent(
+      'an entry you delete or set to AI usage None afterwards stays in the copy as it was, until the copy is erased');
+    expect(screen.getByText(/has not approved it yet/)).toBeInTheDocument();
+    expect(ownSize).not.toHaveBeenCalled();
+  });
+
+  test('a copy erased by a setting is said, with what a new one would be', async () => {
+    served.copy = copies(null, { erased_because: 'ai_off' });
+    open('/requests/3');
+    expect(await screen.findByText(
+      "Your copy was erased because you turned AI off. You can make a new one; it won't use AI.",
+    )).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Make my copy' })).toBeEnabled();
+  });
+
   test('a refusal stays on the page, in the words of the server', async () => {
     api.post.mockRejectedValue({ response: { data: { error: 'All places are taken.', code: 'full' } } });
     open('/requests/3');
@@ -154,6 +173,8 @@ describe('one request', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Erase it now' }));
     served.copy = copies(null);
     await waitFor(() => expect(screen.queryByText('Your copy')).toBeNull());
+    // The browser forgets what it kept for it.
+    expect(screen.getByTestId('forget')).toHaveAttribute('src', 'http://copy-1.test');
     expect(screen.queryByText('Try it')).toBeNull();
   });
 });
@@ -255,6 +276,30 @@ describe('trying', () => {
     expect(window.location.assign).toHaveBeenCalledWith('/requests/3');
   });
 
+  test('a setting changed in another tab ends the copy as soon as the page is seen', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    served.copy = copies(null, { erased_because: 'provider' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(await screen.findByText(/you changed to a model of another company/)).toBeInTheDocument();
+    expect(screen.queryByTitle('Your copy of Loore')).toBeNull();
+  });
+
+  test('a way in refused because of a setting says why', async () => {
+    served.copy = copies(COPY);
+    api.post.mockRejectedValue({ response: { status: 410, data: { code: 'gone', erased_because: 'ai_off' } } });
+    open('/requests/3/try');
+    expect(await screen.findByText(/because you turned AI off/)).toBeInTheDocument();
+  });
+
+  test('a copy without a model says so', async () => {
+    served.copy = copies({ ...COPY, uses_ai: false });
+    open('/requests/3/try');
+    await frame();
+    expect(screen.getByText(/so no model answers in it/)).toBeInTheDocument();
+  });
+
   test('erasing says so only when it is done', async () => {
     served.copy = copies(COPY);
     api.delete.mockResolvedValue({ data: { erased: false } });
@@ -263,6 +308,7 @@ describe('trying', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Erase it now' }));
     expect(await screen.findByText('It is being erased')).toBeInTheDocument();
+    expect(screen.queryByTestId('forget')).toBeNull();
     expect(screen.queryByTitle('Your copy of Loore')).toBeNull();
   });
 });

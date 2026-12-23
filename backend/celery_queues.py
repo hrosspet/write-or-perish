@@ -147,6 +147,8 @@ TASK_QUEUES = {
     "backend.tasks.feedback_notices.notify_new_feedback": _B,
     # After a person tried a version of a fix: one fixed sentence on GitHub.
     "backend.tasks.fix_requests.post_public_sentence": _B,
+    # A copy that has to go, until the service says that it is gone.
+    "backend.tasks.fix_requests.erase_copy": _B,
     # First letters' letter screen: a draft's request (input assembled
     # from the Community Archive, one batch submitted) and the beat that
     # collects it and moves the steps on.

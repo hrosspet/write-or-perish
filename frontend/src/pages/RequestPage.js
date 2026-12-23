@@ -5,9 +5,10 @@ import { useUser } from '../contexts/UserContext';
 import { accountAiOff } from '../utils/aiUsage';
 import { ownSize } from '../utils/bringToCopy';
 import {
-  COMPANY, errorText, formatEnd, whatComesAlong, whereItStands,
+  COMPANY, ERASED_BECAUSE, errorText, formatEnd, whatComesAlong, whereItStands,
 } from '../utils/fixRequests';
 import { formatDate } from '../utils/date';
+import { Forget } from './TryCopyPage';
 import '../components/fixRequests/requests.css';
 
 // The copy's page is opened and left by loading it (window.location): its
@@ -16,7 +17,7 @@ export const openTryPage = (id) => window.location.assign(`/requests/${id}/try`)
 
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-const PROTECTED = (outside) => 'This version passed a second check, but Peter, who makes Loore, '
+const protection = (outside) => 'This version passed a second check, but Peter, who makes Loore, '
   + 'has not approved it yet. Whatever it does, it can do only inside the copy: '
   + `the copy has no connection to anything ${outside}, `
   + 'and it is erased with everything in it.';
@@ -27,14 +28,16 @@ function Starts({ version, seed, setSeed, size, outside }) {
     {
       key: 'sample',
       name: 'A sample person',
-      text: 'Loore with the entries of Ines, a person we made up: a few weeks of '
-        + 'sessions, a todo list, intentions and their earlier versions.',
+      text: 'Loore as Ines has it, a person we made up: a year of entries, a todo '
+        + 'list, intentions and their earlier versions.',
     },
     {
       key: 'own',
       name: 'Your own entries',
-      text: 'Loore with a copy of what you wrote. Your browser hands it to the copy '
-        + 'directly. Nothing you do in the copy changes your real Loore.',
+      text: 'Loore with a copy of what you wrote, as it is at this moment. Your browser '
+        + 'hands it to the copy directly. Nothing you do in the copy changes your real '
+        + 'Loore, and the other way round: an entry you delete or set to AI usage None '
+        + 'afterwards stays in the copy as it was, until the copy is erased.',
     },
     { key: 'empty', name: 'An empty Loore', text: 'As on the first day, with nothing in it.' },
   ];
@@ -54,6 +57,7 @@ function Starts({ version, seed, setSeed, size, outside }) {
           <span className="asked-start-name">{name}</span>
           <div className="asked-start-more">
             <p>{text}</p>
+            {key === 'own' && <p>{protection(outside)}</p>}
             {key === version.suggested_seed && version.suggested_why && (
               <p>Suits this one: {version.suggested_why}</p>
             )}
@@ -68,7 +72,6 @@ function Starts({ version, seed, setSeed, size, outside }) {
                     {whatComesAlong(size).map((line) => <li key={line}>{line}</li>)}
                   </ul>
                 )}
-                <p>{PROTECTED(outside)}</p>
               </>
             )}
           </div>
@@ -88,6 +91,7 @@ function TryIt({ request, version, offered }) {
   const [size, setSize] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [forget, setForget] = useState('');
 
   const load = useCallback(() => (
     api.get(`/fix-requests/${id}/copy`)
@@ -108,14 +112,19 @@ function TryIt({ request, version, offered }) {
       .then(() => openTryPage(id))
       .catch((err) => {
         setBusy('');
-        setError(errorText(err, "The copy couldn't be made. Try again."));
+        const free = formatEnd(err.response && err.response.data && err.response.data.free_at);
+        setError(errorText(err, "The copy couldn't be made. Try again.")
+          + (free ? ` One is free on ${free}, or earlier.` : ''));
       });
   };
   const erase = () => {
     setBusy('erase');
     setError('');
     api.delete(`/fix-requests/${id}/copy`)
-      .then(load)
+      .then((res) => {
+        if (res.data.erased) setForget(copies.copy.address || '');
+        return load();
+      })
       .catch((err) => setError(errorText(err, "The copy couldn't be erased. Try again.")))
       .finally(() => setBusy(''));
   };
@@ -145,7 +154,15 @@ function TryIt({ request, version, offered }) {
       </section>
     );
   }
-  if (!offered) return null;
+  const erased = ERASED_BECAUSE[copies.erased_because];
+  if (!offered) {
+    return (
+      <>
+        <Forget address={forget} />
+        {erased && <p className="asked-part" role="status">{erased}</p>}
+      </>
+    );
+  }
   if (!copies.possible) {
     return (
       <section className="asked-part">
@@ -160,7 +177,9 @@ function TryIt({ request, version, offered }) {
   const waitsForSize = seed === 'own' && (!size || size === 'failed');
   return (
     <section className="asked-part">
+      <Forget address={forget} />
       <h2>Try it</h2>
+      {erased && <p className="asked-text" role="status">{erased}</p>}
       <p>
         You get a private copy of Loore with this change in it, for two days. You can
         do anything there.

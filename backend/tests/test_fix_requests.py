@@ -20,8 +20,7 @@ os.environ.setdefault("ENCRYPTION_DISABLED", "true")
 
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import (  # noqa: E402
-    Draft, FixAnswer, FixCopy, FixRequest, FixVersion, Node, User,
-    UserNotification)
+    Draft, FixAnswer, FixCopy, FixRequest, FixVersion, Node, User)
 from backend.routes.terms import CURRENT_TERMS_VERSION  # noqa: E402
 from backend.utils import fix_copies, fix_requests  # noqa: E402
 
@@ -152,11 +151,13 @@ def app():
         return _db.session.get(User, int(user_id))
 
     from backend.fix_requests_cli import fix_requests_command
+    from backend.routes.dashboard import dashboard_bp
     from backend.routes.fix_requests import fix_requests_bp
     from backend.routes.github_issues import github_bp
     from backend.routes.updates import updates_bp
     from backend.routes.webhooks import webhooks_bp
     app.register_blueprint(fix_requests_bp, url_prefix="/api/fix-requests")
+    app.register_blueprint(dashboard_bp, url_prefix="/api/dashboard")
     app.register_blueprint(github_bp, url_prefix="/api/github")
     app.register_blueprint(updates_bp, url_prefix="/api/updates")
     app.register_blueprint(webhooks_bp, url_prefix="/api/webhooks")
@@ -413,7 +414,8 @@ def test_two_rounds(app, github, service, queued, monkeypatch):
 
     # The copy.
     state = c.get(base + "/copy").get_json()
-    assert state == {"copy": None, "possible": True, "room": 2,
+    assert state == {"copy": None, "erased_because": None,
+                     "possible": True, "room": 2,
                      "frame_src": "http://*.test", "provider": "anthropic"}
     made = c.post(base + "/copy", json={"version_id": first.id,
                                         "seed": "sample"})
@@ -531,8 +533,9 @@ def test_no_room_and_no_answer_are_said_plainly(app, ready, service):
     assert c.get(path).get_json()["possible"] is False
     res = c.post(path, json=body)
     assert res.get_json()["code"] == "unreachable"
-    # A copy that could not be made is nobody's copy.
+    # Whether it was made is looked up when the service is back: it wasn't.
     service.away = False
+    assert c.get(path).get_json()["copy"]["state"] == "gone"
     assert c.get(path).get_json()["copy"] is None
 
 
@@ -550,16 +553,196 @@ def test_a_copy_the_service_lost_is_gone(app, ready, service):
                   json={"for": "enter"}).status_code == 410
 
 
-def test_ai_usage_none_reaches_no_model_from_a_copy(app, ready, service):
+def sent(service):
+    return [b for m, p, b in service.calls if (m, p) == ("POST", "/copies")]
+
+
+@pytest.fixture
+def erasing(monkeypatch):
+    """The background job that goes on erasing: the ids it was given."""
+    import sys
+    import types
+    module = types.ModuleType("backend.tasks.fix_requests")
+    ids = []
+    module.erase_copy = types.SimpleNamespace(delay=ids.append)
+    monkeypatch.setitem(sys.modules, "backend.tasks.fix_requests", module)
+    return ids
+
+
+def make(app, ready, seed="own"):
     row, version = ready
     path = f"/api/fix-requests/{row.id}/copy"
-    body = {"version_id": version.id, "seed": "sample"}
-    client(app).post(path, json=body)
-    user().default_ai_usage = "none"
+    c = client(app)
+    assert c.post(path, json={"version_id": version.id,
+                              "seed": seed}).status_code == 202
+    return c, path
+
+
+def elsewhere(app, **values):
+    """A setting changed by another request, behind this session's back."""
+    _db.session.execute(_db.update(User).where(
+        User.username == "ines").values(**values)
+        .execution_options(synchronize_session=False))
+
+
+def test_a_copy_of_an_account_without_ai_is_made_without_ai(app, ready,
+                                                            service):
+    c, path = make(app, ready, "sample")
+    elsewhere(app, default_ai_usage="none")
+    make(app, ready, "sample")
+    assert [b["ai"] for b in sent(service)] == [True, False]
+    assert all("limit_usd" not in b for b in sent(service))
+    # It reaches no model, so nothing ends it: not another company's model
+    # either, nor AI turned on again.
+    elsewhere(app, preferred_model="gpt-6.2-astra")
+    assert c.get(path).get_json()["copy"]["uses_ai"] is False
+    elsewhere(app, default_ai_usage="chat")
+    assert c.get(path).get_json()["copy"]["uses_ai"] is False
+    assert c.post(path + "/ticket",
+                  json={"for": "enter"}).status_code == 200
+
+
+@pytest.mark.parametrize("purpose", ["enter", "bring"])
+@pytest.mark.parametrize("change, why", [
+    ({"default_ai_usage": "none"}, "ai_off"),
+    ({"plan": "test"}, "ai_off"),
+    ({"preferred_model": "gpt-6.2-astra"}, "provider")])
+def test_no_way_into_a_copy_the_account_no_longer_allows(
+        app, ready, service, erasing, change, why, purpose):
+    c, path = make(app, ready)
+    c.get(path)
+    assert c.post(path + "/ticket", json={"for": purpose}).status_code == 200
+    user()                                  # read by this session before
+    elsewhere(app, **change)
+    res = c.post(path + "/ticket", json={"for": purpose})
+    assert res.status_code == 410 and "url" not in res.get_json()
+    assert res.get_json()["erased_because"] == why
+    assert [s["state"] for s in service.copies.values()] == ["gone"]
+    # The page says it until there is another copy.
+    data = c.get(path).get_json()
+    assert (data["copy"], data["erased_because"]) == (None, why)
+    make(app, ready)
+    assert sent(service)[1]["ai"] is (why == "provider")
+    assert sent(service)[1]["provider"] == (
+        "openai" if why == "provider" else "anthropic")
+    data = c.get(path).get_json()
+    assert data["copy"] and data["erased_because"] is None
+
+
+@pytest.mark.parametrize("saved, why", [
+    ({"default_ai_usage": "none"}, "ai_off"),
+    ({"preferred_model": "gpt-6.2-astra"}, "provider"),
+    ({"default_ai_usage": "train"}, None)])
+def test_saving_the_setting_erases_the_copy_at_once(
+        app, ready, service, erasing, monkeypatch, saved, why):
+    from backend.routes import dashboard
+    monkeypatch.setattr(dashboard, "is_chat_model", lambda m: True)
+    monkeypatch.setattr(dashboard, "_serialize_current_user", lambda: {})
+    c, path = make(app, ready)
+    c.get(path)
+    assert c.put("/api/dashboard/user", json=saved).status_code == 200
+    # Without any page of the copy being open.
+    assert [s["state"] for s in service.copies.values()] == [
+        "gone" if why else "ready"]
+    assert FixCopy.query.one().erased_because == why
+
+
+def test_another_model_of_the_same_company_changes_nothing(app, ready,
+                                                           service):
+    app.config["SUPPORTED_MODELS"]["claude-sonnet-5.6"] = {
+        "provider": "anthropic"}
+    c, path = make(app, ready)
+    elsewhere(app, preferred_model="claude-sonnet-5.6",
+              default_ai_usage="train")
+    assert c.get(path).get_json()["copy"]["state"] == "ready"
+
+
+def test_a_setting_changed_back_says_nothing_untrue(app, ready, service,
+                                                    erasing):
+    c, path = make(app, ready)
+    elsewhere(app, default_ai_usage="none")
+    assert c.get(path).get_json()["erased_because"] == "ai_off"
+    elsewhere(app, default_ai_usage="chat")
+    assert c.get(path).get_json()["erased_because"] is None
+
+
+def test_a_service_that_is_away_ends_nothing_but_the_way_in(
+        app, ready, service, erasing):
+    c, path = make(app, ready)
+    c.get(path)
+    service.away = True
+    elsewhere(app, default_ai_usage="none")
+    fix_requests.settings_changed(user())
+    copy = FixCopy.query.one()
+    assert (copy.erased_because, copy.ended_at) == ("ai_off", None)
+    assert erasing == [copy.id]             # goes on until it is gone
+    assert fix_requests.erased_by_now(copy.id) is False
+    # Back again, and AI turned on again: this copy stays closed.
+    service.away = False
+    elsewhere(app, default_ai_usage="chat")
+    assert c.post(path + "/ticket",
+                  json={"for": "enter"}).status_code == 410
+    assert [s["state"] for s in service.copies.values()] == ["gone"]
+
+
+def test_the_background_job_ends(app, ready, service, erasing):
+    c, path = make(app, ready)
+    copy = FixCopy.query.one()
+    service.away = True
+    copy.until = datetime.utcnow() - timedelta(hours=2)
     _db.session.commit()
-    client(app).post(path, json=body)
-    sent = [b for m, p, b in service.calls if (m, p) == ("POST", "/copies")]
-    assert "limit_usd" not in sent[0] and sent[1]["limit_usd"] == 0
+    assert fix_requests.erased_by_now(copy.id) is True
+    service.away = False
+    assert fix_requests.erased_by_now(copy.id) is True
+    assert copy.ended_at is not None
+    assert fix_requests.erased_by_now(12345) is True
+
+
+def test_ai_turned_off_while_the_copy_is_being_made(app, ready, service,
+                                                    erasing, monkeypatch):
+    row, version = ready
+    real = fix_copies.make
+
+    def slow(*args, **kw):
+        elsewhere(app, default_ai_usage="none")
+        fix_requests.settings_changed(user())   # finds no copy there yet
+        return real(*args, **kw)
+    monkeypatch.setattr(fix_copies, "make", slow)
+    res = client(app).post(f"/api/fix-requests/{row.id}/copy", json={
+        "version_id": version.id, "seed": "own"})
+    assert res.get_json()["code"] == "settings"
+    assert [s["state"] for s in service.copies.values()] == ["gone"]
+
+
+def test_a_copy_made_after_the_answer_was_lost_is_erased_too(
+        app, ready, service, erasing, monkeypatch):
+    row, version = ready
+    real = fix_copies.make
+
+    def lost(*args, **kw):
+        real(*args, **kw)
+        raise fix_copies.CopiesError("unreachable")
+    monkeypatch.setattr(fix_copies, "make", lost)
+    res = client(app).post(f"/api/fix-requests/{row.id}/copy", json={
+        "version_id": version.id, "seed": "empty"})
+    assert res.get_json()["code"] == "unreachable"
+    assert [s["state"] for s in service.copies.values()] == ["gone"]
+
+
+def test_the_builder_and_the_owner_see_what_a_copy_refused(
+        app, ready, service, queued):
+    row, version = ready
+    c, path = make(app, ready)
+    assert "REFUSED" not in run(app, "list")
+    next(iter(service.copies.values()))["alarms"] = {"none": 2}
+    c.get(path)
+    c.post(f"/api/fix-requests/{row.id}/answer", json={
+        "version_id": version.id, "answer": "works"})
+    for command in ("list", "answers", "accepted"):
+        assert ("REFUSED IN ITS COPIES: 2 tries to send words of an entry "
+                "marked AI usage None") in run(app, command)
+    # The person isn't told: it is about the version, not about them.
+    assert "alarms" not in json.dumps(c.get(path).get_json())
 
 
 def test_ten_copies_a_day(app, ready, service):

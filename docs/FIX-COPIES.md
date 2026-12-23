@@ -23,6 +23,10 @@ A phone app shows the line without a link and says that it can be tried in a bro
 - Their own words on the request's page are read from their entry when the page is shown, not stored again. A deleted entry is gone there too.
 - Their own entries go from their browser to their copy. The service of the copies gets neither a name nor an account number.
 - The trying page (`pages/TryCopyPage.js`) keeps the version inside its frame: the sandbox allows no windows and no leaving, the document's policy `frame-src FIX_COPIES_FRAME_SRC` is set before the frame exists and lets only copies into it, and the page listens to nothing from the frame. A policy holds for one document, so the page is entered and left by a full page load. A copy gets the microphone only when the version was offered with `--microphone`.
+- **No AI means no AI.** A copy is made with a model only when the account allows AI, and only for the company of the person's own model (`ai` and `provider` of `fix_copy`, sent to the service). When the person turns AI off, or chooses a model of another company, their copy is erased at once (`fix_requests.settle_copy`, called when the Account page saves either setting), and it is asked again, from the database, whenever a copy is looked at and before every way in ("enter" and "bring"). The page says why it was erased. A copy that was made without a model may stay: it reaches none.
+- A copy with their own entries holds them as they were at that moment. An entry deleted or set to AI usage None in Loore afterwards stays in the copy as it was, until the copy is erased; the page says so beside the choice.
+- An erased copy is asked for until the service says that nothing is left (`tasks/fix_requests.erase_copy`).
+- What the door of a copy refused the version, for instance to send words of an entry marked None, is counted by kind and shown to the builder and the owner by `list`, `answers` and `accepted` ("REFUSED IN ITS COPIES").
 - "Delete all my content" and an account deletion erase the person's copies at once and delete their requests, answers and rows of copies with the rest.
 
 ### States

@@ -4,11 +4,9 @@ import React, {
 import { useParams } from 'react-router-dom';
 import api from '../api';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
-import { useUser } from '../contexts/UserContext';
-import { accountAiOff } from '../utils/aiUsage';
 import { bringToCopy } from '../utils/bringToCopy';
 import { skipUpdatesOnce } from '../hooks/useSessionUpdates';
-import { errorCode, errorText, formatEnd } from '../utils/fixRequests';
+import { ERASED_BECAUSE, errorCode, errorText, formatEnd } from '../utils/fixRequests';
 import '../components/fixRequests/requests.css';
 
 /**
@@ -25,6 +23,16 @@ import '../components/fixRequests/requests.css';
  *   - nothing here listens to the frame.
  */
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals';
+/** A copy that is gone, asked for once more, unseen: its address answers
+ * that the browser may forget everything it kept for it. */
+export function Forget({ address }) {
+  if (!address) return null;
+  return (
+    <iframe src={address} title="Empties what this browser kept" sandbox="allow-same-origin"
+      referrerPolicy="no-referrer" hidden data-testid="forget" />
+  );
+}
+
 const LOOK_EVERY_MS = 2000;
 const CHECK_EVERY_MS = 30000;
 
@@ -71,7 +79,6 @@ function Waiting({ title, children, bar, actions }) {
 
 export default function TryCopyPage() {
   const { id } = useParams();
-  const { user } = useUser() || {};
   const [request, setRequest] = useState(null);
   const [copy, setCopy] = useState(null);
   const [frame, setFrame] = useState('');
@@ -84,6 +91,8 @@ export default function TryCopyPage() {
   const [texts, setTexts] = useState({ works: '', not_yet: '' });
   const [sent, setSent] = useState('');
   const [menu, setMenu] = useState(false);
+  const [forget, setForget] = useState('');
+  const address = useRef('');
   const opened = useRef(false);
   const erasing = useRef(false);
 
@@ -133,6 +142,12 @@ export default function TryCopyPage() {
       });
       setLeft(result.left_behind || 0);
     } catch (err) {
+      const why = ERASED_BECAUSE[err.response && err.response.data
+        && err.response.data.erased_because];
+      if (why) {
+        setStop({ title: 'Your copy was erased', text: why });
+        return false;
+      }
       // A part of them is not a copy to try anything in.
       api.delete(`/fix-requests/${id}/copy`).catch(() => {});
       erasing.current = true;
@@ -154,7 +169,10 @@ export default function TryCopyPage() {
     if (stop) return undefined;
     let timer = null;
     let gone = false;
+    let looking = false;
     const look = async () => {
+      clearTimeout(timer);
+      looking = true;
       let wait = CHECK_EVERY_MS;
       try {
         const { data } = await api.get(`/fix-requests/${id}/copy`, { params: { room: 0 } });
@@ -165,14 +183,18 @@ export default function TryCopyPage() {
           if (!opened.current) wait = LOOK_EVERY_MS * 2;
         } else if (!now || ['gone', 'erasing', 'failed'].includes(now.state)) {
           setFrame('');
+          if (!now || now.state === 'gone') setForget((now && now.address) || address.current);
           setStop(now && now.state === 'failed'
             ? { title: "The copy couldn't be made", text: 'Something went wrong while it was made. Try once more.' }
             : now
               ? { title: 'This copy is gone', text: ENDED[now.ended] || ENDED.erased }
-              : { title: 'No copy is open', text: 'You can make one from your request.' });
+              : ERASED_BECAUSE[data.erased_because]
+                ? { title: 'Your copy was erased', text: ERASED_BECAUSE[data.erased_because] }
+                : { title: 'No copy is open', text: 'You can make one from your request.' });
           return;
         } else {
           setCopy(now);
+          address.current = now.address || '';
           if (now.state === 'making') {
             wait = LOOK_EVERY_MS;
           } else if (!opened.current) {
@@ -194,7 +216,9 @@ export default function TryCopyPage() {
         }
       } catch (err) {
         if (errorCode(err) === 'gone') {
-          setStop({ title: 'This copy is gone', text: ENDED.erased });
+          const why = ERASED_BECAUSE[err.response.data.erased_because];
+          setStop(why ? { title: 'Your copy was erased', text: why }
+            : { title: 'This copy is gone', text: ENDED.erased });
           return;
         }
         if (opened.current && !gone) {
@@ -206,10 +230,20 @@ export default function TryCopyPage() {
         }
         wait = LOOK_EVERY_MS * 2;
       }
+      looking = false;
       if (!gone) timer = setTimeout(look, wait);
     };
+    // Back from another tab, where a setting may have ended the copy.
+    const seen = () => {
+      if (document.visibilityState === 'visible' && !looking && !gone) look();
+    };
     look();
-    return () => { gone = true; clearTimeout(timer); };
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', seen);
+    };
   }, [id, stop, bring, enter]);
 
   const erase = () => {
@@ -219,6 +253,7 @@ export default function TryCopyPage() {
       .then((res) => {
         setFrame('');
         setPanel('');
+        if (res.data.erased) setForget(address.current);
         setStop(res.data.erased
           ? { title: 'Erased', text: 'The copy is gone, with everything in it.' }
           : { title: 'It is being erased', text: 'That can take a minute. It goes on when you leave this page.' });
@@ -314,10 +349,10 @@ export default function TryCopyPage() {
           )}
         </div>
       </header>
-      {copy && copy.ai === 'limit_reached' && !stop && (
+      {copy && (!copy.uses_ai || copy.ai === 'limit_reached') && !stop && (
         <p className="try-note" role="status">
-          {accountAiOff(user)
-            ? "Your account's AI usage is set to None, so no model answers in this copy. "
+          {!copy.uses_ai
+            ? "Your account's AI usage was None when you made this copy, so no model answers in it. "
             : 'The model has answered as often as it can in one copy, so nothing answers in it any more. '}
           Everything else in it works.
         </p>
@@ -331,6 +366,7 @@ export default function TryCopyPage() {
       )}
       <div className="try-body">
         <div className="try-copy">{inside}</div>
+        <Forget address={forget} />
         {panel && version && (
           <aside className="try-side" aria-label={sent ? SENT[sent][0] : undefined}>
             {sent ? (

@@ -108,12 +108,28 @@ def list_command(everything, as_json):
             "asked": _day(row.asked_at),
             "by": fix_requests.username_of(row),
             "version": version.number if version else None,
-            "commit": version.commit if version else None})
+            "commit": version.commit if version else None,
+            "refused": fix_requests.alarms_of(version) if version else {}})
     _print(items, as_json, lambda i: (
         f"#{i['issue']}  {i['state']:<9} since {i['since']}  "
         f"{i['by'] or '(not tied yet)'}  {i['title']}"
         + (f"\n        version {i['version']}, commit {i['commit'][:12]}"
-           if i["version"] else "")), "Nothing is open.")
+           if i["version"] else "")
+        + _refused(i, "        ")), "Nothing is open.")
+
+
+# The kinds of refusals that say what the version did.
+_KINDS = {"none": "tries to send words of an entry marked AI usage None "
+                  "to a model"}
+
+
+def _refused(item, indent):
+    """What the doors of the copies refused this version; "" for nothing."""
+    if not item["refused"]:
+        return ""
+    return f"\n{indent}REFUSED IN ITS COPIES: " + "; ".join(
+        f"{n} {_KINDS.get(kind, kind)}"
+        for kind, n in sorted(item["refused"].items()))
 
 
 def _answer_item(a):
@@ -121,7 +137,8 @@ def _answer_item(a):
             "version": a.version.number, "commit": a.version.commit,
             "pull": a.version.pull_number, "answer": a.answer,
             "at": _day(a.created_at), "text": a.get_content(),
-            "on_github": a.public_state}
+            "on_github": a.public_state,
+            "refused": fix_requests.alarms_of(a.version)}
 
 
 def _answer_line(i):
@@ -130,7 +147,8 @@ def _answer_line(i):
             f"({i['commit'][:12]})  "
             f"{'WORKS' if i['answer'] == 'works' else 'NOT YET'}  {i['at']}"
             f"  GitHub: {i['on_github']}\n"
-            + "\n".join("    " + part for part in text.splitlines()))
+            + "\n".join("    " + part for part in text.splitlines())
+            + _refused(i, "    "))
 
 
 @fix_requests_command.command("answers")
@@ -357,6 +375,7 @@ def accepted_command(as_json):
             "same_as_tried": None if head is None
             else head == version.commit,
             "say_it_works": len(mine), "asked": len(everybody),
+            "refused": fix_requests.alarms_of(version),
             "said": [{"answer": a.answer, "text": a.get_content(),
                       "at": _day(a.created_at)}
                      for a in sorted(said, key=lambda a: a.id)]})
@@ -379,7 +398,7 @@ def accepted_command(as_json):
         for s in i["said"]:
             word = "works" if s["answer"] == "works" else "not yet"
             out.append(f"    {s['at']}, {word}: {s['text'] or '(no words)'}")
-        return "\n".join(out)
+        return "\n".join(out) + _refused(i, "    ")
 
     _print(items, as_json, line, "Nothing waits for you.")
 

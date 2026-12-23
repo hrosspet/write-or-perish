@@ -4516,6 +4516,17 @@ class FixCopy(db.Model):
     # gone or this database was made anew: the row's id and four random
     # characters.
     service_id = db.Column(db.String(20), nullable=True, unique=True)
+    # What the person's account allowed when it was made: whether a model
+    # answers in it, and whose. When the account no longer allows that, the
+    # copy is erased and ``erased_because`` says why ("ai_off",
+    # "provider"); see fix_requests.settle_copy.
+    ai = db.Column(db.Boolean, nullable=False, default=False)
+    provider = db.Column(db.String(16), nullable=True)
+    erased_because = db.Column(db.String(16), nullable=True)
+    # What the copy's door refused the version, by kind: {"none": 1} is one
+    # try to send words of an entry marked AI usage None. Numbers only, for
+    # the one who builds.
+    alarms = db.Column(db.JSON, nullable=True)
     until = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)

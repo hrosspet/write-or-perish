@@ -59,12 +59,15 @@ def _copy_payload(row, copy, said):
         "id": copy.id,
         "version_id": copy.version_id,
         "seed": copy.seed,
+        "uses_ai": copy.ai,
         "state": copy.state,
         "step": said.get("step"),
         "own": said.get("own"),
         "ai": said.get("ai"),
         "ended": said.get("reason") if copy.state == "gone" else None,
         "until": iso_utc(copy.until),
+        # Loaded once more when it is gone, so that the browser forgets it.
+        "address": said.get("address"),
     }
 
 
@@ -74,8 +77,13 @@ def get_copy(request_id):
     """The person's copy for this request, and whether one can be made
     now. ``possible`` false: the service does not answer."""
     row = _own(request_id)
+    fix_requests.settle_copy(current_user)
     copy = fix_requests.copy_of(current_user.id, row.id)
-    answer = {"copy": None, "possible": True, "room": None,
+    if copy is not None and copy.erased_because:
+        copy = None
+    answer = {"copy": None,
+              "erased_because": None if copy
+              else fix_requests.erased_because(row, current_user), "possible": True, "room": None,
               "frame_src": current_app.config.get("FIX_COPIES_FRAME_SRC"),
               # The one company the copy can reach.
               "provider": fix_requests.provider_of(current_user)}
@@ -103,7 +111,8 @@ def make_copy(request_id):
 @fix_requests_bp.route("/<int:request_id>/copy", methods=["DELETE"])
 @login_required
 def erase_copy(request_id):
-    copy = fix_requests.copy_of(current_user.id, _own(request_id).id)
+    row = _own(request_id)
+    copy = fix_requests.copy_of(current_user.id, row.id)
     if copy is not None and not fix_requests.erase(copy):
         raise Refused("The copy couldn't be reached to erase it. Try again; "
                       "it is erased by itself when its time is up.", 503,
@@ -117,11 +126,16 @@ def erase_copy(request_id):
 @login_required
 def copy_ticket(request_id):
     """A way in for one use: to enter the copy, or to bring one's own
-    entries (``{"for": "enter" | "bring"}``)."""
+    entries (``{"for": "enter" | "bring"}``). None for a copy the account's
+    settings no longer allow."""
     copy = fix_requests.copy_of(current_user.id, _own(request_id).id)
     purpose = (request.get_json(silent=True) or {}).get("for")
     if purpose not in ("enter", "bring"):
         raise Refused("Unknown ticket.", 400, "for")
+    why = fix_requests.settle_copy(current_user)
+    if why:
+        raise Refused("This copy has been erased.", 410, "gone",
+                      erased_because=why)
     if copy is None:
         raise Refused("This copy has been erased.", 410, "gone")
     if purpose == "bring" and copy.seed != "own":

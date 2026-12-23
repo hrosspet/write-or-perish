@@ -42,6 +42,13 @@ export function formatEnd(iso) {
   });
 }
 
+/** Why a copy was erased without the person asking for it. */
+export const ERASED_BECAUSE = {
+  ai_off: "Your copy was erased because you turned AI off. You can make a new one; it won't use AI.",
+  provider: 'Your copy was erased because you changed to a model of another company. '
+    + 'You can make a new one; it uses the model you have now.',
+};
+
 /** The server's sentence for a refused request, or *fallback*. */
 export const errorText = (err, fallback) => (
   (err && err.response && err.response.data && err.response.data.error) || fallback);
