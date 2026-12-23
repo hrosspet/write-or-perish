@@ -1,12 +1,14 @@
-This is part {part} of {parts} of the entries. In the course of the year the person wished for this:
+This is part {part} of {parts} of the entries. In the course of the year the person wished for this. Each number is one entry of theirs; when it lists several wishes, look for every one of them:
 
 {wishes}
 
-Go through every entry of this part, one by one, and choose the entries somebody should read who wants to know what came of these wishes:
- - an entry that says what came of one of them, or that it was given up, or that nothing happened;
- - an entry in which something of it was true for once, also in part, by accident, or only for a moment, also when the entry is about something else and the person says nothing about the wish. For this, think for each wish what would be true in the world if it had come about, and look at the plain facts in every sentence;
- - an entry in which the reason why it did not come about is written down in passing.
-The short entries matter as much as the long ones. When you are not sure, take it. At most {max_days}, the most telling first.
+Somebody else will write about what came of these wishes and gets to read only the entries you choose. So do not judge what is important: see to it that nothing is missing.
 
-Answer with one JSON object and nothing else:
+First say to yourself for each wish which place, which people and which thing it is about. Then go through this part entry by entry, from the first to the last, and read each one to its end. Choose every entry in which
+ - the person is at that place, with those people, or busy with that thing, also when it is one sentence in the middle of an entry about something else;
+ - something came of a wish, it was given up, or it was put off;
+ - for once something was so as the wish wants it, or the reason stands there why it was not.
+Leave an entry out only when it has nothing to do with any of the wishes. At most {max_days}; when there are more, leave out those that say the same as another one, and never a day on which something went differently than usual.
+
+Answer with one JSON object and nothing else, the entries in their order:
 {"days": [{"entry": 90, "wish": 2}]}

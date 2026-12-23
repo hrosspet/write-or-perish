@@ -48,9 +48,9 @@ REQUEST_TYPE = "year_review"
 # Tokens of entries (Loore's estimate) the chat model reads itself: this
 # bounds what one making costs, also on the dearest chat model.
 DIRECT_TOKENS = 40_000
-# One window of the small model: below Haiku 5.5's 100,000-token price
-# tier also where a text counts nearly twice the estimate.
-WINDOW_TOKENS = 50_000
+# One window of the small model. Smaller than it could be: in a long one
+# it passes over sentences that stand in the middle of an entry.
+WINDOW_TOKENS = 25_000
 # All that one making reads. Above it the longest imported texts are left
 # out, and the page says so.
 MAX_TOKENS = 1_500_000
@@ -58,7 +58,12 @@ MAX_TOKENS = 1_500_000
 SMALL_AT_ONCE = 3
 MAX_WISHES_PER_WINDOW = 12
 MAX_WISHES = 40
+# An entry up to this length is given whole to the second reading.
+WISH_ENTRY_CHARS = 600
 MAX_DAYS_PER_WINDOW = 40
+# The words by which code finds the entries that touch a wish: at most
+# this many of one entry's, each at least three characters long.
+MAX_ABOUT = 16
 MAX_WANTED, MAX_UNNOTICED = 7, 3
 # "What kept coming back" needs this many entries of different months.
 MIN_RETURNS = 3
@@ -346,6 +351,42 @@ def _still_quoted(q, by_node):
         q["words"], entry.text) is not None
 
 
+def _about(value):
+    return [w.strip() for w in _list(value)
+            if isinstance(w, str) and 3 <= len(w.strip()) <= 40][:MAX_ABOUT]
+
+
+def touching(entries, about):
+    """The numbers of the entries in which a word of an earlier wish
+    stands (*about*: {number of the wish's entry: its words}). The end of
+    a word is left open, for its other forms."""
+    patterns = []
+    for number, words in about.items():
+        stems = [re.escape(w[:-1] if len(w) > 5 else w) for w in words]
+        if stems:
+            patterns.append((number, re.compile(
+                r"(?<!\w)(?:" + "|".join(stems) + ")", re.I)))
+    return [e.number for e in entries if any(
+        e.number > number and p.search(e.text) for number, p in patterns)]
+
+
+def spread(numbers, by_number, room):
+    """As many of *numbers* as fit into *room*, evenly over the year."""
+    size = sum(by_number[n].tokens for n in numbers)
+    if size <= room or not numbers:
+        return numbers
+    count = max(1, len(numbers) * room // size)
+    return [numbers[i * len(numbers) // count] for i in range(count)]
+
+
+def _wish_text(entry, words):
+    """What the second reading is told of an entry with a wish in it: the
+    whole entry when it is short, because the small model tends to copy
+    one line of a list and leave the others; else the lines it copied."""
+    text = " ".join(entry.text.split())
+    return text if len(text) <= WISH_ENTRY_CHARS else " ".join(words)
+
+
 def choose(making, entries):
     """The entries the chat model reads out of a year over DIRECT_TOKENS:
     chosen by the small model in two readings (year_find_wishes, then
@@ -365,14 +406,18 @@ def choose(making, entries):
                 name, part=i + 1, parts=len(parts), **filled),
                 making.provider)
         return messages
-    wishes, returning = [], []
+    wishes, returning, about = [], [], {}
     for answer in making.ask_small([
             build("year_find_wishes", i, max_wishes=MAX_WISHES_PER_WINDOW)
             for i in range(len(parts))]):
         for raw in _list(answer.get("wishes")):
-            q = quote_of(raw, by_number)
-            if q and all(q["words"] != w["words"] for w in wishes):
-                wishes.append(q)
+            if not isinstance(raw, dict):
+                continue
+            found = [q for words in _list(raw.get("sentences"))
+                     if (q := quote_of({**raw, "words": words}, by_number))]
+            wishes += found
+            if found:
+                about[found[0]["number"]] = _about(raw.get("about"))
         for raw in _list(answer.get("returning")):
             if isinstance(raw, dict):
                 returning.append(_known(raw.get("entries"), by_number))
@@ -382,10 +427,14 @@ def choose(making, entries):
         """The wishes whose entries still say them, or None."""
         by_node = {e.node_id: e for e in making.now(
             [by_number[n] for n in sorted({w["number"] for w in wishes})])}
-        lines = [f"\"{w['words']}\" ({by_node[w['node']].when:%B %Y})"
-                 for w in wishes if _still_quoted(w, by_node)]
-        return "\n".join(f"{i + 1}. {line}"
-                         for i, line in enumerate(lines)) or None
+        said = {}
+        for w in wishes:
+            if _still_quoted(w, by_node):
+                said.setdefault(w["node"], []).append(w["words"])
+        return "\n".join(
+            f"{i + 1}. \"{_wish_text(by_node[node], words)}\" "
+            f"({by_node[node].when:%B %Y})"
+            for i, (node, words) in enumerate(said.items())) or None
     days = []
     if wishes:
         for answer in making.ask_small([
@@ -395,18 +444,28 @@ def choose(making, entries):
             days.append([n for raw in _list(answer.get("days"))
                          if isinstance(raw, dict)
                          for n in _known([raw.get("entry")], by_number)])
-    # By turns, so that every part of the year is there when it gets
-    # tight: the wishes, each window's most telling day, what returns.
-    order = [w["number"] for w in wishes]
-    for i in range(max(map(len, days), default=0)):
-        order += [d[i] for d in days if i < len(d)]
-    for numbers in returning:
-        order += numbers[:2] + numbers[-2:]
+    # The wishes first; then, up to half of the room, what the small model
+    # picked, by turns, so that every part of the year is there; then what
+    # returns; the rest of the room goes to the entries in which code
+    # finds the words of a wish. The small model overlooks a sentence in
+    # the middle of an entry about something else; a search does not.
     chosen, room = set(), DIRECT_TOKENS
-    for n in order:
-        if n not in chosen and by_number[n].tokens <= room:
-            chosen.add(n)
-            room -= by_number[n].tokens
+
+    def take(numbers, limit):
+        nonlocal room
+        for n in numbers:
+            size = by_number[n].tokens
+            if n not in chosen and size <= min(room, limit):
+                chosen.add(n)
+                room -= size
+                limit -= size
+    take([w["number"] for w in wishes], room)
+    take([d[i] for i in range(max(map(len, days), default=0))
+          for d in days if i < len(d)], room // 2)
+    take([n for numbers in returning for n in numbers[:2] + numbers[-2:]],
+         room // 4)
+    take(spread([n for n in touching(entries, about) if n not in chosen],
+                by_number, room), room)
     return [e for e in entries if e.number in chosen]
 
 

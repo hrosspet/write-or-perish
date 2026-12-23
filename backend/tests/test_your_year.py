@@ -375,8 +375,9 @@ def test_a_long_year_looks_again_before_every_request(
         if '"wishes": [' in task:
             asked["wishes"] += 1
             if asked["wishes"] == 1:
-                return reply({"wishes": [
-                    q(1, WISH), q(1, "I repair the kitchen radio.")]})
+                return reply({"wishes": [{
+                    "entry": 1, "about": ["key", "radio"], "sentences": [
+                        WISH, "I repair the kitchen radio."]}]})
             return reply({"wishes": []})
         if '"days": [' in task:
             asked["days"] += 1
@@ -426,6 +427,38 @@ def test_a_correction_is_told_only_while_its_entries_may_be_read(
     assert own[0]["lead"] is None or own[0]["shown"] == []
 
 
+def test_code_finds_what_the_small_model_overlooks(app, ines, monkeypatch):
+    """A day whose sentence stands in the middle of an entry about
+    something else reaches the writer although the small model named
+    nothing: the words of the wish stand in it."""
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 100)
+    entries = ye.collect(ines, 2026)
+    day = next(e for e in entries if DAY in e.text)
+    word = next(w for w in day.text.split() if len(w) > 5).strip(".,")
+    model = Script(monkeypatch, {"wishes": [
+        {"entry": 1, "sentences": [WISH], "about": [word, "x", 3]}]},
+        {"days": []}, draft(), verdict())
+    make(app, ines)
+    writer = model.requests[2]
+    assert DAY in writer and WISH in writer
+
+
+def test_touching_and_spread():
+    class E:
+        def __init__(self, number, text):
+            self.number, self.text, self.tokens = number, text, 10
+    entries = [E(1, "The hall."), E(2, "In the halls, late."),
+               E(3, "Shallow water."), E(4, "Kavárna běžela."),
+               E(5, "V kavárně nikdo.")]
+    assert ym.touching(entries, {1: ["hall"]}) == [2]
+    assert ym.touching(entries, {3: ["kavárna"]}) == [4, 5]
+    assert ym.touching(entries, {1: []}) == []
+    by_number = {n: E(n, "") for n in range(100)}
+    some = ym.spread(list(range(100)), by_number, 100)
+    assert len(some) == 10 and some[0] < 10 and some[-1] >= 90
+    assert ym.spread([1, 2], by_number, 100) == [1, 2]
+
+
 # ── The key and the licence (finding 1) ─────────────────────────────────
 
 def test_every_request_of_the_making_goes_out_on_the_chat_key(
@@ -435,7 +468,8 @@ def test_every_request_of_the_making_goes_out_on_the_chat_key(
     make(app, ines)
     assert model.keys == ["k-chat", "k-chat"]
     monkeypatch.setattr(ym, "DIRECT_TOKENS", 60)
-    model = Script(monkeypatch, {"wishes": [q(1, WISH)]},
+    model = Script(monkeypatch, {"wishes": [
+        {"entry": 1, "sentences": [WISH], "about": []}]},
                    {"days": [q(5, DAY)]}, draft(
                        wanted=[], unnoticed=[], returning=None,
                        question=None))
