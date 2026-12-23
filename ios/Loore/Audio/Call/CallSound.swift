@@ -180,7 +180,6 @@ final class PhoneCallSound: CallSound {
     private let recordingLog: RecordingLog
     private var engine: CallSoundEngine?
     private var mixer: CallMixer?
-    private var frames = CallFrames()
     private var isMuted = false
     private var isHeld = false
     private var isStopped = false
