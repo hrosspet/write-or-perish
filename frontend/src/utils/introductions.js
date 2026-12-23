@@ -113,7 +113,7 @@ export const TEXT = {
 
   // Waiting for the other person
   asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
-  waiting: (name, iso) => `${name} has until ${formatLongDate(iso)} to answer. If they say no, or don't answer, you read only that it did not come about.`,
+  waiting: (name, iso, inThread) => `${name} has until ${formatLongDate(iso)} to answer. ${inThread ? 'If they say yes, a thread opens that only the two of you can read. ' : ''}If they say no, or don't answer, you read only that it did not come about.`,
   waitingUnknown: (iso) => `You have an answer by ${formatLongDate(iso)}. An intention of theirs changed or is no longer public, so the introduction isn't shown.`,
   endedByYou: "They can't read it any more: you changed or took back an intention it rests on, or Loore isn't looking for people for you now.",
   takeBack: 'Take it back',

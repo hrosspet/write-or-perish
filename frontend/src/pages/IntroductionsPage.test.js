@@ -562,7 +562,9 @@ describe('meeting in a thread', () => {
     api.post.mockResolvedValue({ data: inThread(1, { state: 'asked', asked }) });
     await click(TEXT.introduce);
     expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
-    expect(screen.getByText(TEXT.asked(ASKED.at), { exact: false })).toHaveFocus();
+    const said = screen.getByText(TEXT.asked(ASKED.at), { exact: false });
+    expect(said).toHaveFocus();
+    expect(said).toHaveTextContent('If they say yes, a thread opens that only the two of you can read. If they say no,');
     await click(TEXT.theyRead('Person 1'));
     expect(screen.getByText('Their Why 1')).toBeInTheDocument();
     expect(screen.queryByText(/how to reach you/)).toBeNull();

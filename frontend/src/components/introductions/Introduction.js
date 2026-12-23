@@ -255,7 +255,7 @@ export default function Introduction({
       {state === 'asked' && (
         <p className="intro-text intro-asked" ref={askedRef} tabIndex={-1} role="status">
           {TEXT.asked(introduction.asked.at)}{' '}
-          {introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waiting(name, introduction.asked.until)}
+          {introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waiting(name, introduction.asked.until, introduction.in_thread)}
         </p>
       )}
       {/* Writing opens where its button was; the other two stay below it. */}

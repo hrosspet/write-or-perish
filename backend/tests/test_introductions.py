@@ -323,7 +323,8 @@ def test_the_first_page(app, queued):
     assert body == {
         "people": {"total": 4, "archive": True}, "own": [],
         "card": {"name": "", "about": "", "contact": "", "username": "ann",
-                 "suggested_contact": "@ann_x on X"},
+                 "suggested_contact": "@ann_x on X", "saved": False,
+                 "contact_used": True},
         "search": None, "can_search": False, "next_search_at": None,
         "refusal": None, "introductions": [], "requests": [],
         "sender": {"name": "ann", "username": "ann", "handle": "ann_x"}}
