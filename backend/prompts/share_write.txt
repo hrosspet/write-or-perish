@@ -16,6 +16,7 @@ This holds for hints too. When you hesitate about a detail, it stays: no detail 
 - Their tone. Dry stays dry. No opening about why this matters, no closing thought, no praise, no jokes or images of your own.
 - Somebody who knows nothing of them can use it. What only insiders know gets half a sentence.
 - What they learned goes in; how it came to that, only when nothing of the list above shows.
+- How it is, not that it changed. "It lasts nine days, not fourteen as before" makes everybody ask what happened at their place.
 - As long as the thing needs, mostly 80 to 400 words. Markdown: short paragraphs, or a list where it is a list. No heading at the top, the title stands there already.
 - In the language of the entries.
 
