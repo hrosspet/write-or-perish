@@ -54,7 +54,7 @@ def draft(**changes):
             q(3, "Had the kitchen radio on the table."),
             q(6, "Bought a part for the kitchen radio.")],
             "said": "It has the wrong part."},
-        "question": {"text": "What shall the café be?", "rests_on": [5]},
+        "question": {"text": "What shall the café be?", "rests_on": [4, 5]},
         **changes}
 
 
@@ -63,11 +63,12 @@ SAID = {"w1": "No key yet.", "w2": "In December you bought a part.",
         "r1": "It has the wrong part."}
 
 
-def texts(question=(5,), **changes):
+def texts(question=(4, 5), **changes):
     said = {**SAID, **changes}
     return [{"id": k, "said": v} for k, v in said.items()] + [
         {"id": "q1", "said": "What shall the café be?",
-         "rests_on": list(question), "quotes": False, "names": False}]
+         "rests_on": list(question), "quotes": False, "names": False,
+         "tells": False}]
 
 
 def verdict(**changes):
@@ -548,8 +549,9 @@ def test_the_second_reader_adds_what_the_question_rests_on(
 
 
 @pytest.mark.parametrize("says", [
-    {"quotes": True}, {"names": True}, {"names": None}, {"quotes": "no"}])
-def test_a_question_with_a_quote_or_a_name_is_dropped(
+    {"quotes": True}, {"names": True}, {"tells": True}, {"names": None},
+    {"tells": "no"}])
+def test_a_question_with_a_quote_a_name_or_an_event_is_dropped(
         app, ines, monkeypatch, says):
     judged = verdict()
     judged["texts"][-1].update(says)
@@ -557,88 +559,49 @@ def test_a_question_with_a_quote_or_a_name_is_dropped(
     assert yp.content_of(row)["question"] is None
 
 
-@pytest.mark.parametrize("text, quotes", [
-    ("What shall the café be?", False),
-    ("On 10 October it was running without you. What's next?", False),
-    ('You "came late". What is next?', True),
-    ("You wrote ‘came late’. What is next?", True),
-    ("Your sister's 'what for' stays open. What do you say?", True),
-    ("The hall: somebody had found the extension cord. What now?", True)])
-def test_code_looks_for_quotes_in_the_question(app, ines, text, quotes):
-    assert ym._quotes_an_entry(text, ye.collect(ines, 2026)) is quotes
+@pytest.mark.parametrize("text, fits", [
+    ("What shall the café be in 2027?", True),
+    ("What shall your sister's part in it be?", True),
+    ("What shall the café be after 10 October?", False),
+    ("You recorded 803 of them. What for?", False),
+    ('You "came late". What is next?', False),
+    ("You wrote ‘came late’. What is next?", False),
+    ("Your sister's 'what for' stays open. What do you say?", False),
+    ("The hall: somebody had found the extension cord. What now?", False)])
+def test_code_looks_at_the_question_too(app, ines, text, fits):
+    entries = ye.collect(ines, 2026)
+    ids = [e.node_id for e in entries]
+    assert ym.fit_to_stay({"text": text, "rests_on": ids[:2]}, 2026,
+                          entries) is fits
+    assert not ym.fit_to_stay({"text": text, "rests_on": ids[:1]}, 2026,
+                              entries)
 
 
 # ── The session opens with the question ─────────────────────────────────
 
-GENERAL = "What do you want in 2027?"
-
-
-def opened(app, ines, monkeypatch):
-    """A year whose session has begun: (the row, its first message)."""
+def test_the_session_opens_with_the_question_word_for_word(
+        app, ines, monkeypatch):
     row = made(app, ines, monkeypatch)
     first = yp.make_session(row, ines, "text")
     assert first.get_content() == "What shall the café be?"
-    assert first.get_content() == yp.shown(ines, row)["question"]
-    return row, first
-
-
-def now_says(node):
-    return _db.session.get(Node, node.id, populate_existing=True
-                           ).get_content()
+    assert yp.shown(ines, row)["question"] == "What shall the café be?"
+    # From here on it is a message like any other: the page's question
+    # goes with its entry, the message stays.
+    close(DAY, "deleted")
+    assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
+    assert _db.session.get(Node, first.id, populate_existing=True
+                           ).get_content() == "What shall the café be?"
 
 
 @pytest.mark.parametrize("how", ["deleted", "none", "edited"])
-@pytest.mark.parametrize("who", ["daily", "thread", "session", "speech"])
-def test_the_first_message_goes_with_its_entry(
-        app, ines, client, monkeypatch, how, who):
-    row, first = opened(app, ines, monkeypatch)
-    first.audio_tts_url = "/media/speech.mp3"
-    _db.session.commit()
-
-    def look():
-        if who == "daily":
-            assert yp.forget_deleted()[1] == 0
-        elif who == "thread":
-            shown = client.get(f"/api/nodes/{first.id}").get_json()
-            assert shown["content"] == now_says(first)
-        elif who == "session":
-            client.post(f"/api/year/reviews/{row.id}/session",
-                        json={"mode": "text"})
-        else:
-            yp.settle_session(message_id=first.id)
-    look()
-    assert now_says(first) == "What shall the café be?"
+def test_the_press_looks_once_more(app, ines, client, monkeypatch, how):
+    row = made(app, ines, monkeypatch)
     close(DAY, how)
-    look()
-    assert now_says(first) == GENERAL
-    assert first.audio_tts_url is None
-    assert fresh(row).opening_node_id is None
-    from backend.models import NodeVersion
-    assert NodeVersion.query.filter_by(node_id=first.id).count() == 0
-
-
-def test_a_first_message_the_person_edited_stays(
-        app, ines, client, monkeypatch):
-    row, first = opened(app, ines, monkeypatch)
-    assert client.put(f"/api/nodes/{first.id}", json={
-        "content": "What shall the café be without me?"}).status_code == 200
-    close(DAY, "none")
-    assert yp.forget_deleted()[1] == 0
-    assert now_says(first) == "What shall the café be without me?"
-
-
-def test_the_first_message_is_general_once_the_year_is_deleted(
-        app, ines, client, monkeypatch):
-    _row, first = opened(app, ines, monkeypatch)
-    assert client.delete("/api/year/2026").status_code == 200
-    assert now_says(first) == GENERAL
-
-
-def test_the_daily_look_opens_no_year_that_nothing_happened_to(
-        app, ines, monkeypatch):
-    opened(app, ines, monkeypatch)
-    monkeypatch.setattr(yp, "content_of", None)
-    assert yp.forget_deleted() == (0, 0)
+    assert client.post(f"/api/year/reviews/{row.id}/session",
+                       json={"mode": "text"}).status_code == 200
+    opening = Node.query.filter_by(
+        parent_id=fresh(row).session_node_id).one()
+    assert opening.get_content() == "What do you want in 2027?"
 
 
 # ── The page, looked at again ───────────────────────────────────────────

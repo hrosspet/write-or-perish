@@ -4674,10 +4674,6 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             db.session.commit()
 
             node_chain = _load_node_chain(parent_node, user_id)
-            # A session that opened with the question of the person's year
-            # (YEAR_V1): the question goes when an entry it rests on does.
-            from backend.utils.year_page import settle_session
-            settle_session(node_chain[0])
             # The nodes read as "deleted" notices, without their text
             # (#269): a continuation's re-check (_turn_still_readable)
             # does not count their owners' deletion again.

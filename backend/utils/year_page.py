@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from backend.extensions import db
-from backend.models import Node, NodeVersion, User, YearReview
+from backend.models import Node, YearReview
 from backend.utils import year_entries as ye
 from backend.utils.privacy import AIUsage
 
@@ -325,32 +325,25 @@ def _text_there(ids):
 
 def forget_deleted():
     """Take the quotes of entries whose text is gone for good out of the
-    stored years, with what was said about them, and the question out of
-    a session that opened with it (settle_opening). Runs every day (tasks/
+    stored years, with what was said about them. Runs every day (tasks/
     node_cleanup) and finds its work in what is stored, so a day it failed
     is made up for on the next. Only a year that needs it is opened. Each
     has its own commit; one that fails is logged by its id and does not
     hold up the others. Returns (changed, failed)."""
     from backend.utils.error_privacy import describe_exception
     changed = failed = 0
-    rows = db.session.query(
-        YearReview.id, YearReview.quoted_nodes, YearReview.opening_node_id,
-        YearReview.user_id, YearReview.created_at).filter(
+    rows = db.session.query(YearReview.id, YearReview.quoted_nodes).filter(
         YearReview.content.isnot(None)).order_by(YearReview.id).all()
-    for row_id, quoted, opening, user_id, since in rows:
+    for row_id, quoted in rows:
         try:
             ids = set(json.loads(quoted)) if quoted else None
-            lost = ids is None or not ids <= _text_there(ids)
-            if not lost and (opening is None
-                             or _untouched(user_id, ids, since)):
+            if ids is not None and ids <= _text_there(ids):
                 continue
             row = YearReview.query.filter_by(id=row_id).populate_existing(
                 ).with_for_update().first()
             if row is not None:
-                settled = settle_opening(row)
-                if lost:
-                    _forget_in(row)
-                changed += lost or settled
+                _forget_in(row)
+                changed += 1
             db.session.commit()
         except Exception as e:  # noqa: BLE001 - the next row, the next day
             db.session.rollback()
@@ -358,14 +351,6 @@ def forget_deleted():
             logger.error("Year %s: quotes of deleted entries not taken "
                          "out: %s", row_id, describe_exception(e))
     return changed, failed
-
-
-def _untouched(user_id, ids, since):
-    """Whether all of the entries may be read and none was edited after
-    *since*, by their columns alone: nothing is decrypted for it."""
-    user = db.session.get(User, user_id)
-    return ye.may_be_read(user).filter(
-        Node.id.in_(ids), Node.updated_at <= since).count() == len(ids)
 
 
 def _forget_in(row):
@@ -458,64 +443,16 @@ def session_note(user, root):
                        node_ids=sorted(node_ids), row=row)
 
 
-def settle_opening(row):
-    """Put the general question in the place of the one the session of
-    *row* opened with, once an entry it rests on was deleted, edited or
-    closed to AI. The speech made of it goes too, and no earlier version is
-    kept. A first message the person edited is theirs and stays. Called
-    every day, and before the session is shown, spoken or sent to a model.
-    Returns whether the question is gone; the caller commits."""
-    if row.opening_node_id is None:
-        return False
-    question = content_of(row).get("question")
-    if question and _entries_of(db.session.get(User, row.user_id), {
-            "passages": [], "question": question}).question(question):
-        return False
-    forget_opening(row)
-    return True
-
-
-def forget_opening(row):
-    """The second half of settle_opening, whatever became of the entries:
-    also for a year that is deleted, after which nobody could tell what
-    its question rested on."""
-    from backend.utils.audio_storage import clear_tts_artifacts
-    from backend.utils.tokens import approximate_token_count
-    node_id, row.opening_node_id = row.opening_node_id, None
-    node = Node.query.filter_by(id=node_id).with_for_update().first() \
-        if node_id is not None else None
-    if node is None or node.content is None or NodeVersion.query.filter_by(
-            node_id=node.id).first() is not None:
-        return
-    text = general_question(row.year)
-    node.set_content(text)
-    node.token_count = approximate_token_count(text)
-    clear_tts_artifacts(node)
-
-
-def settle_session(root=None, message_id=None):
-    """settle_opening for whoever is about to show, speak or send a
-    thread: by its *root*, or by the id of one message. Commits when the
-    question is gone."""
-    if message_id is not None:
-        rows = YearReview.query.filter_by(opening_node_id=message_id)
-    elif root is not None and root.started_from == SESSION_ENTRY:
-        rows = YearReview.query.filter(
-            YearReview.session_node_id == root.id,
-            YearReview.opening_node_id.isnot(None))
-    else:
-        return
-    if any([settle_opening(row) for row in rows.all()]):
-        db.session.commit()
-
-
 def make_session(row, user, mode):
     """The session's thread: the prompt node every Voice / Text session
     starts with, marked as started here, and under it, as Loore's first
-    message, the question the page shows now, word for word. At AI usage
-    Chat, never Train: every turn of it carries the year. No request is
-    made here: Voice asks for the message's speech when it opens and finds
-    none. Commits."""
+    message, the question as the page may show it now: word for word while
+    the entries it rests on are there and unchanged, else the one for
+    everybody. From then on it is a message like any other and stays; that
+    is why it may tell nothing an entry alone could have told
+    (year_making.fit_to_stay). At AI usage Chat, never Train: every turn
+    of the session carries the year. No request is made here: Voice asks
+    for the message's speech when it opens and finds none. Commits."""
     from backend.utils import first_reflection as fr
     from backend.utils.session_helpers import create_agentic_root
     from backend.utils.tokens import approximate_token_count
@@ -534,8 +471,6 @@ def make_session(row, user, mode):
     db.session.add(reply)
     db.session.flush()
     row.session_node_id = root.id
-    row.opening_node_id = \
-        reply.id if text != general_question(row.year) else None
     db.session.commit()
     return reply
 

@@ -336,24 +336,30 @@ def _question(text, node_ids, entries):
         if e.node_id in node_ids}}
 
 
-# The question is the first message of a session and stays in its thread
-# (year_page.make_session), so nothing copied from an entry may stand in it:
-# no quotation marks, and no more than four words in a row from an entry.
+# The question opens a session and stays in its thread, also when an entry it
+# rests on is deleted (year_page.make_session). So it may tell nothing that
+# one entry alone could have told: it rests on two at least, and it holds no
+# number but the next year's (no day, no amount), no quotation marks and no
+# more than four words in a row from an entry. The second reader answers for
+# what code can't see: names, events, a diagnosis.
 _MARKED = re.compile(r"[\"“”„‟«»‹›]|(?<!\w)['‘‚][^'’‘]+['’‘](?!\w)")
 WORDS_IN_A_ROW = 5
 
 
-def _quotes_an_entry(text, entries):
-    if _MARKED.search(text):
-        return True
+def fit_to_stay(question, year, entries):
+    """What code can check of the rule above."""
+    text = question["text"]
+    if len(question["rests_on"]) < 2 or _MARKED.search(text) or any(
+            n != str(year + 1) for n in re.findall(r"\d+", text)):
+        return False
 
     def words(t):
         return re.findall(r"\w+", t.casefold())
     own = words(text)
     runs = {" " + " ".join(own[i:i + WORDS_IN_A_ROW]) + " "
             for i in range(len(own) - WORDS_IN_A_ROW + 1)}
-    return any(run in f" {' '.join(words(e.text))} "
-               for e in entries for run in runs)
+    return not any(run in f" {' '.join(words(e.text))} "
+                   for e in entries for run in runs)
 
 
 def question_holds(question, texts):
@@ -622,8 +628,8 @@ def draft_for_reader(draft, entries):
     return json.dumps(out, ensure_ascii=False, indent=1)
 
 
-def after_second_reader(draft, verdict, entries):
-    """*draft* with what the second reader took out taken out. It is the
+def after_second_reader(draft, verdict, entries, year):
+    """The *draft* of *year* with what the second reader took out taken out. It is the
     one who checks that a passage says only what stands in its own quotes,
     so what it does not answer for does not stay: a day it says nothing
     about, or does not clearly keep, goes; a wish it says nothing about
@@ -655,17 +661,17 @@ def after_second_reader(draft, verdict, entries):
     question, new = draft["question"], texts.get("q1") or {}
     if question:
         # The second reader says once more which entries it speaks of, and
-        # that it holds no quote and no name; a question of which it does
-        # not say all of this does not stay.
-        text = _shorter(question["text"], new.get("said")) \
-            if new.get("quotes") is False and new.get("names") is False \
-            else None
-        if text and _quotes_an_entry(text, entries):
-            text = None
+        # that it holds no quote, no name and nothing told by one entry
+        # alone; a question of which it does not say all of this goes.
+        text = _shorter(question["text"], new.get("said")) if all(
+            new.get(k) is False for k in ("quotes", "names", "tells")
+        ) else None
         rests_on = _rests_on(new.get("rests_on"),
                              {e.number: e for e in entries})
         question = _question(text, {*question["rests_on"], *rests_on},
                              entries) if text and rests_on else None
+        if question and not fit_to_stay(question, year, entries):
+            question = None
     return {"passages": kept, "question": question}
 
 
@@ -808,7 +814,8 @@ def write_year(making, entries, earlier=(), whole_now=None):
             return prompt_text("year_check", draft=draft_for_reader(
                 draft, sent)) if draft["passages"] else None
         verdict = ask(check)
-        draft = after_second_reader(draft, verdict or {}, sent)
+        draft = after_second_reader(draft, verdict or {}, sent,
+                                    making.year)
         draft = only_from(draft, making.now(chosen))
     return {"v": 1, "passages": assemble(draft["passages"], kept),
             "question": draft["question"], "left_out": left_out,

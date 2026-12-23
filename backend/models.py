@@ -2210,10 +2210,6 @@ class YearReview(db.Model):
     # The root of the session started from this year, or NULL. No foreign
     # key: the thread can be deleted without the year.
     session_node_id = db.Column(db.Integer, nullable=True)
-    # That session's first message, as long as it holds the question made
-    # from the person's entries; NULL once it holds the general one
-    # (year_page.settle_opening).
-    opening_node_id = db.Column(db.Integer, nullable=True, index=True)
 
     user = db.relationship("User", backref="year_reviews")
 
