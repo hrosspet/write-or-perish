@@ -9,7 +9,8 @@ final class CallConformanceTests: XCTestCase {
     private func recorded(_ name: String) throws -> Data { try fixture(name) }
 
     func testTheRules() throws {
-        let different = CallConformance.rules(try CallConformance.json(recorded("rules")))
+        let json = try CallConformance.json(recorded("rules"))
+        let different = CallConformance.rules(json["rules"] as? CallConformance.JSON ?? [:])
         XCTAssertEqual(different, [], different.prefix(5).joined(separator: "\n"))
     }
 
