@@ -543,6 +543,15 @@ def test_sound_that_reached_the_cut_is_refused(monkeypatch):
     assert not e.value.again
 
 
+def test_sound_a_little_over_the_cut_is_paid_once(azure, speaker,
+                                                  monkeypatch):
+    monkeypatch.setattr(az, "CUT_AT_SECS", 20.0)
+    server = azure(20.2)
+    with pytest.raises(az.AzureSpeechFailed, match="cut off"):
+        speaker(server).speak(EN * 3)
+    assert len(server.requests) == 1
+
+
 @pytest.mark.parametrize("text", ["word " * 9000, "x" * 40_000,
                                   "1" * 9000, "川" * 9000])
 def test_pieces_lose_nothing(text):

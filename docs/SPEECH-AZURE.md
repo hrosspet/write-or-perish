@@ -80,7 +80,7 @@ The log and the error carry the status, lengths and the request's id, never the 
 
 Right before every request, also before one that is sent again after a wait: the entry or the account set to AI usage None, a deletion, and the account's spending limit. Any of them ends the reading as one refused at its start. Parts already made stay.
 
-New with this branch, for ElevenLabs as well: the spending limit. Until now it counted when a job started. With OpenAI's two engines it still does.
+New with this branch, for ElevenLabs as well: the spending limit. Until now it counted when a job started. With OpenAI's two engines it still does. The limit is checked after every recorded cost, so the reply that reaches it is written to its end, but its voice can stop after the first sentences.
 
 ## Costs
 

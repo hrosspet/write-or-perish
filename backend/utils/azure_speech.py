@@ -465,7 +465,8 @@ class Speaker:
         started = self._clock()
         received = bytearray()
         t = self._timeouts
-        longest = min(length_bounds(text)[1], CUT_AT_SECS)
+        # Sound of ten minutes is told apart by _check: it is not made again.
+        longest = min(length_bounds(text)[1], CUT_AT_SECS + 5)
         self._look_for_a_stop()
         if self.before_request is not None:
             self.before_request()
