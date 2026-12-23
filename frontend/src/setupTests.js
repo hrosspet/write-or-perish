@@ -14,3 +14,8 @@ if (typeof global.TextEncoder === 'undefined') {
 if (typeof global.TextDecoder === 'undefined') {
   global.TextDecoder = TextDecoder;
 }
+
+// jsdom has no scrolling: its window.scrollTo only prints that it is not
+// implemented, and the app calls it on each new page (useStartAtTop). A test
+// that looks at the calls sets its own.
+window.scrollTo = () => {};
