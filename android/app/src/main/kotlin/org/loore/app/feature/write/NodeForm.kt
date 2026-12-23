@@ -41,6 +41,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -79,6 +80,7 @@ import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.DialogButtons
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
+import org.loore.app.designsystem.LooreGlyphs
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
@@ -323,11 +325,22 @@ private fun FormActions(
                 enabled = model.canSubmit && s.ready,
                 modifier = Modifier.testTag("nodeForm.send.$tag"),
             )
-            if (s.hasDraft) {
-                LooreButton("Discard draft", model::discardDraft, kind = ButtonKind.QUIET, enabled = !s.loading,
-                    modifier = Modifier.testTag("nodeForm.discard.$tag"))
-            }
             if (dictation != null) DictationButtons(model, dictation, online, permissions, scope)
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if (s.hasDraft) {
+                Box(
+                    Modifier
+                        .size(width = 44.dp, height = 40.dp)
+                        .border(1.dp, c.border, RoundedCornerShape(LooreRadius.control))
+                        .clickable(enabled = !s.loading, role = Role.Button, onClick = model::discardPressed)
+                        .semantics { contentDescription = "Discard draft" }
+                        .testTag("nodeForm.discard.$tag"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LooreGlyphs.trash, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }
@@ -817,6 +830,11 @@ private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
                 )
             }
             DialogButtons { LooreButton("OK", model::cancelDialog, kind = ButtonKind.PRIMARY) }
+        }
+        NodeFormModel.Dialog.Discard -> LooreDialog("Discard this text?", model::cancelDialog) {
+            DialogBodyText("It can't be brought back.")
+            ChoiceButton("Discard", accent = true, onClick = model::answerDiscard)
+            ChoiceButton("Keep it", onClick = model::cancelDialog)
         }
         null -> {}
     }

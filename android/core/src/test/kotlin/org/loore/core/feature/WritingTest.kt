@@ -545,6 +545,28 @@ class NodeFormModelTest : StubbedAppTest() {
     }
 
     @Test
+    fun discardingAsksOnlyForALongText() = test {
+        val model = editForm(typedNextToOlder)
+        model.start()
+        val long = "x".repeat(NodeFormModel.ASK_BEFORE_DISCARD_CHARS + 1)
+        model.contentChanged(model.content, long)
+        model.discardPressed()
+        assertEquals(NodeFormModel.Dialog.Discard, model.dialog)
+        model.cancelDialog() // "Keep it"
+        assertEquals(long, model.content)
+        assertTrue(deleteQueries().isEmpty())
+        model.discardPressed()
+        model.answerDiscard()
+        assertNull(model.dialog)
+        assertEquals("- [x] milk", model.content)
+
+        model.contentChanged(model.content, "x".repeat(NodeFormModel.ASK_BEFORE_DISCARD_CHARS))
+        model.discardPressed()
+        assertNull(model.dialog)
+        assertEquals("- [x] milk", model.content)
+    }
+
+    @Test
     fun discardingTheTypedDraftKeepsTheOlderEdit() = test {
         val model = editForm(typedNextToOlder)
         model.start()

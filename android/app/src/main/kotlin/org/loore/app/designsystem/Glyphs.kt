@@ -85,6 +85,11 @@ object LooreGlyphs {
     val chevronRight: ImageVector = outline("chevronRight", "M9 5l7 7l-7 7", width = 1.6f)
 
     /** A clipboard (Paste). */
+    /** "Discard draft" in the writing form. */
+    val trash: ImageVector = outline(
+        "trash", "M4.5 7h15", "M9.5 7V4.5h5V7", "M6.5 7l1 13h9l1-13", "M10 10.5v6", "M14 10.5v6",
+    )
+
     val paste: ImageVector = outline(
         "paste",
         "M9 4.5h-2.5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-14a1 1 0 0 0-1-1h-2.5",
