@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../../api';
 import StreamingMicButton from '../StreamingMicButton';
 import useSubmitShortcut from '../../hooks/useSubmitShortcut';
@@ -10,6 +10,10 @@ import { errorText } from '../../utils/fixRequests';
  * "Not yet" and "It works", beside the copy (`open`) or on the request's page: what the person writes or says
  * goes to the people who build Loore when they press the button, and the
  * small print names all of it that anybody else can see.
+ *
+ * `recording` stands with the page (`setRecording`): while it is true, from
+ * the start until the words are written down, nothing there may close this
+ * panel, because the recorder would go with it.
  */
 const PANELS = {
   not_yet: {
@@ -28,17 +32,17 @@ const PANELS = {
 };
 
 export default function AnswerPanel({
-  request, version, verdict, text, setText, onSent, onClose, open = false,
+  request, version, verdict, text, setText, onSent, onClose, recording, setRecording, open = false,
 }) {
   const { user } = useUser() || {};
   const panel = PANELS[verdict];
   const field = useRef(null);
   const before = useRef('');
   const sessions = useRef([]);
-  const [recording, setRecording] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { if (field.current) field.current.focus(); }, [verdict]);
+  useEffect(() => () => setRecording(false), [setRecording]);
 
   const may = !sending && !recording && (verdict === 'works' || !!text.trim());
   const send = () => {
@@ -64,13 +68,19 @@ export default function AnswerPanel({
 
   const add = (said) => setText(
     before.current + (before.current && said ? '\n\n' : '') + said);
+  // From the recorder's own state: an error of one part is no end of it.
+  const phase = useRef('idle');
+  const onRecorder = useCallback((state) => {
+    phase.current = state;
+    setRecording(['initializing', 'recording', 'finalizing'].includes(state));
+  }, [setRecording]);
   const aiOff = accountAiOff(user);
   const sentence = request.public_sentences && request.public_sentences[verdict];
   return (
     <>
       <div className="try-side-head">
         <h2>{panel.title}</h2>
-        <button type="button" onClick={onClose}>Close</button>
+        <button type="button" onClick={onClose} disabled={recording}>Close</button>
       </div>
       <p>{panel.ask}{open && panel.askOpen}</p>
       <textarea
@@ -85,22 +95,32 @@ export default function AnswerPanel({
           aiUsage="chat"
           disabled={aiOff || sending}
           disabledReason={aiOff ? ACCOUNT_AI_OFF_TEXT : ''}
-          onRecordingStart={() => {
-            before.current = text;
-            setRecording(true);
-          }}
+          onRecordingStart={() => { before.current = text; }}
+          onStateChange={onRecorder}
           onTranscriptUpdate={add}
           onComplete={(data) => {
-            setRecording(false);
             if (data && data.sessionId) sessions.current.push(data.sessionId);
             if (data && data.content) add(data.content);
           }}
-          onError={() => setRecording(false)}
+          onError={(err) => {
+            // The request that ends a recording failed: its words may never
+            // come, and nobody has to wait for them.
+            if (phase.current === 'finalizing' && err && err.config) {
+              setRecording(false);
+              setError("The rest of your recording couldn't be written down. Write what is missing, or "
+                + 'record it again.');
+            }
+          }}
         />
         <button type="button" className="btn-main" onClick={send} disabled={!may}>
           {sending ? 'Sending…' : panel.send}
         </button>
       </div>
+      {recording && (
+        <p className="try-small" role="status">
+          The other buttons wait until your recording is written down.
+        </p>
+      )}
       {error && <p className="asked-error" role="alert">{error}</p>}
       <p className="try-small">
         The people who build Loore get this text, and which of your requests it is

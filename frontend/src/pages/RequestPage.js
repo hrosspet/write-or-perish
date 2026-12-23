@@ -5,7 +5,8 @@ import { useUser } from '../contexts/UserContext';
 import { accountAiOff } from '../utils/aiUsage';
 import { browserFits, ownSize } from '../utils/bringToCopy';
 import {
-  COMPANY, ERASED_BECAUSE, OWN_NEEDS, OWN_NOT_YET, errorText, formatEnd, whatComesAlong, whereItStands,
+  BEING_ERASED, COMPANY, NOTHING_PRIVATE, OWN_NEEDS, OWN_NOT_YET, cantReach, erasedBecause, errorText,
+  formatEnd, whatComesAlong, whereItStands,
 } from '../utils/fixRequests';
 import { formatDate } from '../utils/date';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
@@ -86,8 +87,9 @@ function Starts({ version, seed, setSeed, size, outside, noOwn }) {
 }
 
 // `offered`: this version can be tried now. After "not yet" it can't, and a
-// copy made before is still here to open or to erase.
-function TryIt({ request, version, offered, onSaid }) {
+// copy made before is still here to open or to erase. `shown` changes when
+// the browser's Back brings the page back as it was left.
+function TryIt({ request, version, offered, shown, onSaid }) {
   const { id } = request;
   const { user } = useUser() || {};
   const [copies, setCopies] = useState(null);
@@ -100,8 +102,10 @@ function TryIt({ request, version, offered, onSaid }) {
   const [forget, setForget] = useState('');
   // Somebody who has tried it finds the answer here; another copy is there
   // to open.
-  const [again, setAgain] = useState(!version.tried && request.state !== 'accepted');
+  const [wanted, setWanted] = useState(false);
+  const again = wanted || !version.tried;
   const [verdict, setVerdict] = useState('');
+  const [recording, setRecording] = useState(false);
   const [texts, setTexts] = useState({ works: '', not_yet: '' });
 
   const load = useCallback(() => (
@@ -110,9 +114,9 @@ function TryIt({ request, version, offered, onSaid }) {
         if (!res.data.own_entries) setSeed((s) => (s === 'own' ? 'sample' : s));
         setCopies(res.data);
       })
-      .catch(() => setCopies({ copy: null, possible: false }))
+      .catch(() => setCopies({ copy: null, possible: false, unknown: true }))
   ), [id]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setBusy(''); load(); }, [load, shown]);
   useEffect(() => {
     if (copies && seed === 'own' && size === null) {
       ownSize().then(setSize).catch(() => setSize('failed'));
@@ -148,9 +152,17 @@ function TryIt({ request, version, offered, onSaid }) {
     : `but ${COMPANY[copies.provider]}, whose model answers you`;
   const noOwn = !copies.own_entries ? OWN_NOT_YET : fits ? '' : OWN_NEEDS;
   const { copy } = copies;
-  const mine = copy && ['making', 'ready'].includes(copy.state);
+  const erasing = !!copy && copy.state === 'erasing';
+  const mine = !!copy && ['making', 'ready'].includes(copy.state);
+  // It lives, or is to be erased, and the service of the copies is silent.
+  const lost = (mine || erasing) && !copy.reached;
   const same = mine && copy.version_id === version.id;
-  if (mine && (same || !offered)) {
+  const eraseButton = (
+    <button type="button" className="btn-plain" onClick={erase} disabled={!!busy || recording}>
+      {busy === 'erase' ? 'Erasing…' : 'Erase it now'}
+    </button>
+  );
+  if (mine && !lost && (same || !offered)) {
     return (
       <section className="asked-part">
         <h2>Your copy</h2>
@@ -161,65 +173,83 @@ function TryIt({ request, version, offered, onSaid }) {
           <button type="button" className="btn-main" onClick={() => openTryPage(id)}>
             Open my copy
           </button>
-          <button type="button" className="btn-plain" onClick={erase} disabled={!!busy}>
-            {busy === 'erase' ? 'Erasing…' : 'Erase it now'}
-          </button>
+          {eraseButton}
         </div>
         {error && <p className="asked-error" role="alert">{error}</p>}
       </section>
     );
   }
-  const erased = ERASED_BECAUSE[copies.erased_because];
+  const silent = lost && (
+    <section className="asked-part">
+      <h2>Your copy</h2>
+      <p role="status">{cantReach(copy)}</p>
+      {mine && <div className="asked-row">{eraseButton}</div>}
+      {error && <p className="asked-error" role="alert">{error}</p>}
+    </section>
+  );
+  // What became of the copy, as far as the page knows it.
+  const erased = lost ? '' : erasedBecause(copies.erased_because, erasing)
+    || (erasing && `Your copy is being erased. ${BEING_ERASED}`)
+    || (copies.unknown && "Loore couldn't look whether a copy of yours is open. Load the page again.")
+    || '';
   if (!offered) {
     return (
       <>
         <Forget address={forget} />
+        {silent}
         {erased && <p className="asked-part" role="status">{erased}</p>}
       </>
     );
   }
   if (!again) {
     return (
-      <section className="asked-part">
-        <Forget address={forget} />
-        {request.state === 'ready' && <h2>You tried this version</h2>}
-        <p role="status">
-          {erased || (request.state === 'ready' && 'Your copy is gone.')}{' '}
-          {request.state === 'ready' ? 'You can still say whether it works.'
-            : 'If you find something wrong after all, say so here.'}
-        </p>
-        <div className="asked-row">
-          {['not_yet', 'works'].filter((v) => v === 'not_yet' || request.state === 'ready').map((v) => (
-            <button key={v} type="button" className="btn-plain" aria-expanded={verdict === v} onClick={() => setVerdict(verdict === v ? '' : v)}>
-              {v === 'works' ? 'It works' : 'Not yet'}
-            </button>
-          ))}
-          <button type="button" className="btn-link" onClick={() => setAgain(true)}>Try it again</button>
-        </div>
-        {verdict && (
-          <div className="try-side asked-answer">
-            <AnswerPanel
-              key={verdict}
-              request={request}
-              version={version}
-              verdict={verdict}
-              text={texts[verdict]}
-              setText={(t) => setTexts((all) => ({ ...all, [verdict]: t }))}
-              onSent={(next) => { setVerdict(''); onSaid(next); }}
-              onClose={() => setVerdict('')}
-            />
+      <>
+        {silent}
+        <section className="asked-part">
+          <Forget address={forget} />
+          {request.state === 'ready' && <h2>You tried this version</h2>}
+          <p role="status">
+            {erased || (!lost && request.state === 'ready' && 'Your copy is gone.')}{' '}
+            {request.state === 'ready' ? 'You can still say whether it works.'
+              : 'If you find something wrong after all, say so here.'}
+          </p>
+          <div className="asked-row">
+            {['not_yet', 'works'].filter((v) => v === 'not_yet' || request.state === 'ready').map((v) => (
+              <button key={v} type="button" className="btn-plain" aria-expanded={verdict === v} disabled={recording} onClick={() => setVerdict(verdict === v ? '' : v)}>
+                {v === 'works' ? 'It works' : 'Not yet'}
+              </button>
+            ))}
+            {!lost && (
+              <button type="button" className="btn-link" disabled={recording} onClick={() => setWanted(true)}>Try it again</button>
+            )}
           </div>
-        )}
-      </section>
+          {verdict && (
+            <div className="try-side asked-answer">
+              <AnswerPanel
+                key={verdict}
+                request={request}
+                version={version}
+                verdict={verdict}
+                text={texts[verdict]}
+                setText={(t) => setTexts((all) => ({ ...all, [verdict]: t }))}
+                onSent={(next) => { setVerdict(''); onSaid(next); }}
+                onClose={() => setVerdict('')}
+                recording={recording}
+                setRecording={setRecording}
+              />
+            </div>
+          )}
+        </section>
+      </>
     );
   }
+  if (lost) return silent;
   if (!copies.possible) {
     return (
       <section className="asked-part">
         <h2>Try it</h2>
         <p>
-          Copies can&apos;t be made at the moment. This page keeps the version for you;
-          come back later.
+          {erased || 'Copies can\'t be made at the moment. This page keeps the version for you; come back later.'}
         </p>
       </section>
     );
@@ -231,8 +261,8 @@ function TryIt({ request, version, offered, onSaid }) {
       <h2>Try it</h2>
       {erased && <p className="asked-text" role="status">{erased}</p>}
       <p>
-        You get a private copy of Loore with this change in it, for two days. You can
-        do anything there.
+        You get a private copy of Loore with this change in it, for two days.{' '}
+        {fits ? 'You can do anything there.' : NOTHING_PRIVATE}
       </p>
       {mine && (
         <p>
@@ -320,10 +350,18 @@ export default function RequestPage() {
   const { id } = useParams();
   const [request, setRequest] = useState(null);
   const [error, setError] = useState('');
+  // How often the browser's Back brought this page back as it was left
+  // (openTryPage loads another one): what it shows is from before then.
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const back = (e) => { if (e.persisted) setShown((n) => n + 1); };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
 
   useEffect(() => {
     document.title = 'What you asked for — Loore';
-    setRequest(null);
+    setRequest((r) => (r && String(r.id) === id ? r : null));
     setError('');
     api.get(`/fix-requests/${id}`)
       .then((res) => setRequest(res.data.request))
@@ -331,7 +369,7 @@ export default function RequestPage() {
         ? 'There is nothing here that you asked for.'
         : "This couldn't be loaded. Load the page again."));
     return () => { document.title = 'Loore'; };
-  }, [id]);
+  }, [id, shown]);
 
   const version = request && (request.versions.find((v) => v.current)
     || request.versions[request.versions.length - 1]);
@@ -365,6 +403,7 @@ export default function RequestPage() {
               request={request}
               version={version}
               offered={offered}
+              shown={shown}
               onSaid={(next) => { setRequest(next); window.scrollTo(0, 0); }}
             />
           )}

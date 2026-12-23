@@ -17,11 +17,26 @@ jest.mock('../api', () => ({
 jest.mock('../utils/bringToCopy', () => ({ bringToCopy: jest.fn(), browserFits: jest.fn(), ownSize: jest.fn() }));
 let mockUser = { id: 1, default_ai_usage: 'chat' };
 jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+// The recorder: gone from the page, it can't hand over what was said.
 let mockMic;
-jest.mock('../components/StreamingMicButton', () => (props) => {
-  mockMic = props;
-  return <button type="button" disabled={props.disabled}>Record</button>;
+jest.mock('../components/StreamingMicButton', () => {
+  const { useEffect } = require('react');
+  return (props) => {
+    mockMic = props;
+    useEffect(() => () => { mockMic = null; }, []);
+    return <button type="button" disabled={props.disabled}>Record</button>;
+  };
 });
+
+const record = () => {
+  act(() => mockMic.onRecordingStart());
+  act(() => mockMic.onStateChange('initializing'));
+  act(() => mockMic.onStateChange('recording'));
+};
+const written = (content) => {
+  act(() => { mockMic.onComplete({ content, sessionId: 's1' }); mockMic.onStateChange('complete'); });
+  act(() => mockMic.onStateChange('idle'));
+};
 
 const VERSION = {
   id: 7, changed: 'It asks first.', look_at: 'Open Version History.',
@@ -39,9 +54,11 @@ const REQUEST = {
   },
 };
 const COPY = {
-  id: 1, version_id: 7, seed: 'sample', uses_ai: true, state: 'ready', step: null, own: null,
-  ai: 'open', ended: null, address: 'http://copy-1.test', until: '2026-12-25T10:00:00Z',
+  id: 1, version_id: 7, seed: 'sample', uses_ai: true, state: 'ready', reached: true, step: null, own: null,
+  ai: 'open', ended: null, address: 'http://copy-1.test', until: '2036-12-25T10:00:00Z',
 };
+// The service of the copies doesn't answer: what Loore knows by itself.
+const SILENT = { ...COPY, reached: false, step: null, own: null, ai: null, address: null };
 let served;
 const copies = (copy, more = {}) => ({
   copy, possible: true, room: 2, frame_src: 'http://*.test', provider: 'anthropic', own_entries: true, ...more,
@@ -59,7 +76,7 @@ beforeEach(() => {
     data: path.endsWith('/ticket') ? { url: 'http://copy-1.test/__door/enter?ticket=x' }
       : { request: { ...REQUEST, state: 'building' } },
   }));
-  api.delete.mockReset().mockResolvedValue({ data: { erased: true } });
+  api.delete.mockReset().mockResolvedValue({ data: { erased: true, reached: true } });
   ownSize.mockReset().mockResolvedValue({ entries: 412, no_ai: 5, documents: 23, recordings: 38 });
   browserFits.mockReset().mockReturnValue(true);
   bringToCopy.mockReset().mockResolvedValue({ entries: 412, left_behind: 0, recordings_left: 38 });
@@ -95,6 +112,22 @@ describe('the list', () => {
     expect(items[3]).toHaveTextContent('if Peter, who makes Loore, agrees.');
     expect(items[4]).toHaveTextContent('Live since Dec 21, 2026.');
     expect(items[5]).toHaveTextContent('Not being built. The menu would get longer.');
+  });
+
+  test('what happened to the issue on GitHub, and where a fix arrives', async () => {
+    const row = (id, state, more) => ({ ...REQUEST, id, state, title: `Request ${id}`, ...more });
+    served.list = [
+      row(1, 'heard', { on_github: 'duplicate' }), row(2, 'building', { on_github: 'deleted' }),
+      row(3, 'heard', { on_github: 'moved' }), row(4, 'released', { platform: 'ios' }),
+      row(5, 'released'),
+    ];
+    open('/requests');
+    const items = await screen.findAllByRole('listitem');
+    expect(items[0]).toHaveTextContent('This was asked for before.');
+    expect(items[1]).toHaveTextContent('was deleted on GitHub. Nobody is building it');
+    expect(items[2]).toHaveTextContent('was moved to another project');
+    expect(items[3]).toHaveTextContent('Done. The next version of the iPhone app has it.');
+    expect(items[4]).toHaveTextContent('Released. It is being put into Loore now.');
   });
 });
 
@@ -163,6 +196,81 @@ describe('one request', () => {
     expect(screen.getByText(/open this page in Chrome or Edge, version 159 or newer/)).toBeInTheDocument();
     expect(screen.getByLabelText(/A sample person/)).toBeChecked();
     expect(ownSize).not.toHaveBeenCalled();
+    // Nor does it keep in what is typed into the other two.
+    expect(screen.getByText(/Don't write anything private into this copy/)).toBeInTheDocument();
+    expect(screen.queryByText(/You can do anything there/)).toBeNull();
+  });
+
+  test('back from the copy, the page is as it is now', async () => {
+    open('/requests/3');
+    fireEvent.click(await screen.findByRole('button', { name: 'Make my copy' }));
+    await waitFor(() => expect(window.location.assign).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Make my copy' })).toBeDisabled();
+    // The browser kept the page and shows it again.
+    served.copy = copies(COPY);
+    act(() => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
+    expect(await screen.findByRole('button', { name: 'Open my copy' })).toBeEnabled();
+    expect(screen.queryByText('One moment…')).toBeNull();
+  });
+
+  const tried = () => { served.request = { ...REQUEST, versions: [{ ...VERSION, tried: true }] }; };
+
+  test("a copy that can't be reached is not called gone, and can be erased", async () => {
+    tried();
+    served.copy = copies(SILENT, { possible: false });
+    api.delete.mockResolvedValue({ data: { erased: false, reached: false } });
+    open('/requests/3');
+    expect(await screen.findByText(
+      /^Loore can't reach your copy at the moment\. It ends on .*December 25.* by itself\.$/,
+    )).toBeInTheDocument();
+    expect(screen.queryByText(/Your copy is gone/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Not yet' })).toBeEnabled();
+    served.copy = copies({ ...SILENT, state: 'erasing' }, { possible: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Erase it now' }));
+    expect(await screen.findByText(/It is erased as soon as Loore can reach it again, at the latest on/))
+      .toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Erase it now' })).toBeNull();
+    // The browser forgets it only when it is gone.
+    expect(screen.queryByTestId('forget')).toBeNull();
+  });
+
+  test('a copy that is still being erased is not called gone', async () => {
+    tried();
+    served.copy = copies({ ...COPY, state: 'erasing' });
+    open('/requests/3');
+    expect(await screen.findByText(/Your copy is being erased\. That can take a minute/)).toBeInTheDocument();
+    expect(screen.queryByText(/Your copy is gone/)).toBeNull();
+  });
+
+  test('when Loore itself does not answer, nothing is said about the copy', async () => {
+    tried();
+    const get = api.get.getMockImplementation();
+    api.get.mockImplementation((path) => (path.endsWith('/copy')
+      ? Promise.reject(new Error('Network Error')) : get(path)));
+    open('/requests/3');
+    expect(await screen.findByText(/couldn't look whether a copy of yours is open/)).toBeInTheDocument();
+    expect(screen.queryByText(/Your copy is gone/)).toBeNull();
+  });
+
+  test('without a copy, somebody who tried it reads that it is gone', async () => {
+    tried();
+    open('/requests/3');
+    expect(await screen.findByText(/Your copy is gone/)).toBeInTheDocument();
+  });
+
+  test('a recording on this page is not lost to another button', async () => {
+    tried();
+    open('/requests/3');
+    fireEvent.click(await screen.findByRole('button', { name: 'Not yet' }));
+    record();
+    ['Not yet', 'It works', 'Try it again', 'Close'].forEach((name) => {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    });
+    written('It asks twice.');
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks twice.');
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
   });
 
   test("a copy with own entries is not opened in such a browser", async () => {
@@ -307,12 +415,106 @@ describe('trying', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
     const field = screen.getByLabelText('What is wrong');
     fireEvent.change(field, { target: { value: 'Two things.' } });
-    act(() => mockMic.onRecordingStart());
+    record();
     act(() => mockMic.onTranscriptUpdate('It asks'));
-    act(() => mockMic.onComplete({ content: 'It asks the wrong thing.', sessionId: 's1' }));
+    written('It asks the wrong thing.');
     expect(field).toHaveValue('Two things.\n\nIt asks the wrong thing.');
     fireEvent.click(screen.getByRole('button', { name: 'Send “Not yet”' }));
     await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s1/discard'));
+  });
+
+  test('a recording goes on until its words are there, whatever is pressed', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    record();
+    expect(screen.getByText('The other buttons wait until your recording is written down.')).toBeInTheDocument();
+    // One part of it failed: it goes on, and so does the wait.
+    act(() => mockMic.onError(new Error('Transcription failed')));
+    ['What to look at', 'Not yet', 'It works', 'Close', 'More'].forEach((name) => {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    });
+    act(() => mockMic.onStateChange('finalizing'));
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    written('It asks the wrong thing.');
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks the wrong thing.');
+    expect(screen.queryByText(/The other buttons wait/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'What to look at' }));
+    expect(screen.getByText('Open Version History.')).toBeInTheDocument();
+    // What was said is there when the panel is opened again.
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks the wrong thing.');
+  });
+
+  test('a recording that could not be ended holds nobody up', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }));
+    record();
+    act(() => mockMic.onTranscriptUpdate('It asks'));
+    act(() => mockMic.onStateChange('finalizing'));
+    act(() => mockMic.onError(Object.assign(new Error('Network Error'), { config: {} })));
+    expect(screen.getByRole('alert')).toHaveTextContent("The rest of your recording couldn't be written down.");
+    expect(screen.getByLabelText('What is wrong')).toHaveValue('It asks');
+    expect(screen.getByRole('button', { name: 'Send “Not yet”' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'What to look at' })).toBeEnabled();
+  });
+
+  test('nobody is asked whether it works before the copy was open', async () => {
+    served.copy = copies({ ...COPY, state: 'making', step: 'building' });
+    open('/requests/3/try');
+    expect(await screen.findByText(/being put together/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'What to look at' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Not yet' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It works' })).toBeNull();
+  });
+
+  test('while the copy cannot be reached, the page says so and can erase it', async () => {
+    served.copy = copies(SILENT);
+    api.delete.mockResolvedValue({ data: { erased: false, reached: false } });
+    open('/requests/3/try');
+    expect(await screen.findByText(/Loore can't reach your copy at the moment\. It ends on/)).toBeInTheDocument();
+    expect(screen.queryByText('Your copy is being made')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Erase it now' }));
+    expect(await screen.findByText('It is being erased')).toBeInTheDocument();
+    expect(screen.getByText(/It is erased as soon as Loore can reach it again/)).toBeInTheDocument();
+  });
+
+  test('while Loore itself does not answer, the page says that', async () => {
+    const get = api.get.getMockImplementation();
+    api.get.mockImplementation((path) => (path.endsWith('/copy')
+      ? Promise.reject(new Error('Network Error')) : get(path)));
+    open('/requests/3/try');
+    expect(await screen.findByText("Loore doesn't answer at the moment")).toBeInTheDocument();
+    expect(screen.queryByText('Your copy is being made')).toBeNull();
+  });
+
+  test('a copy that is still being erased is not called gone', async () => {
+    served.copy = copies({ ...COPY, state: 'erasing' });
+    open('/requests/3/try');
+    expect(await screen.findByText('It is being erased')).toBeInTheDocument();
+    expect(screen.queryByText('This copy is gone')).toBeNull();
+  });
+
+  test('a browser that keeps nothing in says so above the copy', async () => {
+    browserFits.mockReturnValue(false);
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    expect(screen.getByText("Don't write anything private into this copy: this browser can't keep it inside."))
+      .toBeInTheDocument();
+  });
+
+  test('a browser that keeps it in says nothing', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    expect(screen.queryByText(/Don't write anything private/)).toBeNull();
   });
 
   test('AI usage None: no recording, writing goes on', async () => {
@@ -386,7 +588,7 @@ describe('trying', () => {
 
   test('erasing says so only when it is done', async () => {
     served.copy = copies(COPY);
-    api.delete.mockResolvedValue({ data: { erased: false } });
+    api.delete.mockResolvedValue({ data: { erased: false, reached: true } });
     open('/requests/3/try');
     await frame();
     fireEvent.click(screen.getByRole('button', { name: 'More' }));

@@ -160,13 +160,14 @@ const NOTIFICATION_EYEBROWS = {
   x_disconnected: "Action needed",
   fix_ready_to_try: "What you asked for is ready to try",
   fix_live: "What you asked for is live",
+  fix_in_next_app: "What you asked for is done",
   fix_declined: "What you asked for is not being built",
 };
 // What the person asked for (docs/FIX-COPIES.md) is told once: shown is
 // read, whichever way the window closes. The page What you asked for keeps
 // it. Only the first of them asks for anything, so only it has "Not now".
 const TOLD_ONCE = {
-  fix_ready_to_try: "Not now", fix_live: "Got it", fix_declined: "Got it",
+  fix_ready_to_try: "Not now", fix_live: "Got it", fix_in_next_app: "Got it", fix_declined: "Got it",
 };
 
 // What the item is announcing, stamped: "v7 · Aug 9, 2026", in the same

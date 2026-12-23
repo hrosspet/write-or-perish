@@ -52,6 +52,13 @@ test('ready to try is told once: shown is read, and Later is not offered', async
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test('a fix of the iPhone app is not called live', () => {
+  modal(line('fix_in_next_app', { body: 'The next version of the iPhone app has it.' }));
+  expect(screen.getByText('What you asked for is done')).toBeInTheDocument();
+  expect(screen.queryByText('What you asked for is live')).toBeNull();
+  expect(screen.queryByText('Later')).toBeNull();
+});
+
 test('other notifications are read only by "Got it", as before', () => {
   modal(line('fix_ready', { link: 'https://example.com/1' }));
   expect(api.post).not.toHaveBeenCalled();

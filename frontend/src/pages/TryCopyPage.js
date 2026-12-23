@@ -6,7 +6,9 @@ import api from '../api';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
 import { bringToCopy, browserFits } from '../utils/bringToCopy';
 import { skipUpdatesOnce } from '../hooks/useSessionUpdates';
-import { ERASED_BECAUSE, OWN_NEEDS, errorCode, errorText, formatEnd } from '../utils/fixRequests';
+import {
+  BEING_ERASED, NOTHING_PRIVATE, OWN_NEEDS, cantReach, erasedBecause, errorCode, errorText, formatEnd,
+} from '../utils/fixRequests';
 import '../components/fixRequests/requests.css';
 
 /**
@@ -47,6 +49,11 @@ const ENDED = {
   expired: 'Its two days are over. It was erased, with everything in it.',
   lost: 'The computer it ran on was restarted. Nothing of it is left.',
 };
+/** What stands in place of a copy that is gone, or `now` being erased. */
+const over = (why, now) => ({
+  title: now ? 'It is being erased' : 'This copy is gone',
+  text: erasedBecause(why, now) || (now ? BEING_ERASED : ENDED.erased),
+});
 const SENT = {
   not_yet: ['Sent', 'Loore tells you when there is a new version.'],
   works: ['Noted', 'It goes into Loore with one of the next updates, if Peter, who '
@@ -87,6 +94,10 @@ export default function TryCopyPage() {
   const [left, setLeft] = useState(0);
   // What stands in the copy's place: {title, text}.
   const [stop, setStop] = useState(null);
+  // Who doesn't answer while the copy isn't open yet: 'copy' (its service)
+  // or 'loore'.
+  const [silent, setSilent] = useState('');
+  const [recording, setRecording] = useState(false);
   const [panel, setPanel] = useState('look');
   const [texts, setTexts] = useState({ works: '', not_yet: '' });
   const [sent, setSent] = useState('');
@@ -94,8 +105,9 @@ export default function TryCopyPage() {
   const [forget, setForget] = useState('');
   const address = useRef('');
   const opened = useRef(false);
-  // They were in it: what they found can be said after the copy is gone.
-  const [tried, setTried] = useState(false);
+  // They were in it now (or before: version.tried): what they found can be
+  // said, also after the copy is gone.
+  const [entered, setEntered] = useState(false);
   const erasing = useRef(false);
 
   const back = `/requests/${id}`;
@@ -121,7 +133,7 @@ export default function TryCopyPage() {
   }, []);
 
   // Text not sent yet is not lost to a reload without a question.
-  const unsent = !!(texts.works.trim() || texts.not_yet.trim());
+  const unsent = recording || !!(texts.works.trim() || texts.not_yet.trim());
   useEffect(() => {
     if (!unsent) return undefined;
     const ask = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -133,14 +145,13 @@ export default function TryCopyPage() {
     try {
       const res = await api.post(`/fix-requests/${id}/copy/ticket`, { for: 'enter' });
       setFrame(res.data.url);
-      setTried(true);
+      setEntered(true);
       return true;
     } catch (err) {
-      const why = ERASED_BECAUSE[err.response && err.response.data
-        && err.response.data.erased_because];
-      if (why) setStop({ title: 'This copy is gone', text: why });
-      else if (errorCode(err) === 'gone') setStop({ title: 'This copy is gone', text: ENDED.erased });
-      else {
+      const code = errorCode(err);
+      if (['gone', 'erasing'].includes(code)) {
+        setStop(over(err.response.data.erased_because, code === 'erasing'));
+      } else {
         setStop({
           title: "The copy can't be opened",
           text: errorText(err, 'Loore could not reach it. Load this page again.'),
@@ -163,9 +174,8 @@ export default function TryCopyPage() {
       // Did a setting end the copy meanwhile?
       const now = await api.get(`/fix-requests/${id}/copy`, { params: { room: 0 } })
         .catch(() => null);
-      const why = now && ERASED_BECAUSE[now.data.erased_because];
-      if (why) {
-        setStop({ title: 'This copy is gone', text: why });
+      if (now && now.data.erased_because) {
+        setStop(over(now.data.erased_because, !!now.data.copy));
         return false;
       }
       // A part of them is not a copy to try anything in.
@@ -198,21 +208,32 @@ export default function TryCopyPage() {
         const { data } = await api.get(`/fix-requests/${id}/copy`, { params: { room: 0 } });
         if (gone || erasing.current) return;
         const now = data.copy;
-        if (!data.possible) {
-          // Not reachable for a moment: a copy already open goes on.
-          if (!opened.current) wait = LOOK_EVERY_MS * 2;
-        } else if (!now || ['gone', 'erasing', 'failed'].includes(now.state)) {
+        if (now && now.state === 'erasing') {
+          setFrame('');
+          setCopy(now);
+          setStop(now.reached ? over(data.erased_because, true)
+            : { title: 'It is being erased', text: cantReach(now) });
+          return;
+        }
+        if (now && !now.reached) {
+          // A copy already open goes on; else the page says what it knows.
+          if (!opened.current) {
+            setCopy(now);
+            setSilent('copy');
+            wait = LOOK_EVERY_MS * 2;
+          }
+        } else if (!now || ['gone', 'failed'].includes(now.state)) {
           setFrame('');
           if (!now || now.state === 'gone') setForget((now && now.address) || address.current);
           setStop(now && now.state === 'failed'
             ? { title: "The copy couldn't be made", text: 'Something went wrong while it was made. Try once more.' }
             : now
               ? { title: 'This copy is gone', text: ENDED[now.ended] || ENDED.erased }
-              : ERASED_BECAUSE[data.erased_because]
-                ? { title: 'This copy is gone', text: ERASED_BECAUSE[data.erased_because] }
+              : data.erased_because ? over(data.erased_because)
                 : { title: 'No copy is open', text: 'You can make one from your request.' });
           return;
         } else {
+          setSilent('');
           setCopy(now);
           address.current = now.address || '';
           if (now.state === 'making') {
@@ -240,7 +261,10 @@ export default function TryCopyPage() {
         }
       } catch (err) {
         // Loore did not answer for a moment. A copy already open goes on.
-        if (!opened.current) wait = LOOK_EVERY_MS * 2;
+        if (!opened.current) {
+          setSilent('loore');
+          wait = LOOK_EVERY_MS * 2;
+        }
       }
       looking = false;
       if (!gone) timer = setTimeout(look, wait);
@@ -251,10 +275,12 @@ export default function TryCopyPage() {
     };
     look();
     document.addEventListener('visibilitychange', seen);
+    window.addEventListener('pageshow', seen);
     return () => {
       gone = true;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', seen);
+      window.removeEventListener('pageshow', seen);
     };
   }, [id, stop, bring, enter]);
 
@@ -268,7 +294,8 @@ export default function TryCopyPage() {
         if (res.data.erased) setForget(address.current);
         setStop(res.data.erased
           ? { title: 'Erased', text: 'The copy is gone, with everything in it.' }
-          : { title: 'It is being erased', text: 'That can take a minute. It goes on when you leave this page.' });
+          : res.data.reached ? over('', true)
+            : { title: 'It is being erased', text: cantReach({ ...copy, state: 'erasing' }) });
       })
       .catch((err) => {
         erasing.current = false;
@@ -282,7 +309,8 @@ export default function TryCopyPage() {
     setSent('');
     setPanel((p) => (p === name && !sent ? '' : name));
   };
-  const answerable = version && version.current && (tried || !stop);
+  // Nobody can say whether it works before it was open.
+  const answerable = version && version.current && (entered || version.tried);
   const title = request ? request.title : '';
 
   let inside;
@@ -316,6 +344,12 @@ export default function TryCopyPage() {
         referrerPolicy="no-referrer"
       />
     );
+  } else if (silent) {
+    inside = (
+      <Waiting title={silent === 'copy' ? 'Your copy' : "Loore doesn't answer at the moment"}>
+        <p>{silent === 'copy' && `${cantReach(copy)} `}This page goes on trying.</p>
+      </Waiting>
+    );
   } else {
     inside = (
       <Waiting title="Your copy is being made" bar={null}>
@@ -332,28 +366,28 @@ export default function TryCopyPage() {
         </div>
         <div className="try-actions">
           {version && (
-            <button type="button" className="try-look" aria-expanded={panel === 'look'} onClick={toggle('look')}>
+            <button type="button" className="try-look" aria-expanded={panel === 'look'} disabled={recording} onClick={toggle('look')}>
               What to look at
             </button>
           )}
           {answerable && (
             <>
-              <button type="button" aria-expanded={panel === 'not_yet'} onClick={toggle('not_yet')}>
+              <button type="button" aria-expanded={panel === 'not_yet'} disabled={recording} onClick={toggle('not_yet')}>
                 Not yet
               </button>
-              <button type="button" aria-expanded={panel === 'works'} onClick={toggle('works')}>
+              <button type="button" aria-expanded={panel === 'works'} disabled={recording} onClick={toggle('works')}>
                 It works
               </button>
             </>
           )}
         </div>
         <div className="try-menu">
-          <button type="button" aria-label="More" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button type="button" aria-label="More" aria-expanded={menu} disabled={recording} onClick={() => setMenu(!menu)}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" />
             </svg>
           </button>
-          {menu && (
+          {menu && !recording && (
             <div className="try-menu-list">
               <button type="button" onClick={leave}>Back to your request</button>
               {copy && !stop && <button type="button" onClick={erase}>Erase it now</button>}
@@ -368,6 +402,9 @@ export default function TryCopyPage() {
             : 'The model has answered as often as it can in one copy, so nothing answers in it any more. '}
           Everything else in it works.
         </p>
+      )}
+      {copy && !stop && !browserFits() && (
+        <p className="try-note" role="note">{NOTHING_PRIVATE}</p>
       )}
       {left > 0 && !stop && (
         <p className="try-note" role="status">
@@ -431,6 +468,8 @@ export default function TryCopyPage() {
                   setSent(verdict);
                 }}
                 onClose={() => setPanel('')}
+                recording={recording}
+                setRecording={setRecording}
               />
             )}
           </aside>
