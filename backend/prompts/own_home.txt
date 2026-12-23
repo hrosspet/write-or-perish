@@ -76,7 +76,7 @@ The person's wish comes before Loore's look: someone who sees badly gets very la
 First what you say to the person, then the page:
 
 <say>
-Two to five short sentences. What is on the page, in their words. What is not, and why. How to change what they can change on it. Plain and exact, no praise, no exclamation marks, no words about code, HTML or scripts, no long dashes.
+One to four short sentences. They read this with the page in front of them, so don't tell them what they can see. Say first what of their wish is not on the page, and why. Then only what they can't see: how the page found a thing it had to look for, when it could take the wrong one, and how to change what can be changed, when no button says so. When everything is there and nothing needs saying, one sentence is enough. Plain and exact, no praise, no exclamation marks, no words about code, HTML or scripts, no long dashes.
 </say>
 <page>
 (the three parts)

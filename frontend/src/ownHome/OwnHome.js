@@ -254,6 +254,32 @@ function Change({ own, onAsked, onBack }) {
 
 // ── Two pages beside each other ─────────────────────────────────────────
 
+const WHOLE = 1040;
+
+// The page they have now, small: laid out as wide as on a real screen, so
+// that it is recognised at a glance and the new one has the room. To look
+// at only: no press, no focus, no reader stops here. On a narrow screen
+// the two pages take turns instead, each at its real size.
+function Small({ children }) {
+  const box = useRef(null);
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const measure = () => setZoom(window.innerWidth < 900 || !box.current.clientWidth
+      ? 1 : Math.min(1, box.current.clientWidth / WHOLE));
+    const watch = new ResizeObserver(measure);
+    watch.observe(box.current);
+    return () => watch.disconnect();
+  }, []);
+  return (
+    <div ref={box}>
+      <div className="own-home-small-page" inert style={zoom < 1 ? { zoom, width: WHOLE } : undefined}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function Beside({ own, page, LooreHome, newTitle, onStopped, memoryRef, children }) {
   const [tab, setTab] = useState('new');
   const [line, setLine] = useState(null);
@@ -299,15 +325,14 @@ function Beside({ own, page, LooreHome, newTitle, onStopped, memoryRef, children
       <div className="own-home-beside" data-tab={tab}>
         <section className="own-home-now" aria-label="What you have now">
           <h2>What you have now</h2>
-          {/* To look at only: no press, no focus, no reader stops here. */}
-          <div inert>
+          <Small>
             {now && !nowStopped ? (
               <OwnHomeFrame
                 key={now.id} title="Your page now" page={now}
                 answer={nowAnswer} onStopped={() => setNowStopped(true)}
               />
             ) : <LooreHome still />}
-          </div>
+          </Small>
         </section>
         <section className="own-home-new" aria-label={newTitle}>
           <h2>{newTitle}</h2>
@@ -664,7 +689,8 @@ export default function OwnHome({ LooreHome }) {
     setFailed(false);
     api.get('/own-home/').then(({ data }) => {
       if (!here) return;
-      if (data.active && wasStarting(data.page.id)) {
+      // Only the first time: after "Try it again" the mark is of this visit.
+      if (!tries && data.active && wasStarting(data.page.id)) {
         clearStarting();
         markStopped(data.page.id, 'froze', 0);
       }

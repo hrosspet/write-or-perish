@@ -88,7 +88,7 @@ _PAGE = re.compile(
 
 # import(...), also with a comment in between (frame.js has the same).
 _IMPORT = re.compile(
-    r"\bimport\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*[(.]", re.S)
+    r"\bimport\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*(?:\(|\.\s*meta)", re.S)
 
 
 class PageRefused(Exception):

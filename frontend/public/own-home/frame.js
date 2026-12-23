@@ -165,7 +165,7 @@
   // worker as the names above can. The policy stops it. So that this is not
   // the only thing that does, a page that uses it is not run (the server
   // refuses it as well, own_home.parse_page).
-  var IMPORT = /\bimport\s*(?:\/\*[^]*?\*\/\s*|\/\/[^\n]*\n\s*)*[(.]/;
+  var IMPORT = /\bimport\s*(?:\/\*[^]*?\*\/\s*|\/\/[^\n]*\n\s*)*(?:\(|\.\s*meta)/;
 
   function start(d) {
     if (IMPORT.test(d.js)) { stop('left'); return; }

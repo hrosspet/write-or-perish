@@ -168,8 +168,8 @@
 }
 .own-home-beside {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: 32px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 40px;
   max-width: 1240px;
   margin: 0 auto;
   padding: 0 24px 64px;
@@ -184,7 +184,7 @@
   color: var(--text-secondary);
 }
 .own-home-new h2 { color: var(--accent); border-color: var(--accent); }
-.own-home-now > div { opacity: 0.55; pointer-events: none; }
+.own-home-small-page { opacity: 0.75; pointer-events: none; }
 .own-home-would {
   min-height: 2.6rem;
   margin: 0;
