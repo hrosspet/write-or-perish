@@ -4330,15 +4330,31 @@ def _guidance_values(user_id):
     }
 
 
-def render_system_message(system_node, user_id, usage=None):
+def volatile_prompt(text):
+    """Whether a prompt's *text* carries a placeholder that is resolved
+    again on every call: its render is not cached and not pre-warmed. A
+    {quote_ext:ID} is volatile too: a cached render would replay the
+    resolved reference on later turns without the licence hearing of it
+    (#325 review)."""
+    from backend.utils.news_glean import NEWS_ITEMS_PATTERN
+    return bool(USER_EXPORT_PATTERN.search(text)
+                or CA_TWEETS_PATTERN.search(text)
+                or NEWS_ITEMS_PATTERN.search(text)
+                or has_quotes(text) or has_ext_quotes(text))
+
+
+def render_system_message(system_node, user_id, usage=None, patterns=(),
+                          finish=release_quotes):
     """Render the system node's full message text exactly as the
     generation loop would (#192/#187).
 
     Used by the finalize pre-warm so the provider-cache warm and the
     real generation share byte-identical prefixes: the result is stored
     in the #192 Redis cache, and generation prefers those cached bytes.
-    Only valid for prompts without volatile placeholders ({user_export},
-    {quote:..}, {quote_ext:..}) — callers must check first. The rows the
+    Only valid for prompts without volatile placeholders
+    (volatile_prompt) — callers must check first, or fill them in
+    themselves: *patterns* as in fill_placeholders, and *finish*, which
+    resolves the quotes and releases the held markers. The rows the
     placeholders resolve to report to *usage* (a ContextUsage, #326).
     A system node that is not *user_id*'s own renders its personal
     placeholders empty, as the generation loop does. Whether the call
@@ -4362,7 +4378,8 @@ def render_system_message(system_node, user_id, usage=None):
     values.update(_guidance_values(user_id))
     # Markers held in the recent raw window come back as written, as the
     # generation loop releases them (the same bytes).
-    return system_block_text(release_quotes(fill_placeholders(text, values)))
+    return system_block_text(finish(fill_placeholders(
+        text, values, patterns)))
 
 
 def system_block_text(text):
@@ -4489,12 +4506,7 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
                     or owners_without_ai({node_owner_id(system_node)})):
                 return {"status": "skipped", "reason": "ai_usage"}
             sys_content = system_node.get_content() or ""
-            from backend.utils.news_glean import NEWS_ITEMS_PATTERN
-            if (USER_EXPORT_PATTERN.search(sys_content)
-                    or CA_TWEETS_PATTERN.search(sys_content)
-                    or NEWS_ITEMS_PATTERN.search(sys_content)
-                    or has_quotes(sys_content)
-                    or has_ext_quotes(sys_content)):
+            if volatile_prompt(sys_content):
                 return {"status": "skipped", "reason": "volatile_prompt"}
 
             model_config = flask_app.config["SUPPORTED_MODELS"].get(model_id)
@@ -5213,17 +5225,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             cached_system_inputs = ()
             if system_node is not None:
                 _sys_text = system_node.get_content() or ""
-                # Exclude prompts carrying per-call volatile placeholders.
-                # A {quote_ext:ID} is volatile too: a cached render would
-                # replay the resolved reference on later turns without
-                # the licence hearing of it (#325 review).
-                system_render_cacheable = (
-                    not USER_EXPORT_PATTERN.search(_sys_text)
-                    and not CA_TWEETS_PATTERN.search(_sys_text)
-                    and not news_glean.NEWS_ITEMS_PATTERN.search(_sys_text)
-                    and not has_quotes(_sys_text)
-                    and not has_ext_quotes(_sys_text)
-                )
+                system_render_cacheable = not volatile_prompt(_sys_text)
                 render_variant = _system_render_variant(
                     system_node, user_id, tools=chain_tools)
                 if system_render_cacheable:

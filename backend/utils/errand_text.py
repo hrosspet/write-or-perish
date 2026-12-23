@@ -74,7 +74,7 @@ def json_in(text):
         return None
     try:
         value = json.loads(text[start:end + 1])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
 
@@ -247,12 +247,14 @@ def address(value):
 
 
 def read_result(answer):
-    """The result as data, or None when *answer* holds none."""
+    """The result as data, or None when *answer* holds none. It is paid
+    for: a field that has another form than it should is left out, and the
+    rest is read (``_text``, ``_texts`` and ``address`` take anything)."""
     data = json_in(answer)
     if data is None or not _text(data.get("answer")):
         return None
-    findings = []
-    for item in data.get("findings") or []:
+    findings, given = [], data.get("findings")
+    for item in given if isinstance(given, list) else [given]:
         if not isinstance(item, dict) or not _text(item.get("claim")):
             continue
         findings.append({
@@ -292,7 +294,9 @@ def read_changes(answer):
         {"answer": "-", **change, "findings": of(list, "add_findings")}))
     return {
         "objections": _texts(data.get("objections"), MAX_OBJECTIONS),
-        "change": {k: whole[k] for k in change},
+        # "" or [] empties a field; what can't be read changes nothing.
+        "change": {k: whole[k] for k, v in change.items()
+                   if whole[k] or v in ("", [])},
         "drop": sorted({n for n in of(list, "drop_findings")
                         if type(n) is int and n > 0}),
         "add": whole["findings"]}
@@ -371,24 +375,43 @@ def host(url):
     return name[4:] if name.startswith("www.") else name
 
 
+def step_host(step):
+    """How the page of a step in the trail is named."""
+    return host(step["url"]) + part_of(step) if step.get("url") else ""
+
+
+def part_of(step):
+    """Which part of a long PDF a step in the trail read."""
+    return (f", part {step['part']} of {step['parts']}"
+            if step.get("parts") else "")
+
+
+def remarks(result):
+    """What has to be said beside the answer, as plain sentences: they stand
+    directly under it in the session and on the errand's page, before
+    anything that a page folds away."""
+    said = []
+    if result.get("why"):
+        said.append(f"{_one_line(result['why'])} Loore stopped searching "
+                    "there; this is what it had by then.")
+    if result.get("once"):
+        said.append(ONCE[result["once"]])
+    missing = sum(f.get("found") == NOT_THERE
+                  for f in result.get("findings") or ())
+    if missing:
+        said.append(
+            f"Loore did not find {missing} of the quoted sentences on "
+            f"{'its page' if missing == 1 else 'their pages'}.")
+    return said
+
+
 def result_entry(result):
     """The first entry in the thread: the result as Markdown that reads
     well aloud and in every app. What comes before the first heading in bold
     is the answer; on the web Loore's own words stand under it, then the
     rest, its long parts folded (frontend/src/utils/errands.js)."""
-    parts = ["### What came back", _plain(result["answer"])]
-    if result.get("why"):
-        parts.append(f"{_plain(result['why'])} Loore stopped searching "
-                     "there; this is what it had by then.")
-    if result.get("once"):
-        parts.append(ONCE[result["once"]])
-    missing = sum(f.get("found") == NOT_THERE
-                  for f in result.get("findings") or ())
-    if missing:
-        # Before anything that a page folds away.
-        parts.append(
-            f"Loore did not find {missing} of the quoted sentences on "
-            f"{'its page' if missing == 1 else 'their pages'}.")
+    parts = ["### What came back", _plain(result["answer"]),
+             *map(_plain, remarks(result))]
     if result.get("sure"):
         parts.append("**How sure this is.** " + _plain(result["sure"]))
     if result.get("details"):

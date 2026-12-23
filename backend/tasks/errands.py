@@ -76,6 +76,8 @@ REREAD_NOW = "Stop searching. Answer now, with the JSON and nothing else."
 # In the prompt of the models that have the tool (utils/errand_pdf).
 PDF_LINE = (" A PDF you open with read_pdf: it gives you the text, a long one "
             "in parts.")
+# The seconds before what came back is encrypted once more.
+SEAL_WAITS = (1, 3, 6)
 # How the one who goes says that it stops by itself (errand_go.txt). Then a
 # page too many before it is no reason to give the person.
 ENOUGH = "I have what I need"
@@ -87,6 +89,19 @@ class _End(Exception):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+def _sealed(value):
+    """``Errand.seal`` for what a request has brought, which is paid for:
+    where the key service doesn't answer it is asked again."""
+    for wait in SEAL_WAITS:
+        try:
+            return Errand.seal(value)
+        except Exception as e:  # noqa: BLE001 - the last one is raised
+            logger.warning("errand: couldn't be encrypted, once more: %s",
+                           describe_exception(e))
+            time.sleep(wait)
+    return Errand.seal(value)
 
 
 # ── The note ────────────────────────────────────────────────────────────
@@ -141,7 +156,7 @@ def _write_note(errand_id):
             errand.state, errand.error = "failed", e.code
         db.session.commit()
         return
-    sealed = Errand.seal(note)
+    sealed = _sealed(note)
     # Dropped or deleted meanwhile: nothing is kept.
     errand = errands.locked(errand_id, "writing")
     if errand is not None:
@@ -330,7 +345,7 @@ def _save(errand_id, at=None, **columns):
     """Write *columns* into the errand's row, unless it was stopped or
     deleted meanwhile, or isn't at the step *at* any more. The row is locked
     for this write only: every text in *columns* was encrypted before
-    (Errand.seal)."""
+    (_sealed)."""
     errand = errands.locked(errand_id)
     if errand is None:
         raise _End("gone")
@@ -358,7 +373,7 @@ def _work(errand):
         "sources": {}, "why": "", "trail": [], "size": 0, "reads": 0,
         # The minutes count from here, not from a wait for a free place.
         "began": time.time()}
-    _save(errand.id, work=Errand.seal(work))
+    _save(errand.id, work=_sealed(work))
     return work
 
 
@@ -526,7 +541,7 @@ def _search(errand_id):
     if answer.ended in ("broken", "paused", "called") and why is None:
         if answer.ended == "broken":
             work["turns"].append({"by": "us", "text": "Go on from here."})
-        return _save(errand_id, work=Errand.seal(work), tries=0)
+        return _save(errand_id, work=_sealed(work), tries=0)
     if answer.ended == "paused":
         # Something else follows now, not the rest of this turn.
         work["turns"][-1]["blocks"] = wr.without_loose_end(answer.blocks)
@@ -543,20 +558,23 @@ def _pdfs(errand_id, work, answer, since=None):
     most = _allowed(model_id)[1] if since is None else REREAD_CALLS
     db.session.rollback()       # no transaction stays open meanwhile
 
-    def opens(call):
-        trail = work["trail"]
-        if _used(trail[since or 0:])[1] >= most:
-            answer.at_limit = True
-            return False
-        trail.append({"kind": "page", "line": call["line"][:300],
-                      "words": "", "url": call["url"][:2000]})
-        sealed = Errand.seal(trail)
+    def show():
+        sealed = _sealed(work["trail"])
         row = errands.locked(errand_id)
         if row is not None and row.step == at:
-            row.trail, row.pages = sealed, _used(trail)[1]
+            row.trail, row.pages = sealed, _used(work["trail"])[1]
             row.touched_at = datetime.utcnow()
         db.session.commit()
-        return True
+
+    def opens(call):
+        if _used(work["trail"][since or 0:])[1] >= most:
+            answer.at_limit = True
+            return None
+        step = {"kind": "page", "line": call["line"][:300], "words": "",
+                "url": call["url"][:2000]}
+        work["trail"].append(step)
+        show()
+        return step
 
     results = []
     for call in answer.calls:
@@ -566,6 +584,7 @@ def _pdfs(errand_id, work, answer, since=None):
             call, work, _config("ERRAND_PAGE_TOKENS"), may_open_scanned=(
                 wr.new_tokens_cost(model_id, errand_pdf.SCANNED_TOKENS)
                 < room), opens=lambda: opens(call))})
+    show()      # with the numbers of the parts, known only now
     work["turns"].append({"by": "us", "results": results})
 
 
@@ -624,7 +643,7 @@ def _writing(errand_id, work, why):
             before["blocks"], [r["id"] for r in last["results"]])
     elif len(work["turns"]) > 1 and last["by"] == "us":
         work["turns"].pop()     # "Go on from here."
-    _save(errand_id, work=Errand.seal(work), step="writing_up", tries=0)
+    _save(errand_id, work=_sealed(work), step="writing_up", tries=0)
 
 
 def _write_up(errand_id):
@@ -650,7 +669,7 @@ def _write_up(errand_id):
     if work.get("no_tools"):
         raise _End("unreadable")
     work["no_tools"] = True
-    _save(errand_id, work=Errand.seal(work), tries=0)
+    _save(errand_id, work=_sealed(work), tries=0)
 
 
 def _in_one_go(errand, work):
@@ -704,8 +723,8 @@ def _keep_result(errand_id, result, why, work):
         work = {**work, "size": 0, "turns": [work["turns"][0], {
             "by": "model", "blocks": [{"type": "text", "text": json.dumps(
                 result, ensure_ascii=False)}]}]}
-    _save(errand_id, result=Errand.seal(whole), step="rereading",
-          work=Errand.seal(work), tries=0)
+    _save(errand_id, result=_sealed(whole), step="rereading",
+          work=_sealed(work), tries=0)
 
 
 def _to_look_up(errand_id, result, work, at=None):
@@ -715,7 +734,7 @@ def _to_look_up(errand_id, result, work, at=None):
     conversation are marked before it goes."""
     result["findings"] = errand_quotes.mark_given(
         result["findings"], errand_pdf.opened(work.get("turns") or ()))
-    _save(errand_id, at, result=Errand.seal(result), step="checking",
+    _save(errand_id, at, result=_sealed(result), step="checking",
           work=None, tries=0)
 
 
@@ -733,7 +752,9 @@ def _read_again(errand_id):
     again = _provider(model_id) == "anthropic"
     if tries >= (TRIES if again else 1):
         return _first_stands(errand_id, "broken")
-    begun, ask, system = "reread" in work, et.prompt("reread"), work["system"]
+    begun, system = "reread" in work, work["system"]
+    ask = "\n\n".join(filter(None, (
+        et.prompt("reread"), errand_pdf.in_part(work["trail"]))))
     calls = 0 if begun and work["told"] else 2 * REREAD_CALLS - (
         sum(_used(work["trail"][work["reread"]:])) if begun else 0)
     if again:
@@ -757,8 +778,8 @@ def _read_again(errand_id):
         work["reread"], work["told"] = len(work["trail"]), False
         if again:
             work["turns"] += asked
-        _save(errand_id, "rereading", work=Errand.seal(work),
-              trail=Errand.seal(work["trail"]))
+        _save(errand_id, "rereading", work=_sealed(work),
+              trail=_sealed(work["trail"]))
     answer = _request(
         errand_id, work, work["turns"] + ([] if again else [
             {"by": "us", "text": pages}] * bool(pages) + asked),
@@ -772,7 +793,7 @@ def _read_again(errand_id):
         _kept(work, answer, answer.blocks)
         if answer.ended == "called":
             _pdfs(errand_id, work, answer, since=work["reread"])
-        return _save(errand_id, "rereading", work=Errand.seal(work), tries=0)
+        return _save(errand_id, "rereading", work=_sealed(work), tries=0)
     changes = et.read_changes(answer.text)
     if changes is not None:
         first = errands._query(errand_id).one().read("result")
@@ -786,7 +807,7 @@ def _read_again(errand_id):
     _kept(work, answer, wr.without_loose_end(answer.blocks))
     work["turns"].append({"by": "us", "text": REREAD_NOW})
     work["told"] = True
-    _save(errand_id, "rereading", work=Errand.seal(work), tries=0)
+    _save(errand_id, "rereading", work=_sealed(work), tries=0)
 
 
 def _first_stands(errand_id, why):
@@ -817,7 +838,7 @@ def _look_up(errand_id, look=True):
         look = False
     if not look:
         result["findings"] = errand_quotes.unchecked(result["findings"])
-    sealed = Errand.seal(result)
+    sealed = _sealed(result)
     errand = errands._query(errand_id).one()
     placed = errand.result_node_id
     if placed is None:
@@ -828,17 +849,17 @@ def _look_up(errand_id, look=True):
         placed = node.id
     _save(errand_id, result=sealed, result_node_id=placed, step="meaning",
           tries=0)
-    if result.get("once") == "stopped":
-        # "Stop": no model is asked for anything any more.
-        _say(errand_id, "")
 
 
 def _add_meaning(errand_id):
     """Loore's own words about the result, from the half that knows the
-    person. Without them the result stands alone."""
+    person. Without them the result stands alone: after "Stop" no model is
+    asked for anything any more, whoever takes the errand up."""
     errand = errands._query(errand_id).one()
     user = db.session.get(User, errand.user_id)
     result, note = errand.read("result"), errand.read("note")
+    if result.get("once") == "stopped":
+        return _say(errand_id, "")
     result_node_id = errand.result_node_id
 
     def may_go_on():

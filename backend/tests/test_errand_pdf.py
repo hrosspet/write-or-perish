@@ -10,7 +10,8 @@ from backend.tests.errand_world import (  # noqa: F401
     ENOUGH, LAW, MEANING, RESULT, ROUND, RULE, _db, app, ines, offer, pages,
     play, real_app, row, says, text_of, workers)
 from backend.tests.test_errand_run import away
-from backend.utils import errand_pdf, errand_quotes
+from backend.utils import errand_pdf, errand_quotes, errands
+from backend.utils import errand_text as et
 from backend.utils import web_requests as wr
 
 PDF = "https://town.example/hall/rules.pdf"
@@ -113,12 +114,66 @@ def test_a_long_one_comes_in_parts(
     workers.run()
     one, = results_in(fake.requests[1])
     two, none = results_in(fake.requests[2])
-    assert one.startswith("[Part 1 of 3]") and len(one) < 3100
+    assert one.startswith("[Part 1 of 3; parts 2 and 3 haven't been read.]")
+    assert one.endswith("[Part 1 of 3 ends here; parts 2 and 3 haven't been "
+                        "read.]") and len(one) < 3150
     assert "Section 1." in one and "Section 6." not in one
-    assert two.startswith("[Part 2 of 3]") and "Section 6." in two
+    assert two.startswith("[Part 2 of 3; part 3 hasn't been read.]")
+    assert "Section 6." in two
     assert none == "This PDF has only 3 parts."
     # Every part is a page of the errand's; it is loaded once.
     assert row(errand).pages == 4 and len(pdfs["asked"]) == 1
+    # The trail names the part behind the address, and the download too.
+    trail = errands.view(row(errand))["trail"]
+    host = et.host(PDF)
+    assert [s["host"] for s in trail if s["url"] == PDF] == [
+        f"{host}, part 1 of 3", f"{host}, part 2 of 3", host]
+    assert {key for s in trail for key in s} == {
+        "kind", "line", "words", "url", "host"}
+    assert f"{PDF}, part 2 of 3" in "".join(
+        errands.iter_export_part(ines))
+
+
+@pytest.mark.parametrize("parts, told", [
+    ((1,), "parts 2 and 3 haven't been read"), ((1, 2), "part 3 hasn't been"),
+    ((1, 2, 3), "")])
+def test_the_second_reading_knows_what_was_read_in_part(
+        app, ines, offer, workers, pages, pdfs, play,  # noqa: F811
+        monkeypatch, parts, told):
+    for name, value in (("ERRAND_PAGE_TOKENS", 1000),
+                        ("ERRAND_READ_AGAIN", True)):
+        monkeypatch.setitem(app.config, name, value)
+    pdfs[PDF] = ("\n\n".join(f"Section {n}. " + "word " * 100
+                             for n in range(1, 13)), "")
+    fake = play(FOUND + [("pdf", PDF, n) for n in parts], ENOUGH,
+                says(RESULT), says({"objections": []}), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert row(errand).state == "back"
+    last = results_in(fake.requests[1])[-1]
+    asked = fake.requests[3]["body"]["messages"][-1]["content"][0]["text"]
+    if told:
+        assert f"{et.host(PDF)} ({told}" in asked and PDF not in asked
+    else:
+        assert asked == et.prompt("reread")
+        assert last.startswith("[Part 3 of 3.]")
+
+
+def test_the_parts_that_were_not_read():
+    def step(url, part, parts):
+        return {"kind": "page", "url": url, "part": part, "parts": parts}
+    assert errand_pdf.unread([
+        step("a", 3, 4), {"kind": "page", "url": "b"}, step("c", 1, 2),
+        step("c", 2, 2), step("d", 1, 5)]) == {
+            "a": "parts 1, 2 and 4 haven't been read",
+            "d": "parts 2, 3, 4 and 5 haven't been read"}
+    assert errand_pdf.in_part([]) == ""
+
+
+@pytest.mark.parametrize("given", [None, 5, [PDF], "x", {"url": 5}, {}])
+def test_a_call_in_another_form(given):
+    call = errand_pdf.asked({"id": "1", "input": given})
+    assert call["part"] == 1 and isinstance(call["url"], str)
 
 
 def test_an_address_in_the_note_is_read(

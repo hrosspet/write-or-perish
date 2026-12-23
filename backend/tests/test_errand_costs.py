@@ -268,3 +268,28 @@ def test_no_row_is_locked_while_the_key_service_is_asked(
     finally:
         keys.end()
     assert keys.locked == [] and keys.calls > 30
+
+
+# ── The key service doesn't answer ──────────────────────────────────────
+
+@pytest.mark.parametrize("model", ["claude-opus-5.6", GPT])
+@pytest.mark.parametrize("fails", [1, 3])
+def test_a_result_is_encrypted_once_more(
+        ines, offer, workers, pages, play, monkeypatch, model,  # noqa: F811
+        fails):
+    """It is paid for, so it isn't lost and not asked for again."""
+    on(model, ines, offer)
+    monkeypatch.setattr(workers.tasks, "SEAL_WAITS", (0, 0, 0))
+    fake = play(ROUND + says(RESULT), says(MEANING))
+    errand, kept, failed = away(ines, offer, workers), Errand.seal, []
+
+    def seal(value):
+        if isinstance(value, dict) and "answer" in value and (
+                len(failed) < fails):
+            failed.append(1)
+            raise ConnectionError("the key service")
+        return kept(value)
+    monkeypatch.setattr(Errand, "seal", staticmethod(seal))
+    workers.run()
+    assert row(errand).state == "back" and len(failed) == fails
+    assert len(fake.requests) == 2

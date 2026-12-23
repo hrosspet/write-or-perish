@@ -19,9 +19,10 @@ from backend.models import Node
 from backend.utils import errands
 from backend.utils import web_requests as wr
 from backend.utils.api_keys import (
-    PayloadLicence, chain_inputs, determine_api_key_type,
+    ContextUsage, PayloadLicence, chain_inputs, determine_api_key_type,
     get_api_keys_for_usage)
 from backend.utils.llm_nodes import AIUsageRefused
+from backend.utils.placeholders import USER_EXPORT_PATTERN
 from backend.utils.privacy import WEB_INPUT
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ WEB_RESULT = ("the result of an errand", WEB_INPUT)
 # About how much a note or a few paragraphs of Loore's words have, with the
 # model's thinking before them: for the cost row until the provider counts.
 OUTPUT_TOKENS = 1500
+# What stands where a person's own prompt asks for their archive.
+NO_ARCHIVE = "(the archive is not part of this request)"
 
 
 class NoAnswer(Exception):
@@ -171,11 +174,38 @@ def _context(node, user):
     # its request (llm_completion, #187) and at the end of the session, for
     # the errand's next request.
     messages, marks = [], {}
+
+    def with_quotes(n, text):
+        mine = lc.node_is_users(n, user.id)
+        if quotes.has_quotes(text):
+            text, ids = quotes.resolve_quotes(
+                text, user.id, for_llm=True, tz_name=zone,
+                only=None if mine else lc._quotable_for_thread(n),
+                inside=quotes.quotes_inside(user.id, lc._quotable_for_thread),
+                keep_ext=quotes.reference_markers_kept(user.id))
+            licence.note_nodes(ids)
+        if mine and quotes.has_ext_quotes(text):
+            text, ids = quotes.resolve_ext_quotes(text, user.id, for_llm=True)
+            licence.note_external(ids)
+        return quotes.release_quotes(text)
+
     for n in chain:
         stamp = local_stamp(n.updated_at or n.created_at, zone)
         is_model = n.node_type == "llm" or n.llm_model is not None
         if n is prompt:
-            text, unlicensed, inputs = lc.system_render(n, user.id)
+            written = n.get_content() or ""
+            if lc.volatile_prompt(written):
+                # Rendered anew, as in every reply. An archive the prompt
+                # asks for stays out: a reply cuts it to the room it has.
+                usage = ContextUsage()
+                text = lc.render_system_message(
+                    n, user.id, usage=usage,
+                    patterns=[(USER_EXPORT_PATTERN, lambda _: NO_ARCHIVE)],
+                    finish=lambda filled: with_quotes(n, filled))
+                unlicensed = usage.reason(written)
+                inputs = usage.inputs(written)
+            else:
+                text, unlicensed, inputs = lc.system_render(n, user.id)
             licence.mark(*inputs)
             if unlicensed:
                 licence.to_chat(unlicensed)
@@ -187,22 +217,8 @@ def _context(node, user):
         else:
             author = n.user.username if n.user else "Unknown"
             # Only the session's own prompt brings profile and writing in.
-            text = lc.blank_personal_placeholders(
-                f"{stamp} author {author}: {n.get_content()}")
-            mine = lc.node_is_users(n, user.id)
-            if quotes.has_quotes(text):
-                text, ids = quotes.resolve_quotes(
-                    text, user.id, for_llm=True, tz_name=zone,
-                    only=None if mine else lc._quotable_for_thread(n),
-                    inside=quotes.quotes_inside(
-                        user.id, lc._quotable_for_thread),
-                    keep_ext=quotes.reference_markers_kept(user.id))
-                licence.note_nodes(ids)
-            if mine and quotes.has_ext_quotes(text):
-                text, ids = quotes.resolve_ext_quotes(
-                    text, user.id, for_llm=True)
-                licence.note_external(ids)
-            text = quotes.release_quotes(text)
+            text = with_quotes(n, lc.blank_personal_placeholders(
+                f"{stamp} author {author}: {n.get_content()}"))
         marks["prompt" if n is prompt else
               "model" if is_model else "person"] = len(messages)
         messages.append({"role": "assistant" if is_model else "user",

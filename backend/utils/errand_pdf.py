@@ -13,6 +13,7 @@ makes no address up."""
 from urllib.parse import urlsplit
 
 from backend.utils import errand_quotes
+from backend.utils.errand_text import host
 
 TOOL = {
     "name": "read_pdf",
@@ -48,12 +49,18 @@ _SCANNED_OPEN = (" If nothing else settles the question, open it with "
                  "web_fetch, which shows you the pictures.")
 _SCANNED_LEAVE = (" It can't be read within the limits of this errand: look "
                   "for the same thing elsewhere.")
+# For the second reading, below what it has to do.
+_IN_PART = ("You have read only a part of these PDFs: {names}. If the answer "
+            "rests on one of them and its rest could change what the person "
+            "does, open that part now. If you leave it unread, \"sure\" says "
+            "that the document was read only in part.")
 
 
 def asked(block):
     """A call of the tool as {"id", "url", "part"}. The address is cleaned
     here and nowhere else."""
-    given = block.get("input") or {}
+    given = block.get("input")
+    given = given if isinstance(given, dict) else {}
     part = given.get("part")
     return {"id": block["id"], "url": str(given.get("url") or "").strip(),
             "part": part if isinstance(part, int) and part > 0 else 1}
@@ -62,12 +69,14 @@ def asked(block):
 def answer(call, work, page_tokens, may_open_scanned, opens):
     """What the model gets for its *call* (from ``asked``), as text; *work*
     is the errand's conversation so far. *opens* is called right before the
-    address is opened: it counts the page, and says False when that would
-    be one too many."""
+    address is opened: it counts the page and returns its step in the
+    trail, or None when that would be one too many. The step gets the
+    number of the part."""
     url, kept = call["url"], work.setdefault("pdfs", {})
     if not known(url, work["sources"], work["turns"]):
         return _NOT_KNOWN
-    if not opens():
+    step = opens()
+    if step is None:
         return _TOO_MANY
     text, why = (kept[url], "") if url in kept else (
         errand_quotes.pdf_text(url))
@@ -82,8 +91,38 @@ def answer(call, work, page_tokens, may_open_scanned, opens):
         return parts[0]
     if len(text) <= KEEP_CHARS:
         work["pdfs"] = {url: text}
+    step.update(part=call["part"], parts=len(parts))
     here = f"Part {call['part']} of {len(parts)}"
-    return f"[{here}]\n\n{parts[call['part'] - 1]}\n\n[{here} ends here.]"
+    rest = unread(work["trail"]).get(step["url"])
+    rest = f"; {rest}" if rest else ""
+    return (f"[{here}{rest}.]\n\n{parts[call['part'] - 1]}\n\n"
+            f"[{here} ends here{rest}.]")
+
+
+def unread(trail):
+    """{address: "parts 2 and 3 haven't been read"} of the PDFs that the
+    steps of *trail* read only in part."""
+    read, of = {}, {}
+    for step in trail:
+        if step.get("parts"):
+            read.setdefault(step["url"], set()).add(step["part"])
+            of[step["url"]] = step["parts"]
+    words = {}
+    for url, parts in of.items():
+        *most, last = [str(n) for n in range(1, parts + 1)
+                       if n not in read[url]] or [""]
+        if last:
+            words[url] = (f"parts {', '.join(most)} and {last} haven't been "
+                          "read" if most else f"part {last} hasn't been read")
+    return words
+
+
+def in_part(trail):
+    """What the second reading has to know about them, or "". Named by
+    their hosts: what to do holds no text of the web's."""
+    names = "; ".join(f"{host(url)} ({words})"
+                      for url, words in unread(trail).items())
+    return _IN_PART.format(names=names) if names else ""
 
 
 def known(url, sources, turns):

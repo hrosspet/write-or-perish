@@ -615,8 +615,10 @@ def view(errand):
         # Not begun: another errand holds the place.
         "waiting": (errand.state == "away" and errand.step == "searching"
                     and errand.work is None),
-        "trail": [{**step, "url": et.address(step.get("url")),
-                   "host": et.host(step["url"]) if step.get("url") else ""}
+        "trail": [{"kind": step["kind"], "line": step.get("line") or "",
+                   "words": step.get("words") or "",
+                   "url": et.address(step.get("url")),
+                   "host": et.step_host(step)}
                   for step in errand.read("trail")],
         "result": result,
         "result_node_id": errand.result_node_id if result else None,
@@ -637,8 +639,9 @@ def result_now(errand):
     result = errand.read("result")
     if not result:
         return None
+    remarks = et.remarks(result)
     result = {k: v for k, v in result.items() if k not in ("reread", "once")}
-    return {**result, "findings": [
+    return {**result, "remarks": remarks, "findings": [
         {**f, "words": et.FOUND_WORDS[f.get("found", "")],
          "host": et.host(f["url"]) if f.get("url") else ""}
         for f in result.get("findings") or []]}
@@ -825,7 +828,8 @@ def iter_export_part(user):
         if trail:
             lines += ["", "**What it looked for**", ""] + [
                 "- " + ": ".join(t for t in (
-                    step.get("line"), step.get("words") or step.get("url"))
+                    step.get("line"), step.get("words") or (
+                        (step.get("url") or "") + et.part_of(step)))
                     if t) for step in trail]
         yield "\n".join(lines) + "\n\n---\n\n"
 
