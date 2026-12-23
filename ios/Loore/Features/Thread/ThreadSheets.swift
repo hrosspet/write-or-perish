@@ -51,8 +51,8 @@ struct ThreadSheets: ViewModifier {
                                               set: { if !$0 { model.leavePlan = nil } })) {
                 if let plan = model.leavePlan {
                     CircleConfirmDialog(title: CirclesWording.leaveThreadTitle,
-                                        message: CirclesWording.leaveThreadBody(author: plan.author, closes: plan.closes),
-                                        note: CirclesWording.leaveNote(author: plan.author),
+                                        message: CirclesWording.leaveThreadBody(plan),
+                                        note: CirclesWording.leaveThreadNote(plan),
                                         confirmLabel: CirclesWording.leaveLabel, busy: model.leaving,
                                         onConfirm: { Task { await model.confirmLeave() } },
                                         onCancel: { model.leavePlan = nil })

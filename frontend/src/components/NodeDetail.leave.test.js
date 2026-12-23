@@ -119,6 +119,16 @@ test('a reader leaves from the banner: the dialog says what closes, then the thr
   expect(await screen.findByText('Shared with you page')).toBeInTheDocument();
 });
 
+test('the page starts with who can read it, not below that', async () => {
+  mockUser = BEN;
+  window.scrollTo = jest.fn();
+  Element.prototype.scrollIntoView = jest.fn();
+  renderAt('/node/10');
+  await screen.findByText('A shared entry.');
+  expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+  expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+});
+
 test('Cancel leaves nothing', async () => {
   mockUser = BEN;
   mockPost.mockResolvedValue({ data: { author: 'anna', closes: 1 } });

@@ -692,9 +692,8 @@ const NodeForm = forwardRef(
       ...(threadPath && (sharePath || threadPath.shared)
         && { share_path: sharePath }),
     });
-    const audienceChanged = sharesEntry
-      && (savedAudienceKey !== audienceKey(audience)
-        || savedThreadOnly !== threadOnly);
+    const readersChanged = sharesEntry
+      && savedAudienceKey !== audienceKey(audience);
 
     // The second step for entries created on a path that carries no
     // audience (a recording, an upload, a Text-mode start): until this
@@ -748,7 +747,7 @@ const NodeForm = forwardRef(
       // Circles: the readers are checked before anything is saved. A
       // name nobody has, or nobody in the audience, is refused with a
       // plain message (the server refuses it too).
-      if (sharesEntry && !(editMode && !audienceChanged
+      if (sharesEntry && !(editMode && !readersChanged
                            && initialPrivacyLevel === "circles"
                            && savedAudienceKey !== null)) {
         try {
@@ -799,7 +798,7 @@ const NodeForm = forwardRef(
         && (
           (initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel)
           || (initialAiUsage != null && aiUsage !== initialAiUsage)
-          || audienceChanged
+          || readersChanged
         )
       ) {
         pendingResumeRef.current = { regenerateTts };
@@ -1310,12 +1309,8 @@ const NodeForm = forwardRef(
         )}
 
         {/* Privacy Settings */}
-        {/* With Circles on, "Who can read this" is part of editing an
-            entry also without Craft mode: it is the one place where an
-            entry, or an AI reply, is shared and taken back. */}
-        {(!hidePowerFeatures || (circlesOn && editMode)) && (
+        {!hidePowerFeatures && (
           <PrivacySelector
-            privacyOnly={hidePowerFeatures}
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
             onPrivacyChange={choosePrivacy}
@@ -1616,7 +1611,7 @@ const NodeForm = forwardRef(
                 ? "Waiting to transcribe..."
                 : loading
                 ? "Sending..."
-                : sharesEntry && (!hidePowerFeatures || editMode)
+                : sharesEntry && !hidePowerFeatures
                 ? shareButtonLabel({
                   circles: audienceInfo.circles,
                   circleIds: audience.circleIds,
@@ -1734,7 +1729,7 @@ const NodeForm = forwardRef(
       />
       <ApplyToRepliesDialog
         open={showScopeDialog}
-        privacyChanged={(initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel) || audienceChanged}
+        privacyChanged={(initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel) || readersChanged}
         aiUsageChanged={initialAiUsage != null && aiUsage !== initialAiUsage}
         onClose={() => setShowScopeDialog(false)}
         onChoice={(applyToReplies) => {

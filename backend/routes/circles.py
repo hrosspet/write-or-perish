@@ -356,8 +356,9 @@ def _quotes_unreadable_by(readers, content, entry, data):
 
 def _title_and_preview(text):
     """An entry's title (its first line, without Markdown heading marks)
-    and a short preview of what follows."""
-    lines = [ln.strip() for ln in (text or "").strip().splitlines()]
+    and a short preview of what follows, without the marks of bold."""
+    lines = [ln.strip().replace("**", "")
+             for ln in (text or "").strip().splitlines()]
     lines = [lines[0]] + [ln.lstrip("#").strip() if ln.startswith("#")
                           else ln for ln in lines[1:]] if lines else []
     lines = [ln for ln in lines if ln]

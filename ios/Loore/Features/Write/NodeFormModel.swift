@@ -123,6 +123,9 @@ final class NodeFormModel {
     /// A reply under the user's own node that only they read, in a thread
     /// someone else shared (`reply_only_private`): Only me is the one choice.
     private(set) var replyOnlyPrivate = false
+    /// Editing an AI reply: what Loore wrote it with, in one sentence (the
+    /// server's), shown once somebody else is to read the reply.
+    private(set) var writtenWith: String?
     /// The parent is the viewer's own: under a public one the reply may be Private
     /// or Circles (Peter, 2026-11-24: "they should adhere to the form's selection").
     private(set) var parentOwned = false
@@ -345,8 +348,10 @@ final class NodeFormModel {
            let answer = try? await app.api.get(APIPath.nodeAudience(edit.nodeId), as: NodeAudienceAnswer.self) {
             // Its readers can play the original recording; the picker says so.
             audience.entryHasRecording = answer.hasRecording
+            if edit.isAIReply { writtenWith = answer.writtenWith }
             if let own = answer.audience, own.isEntry, own.isAuthor {
-                audience.seed(circleIds: own.circleIds ?? [], usernames: own.usernames ?? [])
+                audience.seed(circleIds: own.circleIds ?? [], usernames: own.usernames ?? [],
+                              readsOnlyThread: own.readsOnlyThread)
             } else {
                 threadAudience = answer.threadAudience ?? answer.audience.flatMap { $0.isEntry ? nil : $0 }
             }

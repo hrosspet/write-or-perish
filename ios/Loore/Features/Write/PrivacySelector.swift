@@ -44,6 +44,10 @@ struct PrivacySelectorView: View {
     /// A reply under the user's own node that only they read, in a thread
     /// someone else shared: Only me is the one choice, shown as text.
     var onlyMe = false
+    /// An AI reply being edited: one sentence saying what Loore wrote it with
+    /// (`written_with`). Shown once somebody else is to read the reply. A
+    /// statement, nothing to confirm.
+    var writtenWith: String?
     var onEditCircles: (() -> Void)?
 
     @Environment(AppState.self) private var app
@@ -62,6 +66,12 @@ struct PrivacySelectorView: View {
 
     static let onlyMeNote = "Only you. You are replying under a node only you can read, "
         + "in a thread someone else shared."
+
+    /// What an AI reply was written with: only while others are to read it.
+    static func writtenWithLine(_ sentence: String?, privacy: PrivacyLevel) -> String? {
+        guard let sentence, !sentence.isEmpty, privacy != .private else { return nil }
+        return sentence
+    }
 
     static func threadNote(_ names: [String]) -> String {
         let who = CirclesWording.joinNames(names)
@@ -225,6 +235,15 @@ extension PrivacySelectorView {
             FieldDescription(text: "Anyone can read this, also people who are not signed in.")
         default:
             EmptyView()
+        }
+        if let line = Self.writtenWithLine(writtenWith, privacy: privacy) {
+            Text(line)
+                .font(LooreFont.sans(15, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+                .accessibilityIdentifier("privacy.writtenWith")
         }
     }
 }

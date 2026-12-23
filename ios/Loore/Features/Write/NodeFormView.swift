@@ -95,6 +95,7 @@ private struct NodeFormBody: View {
                                     lockPrivacy: model.lockPrivacy, audience: model.audience,
                                     threadAudience: model.threadAudienceNames, lockPublic: model.lockPublic,
                                     hidePublic: model.hidePublic, onlyMe: model.onlyMe,
+                                    writtenWith: model.writtenWith,
                                     trainRefused: config.edit?.trainRefused ?? false,
                                     accountAIOff: model.accountAIOff)
                     // The "nobody could read this" refusal goes as soon as

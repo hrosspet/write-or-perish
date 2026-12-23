@@ -1237,6 +1237,20 @@ privacy select is greyed out (`SelectField.unavailable`), as on the web.
   `CirclesWording.recordingNote` ("They can also play its original recording, even after you edit
   the text.") when the edited entry has `has_recording` (`GET /nodes/<id>/audience`) or a new entry
   holds a recording or an audio upload (`CircleAudienceState.showsRecordingNote`).
+- **"Loore reads only this thread" (2026-12-23)**: a second tick in the picker (`circles.threadOnly`,
+  `CircleAudienceState.readsOnlyThread`), seeded from `audience.reads_only_thread` when editing. Sent as
+  `circle_reads_only_thread` with the other audience fields, only while it is on or was saved on; a changed
+  tick alone counts as a changed audience. The reader's banner and the readers list end with "Loore reads
+  only this thread.".
+- **What an AI reply was written with (2026-12-23)**: editing an AI reply, "Who can read this" shows the
+  server's sentence (`written_with` of `GET /nodes/<id>/audience`, `NodeFormModel.writtenWith`) while Circles
+  or Everyone is chosen. A statement, nothing to confirm.
+- **A thread Loore opened for two people (2026-12-23)**: `audience` with `author: null`, `by_loore`, `other`.
+  `author` and a person's `username` decode as "" then. Banner `CirclesWording.threadOfTwoText`, no author in
+  the readers list, the leave dialog from `CircleLeavePlan` (`byLoore`, `other`, `last`); in Shared with you
+  the entry stands under the other person ("Loore" once that account is gone) with "Opened by Loore, <date>",
+  and "Stop showing …" only beside an entry of the person's own. The entry's footer says "Loore" and links to
+  nobody's page (`NodeFooterText.linksToAuthor`).
 
 ## Long threads: a notice, then no AI reply (#648, Peter 2026-11-12)
 

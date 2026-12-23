@@ -150,6 +150,68 @@ final class CirclesModelTests: XCTestCase {
         XCTAssertEqual(APIPath.circlesLeavePreview, "/api/circles/leave/preview")
     }
 
+    /// A thread Loore opened for two people has no author: `author` is null
+    /// everywhere, and everything still decodes.
+    func testAThreadLooreOpenedDecodesWithoutAnAuthor() throws {
+        let node = try decode(NodeDetail.self, """
+        {"id":50,"content":"# @ben and @seowriter","node_type":"user","by_loore":true,
+         "user":{"id":70,"username":"loore-introductions"},"privacy_level":"circles","ai_usage":"chat",
+         "children":[],"ancestors":[],
+         "audience":{"entry_id":50,"author":null,"by_loore":true,"other":"ben","is_author":false,
+                     "readers":["ben","seowriter"],"is_entry":true,"entry_ai_usage":"chat","reads_only_thread":true}}
+        """)
+        let audience = try XCTUnwrap(node.audience)
+        XCTAssertEqual(audience.author, "")
+        XCTAssertTrue(audience.byLoore)
+        XCTAssertEqual(audience.other, "ben")
+        XCTAssertTrue(audience.readsOnlyThread)
+        XCTAssertFalse(audience.isAuthor)
+        // The footer says "Loore", and there is nobody's page to go to.
+        XCTAssertTrue(node.byLoore)
+        XCTAssertEqual(NodeFooterText.author(username: node.authorUsername, llmModel: node.llmModel, llmLabel: node.llmLabel,
+                                             byLoore: node.byLoore, humanOwnerUsername: nil, isPublic: false), "Loore")
+        XCTAssertFalse(NodeFooterText.linksToAuthor(username: node.authorUsername, byLoore: true, humanOwnerUsername: nil))
+        XCTAssertFalse(NodeFooterText.linksToAuthor(username: "ben", byLoore: true, humanOwnerUsername: "ben"))
+        // Loore's own message in a person's thread leads to that person, and everybody else to their own page.
+        XCTAssertTrue(NodeFooterText.linksToAuthor(username: "gpt-6-luna", byLoore: true, humanOwnerUsername: "ben"))
+        XCTAssertTrue(NodeFooterText.linksToAuthor(username: "anna", byLoore: false, humanOwnerUsername: nil))
+
+        let gone = try decode(NodeAudience.self,
+                              #"{"entry_id":50,"author":null,"by_loore":true,"other":null,"readers":["seowriter"]}"#)
+        XCTAssertNil(gone.other)
+        // An older server sends none of it.
+        let before = try decode(NodeAudience.self, #"{"entry_id":4,"author":"anna"}"#)
+        XCTAssertFalse(before.byLoore)
+        XCTAssertFalse(before.readsOnlyThread)
+
+        let plan = try decode(CircleLeavePlan.self,
+                              #"{"author":null,"by_loore":true,"other":"ben","closes":1,"last":false}"#)
+        XCTAssertEqual(plan, CircleLeavePlan(author: "", closes: 1, byLoore: true, other: "ben"))
+
+        // What an AI reply was written with: a sentence, or null.
+        let answer = try decode(NodeAudienceAnswer.self, #"{"audience":null,"written_with":"Loore wrote this from this thread only."}"#)
+        XCTAssertEqual(answer.writtenWith, "Loore wrote this from this thread only.")
+        XCTAssertNil(try decode(NodeAudienceAnswer.self, #"{"audience":null,"written_with":null}"#).writtenWith)
+    }
+
+    func testSharedWithYouStandsUnderTheOtherPersonOrLoore() throws {
+        let page = try decode(SharedWithMe.self, """
+        {"people":[{"username":"anna","entries":[{"id":5,"title":"@anna and @ben","by_loore":true}]},
+                   {"username":"emeka","entries":[{"id":6,"title":"@emeka and @ben","by_loore":true},{"id":7,"title":"His own"}]},
+                   {"username":null,"entries":[{"id":8,"title":"@ben and @dana","by_loore":true}]}],"hidden":[]}
+        """)
+        XCTAssertEqual(page.people.map(\.heading), ["@anna", "@emeka", "Loore"])
+        // "Stop showing …" only beside an entry of the person's own.
+        XCTAssertEqual(page.people.map(\.canStopShowing), [false, true, false])
+        XCTAssertEqual(page.people[1].entries.map(\.byLoore), [true, false])
+        // Older ones of the same kind join the group under Loore.
+        let older = try decode(SharedWithMe.self,
+                               #"{"people":[{"username":null,"entries":[{"id":2,"title":"t","by_loore":true}]}]}"#)
+        let merged = SharedWithMe.merge(page.people, older: older.people)
+        XCTAssertEqual(merged.map(\.username), ["anna", "emeka", ""])
+        XCTAssertEqual(merged[2].entries.map(\.id), [8, 2])
+    }
+
     func testRoutesAndPaths() {
         XCTAssertEqual(AppRoute.parse("/circles", environment: .local), .circles)
         XCTAssertEqual(AppRoute.parse("/shared", environment: .local), .sharedWithYou)
@@ -241,6 +303,47 @@ final class CirclesWordingTests: XCTestCase {
                        "@anna shared this with you and one other person. Only they can read it, and nobody but @anna can make it public.")
         XCTAssertEqual(CirclesWording.sharedBannerText(audience(readers: ["me"])),
                        "@anna shared this with you. Only you and @anna can read it, and nobody but @anna can make it public.")
+    }
+
+    func testTheBannerSaysWhenLooreReadsOnlyTheThread() {
+        var only = audience(readers: ["me"])
+        only.readsOnlyThread = true
+        XCTAssertEqual(CirclesWording.sharedBannerText(only),
+                       "@anna shared this with you. Only you and @anna can read it, and nobody but @anna can make it public. Loore reads only this thread.")
+        XCTAssertEqual(CirclesWording.threadOnlyLabel, "Loore reads only this thread")
+        XCTAssertEqual(CirclesWording.threadOnlyNote,
+                       "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore can also read the profile and the other entries of the person who asks. An answer is always Only me until that person shares it.")
+    }
+
+    /// A thread Loore opened for two people: the web's sentences, word for word.
+    func testAThreadLooreOpenedForTwo() {
+        func opened(other: String? = "ben", readers: [String] = ["me", "ben"]) -> NodeAudience {
+            NodeAudience(entryId: 50, author: "", isAuthor: false, readers: readers, readsOnlyThread: true,
+                         byLoore: true, other: other)
+        }
+        XCTAssertEqual(CirclesWording.sharedBannerText(opened()),
+                       "Loore opened this thread for you and @ben. Only you two can read it. Loore reads only this thread.")
+        XCTAssertEqual(CirclesWording.sharedBannerText(opened(readers: ["me"])),
+                       "Loore opened this thread for you and @ben. Only you read it now. Loore reads only this thread.")
+        XCTAssertEqual(CirclesWording.sharedBannerText(opened(other: nil, readers: ["me"])),
+                       "Loore opened this thread for two people. Only you read it now. Loore reads only this thread.")
+        // It belongs to neither of them: the readers list has no author line.
+        XCTAssertEqual(CirclesWording.readerLines(opened(), me: "me"), ["@ben", "You"])
+        XCTAssertEqual(CirclesWording.replyAudienceNames(opened(), me: "me"), ["ben"])
+
+        let plan = CircleLeavePlan(author: "", closes: 1, byLoore: true, other: "ben")
+        XCTAssertEqual(CirclesWording.leaveThreadBody(plan),
+                       "You will no longer read this thread or write in it. @ben gets no note, and sees that only they read it now.")
+        XCTAssertEqual(CirclesWording.leaveThreadBody(CircleLeavePlan(author: "", closes: 1, byLoore: true)),
+                       "You will no longer read this thread or write in it. The other person gets no note, and sees that only they read it now.")
+        XCTAssertEqual(CirclesWording.leaveThreadBody(CircleLeavePlan(author: "", closes: 1, byLoore: true, last: true)),
+                       "You will no longer read this thread or write in it. Nobody else reads it, so what Loore wrote in it is deleted.")
+        XCTAssertEqual(CirclesWording.leaveThreadNote(plan),
+                       "Your replies stay, with your name. If one should not stay, delete it before you leave.")
+        // Any other shared thread: as before.
+        let hers = CircleLeavePlan(author: "anna", closes: 2)
+        XCTAssertEqual(CirclesWording.leaveThreadBody(hers), CirclesWording.leaveThreadBody(author: "anna", closes: 2))
+        XCTAssertEqual(CirclesWording.leaveThreadNote(hers), CirclesWording.leaveNote(author: "anna"))
     }
 
     func testTheReadersListMarksTheAuthorAndTheViewer() {
@@ -344,11 +447,15 @@ final class CirclesWordingTests: XCTestCase {
         let mine = SharedWithMe.Entry(id: 1, title: "t", createdAt: at("2026-10-28T18:05:00Z"), lastReplyBy: "me",
                                       lastReplyByMe: true)
         XCTAssertEqual(CirclesWording.entryMeta(mine, now: now, timeZone: utc), "28 October. You replied.")
+        let opened = SharedWithMe.Entry(id: 1, title: "t", createdAt: at("2025-10-28T09:00:00Z"), byLoore: true)
+        XCTAssertEqual(CirclesWording.entryMeta(opened, now: now, timeZone: utc), "Opened by Loore, 28 October 2025")
         XCTAssertEqual(SharedWithYouView.hideConfirm("anna"), "Don't show @anna's entries")
         XCTAssertEqual(SharedWithYouView.hideTitle("anna"), "Stop showing @anna's entries?")
         XCTAssertEqual(SharedWithYouView.hideBody("anna"),
                        "You will get no notes about @anna's entries and will not see them here. @anna is not told what you choose. You can undo this at the bottom of this page.")
         XCTAssertEqual(SharedWithYouView.nobodySees, "Nobody sees whether you have read an entry.")
+        XCTAssertEqual(CirclesView.empty,
+                       "You have no circles yet. Make one, add people by their Loore name, and choose it under \"Who can read this\" when you edit an entry.")
     }
 
     /// Leaving (Peter, 2026-11-23): the web's sentences, word for word.
@@ -503,6 +610,28 @@ final class CirclesFormTests: StubbedAppTestCase {
         await model.confirmLeave()
         XCTAssertEqual(app.router.path(for: .reflect), [])
         XCTAssertEqual(app.router.path(for: app.router.selectedTab).last, .sharedWithYou)
+    }
+
+    /// The thread Loore opened for the user and one other person: the banner,
+    /// "Leave" and its dialog work without an author.
+    func testLeavingAThreadLooreOpened() async {
+        let opened = sharedParent
+            .replacingOccurrences(of: #""author": "anna""#, with: #""author": null, "by_loore": true, "other": "ben", "reads_only_thread": true"#)
+            .replacingOccurrences(of: #""readers": ["ben", "chidi", "seowriter"]"#, with: #""readers": ["ben", "seowriter"]"#)
+        let model = await thread(opened)
+        XCTAssertTrue(model.isForeignShared)
+        XCTAssertFalse(model.isOwner)
+        XCTAssertEqual(model.audience.map(CirclesWording.sharedBannerText),
+                       "Loore opened this thread for you and @ben. Only you two can read it. Loore reads only this thread.")
+        StubURLProtocol.install { [self] request in
+            path(request).hasPrefix("/api/circles/leave")
+                ? .json(200, #"{"author":null,"by_loore":true,"other":"ben","closes":1,"last":true}"#) : .json(200, "{}")
+        }
+        await model.beginLeave()
+        XCTAssertEqual(model.leavePlan, CircleLeavePlan(author: "", closes: 1, byLoore: true, other: "ben", last: true))
+        await model.confirmLeave()
+        XCTAssertEqual(body(of: "POST /api/circles/leave")?["entry_id"] as? Int, 31)
+        XCTAssertNil(model.leavePlan)
     }
 
     func testNothingToLeaveOpensNoDialog() async {
@@ -814,6 +943,103 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertEqual(body(of: "PUT /api/nodes/9")?["share_path"] as? Bool, false)
     }
 
+    // MARK: "Loore reads only this thread"
+
+    private func threadOnlyEdit(saved: Bool) -> (URLRequest) -> StubResponse {
+        { [self] request in
+            switch (request.httpMethod ?? "", path(request)) {
+            case ("GET", "/api/nodes/9/audience"):
+                return .json(200, """
+                {"audience":{"entry_id":9,"author":"seowriter","is_author":true,"readers":["ben"],"is_entry":true,
+                 "entry_ai_usage":"chat","circle_ids":[],"usernames":["ben"],"reads_only_thread":\(saved)},"thread_audience":null}
+                """)
+            case ("POST", "/api/circles/audience-preview"): return .json(200, #"{"readers":["ben"]}"#)
+            case ("PUT", "/api/nodes/9"): return .json(200, #"{"node":{"id":9,"content":"same"},"descendants_updated":0}"#)
+            default: return .json(200, "{}")
+            }
+        }
+    }
+
+    func testTheTickIsOffAndIsSentWhenSet() async {
+        StubURLProtocol.install(threadOnlyEdit(saved: false))
+        let model = editForm()
+        await model.start()
+        XCTAssertFalse(model.audience.readsOnlyThread)
+        await waitForSentence(model)
+        // An entry that never had it sends nothing about it.
+        await model.submit()
+        XCTAssertNotNil(body(of: "PUT /api/nodes/9"))
+        XCTAssertNil(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"])
+        // Setting it alone is a change of the audience.
+        XCTAssertFalse(model.audience.changed)
+        model.audience.readsOnlyThread = true
+        XCTAssertTrue(model.audience.changed)
+        await model.submit()
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"] as? Bool, true)
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_usernames"] as? [String], ["ben"])
+    }
+
+    func testTheSavedTickIsShownAndTakingItAwayIsSent() async {
+        StubURLProtocol.install(threadOnlyEdit(saved: true))
+        let model = editForm()
+        await model.start()
+        XCTAssertTrue(model.audience.readsOnlyThread)
+        XCTAssertFalse(model.audience.changed)
+        await waitForSentence(model)
+        model.audience.readsOnlyThread = false
+        XCTAssertTrue(model.audience.changed)
+        await model.submit()
+        XCTAssertEqual(body(of: "PUT /api/nodes/9")?["circle_reads_only_thread"] as? Bool, false)
+    }
+
+    func testANewEntryCarriesTheTickOnlyWhenItIsOn() async {
+        StubURLProtocol.install { [self] request in
+            switch (request.httpMethod ?? "", path(request)) {
+            case ("POST", "/api/circles/audience-preview"): return .json(200, #"{"readers":["ben"]}"#)
+            case ("POST", "/api/nodes/"): return .json(201, #"{"id":42,"privacy_level":"circles"}"#)
+            case ("PUT", "/api/nodes/42/audience"): return .json(200, #"{"id":42,"audience":null}"#)
+            default: return .json(200, "{}")
+            }
+        }
+        for on in [false, true] {
+            let (model, result) = form(NodeFormConfig(parentId: nil))
+            model.content = "to ben"
+            model.privacy = .circles
+            model.audience.namesChanged("ben ")
+            model.audience.readsOnlyThread = on
+            await waitForSentence(model)
+            await model.submit()
+            XCTAssertEqual(result()?.id, 42)
+            // With the entry, and with the second step where the first carried no audience.
+            for call in ["POST /api/nodes/", "PUT /api/nodes/42/audience"] {
+                XCTAssertNotNil(body(of: call), call)
+                XCTAssertEqual(body(of: call)?["circle_reads_only_thread"] as? Bool, on ? true : nil, call)
+            }
+        }
+    }
+
+    func testAnAIReplySaysWhatItWasWrittenWithOnceOthersAreToReadIt() async {
+        let statement = "Loore wrote this with your profile and one of your private entries in view."
+        StubURLProtocol.install { [self] request in
+            path(request) == "/api/nodes/40/audience"
+                ? .json(200, #"{"audience":null,"thread_audience":null,"written_with":"\#(statement)"}"#) : .json(200, "{}")
+        }
+        func edit(isAIReply: Bool) -> NodeFormModel {
+            form(NodeFormConfig(edit: .init(nodeId: 40, initialContent: "x", initialPrivacy: .private,
+                                            initialAIUsage: .chat, isAIReply: isAIReply))).0
+        }
+        let reply = edit(isAIReply: true)
+        await reply.start()
+        XCTAssertEqual(reply.writtenWith, statement)
+        XCTAssertNil(PrivacySelectorView.writtenWithLine(reply.writtenWith, privacy: .private))
+        XCTAssertEqual(PrivacySelectorView.writtenWithLine(reply.writtenWith, privacy: .circles), statement)
+        XCTAssertEqual(PrivacySelectorView.writtenWithLine(reply.writtenWith, privacy: .public), statement)
+        XCTAssertNil(PrivacySelectorView.writtenWithLine(nil, privacy: .circles))
+        let typed = edit(isAIReply: false)
+        await typed.start()
+        XCTAssertNil(typed.writtenWith)
+    }
+
     func testAnEntryWithNothingAboveItIsNotAsked() async {
         StubURLProtocol.install(pathEdit(shared: nil))
         let model = editForm()
@@ -888,7 +1114,7 @@ final class CirclesFormTests: StubbedAppTestCase {
         XCTAssertFalse(model.audience.offersSharePath, "a reply in a shared thread has the thread's people")
     }
 
-    func testAReplyUnderTheUsersOwnOnlyMeNodeInSomeoneElsesThreadIsOnlyMe() async {
+    func testAReplyUnderTheUsersOwnOnlyMeNodeInSomeoneElsesThreadIsOnlyMe() async throws {
         // The user's own AI reply, kept to Only me, in a thread someone else
         // shared: the server says a reply under it can only be Only me.
         let parent = """
@@ -903,8 +1129,10 @@ final class CirclesFormTests: StubbedAppTestCase {
             default: return .json(200, "{}")
             }
         }
-        // A remembered "Everyone" must not reach the request.
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
+        // An account whose Default privacy is Public: that must not reach the request.
+        let publicUser = Self.circlesUserJSON.replacingOccurrences(of: #""default_privacy_level":"private""#,
+                                                                   with: #""default_privacy_level":"public""#)
+        app.useForTesting(api: app.api, user: try decode(CurrentUser.self, publicUser))
         let (model, result) = form(NodeFormConfig(parentId: 32))
         await model.start()
         XCTAssertTrue(model.onlyMe)
@@ -1417,5 +1645,88 @@ final class CirclesFormTests: StubbedAppTestCase {
         await waitFor("POST /api/nodes/31/llm")
         XCTAssertFalse(model.showAIReplyDialog)
         XCTAssertNil(body(of: "POST /api/nodes/31/llm")?["privacy_level"])
+    }
+}
+
+/// The share step, the banner and "Shared with you" drawn in a window, light and
+/// dark, into `TEST_RUNNER_LOORE_SNAPSHOT_DIR` (for a look; nothing is compared).
+/// Skipped without it, as `PlusButtonRenderingTests`.
+@MainActor
+final class CirclesRenderingTests: StubbedAppTestCase {
+    private var dir: URL!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        guard let path = ProcessInfo.processInfo.environment["LOORE_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("set TEST_RUNNER_LOORE_SNAPSHOT_DIR to draw the Circles screens")
+        }
+        dir = URL(fileURLWithPath: path)
+        let user = try decode(CurrentUser.self, CirclesFormTests.circlesUserJSON)
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: user)
+        let circles = String(data: try fixture("circles.json"), encoding: .utf8) ?? "{}"
+        StubURLProtocol.install { request in
+            switch request.url?.path(percentEncoded: true) ?? "" {
+            case "/api/circles": return .json(200, circles)
+            case "/api/circles/audience-preview": return .json(200, #"{"readers":["anna","ben"]}"#)
+            case "/api/circles/shared-with-me": return .json(200, """
+                {"people":[{"username":"anna","entries":[
+                   {"id":5,"title":"@anna and @seowriter","preview":"What @anna read","created_at":"2025-10-28T09:00:00Z","by_loore":true},
+                   {"id":6,"title":"Leaving in March","preview":"I told the team today.","created_at":"2025-10-27T09:00:00Z"}]},
+                 {"username":null,"entries":[{"id":8,"title":"@seowriter and @dana","preview":"","created_at":"2025-10-20T09:00:00Z","by_loore":true}]}],
+                 "hidden":[]}
+                """)
+            default: return .json(404, #"{"error":"not found"}"#)
+            }
+        }
+    }
+
+    private func draw(_ name: String, _ page: AnyView, typeSize: DynamicTypeSize = .large) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.frame = scene.screen.bounds
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(
+                rootView: page.environment(app).environment(\.dynamicTypeSize, typeSize))
+            window.makeKeyAndVisible()
+            RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            window.isHidden = true
+            try image.pngData()?.write(to: dir.appendingPathComponent("\(name)-\(scheme == .dark ? "dark" : "light").png"))
+        }
+    }
+
+    func testTheShareStepTheBannerAndTheList() throws {
+        let share = CircleAudienceState(api: app.api)
+        share.seed(circleIds: [3], usernames: [], readsOnlyThread: true)
+        share.offerSharePath()
+        func selector(_ audience: CircleAudienceState, privacy: PrivacyLevel, writtenWith: String? = nil) -> AnyView {
+            AnyView(ScrollView {
+                PrivacySelectorView(privacy: .constant(privacy), aiUsage: .constant(.chat), audience: audience,
+                                    writtenWith: writtenWith)
+                    .padding(20)
+            }
+            .loorePageBackground())
+        }
+        try draw("circles-share", selector(share, privacy: .circles))
+        try draw("circles-share-ax3", selector(share, privacy: .circles), typeSize: .accessibility3)
+        try draw("circles-written-with", selector(
+            share, privacy: .public,
+            writtenWith: "Loore wrote this with your profile and one of your private entries in view."))
+        let opened = NodeAudience(entryId: 50, author: "", isAuthor: false, readers: ["anna", "seowriter"],
+                                  readsOnlyThread: true, byLoore: true, other: "anna")
+        try draw("circles-banner", AnyView(VStack(alignment: .leading, spacing: 16) {
+            SharedEntryBanner(audience: opened, onLeave: {})
+            NodeFooterView(username: "loore-introductions", createdAt: Date(timeIntervalSince1970: 1_794_000_000),
+                           childCount: 1, byLoore: true) {
+                CircleReadersButton(audience: opened, me: "seowriter")
+            }
+            Spacer()
+        }
+        .padding(20)
+        .loorePageBackground()))
+        try draw("circles-shared-with-you", AnyView(NavigationStack { SharedWithYouView() }))
     }
 }

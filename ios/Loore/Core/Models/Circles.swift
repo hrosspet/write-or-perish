@@ -113,6 +113,7 @@ struct AudiencePreview: Decodable, Sendable {
 struct NodeAudience: Decodable, Hashable, Sendable {
     /// The shared entry the thread's audience belongs to.
     var entryId: Int
+    /// "" in a thread Loore opened for two people: it belongs to neither.
     var author: String
     var isAuthor: Bool
     var readers: [String]
@@ -135,9 +136,18 @@ struct NodeAudience: Decodable, Hashable, Sendable {
     /// The prompt the key covers is an older version of Loore's own default:
     /// the dialog says so (Peter, 2026-11-12). False on an older server.
     var aiReadsOlderDefault: Bool
+    /// "Loore reads only this thread": every AI reply in the thread is
+    /// written from the thread alone, whoever asks for it.
+    var readsOnlyThread: Bool
+    /// Loore opened the thread for the viewer and one other person, `other`
+    /// (nil once that account is deleted).
+    var byLoore: Bool
+    var other: String?
 
     enum CodingKeys: String, CodingKey {
-        case author, readers, usernames
+        case author, readers, usernames, other
+        case readsOnlyThread = "reads_only_thread"
+        case byLoore = "by_loore"
         case aiReads = "ai_reads"
         case aiReadsKey = "ai_reads_key"
         case aiReadsOlderDefault = "ai_reads_older_default"
@@ -150,7 +160,11 @@ struct NodeAudience: Decodable, Hashable, Sendable {
 
     init(entryId: Int, author: String, isAuthor: Bool, readers: [String], isEntry: Bool = true,
          entryAIUsage: AIUsage = .chat, circleIds: [Int]? = nil, usernames: [String]? = nil,
-         aiReads: [String] = [], aiReadsKey: String = "", aiReadsOlderDefault: Bool = false) {
+         aiReads: [String] = [], aiReadsKey: String = "", aiReadsOlderDefault: Bool = false,
+         readsOnlyThread: Bool = false, byLoore: Bool = false, other: String? = nil) {
+        self.readsOnlyThread = readsOnlyThread
+        self.byLoore = byLoore
+        self.other = other
         self.entryId = entryId
         self.author = author
         self.isAuthor = isAuthor
@@ -177,6 +191,9 @@ struct NodeAudience: Decodable, Hashable, Sendable {
         aiReads = c.tolerant(.aiReads, default: [])
         aiReadsKey = c.tolerant(.aiReadsKey, default: "")
         aiReadsOlderDefault = c.tolerant(.aiReadsOlderDefault, default: false)
+        readsOnlyThread = c.tolerant(.readsOnlyThread, default: false)
+        byLoore = c.tolerant(.byLoore, default: false)
+        other = c.tolerant(.other)
     }
 }
 
@@ -227,6 +244,9 @@ struct NodeAudienceAnswer: Decodable, Sendable {
     /// can play it, also after the text is edited, and the share step says so
     /// (Peter, 2026-11-23: "keep & say so").
     var hasRecording: Bool
+    /// For the owner of an AI reply: what Loore wrote it with that the people
+    /// it is shared with cannot read, in one sentence. nil for any other node.
+    var writtenWith: String?
 
     struct ThreadPath: Decodable, Hashable, Sendable {
         var count: Int
@@ -246,6 +266,7 @@ struct NodeAudienceAnswer: Decodable, Sendable {
         case threadAudience = "thread_audience"
         case threadPath = "thread_path"
         case hasRecording = "has_recording"
+        case writtenWith = "written_with"
     }
 
     init(from decoder: Decoder) throws {
@@ -254,6 +275,7 @@ struct NodeAudienceAnswer: Decodable, Sendable {
         threadAudience = c.tolerant(.threadAudience)
         threadPath = c.tolerant(.threadPath)
         hasRecording = c.tolerant(.hasRecording, default: false)
+        writtenWith = c.tolerant(.writtenWith)
     }
 }
 
@@ -261,9 +283,15 @@ struct NodeAudienceAnswer: Decodable, Sendable {
 /// first, grouped by person. Nothing in it counts or tracks reading.
 struct SharedWithMe: Decodable, Sendable {
     struct Person: Decodable, Identifiable, Hashable, Sendable {
+        /// "" for a thread Loore opened with somebody whose account is gone.
         var username: String
         var entries: [Entry]
         var id: String { username }
+        /// The name over the entries.
+        var heading: String { username.isEmpty ? "Loore" : CirclesWording.at(username) }
+        /// "Stop showing …": a thread Loore opened for the two is left in the
+        /// thread, so there has to be an entry of the person's own.
+        var canStopShowing: Bool { entries.contains { !$0.byLoore } }
 
         enum CodingKeys: String, CodingKey { case username, entries }
 
@@ -286,22 +314,26 @@ struct SharedWithMe: Decodable, Sendable {
         var createdAt: Date?
         var lastReplyBy: String?
         var lastReplyByMe: Bool
+        /// Loore opened the thread for the viewer and the person it stands under.
+        var byLoore: Bool
 
         enum CodingKeys: String, CodingKey {
             case id, title, preview
             case createdAt = "created_at"
             case lastReplyBy = "last_reply_by"
             case lastReplyByMe = "last_reply_by_me"
+            case byLoore = "by_loore"
         }
 
         init(id: Int, title: String, preview: String = "", createdAt: Date? = nil, lastReplyBy: String? = nil,
-             lastReplyByMe: Bool = false) {
+             lastReplyByMe: Bool = false, byLoore: Bool = false) {
             self.id = id
             self.title = title
             self.preview = preview
             self.createdAt = createdAt
             self.lastReplyBy = lastReplyBy
             self.lastReplyByMe = lastReplyByMe
+            self.byLoore = byLoore
         }
 
         init(from decoder: Decoder) throws {
@@ -312,6 +344,7 @@ struct SharedWithMe: Decodable, Sendable {
             createdAt = c.tolerant(.createdAt)
             lastReplyBy = c.tolerant(.lastReplyBy)
             lastReplyByMe = c.tolerant(.lastReplyByMe, default: false)
+            byLoore = c.tolerant(.byLoore, default: false)
         }
     }
 
@@ -357,20 +390,36 @@ struct SharedWithMe: Decodable, Sendable {
 /// them with it (the entry left included). How many circles that is stays the
 /// author's: only she sees her circles.
 struct CircleLeavePlan: Decodable, Equatable, Sendable {
+    /// "" in a thread Loore opened for two people.
     var author: String
     var closes: Int
+    /// Loore opened the thread for the viewer and `other` (nil once that
+    /// account is deleted). `last`: nobody else reads it any more, so it is
+    /// deleted when the viewer leaves.
+    var byLoore: Bool
+    var other: String?
+    var last: Bool
 
-    enum CodingKeys: String, CodingKey { case author, closes }
+    enum CodingKeys: String, CodingKey {
+        case author, closes, other, last
+        case byLoore = "by_loore"
+    }
 
-    init(author: String, closes: Int) {
+    init(author: String, closes: Int, byLoore: Bool = false, other: String? = nil, last: Bool = false) {
         self.author = author
         self.closes = closes
+        self.byLoore = byLoore
+        self.other = other
+        self.last = last
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         author = c.tolerant(.author, default: "")
         closes = c.tolerant(.closes, default: 0)
+        byLoore = c.tolerant(.byLoore, default: false)
+        other = c.tolerant(.other)
+        last = c.tolerant(.last, default: false)
     }
 }
 

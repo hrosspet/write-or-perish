@@ -226,6 +226,13 @@ struct CircleReadersButton: View {
                         .font(LooreFont.sans(14, .light))
                         .foregroundStyle(LooreColor.textPrimary)
                 }
+                if audience.readsOnlyThread {
+                    Text(CirclesWording.readsOnlyThread)
+                        .font(LooreFont.sans(12.8, .light))
+                        .foregroundStyle(LooreColor.textSecondary)
+                        .padding(.top, 2)
+                        .accessibilityIdentifier("thread.readersList.threadOnly")
+                }
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 14)

@@ -1,7 +1,6 @@
 // "Loore reads only this thread": the tick beside "Who can read this",
 // what it sends, and what an AI reply was written with at the moment it
-// is shared. And: with Circles on, "Who can read this" is part of
-// editing an entry also without Craft mode.
+// is shared.
 let mockUser;
 jest.mock('../contexts/UserContext', () => ({
   useUser: () => ({ user: mockUser }),
@@ -95,6 +94,14 @@ test('the tick is off, says what it does, and is sent when set', async () => {
   });
 });
 
+// The tick is the thread's: it asks nothing about the replies.
+test('setting it on an entry with replies does not ask about them', async () => {
+  const ref = renderEdit({ hasChildren: true });
+  fireEvent.click(await tick());
+  expect(await save(ref)).toMatchObject({ circle_reads_only_thread: true });
+  expect(screen.queryByText('Apply to replies too?')).toBeNull();
+});
+
 test('the saved tick is shown, and taking it away is sent', async () => {
   answer.audience.reads_only_thread = true;
   const ref = renderEdit();
@@ -110,24 +117,9 @@ test('an entry that never had it sends nothing about it', async () => {
   expect(await save(ref)).not.toHaveProperty('circle_reads_only_thread');
 });
 
-test('without Craft mode an entry can be shared where it is edited', async () => {
-  answer.audience = null;
-  renderEdit({ initialPrivacyLevel: 'private', hidePowerFeatures: true });
-  expect(await screen.findByText('Who can read this')).toBeInTheDocument();
-  expect(screen.queryByText('AI Usage')).toBeNull();
-});
-
-test('without Craft mode and without Circles the form is as it was', async () => {
-  mockUser.circles_enabled = false;
-  renderEdit({ initialPrivacyLevel: 'private', hidePowerFeatures: true });
-  await act(async () => {});
-  expect(screen.queryByText('Who can read this')).toBeNull();
-  expect(screen.queryByText('AI Usage')).toBeNull();
-});
-
 test('an AI reply says what it was written with once others are to read it', async () => {
   answer = { audience: null, thread_path: null, written_with: STATEMENT };
-  renderEdit({ aiReply: true, initialPrivacyLevel: 'private', hidePowerFeatures: true });
+  renderEdit({ aiReply: true, initialPrivacyLevel: 'private' });
   const circles = await screen.findByRole('button', { name: 'Circles' });
   expect(screen.queryByText(STATEMENT)).toBeNull();
   await act(async () => { fireEvent.click(circles); });

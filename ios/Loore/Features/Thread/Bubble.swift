@@ -412,11 +412,14 @@ struct NodeFooterView<Extras: View>: View {
         typeSize.isAccessibilitySize || !(llmLabel ?? "").isEmpty
     }
 
-    private var author: some View {
-        Button(action: openAuthor) {
-            Text(displayName).lineLimit(stacked ? 2 : 1)
+    @ViewBuilder private var author: some View {
+        let name = Text(displayName).lineLimit(stacked ? 2 : 1)
+        if NodeFooterText.linksToAuthor(username: username, byLoore: byLoore, humanOwnerUsername: humanOwnerUsername) {
+            Button(action: openAuthor) { name }
+                .buttonStyle(.plain)
+        } else {
+            name
         }
-        .buttonStyle(.plain)
     }
 
     private func originText(_ origin: String) -> some View {
@@ -479,6 +482,14 @@ extension NodeFooterView where Extras == EmptyView {
 
 /// The footer's author text, apart from the view so it can be tested.
 enum NodeFooterText {
+    /// The entry Loore opened a thread of two with belongs to no person: a
+    /// name, and nobody's page to go to.
+    static func linksToAuthor(username: String, byLoore: Bool, humanOwnerUsername: String?) -> Bool {
+        guard byLoore else { return true }
+        guard let human = humanOwnerUsername, !human.isEmpty else { return false }
+        return human != username
+    }
+
     /// The author's name; for an AI reply the server's label when it sends one
     /// (a shared thread: "<model name> via @<requester>"), else the model id,
     /// with "· via human" on public nodes. A message Loore prepared (`by_loore`)
