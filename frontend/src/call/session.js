@@ -16,7 +16,7 @@ import {
 import { createTiming } from './timing';
 import { createTranscriber } from './transcriber';
 import {
-  FRAME_MS, createGate, createLevelMeter, createVoiceDetector,
+  FRAME_MS, createGate, createLevelMeter, createToneMeter, createVoiceDetector,
 } from './voice';
 import { createWave } from './wave';
 
@@ -64,6 +64,7 @@ export function createSession({
   const detector = createVoiceDetector();
   const gate = createGate();
   const meter = createLevelMeter();
+  const toneOf = createToneMeter();
   const timing = createTiming({ showInConsole: craftMode });
 
   let over = false;
@@ -260,7 +261,7 @@ export function createSession({
     frames += 1;
     if (!muted) {
       detector.loore(player.isSounding());
-      const change = detector.push(meter(samples));
+      const change = detector.push(meter(samples), toneOf(samples));
       if (change) {
         wave.voice(change.voice, change.since + 40);
         dispatch({ type: change.voice ? 'sound' : 'silence', since: change.since });
