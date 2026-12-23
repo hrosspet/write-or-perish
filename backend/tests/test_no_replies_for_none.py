@@ -546,6 +546,19 @@ class TestVoiceAvailability:
             f"/api/voice/availability?parent={reply.id}").get_json()
         assert data == {"allowed": True, "ai_usage": "train"}
 
+    def test_ai_usage_is_named_for_the_users_own_node_only(self, app):
+        alice, bob = _user(), _user("bob")
+        entry = _node(alice, None, ai_usage="train")
+        entry.privacy_level = "public"
+        reply = _reply(entry, alice, ai_usage="train")
+        reply.privacy_level = "public"
+        _db.session.commit()
+        for node in (entry, reply):
+            url = f"/api/voice/availability?parent={node.id}"
+            assert _client(app, bob).get(url).get_json() == {"allowed": True}
+            assert _client(app, alice).get(url).get_json() == {
+                "allowed": True, "ai_usage": "train"}
+
     def test_a_node_the_user_cannot_see_is_404(self, app):
         alice = _user()
         bob = _user("bob")

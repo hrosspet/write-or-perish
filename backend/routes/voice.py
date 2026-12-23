@@ -423,16 +423,19 @@ def create_voice_session():
 @voice_bp.route("/availability", methods=["GET"])
 @login_required
 def voice_availability():
-    """Whether the Voice screen may record: ``{"allowed": true,
-    "ai_usage"}`` with the setting the next turn is saved with (the screen
-    says so before the recording), or
+    """Whether the Voice screen may record: ``{"allowed": true}``, with
+    ``ai_usage``, the setting the next turn is saved with, when the user
+    owns the node Voice continues (the screen says it before the
+    recording), or
     ``{"allowed": false, "code": "ai_usage_none", "scope", "error"}``,
     which the screen shows in place of the record button. The rule is
     the one streaming init and finalize apply (voice_turn_refusal).
     ``?parent=<node id>`` names the thread Voice continues; without it,
     the account's Default AI usage decides. A node the user cannot see
     answers 404, like one that does not exist."""
-    from backend.utils.privacy import can_user_see_node_or_tombstone
+    from backend.utils.privacy import (
+        can_user_see_node_or_tombstone, is_node_owner,
+    )
     parent = None
     raw = request.args.get("parent")
     if raw not in (None, ""):
@@ -447,9 +450,10 @@ def voice_availability():
     if refused is not None:
         return jsonify({"allowed": False, "code": refused.code,
                         "scope": refused.scope, "error": refused.message})
-    # As streaming init and finalize take it from the thread.
-    allowed = {"allowed": True,
-               "ai_usage": reply_ai_usage(parent, current_user)}
+    allowed = {"allowed": True}
+    if parent is None or is_node_owner(parent, current_user.id):
+        # As streaming init and finalize take it from the thread.
+        allowed["ai_usage"] = reply_ai_usage(parent, current_user)
     # A thread too long for another reply (#648): ``{"allowed": false,
     # "code": "thread_too_long", "error"}``, which the screen shows with
     # a way to start a new thread. Near it, ``thread_length: "notice"``.

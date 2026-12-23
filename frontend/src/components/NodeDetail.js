@@ -917,9 +917,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     // without a question about a text the person may never have opened:
     // the version it shows stays under Prompts. The server takes it only
     // when nothing else is left. One changed for this thread exists here
-    // alone, so it is asked about below.
+    // alone, so it is asked about below; the server refuses "unchanged" for
+    // one that was changed since this page was read.
     if (instructionsAsLine(threadRoot) && !isChangedInstructions(threadRoot)) {
-      performDelete(targetId, withDescendants, true);
+      performDelete(targetId, withDescendants, 'unchanged');
       return;
     }
     api
@@ -1023,9 +1024,17 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         leaveThread(node);
         return undefined;
       }, (err) => {
-        // The entry is still there, and so is the page.
-        console.error(err);
-        addToast(DELETE_FAILED, 8000);
+        // Nothing was deleted, and the page stays.
+        const failed = (e) => {
+          console.error(e);
+          addToast(DELETE_FAILED, 8000);
+        };
+        if (err.response?.data?.code !== 'instructions_changed') return failed(err);
+        // The page reads what the instructions are now and asks about them.
+        return api.get(`/nodes/${id}`).then((r) => {
+          setNode(r.data);
+          setPendingPromptDelete({ targetId, withDescendants });
+        }, failed);
       })
       .catch((err) => {
         // Deleted, but the thread around it could not be read again.
