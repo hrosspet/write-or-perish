@@ -264,6 +264,9 @@ const Bubble = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          // With "Public" in it a phone's card has no room for the tag
+          // beside the footer: it goes below.
+          ...(ownPublic && { flexWrap: "wrap", rowGap: "6px" }),
         }}>
           {footer || (
             <NodeFooter
