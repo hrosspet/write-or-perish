@@ -45,6 +45,20 @@ def test_one_line_until_the_thread_is_opened(app):
     assert UserNotification.query.count() == 0
 
 
+def test_a_message_the_page_does_not_show_stays_news(app):
+    """Anna answers the first text while Ben writes under it: the page of
+    her answer doesn't show his, so Home still says it."""
+    entry = _open()
+    asked = _write(app, "ben", entry)
+    _get(app, "anna", asked)
+    late = _write(app, "ben", asked)
+    hers = _write(app, "anna", asked)
+    assert _get(app, "anna", hers).status_code == 200
+    assert _line(app, "anna")["node_id"] == late
+    assert _get(app, "anna", late).status_code == 200
+    assert _line(app, "anna") is None
+
+
 def test_an_answer_is_news_when_it_is_shared_not_before(app):
     entry = _open()
     asked = _write(app, "ben", entry)

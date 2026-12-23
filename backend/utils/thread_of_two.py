@@ -167,19 +167,20 @@ def line_on_home(user_id):
     return None
 
 
-def mark_opened(node, user_id):
-    """*user_id* has a page of the thread *node* is in on the screen: what
-    the other wrote there until now is no news on Home any more. Commits
-    when something changed; a no-op for every other node."""
+def mark_opened(node, user_id, shown_ids):
+    """*user_id* has the page of *node* on the screen, with the entries
+    *shown_ids*: what the other wrote among them is no news on Home any
+    more. An entry in another branch, which this page doesn't show, still
+    is. Commits when something changed; a no-op outside a thread of two."""
     if node.audience_root_id is None:
         return
     row = _reads_as(node.audience_root_id, user_id)
     if row is None:
         return
-    there = {i for i, _, _ in _written_by_the_other(
-        [row.node_id], user_id)}
-    if there - _seen(row):
-        row.seen_ids = json.dumps(sorted(there | _seen(row)))
+    shown = {i for i, _, _ in _written_by_the_other(
+        [row.node_id], user_id)} & set(shown_ids)
+    if shown - _seen(row):
+        row.seen_ids = json.dumps(sorted(shown | _seen(row)))
         db.session.commit()
 
 
