@@ -121,17 +121,20 @@ SENTENCE_ENDS = ".!?।؟۔"
 # The full-width marks end a sentence or a clause without a space after.
 WIDE_SENTENCE_ENDS = "。！？｡"
 WIDE_CLAUSE_ENDS = "，、；："
-_WIDE_CLOSING = "」』”’）】》〉" + WIDE_SENTENCE_ENDS
+WIDE_CLOSING = "」』”’）】》〉" + WIDE_SENTENCE_ENDS
+# How many of these may stay with a sentence that ends right at a limit:
+# they take no time to say. A longer row of them is cut at the limit.
+CLOSING_ROOM = 4
 
 
-def past_wide_end(text, i):
+def past_wide_end(text, i, most):
     """The index just past the sentence that ends with the full-width mark
-    at *i*, its closing quotation marks and brackets included; 0 when
-    there is no such mark at *i*."""
+    at *i*, its closing quotation marks and brackets included, as far as
+    *most*; 0 when there is no such mark at *i*."""
     if text[i] not in WIDE_SENTENCE_ENDS:
         return 0
     i += 1
-    while i < len(text) and text[i] in _WIDE_CLOSING:
+    while i < min(most, len(text)) and text[i] in WIDE_CLOSING:
         i += 1
     return i
 
@@ -146,8 +149,8 @@ def clause_or_space(text, max_chars, spaces=" "):
     best = max(chunk.rfind(mark) for mark in spaces) + 1
     if not UNSPACED.search(chunk):
         return best
-    sentence = max(chunk.rfind(mark) + 1 for mark in WIDE_SENTENCE_ENDS)
-    if sentence >= max_chars / 2:
-        return sentence
+    sentence = max(chunk.rfind(mark) for mark in WIDE_SENTENCE_ENDS)
+    if sentence + 1 >= max_chars / 2:
+        return past_wide_end(text, sentence, max_chars + CLOSING_ROOM)
     best = max([best] + [chunk.rfind(m) + 1 for m in WIDE_CLAUSE_ENDS])
     return best if best >= max_chars / 2 else 0

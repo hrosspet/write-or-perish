@@ -288,7 +288,7 @@ PAUSE_SECS = 1.2
 
 
 def _pause_seconds(text):
-    pauses = len(_PAUSE.findall(text or ""))
+    pauses = len(_PAUSE.findall((text or "").strip()))
     return max(pauses - speakable_chars(text) / LETTERS_PER_PAUSE,
                0) * PAUSE_SECS
 

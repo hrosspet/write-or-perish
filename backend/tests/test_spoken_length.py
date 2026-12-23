@@ -246,6 +246,35 @@ def test_a_closing_mark_stays_with_its_sentence():
     assert ap._split_at_sentence(text, 10) == text.index("然")
 
 
+def test_the_first_part_keeps_its_closing_mark_too():
+    """A first part that would be under 80 characters, as most Chinese
+    ones, is cut by _split_at_word."""
+    text = "他说：「水在上涨，水在上涨，真的。」然后他走了，走得很远很远很远。"
+    end = text.index("」") + 1
+    for room in range(end - 1, end + 5):
+        assert ap._split_at_word(text, room) == end
+
+
+@pytest.mark.parametrize("text", [
+    "水。" + "。" * 9000 + "水" * 50, "好！" + "！" * 9000,
+    ("水" * 60 + "。" + "」" * 6000) * 2 + "水",
+    "a" * 4095 + "。」」" + "b" * 50],
+    ids=["full stops", "exclamation marks", "brackets", "at the limit"])
+def test_a_row_of_closing_marks_never_makes_a_part_too_long(text):
+    """The Speech API refuses a part of more than 4,096 characters."""
+    planner = ChunkPlanner()
+    planner.add([("text", text)])
+    planner.close()
+    streamed = []
+    while not planner.done:
+        streamed.append(planner.take(ap.TTS_MAX_CHARS).text)
+    for parts in (streamed, ap.chunk_text(text, ap.TTS_MAX_CHARS),
+                  [c for c, _t, _s in ap.section_aware_chunk_text(
+                      text, rates=RATES)]):
+        assert max(len(p) for p in parts) <= ap.TTS_MAX_CHARS
+        assert "".join(parts) == text
+
+
 def test_a_sentence_too_long_is_cut_at_a_comma_not_at_a_far_space():
     text = "Loore 里" + "水" * 30 + "，" + "河" * 40
     assert ap._split_at_sentence(text, 50) == text.index("，") + 1
@@ -281,4 +310,10 @@ def test_the_time_grows_with_the_text():
     ap.section_aware_chunk_text("水" * 40000, rates=RATES)
     rs.duration_bounds("1 000" * 8000, SETTINGS)
     rs.duration_bounds("。" * 40000, SETTINGS)
+    rs.duration_bounds("\n" * 40000, SETTINGS)
+    # A streamed row of full stops, looked at after every few characters.
+    planner = ChunkPlanner()
+    for _ in range(4000):
+        planner.add([("text", "。。。")])
+        planner.take(4096, jit=True, min_chars=80)
     assert time.perf_counter() - started < 5.0

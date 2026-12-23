@@ -14,7 +14,8 @@ from flask import current_app
 
 from backend.utils.recording_limits import MAX_UPLOAD_TRANSCRIBED_SECONDS
 from backend.utils.spoken_length import (
-    SENTENCE_ENDS, clause_or_space, past_wide_end, reach, spoken_length)
+    CLOSING_ROOM, SENTENCE_ENDS, clause_or_space, past_wide_end, reach,
+    spoken_length)
 from backend.utils.webm_utils import AUDIO_INPUT_FORMATS, INPUT_FORMAT_ARGS
 
 # OpenAI API limits
@@ -199,18 +200,21 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
     end-of-string, or for the full-width marks of Chinese and Japanese,
     which no space follows. Always finds a sentence boundary — only falls
     back to max_chars if the entire text within the limit is a single
-    sentence (no sentence boundary found at all).
+    sentence (no sentence boundary found at all). Up to CLOSING_ROOM
+    closing marks beyond max_chars stay with their sentence, but nothing
+    goes beyond the engine's own limit, TTS_MAX_CHARS.
     """
     if len(text) <= max_chars:
         return len(text)
 
     chunk = text[:max_chars]
+    most = max(max_chars, min(max_chars + CLOSING_ROOM, TTS_MAX_CHARS))
 
     # Find the last sentence boundary: punctuation followed by space or newline
     # Search from the end backwards for the best split point
     best = -1
     for i in range(len(chunk) - 1, 0, -1):
-        best = past_wide_end(text, i)
+        best = past_wide_end(text, i, most)
         if best:
             return best
         if chunk[i] in SENTENCE_ENDS and (i + 1 >= len(chunk) or chunk[i + 1] in ' \n\r\t'):

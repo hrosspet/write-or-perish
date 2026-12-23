@@ -28,7 +28,7 @@ from backend.utils.audio_processing import (
     MIN_FIRST_CHUNK_CHARS, TTS_AUDIO_SECS_PER_CHAR, TTS_CHUNK_OVERHEAD_SECS,
     TTS_GEN_CHARS_PER_SEC, TTS_MAX_CHARS, _split_at_sentence, _split_at_word)
 from backend.utils.spoken_length import (
-    SENTENCE_ENDS, past_wide_end, reach, spoken_length)
+    SENTENCE_ENDS, WIDE_CLOSING, past_wide_end, reach, spoken_length)
 from backend.utils.spoken_links import LinkSpeaker
 from backend.utils.timefmt import _EDGE_STAMP_RE
 
@@ -351,9 +351,13 @@ def _last_confirmed_boundary(text):
     """Index just past the last sentence end (.!? + whitespace, or a
     full-width mark, as _split_at_sentence) that released text follows,
     or 0."""
-    for i in range(len(text) - 2, -1, -1):
-        end = past_wide_end(text, i)
-        if end and text[end:].strip():
+    # A row of full-width marks at the end can still go on: nothing there
+    # is confirmed, and looking at each of them would take the row's length
+    # squared.
+    decided = len(text.rstrip().rstrip(WIDE_CLOSING))
+    for i in range(min(decided, len(text) - 1) - 1, -1, -1):
+        end = past_wide_end(text, i, len(text))
+        if end:
             return end
         if text[i] in SENTENCE_ENDS and text[i + 1] in " \n\r\t":
             end = i + 1
