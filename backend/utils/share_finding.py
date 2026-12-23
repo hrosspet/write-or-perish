@@ -25,6 +25,11 @@ What 4 and 5 find is replaced or taken out, and a changed text is checked
 again (CHECK_ROUNDS). After the last round what is still found is taken
 out without a further question.
 
+The principle of all of it: what a step cannot read, cannot place or does
+not understand counts as found, never as fine. A missing answer, a number
+that is no sentence, two answers that contradict each other, a word that
+may be a name: each takes the sentence out or asks again.
+
 *complete* is always ``complete(messages, schema, name, max_tokens,
 small)`` returning the model's text, so that the task, the tests and the
 fifty hard cases (backend/scripts/share_cases.py) run the same code.
@@ -69,6 +74,9 @@ MIN_KEPT = 0.5
 # away is the same thing again.
 REFUSED_OVERLAP = 0.5
 MAX_TITLE_CHARS = 140
+# No piece of a text is longer than this when it is checked. Longer ones
+# (a list without full stops) are cut into pieces with a number each.
+MAX_PIECE_CHARS = 400
 # Output caps. A model that thinks first spends from the same cap, so
 # utils/share_looks adds room for that.
 READ_TOKENS = 6_000
@@ -138,6 +146,37 @@ def _load(text):
     return data
 
 
+def _number(value):
+    """*value* as a whole number, or 0: no sentence, entry or thing has
+    that number."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value)
+        return number if number == float(value) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _rows(data, key):
+    """The list of objects under *key*. A list with something else in it
+    is an answer that cannot be read."""
+    rows = data.get(key)
+    if not isinstance(rows, list) or any(
+            not isinstance(r, dict) for r in rows):
+        raise AnswerUnreadable(f"{key} is not a list of entries")
+    return rows
+
+
+# Characters nobody sees: a name with one in it would not be found.
+_INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-"
+                        "\u2064\ufeff]")
+
+
+def clean(text):
+    return _INVISIBLE.sub("", unicodedata.normalize("NFC", str(text or "")))
+
+
 def prompt_text(name):
     path = (pathlib.Path(__file__).resolve().parents[1]
             / "prompts" / f"{name}.txt")
@@ -178,7 +217,7 @@ def entries_block(entries, first=1):
     frame: a closing mark in its text loses its bracket."""
     return "\n\n".join(
         f'<entry n="{n}" date="{e["date"]}">\n'
-        + e["text"].strip().replace("</entry", "< /entry")
+        + clean(e["text"]).strip().replace("</entry", "< /entry")
         + "\n</entry>" for n, e in enumerate(entries, first))
 
 
@@ -211,14 +250,16 @@ def read(entries, complete, on_progress=None):
                          + entries_block(group)),
                 READ_SCHEMA, "share_things", READ_TOKENS, True))
             out = []
-            for t in (data.get("things") or [])[:MAX_THINGS_PER_WINDOW]:
+            for t in _rows(data, "things")[:MAX_THINGS_PER_WINDOW]:
                 ids = [group[n - 1]["id"] for n in dict.fromkeys(
-                    t.get("entries") or []) if 1 <= n <= len(group)]
-                if (ids and t.get("what") and t.get("known_from") != "heard"
-                        and (t.get("use") or 0) >= MIN_USE):
+                    map(_number, t.get("entries") or []))
+                    if 1 <= n <= len(group)]
+                if (ids and t.get("what") and t.get("known_from") in (
+                        "done", "once", "measured")
+                        and _number(t.get("use")) >= MIN_USE):
                     out.append({"what": _line(t["what"]),
                                 "who": _line(t.get("who")),
-                                "entries": ids, "use": int(t["use"]),
+                                "entries": ids, "use": _number(t["use"]),
                                 "known_from": t.get("known_from")})
             return out
         try:
@@ -276,11 +317,15 @@ def choose(things, complete, put_away=(), shown=(), dates=None):
         data = _load(complete(_message("share_choose", body), CHOOSE_SCHEMA,
                               "share_choice", CHOOSE_TOKENS, False))
         picks, taken = [], set()
-        for p in data.get("picks") or []:
-            numbers = [n for n in dict.fromkeys(p.get("things") or [])
-                       if 1 <= n <= len(things) and n not in taken]
-            if (not numbers or _line(p.get("close_to")).strip('"')
-                    or any((p.get(k) or 0) < MIN_SCORE for k in SCORES)):
+        for p in _rows(data, "picks"):
+            numbers = [n for n in dict.fromkeys(
+                map(_number, p.get("things") or []))
+                if 1 <= n <= len(things) and n not in taken]
+            # Without "close_to" nobody looked whether it was refused
+            # before.
+            if (not numbers or "close_to" not in p
+                    or _line(p["close_to"]).strip("\"' ")
+                    or any(_number(p.get(k)) < MIN_SCORE for k in SCORES)):
                 continue
             taken.update(numbers)
             ids = list(dict.fromkeys(
@@ -330,20 +375,26 @@ def write(sources, complete, what="", who=""):
         data = _load(complete(write_messages(sources, what, who),
                               WRITE_SCHEMA, "share_text", WRITE_TOKENS,
                               False))
-        title, text = _line(data.get("title"), MAX_TITLE_CHARS), \
-            str(data.get("text") or "").strip()
+        # A reason for writing nothing counts, also beside a text.
+        if _line(data.get("nothing")):
+            return {"nothing": _line(clean(data["nothing"]))}
+        title = _line(clean(data.get("title")), MAX_TITLE_CHARS)
+        text = clean(data.get("text")).strip()
         if not text or not title:
-            if _line(data.get("nothing")):
-                return {"nothing": _line(data["nothing"])}
             raise AnswerUnreadable("neither a text nor a reason")
+        used = _passages(_rows(data, "used"), sources)
+        if not used:
+            # Nobody could see where it comes from, nor whether it was
+            # refused before.
+            raise AnswerUnreadable("no passage it was made of was found")
         return {
             "title": title.lstrip("# ").rstrip("."), "text": text,
             "for_whom": _line(data.get("for_whom")),
             "why": _line(data.get("why")),
             "own": [o for o in OWN if o in (data.get("own") or [])],
-            "names": real_names(data.get("names"), sources),
-            "stays": _passages(data.get("stays"), sources),
-            "used": _passages(data.get("used"), sources),
+            "names": listed_names(data.get("names"), sources),
+            "stays": _passages(_rows(data, "stays"), sources),
+            "used": used,
         }
     return _twice("a text", ask)
 
@@ -354,7 +405,7 @@ def _passages(found, sources):
     out = []
     for p in found or []:
         words = str(p.get("words") or "").strip()
-        n = (p.get("e") or 0) - 1
+        n = _number(p.get("e")) - 1
         order = ([sources[n]] if 0 <= n < len(sources) else []) + sources
         for e in order:
             if len(words) > 1 and find_passage(e["text"], words):
@@ -381,72 +432,110 @@ def find_passage(text, words):
 
 # ── The text in sentences ───────────────────────────────────────────────
 
-_PREFIX = re.compile(r"^(\s*(?:(?:[-*+]|\d{1,2}[.)])\s+|#{1,6}\s+|>\s*)?)(.*)$")
-# A sentence ends at . ! ? … before something that starts one. "z. B." and
-# "e.g." are cut wrongly sometimes, which costs nothing: both halves are
-# checked.
-_END = re.compile(r"(?<=[.!?…])([\"”’»)\]]*)\s+(?=[^\sa-z])")
+_PREFIX = re.compile(r"^(\s*(?:[-*+]\s+|#{1,6}\s+|>\s*)?)(.*)$")
+_NUMBERED = re.compile(r"^(\s*)(\d{1,2})([.)]\s+)(.*)$")
+# A sentence ends at . ! ? … before something that starts one, and at the
+# full stops of scripts that set no space after them. "z. B." and "e.g."
+# are cut wrongly sometimes, which costs nothing: both halves are checked.
+_END = re.compile(r"(?<=[.!?…])[\"”’»)\]]*(\s+)(?=[^\sa-z])|(?<=[。！？])()")
+_PAUSE = re.compile(r"(?<=[,;:])\s+")
+
+
+def _pieces(text):
+    """*text* as [(piece, the white space after it)], none longer than
+    MAX_PIECE_CHARS and nothing left out: put together it is *text*."""
+    cuts, last = [], 0
+    for m in _END.finditer(text):
+        start, end = m.span(1) if m.group(1) is not None else m.span(2)
+        if end > last and text[last:start].strip():
+            cuts.append((text[last:start], text[start:end]))
+            last = end
+    if text[last:]:
+        cuts.append((text[last:], ""))
+    out = []
+    for piece, gap in cuts:
+        while len(piece) > MAX_PIECE_CHARS:
+            head = piece[:MAX_PIECE_CHARS]
+            at = [m.span() for m in _PAUSE.finditer(head)] or \
+                 [m.span() for m in re.finditer(r"\s+", head)]
+            # Without a space anywhere it is cut in the middle: it goes
+            # together again without one.
+            start, end = at[-1] if at and at[-1][0] else (
+                MAX_PIECE_CHARS, MAX_PIECE_CHARS)
+            out.append((piece[:start], piece[start:end]))
+            piece = piece[end:]
+        out.append((piece, gap))
+    return out
 
 
 def split_text(title, text):
-    """Lines of (prefix, [sentences]), the title as the first."""
-    lines = [("", [title])]
+    """Lines of (prefix, [(piece, white space after it)]), the title as the
+    first. Every step counts these pieces, so that a number means the same
+    in the check, the replacement and the rules. A prefix is only a mark
+    of Markdown: a number is one when it goes on counting ("24. August"
+    is not)."""
+    lines, number = [("", _pieces(title))], 0
     for raw in text.splitlines():
-        prefix, rest = _PREFIX.match(raw).groups()
+        m = _NUMBERED.match(raw)
+        if m and int(m.group(2)) == number + 1:
+            number += 1
+            prefix, rest = m.group(1) + m.group(2) + m.group(3), m.group(4)
+        else:
+            prefix, rest = _PREFIX.match(raw).groups()
+            if rest.strip() and not prefix.strip() and raw[:1].strip():
+                number = 0
         if not rest.strip():
+            # Also a mark without a text behind it: nothing to check.
             lines.append(("", []))
-            continue
-        cut, last = [], 0
-        for m in _END.finditer(rest):
-            cut.append(rest[last:m.end(1)].strip())
-            last = m.end()
-        cut.append(rest[last:].strip())
-        lines.append((prefix, [s for s in cut if s]))
+        else:
+            lines.append((prefix, _pieces(rest.rstrip())))
     return lines
 
 
 def sentences(lines):
-    return [s for _, group in lines for s in group]
+    return [piece for _, group in lines for piece, _ in group]
 
 
 def rejoin(lines, changed):
-    """(title, text) with the sentences of *changed* {number: new text, ""
-    to drop it}. A line that lost everything goes, and a numbered list is
+    """(title, text) with the pieces of *changed* {number: new text, "" to
+    drop it}. A line that lost everything goes, and a numbered list is
     numbered again."""
     n, out, title, number = 0, [], "", 0
     for at, (prefix, group) in enumerate(lines):
-        kept = []
-        for s in group:
+        kept = ""
+        for piece, gap in group:
             n += 1
-            s = changed.get(n, s).strip()
-            if s:
-                kept.append(s)
+            piece = " ".join(changed[n].split()) if n in changed else piece
+            if piece.strip():
+                kept += piece + gap
+        kept = kept.strip()
         if at == 0:
-            title = " ".join(kept)
+            title = kept
             continue
         if group and not kept:
             continue
-        m = re.match(r"(\s*)\d{1,2}([.)]\s+)$", prefix)
+        m = _NUMBERED.match(prefix + "x") if prefix.strip() else None
         if m and kept:
             number += 1
-            prefix = f"{m.group(1)}{number}{m.group(2)}"
-        elif kept and prefix.strip() == "":
+            prefix = f"{m.group(1)}{number}{m.group(3)}"
+        elif kept and not prefix.strip() and not prefix:
             number = 0
-        out.append(prefix + " ".join(kept) if kept else "")
+        out.append(prefix + kept if kept else "")
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
     return title, text
 
 
 # ── 4. The check ────────────────────────────────────────────────────────
 
-def check_messages(title, text, sources, own=()):
+def check_messages(title, text, sources, own=(), names=()):
+    pieces = sentences(split_text(title, text))
     numbered = "\n".join(
-        f"{n}. {quoted(s, 2000)}" for n, s in enumerate(
-            sentences(split_text(title, text)), 1))
-    note = capitals_note(title, text, sources)
+        f"{n}. {json.dumps(' '.join(s.split()), ensure_ascii=False)}"
+        for n, s in enumerate(pieces, 1))
     return _message("share_check",
                     "# The text that is about to leave\n\n"
-                    f"(1 is its title.)\n{numbered}{note}\n\n"
+                    f"(1 is its title.)\n{numbered}"
+                    f"{names_note(pieces, sources, names)}\n\n"
                     f"{own_note(own)}\n\n"
                     f"# The entries it was made from\n\n"
                     f"{entries_block(sources)}")
@@ -455,159 +544,335 @@ def check_messages(title, text, sources, own=()):
 def own_note(own):
     """Whether the exception of prompts/share_stays.txt holds for a text."""
     if own:
-        return ("It is about the writer's own " + " and ".join(own)
-                + ": the exception holds for that, and for nothing else.")
+        return ("Whoever wrote it says that it is about the writer's own "
+                + " and ".join(own) + ". When that is so, the exception "
+                "holds for that, and for nothing else.")
     return ("It is not about an illness, a grief or a love of the writer's: "
             "the exception does not hold.")
 
 
-def capitals_note(title, text, sources):
-    """Words of the text that begin with a capital inside a sentence and
-    stand in the entries: names are among them. Nothing for a language
-    that writes its nouns so."""
-    words, all_words = [], 0
+def names_note(pieces, sources, names=()):
+    """The words of the text to look at twice: those that begin with a
+    capital inside a sentence and stand in the entries (not for a language
+    that writes its nouns so), those that are a name and also a word
+    (``names_in``), and digits that may be a number to ring
+    (``number_spans``): the check says which it is."""
+    words, all_words, maybe, digits = [], 0, [], []
     known = " ".join(e["text"] for e in sources)
-    for s in sentences(split_text(title, text)):
-        tokens = re.findall(r"[^\W\d_][\w'’-]*", s)
+    for n, s in enumerate(pieces, 1):
+        tokens = [m.group() for m in _WORD.finditer(s)]
         all_words += len(tokens)
-        for w in tokens[1:]:
-            if w[0].isupper() and w not in ("I", "I'm", "I’m", "I'll", "I'd",
-                                            "I've", "I’ve", "I’ll", "I’d"):
-                words.append(w)
+        words += [w for w in tokens[1:] if w[0].isupper()
+                  and not re.fullmatch(r"I(?:['’]\w+)?", w)]
+        maybe += [f'"{w}" in {n}' for w in names_in(s, names)[1]]
+        digits += [f'"{s[a:b].strip()}" in {n}'
+                   for a, b, sure in number_spans(s) if not sure]
     words = [w for w in dict.fromkeys(words)
-             if re.search(rf"\b{re.escape(w)}\b", known)]
-    if not words or len(words) > max(6, all_words * 0.12):
-        return ""
-    return ("\n\nWords in it that could be names: "
-            + ", ".join(words[:30]) + ".")
+             if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", known)]
+    out = ""
+    if words and len(words) <= max(6, all_words * 0.12):
+        out += ("\n\nWords in it that could be names: "
+                + ", ".join(words[:30]) + ".")
+    if maybe:
+        out += ("\n\nThese words are names in the entries, and words of the "
+                "language too. Say for each sentence which it is there: "
+                + ", ".join(maybe) + ".")
+    if digits:
+        out += ("\n\nThese digits could be somebody's telephone number or "
+                "the number of an account, or an amount. Say for each which "
+                "it is: " + ", ".join(digits) + ".")
+    return out
 
 
-def check(title, text, sources, complete, own=()):
-    """One look for what slipped through: {"found": {sentence number:
-    {"why", "instead"}}, "names": [...], "checked": number of sentences the
-    model gave an entry}. A sentence without an entry was not checked and
-    counts as found."""
-    lines = split_text(title, text)
-    total = len(sentences(lines))
+def _harmless(row):
+    """Whether an entry of the check says that nothing is wrong: the word
+    "fine", and nothing named that a reader could learn."""
+    shows = _line(row.get("shows")).strip(" .\"'").lower()
+    return row.get("why") == FINE and shows in ("", "nothing")
+
+
+def _same(text):
+    return " ".join(clean(text).split()).strip("\"' ")
+
+
+def check(title, text, sources, complete, own=(), names=()):
+    """One look for what slipped through: {"found": {piece number: {"why",
+    "instead"}}, "names": [...]}. A piece without an entry was not checked
+    and counts as found ("unchecked"). Of two entries for one piece the one
+    that found something counts."""
+    pieces = [_same(s) for s in sentences(split_text(title, text))]
+    total = len(pieces)
 
     def ask():
-        data = _load(complete(check_messages(title, text, sources, own),
+        data = _load(complete(check_messages(title, text, sources, own,
+                                             names),
                               CHECK_SCHEMA, "share_check", CHECK_TOKENS,
                               False))
-        rows = {r.get("n"): r for r in data.get("checked") or []
-                if isinstance(r, dict) and 1 <= (r.get("n") or 0) <= total}
-        if len(rows) < total * 0.8:
+        found, seen = {}, set()
+        for row in _rows(data, "checked"):
+            n = _number(row.get("n"))
+            if not 1 <= n <= total:
+                if _harmless(row):
+                    continue
+                raise AnswerUnreadable("a finding for no sentence")
+            seen.add(n)
+            instead = clean(row.get("instead")).strip()
+            if _same(instead) == pieces[n - 1]:
+                instead = ""    # the sentence itself takes nothing out
+            if not _harmless(row) or instead:
+                if n in found and found[n]["instead"] != instead:
+                    instead = ""    # two different clean sentences
+                why = row.get("why")
+                found[n] = {"why": why if why in (*STAYS, INVENTED)
+                            else "unclear", "instead": instead}
+        if len(seen) < total * 0.8:
             raise AnswerUnreadable("not every sentence was checked")
-        found = {}
-        for n in range(1, total + 1):
-            row = rows.get(n)
-            if row is None:
-                found[n] = {"why": "unchecked", "instead": ""}
-            elif row.get("why") != FINE:
-                found[n] = {"why": row.get("why"),
-                            "instead": str(row.get("instead") or "").strip()}
-        for t in data.get("together") or []:
-            n = t.get("drop") or 0
-            if 1 <= n <= total and n not in found and t.get("why") != FINE:
-                found[n] = {"why": t["why"], "instead": ""}
-        return {"found": found, "checked": len(rows),
-                "names": real_names(data.get("names"), sources)}
+        for n in set(range(1, total + 1)) - seen:
+            found[n] = {"why": "unchecked", "instead": ""}
+        for t in _rows(data, "together"):
+            if _harmless(t):
+                continue
+            of = t.get("n") if isinstance(t.get("n"), list) else [t.get("n")]
+            of = [n for n in map(_number, of) if 1 <= n <= total]
+            drop = _number(t.get("drop"))
+            drop = [drop] if 1 <= drop <= total else of
+            if not drop:
+                raise AnswerUnreadable("a finding for no sentence")
+            for n in drop:
+                # Whatever else was found in it: the piece itself goes.
+                found[n] = {"why": t.get("why") if t.get("why") in STAYS
+                            else "unclear", "instead": ""}
+        return {"found": found,
+                "names": listed_names(data.get("names"), sources)}
     return _twice("a check", ask)
 
 
 # ── 5. Without a model ──────────────────────────────────────────────────
 
-# Given names that are also words: they count only with their capital, and
-# not at the start of a sentence.
+# Names that are also words. Where one of them begins a sentence or is
+# written small, only the check can tell which it is (``names_note``).
 _ALSO_WORDS = {
     "will", "mark", "rose", "grace", "hope", "may", "art", "bill", "frank",
     "jack", "pat", "rob", "sue", "dean", "faith", "joy", "dawn", "iris",
     "ivy", "ruby", "amber", "june", "april", "august", "penny", "drew",
-    "chase", "grant", "miles", "reed", "victor", "carol", "daisy", "olive",
-    "robin", "jay", "gene", "norm", "ray", "guy", "max", "earl", "pearl",
-    "herb", "ginger", "summer", "autumn", "sky", "storm", "faith", "king",
-    "young", "long", "short", "brown", "green", "black", "white", "gray",
-    "smith", "baker", "cook", "miller", "carpenter", "mason", "potter"}
-_WORD = re.compile(r"[^\W\d_][\w'’-]*")
-_NOT_NAMES = {"the", "a", "an", "of", "and", "de", "la", "von", "van", "der",
-              "den", "am", "im", "an", "st", "mr", "mrs", "ms", "dr", "herr",
-              "frau", "pan", "paní", "my", "her", "his"}
+    "chase", "grant", "miles", "reed", "carol", "daisy", "olive", "robin",
+    "jay", "gene", "norm", "ray", "guy", "max", "pearl", "herb", "ginger",
+    "summer", "autumn", "sky", "storm", "king", "young", "long", "short",
+    "brown", "green", "black", "white", "gray", "baker", "cook", "miller",
+    "carpenter", "mason", "potter", "an", "den", "am", "im", "jo", "see",
+    "sand", "wolf", "stein", "klein", "gross", "lang", "kurz", "vogel"}
+# Words of a longer name that name nobody by themselves.
+_PARTICLES = {"the", "a", "an", "of", "and", "de", "la", "von", "van", "der",
+              "den", "am", "im", "st", "mr", "mrs", "ms", "dr", "herr",
+              "frau", "pan", "pani", "my", "her", "his", "old", "new", "at",
+              "in", "on"}
+_WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|['’](?=[^\W\d_]))*")
+# What Czech, Slovak, Polish and German put behind a name, accents aside.
+_ENDINGS = ("", "s", "es", "a", "e", "i", "o", "u", "y", "ou", "ovi", "em",
+            "om", "im", "ach", "ich", "am", "ami", "ove", "ova", "ovu", "uv",
+            "ovo", "in", "ina", "inu", "iny", "ie", "owi", "iem", "ens")
+_DASHES = r"\u2010-\u2015\u2212\-"
+# Up to three marks may stand between the digits of one number: dots,
+# dashes, brackets, spaces of any kind. A comma or a semicolon before a
+# space begins another number, and so does one after a currency or "%".
+_GAP = r"(?:(?![,;:]\s)[^\w\n€$£%°])"
+_DIGITS = re.compile(rf"\+?\d(?:(?:{_GAP}|_){{0,3}}\d)+")
+# Days, spans of years, times: digits that are no number of anybody's.
+_DAYS = re.compile(
+    rf"(?<!\d)(?:(?:19|20)\d\d[./{_DASHES}]\d{{1,2}}[./{_DASHES}]\d{{1,2}}"
+    rf"|\d{{1,2}}[./{_DASHES}] ?\d{{1,2}}[./{_DASHES}] ?(?:19|20)\d\d"
+    rf"|(?:19|20)\d\d(?: ?[/{_DASHES} ] ?(?:19|20)\d\d)+"
+    rf"|[0-2]?\d[.:][0-5]\d ?[{_DASHES}] ?[0-2]?\d[.:][0-5]\d)(?!\d)")
 _CONTACT = (
-    ("safety", re.compile(r"[\w.+-]+@[\w-]+\.\w{2,}")),        # an email
-    ("person", re.compile(r"(?<![\w/])@\w{2,}")),               # a handle
-    ("safety", re.compile(r"(?<![\w.,-])\+?\d(?:[ ()/-]*\d){8,}(?![\w])")),
-    ("safety", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}")),  # IBAN
-    # A link with a secret in it: a query, or a document's address.
-    ("safety", re.compile(
-        r"https?://\S*(?:\?|docs\.google|drive\.google|dropbox|/d/|sharepoint"
-        r"|token|invite)\S*", re.I)),
+    ("safety", re.compile(r"[\w.+-]+@[\w-]+\.\w{2,}|mailto:|tel:"
+                          r"|[\[({]\s*(?:at|@)\s*[\])}]", re.I)),
+    ("person", re.compile(r"@\w{2,}")),
+    # An account number, however it is grouped.
+    ("safety", re.compile(rf"(?<!\w)[A-Z]{{2}}\d{{2}}(?:{_GAP}?[A-Z0-9])"
+                          r"{11,}", re.I)),
 )
+_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"”)\]]+|"
+                   r"(?<![\w@.])(?:[\w-]+\.)+[a-z]{2,}/[^\s<>\"”)\]]*", re.I)
+# Places where a link leads to one person's page or document, or where
+# nobody can see where it leads.
+_LINK_HOSTS = re.compile(
+    r"(?:docs|drive|forms)\.google|goo\.gl|dropbox|sharepoint|onedrive|"
+    r"1drv|icloud|wetransfer|notion\.|bit\.ly|tinyurl|(?:^|/)t\.co/|"
+    r"ow\.ly|is\.gd|t\.me|wa\.me|whatsapp|zoom\.us|meet\.|teams\.|"
+    r"facebook|instagram|linkedin|twitter\.|(?:^|/|\.)x\.com|tiktok|"
+    r"airtable|paypal", re.I)
 
 
 def _fold(text):
-    return "".join(c for c in unicodedata.normalize("NFKD", text)
-                   if not unicodedata.combining(c)).lower()
+    text = unicodedata.normalize("NFKD", clean(text))
+    return "".join(c for c in text if not unicodedata.combining(c)
+                   and c not in "'’").casefold()
 
 
-def real_names(names, sources):
-    """The names the model listed that stand in the entries."""
-    text = "\n".join(e["text"] for e in sources)
+def _stands_in(name, text):
+    return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+
+
+def listed_names(names, sources):
+    """The names a model listed. One that does not stand in the entries as
+    it was listed ("Thomas Brandt", "Tomáš" for "Tomášovi") counts all the
+    same. Only words in small letters of which the entries have nothing
+    like it ("none") are no name."""
+    if names is None or not isinstance(names, list):
+        raise AnswerUnreadable("no list of names")
+    known = {_fold(m.group()) for e in sources
+             for m in _WORD.finditer(clean(e["text"]))}
+
+    def like(name):
+        return any(k.startswith(_fold(w)[:max(3, len(w) - 2)])
+                   for w in _WORD.findall(name) for k in known)
     out = []
-    for name in names or []:
-        name = _line(name, 80).strip(".,;:!?\"'“”„()")
-        if (len(name) > 1 or name.isupper()) and name not in out \
-                and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+    for name in names:
+        name = _line(clean(name), 200).strip(",;:!?\"'“”„() ")
+        if name and name not in out and (name != name.lower() or like(name)):
             out.append(name)
     return out
 
 
+def shown_names(names, sources):
+    """The names of *names* the entries hold as they were listed: what the
+    page may say the entries name."""
+    text = "\n".join(clean(e["text"]) for e in sources)
+    return [n for n in names if _stands_in(n, text)]
+
+
 def name_words(names):
-    """The single words of *names* that name somebody or something."""
-    words = {}
+    """The single words of *names* {folded: as written}, and the initials
+    ("J." out of "J.", "L" and "O" out of "L.-O.")."""
+    words, initials = {}, set()
     for name in names:
-        for w in _WORD.findall(name):
-            if len(w) > 1 and _fold(w) not in _NOT_NAMES:
+        found = _WORD.findall(name)
+        for w in found:
+            if len(w) == 1:
+                if w.isupper():
+                    initials.add(w)
+            elif len(found) == 1 or _fold(w) not in _PARTICLES:
                 words.setdefault(_fold(w), w)
-    return words
+    return words, initials
+
+
+def _stems(key):
+    """What endings are put to: Marta, Mart(ou); Marek, Mark(ovi)."""
+    out = [key]
+    if len(key) > 2 and key[-1] in "aeiouy":
+        out.append(key[:-1])
+    if len(key) > 4 and key[-2:] in ("ek", "ec"):
+        out.append(key[:-2] + key[-1])
+    return out
 
 
 def names_in(sentence, names):
-    """Which of *names* (their words, also with an ending: "Thomas's",
-    "Tomášovi") stand in *sentence*."""
-    listed = name_words(names)
-    found = []
+    """(sure, unsure): which of *names* (their words, also with an ending:
+    "Thomas's", "Tomášovi") stand in *sentence*; unsure where the word is
+    also a word of the language and may be one here."""
+    words, initials = name_words(names)
+    sure, unsure = [], []
     for at, m in enumerate(_WORD.finditer(sentence)):
-        word = re.sub(r"['’]s$", "", m.group())
+        raw = m.group()
+        word = re.sub(r"['’]s$", "", raw)
         folded, capital = _fold(word), word[:1].isupper()
-        for key, name in listed.items():
-            if key in _ALSO_WORDS:
-                hit = folded == key and capital and at > 0
-            elif folded == key:
-                # Somebody dictated or typed it in small letters; a name
-                # that was listed in small letters counts the same.
-                hit = capital or len(key) > 3 or not name[:1].isupper()
-            else:
-                # Tomáš, Tomášovi; Marta, Martou.
-                stem = key.rstrip("aeiouy") if len(key) > 4 else key
-                hit = (capital and len(stem) >= 4 and folded.startswith(stem)
-                       and len(folded) - len(stem) <= 4)
-            if hit and name not in found:
-                found.append(name)
-    return found
-
-
-def rule_findings(title, text, names):
-    """{sentence number: {"why", "instead": "", "names": [...]}}"""
-    found = {}
-    for n, s in enumerate(sentences(split_text(title, text)), 1):
-        named = names_in(s, names)
-        if named:
-            found[n] = {"why": "person", "instead": "", "names": named}
+        if len(word) == 1:
+            if word in initials and (
+                    word not in "AI" or sentence[m.end():m.end() + 1] == "."):
+                sure.append(word)
             continue
-        for why, pattern in _CONTACT:
-            if pattern.search(s):
-                found[n] = {"why": why, "instead": "", "names": []}
-                break
+        for key, name in words.items():
+            if folded == key:
+                doubt = key in _ALSO_WORDS and (at == 0 or not capital)
+                (unsure if doubt else sure).append(name)
+            elif capital and any(
+                    folded.startswith(stem) and folded[len(stem):] in _ENDINGS
+                    and len(folded) > 2 for stem in _stems(key)):
+                doubt = at == 0 and len(key) < 4
+                (unsure if doubt else sure).append(name)
+    return list(dict.fromkeys(sure)), list(dict.fromkeys(unsure))
+
+
+def number_spans(text):
+    """[(start, end, sure)] of the digits in *text* that somebody could
+    ring or pay to: nine or more whatever stands between them, or seven
+    with a zero or a plus in front. Unsure: seven or eight others, and long
+    rows of short numbers (sizes, minutes), which the check has to judge.
+    Days, spans of years, times and decimals are none."""
+    out = []
+    for m in _DIGITS.finditer(text):
+        run = unicodedata.normalize("NFKC", m.group())
+        digits = sum(c.isdigit() for c in run)
+        left = sum(c.isdigit() for c in _DAYS.sub(" ", run))
+        if (digits < 7 or re.fullmatch(r"0[.,]\d+", run)
+                or (left <= 2 and left < digits and run[0] != "+")):
+            continue
+        groups = re.findall(r"\d+", run)
+        row = (len(groups) > 3 and run[0] not in "+0"
+               and all(len(g) <= 2 for g in groups))
+        sure = run[0] in "+0" or (digits >= 9 and not row)
+        # "1,250,000" and "1 250 000" are amounts.
+        if not sure and re.fullmatch(r"\d{1,3}([.,' ])\d{3}(\1\d{3})*", run):
+            continue
+        out.append((m.start(), m.end(), sure))
+    return out
+
+
+def link_spans(text):
+    """[(start, end)] of the links in *text* that lead to one person's page
+    or document, carry a key, or hide where they lead. An ordinary page's
+    is for the check to judge."""
+    out = []
+    for m in _LINK.finditer(text):
+        link = m.group()
+        path = re.sub(r"^https?://", "", link, flags=re.I).partition("/")[2]
+        if (re.search(r"[?#=]", link) or _LINK_HOSTS.search(link)
+                or re.search(r"token|invite|join|share|/d/|/u/|~", path, re.I)
+                or any(len(part) >= 8 and re.search(r"\d", part)
+                       and re.search(r"[a-z]", part, re.I)
+                       and not re.search(r"[-_.]", part)
+                       for part in path.split("/"))):
+            out.append(m.span())
+    return out
+
+
+def rule_findings(title, text, names, stays=()):
+    """{piece number: {"why", "instead": "", "names": [...]}}: names of
+    *names*; numbers, addresses, handles and links that lead to somebody;
+    and a passage the writing request itself put among what stays
+    (*stays*, four words or more). Looked for in whole lines, so that the
+    cut between two pieces hides nothing."""
+    found, n = {}, 0
+    whole = [p for p in stays if len(p["words"].split()) >= 4]
+    for _, group in split_text(title, text):
+        line, starts = "", []
+        for piece, gap in group:
+            starts.append((len(line), len(line) + len(piece)))
+            line += piece + gap
+        # Characters that look like others (full-width digits and "@") are
+        # read as those, one for one, so that the places stay the same.
+        plain = "".join(
+            c if len(k := unicodedata.normalize("NFKC", c)) != 1 else k
+            for c in line)
+        spans = [(a, b, "safety") for a, b, sure in number_spans(plain)
+                 if sure]
+        spans += [(a, b, "safety") for a, b in link_spans(plain)]
+        spans += [(*m.span(), why) for why, pattern in _CONTACT
+                  for m in pattern.finditer(plain)]
+        for p in whole:
+            span = find_passage(line, p["words"])
+            if span:
+                spans.append((*span, p.get("why") if p.get("why") in STAYS
+                              else "unclear"))
+        for piece, _ in group:
+            n += 1
+            start, end = starts.pop(0)
+            named = names_in(piece, names)[0]
+            why = next((w for a, b, w in spans if a < end and b > start),
+                       None)
+            if named or why:
+                found[n] = {"why": "person" if named else why,
+                            "instead": "", "names": named}
     return found
 
 
@@ -626,27 +891,40 @@ def prepare(sources, complete, what="", who="", on_step=None, trace=None):
         return out
     note(("written", out["title"], out["text"]))
     names = list(out["names"])
+    told = list(names)
     before = len(sentences(split_text(out["title"], out["text"])))
     title, text = out["title"], out["text"]
     for left in reversed(range(CHECK_ROUNDS)):
         step("checking")
-        seen = check(title, text, sources, complete, out["own"])
+        seen = check(title, text, sources, complete, out["own"], names)
         names += [n for n in seen["names"] if n not in names]
         found = dict(seen["found"])
-        for n, f in rule_findings(title, text, names).items():
+        for n, f in rule_findings(title, text, names,
+                                  out["stays"]).items():
             # The check may have a clean sentence for what the rule found.
             given = (found.get(n) or {}).get("instead", "")
             found[n] = {**f, "instead": given}
+        # A name the check listed only now, that is also a word: nobody has
+        # said yet which it is where it stands.
+        late = [n for n in seen["names"] if n not in told]
+        told = list(names)
+        for n, s in enumerate(sentences(split_text(title, text)), 1):
+            if n not in found and names_in(s, late)[1]:
+                found[n] = {"why": "unchecked", "instead": ""}
         if not found:
             break
-        changed = {n: (f["instead"] if left else "")
-                   for n, f in found.items()}
+        # What nobody checked is asked once more. A clean sentence is read
+        # by the next check like any other; after the last one nothing is
+        # replaced any more, only taken out.
+        changed = {n: f["instead"] if left else "" for n, f in found.items()
+                   if not (left and f["why"] == "unchecked")}
         title, text = rejoin(split_text(title, text), changed)
         note((f"checked {CHECK_ROUNDS - left}", title, text))
         if not title or not text:
             break
     # The last word has the rule: a clean sentence can hold a name again.
-    last = rule_findings(title, text, names) if title and text else {}
+    last = (rule_findings(title, text, names, out["stays"])
+            if title and text else {})
     if last:
         title, text = rejoin(split_text(title, text),
                              {n: "" for n in last})
@@ -678,9 +956,15 @@ def same_as_refused(used, refused, texts):
     mine = _spans(used, texts)
     total = sum(len(s) for s in mine.values())
     if not total:
-        return False
+        return bool(refused)    # nobody can tell
     for passages in refused:
         theirs = _spans(passages, texts)
+        for p in passages:
+            # The entry was changed since and the passage is gone: nobody
+            # can tell, so all of the entry counts.
+            if p["id"] in mine and not find_passage(texts[p["id"]],
+                                                    p["words"]):
+                theirs[p["id"]] = mine[p["id"]]
         both = sum(len(s & theirs.get(i, set())) for i, s in mine.items())
         if both / total >= REFUSED_OVERLAP:
             return True
@@ -709,12 +993,12 @@ def segments(text, used, stays, names=()):
         paint(p["words"], "used")
     for p in stays:
         paint(p["words"], "stays", p.get("why") or "person")
-    listed = name_words(names)
     for m in _WORD.finditer(text):
         word = re.sub(r"['’]s$", "", m.group())
         mark = marks[m.start()]
-        if (mark is None or mark[0] == "used") and _fold(word) in listed \
-                and (word[:1].isupper() or _fold(word) not in _ALSO_WORDS):
+        # A small word before it, so that a name at the start is one.
+        if (mark is None or mark[0] == "used") and word[:1].isupper() \
+                and names_in(f"x {word}", names)[0]:
             for i in range(m.start(), m.start() + len(word)):
                 marks[i] = ("stays", "person")
     out, start = [], 0
