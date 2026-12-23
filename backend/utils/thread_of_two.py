@@ -34,9 +34,11 @@ from backend.utils.system_accounts import INTRODUCTIONS_USERNAME
 logger = logging.getLogger(__name__)
 
 THREAD_STAYS_PRIVATE = "This thread stays between the two of you."
+# The account of one of the two keeps AI out. The sentence says it of the
+# thread: the other person learns nothing of that account's setting, as
+# everywhere (privacy.speech_refused_message).
 ONE_KEEPS_AI_OUT = (
-    "One of the two people in this thread has set AI usage to None in their "
-    "account, so no AI reads it.")
+    "AI usage is set to None in this thread, so no AI can read it.")
 
 
 class CannotOpen(ValueError):
