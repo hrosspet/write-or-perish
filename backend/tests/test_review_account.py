@@ -392,6 +392,7 @@ ALLOWED = {
         "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
+        "year.delete", "year.close_message",
     },
     # Its own settings and state (the settings are checked value by value,
     # settings_refusal), answers to Loore's own updates and polls, reading
@@ -405,6 +406,7 @@ ALLOWED = {
         "updates_bp.decline_poll", "free_period_bp.dismiss_question",
         "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
         "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
+        "year.line", "year.correct",
     },
     # Signing in and out, as for anyone.
     "sign-in": {

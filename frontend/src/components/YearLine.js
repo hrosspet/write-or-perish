@@ -14,10 +14,13 @@ import "../year.css";
  */
 export default function YearLine() {
   const { user, setUser } = useUser();
-  const { addToast } = useToast();
   const [closed, setClosed] = useState(null);
   const line = closed || (user && user.year_line);
-  if (!line) return null;
+  return line ? <Line line={line} closed={closed} setClosed={setClosed} setUser={setUser} /> : null;
+}
+
+function Line({ line, closed, setClosed, setUser }) {
+  const { addToast } = useToast();
 
   const change = (close) => {
     Promise.resolve(api.put("/year/line", { closed: close })).then((res) => {
