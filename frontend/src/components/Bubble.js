@@ -46,6 +46,13 @@ export const stripQuoteMarkers = (text) => (text || '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
+// The two lines under a card's title are plain text: without the marks of
+// headings, quotes and bold (also of a bold that the preview cuts off).
+export const withoutMarks = (text) => (text || '')
+  .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)+/gm, '')
+  .replace(/\*\*(\S(?:[^*]*\S)?)\*\*/g, '$1')
+  .replace(/(^|\s)\*\*(?=\S)/g, '$1');
+
 const promptLabel = (key, several) => gleanPromptTag(key, several) || PROMPT_LABELS[key]
   || (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, ' ');
 
@@ -117,7 +124,7 @@ const Bubble = ({
   // body.
   const threadName = (node.thread_name || "").trim();
   const heading = threadName || title;
-  const previewBody = threadName && !isHeading ? text.trim() : body;
+  const previewBody = withoutMarks(threadName && !isHeading ? text.trim() : body);
 
   // Only offer expand when there's full content AND the collapsed preview
   // actually hides something: title past 120 chars, body past 250 chars,
