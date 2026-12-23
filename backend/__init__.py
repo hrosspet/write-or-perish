@@ -885,6 +885,11 @@ def create_app():
     from backend.routes.artifacts import artifacts_bp
     app.register_blueprint(artifacts_bp, url_prefix="/api/artifacts")
 
+    # Other entries about the same, after one was taken back (A.243; 404
+    # unless SPEAKS_OF_IT_V1).
+    from backend.routes.same_matter import same_matter_bp
+    app.register_blueprint(same_matter_bp, url_prefix="/api/same-matter")
+
     # Write tool calls waiting for the user's approval (Peter, 2026-11-12).
     from backend.routes.tool_approvals import tool_approvals_bp
     app.register_blueprint(tool_approvals_bp,
