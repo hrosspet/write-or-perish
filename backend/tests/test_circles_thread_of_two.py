@@ -62,8 +62,8 @@ def test_it_stands_under_the_other_persons_name(app):
     by_id = {e["id"]: e for e in people[0]["entries"]}
     assert by_id[entry]["title"] == "@anna and @ben"
     assert by_id[entry]["preview"].startswith(
-        "You both said yes to this introduction. This is what each of you "
-        "read before. What @anna read TO-ANNA")
+        "You both said yes to this introduction. Here is what each of you "
+        "read before that. ")
     assert by_id[entry]["by_loore"] is True
     assert [e.get("by_loore") for i, e in by_id.items() if i != entry] == [
         None]

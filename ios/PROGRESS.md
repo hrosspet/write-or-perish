@@ -1239,8 +1239,8 @@ privacy select is greyed out (`SelectField.unavailable`), as on the web.
   holds a recording or an audio upload (`CircleAudienceState.showsRecordingNote`).
 - **"Loore reads only this thread" (2026-12-23)**: a second tick in the picker (`circles.threadOnly`,
   `CircleAudienceState.readsOnlyThread`), seeded from `audience.reads_only_thread` when editing. Sent as
-  `circle_reads_only_thread` with the other audience fields, only while it is on or was saved on; a changed
-  tick alone counts as a changed audience. The reader's banner and the readers list end with "Loore reads
+  `circle_reads_only_thread` with the other audience fields, only while it is on or was saved on; the tick
+  alone asks nothing about the readers or the replies. The reader's banner and the readers list end with "Loore reads
   only this thread.".
 - **What an AI reply was written with (2026-12-23)**: editing an AI reply, "Who can read this" shows the
   server's sentence (`written_with` of `GET /nodes/<id>/audience`, `NodeFormModel.writtenWith`) while Circles

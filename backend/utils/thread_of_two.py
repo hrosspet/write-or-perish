@@ -129,11 +129,15 @@ def opening_text(first, second, first_text, second_text):
     """What stands at the top of the thread: both texts, each under the
     name of the person it was written for, so that neither has to wonder
     what the other was told; one text when both read the same."""
+    same = first_text == second_text
     title = (f"# @{first.username} and @{second.username}\n\n"
-             "You both said yes to this introduction. ")
-    if first_text == second_text:
-        return f"{title}This is what you both read before.\n\n{first_text}"
-    return (f"{title}This is what each of you read before.\n\n"
+             "You both said yes to this introduction. Here is what "
+             f"{'you both' if same else 'each of you'} read before that. "
+             "Under it you can write to each other. Nobody else can read "
+             "any of it, and either of you can leave at any time.\n\n")
+    if same:
+        return f"{title}{first_text}"
+    return (f"{title}"
             f"## What @{first.username} read\n\n{first_text}\n\n"
             f"## What @{second.username} read\n\n{second_text}")
 

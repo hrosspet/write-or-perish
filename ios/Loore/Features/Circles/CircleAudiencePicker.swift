@@ -72,7 +72,9 @@ final class CircleAudienceState {
     }
 
     var key: String { Self.key(circleIds: circleIds, names: names) }
-    var changed: Bool { savedKey != key || savedReadsOnlyThread != readsOnlyThread }
+    /// The readers changed. "Loore reads only this thread" is the thread's and
+    /// asks nothing about the readers or the replies.
+    var changed: Bool { savedKey != key }
     var nothingChosen: Bool { circleIds.isEmpty && committed.isEmpty }
 
     /// The JSON fields that go with `privacy_level: "circles"`. `share_path`
