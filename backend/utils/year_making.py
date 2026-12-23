@@ -54,7 +54,7 @@ REQUEST_TYPE = "year_review"
 # ── Heuristics (named here, flagged in docs/YOUR-YEAR.md) ───────────────
 # Tokens of entries the chat model reads itself, as that model counts
 # them (Making.size: Loore's estimate by the ratio of its tokenizer). It
-# bounds what one making costs: the arithmetic is in docs/YOUR-YEAR.md.
+# bounds what one making costs (a test in test_your_year.py does the sum).
 DIRECT_TOKENS = 120_000
 # One window of the small model (this and MAX_TOKENS in Loore's estimate).
 # Smaller than it could be: in a long one it passes over sentences that
