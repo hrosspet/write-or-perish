@@ -29,6 +29,8 @@ const titleStyle = {
   fontFamily: "var(--serif)",
   fontSize: "1.4rem",
   fontWeight: 400,
+  // The serif's old figures make "v1" read as "vi".
+  fontVariantNumeric: "lining-nums",
   color: "var(--text-primary)",
   margin: 0,
   marginBottom: "1rem",
