@@ -68,7 +68,7 @@
 //                                       text with that turn's words
 
 import {
-  charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
+  asSaid, charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
   placesOf, sentenceAt, withoutEcho, wordsOf,
 } from './words';
 
@@ -878,8 +878,9 @@ export function createEngine({
       const segment = segments.get(number);
       if (!segment || segment.closed || segment.settled || (segment.final && !final)) return;
       const before = wordsOf(newWordsOf(segment)).length;
-      if (text !== segment.text) segment.wordAt = now;
-      segment.text = String(text || '');
+      const said = asSaid(text);
+      if (said !== segment.text) segment.wordAt = now;
+      segment.text = said;
       if (final) segment.final = true;
       const gained = wordsOf(newWordsOf(segment)).length;
       // Words of the sound that goes on now show that it is speech.

@@ -986,6 +986,13 @@ describe('speaking over Loore', () => {
     expect(c.count('stop')).toBe(0);
   });
 
+  test('"M H M" is written down as the word it was', () => {
+    const c = untilSpeaking();
+    c.say('M H M, sure, but I never asked him.');
+    c.wait(500);
+    expect(c.last('turn').text).toBe('Mhm, sure, but I never asked him.');
+  });
+
   test('60 s after the last false alarm the microphone is as sensitive as before', () => {
     const c = untilSpeaking();
     c.send('sound');
