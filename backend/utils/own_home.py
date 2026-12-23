@@ -13,16 +13,21 @@ What this module holds true:
   and nothing else of the person's (``messages``): no entry, no intention,
   no profile, no name, nothing of what they typed on the page
   (OwnHome.memory). So nothing marked AI usage None can be in it.
-* A page is code only. ``own_words_in`` finds six consecutive words of it
-  that also stand in the person's writing, and such a page is not offered.
+* A page is code only, so an entry that is deleted or set to None later
+  leaves nothing behind in it. The one way a person's sentence could get
+  in is the wish; ``own_words_in`` compares such a page with everything
+  they have in writing, and it is not offered when it holds a piece of it
+  or when that can't be found out.
 * A page may read only what its first line names, and only what the person
   agreed to (``OwnHome.agreed_reads``).
 * A question a page asks stands in its code word for word
   (``question_stands_in``): a page can't pass the person's writing to a
   model by putting it into a question.
 """
+import html
 import pathlib
 import re
+import unicodedata
 
 from backend.extensions import db
 from backend.models import OwnHome, OwnHomeProposal, UserArtifact
@@ -43,14 +48,17 @@ MAX_QUESTION_CHARS = 300
 # How many words in a row make a piece of the person's writing: five
 # happen by chance ("what did you hear today"), six rarely do.
 OWN_WORDS_IN_A_ROW = 6
-# How many of the person's own entries a new page is compared with.
-OWN_WORDS_ENTRIES = 100
+# The same for writing without spaces between words (Chinese, Japanese,
+# Thai): this many characters in a row.
+OWN_SIGNS_IN_A_ROW = 15
+# Entries read at a time while a page is compared with them.
+OWN_WORDS_CHUNK = 200
 # A writing job that has not finished by then was lost (a restart).
 WRITING_LOST_AFTER_SECONDS = 15 * 60
 
 # Why a proposal has no page. The clients hold the sentences.
-FAILURES = ("not_written", "own_words", "too_long", "provider",
-            "interrupted", "usage")
+FAILURES = ("not_written", "own_words", "not_checked", "too_long",
+            "provider", "interrupted", "usage")
 
 PROMPT_PATH = (pathlib.Path(__file__).resolve().parents[1]
                / "prompts" / "own_home.txt")
@@ -273,6 +281,11 @@ def repair_sentence(value):
 # ── The person's own words ──────────────────────────────────────────────
 
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_JOINED = re.compile(r"""(['"`])\s*\+\s*(['"`])""")
+_TAG = re.compile(r"</?[a-zA-Z][^<>]{0,300}>")
+_UNSPACED = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff"
+    r"\U00020000-\U0003ffff]")
 _ESCAPED = re.compile(r"\\(?:u\{?([0-9a-fA-F]{4,6})\}?|x([0-9a-fA-F]{2})|"
                       r"([nrt])|(.))", re.S)
 
@@ -291,52 +304,88 @@ def _plain(js):
     return _ESCAPED.sub(letter, js)
 
 
-def _words(text):
+def _code_runs(code):
+    """The runs of the texts in a page's code: as they stand, with texts
+    put together from parts joined, and without the tags between words."""
+    joined = _plain(_JOINED.sub("", code or ""))
+    return (_runs(_plain(code or "")) | _runs(joined)
+            | _runs(_TAG.sub(" ", joined)))
+
+
+def _letters(text):
+    """*text* as its bare letters: HTML's names for characters resolved,
+    typographic forms and accents made one, invisible characters gone."""
+    text = unicodedata.normalize("NFKC", html.unescape(text or ""))
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
     # An apostrophe joins: "that's" is one word however it is typed.
-    text = re.sub(r"(?<=\w)['\u2019\u02bc](?=\w)", "", text or "")
-    return [w.casefold() for w in _WORD.findall(text)]
+    return re.sub(r"(?<=\w)['\u2019\u02bc](?=\w)", "", text).casefold()
 
 
-def _runs(text, n=OWN_WORDS_IN_A_ROW):
-    words = _words(text)
-    return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+def _runs(text):
+    """Every six words in a row of *text*, and every fifteen characters
+    in a row of writing that has no spaces."""
+    text = _letters(text)
+    words = _WORD.findall(text)
+    n, m = OWN_WORDS_IN_A_ROW, OWN_SIGNS_IN_A_ROW
+    signs = "".join(_UNSPACED.findall(text))
+    return ({tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+            | {signs[i:i + m] for i in range(len(signs) - m + 1)})
 
 
 def _own_texts(user_id):
-    """(where, date, text) of the person's writing a page is compared
-    with: intentions, to-do list, their last entries, whatever their AI
-    usage. Compared here, on the server; it goes nowhere else."""
-    from backend.models import Node, UserTodo
+    """(where, date, text) of everything the person has in writing here:
+    intentions, to-do list, profile, artifacts, then every entry and
+    reply, the newest first, whatever its AI usage and wherever it came
+    from. Compared here, on the server; it goes nowhere else."""
+    from backend.models import Node, UserProfile, UserTodo
     from backend.utils.encryption import prefetch_deks
-    intentions = UserArtifact.latest_for(user_id, "intentions")
-    if intentions is not None:
-        yield "intentions", None, intentions.get_content() or ""
-    todo = UserTodo.query.filter_by(user_id=user_id).order_by(
-        UserTodo.created_at.desc()).first()
-    if todo is not None:
-        yield "todo", None, todo.get_content() or ""
-    # Their own entries, not a session's prompt and not what Loore wrote
-    # (a question of the page's own stands in its threads as Loore's).
-    nodes = Node.query.filter(
-        Node.user_id == user_id, Node.node_type == "user",
-        Node.deleted_at.is_(None), Node.prompt_key.is_(None),
-        Node.content.isnot(None),
-    ).order_by(Node.created_at.desc()).limit(OWN_WORDS_ENTRIES).all()
-    prefetch_deks([n.content for n in nodes])
-    for node in nodes:
-        yield "entry", node.created_at, node.get_content() or ""
+    for kind, row in UserArtifact.latest_per_kind(user_id).items():
+        yield ("intentions" if kind == "intentions" else "artifact", None,
+               row.get_content() or "")
+    for model, where in ((UserTodo, "todo"), (UserProfile, "profile")):
+        row = model.query.filter_by(user_id=user_id).order_by(
+            model.created_at.desc(), model.id.desc()).first()
+        if row is not None:
+            yield where, None, row.get_content() or ""
+    below = None
+    while True:
+        # Not a session's prompt. A question that a page asked stands in
+        # its session as Loore's message and is the page's, not theirs.
+        rows = Node.query.filter(
+            db.or_(Node.user_id == user_id, Node.human_owner_id == user_id),
+            Node.deleted_at.is_(None), Node.prompt_key.is_(None),
+            Node.content.isnot(None))
+        if below is not None:
+            rows = rows.filter(Node.id < below)
+        rows = rows.order_by(Node.id.desc()).limit(OWN_WORDS_CHUNK).all()
+        if not rows:
+            return
+        below = rows[-1].id
+        prefetch_deks([n.content for n in rows])
+        for node in rows:
+            text = node.get_content() or ""
+            if text and not is_question(node):
+                yield "entry", node.created_at, text
 
 
-def own_words_in(user_id, code, base_code=None):
-    """Where six words in a row of *code* stand in the person's own
-    writing: ("intentions" | "todo" | "entry", date or None), else None.
-    Words the present page already had are not new."""
-    runs = _runs(_plain(code))
+def own_words_in(user_id, code, wish, base_code=None):
+    """Where six words in a row of *code* stand in the person's writing:
+    (where, date or None), else None.
+
+    The model gets the wish and the present page and nothing else, so
+    whatever of the person's writing is in a new page came with the wish:
+    a sentence they pasted or said. Those words are looked for, in
+    everything, not only in the latest; mostly there are none and nothing
+    is read. A text that can't be read raises: then nobody knows, and the
+    page is not offered (tasks/own_home)."""
+    runs = _code_runs(code) & _runs(wish)
     if base_code:
-        runs -= _runs(_plain(base_code))
+        runs -= _code_runs(base_code)
     if not runs:
         return None
     for where, date, text in _own_texts(user_id):
+        if text.startswith("ENC:v"):
+            raise ValueError("a text could not be decrypted")
         if runs & _runs(text):
             return where, date
     return None
@@ -355,7 +404,7 @@ def question_stands_in(question, code):
 
 def drop_proposals(user_id):
     OwnHomeProposal.query.filter_by(user_id=user_id).delete(
-        synchronize_session=False)
+        synchronize_session="fetch")
 
 
 # ── A question of the page's own ────────────────────────────────────────
