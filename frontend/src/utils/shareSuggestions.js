@@ -79,7 +79,8 @@ export function resultSentences(look) {
     out.push(`Loore read ${many(look.entries_read, 'entry', 'entries')}${since}.`
       + (unread > 0 ? ` ${unread} could not be read this time.` : '')
       + (look.entries_none > 0
-        ? ` It did not read ${look.entries_none} whose AI usage is None.` : ''));
+        ? ` ${look.entries_none} more ${look.entries_none === 1 ? 'was' : 'were'} not read, because `
+          + `${look.entries_none === 1 ? 'its' : 'their'} AI usage is None.` : ''));
   }
   return out;
 }

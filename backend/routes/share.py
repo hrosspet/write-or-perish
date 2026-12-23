@@ -36,6 +36,9 @@ share_bp = Blueprint("share", __name__)
 OUT = ("published", "circles")
 TAKE_BACK_FIRST = ("This is with people already. Take it back first, then "
                    "choose again who gets it.")
+NOT_AS_SHOWN = ("The text on this page is not the one that is saved, so "
+                "nothing left. Copy your change if you need it, then load "
+                "the page again.")
 
 
 def _share_enabled():
@@ -193,6 +196,20 @@ def delete_share(share_id):
     return jsonify({"status": "deleted"}), 200
 
 
+def _not_as_shown(share):
+    """The refusal when the text the page shows is not the draft's text (a
+    change that was not saved, another window): nothing leaves that the
+    person did not see. None when it is the same, or the page sent none."""
+    data = request.get_json(silent=True)
+    shown = data.get("text") if isinstance(data, dict) else None
+    if shown is None:
+        return None
+    if str(shown).strip() == (share.get_content() or "").strip():
+        return None
+    db.session.rollback()
+    return jsonify({"error": NOT_AS_SHOWN, "code": "text_changed"}), 409
+
+
 @share_bp.route("/<int:share_id>/publish", methods=["POST"])
 @login_required
 def publish_share(share_id):
@@ -215,6 +232,9 @@ def publish_share(share_id):
     if share.status == "circles":
         db.session.rollback()
         return jsonify({"error": TAKE_BACK_FIRST}), 409
+    refusal = _not_as_shown(share)
+    if refusal is not None:
+        return refusal
 
     content = share.get_content()
     # A public node quotes only public nodes (Peter, 2026-11-12): the
@@ -318,6 +338,9 @@ def give_share(share_id):
     if share.status in OUT:
         db.session.rollback()
         return jsonify({"error": TAKE_BACK_FIRST}), 409
+    refusal = _not_as_shown(share)
+    if refusal is not None:
+        return refusal
     data = request.get_json(silent=True)
     data = data if isinstance(data, dict) else {}
     try:

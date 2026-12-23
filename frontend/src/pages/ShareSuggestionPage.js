@@ -54,7 +54,7 @@ function Source({ source }) {
 
 // The text that would leave, as it would be read, or open for changes.
 // What the person writes is saved while they write.
-function Sheet({ suggestion, locked, onSaved }) {
+function Sheet({ suggestion, locked, onSaved, settleRef }) {
   const { id, piece, original } = suggestion;
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(piece);
@@ -65,9 +65,10 @@ function Sheet({ suggestion, locked, onSaved }) {
   const waiting = useRef(null);             // { timer, text } not saved yet
   const saved = useRef(piece);
 
-  const save = useCallback(async (value) => {
-    waiting.current = null;
-    if (!value.trim() || value === saved.current) { setState(''); return; }
+  const lastSave = useRef(Promise.resolve());  // one after the other, in the order they were typed
+  const store = useCallback(async (value) => {
+    if (!value.trim()) { setState('An empty text is not saved.'); return; }
+    if (value === saved.current) { setState(''); return; }
     setState('saving');
     try {
       const { data } = await api.put(`/share-suggestions/${id}/text`, { text: value });
@@ -78,11 +79,25 @@ function Sheet({ suggestion, locked, onSaved }) {
       setState(errorOf(err, 'Your change could not be saved. It is still here: change it again to try once more.'));
     }
   }, [id, onSaved]);
+  const save = useCallback((value) => {
+    waiting.current = null;
+    lastSave.current = lastSave.current.then(() => store(value));
+    return lastSave.current;
+  }, [store]);
   const flush = useCallback(() => {
-    if (!waiting.current) return;
+    if (!waiting.current) return lastSave.current;
     clearTimeout(waiting.current.timer);
-    save(waiting.current.text);
+    return save(waiting.current.text);
   }, [save]);
+  // Before the text is kept or given: saved, and shown as it will be read.
+  useEffect(() => {
+    settleRef.current = async () => {
+      await flush();
+      const ok = text === saved.current;
+      if (ok) setEditing(false);
+      return { text, saved: ok };
+    };
+  });
   // Leaving the page saves what was typed last.
   const flushRef = useRef(flush);
   useEffect(() => { flushRef.current = flush; });
@@ -187,7 +202,9 @@ export default function ShareSuggestionPage() {
     }
     setBusy(false);
   };
+  const settle = useRef(null);
   const keep = () => act(async () => {
+    if (!(await settle.current()).saved) return;  // the page says why, under the text
     const { data } = await api.post(`/share-suggestions/${id}/keep`);
     await loadShare(data.share_draft_id);
     setSuggestion((s) => ({ ...s, state: 'kept', share_draft_id: data.share_draft_id }));
@@ -199,7 +216,7 @@ export default function ShareSuggestionPage() {
   const onSaved = useCallback((piece, { look_over: lookOver }) => setSuggestion(
     (s) => ({ ...s, look_over: lookOver, piece, original: s.original || s.piece })), []);
 
-  const back = <Link to="/share" className="share-back">Share</Link>;
+  const back = <Link to="/share" className="share-back">Back to Share</Link>;
   if (missing) {
     return (
       <div className="share-page">
@@ -235,7 +252,7 @@ export default function ShareSuggestionPage() {
       <div className="share-columns">
         <section aria-labelledby="would-leave">
           <h2 id="would-leave">{out ? 'What left' : 'What would leave'}</h2>
-          <Sheet key={out ? 'out' : 'in'} suggestion={suggestion} locked={out} onSaved={onSaved} />
+          <Sheet key={out ? 'out' : 'in'} suggestion={suggestion} locked={out} onSaved={onSaved} settleRef={settle} />
           {suggestion.about_own && <p className="share-note">{suggestion.about_own}</p>}
           {namesSentences(names, suggestion.look_over).map((s) => (
             <p key={s.text} className={s.warn ? 'share-note share-warn' : 'share-note'} role="status">{s.text}</p>
@@ -261,6 +278,7 @@ export default function ShareSuggestionPage() {
               )}
               <WhoGetsIt
                 share={giving.share} canPeople={giving.canPeople} canPublish={giving.canPublish}
+                settle={() => settle.current()}
                 onChanged={(share) => setGiving((g) => ({ ...g, share }))}
               />
             </div>
@@ -282,10 +300,10 @@ export default function ShareSuggestionPage() {
           <h2 id="stays-here">What stays with you</h2>
           {sources.length > 0 && (
             <p className="share-note">
-              The entries it was made from. Only you see them.{' '}
-              <span className="share-used">In the text</span>
-              {stays && <>, <mark className="share-stays">stays with you</mark></>}
-              , the rest was left out.
+              The entries it was made from. Only you see them. What is{' '}
+              <span className="share-used">underlined</span> is in the text
+              {stays && <>, what is <mark className="share-stays">marked</mark> stays with you</>}
+              , and the rest was left out.
             </p>
           )}
           {suggestion.sources_gone > 0 && (

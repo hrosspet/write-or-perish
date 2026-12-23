@@ -14,9 +14,11 @@ export const isOut = (share) => ['published', 'circles'].includes(share?.status)
  * The second step of giving a text: who gets it. A draft is only its
  * owner's; people they choose (Circles) or everybody read it after a
  * press that names them. For a text that is out it says who has it, and
- * takes it back.
+ * takes it back. What the page shows goes along with the press, and the
+ * server gives nothing else; ``settle`` saves what is not saved yet and
+ * answers with the text as shown.
  */
-export default function WhoGetsIt({ share, canPeople, canPublish, onChanged }) {
+export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, settle }) {
   const { user } = useUser();
   const [choice, setChoice] = useState(null);       // 'people' | 'everybody'
   const [audience, setAudience] = useState({ circleIds: [], namesText: '' });
@@ -29,7 +31,9 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged }) {
     setBusy(true);
     setError('');
     try {
-      const { data } = await api.post(`/share/${share.id}/${step}`, body);
+      const text = step === 'revoke' ? undefined
+        : settle ? (await settle()).text : share.content || '';
+      const { data } = await api.post(`/share/${share.id}/${step}`, { ...body, text });
       setChoice(null);
       setTakingBack(false);
       setBusy(false);

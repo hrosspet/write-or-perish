@@ -817,6 +817,34 @@ def test_given_to_people_and_taken_back(app, ines, model, monkeypatch):
     assert _db.session.get(Node, node.id).deleted_at is not None
 
 
+@pytest.mark.parametrize("step", ["give", "publish"])
+def test_only_the_text_the_page_shows_leaves(
+        app, ines, model, monkeypatch, step):
+    from backend.utils import share_audience
+    circles = Circles()
+    monkeypatch.setattr(share_audience, "_circles", lambda: circles)
+    draft = kept(app, ines, model)
+    ines.public_sharing_enabled = True
+    _db.session.commit()
+    client = _client(app, "ines")
+    shown = draft.get_content()
+    # Another window changed it, or the last change was not saved.
+    client.patch(f"/api/share/{draft.id}", json={"content": "Mine."})
+    for other in (shown, "", "Mine"):
+        got = client.post(f"/api/share/{draft.id}/{step}",
+                          json={"usernames": "karin", "text": other})
+        assert got.status_code == 409
+        assert got.get_json()["code"] == "text_changed"
+        _db.session.refresh(draft)
+        assert (draft.status, draft.public_node_id) == ("draft", None)
+    assert Node.query.filter(Node.privacy_level != "private").count() == 0
+    got = client.post(f"/api/share/{draft.id}/{step}",
+                      json={"usernames": "karin", "text": "Mine.\n"})
+    assert got.status_code == 200
+    assert _db.session.get(
+        Node, got.get_json()["public_node_id"]).get_content() == "Mine."
+
+
 def test_a_quote_is_not_given(app, ines, model, monkeypatch):
     from backend.utils import share_audience
     monkeypatch.setattr(share_audience, "_circles", Circles)
