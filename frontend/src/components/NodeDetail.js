@@ -2139,7 +2139,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           childrenCount={highlightedChildrenCount}
           humanOwnerUsername={humanOwnerUsername}
           llmModel={node.llm_model}
-          byLoore={!!node.by_loore}
+          // Loore's instructions are Loore's text, until the person changes it.
+          byLoore={!!node.by_loore
+            || (instructionsAsLine(node) && !isChangedInstructions(node))}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
           ownPublic={saysPublic(node, isOwner, craftMode)}

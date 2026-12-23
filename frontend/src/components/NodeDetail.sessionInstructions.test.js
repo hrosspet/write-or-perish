@@ -97,9 +97,18 @@ test('one line in place of the card, a link to the entry itself', async () => {
   // Its page says what it is, and has its Edit and Delete.
   expect(screen.getByText(LINE)).toBeInTheDocument();
   expect(screen.queryByText(/Text Mode v3/)).not.toBeInTheDocument();
+  // Nobody but Loore wrote it.
+  expect(screen.getByRole('link', { name: 'Loore' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'ines' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Edit' })); });
   expect(await screen.findByText('Edit prompt for this thread only?')).toBeInTheDocument();
+});
+
+test('a text the person changed for this thread is under their name', async () => {
+  await open({ ...prompt, content: 'My own words.', user_prompt_id: null, ancestors: [], children: [] });
+  expect(screen.getByText(LINE)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'ines' })).toBeInTheDocument();
 });
 
 test('with craft mode the card, as before', async () => {
