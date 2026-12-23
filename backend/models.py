@@ -2204,9 +2204,11 @@ class OwnHome(db.Model):
 
 class OwnHomeProposal(db.Model):
     """A page the person asked for and has not kept yet: their wish, what
-    Loore says about the page, and its code. One at a time: a new wish
-    replaces the last one, and keeping or dropping it deletes the row.
-    All text is encrypted."""
+    Loore says about the page, and its code. The newest row is what they
+    asked for last. The page they looked at before that, if they have not
+    kept it, stays as a second row until a wish after it: an answer
+    without a page changes nothing on it. Keeping or dropping deletes
+    them. All text is encrypted."""
     __tablename__ = "own_home_proposal"
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
@@ -2217,8 +2219,9 @@ class OwnHomeProposal(db.Model):
     wish = db.Column(db.Text, nullable=False)
     # The code the wish starts from (None: a page from nothing).
     base_code = db.Column(db.Text, nullable=True)
-    # What Loore says to the person, and the page. A ready proposal
-    # without code: nothing of the wish can be done.
+    # What Loore says to the person (empty: everything they asked for is
+    # there), and the page. A ready proposal without code: nothing of the
+    # wish can be done.
     says = db.Column(db.Text, nullable=True)
     code = db.Column(db.Text, nullable=True)
     # A failed one: a code of own_home.FAILURES.

@@ -43,7 +43,8 @@ def _finish(proposal_id, **values):
 
 
 class Stopped(Exception):
-    """Nothing more is sent to a model for this proposal."""
+    """Nothing more is sent to a model for this proposal. The text is the
+    proposal's ``failure`` (own_home.FAILURES)."""
 
 
 def _ask(proposal_id, request):
@@ -72,8 +73,12 @@ def _ask(proposal_id, request):
         user_id=user_id, model_id=model_id, request_type="own_home",
         **llm_cost_log_fields(model_id, response)))
     db.session.commit()
+    # Asked once more, either would most likely come back the same way and
+    # be paid for again.
     if is_refused(response):
-        return ""
+        raise Stopped("declined")
+    if response.get("truncated"):
+        raise Stopped("too_long")
     return response.get("content") or ""
 
 

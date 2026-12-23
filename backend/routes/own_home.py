@@ -53,25 +53,36 @@ def _version_json(row, number, with_code=False):
     return out
 
 
-def _proposal_json(row):
+def _state(row):
+    """(status, failure). A job that was lost with a restart has failed."""
+    if row.status == "writing" and datetime.utcnow() - row.created_at \
+            > timedelta(seconds=own_home.WRITING_LOST_AFTER_SECONDS):
+        return "failed", "interrupted"
+    return row.status, row.failure
+
+
+def _proposal_json(row, before=None):
+    """*before*: the page they looked at before this one and have not
+    kept, if there is one."""
     if row is None:
         return None
-    status, failure = row.status, row.failure
-    if status == "writing" and datetime.utcnow() - row.created_at > timedelta(
-            seconds=own_home.WRITING_LOST_AFTER_SECONDS):
-        status, failure = "failed", "interrupted"
+    status, failure = _state(row)
     out = {"id": row.id, "status": status, "wish": row.text("wish"),
            "failure": failure,
            "repair": bool(row.repair_of),
-           "created_at": iso_utc(row.created_at)}
+           "created_at": iso_utc(row.created_at),
+           "before": _proposal_json(before)}
     if status == "ready":
         out.update(_parts(row.text("code")), says=row.text("says") or "")
     return out
 
 
-def _proposal():
-    return OwnHomeProposal.query.filter_by(user_id=current_user.id).order_by(
-        OwnHomeProposal.id.desc()).first()
+def _proposals():
+    """(the newest proposal, the page before it), each may be None."""
+    rows = OwnHomeProposal.query.filter_by(user_id=current_user.id).order_by(
+        OwnHomeProposal.id.desc()).all()
+    return (rows[0] if rows else None,
+            next((r for r in rows[1:] if r.code), None))
 
 
 def _own_proposal_or_none(proposal_id):
@@ -105,7 +116,7 @@ def get_own_home():
             with_code=True) if page is not None else None,
         "agreed_reads": (row.agreed_reads or "").split() if row else [],
         "memory": json.loads(memory) if memory else {},
-        "proposal": _proposal_json(_proposal()),
+        "proposal": _proposal_json(*_proposals()),
         "writer": _writer()[1],
     }), 200
 
@@ -115,8 +126,10 @@ def get_own_home():
 def ask_for_page():
     """{"wish", "from": "page" | "proposal" | "nothing"}: write a page.
     {"repair": "error:42", "from": "page" | "proposal"}: repair the page
-    that did not run. 202 {"proposal"}; the client asks for it again until
-    it is ready."""
+    that did not run. ``id``: which proposal, the one on their screen
+    (without it the newest with a page). ``stood``: the page to be repaired
+    had been on the screen for a while. 202 {"proposal"}; the client asks
+    for it again until it is ready."""
     data = _body()
     start = data.get("from") or "nothing"
     repair = data.get("repair")
@@ -130,36 +143,13 @@ def ask_for_page():
             f"This is longer than {own_home.MAX_WISH_CHARS:,} characters.",
             "too_long")
 
-    last = _proposal()
-    if last is not None and _proposal_json(last)["status"] == "writing":
-        return _refuse("Loore is still writing your page.", "writing", 409)
-    base = says = None
-    if start == "page":
-        page = own_home.current_page(current_user.id)
-        if page is None:
-            return _refuse("There is no page yet.", "no_page", 404)
-        base = page.get_content()
-        wish = wish or (page.description or "")
-    elif start == "proposal":
-        if last is None or not last.code:
-            return _refuse("There is no page yet.", "no_page", 404)
-        base = last.text("code")
-        if repair:
-            # The person has not seen the page that did not run: what
-            # Loore said of it still holds once it is repaired.
-            wish, says = last.text("wish"), last.text("says")
-    if repair and base is None:
-        return _refuse("There is no page yet.", "no_page", 404)
-    if not wish and not repair:
-        return _refuse("Say what you would like to meet here.", "no_wish")
-
     if not account_allows_ai(current_user):
         return _refuse(
             "Your account's AI usage is None, so no model can write a page. "
             "You can change it on the Account page.", "ai_off", 403)
     from backend.utils.llm_nodes import (
         read_only_model_refusal, read_only_model_response)
-    from backend.utils.spend import spend_capped_fields, user_is_capped
+    from backend.utils.spend import spend_cap_response, user_is_capped
     from backend.utils.subscriptions import (
         ai_replies_allowed, subscription_required_response)
     model_id, _ = _writer()
@@ -169,14 +159,45 @@ def ask_for_page():
     if not ai_replies_allowed(current_user):
         return subscription_required_response(current_user)
     if user_is_capped(current_user):
-        return jsonify({"error": "The spending limit is reached.",
-                        "code": "spend_capped",
-                        **spend_capped_fields(current_user)}), 402
+        return spend_cap_response(current_user)
 
-    own_home.drop_proposals(current_user.id)
+    if not own_home.take_turn(current_user.id):
+        return _refuse("Loore is still writing your page.", "writing", 409)
+    last, before = _proposals()
+    if last is not None and _state(last)[0] == "writing":
+        return _refuse("Loore is still writing your page.", "writing", 409)
+    with_page = [r for r in (last, before) if r is not None and r.code]
+    # The page they have looked at and not kept stays until there is
+    # another one: an answer without a page changes nothing on it.
+    stays = with_page[0] if with_page else None
+    base = says = None
+    if start == "page":
+        page = own_home.current_page(current_user.id)
+        if page is None:
+            return _refuse("There is no page yet.", "no_page", 404)
+        base = page.get_content()
+        wish = wish or (page.description or "")
+    elif start == "proposal":
+        stays = next((r for r in with_page
+                      if data.get("id") in (None, r.id)), None)
+        if stays is None:
+            return _refuse("There is no page yet.", "no_page", 404)
+        base = stays.text("code")
+        if repair:
+            # What Loore said of the page still holds once it is repaired.
+            wish, says = stays.text("wish"), stays.text("says")
+            if data.get("stood") is not True:
+                # It never ran: nothing to come back to but the one before.
+                stays = before if stays is last else None
+    if repair and base is None:
+        return _refuse("There is no page yet.", "no_page", 404)
+    if not wish and not repair:
+        return _refuse("Say what you would like to meet here.", "no_wish")
+
+    own_home.drop_proposals(current_user.id, but=stays and stays.id)
     row = OwnHomeProposal(user_id=current_user.id, status="writing",
                           model_id=model_id, repair_of=repair)
-    row.put(wish=wish, base_code=base, says=says)
+    row.put(wish=wish, base_code=base, says=says or None)
     db.session.add(row)
     db.session.commit()
     from backend.tasks.own_home import write_own_home
@@ -186,7 +207,7 @@ def ask_for_page():
         current_app.logger.error("Own home: the job could not be queued")
         row.status, row.failure = "failed", "interrupted"
         db.session.commit()
-    return jsonify({"proposal": _proposal_json(row)}), 202
+    return jsonify({"proposal": _proposal_json(row, stays)}), 202
 
 
 @own_home_bp.route("/proposals/<int:proposal_id>", methods=["GET"])
@@ -195,18 +216,24 @@ def get_proposal(proposal_id):
     row = _own_proposal_or_none(proposal_id)
     if row is None:
         return _refuse("Not found", "gone", 404)
-    return jsonify({"proposal": _proposal_json(row)}), 200
+    last, before = _proposals()
+    return jsonify({"proposal": _proposal_json(
+        row, before if row is last else None)}), 200
 
 
 @own_home_bp.route("/proposals/<int:proposal_id>", methods=["DELETE"])
 @login_required
 def drop_proposal(proposal_id):
-    """"Leave it as it was": the proposal is deleted, nothing else
-    changes."""
+    """"Stop" while it is written: only this one goes, and a page they
+    looked at before it is there again. "Leave it as it was": every page
+    they have not kept is deleted. Nothing else changes."""
     row = _own_proposal_or_none(proposal_id)
     if row is None:
         return _refuse("Not found", "gone", 404)
-    db.session.delete(row)
+    if _state(row)[0] == "writing":
+        db.session.delete(row)
+    else:
+        own_home.drop_proposals(current_user.id)
     db.session.commit()
     return "", 204
 
@@ -255,12 +282,16 @@ def keep_proposal(proposal_id):
         privacy_level="private", ai_usage="chat")
     page.set_content(code)
     page.title = "Home"
-    page.description = " ".join((row.text("wish") or "").split())[:255]
+    own_home.put_wish(page, row.text("wish"))
     db.session.add(page)
     settings.active = True
     if memory is not None:
         settings.set_memory(memory)
-    db.session.delete(row)
+    # One that is being written in another window goes on.
+    last, _ = _proposals()
+    own_home.drop_proposals(
+        current_user.id,
+        but=last.id if _state(last)[0] == "writing" else None)
     db.session.commit()
     return get_own_home()
 

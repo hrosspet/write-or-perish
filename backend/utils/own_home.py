@@ -25,6 +25,8 @@ What this module holds true:
 import pathlib
 import re
 
+from sqlalchemy import text
+
 from backend.extensions import db
 from backend.models import OwnHome, OwnHomeProposal, UserArtifact
 
@@ -46,7 +48,7 @@ WRITING_LOST_AFTER_SECONDS = 15 * 60
 
 # Why a proposal has no page. The clients hold the sentences.
 FAILURES = ("not_written", "too_long", "provider", "interrupted",
-            "usage")
+            "usage", "declined")
 
 PROMPT_PATH = (pathlib.Path(__file__).resolve().parents[1]
                / "prompts" / "own_home.txt")
@@ -69,6 +71,32 @@ def row_of(user_id, make=False):
 def current_page(user_id):
     """The newest page the person kept, or None."""
     return UserArtifact.latest_for(user_id, KIND)
+
+
+def put_wish(page, wish):
+    """What the person asked for, kept with the page: whole, since a
+    repair starts from it. Only the plain column, in use while encryption
+    is off, holds no more than 255 characters."""
+    page.description = wish
+    if page.description_enc is None:
+        page.description = (wish or "")[:255]
+
+
+# The first key of the two-key advisory lock (as utils/todo_lock).
+_LOCK_NAMESPACE = 234001
+
+
+def take_turn(user_id):
+    """Whether this request may look which page is being written and start
+    one, until its commit or rollback. False: another request of the
+    person's is doing that at this moment (two presses, two tabs), and the
+    two would start two paid jobs. A PostgreSQL advisory lock that is not
+    waited for; other databases (SQLite in the tests) take none."""
+    if db.session.get_bind().dialect.name != "postgresql":
+        return True
+    return bool(db.session.execute(
+        text("SELECT pg_try_advisory_xact_lock(:namespace, :user_id)"),
+        {"namespace": _LOCK_NAMESPACE, "user_id": int(user_id)}).scalar())
 
 
 def user_fields(user, config):
@@ -174,10 +202,15 @@ _EDIT = re.compile(
     re.S)
 
 
+# What is left of an answer that stopped in the middle.
+_PIECE = re.compile(r"</?(?:page|edit|old|new|style|script)\b|<say>|<meta ")
+
+
 def read_answer(answer, base_code):
-    """(says, code) from the model's answer; code is None when it only
-    speaks (nothing of the wish can be done). PageRefused when the answer
-    can't be used."""
+    """(says, code) from the model's answer. ``says`` is empty when
+    everything they asked for is on the page; code is None when the answer
+    only speaks (nothing of the wish can be done). PageRefused when it
+    can't be used: then nothing of it is applied."""
     from backend.utils.text_edits import apply_text_edits
     answer = answer or ""
     page = _NEW_PAGE.search(answer)
@@ -185,10 +218,10 @@ def read_answer(answer, base_code):
     rest = _EDIT.sub("", _NEW_PAGE.sub("", answer))
     said = _SAY.search(rest)
     says = " ".join((said.group(1) if said else "").split())
-    if not says:
-        raise PageRefused("not_written", hint=(
-            "The answer has no <say>: the person is told nothing."))
     says = says[:MAX_SAYS_CHARS]
+    if _PIECE.search(_SAY.sub("", rest)):
+        raise PageRefused("not_written", hint=(
+            "The answer's <say>, <page> or <edit> is not complete."))
     if page:
         code = page.group(1).strip() + "\n"
     elif edits:
@@ -202,11 +235,12 @@ def read_answer(answer, base_code):
         if error:
             raise PageRefused("not_written", hint=error.replace(
                 "old_text", "old").replace("new_text", "new"))
-    else:
-        if "<edit>" in rest or "<page>" in rest or "<script" in rest:
-            raise PageRefused("not_written", hint=(
-                "The answer's <page> or <edit> is not complete."))
+    elif says:
         return says, None
+    else:
+        raise PageRefused("not_written", hint=(
+            "The answer has no <page> and no <edit>, and no <say> that "
+            "tells the person why."))
     check_page(code)
     return says, code
 
@@ -225,10 +259,8 @@ def messages(wish, base_code=None, repair_of=None):
         parts.append(
             "This page did not run on the person's Home: "
             f"{repair_sentence(repair_of, base_code)} Find the mistake and "
-            "repair it; "
-            "change nothing else. In <say>, tell them in one sentence that "
-            "it is repaired and what was wrong, in words that someone who "
-            "doesn't write programs understands.\n\nThe wish it was "
+            "repair it; change nothing else. Leave <say> out, unless the "
+            "repair takes away something they asked for.\n\nThe wish it was "
             f"written for:\n\n<wish>\n{wish.strip()}\n</wish>")
     else:
         parts.append(f"Their wish:\n\n<wish>\n{wish.strip()}\n</wish>")
@@ -315,45 +347,58 @@ def question_stands_in(question, code):
 
 # ── Forgetting ──────────────────────────────────────────────────────────
 
-def drop_proposals(user_id):
-    OwnHomeProposal.query.filter_by(user_id=user_id).delete(
-        synchronize_session="fetch")
+def drop_proposals(user_id, but=None):
+    """Delete the person's proposals, except the one with the id *but*."""
+    OwnHomeProposal.query.filter(
+        OwnHomeProposal.user_id == user_id,
+        OwnHomeProposal.id != (but or 0),
+    ).delete(synchronize_session="fetch")
 
 
 # ── A question of the page's own ────────────────────────────────────────
 
-def _open_question_node(user_id, question):
-    """The question's node in the newest thread the person's page opened,
-    when it is the same question and nobody has answered it yet."""
+# How many of the last threads their page opened are looked through for one
+# that still waits: a page has a few questions, in two modes.
+WAITING_AMONG = 6
+
+
+def _open_question_node(user, question, prompt_key):
+    """The question's node in a thread the person's page opened lately,
+    when it is the same question, asked as it would be now (the mode's
+    prompt, the account's AI usage), and nobody has answered it yet."""
     from backend.models import Node
-    root = Node.query.filter(
-        Node.user_id == user_id, Node.started_from == STARTED_FROM,
+    roots = Node.query.filter(
+        Node.user_id == user.id, Node.started_from == STARTED_FROM,
         Node.parent_id.is_(None), Node.deleted_at.is_(None),
-    ).order_by(Node.created_at.desc(), Node.id.desc()).first()
-    if root is None:
-        return None
-    asked = Node.query.filter(
-        Node.parent_id == root.id, Node.node_type == "llm",
-        Node.deleted_at.is_(None)).first()
-    if asked is None or Node.query.filter(
-            Node.parent_id == asked.id,
-            Node.deleted_at.is_(None)).first() is not None:
-        return None
-    return asked if (asked.get_content() or "") == question else None
+        Node.ai_usage == user.default_ai_usage,
+    ).order_by(Node.created_at.desc(), Node.id.desc()).limit(WAITING_AMONG)
+    for root in roots:
+        if root.get_prompt_key() != prompt_key:
+            continue
+        asked = Node.query.filter(
+            Node.parent_id == root.id, Node.node_type == "llm",
+            Node.deleted_at.is_(None)).first()
+        if asked is None or Node.query.filter(
+                Node.parent_id == asked.id,
+                Node.deleted_at.is_(None)).first() is not None:
+            continue
+        if (asked.get_content() or "") == question:
+            return asked
+    return None
 
 
 def open_question(user, question, mode):
     """A thread that opens with *question* as Loore's first message, so
     the reply knows what was asked: the person's own prompt for the mode,
     as Voice and Text mode make theirs, and the question under it. No
-    model call. One left unanswered is opened again. Returns the
-    question's node. Commits."""
+    model call. One left unanswered is opened again, if it would be the
+    same thread today. Returns the question's node. Commits."""
     from backend.models import Node
     from backend.utils.first_reflection import _model_account, reply_model
     from backend.utils.session_helpers import create_agentic_root
     from backend.utils.signup_reflection import PROMPT_KEYS
     from backend.utils.tokens import approximate_token_count
-    waiting = _open_question_node(user.id, question)
+    waiting = _open_question_node(user, question, PROMPT_KEYS[mode])
     if waiting is not None:
         return waiting
     root = create_agentic_root(

@@ -109,12 +109,13 @@ def model(app, monkeypatch):
         m.keys.append(keys)
         m.meanwhile()
         _db.session.commit()
-        return {"content": m.answers.pop(0), "input_tokens": 10,
-                "output_tokens": 5, "total_tokens": 15}
+        said = m.answers.pop(0)
+        return {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+                **(said if isinstance(said, dict) else {"content": said})}
     provider = MagicMock()
     provider.get_completion = complete
     monkeypatch.setattr(job, "LLMProvider", provider)
-    monkeypatch.setattr(job, "is_refused", lambda r: False)
+    monkeypatch.setattr(job, "is_refused", lambda r: bool(r.get("refused")))
     monkeypatch.setattr(job, "get_api_keys_for_usage",
                         lambda config, kind: kind)
     monkeypatch.setattr(job, "llm_cost_log_fields", lambda *a, **k: {
@@ -325,6 +326,40 @@ def test_two_unusable_answers_are_a_failure(client, model):
     assert APICostLog.query.filter_by(request_type="own_home").count() == 2
 
 
+def test_a_declined_answer_is_not_asked_a_second_time(client, model):
+    model.answers += [{"content": "I can't.", "refused": True},
+                      answer(page())]
+    made = wish(client, model)
+    assert (made["status"], made["failure"]) == ("failed", "declined")
+    assert len(model.requests) == 1
+
+
+def test_an_answer_that_was_cut_off_is_none(client, model):
+    """The provider's sign, and an <edit> that is not complete beside one
+    that is: nothing of it is applied."""
+    before = keep(client, model)["page"]["code"]
+    first = ("<edit>\n<old>\nfont-weight: 300\n</old>\n<new>\n"
+             "font-weight: 400\n</new>\n</edit>\n")
+    with pytest.raises(own_home.PageRefused) as refused:
+        own_home.read_answer(
+            first + "<edit>\n<old>\nstart();\n</old>\n<new>\nstart", before)
+    assert "not complete" in refused.value.hint
+    model.requests.clear()
+    model.answers += [{"content": first, "truncated": True}, answer(page())]
+    made = wish(client, model, "Larger and red", start="page")
+    assert (made["status"], made["failure"]) == ("failed", "too_long")
+    assert len(model.requests) == 1
+
+
+def test_a_page_with_everything_on_it_comes_without_a_note(client, model):
+    model.answers += [f"<page>\n{page()}</page>", "Here it is."]
+    made = wish(client, model)
+    assert made["status"] == "ready" and made["says"] == ""
+    assert "loore.show" in made["code"]
+    with pytest.raises(own_home.PageRefused):
+        own_home.read_answer("Here it is.", None)
+
+
 def test_a_wish_nothing_can_be_done_about(client, model):
     model.answers.append("<say>The river's level is outside Loore.</say>")
     made = wish(client, model, "Show me the river's level.")
@@ -460,6 +495,95 @@ def test_the_memory(client):
         "memory": {"a": "x" * 9_000}}).status_code == 413
 
 
+# ── A page they liked and have not kept ─────────────────────────────────
+
+SENTENCE = "<say>A page can't reach a website.</say>"
+
+
+@pytest.mark.parametrize("said, status, failure", [
+    (SENTENCE, "ready", None),
+    ({"content": "", "refused": True}, "failed", "declined"),
+    (None, "failed", "provider"),
+])
+def test_the_page_they_looked_at_stays_until_there_is_another(
+        client, model, said, status, failure):
+    """They like a page they have not kept and ask for one more thing. An
+    answer without a page changes nothing on it: it can be kept, and
+    changed again."""
+    model.answers.append(answer(page()))
+    first = wish(client, model, "Ask me what I heard today.")
+    model.answers += [said] if said is not None else []
+    second = wish(client, model, "Add the river's level", start="proposal",
+                  id=first["id"])
+    assert (second["status"], second["failure"]) == (status, failure)
+    assert second.get("code") is None
+    there = client.get("/api/own-home/").get_json()["proposal"]
+    assert there["id"] == second["id"]
+    assert there["before"]["id"] == first["id"]
+    assert there["before"]["code"] == first["code"]
+    model.answers.append(answer(page(css="p {}")))
+    third = wish(client, model, "Larger", start="proposal", id=first["id"])
+    assert "p {}" in third["code"]
+    assert client.post(f"/api/own-home/proposals/{first['id']}/keep",
+                       json={}).get_json()["code"] == "not_agreed"
+    client.post("/api/own-home/agree", json={"reads": ["intentions"]})
+    kept = client.post(f"/api/own-home/proposals/{first['id']}/keep",
+                       json={}).get_json()
+    assert kept["page"]["code"] == first["code"]
+    assert kept["proposal"] is None and OwnHomeProposal.query.count() == 0
+
+
+def test_stop_while_it_is_written_leaves_the_page_they_looked_at(
+        client, model):
+    model.answers.append(answer(page()))
+    first = wish(client, model, "Ask me what I heard today.")
+    res = client.post("/api/own-home/proposals", json={
+        "wish": "Larger", "from": "proposal", "id": first["id"]})
+    row = res.get_json()["proposal"]
+    assert row["before"]["id"] == first["id"]
+    client.delete(f"/api/own-home/proposals/{row['id']}")
+    there = client.get("/api/own-home/").get_json()["proposal"]
+    assert there["id"] == first["id"] and there["before"] is None
+    # "Leave it as it was" says no to all of them.
+    model.answers.append(SENTENCE)
+    second = wish(client, model, "The river", start="proposal",
+                  id=first["id"])
+    client.delete(f"/api/own-home/proposals/{second['id']}")
+    assert OwnHomeProposal.query.count() == 0
+
+
+def test_a_change_that_does_not_run_leaves_the_page_before_it(
+        client, model):
+    """A repair starts from the page that did not run; what stays is the
+    one before, unless the broken one had been on the screen for a while."""
+    for stood, stays in ((False, 0), (True, 1)):
+        model.answers += [answer(page()), answer(page(css="p {}"))]
+        made = [wish(client, model, "Ask me what I heard today.")]
+        made.append(wish(client, model, "Larger", start="proposal",
+                         id=made[0]["id"]))
+        model.answers.append("no form")
+        res = wish(client, model, "", start="proposal", repair="error:3",
+                   id=made[1]["id"], stood=stood)
+        assert res["status"] == "failed"
+        assert "p {}" in json.dumps(model.requests[-1])
+        assert res["before"]["id"] == made[stays]["id"]
+    # The first page of all, when it did not run: there is none before it.
+    client.delete(f"/api/own-home/proposals/{res['id']}")
+    model.answers += [answer(page()), "no form", "no form"]
+    only = wish(client, model, "Ask me what I heard today.")
+    res = wish(client, model, "", start="proposal", repair="hang",
+               id=only["id"])
+    assert res["status"] == "failed" and res["before"] is None
+
+
+def test_a_page_that_is_gone_is_not_changed(client, model):
+    model.answers.append(answer(page()))
+    first = wish(client, model, "Ask me what I heard today.")
+    res = client.post("/api/own-home/proposals", json={
+        "wish": "Larger", "from": "proposal", "id": first["id"] + 7})
+    assert res.status_code == 404 and res.get_json()["code"] == "no_page"
+
+
 def test_a_repair_keeps_what_loore_said(client, model):
     model.answers += [answer(page(), "It asks you what you heard."),
                       answer(page(css="p {}"), "It is repaired.")]
@@ -468,6 +592,61 @@ def test_a_repair_keeps_what_loore_said(client, model):
     assert made["says"] == "It asks you what you heard."
     assert made["wish"] == "Ask me what I heard." and made["repair"]
     assert "p {}" in made["code"]
+
+
+def test_a_repair_of_the_kept_page_gets_the_whole_wish(
+        client, model, monkeypatch):
+    """The plain column a wish stands in while encryption is off holds 255
+    characters; the encrypted one holds it whole."""
+    import backend.models as models
+    monkeypatch.setattr(models, "is_encryption_enabled", lambda: True)
+    monkeypatch.setattr(UserArtifact, "_sealed", lambda self, value: value)
+    long = "Ask me what I heard today. " * 40 + "And MARKEND."
+    keep(client, model, text=long)
+    model.answers.append(answer(page(css="p {}")))
+    wish(client, model, "", start="page", repair="error:3")
+    assert "MARKEND" in json.dumps(model.requests[-1])
+
+
+def test_two_presses_at_the_same_moment(client, model, monkeypatch):
+    """The second request waits for nothing and starts nothing."""
+    body = {"wish": "Anything", "from": "nothing"}
+    order = []
+    real = own_home.take_turn
+    monkeypatch.setattr(own_home, "take_turn",
+                        lambda user_id: order.append(user_id) or False)
+    res = client.post("/api/own-home/proposals", json=body)
+    assert (res.status_code, res.get_json()["code"]) == (409, "writing")
+    assert order == [user().id] and OwnHomeProposal.query.count() == 0
+    monkeypatch.setattr(own_home, "take_turn", real)
+    assert client.post("/api/own-home/proposals",
+                       json=body).status_code == 202
+
+
+def test_the_turn_is_a_lock_until_the_commit(app, monkeypatch):
+    asked = []
+
+    class Session:
+        def get_bind(self):
+            return MagicMock(**{"dialect.name": "postgresql"})
+
+        def execute(self, statement, values):
+            asked.append((str(statement), values))
+            return MagicMock(**{"scalar.return_value": False})
+    monkeypatch.setattr(own_home, "db", MagicMock(session=Session()))
+    assert own_home.take_turn(7) is False
+    assert "pg_try_advisory_xact_lock" in asked[0][0]
+    assert asked[0][1]["user_id"] == 7
+
+
+def test_at_the_spending_limit_the_answer_is_loores_usual_one(
+        client, model, monkeypatch):
+    from backend.utils import spend
+    monkeypatch.setattr(spend, "user_is_capped", lambda u: True)
+    res = client.post("/api/own-home/proposals",
+                      json={"wish": "x", "from": "nothing"})
+    usual, status = spend.spend_cap_response(user())
+    assert (res.status_code, res.get_json()) == (status, usual.get_json())
 
 
 def test_one_page_is_written_at_a_time(client, model):
@@ -535,6 +714,23 @@ def test_a_question_of_the_page_opens_a_thread(app, asks):
     assert asks("What did you hear today?").get_json()["node_id"] != node.id
 
 
+def test_a_waiting_question_opens_again_only_as_it_is_asked_now(app, asks):
+    """"Write", back, then "Record": the thread has Voice's prompt. And a
+    thread from before a change of the account's AI usage is not taken up
+    again."""
+    ask = "What did you hear today?"
+    ids = {}
+    for mode, key in (("text", "textmode"), ("voice", "voice")):
+        ids[mode] = asks(ask, mode).get_json()["node_id"]
+        assert Node.query.get(ids[mode]).parent.prompt_key == key
+    assert asks(ask, "text").get_json()["node_id"] == ids["text"]
+    assert asks(ask, "voice").get_json()["node_id"] == ids["voice"]
+    user().default_ai_usage = "train"
+    _db.session.commit()
+    now = Node.query.get(asks(ask, "voice").get_json()["node_id"])
+    assert now.id != ids["voice"] and now.parent.ai_usage == "train"
+
+
 def test_a_question_made_of_the_persons_writing_is_not_passed_on(asks):
     entry("A lump.", ai_usage="none")
     before = Node.query.count()
@@ -560,8 +756,24 @@ def test_the_log_shows_the_answer_not_the_question(client, asks):
 
 def test_it_goes_with_the_persons_content(client, model):
     from backend.models import HIDDEN_ROW_TABLES
-    from backend.utils.user_purge import _USER_TABLES
+    from backend.utils.user_purge import purge_user_content
     keep(client, model)
-    purged = {model for model, _ in _USER_TABLES}
-    assert {OwnHome, OwnHomeProposal, UserArtifact} <= purged
+    client.put("/api/own-home/memory", json={"memory": {"a": 1}})
+    model.answers.append(answer(page()))
+    wish(client, model, "Another")
+    tables = (OwnHome, OwnHomeProposal, UserArtifact)
+    for table in tables:
+        _db.session.add(table(user_id=user("other").id, **{
+            OwnHomeProposal: {"wish": "Theirs"},
+            UserArtifact: {"kind": own_home.KIND, "title_plain": "Home",
+                           "content": page(), "generated_by": "x"},
+        }.get(table, {})))
+    _db.session.commit()
+    assert [t.query.filter_by(user_id=user().id).count()
+            for t in tables] == [1, 1, 1]
+    purge_user_content(user().id)
+    assert [t.query.filter_by(user_id=user().id).count()
+            for t in tables] == [0, 0, 0]
+    assert [t.query.count() for t in tables] == [1, 1, 1]
+    # While a deletion of everything waits, they are hidden as well.
     assert {OwnHome, OwnHomeProposal} <= set(HIDDEN_ROW_TABLES)
