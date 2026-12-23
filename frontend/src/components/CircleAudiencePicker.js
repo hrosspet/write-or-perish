@@ -271,7 +271,7 @@ function CircleAudiencePicker({
             fontFamily: 'var(--sans)', fontWeight: 300,
           }}>
             Whoever asks Loore here gets an answer written from this thread
-            alone. Without it, Loore also reads the profile and the other
+            alone. Without it, Loore can also read the profile and the other
             entries of the person who asks. An answer is always Only me
             until that person shares it.
           </div>

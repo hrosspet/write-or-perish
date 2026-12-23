@@ -511,6 +511,13 @@ def search():
         # the prompt_key stamp: still prompt text, not the user's writing.
         Node.prompt_key.is_(None),
     )
+    # Circles: an AI reply the user asked for in someone else's shared
+    # thread is searched like their typed replies there, while the
+    # thread is open to them. One that is closed to them now is left out.
+    from backend.utils.privacy import own_answers_filter
+    not_answers = own_answers_filter(Node, current_user.id, closed_only=True)
+    if not_answers is not None:
+        query = query.filter(not_answers)
 
     # Date filters and the type (SQL-level, before anything is decrypted)
     if dt_from is not None:
@@ -739,6 +746,11 @@ def semantic_search():
         # but re-check ownership on the node itself.
         if (node.user_id != current_user.id
                 and node.human_owner_id != current_user.id):
+            continue
+        # Circles: an AI reply the user asked for in someone else's
+        # shared thread is theirs only while that thread is open to them.
+        from backend.utils.privacy import can_user_access_node
+        if not can_user_access_node(node, current_user.id):
             continue
         content = node.get_content() or ""
         results.append({

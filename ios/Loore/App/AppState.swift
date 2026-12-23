@@ -212,6 +212,10 @@ final class AppState {
                         DefaultsKey.freePeriodNoticeDismissed] {
                 defaults.removeObject(forKey: key)
             }
+            // Circles: the per-thread "Don't ask again" and "AI reply: Only me" choices.
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("loore_circle_") {
+                defaults.removeObject(forKey: key)
+            }
             theme.forget()
             for cookie in api.cookieStorage.cookies ?? [] { api.cookieStorage.deleteCookie(cookie) }
         }

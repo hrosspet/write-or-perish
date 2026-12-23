@@ -104,7 +104,7 @@
       "type": "plainList",
       "items": [
         "Private (default): only you",
-        "Circles: shared with specific groups *(coming soon, not yet available)*",
+        "Circles: shared with the people you choose",
         "Public: anyone"
       ]
     },

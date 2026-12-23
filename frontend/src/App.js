@@ -56,6 +56,8 @@ import CommonsPage from "./pages/CommonsPage";
 import PublicThreadPage from "./pages/PublicThreadPage";
 import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
+import CirclesPage from "./pages/CirclesPage";
+import SharedWithYouPage from "./pages/SharedWithYouPage";
 import InvitationPage from "./pages/InvitationPage";
 import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
 import FreePeriodDialog from "./components/FreePeriodDialog";
@@ -531,6 +533,10 @@ function App() {
             {freePeriod.notStarted
               ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
+          {/* Circles (dark behind user.circles_enabled; the pages say
+              "Not available" without it). */}
+          <Route path="/circles" element={<ProtectedRoute><CirclesPage /></ProtectedRoute>} />
+          <Route path="/shared" element={<ProtectedRoute><SharedWithYouPage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays
               on it; the bare /admin shows the default tab (AdminPanel). */}

@@ -46,6 +46,23 @@ export const stripQuoteMarkers = (text) => (text || '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
+// The two lines under a card's title are plain text: without the marks of
+// headings, quotes and bold (also of a bold that the preview cuts off).
+// Code stays as it is written: a # or ** there is no mark. CODE is a fenced
+// block or a piece in backticks, closed or cut off by the end of the text;
+// four spaces in front are code too. The server's preview of a shared entry
+// (utils/text_marks.py) and the iPhone (Bubble.swift) have the same rule.
+const CODE = '(^[ \\t]*(?:>[ \\t]?)*(```|~~~)[^`\\n]*(?:\\n[\\s\\S]*?)?'
+  + '(?:\\n[ \\t]*(?:>[ \\t]?)*\\2[^\\n]*|(?![\\s\\S]))'
+  + '|`+[^`\\n]*(?:`+|(?![\\s\\S])))';
+const LINE_MARKS = new RegExp(`${CODE}|^ {0,3}(?:#{1,6}[ \\t]+|>[ \\t]?)+`, 'gm');
+const BOLD = new RegExp(`${CODE}|\\*\\*(\\S(?:[^*]*\\S)?)\\*\\*`, 'gm');
+const BOLD_CUT_OFF = new RegExp(`${CODE}|(^|\\s)\\*\\*(?=\\S)`, 'gm');
+export const withoutMarks = (text) => (text || '')
+  .replace(LINE_MARKS, '$1')
+  .replace(BOLD, '$1$3')
+  .replace(BOLD_CUT_OFF, '$1$3');
+
 const promptLabel = (key, several) => gleanPromptTag(key, several) || PROMPT_LABELS[key]
   || (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, ' ');
 
@@ -117,7 +134,7 @@ const Bubble = ({
   // body.
   const threadName = (node.thread_name || "").trim();
   const heading = threadName || title;
-  const previewBody = threadName && !isHeading ? text.trim() : body;
+  const previewBody = withoutMarks(threadName && !isHeading ? text.trim() : body);
 
   // Only offer expand when there's full content AND the collapsed preview
   // actually hides something: title past 120 chars, body past 250 chars,
@@ -269,6 +286,7 @@ const Bubble = ({
               childrenCount={childrenCount}
               humanOwnerUsername={node.human_owner_username}
               llmModel={node.llm_model}
+              llmLabel={node.llm_label}
               byLoore={!!node.by_loore}
               origin={node.origin}
               publicPage={node.privacy_level === 'public'}

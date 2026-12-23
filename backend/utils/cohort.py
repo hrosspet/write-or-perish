@@ -1155,6 +1155,9 @@ OWN, RULE, PREPARED, RECORD = "own", "rule", "prepared", "record"
 ACCOUNT_COLUMNS = {
     "api_token.user_id": OWN,
     "checkout_session.user_id": OWN,
+    # Circles: the circles they made and the people they chose not to see.
+    "circle.user_id": OWN,
+    "circle_mute.user_id": OWN,
     # The clipper's one-time Connect code (A.175): the person pressed
     # Connect, signed in, as for a token (api_token above).
     "clipper_connect_code.user_id": OWN,
@@ -1200,6 +1203,17 @@ ACCOUNT_COLUMNS = {
     "artifact_view.user_id": RECORD,
     "billing_request.user_id": RECORD,
     "changelog_read_state.user_id": RECORD,
+    # Circles: what other people did about the account: a place in their
+    # circle, its name on their entry, their choice not to see it, a note
+    # about something the account shared (the entry itself is the node
+    # columns above).
+    "circle_member.user_id": RECORD,
+    "circle_mute.muted_user_id": RECORD,
+    # A thread Loore opened for two people (utils/thread_of_two).
+    "thread_of_two.first_user_id": RECORD,
+    "thread_of_two.second_user_id": RECORD,
+    "node_reader.user_id": RECORD,
+    "user_notification.actor_user_id": RECORD,
     "cohort_invitation.user_id": RECORD,
     # An intentions run an admin or the letter screen started (A.167):
     # ids, dates, counts, model ids and sentences; its list is a version
@@ -1396,9 +1410,13 @@ def loore_message_ids(owner_id):
 
 
 def by_loore_fields(node):
-    """``{"by_loore": True}`` for a message Loore prepared (above), else
+    """``{"by_loore": True}`` for a message Loore prepared (above) and for
+    the entry Loore opened a thread of two with (utils/thread_of_two), else
     nothing: the key only where it applies, so every other node's JSON is
     as it was."""
+    from backend.utils.thread_of_two import is_opening
+    if is_opening(node):
+        return {"by_loore": True}
     if node is None or node.node_type != "llm" or not node.human_owner_id:
         return {}
     if node.id in loore_message_ids(node.human_owner_id):

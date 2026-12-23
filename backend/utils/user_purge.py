@@ -1246,6 +1246,18 @@ def _count_user_data(user_id, plan, scope):
         c[key] = _count(Node, col.in_(deleted_ids), plan.not_owned(U))
     for model, key in _USER_TABLES:
         c[key] = _count(model, scope.rows(model))
+    # Circles: the audiences and notes of the user's nodes, and the rows
+    # of Circles this scope deletes (circles.user_rows_filters).
+    from backend.utils import circles as cz
+    c["node_audience"] = sum(
+        _count(model, cond) for model, cond in cz.node_rows_filters(owned_ids))
+    for model, cond, key in cz.user_rows_filters(
+            U, everything=scope.everything, before=scope.requested_at):
+        c[key] = _count(model, cond)
+    if scope.everything:
+        from backend.models import ThreadOfTwo
+        from backend.utils.thread_of_two import naming
+        c["thread_of_two"] = _count(ThreadOfTwo, naming(U))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1302,6 +1314,10 @@ def _delete_node_rows_dependents(ids, counts):
             (ReferenceAction, ReferenceAction.node_id, "reference_action"),
     ):
         counts[key] += _delete(model, col.in_(ids))
+    # Circles: who the entries were shared with, and the notes about them.
+    from backend.utils.circles import node_rows_filters
+    for model, cond in node_rows_filters(ids):
+        counts["node_audience"] += _delete(model, cond)
 
 
 def _clear_references_to(ids, plan, counts):
@@ -1341,6 +1357,7 @@ def _tombstone(ids, now):
         Node.content: None,
         Node.streaming_content: None,
         Node.tool_calls_meta: None,
+        Node.written_with: None,
         Node.public_slug: None,
         Node.source_key: None,
         Node.audio_original_url: None,
@@ -1524,6 +1541,23 @@ def _purge_round(user, plan, counts, heartbeat):
         if model is ExternalAccount:
             continue
         counts[key] += _delete(model, scope.rows(model))
+    # Circles. An account deletion: the user's circles with their
+    # members and shares, their memberships in other people's circles,
+    # the entries they were named for, the mutes by and of them, and the
+    # notes other people hold about their entries. "Delete all my
+    # content": the circles the user made and the list of people they
+    # hid; their place in other people's circles, the entries they were
+    # named for and other people's mutes of them stay (Peter,
+    # 2026-11-11; circles.user_rows_filters).
+    from backend.utils.circles import user_rows_filters
+    for model, cond, key in user_rows_filters(
+            U, everything=scope.everything, before=scope.requested_at):
+        counts[key] = counts.get(key, 0) + _delete(model, cond)
+    if scope.everything:
+        # The threads Loore opened for this person and one other: they
+        # hold what Loore wrote about them (utils/thread_of_two).
+        from backend.utils.thread_of_two import forget_person
+        counts["thread_of_two"] += forget_person(U)
     # First letters: the reflection's first message and the question it
     # asks, kept on the founder's invitation, hold the person's
     # information too (Peter, 2026-12-07); the thread made ahead went with

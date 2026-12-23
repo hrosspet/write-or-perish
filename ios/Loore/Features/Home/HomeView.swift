@@ -21,6 +21,8 @@ struct HomeView: View {
                 // 2026-12-15). Never together with the empty-account dialog
                 // (below): this one needs entries, that one none.
                 PreparedAccountNotice()
+                // The other person wrote in a thread of two (Circles).
+                HomeThreadLine()
                 Text(greeting)
                     .font(LooreFont.serif(20, .light, relativeTo: .title3))
                     .foregroundStyle(LooreColor.textMuted)

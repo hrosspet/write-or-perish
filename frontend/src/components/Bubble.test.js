@@ -7,7 +7,7 @@ jest.mock('./BubbleKebabMenu', () => () => null);
 
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import Bubble, { splitPreview } from './Bubble';
+import Bubble, { splitPreview, withoutMarks } from './Bubble';
 
 // The viewer the card is drawn for (null: signed out, as the other tests).
 let mockViewer = null;
@@ -26,6 +26,33 @@ test('splitPreview strips the heading marker and separates body', () => {
   expect(splitPreview('# Title\nBody line')).toEqual({ title: 'Title', body: 'Body line', isHeading: true });
   expect(splitPreview('Just one line')).toEqual({ title: 'Just one line', body: '', isHeading: false });
   expect(splitPreview('')).toEqual({ title: '', body: '', isHeading: false });
+});
+
+test('the lines under the title are plain: no marks of headings, quotes and bold', () => {
+  expect(withoutMarks('One line.\n\n## What @ana read\n\n**Somebody who** left'))
+    .toBe('One line.\n\nWhat @ana read\n\nSomebody who left');
+  expect(withoutMarks('> **Saturday**\n>\n> Today')).toBe('Saturday\n\nToday');
+  expect(withoutMarks('Cut off in **the midd...')).toBe('Cut off in the midd...');
+  expect(withoutMarks('#tag 2 ** 3 = 8, 5 > 3, - a point')).toBe('#tag 2 ** 3 = 8, 5 > 3, - a point');
+  expect(withoutMarks('')).toBe('');
+  render(<Bubble node={card({ preview: '# Title\n## Part\nWords' })} />);
+  expect(screen.getByText(/^Part\s+Words$/)).toBeInTheDocument();
+});
+
+test('code under the title stays as it is written', () => {
+  const same = (text) => expect(withoutMarks(text)).toBe(text);
+  same('```sh\n# install it\nnpm i\n```');
+  same('Do this:\n\n```\n# cut off\n> by the **end** of');
+  same('~~~\n**a**\n~~~');
+  same('Call `f(*a, **kw)` and `**x**`');
+  same('Cut off in `f(*a, **kw');
+  same('    # four spaces are code');
+  same('> ```\n> # in a quote\n> ```');
+  // Around it the marks go as before.
+  expect(withoutMarks('## Part\n```\n# a\n```\n## Next **one**, `**b**` **c**'))
+    .toBe('Part\n```\n# a\n```\nNext one, `**b**` c');
+  expect(withoutMarks('**run `npm i` first**')).toBe('run `npm i` first');
+  expect(withoutMarks('A lone ` and\n## a part')).toBe('A lone ` and\na part');
 });
 
 test('without a thread name the first line is the title', () => {
