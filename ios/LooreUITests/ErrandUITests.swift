@@ -86,14 +86,37 @@ final class ErrandUITests: XCTestCase {
     private func reach(_ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let it = element(id)
         XCTAssertTrue(it.waitForExistence(timeout: 15), "\(id) isn't there", file: file, line: line)
-        let bottom = app.frame.height - 110
-        for _ in 0..<25 where !it.isHittable || it.frame.maxY > bottom || it.frame.minY < 90 {
-            let up = it.frame.midY > app.frame.midY
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.62 : 0.4))
-            from.press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.38 : 0.62)))
-            usleep(250_000)
+        for _ in 0..<25 {
+            let frame = it.frame
+            if frame.minY > 90, frame.maxY < lowest, it.isHittable { break }
+            drag(up: frame.midY > app.frame.midY)
         }
         return it
+    }
+
+    /// The lowest point that nothing covers.
+    private var lowest: CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        return keyboard.exists ? keyboard.frame.minY - 50 : app.frame.height - 110
+    }
+
+    private func drag(up: Bool) {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.5 : 0.28))
+        from.press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.28 : 0.5)))
+        usleep(250_000)
+    }
+
+    /// The cursor goes to the end of the note, which is longer than the screen.
+    private func writeAtTheEnd(_ sheet: XCUIElement, _ words: String) {
+        for _ in 0..<25 {
+            let end = sheet.frame.maxY
+            if end > 170, end < lowest { break }
+            drag(up: end.isFinite && end >= lowest) // not finite: above the screen
+        }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: sheet.frame.maxX - 12, dy: sheet.frame.maxY - 8)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sheet.typeText(words)
     }
 
     private func press(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -119,6 +142,18 @@ final class ErrandUITests: XCTestCase {
 
     /// The offer, the questions, the note changed in the last moment, the way, back.
     func testWholeErrand() throws {
+        try offerAndQuestions()
+        try noteAndWay()
+    }
+
+    /// The same from the note on, with a server that has it already.
+    func testNoteAndWay() throws {
+        try launch(try XCTUnwrap(setting("LOORE_ERRAND_OFFER")))
+        press("errand.open")
+        try noteAndWay()
+    }
+
+    private func offerAndQuestions() throws {
         try launch(try XCTUnwrap(setting("LOORE_ERRAND_OFFER"), "set TEST_RUNNER_LOORE_ERRAND_OFFER"))
         reach("errand.write")
         snapshot("01-offer")
@@ -138,6 +173,9 @@ final class ErrandUITests: XCTestCase {
         XCTAssertEqual(element("errand.answer.0").value as? String, "Germany")
         press("errand.answers")
         XCTAssertTrue(element("errand.sheet").waitForExistence(timeout: 40))
+    }
+
+    private func noteAndWay() throws {
         page("The note")
         pictures("05-note")
         // A line that stays the person's (the played note has none), there when the page is opened again.
@@ -153,11 +191,8 @@ final class ErrandUITests: XCTestCase {
         snapshot("06-struck")
         app.buttons["Put it back"].tap()
 
-        // Written at the end of the sheet, which is longer than the screen.
         let sheet = app.textViews["errand.sheet"]
-        reach("errand.send")
-        sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.99)).tap()
-        sheet.typeText("\nThe hall is on the ground floor.")
+        writeAtTheEnd(sheet, "\nThe hall is on the ground floor.")
         snapshot("07-changing")
         XCTAssertTrue(app.staticTexts["Saved."].waitForExistence(timeout: 6))
         // In a tunnel: it isn't saved, it says so, and nothing is lost.
@@ -173,8 +208,7 @@ final class ErrandUITests: XCTestCase {
         flag("down", false)
         XCTAssertTrue(app.staticTexts["Saved."].waitForExistence(timeout: 12))
         // Sent with a change of the last moment, not saved before.
-        sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.99)).tap()
-        sheet.typeText(" And two windows.")
+        writeAtTheEnd(sheet, " And two windows.")
         let stood = try XCTUnwrap(sheet.value as? String)
         press("errand.send")
         page("On its way")

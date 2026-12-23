@@ -520,7 +520,7 @@ private struct ErrandEnded: View {
     let onDelete: () -> Void
     let onSession: (Errand) -> Void
 
-    private static let words = MarkdownStyle(fontSize: 16, weight: .light, lineHeight: 1.65)
+    private static let words = MarkdownStyle(fontSize: 16, weight: .light, lineHeight: 1.65, paragraphMargin: 0.9)
 
     var body: some View {
         let ending = ErrandText.ending(errand)
