@@ -374,7 +374,7 @@ export async function simulateCall(seed, options = {}) {
       note('BEGIN', String(id));
     },
     step() {
-      const part = sound && sound.begun && sound.parts[sound.part];
+      const part = sound && sound.begun && !sound.held && sound.parts[sound.part];
       if (!part || !part.ready) return;
       if (!sound.sounded) {
         sound.sounded = true;
@@ -388,7 +388,12 @@ export async function simulateCall(seed, options = {}) {
       told.onHeard(sound.id, sound.part - 1);
     },
     quieter() {},
-    louder() {},
+    hold() { if (sound && sound.sounded) sound.held = true; },
+    louder() {
+      if (!sound || !sound.held) return;
+      sound.held = false;
+      sound.at = Math.max(0, sound.at - 600);
+    },
     silence() { sound = null; },
     position() {
       if (!sound || !sound.sounded) return null;

@@ -51,7 +51,8 @@
 //   turn {key, text, parentId, replaces, silent, segments, missing, pausedAt}
 //   follow {replyId}, unfollow {replyId}
 //   load {replyId, index, url, seconds}, begin {replyId}
-//   quieter, louder, silence            Loore's voice
+//   quieter, hold, louder, silence      Loore's voice; held it waits where it
+//                                       is, and louder lets it go on
 //   stop {replyId, heard}               tell the server; heard in characters
 //   recording {entryId, segments}       the entry is complete
 //   lessSensitive                       Loore's own voice, or a noise, was taken
@@ -120,10 +121,14 @@ export const RULES = {
   KEEP_MS: 2500,
   // Without a transcription no word can stop Loore; speech this long does.
   UNHEARD_SPEECH_MS: 1200,
-  // Nor is a word waited for when the voice goes on this long (words come
-  // 1 to 1.3 s after it begins). Not when that was wrong the last so many
-  // times: no speech, but a noise or Loore's own voice.
-  STOPPED_BY_VOICE_MS: 700,
+  // Words come 0.9 to 1.4 s after a voice begins. When the voice has gone on
+  // this long Loore holds its own until it knows more: "mhm, sure" lets it
+  // go on where it was, a cough too, any other word stops it.
+  HOLD_MS: 700,
+  // Nor is a word waited for when the voice goes on this long. Neither when
+  // that was wrong the last so many times: no speech, but a noise or Loore's
+  // own voice.
+  STOPPED_BY_VOICE_MS: 1600,
   WRONG_STOPS: 3,
   // And not before Loore has spoken this long without the microphone taking
   // anything for a voice: then its own does not come back from there.
@@ -195,6 +200,7 @@ export function createEngine({
   let offlineSince = null;
   let lastOffline = null; // the break before: {since, until}
   let quieter = false;
+  let held = false;
 
   let voice = false;
   let voiceSince = now;
@@ -351,9 +357,16 @@ export function createEngine({
     quieter = true;
     command('quieter');
   };
+  const hold = () => {
+    if (held) return;
+    held = true;
+    quieter = true;
+    command('hold');
+  };
   const beLouder = () => {
     if (!quieter) return;
     quieter = false;
+    held = false;
     command('louder');
   };
 
@@ -392,6 +405,7 @@ export function createEngine({
     lastReply = reply;
     reply = null;
     quieter = false;
+    held = false;
     entry = newEntry();
     lastActivity = now;
   };
@@ -414,6 +428,7 @@ export function createEngine({
     }
     reply = null;
     quieter = false;
+    held = false;
     entry.unused += 1;
     entry.owed = true;
   };
@@ -457,7 +472,7 @@ export function createEngine({
     command('lessSensitive');
   };
 
-  // Loore was stopped by the voice alone: whether it was a voice.
+  // Loore was held or stopped by the voice alone: whether it was a voice.
   const judgeStop = (segment, wasRight, isLoore = false) => {
     if (!segment.stopped) return;
     segment.stopped = false;
@@ -746,10 +761,11 @@ export function createEngine({
         && now - Math.max(reply.soundAt, voiceEndedAt) >= RULES.NO_ECHO_MS) noEcho = true;
     const speech = segments.get(current);
     if (speaking() && offlineSince === null && reply.soundAt !== null && voice && speech
-        && now - voiceSince >= RULES.STOPPED_BY_VOICE_MS && !dip && !hasWords(speech.text)
-        && mayStopByVoice()) {
+        && now - voiceSince >= RULES.HOLD_MS && !dip && !hasWords(speech.text)
+        && (held || mayStopByVoice())) {
       speech.stopped = true;
-      stopLoore(speech);
+      if (now - voiceSince >= RULES.STOPPED_BY_VOICE_MS) stopLoore(speech);
+      else hold();
     }
     if (quieter && speaking()) {
       const undecided = loose().some((s) => !s.aside && !s.echo && isWaiting(s, RULES.NO_WORD_MS));

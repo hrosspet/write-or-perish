@@ -81,6 +81,13 @@ MAX_REPORTED_SECONDS = 3600
 
 TRANSCRIPTION_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
 SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
+# The languages the transcription takes as a hint (OpenAI's list of 23
+# December 2026; one that is not on it makes OpenAI refuse the session).
+HINT_LANGUAGES = frozenset((
+    "af ar az be bg bs ca cs cy da de el en es et fa fi fr gl he hi hr hu hy "
+    "id is it ja kk kn ko lt lv mi mk mr ms ne nl no pl pt ro ru sk sl sr sv "
+    "sw ta th tl tr uk ur vi zh").split())
+MAX_HINT_LANGUAGES = 4
 
 _TOKEN_SALT = "loore-live-call-1"
 RUNNING = ("pending", "processing")
@@ -397,19 +404,36 @@ def call_reported(call):
     _quietly("marking a call as reported", forget)
 
 
-def transcription_session(model):
+def hint_languages(accepted):
+    """The languages of the person's browser (Accept-Language, best first)
+    as the transcription takes them. Only a hint: speech in another
+    language is written down all the same, but without one a short or cut
+    word can come back in the wrong language or script."""
+    found = []
+    for tag in accepted:
+        code = str(tag).split("-")[0].lower()
+        code = {"nb": "no", "nn": "no", "iw": "he"}.get(code, code)
+        if code in HINT_LANGUAGES and code not in found:
+            found.append(code)
+    return found[:MAX_HINT_LANGUAGES]
+
+
+def transcription_session(model, languages=()):
     """The session a secret is made for: the page sends 24 kHz mono
     16-bit sound and says itself where an utterance ends."""
+    transcription = {"model": model}
+    if languages:
+        transcription["languages"] = list(languages)
     return {"type": "transcription", "audio": {"input": {
         "format": {"type": "audio/pcm", "rate": 24000},
-        "transcription": {"model": model},
+        "transcription": transcription,
         "turn_detection": None,
         "noise_reduction": {"type": "far_field"}}}}
 
 
-def new_secret(call):
+def new_secret(call, languages=()):
     """{value, expires_at, url, model}: what the page of *call* needs to
-    connect to the live transcription. The secret is for the signed-in
+    connect to the live transcription. *languages*: hint_languages. The secret is for the signed-in
     person only and is never logged or stored. SECRET_LEAST_SECONDS are
     charged for it at once. Asked for under the account's lock
     (one_at_a_time), so two at the same moment are counted one after the
@@ -421,15 +445,22 @@ def new_secret(call):
         raise SecretUnavailable()
     _count_secret(call)
     model = current_app.config["LIVE_CALL_TRANSCRIBE_MODEL"]
-    try:
-        answer = httpx.post(
+
+    def ask(hint):
+        return httpx.post(
             SECRETS_URL, timeout=10.0,
             headers={"Authorization": f"Bearer {api_key}",
                      "OpenAI-Safety-Identifier":
                          openai_safety_identifier(call.user_id)},
             json={"expires_after": {"anchor": "created_at",
                                     "seconds": SECRET_LIFETIME_SECONDS},
-                  "session": transcription_session(model)})
+                  "session": transcription_session(model, hint)})
+    try:
+        answer = ask(languages)
+        if answer.status_code == 400 and languages:
+            # A language that is not taken any more is no reason for no call.
+            logger.warning("Live call: a secret without the language hint")
+            answer = ask(())
         if answer.status_code != 200:
             # The status only: a body could name the key or the account.
             logger.error("Live call: no transcription secret (HTTP %s)",

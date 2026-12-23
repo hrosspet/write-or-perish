@@ -15,9 +15,9 @@ from backend.models import Node
 from backend.utils import open_streams, voice_timing
 from backend.utils.live_call import (
     CallBusy, CallState, SecretRefused, SecretUnavailable, alive_place,
-    call_reported, charge_transcription, is_call_reply, live_call_allowed,
-    new_call, new_secret, one_at_a_time, outcome_of, quiet_update,
-    read_call, reply_nodes, stop_reply, was_said,
+    call_reported, charge_transcription, hint_languages, is_call_reply,
+    live_call_allowed, new_call, new_secret, one_at_a_time, outcome_of,
+    quiet_update, read_call, reply_nodes, stop_reply, was_said,
 )
 from backend.utils.live_call_stream import reply_events
 from backend.utils.live_call_turns import (
@@ -149,7 +149,8 @@ def _secret(call):
     """(a transcription secret for *call*, None), or (None, answer)."""
     try:
         with one_at_a_time(call.user_id):
-            return new_secret(call), None
+            return new_secret(
+                call, hint_languages(request.accept_languages.values())), None
     except SecretRefused as e:
         return None, _too_many_secrets(e.wait)
     except SecretUnavailable:

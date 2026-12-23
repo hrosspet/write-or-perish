@@ -1,4 +1,8 @@
-import { FADE_S, QUIET, createPlayer, silenceBefore } from './player';
+import {
+  BACK_S, FADE_S, QUIET, createPlayer, goOnFrom, silenceBefore,
+} from './player';
+
+const AHEAD = 0.02;
 
 // An audio clock the test moves.
 function fakeContext() {
@@ -157,6 +161,69 @@ test('quieter and stopped within 50 ms', async () => {
   expect(context.sources[0].stoppedAt).toBeCloseTo(1 + FADE_S, 5);
   expect(context.sources[0].onended).toBeNull();
   expect(player.position()).toBeNull();
+});
+
+test('held: it waits, and goes on from the last pause between two words', async () => {
+  files = { a: sound(2), b: sound(4), c: sound(3) };
+  files.b.buffer.getChannelData().fill(0, 1200, 1300); // a pause at 1.2 s
+  player.load({ replyId: 7, index: 0, url: 'a' });
+  player.load({ replyId: 7, index: 1, url: 'b' });
+  player.begin(7);
+  await flush();
+  context.currentTime = AHEAD + 2 + 2; // 2 s into the second part
+  context.sources[0].onended();
+  player.hold();
+  expect(context.gains[0].ramp.value).toBe(0);
+  context.sources.forEach((s) => expect(s.stoppedAt).toBeCloseTo(4 + AHEAD + FADE_S, 5));
+  const held = player.position();
+  expect(held.part).toBe(1);
+  expect(held.share).toBeCloseTo(0.5, 5);
+  // What comes meanwhile waits too.
+  player.load({ replyId: 7, index: 2, url: 'c' });
+  await flush();
+  expect(context.sources).toHaveLength(2);
+  context.currentTime = 6;
+  expect(player.position()).toEqual(held);
+  expect(player.isSounding()).toBe(false);
+  player.louder();
+  expect(context.sources).toHaveLength(4);
+  const [, , again, next] = context.sources;
+  expect(again.skip).toBeGreaterThan(1.2);
+  expect(again.skip).toBeLessThan(1.3);
+  expect(again.at).toBeCloseTo(6 + AHEAD, 5);
+  expect(next.at).toBeCloseTo(6 + AHEAD + 4 - again.skip, 5);
+  context.currentTime = again.at + 1;
+  expect(player.position().part).toBe(1);
+  expect(player.position().share).toBeCloseTo((again.skip + 1) / 4, 5);
+  again.onended();
+  next.onended();
+  expect(heard).toEqual([[7, 0], [7, 1], [7, 2]]);
+});
+
+test('held at the very end of a part: the part counts as heard, the next one follows', async () => {
+  files = { a: sound(2) };
+  player.load({ replyId: 7, index: 0, url: 'a' });
+  player.begin(7);
+  await flush();
+  context.currentTime = 2.1;
+  player.hold();
+  expect(heard).toEqual([]);
+  player.louder();
+  expect(heard).toEqual([[7, 0]]);
+  files.b = sound(1);
+  player.load({ replyId: 7, index: 1, url: 'b' });
+  await flush();
+  expect(context.sources).toHaveLength(2);
+  player.hold();
+  player.silence();
+  expect(player.position()).toBeNull();
+});
+
+test('it goes back 1.2 s at most, and to the beginning when it has just begun', () => {
+  const { buffer } = sound(5);
+  buffer.getChannelData().fill(0, 500, 700);
+  expect(goOnFrom(buffer, 3)).toBeGreaterThanOrEqual(3 - BACK_S);
+  expect(goOnFrom(buffer, 0.1)).toBe(0);
 });
 
 test('what is still loading when it is silenced is never heard', async () => {
