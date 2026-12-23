@@ -545,6 +545,17 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertFalse(reopened.canUseOlderDraft, "never replaces the typed text")
     }
 
+    // The Share screen lists drafts above what is published (A.241).
+    func testShareDraftsStandFirstInTheServersOrder() {
+        let shares = [ShareItem(id: 4, content: "newer draft"),
+                      ShareItem(id: 3, content: "published", status: "published"),
+                      ShareItem(id: 2, content: "older draft"),
+                      ShareItem(id: 1, content: "taken back", status: "revoked")]
+        let groups = ShareView.groups(shares)
+        XCTAssertEqual(groups.map(\.title), ["Drafts", "Published", "Revoked"])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[4, 2], [3], [1]])
+    }
+
     // "Discard draft" next to a kept older edit deletes only the typed text.
     func testDiscardingTheTypedDraftKeepsTheOlderEdit() async {
         let model = editForm(Self.typedNextToOlder)

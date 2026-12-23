@@ -85,9 +85,13 @@ struct ShareView: View {
         .task { await fetch() }
     }
 
-    private var groups: [(title: String, items: [ShareItem])] {
-        [("Published", shares.filter { $0.status == "published" }),
-         ("Drafts", shares.filter { $0.status == "draft" }),
+    private var groups: [(title: String, items: [ShareItem])] { Self.groups(shares) }
+
+    /// Drafts first: what was just saved is what the person came for (A.241).
+    /// The server lists newest first.
+    static func groups(_ shares: [ShareItem]) -> [(title: String, items: [ShareItem])] {
+        [("Drafts", shares.filter { $0.status == "draft" }),
+         ("Published", shares.filter { $0.status == "published" }),
          ("Revoked", shares.filter { $0.status == "revoked" })]
     }
 
