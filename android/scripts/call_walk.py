@@ -222,16 +222,14 @@ class Walk:
         self.tap("call.mute")
         self.until("Mute on the card", lambda: (self.card() or ("", []))[1] == ["Mute", "End"])
 
-        self.tap("call.place")
-        time.sleep(1)
-        self.picture("places")
-        if self.find("Phone"):  # the menu is a window of its own, without the app's ids
-            self.tap("Phone")
+        if self.find("call.place")["on"]:
+            self.tap("call.place")
+            time.sleep(1)
+            self.picture("places")
+            self.tap("Phone")  # the menu is a window of its own, without the app's ids
             self.until("the sound at the ear", lambda: self.find("Sound: Phone"))
         else:
-            print("states: this device has only a loudspeaker", flush=True)
-            self.shell("input keyevent KEYCODE_BACK")
-            time.sleep(0.5)
+            print("states: this device has only a loudspeaker, the place's button is pale", flush=True)
 
         self.adb("emu", "gsm", "call", "5551234")
         time.sleep(3)

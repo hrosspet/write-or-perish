@@ -128,6 +128,10 @@ class CallScreenTest {
         compose.onNodeWithContentDescription("Sound: Buds").performClick()
         compose.onNodeWithTag("call.place.speaker").performClick()
         assertEquals(listOf("Speaker"), pressed)
+
+        // Nothing to choose: a tablet without a headset.
+        compose.runOnIdle { state = live(picture()).copy(place = CallPlace.SPEAKER, places = listOf(CallPlace.SPEAKER)) }
+        compose.onNodeWithTag("call.place").assertIsNotEnabled()
     }
 
     @Test
