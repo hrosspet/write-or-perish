@@ -11,7 +11,8 @@ code and the iPhone app disagree on what the app does, the iPhone app wins
 - Every change runs `.github/workflows/android.yml`: the Terms text check,
   the wrapper check, the JVM tests (`:core:test`), the Robolectric tests
   (`:app:testDebugUnitTest`), the debug build and lint.
-- **Two emulator runs, no phone yet** (below): the screens on 2026-12-10,
+- **Two emulator runs, no phone yet** (below; a live call has its own walk, "A
+  live call"): the screens on 2026-12-10,
   recording, Voice and reply audio on 2026-12-11; and a short look at the
   Log's plus on 2026-12-11 ("The Log's plus"). The look follows the
   iPhone's code (tokens, sizes, paddings); the screens were looked at on the
@@ -1861,6 +1862,34 @@ change.
   largest font. The new-token dialog above the sheet cannot be reached from
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
+
+## A live call (2026-12-23)
+
+The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
+"Start a call" on the Voice screen, only where the server says `live_call`
+(`LIVE_CALL_V1`, off by default). `AppRoute.Call`, `/call?node=`.
+
+- **The rules are the web's**, in Kotlin (`core/.../call/`), without Android:
+  `CallConformanceTest` replays the web's recorded cases
+  (`frontend/src/call/conformance/`) and `CallSimulationTest` whole calls, with
+  no difference. `CallSession`, `CallController` and `PhoneCallSound` run on
+  the JVM too, with a pretended clock, phone, sound and network.
+- **Android's side** (`app/.../call/`): `AndroidCallEngine` (`AudioRecord` with
+  `VOICE_COMMUNICATION` and the phone's echo canceller, `AudioTrack`),
+  `AndroidCallPhone` (mode, focus, places, the screen at the ear, the network),
+  `CallService` (the foreground service and the notification "Call with
+  Loore"), `CallSpeech` (Loore's parts decoded in memory). They are in use only
+  between a call's start and its end: a recording on the Voice screen finds the
+  phone as before (`AudioRouting` is unchanged).
+- **The call follows its route**, not the Activity: rotation and an Activity
+  made anew don't end it; leaving the screen does, and so does swiping the app
+  away. A restored stack never brings a call back (`RouterSnapshot`).
+- **Different from the iPhone:** muted, the microphone is really off; the
+  notification has "Mute", "End" and "Continue" in place of a Live Activity and
+  stays with "Ending" until the last words are sent; a tablet without an
+  earpiece waits when its headphones go; Back does nothing during a call.
+- **To look at it without a microphone, a model or a payment:** README, "A live
+  call on the emulator" (`scripts/call_walk.py`).
 
 ## Differences from the iPhone app
 

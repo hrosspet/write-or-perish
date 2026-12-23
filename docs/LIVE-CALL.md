@@ -109,6 +109,21 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 - Only the press on "Start a call" starts a call. A link to `/call` shows the page with its button.
 - `ios/scripts/call_server.js` with `ios/LooreUITests/CallUITests.swift` walks through whole calls in the simulator, without a model, a microphone or a loudspeaker (`ios/README.md`).
 
+## Android
+
+`core/.../call/`, `app/.../call/` and `app/.../feature/call/` in `android/`. Entry, screen and words are the iPhone's; here is what differs.
+
+- The rules (`CallEngine`, `CallWords`, `CallVoice`, `CallWave`, `CallRules`, `CallTiming`) are ported from the web's files with the same names and numbers. `CallConformanceTest` replays the same recorded cases as the iPhone's tests, `CallSimulationTest` runs whole calls in simulated time. All of it, with the player, the transcription, the network and the controller, is in `:core` and runs on the JVM; `:app` holds only what needs Android.
+- Sound: `MODE_IN_COMMUNICATION`, the microphone as `VOICE_COMMUNICATION` with the phone's echo cancellation, noise suppression and gain control, and an `AudioTrack` for voice, from the start of a call to its end. Ordinary recordings keep their source and mode. `CallMixer` knows to the sample what was heard.
+- Places: as on the iPhone, through `setCommunicationDevice`. A headset is one that has a microphone or takes a phone call (Bluetooth headset, cable, USB, hearing aid); Bluetooth for music only isn't one. A tablet without an earpiece has no place to hand over to when the headset goes: the call waits, and "Continue" goes on aloud.
+- A phone call: while it only rings, the call goes on (Android silences the ringing for it). Once it is taken, or another app takes the sound, the call waits; it goes on by itself when the sound is free again, and "Continue" is there all the time. A short sound of another app (a message) changes nothing. While another app only has the microphone, Android gives the call silence: the call says that it can't hear and goes on by itself, too.
+- Muted, the microphone is really off: Android's microphone sign goes out.
+- With the screen off or another app in front the call goes on in a foreground service (types microphone and media playback; `CallService`). Its notification says "Call with Loore", the state, and has "Mute"/"Unmute", "End", and "Continue" while the call waits; it works on a locked phone and shows none of the words. After "End" it stays with "Ending" until the last words and recordings are sent (at most three minutes): without it Android may stop the app before that.
+- Loore's screen follows the route, not the drawing: a phone turned on its side goes on with the call. Swiping the app away from Recents ends the call as leaving does, and sends what was said. An app that Android had closed never opens on a call.
+- Android asks for the microphone at the first call, and once per phone for notifications. Without notifications the call works; only its card is missing.
+- The transcription's hint is the phone's list of languages, on the two requests that make a key.
+- `ios/scripts/call_server.js` with `android/scripts/call_walk.py` walks through whole calls on the emulator, without a model, a microphone or a loudspeaker (`android/README.md`).
+
 ## Not in the first version
 
-Phone apps other than iPhone (Android, next); choosing the voice; changing lists or settings during a call; CallKit (Loore would show up as a phone app); muting from AirPods' stem.
+Choosing the voice; changing lists or settings during a call; CallKit and Android's Telecom (Loore would show up as a phone app); muting from AirPods' stem.

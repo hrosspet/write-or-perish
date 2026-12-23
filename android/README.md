@@ -106,6 +106,26 @@ local backend is billed (transcription, the reply, speech): it has real
 provider keys. `adb emu gsm call 5551234` and `adb emu gsm cancel 5551234`
 simulate a call during a recording.
 
+### A live call on the emulator
+
+`ios/scripts/call_server.js <folder> [port]` stands in for Loore's server and
+the transcription service (`docs/LIVE-CALL.md`): no model, no microphone, no
+sound aloud, no payment. `scripts/call_walk.py` starts the debug build with the
+same folder as the person's voice, goes through whole calls, and saves a
+picture of each state:
+
+```sh
+node ios/scripts/call_server.js <folder> 5092 &
+android/scripts/call_walk.py --folder <folder> --shots <folder for the pictures> \
+  whole states last-words refusals lock-screen swiped-away real-sound
+```
+
+`--theme light`, `--font 2.0` and `--side` change the look of a run. The
+emulator needs `-no-audio`; the script reaches the server through `adb
+reverse` and shuts the emulator's way to the computer's own local backend.
+`real-sound` uses the phone's own microphone and player instead of files (both
+silent on that emulator) and answers Android's questions.
+
 ## Install on a phone
 
 ```sh
@@ -152,6 +172,8 @@ ignored.
 | `loore.route /node/123` | open a screen once the user can see the app |
 | `loore.theme light\|dark` | force the theme for this launch |
 | `loore.skipUpdates true` | do not fetch the Updates at launch (screenshots) |
+| `loore.localBackend <url>` | local backend only: its address for this launch, never stored (`http://127.0.0.1:5092` with `adb reverse`) |
+| `loore.callSound <folder>` | a live call's microphone and loudspeaker are files in `files/debug-audio/<folder>` (`1.wav`, `2-over-25.wav`, …, 24 kHz mono 16-bit; what both said is written to `call.wav` there), without the microphone prompt; a plain folder name only |
 | `loore.audioFile <name>` | record from `files/debug-audio/<name>` (a WAV, 48 kHz mono 16-bit) instead of the microphone, without the microphone prompt; a plain file name only |
 
 The extras are ignored when the system brings back a screen it had saved,
@@ -161,12 +183,35 @@ for example right after `adb install -r` with Loore in Recents: stop the app
 ## CI
 
 `.github/workflows/android.yml` runs on pull requests that touch `android/**`,
-the workflow, the shared fixtures or fonts, or the web's Terms text: the
+the workflow, the shared fixtures or fonts, the web's Terms text or its recorded
+rules of a live call: the
 Terms check, the wrapper check, `:core:test`, `:app:testDebugUnitTest`,
 `:app:assembleDebug` and `:app:lintDebug`. No emulator in CI. A push that only
 changes `android/**` does not deploy production (`deploy.yml` `paths-ignore`).
 
 ## Only a real phone can test
+
+A live call (nothing of this can be heard on an emulator; the account needs the
+server's `LIVE_CALL_V1`):
+
+- On the loudspeaker in a quiet room, middle volume: Loore answers, and does
+  not hear itself (it never stops by itself, no words of its own appear as
+  yours). Then loud. Then at the ear: the screen goes dark. The three places
+  in the menu.
+- Speak over Loore: it is silent within a moment. Say "mhm": it goes on.
+- A Bluetooth headset connected in the middle of a call takes over; switched
+  off, the phone goes on at the ear, never aloud. The same with a cable.
+- Lock the phone and go on for five minutes; Mute and End on the lock screen.
+- Get a phone call during a call: decline it, then take one. The call goes on
+  by itself after it.
+- Leave the Wi-Fi in the middle of a sentence. Nothing said is lost.
+- Muted: Android's microphone sign is out. After End: music that played
+  before goes on.
+- An ordinary Voice recording before and after a call sounds as ever.
+- On a Samsung as well as on a Pixel: the phone's own echo cancellation
+  differs most between makers.
+
+Everything else:
 
 None of this was checked on a phone yet; what the emulator runs covered is
 in `PROGRESS.md` ("First emulator run", "Recording, Voice and reply audio on
