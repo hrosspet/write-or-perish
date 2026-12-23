@@ -14,7 +14,7 @@ const show = (props = {}) => {
     <VersionHistoryDrawer
       isOpen onClose={onClose} versions={versions} selectedVersionId={20}
       onSelectVersion={() => {}} versionContent="old" previousVersionContent="older"
-      onRevert={onRevert} documentName="todo list" {...props}
+      onRevert={onRevert} documentName="todo list" title="Todo History" {...props}
     />
   );
   fireEvent.click(screen.getByText('Revert to this version'));
@@ -23,7 +23,9 @@ const show = (props = {}) => {
 
 test('nothing is replaced before the person says yes', () => {
   const { onRevert } = show();
-  expect(screen.getByRole('dialog')).toHaveTextContent('your current todo list');
+  expect(screen.getByRole('dialog')).toHaveTextContent(
+    'Revert to v2 from Dec 3, 2026?It replaces your current todo list. '
+    + 'The current text stays in the Todo History.');
   expect(onRevert).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
   expect(onRevert).toHaveBeenCalledWith(20);
@@ -39,4 +41,15 @@ test('Cancel and Escape close the question and keep the history open', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(onRevert).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test("Loore's default text has no date to name", () => {
+  show({
+    documentName: 'prompt',
+    selectedVersionId: 'default',
+    versions: [versions[0], {
+      id: 'default', version_number: 0, created_at: null, generated_by: 'default',
+    }],
+  });
+  expect(screen.getByRole('dialog')).toHaveTextContent("Revert to Loore's default text?");
 });

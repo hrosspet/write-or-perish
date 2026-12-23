@@ -302,6 +302,8 @@ export default function VersionHistoryDrawer({
       <RevertDialog
         open={isOpen && askRevert}
         documentName={documentName}
+        historyTitle={title}
+        version={versions.find(v => v.id === selectedVersionId)}
         onClose={() => setAskRevert(false)}
         onConfirm={() => {
           setAskRevert(false);

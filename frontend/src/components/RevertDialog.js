@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { formatDate } from "../utils/date";
 
 const overlayStyle = {
   position: "fixed",
@@ -64,9 +65,15 @@ const buttonBaseStyle = {
 /**
  * Asked before "Revert to this version" replaces a text (#893).
  *
- *   documentName: what is replaced, in the person's words ("todo list").
+ *   documentName: what is replaced, in the person's words ("todo list"),
+ *   historyTitle: what the history is called on the page,
+ *   version: the chosen one, as the history lists it. Its number and date
+ *     are in the question: the list behind it is covered. Loore's default
+ *     text has no date (#128).
  */
-function RevertDialog({ open, documentName, onClose, onConfirm }) {
+function RevertDialog({
+  open, documentName, historyTitle, version, onClose, onConfirm,
+}) {
   useEffect(() => {
     if (!open) return undefined;
     const handleKeyDown = (e) => {
@@ -76,7 +83,11 @@ function RevertDialog({ open, documentName, onClose, onConfirm }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || !version) return null;
+
+  const which = version.created_at
+    ? `v${version.version_number} from ${formatDate(version.created_at)}`
+    : "Loore's default text";
 
   return (
     <div onClick={onClose} style={overlayStyle}>
@@ -88,9 +99,12 @@ function RevertDialog({ open, documentName, onClose, onConfirm }) {
         style={cardStyle}
       >
         <h2 id="revert-dialog-title" style={titleStyle}>
-          Revert to this version?
+          Revert to {which}?
         </h2>
-        <div style={bodyStyle}>It replaces your current {documentName}.</div>
+        <div style={bodyStyle}>
+          It replaces your current {documentName}. The current text stays in
+          the {historyTitle}.
+        </div>
         <div style={buttonRowStyle}>
           <button
             onClick={onConfirm}
