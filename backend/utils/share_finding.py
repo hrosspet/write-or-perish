@@ -1217,8 +1217,9 @@ def segments(text, piece, used, stays, names=()):
                 said[i] = said[i] or stands
             at += span[1]
     for start, end in same_places(text, piece, [*used, *stays]):
-        while text[end:end + 1] and re.match(r"[^\w\s]", text[end]):
-            end += 1    # the mark behind the last word belongs to it
+        while (text[end:end + 1] and re.match(r"[^\w\s]", text[end])
+               and marks[end] == marks[end - 1]):
+            end += 1    # the full stop behind the last word belongs to it
         same[start:end] = [True] * (end - start)
     there = {n for x in sentences(split_text("", piece))
              for n in names_in(x, names)[0]}

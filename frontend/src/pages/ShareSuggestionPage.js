@@ -4,13 +4,17 @@ import api from '../api';
 import MarkdownBody from '../components/MarkdownBody';
 import WhoGetsIt, { isOut } from '../components/WhoGetsIt';
 import { formatLongDate } from '../utils/date';
-import { errorOf, foldLong, namesSentences, whyItStays } from '../utils/shareSuggestions';
+import { onPageReturn } from '../utils/pageReturn';
+import {
+  countWords, errorOf, foldLong, namesSentences, whyItStays,
+} from '../utils/shareSuggestions';
 import '../components/shareSuggestions.css';
 
 const SAVE_AFTER_MS = 700;
 
 // A name or two needs no reason behind it; a sentence does.
-const saysWhy = (text) => text.trim().split(/\s+/).length > 3;
+const saysWhy = (text) => countWords(text) > 3;
+const IN_TEXT = { all: 'This stands in the text.', part: 'Part of this stands in the text.' };
 
 function Segment({ segment }) {
   const [open, setOpen] = useState(false);
@@ -19,8 +23,13 @@ function Segment({ segment }) {
     const why = whyItStays(segment.why);
     return (
       <>
-        <mark className="share-stays" title={`Stays with you: ${why}`}>{segment.text.trimEnd()}</mark>
+        <mark className="share-stays" title={`Should stay with you: ${why}`}>
+          {segment.parts ? segment.parts.map((p, i) => (p.in_text
+            ? <span key={i} className="share-used">{p.text}</span>
+            : <React.Fragment key={i}>{p.text}</React.Fragment>)) : segment.text.trimEnd()}
+        </mark>
         {saysWhy(segment.text) && <span className="share-why">{` ${why}`}</span>}
+        {segment.in_text && <> <span className="share-why share-in-text">{IN_TEXT[segment.in_text]}</span></>}
         {segment.text.slice(segment.text.trimEnd().length)}
       </>
     );
@@ -45,7 +54,7 @@ function Source({ source }) {
         <Link to={`/node/${source.id}`}>
           {formatLongDate(`${source.date}T12:00:00Z`, { timeZone: 'UTC' })}
         </Link>
-        {!source.used && <span className="share-source-none">nothing of it is in the text</span>}
+        {!source.used && <span className="share-source-none">nothing of it is in the text word for word</span>}
       </h3>
       <p>{source.segments.map((s, i) => <Segment key={i} segment={s} />)}</p>
     </article>
@@ -182,6 +191,10 @@ export default function ShareSuggestionPage() {
       share, canPeople: data.can_give_to_people, canPublish: data.can_publish,
     } : null);
   }, []);
+  // In another window it may have been given, or taken back.
+  const draftId = suggestion?.share_draft_id;
+  useEffect(() => (draftId
+    ? onPageReturn(() => { loadShare(draftId).catch(() => {}); }) : undefined), [draftId, loadShare]);
   const load = useCallback(async () => {
     try {
       const { data } = await api.get(`/share-suggestions/${id}`);
@@ -214,8 +227,9 @@ export default function ShareSuggestionPage() {
     await api.post(`/share-suggestions/${id}/${step}`);
     setSuggestion((s) => ({ ...s, state }));
   });
-  const onSaved = useCallback((piece, { look_over: lookOver }) => setSuggestion(
-    (s) => ({ ...s, look_over: lookOver, piece, original: s.original || s.piece })), []);
+  const onSaved = useCallback((piece, { look_over: lookOver, sources }) => setSuggestion((s) => ({
+    ...s, look_over: lookOver, sources: sources || s.sources, piece, original: s.original || s.piece,
+  })), []);
 
   const back = <Link to="/share" className="share-back">Back to Share</Link>;
   if (missing) {
@@ -252,7 +266,9 @@ export default function ShareSuggestionPage() {
       {back}
       <div className="share-columns">
         <section aria-labelledby="would-leave">
-          <h2 id="would-leave">{out ? 'What left' : 'What would leave'}</h2>
+          <h2 id="would-leave">
+            {giving?.share.unknown ? 'The text' : out ? 'What left' : 'What would leave'}
+          </h2>
           <Sheet key={out ? 'out' : 'in'} suggestion={suggestion} locked={out} onSaved={onSaved} settleRef={settle} />
           {suggestion.about_own && <p className="share-note">{suggestion.about_own}</p>}
           {namesSentences(names, suggestion.look_over).map((s) => (
@@ -270,17 +286,10 @@ export default function ShareSuggestionPage() {
           {giving ? (
             <div className="share-decide">
               <h2>Who gets it?</h2>
-              {!out && (
-                <p className="share-note">
-                  {giving.share.status === 'revoked'
-                    ? 'You took it back. Nobody else can read it here.'
-                    : 'Kept as a draft. Nobody else sees it.'}
-                </p>
-              )}
               <WhoGetsIt
                 share={giving.share} canPeople={giving.canPeople} canPublish={giving.canPublish}
                 settle={() => settle.current()}
-                onChanged={(share) => setGiving((g) => ({ ...g, share }))}
+                onChanged={(share) => (share ? setGiving((g) => ({ ...g, share })) : load())}
               />
             </div>
           ) : (
@@ -302,9 +311,9 @@ export default function ShareSuggestionPage() {
           {sources.length > 0 && (
             <p className="share-note">
               The entries it was made from. Only you see them. What is{' '}
-              <span className="share-used">underlined</span> is in the text
-              {stays && <>, what is <mark className="share-stays">marked</mark> stays with you</>}
-              , and the rest was left out.
+              <span className="share-used">underlined</span> stands in the text in the same words.
+              {stays && <> What is <mark className="share-stays">marked</mark> should stay with you.</>}
+              {' '}The rest was left out or put into other words.
             </p>
           )}
           {suggestion.sources_gone > 0 && (

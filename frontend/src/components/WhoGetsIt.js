@@ -6,8 +6,9 @@ import CircleAudiencePicker from './CircleAudiencePicker';
 import {
   READERS_CHANGED_MESSAGE, joinNames, sameNames, shareButtonLabel, splitNames,
 } from '../utils/circles';
-import { formatLongDate } from '../utils/date';
-import { TAKE_BACK_LATER, errorOf } from '../utils/shareSuggestions';
+import {
+  CHAT_ONLY, TAKE_BACK_LATER, UNKNOWN_READERS, errorOf, whoCanReadIt,
+} from '../utils/shareSuggestions';
 import './shareSuggestions.css';
 
 export const isOut = (share) => ['published', 'circles'].includes(share?.status);
@@ -19,6 +20,11 @@ export const isOut = (share) => ['published', 'circles'].includes(share?.status)
  * takes it back. What the page shows goes along with the press, and the
  * server gives nothing else; ``settle`` saves what is not saved yet and
  * answers with the text as shown.
+ *
+ * Who can read the text is what the server says, never what the page
+ * remembers: an answer can get lost after the server did what was asked.
+ * After any press that failed the server is asked first. When it can't be
+ * asked, the page says that it doesn't know (``share.unknown``).
  */
 export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, settle }) {
   const { user } = useUser();
@@ -30,6 +36,26 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const lookAgain = async () => {
+    const { data } = await api.get('/share');
+    const now = data.shares.find((s) => s.id === share.id);
+    return now ? { ...now, unknown: false } : null;     // null: it was deleted
+  };
+  const failed = async (message, wanted) => {
+    let now = { ...share, unknown: true };
+    try {
+      now = await lookAgain();
+    } catch (err) { /* said on the page */ }
+    // It worked, and only the answer got lost: then there is no error.
+    const done = now?.status === wanted;
+    if (done) {
+      setChoice(null);
+      setTakingBack(false);
+    }
+    setError(done || now?.unknown ? '' : message);
+    setBusy(false);
+    onChanged(now);
+  };
   const send = async (step, body) => {
     setBusy(true);
     setError('');
@@ -40,10 +66,9 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
       setChoice(null);
       setTakingBack(false);
       setBusy(false);
-      onChanged(data);
+      onChanged({ ...data, unknown: false });
     } catch (err) {
-      setError(errorOf(err));
-      setBusy(false);
+      await failed(errorOf(err), { revoke: 'revoked', publish: 'published', give: 'circles' }[step]);
     }
   };
   const give = async () => {
@@ -56,29 +81,41 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
       const { data } = await api.post('/circles/audience-preview', chosen);
       if (!sameNames(who.readers, data.readers)) {
         setLookUpNames((n) => n + 1);
-        throw new Error(READERS_CHANGED_MESSAGE);
+        setError(READERS_CHANGED_MESSAGE);
+        setBusy(false);
+        return;
       }
     } catch (err) {
-      setError(err.response ? errorOf(err) : err.message);
-      setBusy(false);
+      await failed(errorOf(err));
       return;
     }
     await send('give', chosen);
   };
   const refused = error && <p className="share-note share-warn" role="alert">{error}</p>;
 
+  if (share.unknown) {
+    const askAgain = async () => {
+      setBusy(true);
+      await failed('');
+    };
+    return (
+      <div className="share-who">
+        <p className="share-who-now" role="alert">{UNKNOWN_READERS}</p>
+        <button type="button" className="share-quiet" onClick={askAgain} disabled={busy}>Ask again</button>
+      </div>
+    );
+  }
+
   if (isOut(share)) {
-    const since = formatLongDate(share.published_at);
     return (
       <div className="share-who">
         <p className="share-who-now">
-          {share.status === 'published'
-            ? `Published on ${since}. Everybody can read it.`
-            : share.readers?.length > 0
-              ? `Shared on ${since}. ${joinNames(share.readers)} can read it, and nobody else.`
-              : 'Nobody is in the circle you gave it to, so nobody else reads it now.'}
-          {' '}<Link to={share.permalink || `/node/${share.public_node_id}`}>Open it</Link>
+          {whoCanReadIt(share, joinNames)}
+          {share.read_by !== 'gone' && (
+            <>{' '}<Link to={share.permalink || `/node/${share.public_node_id}`}>Open it</Link></>
+          )}
         </p>
+        {share.chat_only && <p className="share-note">{CHAT_ONLY}</p>}
         {takingBack ? (
           <>
             <p className="share-note">
@@ -112,6 +149,10 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
 
   return (
     <div className="share-who">
+      <p className="share-note">
+        {share.status === 'revoked'
+          ? 'You took it back. Nobody else can read it here.' : 'Kept as a draft. Nobody else sees it.'}
+      </p>
       {(canPeople || canPublish) && (
         <div className="share-row" role="radiogroup" aria-label="Who gets it?">
           {canPeople && option('people', 'People I choose')}

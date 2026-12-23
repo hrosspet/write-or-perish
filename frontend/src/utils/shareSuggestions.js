@@ -86,21 +86,31 @@ export function resultSentences(look, waiting) {
   return out;
 }
 
-// Under the text that would leave: whether a name of the entries is in it.
-// The server looks each time the text changes; it stops nobody.
+// Under the text that would leave: whether a name of the entries is in it,
+// or part of what is marked in them. The server looks each time the text
+// changes; it stops nobody. It says what Loore did: no list of endings has
+// every form a name can take.
 export function namesSentences(names, lookOver) {
   const out = [];
   const inside = lookOver?.names || [];
+  const maybe = lookOver?.maybe || [];
   if (inside.length > 0) {
     out.push({
       warn: true,
       text: `${joinPlain(inside)} ${inside.length === 1 ? 'is' : 'are'} named in the text now.`,
     });
-  } else if (names?.length > 0) {
+  }
+  if (maybe.length > 0) {
+    out.push({ warn: true, text: `${joinPlain(maybe)} may be named in the text now.` });
+  }
+  if (out.length === 0 && names?.length > 0) {
     out.push({
-      text: `These entries name ${joinPlain(names)}. `
-        + (names.length === 1 ? 'The name is not in the text.' : 'None of these names is in the text.'),
+      text: `These entries name ${joinPlain(names)}. Loore looked for `
+        + (names.length === 1 ? 'the name in the text and did not find it.' : 'these names in the text and found none.'),
     });
+  }
+  if (lookOver?.marked) {
+    out.push({ warn: true, text: 'Part of what is marked in your entries stands in the text now.' });
   }
   if (lookOver?.contact) {
     out.push({ warn: true, text: 'The text has a telephone number, an address or a private link in it now.' });
@@ -117,6 +127,16 @@ const WHY = {
 };
 export const whyItStays = (why) => WHY[why] || WHY.person;
 
+// Words; in scripts without spaces between them (Chinese, Japanese, Thai
+// and others) about two or four signs are one, as the server counts them.
+const TWO = /[\u3005-\u3007\u3040-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const FOUR = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]/g;
+export function countWords(text) {
+  const signs = (kind) => (text.match(kind) || []).length;
+  const spaced = text.replace(TWO, ' ').replace(FOUR, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+  return spaced.length + Math.floor(signs(TWO) / 2) + Math.floor(signs(FOUR) / 4);
+}
+
 // A long stretch that was left out is folded to its two ends, cut between
 // words; null when it is short enough to stand whole.
 export function foldLong(text, limit = 700, end = 180) {
@@ -125,8 +145,28 @@ export function foldLong(text, limit = 700, end = 180) {
   const from = text.length - end;
   const at = text.indexOf(' ', from);
   const tail = text.slice(at < 0 ? from : at);
-  return { head, tail, words: text.slice(head.length, text.length - tail.length).trim().split(/\s+/).length };
+  return { head, tail, words: countWords(text.slice(head.length, text.length - tail.length)) };
 }
+
+// Who can read a text that is out, as the server says it of the entry the
+// text became ("read_by"): the person can change that in the entry's own
+// form too. When it says nothing that is known here, nor does the page.
+export const UNKNOWN_READERS = 'Loore could not find out who can read it now.';
+export function whoCanReadIt(share, joinNames) {
+  const when = `${share.status === 'published' ? 'Published' : 'Shared'} on ${formatLongDate(share.published_at)}.`;
+  switch (share.read_by) {
+    case 'everybody':
+      return `${when} Everybody can read it${share.status === 'published' ? '' : ' now'}.`;
+    case 'people':
+      return share.readers?.length > 0
+        ? `${when} ${joinNames(share.readers)} can read it, and nobody else.`
+        : 'Nobody is in the circle you gave it to, so nobody else can read it now.';
+    case 'only_you': return `${when} Its entry is private now, so nobody else can read it.`;
+    case 'gone': return `${when} Its entry is deleted, so nobody else can read it.`;
+    default: return UNKNOWN_READERS;
+  }
+}
+export const CHAT_ONLY = 'Its AI usage is Chat, because not every entry it was made from allows Train.';
 
 export const errorOf = (err, fallback = 'This did not work. Please try again.') =>
   err?.response?.data?.error || fallback;

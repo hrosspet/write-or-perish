@@ -10,6 +10,7 @@ import QuotesNotPublicDialog from '../components/QuotesNotPublicDialog';
 import { quotesNotPublicError } from '../utils/sharedThread';
 import ShareLook from '../components/ShareLook';
 import WhoGetsIt, { isOut } from '../components/WhoGetsIt';
+import { onPageReturn } from '../utils/pageReturn';
 
 const SHARE_TYPES = ['need', 'offering', 'insight', 'exploration', 'intention', 'other'];
 
@@ -84,6 +85,12 @@ export default function SharePage() {
   }, []);
 
   useEffect(() => { fetchShares(); }, [fetchShares]);
+  // In another window something may have been given, or taken back.
+  useEffect(() => (suggest ? onPageReturn(fetchShares) : undefined), [suggest, fetchShares]);
+  const onShareChanged = (id) => (now) => {
+    if (!now || isOut(now) || now.status === 'revoked') setGivingId(null);
+    setShares((list) => list.flatMap((s) => (s.id !== id ? [s] : now ? [{ ...s, ...now }] : [])));
+  };
 
   const openEdit = (share) => {
     setEditingId(share.id);
@@ -336,7 +343,7 @@ export default function SharePage() {
           ) : suggest ? (
             <>
               {(isOut(share) || givingId === share.id) && (
-                <WhoGetsIt share={share} {...givers} onChanged={() => { setGivingId(null); fetchShares(); }} />
+                <WhoGetsIt share={share} {...givers} onChanged={onShareChanged(share.id)} />
               )}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', marginTop: '14px' }}>
                 {!isOut(share) && (
@@ -362,10 +369,10 @@ export default function SharePage() {
             </>
           ) : (
             <div style={{ display: 'flex', gap: '16px' }}>
-              {share.status !== 'published' && (
+              {!isOut(share) && (
                 <button onClick={() => openEdit(share)} style={quietAction}>Edit</button>
               )}
-              {share.status !== 'published' && (
+              {!isOut(share) && (
                 <button
                   onClick={() => { setConfirmDeleteId(null); setConfirmPublishId(share.id); }}
                   style={quietAction}
@@ -373,7 +380,7 @@ export default function SharePage() {
                   Publish
                 </button>
               )}
-              {share.status === 'published' && (
+              {isOut(share) && (
                 <button onClick={() => handleRevoke(share.id)} style={quietAction}>Revoke</button>
               )}
               <button

@@ -50,6 +50,11 @@ const DRAFT = {
   id: 41, status: 'draft', share_type: 'offering', content: PIECE, public_node_id: null,
   created_at: '2026-12-30T10:00:00', published_at: null, suggestion_id: 7,
 };
+const GIVEN = {
+  ...DRAFT, status: 'circles', read_by: 'people', readers: ['thomas', 'adaeze'], public_node_id: 90,
+  published_at: '2026-12-30T10:05:00',
+};
+const OUT = { ...DRAFT, status: 'published', read_by: 'everybody', public_node_id: 90, published_at: '2026-12-30T10:05:00' };
 
 // What the server answers, by address.
 let answers;
@@ -203,7 +208,8 @@ test('what would leave, and in the entries what stays, with why', async () => {
   expect(screen.getAllByText('about somebody else')).toHaveLength(1);
   expect(screen.getByText('Tools out the evening before.', { selector: '.share-used' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'March 15, 2026' })).toHaveAttribute('href', '/node/58');
-  expect(screen.getByText('These entries name Thomas and Marit. None of these names is in the text.')).toBeInTheDocument();
+  expect(screen.getByText(
+    'These entries name Thomas and Marit. Loore looked for these names in the text and found none.')).toBeInTheDocument();
 });
 
 test('a text about the own illness says so', async () => {
@@ -215,6 +221,7 @@ test('a text about the own illness says so', async () => {
 test('a change is saved while it is written, and a name in it is said', async () => {
   answers['put /share-suggestions/7/text'] = ({ text }) => ({
     title: 'x', look_over: { names: text.includes('Thomas') ? ['Thomas'] : [], contact: false },
+    sources: SUGGESTION.sources,
   });
   open('/share/suggestions/7');
   await press('Change the text');
@@ -228,6 +235,38 @@ test('a change is saved while it is written, and a name in it is said', async ()
   expect(box).toHaveValue(PIECE);
   await press('Put back what I wrote');
   expect(box).toHaveValue(`${PIECE} Thomas knows how.`);
+});
+
+test('the entries beside it follow the change: what stands in the text now, also inside a mark', async () => {
+  const said = 'Part of what is marked in your entries stands in the text now.';
+  answers['put /share-suggestions/7/text'] = ({ text }) => ({
+    title: 'x', look_over: { names: [], maybe: ['Frank'], contact: false, marked: text.includes('shouting') },
+    sources: [{
+      ...SUGGESTION.sources[0], used: false,
+      segments: [
+        { text: 'Tools out the evening before. Bus did not come. ', kind: 'left', why: null },
+        {
+          text: 'Thomas had been shouting at everybody. ', kind: 'stays', why: 'person', in_text: 'part',
+          parts: [{ text: 'Thomas had ', in_text: false }, { text: 'been shouting at everybody.', in_text: true }, { text: ' ', in_text: false }],
+        },
+        { text: 'at once', kind: 'stays', why: 'person', in_text: 'all', parts: [{ text: 'at once', in_text: true }] },
+      ],
+    }],
+  });
+  open('/share/suggestions/7');
+  await press('Change the text');
+  expect(screen.queryByText(said)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'He had been shouting at everybody.' } });
+  expect(await screen.findByText(said)).toBeInTheDocument();
+  expect(screen.getByText('Frank may be named in the text now.')).toBeInTheDocument();
+  expect(screen.getByText('nothing of it is in the text word for word')).toBeInTheDocument();
+  const under = screen.getByText('been shouting at everybody.');
+  expect(under).toHaveClass('share-used');
+  expect(under.parentElement.tagName).toBe('MARK');
+  expect(under.parentElement).toHaveTextContent('Thomas had been shouting at everybody.');
+  expect(screen.getByText('Part of this stands in the text.')).toBeInTheDocument();
+  expect(screen.getByText('This stands in the text.')).toBeInTheDocument();
+  expect(screen.queryByText('Tools out the evening before.', { selector: '.share-used' })).not.toBeInTheDocument();
 });
 
 test('leaving the page saves what was typed last', async () => {
@@ -280,7 +319,8 @@ test('keeping is no publishing: who gets it is a step of its own', async () => {
   expect(screen.getByText(/Whoever has read it by then has read it/)).toBeInTheDocument();
   expect(posted()).toHaveLength(1);
   answers['post /share/41/publish'] = {
-    ...DRAFT, status: 'published', public_node_id: 90, permalink: '/@ines/saturday', published_at: '2026-12-30T10:05:00',
+    ...DRAFT, status: 'published', read_by: 'everybody', public_node_id: 90, permalink: '/@ines/saturday',
+    published_at: '2026-12-30T10:05:00',
   };
   await press('Publish to Loore');
   expect(api.post).toHaveBeenLastCalledWith('/share/41/publish', { text: PIECE });
@@ -293,9 +333,7 @@ test('people one chooses: named before the press, and taken back after it', asyn
   answers['get /share'] = shares([DRAFT], { can_give_to_people: true, can_publish: false });
   answers['get /circles'] = { circles: [{ id: 5, name: 'Saturday helpers' }] };
   answers['post /circles/audience-preview'] = { readers: ['thomas', 'adaeze'] };
-  answers['post /share/41/give'] = {
-    ...DRAFT, status: 'circles', public_node_id: 90, readers: ['thomas', 'adaeze'], published_at: '2026-12-30T10:05:00',
-  };
+  answers['post /share/41/give'] = GIVEN;
   answers['post /share/41/revoke'] = { ...DRAFT, status: 'revoked' };
   open('/share');
   await press('Who gets it?');
@@ -305,9 +343,6 @@ test('people one chooses: named before the press, and taken back after it', asyn
   expect(screen.getByRole('button', { name: 'Share' })).toBeDisabled();
   await press('Saturday helpers');
   expect(await screen.findByText(/@thomas and @adaeze can read this/)).toBeInTheDocument();
-  answers['get /share'] = shares([{
-    ...DRAFT, status: 'circles', public_node_id: 90, readers: ['thomas', 'adaeze'], published_at: '2026-12-30T10:05:00',
-  }], { can_give_to_people: true, can_publish: false });
   await press('Share with Saturday helpers');
   expect(api.post).toHaveBeenCalledWith('/share/41/give', { circle_ids: [5], usernames: [], text: PIECE });
   expect(await screen.findByText(
@@ -388,4 +423,116 @@ test('a refusal of the server stands under the button', async () => {
   await press('Everybody', 'radio');
   await press('Publish to Loore');
   expect(within(screen.getByRole('alert')).getByText('This quotes a private entry.')).toBeInTheDocument();
+});
+
+// ── Who can read it now: the server says it, never the page's memory ────
+
+const NOBODY = 'Kept as a draft. Nobody else sees it.';
+const UNKNOWN = 'Loore could not find out who can read it now.';
+const lost = new Error('Network Error');
+const sharesNow = (share) => shares(share ? [share] : [], { can_give_to_people: true });
+const keptPage = async (share = DRAFT) => {
+  answers['get /share-suggestions/7'] = { ...SUGGESTION, state: 'kept', share_draft_id: 41 };
+  answers['get /share'] = sharesNow(share);
+  answers['get /circles'] = { circles: [{ id: 5, name: 'Saturday helpers' }] };
+  answers['post /circles/audience-preview'] = { readers: ['thomas', 'adaeze'] };
+  open('/share/suggestions/7');
+  await screen.findByText('Who gets it?');
+};
+const give = async () => {
+  await press('People I choose', 'radio');
+  await press('Saturday helpers');
+  await screen.findByText(/@thomas and @adaeze can read this/);
+  await press('Share with Saturday helpers');
+};
+
+test('the answer is lost after the server gave it: the page says who reads it', async () => {
+  await keptPage();
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();
+  answers['post /share/41/give'] = () => { answers['get /share'] = sharesNow(GIVEN); return lost; };
+  await give();
+  expect(await screen.findByText(/@thomas and @adaeze can read it, and nobody else\./)).toBeInTheDocument();
+  expect(screen.queryByText(NOBODY)).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  // And back the same way.
+  answers['post /share/41/revoke'] = () => { answers['get /share'] = sharesNow({ ...DRAFT, status: 'revoked' }); return lost; };
+  await press('Take it back');
+  await press('Take it back');
+  expect(await screen.findByText('You took it back. Nobody else can read it here.')).toBeInTheDocument();
+});
+
+test('a press that did nothing says so, and who reads it stays right', async () => {
+  await keptPage();
+  answers['post /share/41/give'] = lost;
+  await give();
+  expect(await screen.findByRole('alert')).toHaveTextContent('This did not work. Please try again.');
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Share with Saturday helpers' })).toBeEnabled();
+});
+
+test.each(['give', 'revoke'])('%s: when nobody can say who reads it, the page says that', async (step) => {
+  await keptPage(step === 'give' ? DRAFT : GIVEN);
+  answers[`post /share/41/${step}`] = () => { answers['get /share'] = lost; return lost; };
+  if (step === 'give') await give();
+  else { await press('Take it back'); await press('Take it back'); }
+  expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+  expect(screen.queryByText(NOBODY)).not.toBeInTheDocument();
+  expect(screen.queryByText(/can read it, and nobody else/)).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'The text' })).toBeInTheDocument();
+  await press('Ask again');
+  expect(screen.getByText(UNKNOWN)).toBeInTheDocument();
+  answers['get /share'] = sharesNow(GIVEN);
+  await press('Ask again');
+  expect(screen.getByText(/@thomas and @adaeze can read it, and nobody else\./)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Take it back' })).toBeInTheDocument();
+});
+
+test('given in another window: this one says so when it is looked at again', async () => {
+  await keptPage();
+  answers['get /share'] = sharesNow(GIVEN);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(screen.getByText(/@thomas and @adaeze can read it, and nobody else\./)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'What left' })).toBeInTheDocument();
+});
+
+test('the same on the Share page', async () => {
+  answers['get /share'] = sharesNow(DRAFT);
+  open('/share');
+  await press('Who gets it?');
+  await press('Everybody', 'radio');
+  answers['post /share/41/publish'] = () => { answers['get /share'] = sharesNow(OUT); return lost; };
+  await press('Publish to Loore');
+  expect(await screen.findByText(/Everybody can read it\./)).toBeInTheDocument();
+  expect(screen.queryByText(NOBODY)).not.toBeInTheDocument();
+});
+
+test.each([
+  [OUT, 'Published on December 30, 2026. Everybody can read it.'],
+  [{ ...GIVEN, read_by: 'everybody' }, 'Shared on December 30, 2026. Everybody can read it now.'],
+  [{ ...OUT, read_by: 'only_you' }, 'Published on December 30, 2026. Its entry is private now, so nobody else can read it.'],
+  [{ ...GIVEN, read_by: 'gone' }, 'Shared on December 30, 2026. Its entry is deleted, so nobody else can read it.'],
+  [{ ...GIVEN, readers: [] }, 'Nobody is in the circle you gave it to, so nobody else can read it now.'],
+  [{ ...OUT, read_by: undefined }, UNKNOWN],
+])('who can read it follows the entry %#', async (share, sentence) => {
+  answers['get /share'] = sharesNow(share);
+  open('/share');
+  expect(await screen.findByText((_, el) => el.tagName === 'P' && el.textContent.replace(' Open it', '') === sentence))
+    .toBeInTheDocument();
+});
+
+test('why it is Chat stands beside who can read it', async () => {
+  answers['get /share'] = sharesNow({ ...OUT, chat_only: true });
+  open('/share');
+  expect(await screen.findByText(
+    'Its AI usage is Chat, because not every entry it was made from allows Train.')).toBeInTheDocument();
+});
+
+test('switched off, what people read can still be taken back', async () => {
+  mockUser = { username: 'ines', share_v1_enabled: true };
+  answers['get /share'] = sharesNow(GIVEN);
+  answers['post /share/41/revoke'] = { ...DRAFT, status: 'revoked' };
+  open('/share');
+  await press('Revoke');
+  expect(posted()).toEqual(['/share/41/revoke']);
+  expect(screen.queryByRole('button', { name: 'Publish' })).not.toBeInTheDocument();
 });

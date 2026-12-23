@@ -1,4 +1,6 @@
-import { foldLong, forWhom, namesSentences, resultSentences, scopeSentence } from './shareSuggestions';
+import {
+  countWords, foldLong, forWhom, namesSentences, resultSentences, scopeSentence,
+} from './shareSuggestions';
 
 test('one entry is one', () => {
   expect(scopeSentence({ entries: 1, none: 1 }, false)).toBe(
@@ -14,10 +16,25 @@ test('for whom, as a line of its own', () => {
 test('names and contact in the text are said, and nothing when there is nothing to say', () => {
   expect(namesSentences([], { names: [], contact: false })).toEqual([]);
   expect(namesSentences(['Thomas'], { names: [], contact: false })).toEqual([
-    { text: 'These entries name Thomas. The name is not in the text.' }]);
+    { text: 'These entries name Thomas. Loore looked for the name in the text and did not find it.' }]);
   expect(namesSentences(['Thomas', 'Ada'], { names: ['Thomas', 'Ada'], contact: true }).map((s) => s.text)).toEqual([
     'Thomas and Ada are named in the text now.',
     'The text has a telephone number, an address or a private link in it now.']);
+  // A word that may be a name: then "found none" would be wrong.
+  expect(namesSentences(['Frank', 'Ada'], { names: [], maybe: ['Frank'], contact: false }).map((s) => s.text)).toEqual([
+    'Frank may be named in the text now.']);
+  expect(namesSentences(['Frank'], { names: [], maybe: [], contact: false, marked: true }).map((s) => s.text)).toEqual([
+    'These entries name Frank. Loore looked for the name in the text and did not find it.',
+    'Part of what is marked in your entries stands in the text now.']);
+});
+
+test('words are counted where no space stands between them', () => {
+  expect(countWords('He drinks again.')).toBe(3);
+  expect(countWords('叫到名字之前谁也不要坐下')).toBe(6);
+  const text = '叫到名字之前谁也不要坐下。'.repeat(80);
+  const { head, tail, words } = foldLong(text);
+  expect(text.startsWith(head) && text.endsWith(tail)).toBe(true);
+  expect(words).toBeGreaterThan(300);
 });
 
 test('a long stretch is folded between words, and nothing is lost', () => {

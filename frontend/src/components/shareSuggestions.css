@@ -176,6 +176,7 @@
   color: var(--accent);
   white-space: nowrap;
 }
+.share-in-text { font-weight: 600; white-space: normal; }
 .share-fold { margin: 0 6px; }
 
 /* Buttons */
