@@ -76,13 +76,18 @@ const buttonBaseStyle = {
 function RevertDialog({
   open, documentName, historyTitle, version, onClose, onConfirm,
 }) {
+  // The page behind may have an open edit that its own Escape would discard:
+  // the question listens first (capture) and keeps its Escape.
   useEffect(() => {
     if (!open) return undefined;
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [open, onClose]);
 
   if (!open || !version) return null;

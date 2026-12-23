@@ -1,5 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import VersionHistoryDrawer from './VersionHistoryDrawer';
+import useEscapeKey from '../hooks/useEscapeKey';
 
 const versions = [
   { id: 30, version_number: 3, created_at: '2026-12-10T09:00:00', generated_by: 'user' },
@@ -41,6 +42,21 @@ test('Cancel and Escape close the question and keep the history open', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(onRevert).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test("Escape on the question leaves the page's open edit alone", () => {
+  // Todo, Profile and Artifacts close their editor on Escape, and what was
+  // typed is gone: their listener is on the document, under the question.
+  const cancelEdit = jest.fn();
+  const Page = () => { useEscapeKey(cancelEdit); return null; };
+  render(<Page />);
+  show();
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(cancelEdit).not.toHaveBeenCalled();
+  // With the question closed, Escape is the page's again.
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(cancelEdit).toHaveBeenCalledTimes(1);
 });
 
 test("Loore's default text has no date to name", () => {
