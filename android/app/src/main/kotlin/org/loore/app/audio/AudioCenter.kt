@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -275,7 +276,8 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     /**
      * The person logs out while a recording runs (#768): it stops as when its
      * screen goes away (#753), and its last piece goes to the server while the
-     * sign-in still works. What is not there after [SIGN_OUT_WAIT_MS] is
+     * sign-in still works. What waits on this phone is tried at once too
+     * (`ChunkUploader.sendNow`). What is not there after [SIGN_OUT_WAIT_MS] is
      * deleted with the queue, as the question said.
      */
     suspend fun leaveRecordingBeforeSignOut() {
@@ -283,7 +285,12 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
             controller?.takeIf { it.state == VoiceTurnController.State.RECORDING }?.tearDown(),
             activeDictation?.leave(),
         )
-        withTimeoutOrNull(SIGN_OUT_WAIT_MS) { left.awaitAll() }
+        if (left.isEmpty()) return
+        val waiting = container.uploads.uploader.sendNow()
+        withTimeoutOrNull(SIGN_OUT_WAIT_MS) {
+            left.awaitAll()
+            waiting.joinAll()
+        }
     }
 
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
@@ -745,8 +752,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     companion object {
         /**
          * INTRODUCED HEURISTIC (#768, as on the iPhone): how long a Logout waits
-         * for a running recording's last pieces. A 15 s piece is about 120 KB;
-         * the app shows nothing while it waits, so it is short.
+         * for a running recording's last pieces, and for what earlier recordings
+         * left on this phone. A 15 s piece is about 120 KB; the app shows nothing
+         * while it waits, so it is short.
          */
         private const val SIGN_OUT_WAIT_MS = 5_000L
 

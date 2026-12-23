@@ -133,7 +133,8 @@ class VoiceRecorderTest {
 
         val outcome = recorder.stop()
 
-        assertEquals(words, outcome.refusal)
+        // The server's words name only the reason; the audio is kept.
+        assertEquals("$words What you recorded is kept on this phone, and Loore tries again later.", outcome.refusal)
         assertEquals(listOf(0, 1), outcome.failed)
         assertEquals("the recording's screen says it, once", emptyList<String>(), toasts)
         assertEquals(1, refused)

@@ -84,6 +84,10 @@ class SignOutQuestionTest : StubbedAppTest() {
         app.leaveRecording = { order += "left"; running = false }
         assertTrue(app.signOutDeletesUnsentAudio)
         assertEquals(SignOutQuestion.WHILE_RECORDING, app.signOutQuestion(SignOutQuestion.LOG_OUT))
+        assertTrue(
+            "what waits of earlier recordings is named too",
+            SignOutQuestion.WHILE_RECORDING.message!!.endsWith("is deleted from this phone, also from earlier recordings."),
+        )
         assertEquals("a gate's Sign out keeps its words", SignOutQuestion.SIGN_OUT, app.signOutQuestion())
 
         app.signOut()

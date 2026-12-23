@@ -33,10 +33,10 @@ struct SignOutQuestion: Equatable {
         cancel: "Stay logged in")
 
     /// The More screen's Logout while a recording runs (#768): `AppState.signOut`
-    /// stops it and sends its last piece first.
+    /// stops it, and for a few seconds sends it and what waits of earlier ones.
     static let whileRecording = SignOutQuestion(
         title: "Log out of Loore?",
-        message: "You are recording. Logging out stops the recording. What you have said is sent to Loore first, and you find it there when you log in again. Any part that can't be sent now is deleted from this phone.",
+        message: "You are recording. Logging out stops the recording and sends what you have said to Loore, where you find it when you log in again. Anything that hasn't reached Loore after a few seconds is deleted from this phone, also from earlier recordings.",
         confirm: "Stop and log out",
         cancel: "Stay logged in")
 }

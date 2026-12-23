@@ -1,15 +1,16 @@
 package org.loore.core.audio
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -97,7 +98,10 @@ class ChunkUploader(
         const val LIMIT_MESSAGE = "This recording is larger than Loore accepts. Everything before this part is saved."
         const val SESSION_NOT_FOUND_MESSAGE =
             "This recording was ended in another tab or on another device, so recording stopped here. Any audio this phone had not sent yet is not part of it."
-        const val REFUSED_MESSAGE = "Loore can't take this recording right now. It is kept on this phone."
+        const val REFUSED_MESSAGE = "Loore can't take this recording right now."
+
+        /** After the server's words at a refusal, which name only its reason (#755). */
+        const val KEPT_MESSAGE = "What you recorded is kept on this phone, and Loore tries again later."
         const val STORAGE_FULL_MESSAGE =
             "This phone's storage is full, so recording stopped here. What you recorded so far is being sent to Loore; " +
                 "free up some space so nothing is lost if the app closes."
@@ -144,7 +148,7 @@ class ChunkUploader(
                 409 -> if (code == RecordingDevice.TAKEN_OVER_CODE) AttemptResult.Fatal(RecordingDevice.TAKEN_OVER_MESSAGE) else AttemptResult.Retry
                 401, 403, 404, 413, 422 -> AttemptResult.GiveUp
                 // A recording that held no audio for too long, refused as a new start would be.
-                402, 429 -> AttemptResult.Refused(words("message") ?: words("error") ?: REFUSED_MESSAGE)
+                402, 429 -> AttemptResult.Refused((words("message") ?: words("error") ?: REFUSED_MESSAGE) + " " + KEPT_MESSAGE)
                 else -> AttemptResult.Retry
             }
         }
@@ -307,6 +311,9 @@ class ChunkUploader(
     private val limitsSaid = mutableSetOf<String>()
     private val manifests = mutableMapOf<String, Manifest>()
     private val workers = mutableMapOf<String, Job>()
+
+    /** Pauses between two attempts, under way now ([sendNow] ends them). */
+    private val pauses = mutableMapOf<String, CompletableDeferred<Unit>>()
     private val fatalMessages = mutableMapOf<String, String>()
 
     /** Sessions where a chunk already used up its retries: later chunks get one attempt each. */
@@ -409,6 +416,33 @@ class ChunkUploader(
         val result = outcome(sessionId)
         requeueMissing(sessionId)
         return result
+    }
+
+    /**
+     * The person logs out, so there is no later (#768): retry pauses under way
+     * end now, and every recording of this account that waits here, given up or
+     * refused before, gets another attempt. A recording still being written is
+     * left to its recorder. Returns one job per waiting recording, done when it
+     * was tried.
+     */
+    fun sendNow(): List<Job> {
+        pauses.values.forEach { it.complete(Unit) }
+        val waiting = manifests.filter { (sessionId, manifest) ->
+            manifest.closed && mayUpload(sessionId) &&
+                manifest.chunks.values.any { it.status == ChunkStatus.PENDING || it.status == ChunkStatus.FAILED }
+        }.keys.toList()
+        return waiting.map { scope.launch { settle(it) } }
+    }
+
+    /** Waits [millis] before the next attempt; true when [sendNow] ended the wait. */
+    private suspend fun pause(sessionId: String, millis: Long): Boolean {
+        val wake = CompletableDeferred<Unit>()
+        pauses[sessionId] = wake
+        try {
+            return withTimeoutOrNull(millis) { wake.await() } != null
+        } finally {
+            if (pauses[sessionId] === wake) pauses.remove(sessionId)
+        }
     }
 
     fun outcome(sessionId: String): UploadOutcome {
@@ -705,9 +739,8 @@ class ChunkUploader(
                         onBackgroundCopy?.invoke(sessionId)
                         return
                     }
-                    val wait = retryDelay(attempt)
-                    attempt += 1
-                    delay(wait)
+                    val hurried = pause(sessionId, retryDelay(attempt))
+                    attempt = if (hurried) 0 else attempt + 1
                 }
             }
         }
