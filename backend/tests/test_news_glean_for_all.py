@@ -5,10 +5,9 @@ releases").
 Both switches off: a plain account is exactly as before (no source
 fields, People only, the news routes refuse it, Glean's default from X
 data). NEWS_GLEAN_FOR_ALL on: every account inside Glean's rollout gate
-gets News (on by default, also without X data; People ticked by default
-only with X data or for an account that turned Glean on itself), through
-the same checks as any glean: AI usage None, the spend ceiling, the Glean
-switch and the source ticks. World risks stays an admin's until its own
+gets News, and every source is ticked by default, People too, also
+without X data (Peter, 2026-12-22), through the same checks as any glean:
+AI usage None, the spend ceiling, the Glean switch and the source ticks. World risks stays an admin's until its own
 switch is on. The task side (a glean run with the model mocked) is in
 test_news_glean_for_all_task.py.
 """
@@ -119,37 +118,39 @@ def test_with_both_switches_off_an_admin_is_as_before(dash):
     boss = _make_user("boss", is_admin=True)
     _db.session.commit()
     fields = gs.user_fields(boss)
-    assert [s["key"] for s in fields["glean_sources"]] == ["news"]
+    assert [s["key"] for s in fields["glean_sources"]] == ["people", "news"]
     choices = {c["key"]: c for c in fields["glean_source_choices"]}
     assert list(choices) == ["people", "news", "world_risks"]
-    assert choices["people"]["ticked"] is False
+    assert choices["people"]["ticked"] is True
     assert "Sentinel sign-in" in choices["world_risks"]["note"]
 
 
 # ── NEWS_GLEAN_FOR_ALL ─────────────────────────────────────────────────
 
-def test_news_for_all_gives_a_plain_account_news(dash, monkeypatch):
+def test_news_for_all_gives_a_plain_account_people_and_news(dash, monkeypatch):
     _set(dash, monkeypatch, NEWS_GLEAN_FOR_ALL=True)
     ana = _plain()
     entry = _make_node(ana, content="thinking about batteries")
     _db.session.commit()
-    # Glean is on by default without X data; News is its one source.
+    # Glean is on by default without X data, with both sources; its button
+    # gleans the tweets until the person picks News.
     assert glean_enabled(ana) is True
     me = _me(dash, ana)
     assert me["glean_enabled"] is True
     assert me["news_glean_available"] is True
-    assert me["glean_sources"] == [{"key": "news", "name": "News"}]
-    assert me["glean_source"] == "news"
+    assert me["glean_sources"] == [{"key": "people", "name": "People"},
+                                   {"key": "news", "name": "News"}]
+    assert me["glean_source"] == "people"
     # Account lists the sources offered to the account, World risks not.
     assert me["glean_source_choices"] == [
         {"key": "people", "name": "People", "available": True,
-         "ticked": False, "note": None},
+         "ticked": True, "note": None},
         {"key": "news", "name": "News", "available": True,
          "ticked": True, "note": None},
     ]
     rows = _client(dash, ana).get("/api/read/sources").get_json()
-    assert [r["key"] for r in rows["sources"]] == ["news"]
-    assert rows["selected"] == "news"
+    assert [r["key"] for r in rows["sources"]] == ["people", "news"]
+    assert rows["selected"] == "people"
     # The route attaches the news prompt, a live read on the read model.
     r = _post(_client(dash, ana), "news", entry.id)
     assert r.status_code == 202, r.get_json()
@@ -172,7 +173,7 @@ def test_people_unticked_refuses_the_people_route(dash, monkeypatch):
     """An app that predates the sources gleans with the People route: for
     an account whose People is unticked it is refused, not run."""
     _set(dash, monkeypatch, NEWS_GLEAN_FOR_ALL=True)
-    ana = _plain()
+    ana = _plain(glean_sources="news")
     entry = _make_node(ana)
     _db.session.commit()
     r = _client(dash, ana).post(f"/api/read/from-node/{entry.id}",
@@ -199,8 +200,7 @@ def test_an_account_with_x_data_keeps_people_and_gets_news(
 
 
 def test_an_account_that_turned_glean_on_keeps_its_tweets(dash, monkeypatch):
-    """Before News was open to it, turning Glean on chose the tweets: it
-    keeps People ticked by default, also without X data."""
+    """Before News was open to it, turning Glean on chose the tweets."""
     _set(dash, monkeypatch, NEWS_GLEAN_FOR_ALL=True)
     ana = _plain(glean_enabled=True)
     _db.session.commit()
@@ -300,7 +300,7 @@ def test_world_risks_stays_an_admins_without_its_own_switch(
     ana = _plain()
     entry = _make_node(ana)
     _db.session.commit()
-    assert gs.enabled(ana) == ["news"]
+    assert gs.enabled(ana) == ["people", "news"]
     keys = [c["key"] for c in gs.user_fields(ana)["glean_source_choices"]]
     assert keys == ["people", "news"]
     r = _post(_client(dash, ana), "world-risks", entry.id)
@@ -308,7 +308,7 @@ def test_world_risks_stays_an_admins_without_its_own_switch(
     assert r.get_json()["error"] == "World risks is not available on your account."
     # Its own switch on: offered, ticked by default, and it gleans.
     monkeypatch.setitem(dash.config, "WORLD_RISKS_FOR_ALL", True)
-    assert gs.enabled(ana) == ["news", "world_risks"]
+    assert gs.enabled(ana) == ["people", "news", "world_risks"]
     choices = gs.user_fields(ana)["glean_source_choices"]
     assert [c["key"] for c in choices] == ["people", "news", "world_risks"]
     assert all(c["note"] is None for c in choices)
@@ -317,8 +317,8 @@ def test_world_risks_stays_an_admins_without_its_own_switch(
 
 
 def test_world_risks_alone_for_all(dash, monkeypatch):
-    """WORLD_RISKS_FOR_ALL without NEWS_GLEAN_FOR_ALL: World risks only,
-    and only while a sign-in is stored."""
+    """WORLD_RISKS_FOR_ALL without NEWS_GLEAN_FOR_ALL: World risks beside
+    People, and only while a sign-in is stored."""
     _set(dash, monkeypatch, WORLD_RISKS_FOR_ALL=True)
     ana = _plain()
     entry = _make_node(ana)
@@ -327,7 +327,7 @@ def test_world_risks_alone_for_all(dash, monkeypatch):
     assert glean_enabled(ana) is False and gs.user_fields(ana) == {}
     _sign_in()
     assert glean_enabled(ana) is True
-    assert gs.enabled(ana) == ["world_risks"]
+    assert gs.enabled(ana) == ["people", "world_risks"]
     assert _post(_client(dash, ana), "news", entry.id).status_code == 403
     assert _post(_client(dash, ana), "world-risks",
                  entry.id).status_code == 202

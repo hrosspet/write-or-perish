@@ -57,7 +57,11 @@ enum AppRoute: Hashable, Sendable {
     case confirmAccountDeletion(token: String?)
     case waitlist
     /// Marketing and public pages shown as web views (`/@user`, `/vision`, …).
+    /// `path` may end in the web hash of a part of the page.
     case webPage(path: String)
+    /// A public page of Loore that opens in the phone's own browser, never as a
+    /// page inside the app (`/pricing`).
+    case browserPage(URL)
     /// A link to another site.
     case external(URL)
 
@@ -69,13 +73,13 @@ enum AppRoute: Hashable, Sendable {
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("/") && !trimmed.hasPrefix("//") {
             guard let components = URLComponents(string: trimmed) else { return nil }
-            return route(for: components)
+            return route(for: components, environment: environment)
         }
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { return nil }
         if scheme == "http" || scheme == "https" {
             if let host = url.host?.lowercased(), environment.ownHosts.contains(host),
                let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                return route(for: components)
+                return route(for: components, environment: environment)
             }
             return .external(url)
         }
@@ -95,7 +99,7 @@ enum AppRoute: Hashable, Sendable {
         return nil
     }
 
-    private static func route(for components: URLComponents) -> AppRoute {
+    private static func route(for components: URLComponents, environment: AppEnvironment) -> AppRoute {
         let parts = components.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         let query = Dictionary(
             (components.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
@@ -147,7 +151,12 @@ enum AppRoute: Hashable, Sendable {
         case ("landing", 1), ("vision", 1), ("why-loore", 1), ("how-to", 1), ("terms", 1), ("privacy", 1):
             // The Terms and the Privacy Policy are public web pages, as the
             // About pages (the sign-in screen's "Terms" and "Privacy", #440).
-            return .webPage(path: "/" + first)
+            // The hash is kept: the page opens at that part (`/vision#find-your-people`).
+            let hash = components.percentEncodedFragment.flatMap { $0.isEmpty ? nil : "#" + $0 }
+            return .webPage(path: "/" + first + (hash ?? ""))
+        case ("pricing", 1):
+            // The address as the link names it; a path is on this environment's site.
+            return components.url(relativeTo: environment.frontendOrigin).map { .browserPage($0.absoluteURL) } ?? .home
         case ("login", 1): return .home
         default:
             return .home // the web's catch-all redirects to "/"
@@ -166,7 +175,16 @@ enum AppRoute: Hashable, Sendable {
              .confirmAccountDeletion:
             return .more
         case .thread: return nil
-        case .waitlist, .webPage, .external: return nil
+        case .waitlist, .webPage, .browserPage, .external: return nil
+        }
+    }
+
+    /// The address of a link that opens outside the app. The sheet or screen it
+    /// was tapped in stays as it is (the changelog, #442).
+    var outsideURL: URL? {
+        switch self {
+        case .browserPage(let url), .external(let url): return url
+        default: return nil
         }
     }
 
@@ -200,10 +218,10 @@ enum AppRoute: Hashable, Sendable {
         }
     }
 
-    /// Routes shown modally as web pages rather than pushed.
+    /// Routes shown as web pages, modally or in the browser, rather than pushed.
     var isWebPresentation: Bool {
         switch self {
-        case .webPage, .external: return true
+        case .webPage, .browserPage, .external: return true
         default: return false
         }
     }

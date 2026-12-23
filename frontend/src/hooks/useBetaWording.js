@@ -22,7 +22,7 @@ let asking = null;
 
 function ask() {
   if (!asking) {
-    asking = api.get('/public/status')
+    asking = Promise.resolve(api.get('/public/status'))
       .then((res) => {
         known = !!(res && res.data && res.data.beta_wording === true);
         return known;

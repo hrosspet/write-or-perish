@@ -53,7 +53,7 @@ data class RouterSnapshot(
         /** The path a screen is saved as, or null when it is not brought back. */
         fun restorablePath(route: AppRoute): String? = when (route) {
             is AppRoute.Voice, is AppRoute.ConfirmEmail, is AppRoute.ConfirmAccountDeletion,
-            is AppRoute.WebPage, is AppRoute.External, AppRoute.Admin, AppRoute.Waitlist, AppRoute.Home -> null
+            is AppRoute.WebPage, is AppRoute.BrowserPage, is AppRoute.External, AppRoute.Admin, AppRoute.Waitlist, AppRoute.Home -> null
             is AppRoute.TextMode -> if (route.glean) null else "/textmode"
             is AppRoute.Thread -> "/node/${route.id}" + (route.awaitLLM?.let { "?awaitLlm=$it" } ?: "")
             is AppRoute.Account -> "/account" + (route.anchor?.let { "#$it" } ?: "")
