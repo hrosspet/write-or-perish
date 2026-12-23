@@ -60,6 +60,8 @@ def app(real_app, monkeypatch):  # noqa: F811
     from backend.tasks import errands as tasks, llm_completion
     for name, value in {
             "ERRANDS_V1": True, "ERRANDS_FOR_ALL": True,
+            # One request more in every play: test_errand_reread has it on.
+            "ERRAND_READ_AGAIN": False,
             "ANTHROPIC_API_KEY_CHAT": "k-chat",
             "ANTHROPIC_API_KEY_TRAIN": "k-train",
             "OPENAI_API_KEY_CHAT": "k-chat",

@@ -1105,7 +1105,8 @@ class Errand(db.Model):
         nullable=True, index=True)
     state = db.Column(db.String(16), nullable=False, default="writing",
                       index=True)
-    # While away: "searching", "writing_up", "checking" or "meaning".
+    # While away: "searching", "writing_up", "rereading", "checking" or
+    # "meaning".
     step = db.Column(db.String(16), nullable=True)
     # A code of utils/errands.FAILURES, never text.
     error = db.Column(db.String(32), nullable=True)

@@ -259,6 +259,65 @@ def read_result(answer):
             "next": _text(data.get("next"))}
 
 
+# ── The second reading ──────────────────────────────────────────────────
+
+CHANGEABLE = ("answer", "sure", "details", "not_found", "draft", "next")
+MAX_OBJECTIONS = 4
+
+
+def read_changes(answer):
+    """What the second reading of a result wants changed, or None when
+    *answer* doesn't say it."""
+    data = json_in(answer)
+    if data is None or not {"objections", "change", "drop_findings",
+                            "add_findings"} & set(data):
+        return None
+
+    def of(kind, name):
+        value = data.get(name)
+        return value if isinstance(value, kind) else kind()
+    change = {k: v for k, v in of(dict, "change").items() if k in CHANGEABLE}
+    if not _text(change.get("answer")):
+        change.pop("answer", None)      # an empty answer is no answer
+    # Read as a result is read, so that the same limits hold.
+    whole = read_result(json.dumps(
+        {"answer": "-", **change, "findings": of(list, "add_findings")}))
+    return {
+        "objections": _texts(data.get("objections"), MAX_OBJECTIONS),
+        "change": {k: whole[k] for k in change},
+        "drop": sorted({n for n in of(list, "drop_findings")
+                        if type(n) is int and n > 0}),
+        "add": whole["findings"]}
+
+
+def merged(result, changes):
+    """*result* with *changes* in it, and under ``reread`` what the second
+    reading found and what stood there before."""
+    old, drop = result["findings"], changes["drop"]
+    return {
+        **result, **changes["change"],
+        "findings": ([f for n, f in enumerate(old, 1) if n not in drop]
+                     + changes["add"])[:MAX_FINDINGS],
+        "reread": {
+            "objections": changes["objections"],
+            "before": {k: result[k] for k, v in changes["change"].items()
+                       if result[k] != v},
+            "dropped": [f for n, f in enumerate(old, 1) if n in drop]}}
+
+
+# Why there was no second reading.
+ONCE = {
+    "money": "Loore read this answer only once: a second look at its pages "
+             "would have cost more than one errand may.",
+    "capped": "Loore read this answer only once: this month's AI usage is "
+              "used up.",
+    "broken": "Loore read this answer only once: the second look at its "
+              "pages broke off.",
+    "unreadable": "Loore read this answer only once: the second look at its "
+                  "pages gave nothing it could use.",
+}
+
+
 # What the page and the entry say about a quoted sentence.
 FOUND_WORDS = {
     THERE: "Loore opened the page: the sentence stands there.",
@@ -304,6 +363,8 @@ def result_entry(result):
                      "there; this is what it had by then.")
     if result.get("sure"):
         parts.append("**How sure this is.** " + _plain(result["sure"]))
+    if result.get("once"):
+        parts.append(ONCE[result["once"]])
     if result.get("details"):
         parts.append("**In more detail**\n\n" + "\n".join(
             _escaped_lines(result["details"])))
@@ -365,7 +426,9 @@ def _escaped_lines(text):
 def result_for_model(result):
     """The result for the request that knows the person: as data, with
     what the code found about each sentence."""
-    shown = {k: v for k, v in result.items() if v}
+    shown = {k: v for k, v in result.items() if v and k != "reread"}
+    if result.get("once"):
+        shown["once"] = ONCE[result["once"]]
     shown["findings"] = [
         {**{k: v for k, v in f.items() if v and k != "found"},
          "checked": FOUND_WORDS[f.get("found", "")]}

@@ -62,6 +62,12 @@ WHY = {
 }
 
 
+# The second reading may search as often as this, and open as many pages.
+REREAD_CALLS = 2
+REREAD_LINE = "Read its answer again against the pages"
+REREAD_NOW = "Stop searching. Answer now, with the JSON and nothing else."
+# Closed by the person or switched off: nothing is brought back any more.
+CLOSED = ("gone", "off", "ai_off", "entry_off")
 # In the prompt of the models that have the tool (utils/errand_pdf).
 PDF_LINE = (" A PDF you open with read_pdf: it gives you the text, a long one "
             "in parts.")
@@ -250,13 +256,24 @@ def _step(errand_id):
     errand = errands._query(errand_id).populate_existing().one_or_none()
     if errand is None or errand.state != "away":
         return
+    name = errand.step
     step = {"searching": _search, "writing_up": _write_up,
-            "checking": _look_up, "meaning": _add_meaning}[errand.step]
+            "rereading": _read_again, "checking": _look_up,
+            "meaning": _add_meaning}[name]
     try:
-        _may_go_on(errand_id)
+        try:
+            _may_go_on(errand_id)
+        except _End as e:
+            # A result that is there comes back all the same: looking its
+            # sentences up asks no model.
+            if name != "checking" or e.code in CLOSED:
+                raise
         step(errand_id)
     except _End as e:
         db.session.rollback()
+        if name == "rereading" and e.code not in CLOSED:
+            return _first_stands(
+                errand_id, "capped" if e.code == "capped" else "broken")
         errand = errands.locked(errand_id)
         if errand is None:
             db.session.rollback()
@@ -267,6 +284,8 @@ def _step(errand_id):
             errand.state = "back" if back else "stopped"
             errand.error = None if back else "gone"
             errand.step, errand.work = None, None
+            if not back:
+                errand.result = None
             errand.finished_at = datetime.utcnow()
             db.session.commit()
         elif errand.result_node_id is not None:
@@ -320,17 +339,18 @@ def _work(errand):
 
 def _used(trail):
     """(searches, pages) among the steps of *trail*."""
-    pages = sum(step["kind"] == "page" for step in trail)
-    return len(trail) - pages, pages
+    kinds = [step["kind"] for step in trail]
+    return kinds.count("search"), kinds.count("page")
 
 
 def _request(errand_id, work, turns, system, *, minutes, writing=False,
-             no_tools=False):
+             no_tools=False, since=None):
     """One request to the provider: counted and its cost written down
     before it goes, its steps shown while it runs, its cost corrected
-    whatever became of it. Returns the answer; its steps are in *work* only
-    when the caller keeps them (``_kept``). Raises _End when the errand
-    can't go on."""
+    whatever became of it. *since*: from this step of the trail on only
+    REREAD_CALLS searches and as many pages. Returns the answer; its steps
+    are in *work* only when the caller keeps them (``_kept``). Raises _End
+    when the errand can't go on."""
     errand = errands._query(errand_id).one()
     model_id, user_id = errand.model_id, errand.user_id
     anthropic = _provider(model_id) == "anthropic"
@@ -338,7 +358,7 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
     # The steps the conversation holds: those of a request that is lost (a
     # killed worker) went with it.
     trail = list(work["trail"])
-    writes, ended_by = writing or not anthropic, []
+    writes, ended_by = writing or not anthropic or since is not None, []
 
     def on_step(step, answer):
         trail.append({"kind": step.kind, "line": step.line[:300],
@@ -354,6 +374,8 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
         db.session.commit()
         # While it writes up, a search is one too many. OpenAI counts the
         # searches and pages itself, together.
+        if since is not None:
+            return max(_used(trail[since:])) > REREAD_CALLS
         return writing or (anthropic and (
             used[0] > searches or used[1] > pages))
 
@@ -470,7 +492,7 @@ def _search(errand_id):
         work["reads"] += 1
     result = et.read_result(answer.text) if answer.ended == "done" else None
     if result is not None:
-        return _keep_result(errand_id, result, "")
+        return _keep_result(errand_id, result, "", work)
     why = _limit(errand_id, work, answer)
     if answer.ended in ("broken", "paused", "called") and why is None:
         if answer.ended == "broken":
@@ -499,6 +521,21 @@ def _pdfs(errand_id, work, calls):
     return results
 
 
+def _reading_again(model_id, work, calls):
+    """About what the second reading costs at most: the conversation read
+    once more, *calls* searches and pages, and the answer."""
+    if not _config("ERRAND_READ_AGAIN"):
+        return 0
+    return wr.expected_fields(model_id, _so_far(work), calls, True)[
+        "cost_microdollars"]
+
+
+def _so_far(work):
+    """The conversation as the next request reads it, from the cache."""
+    return wr.Answer(
+        ended="", usage={"cache_read_input_tokens": work["size"]})
+
+
 def _limit(errand_id, work, answer):
     """The limit that ends the search now, or None. One that stopped by
     itself was ended by nothing else, except where a search or page too
@@ -515,11 +552,15 @@ def _limit(errand_id, work, answer):
     if errand.cost_microdollars >= most:
         return "money"
     # The next request reads everything again and may look at as much more.
+    # What the second reading may cost is kept from the beginning: rather
+    # the search ends earlier.
     used, allowed = _used(work["trail"]), _allowed(errand.model_id)
-    further = wr.expected_fields(errand.model_id, wr.Answer(
-        ended="", usage={"cache_read_input_tokens": work["size"]}),
+    further = wr.expected_fields(
+        errand.model_id, _so_far(work),
         min(A_ROUND, max(0, sum(allowed) - sum(used))), False)
-    if errand.cost_microdollars + further["cost_microdollars"] > most:
+    if (errand.cost_microdollars + further["cost_microdollars"]
+            + _reading_again(errand.model_id, work, 2 * REREAD_CALLS)
+            > most):
         return "too_dear"
     # A request that only had PDFs read is none of these: the number of
     # pages holds them.
@@ -559,7 +600,9 @@ def _write_up(errand_id):
         return      # once more
     result = et.read_result(answer.text)
     if result is not None:
-        return _keep_result(errand_id, result, work["why"])
+        work["turns"] = turns
+        _kept(work, answer, wr.without_loose_end(answer.blocks))
+        return _keep_result(errand_id, result, work["why"], work)
     if work.get("no_tools"):
         raise _End("unreadable")
     work["no_tools"] = True
@@ -606,9 +649,73 @@ def _in_one_go(errand, work):
     _writing(errand_id, work, why)
 
 
-def _keep_result(errand_id, result, why):
-    """The result stands: the conversation with the provider is deleted."""
+def _keep_result(errand_id, result, why, work=None):
+    """The result stands. With *work* the model reads it once more in the
+    same conversation; that is deleted afterwards, or at once."""
+    again = work is not None and _config("ERRAND_READ_AGAIN") and (
+        _provider(errands._query(errand_id).one().model_id) == "anthropic")
     _save(errand_id, result=Errand.seal({**result, "why": why}),
+          step="rereading" if again else "checking",
+          work=Errand.seal(work) if again else None, tries=0)
+
+
+# ── The second reading ──────────────────────────────────────────────────
+
+def _read_again(errand_id):
+    """The model reads its own result once more, with the pages still in
+    front of it, and says what has to change (errand_reread.txt). In the lab
+    this caught first paragraphs that misled although every sentence under
+    them was right. Whatever happens here, the first result isn't lost."""
+    errand = errands._query(errand_id).one()
+    work, model_id = _work(errand), errand.model_id
+    if errand.tries >= TRIES:
+        return _first_stands(errand_id, "broken")
+    begun = "reread" in work
+    calls = 0 if begun and work["told"] else 2 * REREAD_CALLS - (
+        sum(_used(work["trail"][work["reread"]:])) if begun else 0)
+    if (errand.cost_microdollars
+            + _reading_again(model_id, work, max(0, calls))
+            > _config("ERRAND_MAX_USD") * 1_000_000):
+        return _first_stands(errand_id, "money")
+    if not begun:
+        work["trail"].append({"kind": "reread", "line": REREAD_LINE,
+                              "words": "", "url": ""})
+        work["reread"], work["told"] = len(work["trail"]), False
+        work["turns"].append({"by": "us", "text": et.prompt("reread")})
+        _save(errand_id, work=Errand.seal(work),
+              trail=Errand.seal(work["trail"]))
+    answer = _request(
+        errand_id, work, work["turns"], work["system"],
+        minutes=WRITING_MINUTES, since=work["reread"])
+    if answer.ended == "broken":
+        return      # once more
+    if answer.ended in ("paused", "called"):
+        _kept(work, answer, answer.blocks)
+        if answer.ended == "called":
+            work["turns"].append({"by": "us", "results": _pdfs(
+                errand_id, work, answer.calls)})
+        return _save(errand_id, work=Errand.seal(work), tries=0)
+    changes = et.read_changes(answer.text)
+    if changes is not None:
+        first = errands._query(errand_id).one().read("result")
+        return _save(errand_id, result=Errand.seal(et.merged(first, changes)),
+                     step="checking", work=None, tries=0)
+    if work["told"] or answer.ended == "late":
+        return _first_stands(errand_id, (
+            "broken" if answer.ended == "late" else "unreadable"))
+    # One search or page too many, or no JSON: asked for it once more. The
+    # tools stay as they were, or everything would be read anew.
+    _kept(work, answer, wr.without_loose_end(answer.blocks))
+    work["turns"].append({"by": "us", "text": REREAD_NOW})
+    work["told"] = True
+    _save(errand_id, work=Errand.seal(work), tries=0)
+
+
+def _first_stands(errand_id, why):
+    """The result as it was written first, with the word that it was read
+    only once (errand_text.ONCE)."""
+    result = errands._query(errand_id).one().read("result")
+    _save(errand_id, result=Errand.seal({**result, "once": why}),
           step="checking", work=None, tries=0)
 
 
@@ -715,5 +822,8 @@ def _give_up(errand_id, state):
         db.session.commit()
     elif errand.result_node_id is not None:
         errands.finish(errand, "back")
+    elif errand.step == "rereading":
+        db.session.rollback()       # the first result is still good
+        _first_stands(errand_id, "broken")
     else:
         errands.finish(errand, "failed", "interrupted")

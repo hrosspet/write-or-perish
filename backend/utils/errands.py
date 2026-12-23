@@ -399,9 +399,10 @@ def stop(errand):
         remove(errand)
         return
     errand = _hold(errand, "away")
-    if errand.step not in ("searching", "writing_up"):
+    if errand.step not in ("searching", "writing_up", "rereading"):
         raise _wrong_state()
     errand.state, errand.step, errand.work = "stopped", None, None
+    errand.result = None
     errand.finished_at = datetime.utcnow()
     db.session.commit()
 
@@ -614,6 +615,7 @@ def result_now(errand):
     result = errand.read("result")
     if not result:
         return None
+    result = {k: v for k, v in result.items() if k not in ("reread", "once")}
     return {**result, "findings": [
         {**f, "words": et.FOUND_WORDS[f.get("found", "")],
          "host": et.host(f["url"]) if f.get("url") else ""}
@@ -693,6 +695,8 @@ def finish(errand, state, error=None):
     when they come back. Nothing in it says what the errand was about."""
     errand.state, errand.step, errand.error = state, None, error
     errand.work, errand.finished_at = None, datetime.utcnow()
+    if state != "back":
+        errand.result = None    # nothing is kept that nobody is shown
     _touch(errand)
     # In the same commit: the page that sees the end marks the line as read.
     db.session.add(UserNotification(
@@ -731,6 +735,30 @@ _STATE_WORDS = {
     "stopped": "stopped", "failed": "ended without a result"}
 
 
+def _reread_lines(reread):
+    """What the second reading of a result changed (tasks/errands.
+    _read_again): only the download shows it."""
+    if not reread:
+        return []
+    lines = ["", "**When it read its answer again**", ""] + (
+        [f"- {o}" for o in reread["objections"]]
+        or ["Nothing had to change."
+            if not (reread["before"] or reread["dropped"])
+            else "It changed this:"])
+    for name, words in (("answer", "The answer"), ("sure", "How sure it is"),
+                        ("details", "The details"),
+                        ("not_found", "What wasn't found"),
+                        ("draft", "The draft"), ("next", "What is next")):
+        if name in reread["before"]:
+            old = reread["before"][name]
+            old = "\n".join(old) if isinstance(old, list) else old
+            lines += ["", f"{words}, before: {old or '(nothing)'}"]
+    for finding in reread["dropped"]:
+        lines += ["", "Taken out: " + " ".join(
+            t for t in (finding["claim"], finding["url"]) if t)]
+    return lines
+
+
 def iter_export_part(user):
     """The download's "Errands" part: every note with what was left out of
     it, what was asked and answered, and what it looked for. What came back
@@ -762,6 +790,8 @@ def iter_export_part(user):
         if note.get("left_out"):
             lines += ["", "**What was left out of the note**", ""] + [
                 f"- {item}" for item in note["left_out"]]
+        if errand.state == "back" and _alive(errand.result_node_id):
+            lines += _reread_lines(errand.read("result").get("reread"))
         trail = errand.read("trail")
         if trail:
             lines += ["", "**What it looked for**", ""] + [

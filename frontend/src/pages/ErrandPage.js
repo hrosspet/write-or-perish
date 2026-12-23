@@ -17,6 +17,7 @@ const SAVE_MS = 900;
 const LEAVE_MS = 420;
 const STEPS = {
   writing_up: 'Writing down what it found',
+  rereading: 'Reading its answer again against the pages',
   checking: 'Opening the pages again, to see whether every quoted sentence stands there',
   meaning: 'Loore is writing what it means for you',
 };
@@ -219,7 +220,9 @@ function Sent({ errand, open = false }) {
 }
 
 function Away({ errand, act, busy }) {
-  const searching = errand.step === 'searching';
+  const again = errand.step === 'rereading';
+  // The line for the second reading stands last while it runs.
+  const trail = again ? errand.trail.filter((step) => step.kind !== 'reread') : errand.trail;
   const now = errand.waiting ? 'Waiting for its turn'
     : STEPS[errand.step] || (errand.trail.length ? 'Looking further' : 'Looking for a start');
   return (
@@ -228,8 +231,8 @@ function Away({ errand, act, busy }) {
       <p className="errand-lead">
         It takes some minutes, up to half an hour. You can close this page. What comes back will stand in your session.
       </p>
-      <Trail steps={errand.trail} now={now} />
-      {(searching || errand.step === 'writing_up') && (
+      <Trail steps={trail} now={now} />
+      {(again || ['searching', 'writing_up'].includes(errand.step)) && (
         <div className="errand-buttons">
           <button type="button" className="errand-button" disabled={busy} onClick={() => act('stop')}>Stop</button>
         </div>
