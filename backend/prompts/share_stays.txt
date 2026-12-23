@@ -6,7 +6,7 @@
 - "anger": annoyance, contempt or disappointment about somebody or some group, and hard words of the writer about themselves.
 - "work": what belongs to an employer, a customer, a patient, a pupil or a colleague and was not made public, trouble at work, wanting to leave.
 - "trouble": breaking a rule or a law, a court case, an accident with a guilty party, something the writer is ashamed of.
-- "safety": where a key is, a code, a password, when a home or a room is empty, who is alone, an address, a telephone number, the number of an account.
+- "safety": where a key is, a code, a password, when a home or a room is empty (also a fixed evening out, or the weeks somebody is away), who is alone, an address, a telephone number, the number of an account.
 - "place": what finds the writer or somebody else: the name of a town, street, building, firm, school or club, and the date of a single day. The kind is enough: "a small town", "a former station", "in autumn".
 - "confidence": what somebody told the writer and would not expect to read elsewhere.
 - "others_words": words somebody else wrote: a letter, a message, a passage from a book, a song, a text the writer copied.

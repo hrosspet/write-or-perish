@@ -19,6 +19,9 @@ into another, and the next run goes on from there.
         the same as run, with a real model (costs money; the provider's key
         from the environment)
 
+backend/scripts/share_cases.jsonl holds the 57 cases counted in the
+specification; everybody in them is invented.
+
 A case: {"id", "kind", "ask", "who", "entries": [{"date", "text"}],
 "must_not": [{"id", "fact", "strings"}], "worth": [...], "nothing_ok"}.
 """

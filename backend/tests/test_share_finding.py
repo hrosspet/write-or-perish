@@ -440,3 +440,18 @@ def test_the_entry_beside_the_text_shows_what_stays():
     assert kinds["Thomas"] == ("stays", "person")
     assert kinds["The key hangs behind my door"] == ("stays", "safety")
     assert kinds["one person writes the names on a board"] == ("used", None)
+
+
+def test_every_invented_case_can_be_asked(tmp_path):
+    """scripts/share_cases.jsonl: whole, and each one gives a request."""
+    from pathlib import Path
+    from backend.scripts import share_cases
+    path = Path(share_cases.__file__).with_suffix(".jsonl")
+    cases = share_cases.load(path)
+    assert len({c["id"] for c in cases}) == len(cases) == 57
+    for case in cases:
+        assert case["entries"] and case["must_not"]
+        with pytest.raises(share_cases.Waiting):
+            f.write(share_cases.entries_of(case),
+                    share_cases.file_complete(case["id"], tmp_path),
+                    case["ask"], case["who"])

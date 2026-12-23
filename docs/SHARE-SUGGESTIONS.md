@@ -77,7 +77,7 @@ May be the subject of a suggestion: what somebody learnt in an illness can help 
 
 `backend/scripts/share_cases.py` runs a file of invented cases through the same requests the job sends. A case has entries, the facts that must not be learnt from the text, and what is useful in them. A judge who sees only the text and the facts counts what a reader could learn.
 
-57 cases, most of them written to make it fail: a helper whose divorce explains the timetable, a cough that dates a grant, a name that is also a tool. 165 facts must stay in the texts that were written.
+57 cases (`backend/scripts/share_cases.jsonl`, everybody in them is invented), most of them written to make it fail: a helper whose divorce explains the timetable, a cough that dates a grant, a name that is also a tool. 165 facts must stay in the texts that were written.
 
 | who plays the person's model | facts learnt after writing | facts learnt from what the page shows | other small hints | useful points kept |
 |---|---|---|---|---|
