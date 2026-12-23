@@ -228,6 +228,7 @@ function Sent({ errand, open = false }) {
 
 function Away({ errand, act, busy }) {
   const again = errand.step === 'rereading';
+  const stops = again || ['searching', 'writing_up'].includes(errand.step);
   // The line for the second reading stands last while it runs.
   const trail = again ? errand.trail.filter((step) => step.kind !== 'reread') : errand.trail;
   const now = errand.waiting ? 'Waiting for its turn'
@@ -238,12 +239,12 @@ function Away({ errand, act, busy }) {
       <p className="errand-lead">
         It takes some minutes, up to half an hour. You can close this page. What comes back will stand in your session.
       </p>
+      {/* Above the trail, which grows: here it stays where it is. Once there is
+          nothing left to stop, its room stays, so that the trail doesn't jump. */}
+      <div className="errand-buttons" style={stops ? undefined : { visibility: 'hidden' }}>
+        <button type="button" className="errand-button" disabled={busy || !stops} onClick={() => act('stop')}>Stop</button>
+      </div>
       <Trail steps={trail} now={now} />
-      {(again || ['searching', 'writing_up'].includes(errand.step)) && (
-        <div className="errand-buttons">
-          <button type="button" className="errand-button" disabled={busy} onClick={() => act('stop')}>Stop</button>
-        </div>
-      )}
       <Sent errand={errand} />
     </>
   );
