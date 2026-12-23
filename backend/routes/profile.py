@@ -448,13 +448,23 @@ def _carry_recent_context(source, target):
 
 
 def _user_saved_a_version(version):
-    """A version the user saves (an edit, a new profile, a revert) ends a
-    rebuild's pending merge of an older version of theirs (#183): the newest
-    version the user saved wins, and the next run builds on it. A version
-    marked 'none' is never a base, so it ends nothing: the pending merge
-    still runs once the account allows AI."""
-    if version.ai_usage in AI_ALLOWED:
-        current_user.profile_pending_merge_id = None
+    """A version the user saves (an edit, a new profile) ends a rebuild's
+    pending merge of an older version of theirs (#183) when it was written
+    on that version: it holds what they wrote there, and the next run builds
+    on it. While a rebuild runs, the page can show its starting copy or an
+    unfinished step, which never held the pending version: an edit of that
+    text keeps the merge, so the rebuild still brings the earlier edit in
+    at its date (#619). A revert is the user's choice of a version, so it
+    always ends the merge. A version marked 'none' is never a base, so it
+    ends nothing: the pending merge still runs once the account allows AI."""
+    if version.ai_usage not in AI_ALLOWED:
+        return
+    pending_id = current_user.profile_pending_merge_id
+    if pending_id and version.generation_type != "revert":
+        from backend.tasks.exports import holds_version
+        if not holds_version(version, pending_id):
+            return
+    current_user.profile_pending_merge_id = None
 
 
 def _copy_audio(source, target):

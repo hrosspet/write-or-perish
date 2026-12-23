@@ -392,8 +392,8 @@ class User(db.Model, UserMixin):
     # carried. The older ones it carries are merged before it, each at its
     # date, only for the lines no newer one changed (#421;
     # tasks/exports.user_versions_to_merge, user_merge_input). Cleared by the
-    # merge of this version and by any version the user saves. A plain id,
-    # not a foreign key.
+    # merge of this version, by a version the user saves that holds it, and
+    # by a revert (#619). A plain id, not a foreign key.
     profile_pending_merge_id = db.Column(db.Integer, nullable=True)
 
     # --- Profile-generation batch pipeline (issue #173, Part A) ---
