@@ -111,6 +111,23 @@ describe('one request', () => {
     expect(ownSize).not.toHaveBeenCalled();
   });
 
+  test('a copy of the earlier version is no obstacle to one of the new', async () => {
+    served.copy = copies({ ...COPY, version_id: 6 });
+    open('/requests/3');
+    expect(await screen.findByText(/The copy you made of the earlier version is erased when you make this one/))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Make my copy' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      '/fix-requests/3/copy', { version_id: 7, seed: 'sample' }));
+  });
+
+  test('a copy made for another request is named before it is replaced', async () => {
+    served.copy = copies(null, { other: { request_id: 9, title: 'Longer pauses' } });
+    open('/requests/3');
+    expect(await screen.findByRole('link', { name: 'Longer pauses' })).toHaveAttribute('href', '/requests/9');
+    expect(screen.getByText(/You can have one copy at a time/)).toHaveTextContent('is erased when you make this one');
+  });
+
   test('own entries: what goes along and what protects it, before the yes', async () => {
     let arrive;
     ownSize.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));

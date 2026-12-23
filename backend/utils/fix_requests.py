@@ -561,6 +561,15 @@ def refusal_of(e):
     return Refused(UNREACHABLE, 503, "unreachable")
 
 
+def copy_elsewhere(user_id, request_id):
+    """The person's living copy for another of their requests, or None."""
+    copy = copy_of(user_id)
+    if (copy is None or copy.request_id == request_id or copy.erased_because
+            or (copy.until is not None and copy.until < _now())):
+        return None
+    return {"request_id": copy.request_id, "title": copy.request.title}
+
+
 def make_copy(user, row, version_id, seed):
     """Make *user*'s copy of the offered version. One copy a person: an
     earlier one is erased first."""

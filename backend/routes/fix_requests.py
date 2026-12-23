@@ -82,8 +82,12 @@ def get_copy(request_id):
     if copy is not None and copy.erased_because:
         copy = None
     answer = {"copy": None,
+              # One copy a person: making one here erases this one.
+              "other": None if copy
+              else fix_requests.copy_elsewhere(current_user.id, row.id),
               "erased_because": None if copy
-              else fix_requests.erased_because(row, current_user), "possible": True, "room": None,
+              else fix_requests.erased_because(row, current_user),
+              "possible": True, "room": None,
               "frame_src": current_app.config.get("FIX_COPIES_FRAME_SRC"),
               # The one company the copy can reach.
               "provider": fix_requests.provider_of(current_user)}

@@ -134,13 +134,13 @@ function TryIt({ request, version, offered }) {
     : `but ${COMPANY[copies.provider]}, whose model answers you`;
   const { copy } = copies;
   const mine = copy && ['making', 'ready'].includes(copy.state);
-  if (mine) {
+  const same = mine && copy.version_id === version.id;
+  if (mine && (same || !offered)) {
     return (
       <section className="asked-part">
         <h2>Your copy</h2>
         <p>
-          {copy.version_id === version.id ? 'It is open until ' : 'It has an earlier version. It is open until '}
-          {formatEnd(copy.until)}, then it is erased.
+          It is open until {formatEnd(copy.until)}, then it is erased.
         </p>
         <div className="asked-row">
           <button type="button" className="btn-main" onClick={() => openTryPage(id)}>
@@ -184,6 +184,20 @@ function TryIt({ request, version, offered }) {
         You get a private copy of Loore with this change in it, for two days. You can
         do anything there.
       </p>
+      {mine && (
+        <p>
+          The copy you made of the earlier version is erased when you make this one. Until
+          then you can{' '}
+          <button type="button" className="btn-link" onClick={() => openTryPage(id)}>open it</button>.
+        </p>
+      )}
+      {copies.other && (
+        <p>
+          You can have one copy at a time. The one you made for{' '}
+          <Link to={`/requests/${copies.other.request_id}`}>{copies.other.title}</Link>{' '}
+          is erased when you make this one.
+        </p>
+      )}
       <Starts {...{ version, seed, setSeed, size, outside }} />
       <p className="asked-small">
         Only you can open the copy. It is erased after two days, or when you press
@@ -200,7 +214,11 @@ function TryIt({ request, version, offered }) {
         >
           {seed === 'own' ? 'Make my copy with my entries' : 'Make my copy'}
         </button>
-        {busy === 'make' && <span role="status">One moment…</span>}
+        {busy === 'make' && (
+          <span role="status">
+            {mine || copies.other ? 'The earlier copy is being erased…' : 'One moment…'}
+          </span>
+        )}
       </div>
       {error && <p className="asked-error" role="alert">{error}</p>}
     </section>

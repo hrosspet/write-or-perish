@@ -104,8 +104,8 @@ export default function AnswerPanel({
       </div>
       {error && <p className="asked-error" role="alert">{error}</p>}
       <p className="try-small">
-        They get this text, and that it is about “{request.title}”. Nobody
-        looks into your copy.
+        They get this text and which of your requests it is about. Nobody looks
+        into your copy.
       </p>
       {sentence && (
         <p className="try-small">

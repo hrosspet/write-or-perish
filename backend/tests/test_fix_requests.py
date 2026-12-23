@@ -414,7 +414,7 @@ def test_two_rounds(app, github, service, queued, monkeypatch):
 
     # The copy.
     state = c.get(base + "/copy").get_json()
-    assert state == {"copy": None, "erased_because": None,
+    assert state == {"copy": None, "other": None, "erased_because": None,
                      "possible": True, "room": 2,
                      "frame_src": "http://*.test", "provider": "anthropic"}
     made = c.post(base + "/copy", json={"version_id": first.id,
@@ -860,3 +860,17 @@ def test_the_menu_shows_it_only_to_who_asked(app, github):
     assert fix_requests.user_fields(user())["has_fix_requests"] is True
     assert fix_requests.user_fields(user("other")) == {
         "fix_requests_enabled": True, "has_fix_requests": False}
+
+
+def test_a_copy_made_for_another_request_is_named_first(app, ready, service):
+    c, path = make(app, ready, "sample")
+    row, version = ready
+    other = file_it(app)
+    offer(app, other.issue_number)
+    there = f"/api/fix-requests/{other.id}/copy"
+    assert c.get(path).get_json()["other"] is None
+    assert c.get(there).get_json()["other"] == {
+        "request_id": row.id, "title": row.title}
+    _db.session.query(FixCopy).update({"until": datetime(2020, 1, 1)})
+    _db.session.commit()
+    assert c.get(there).get_json()["other"] is None

@@ -67,7 +67,8 @@
 .asked-part p + p { margin-top: 0.7rem; }
 .asked-text { color: var(--text-primary); white-space: pre-line; }
 
-.asked-starts { border: 0; margin-top: 0.9rem; }
+.asked-starts { border: 0; margin-top: 1.3rem; border-bottom: 1px solid var(--border); }
+.asked-starts legend { padding-bottom: 0.7rem; color: var(--text-primary); }
 .asked-start {
   display: grid;
   grid-template-columns: 22px 1fr;
@@ -107,11 +108,7 @@
   height: 1px;
   background: var(--accent);
 }
-.asked-small {
-  border-top: 1px solid var(--border);
-  padding-top: 0.95rem;
-  font-size: 0.9rem;
-}
+.asked-small { margin-top: 0.95rem; font-size: 0.9rem; }
 .asked-row {
   display: flex;
   flex-wrap: wrap;
@@ -149,6 +146,7 @@
   padding: 0 0 1.5rem 1.4rem;
   border-left: 1px solid var(--border-hover);
 }
+.asked-thread > li:first-child { border-image: linear-gradient(transparent 0.9em, var(--border-hover) 0.9em) 1; }
 .asked-thread > li:last-child { border-left-color: transparent; padding-bottom: 0; }
 .asked-thread > li::before {
   content: "";
@@ -316,7 +314,7 @@
   line-height: 1.55;
   resize: vertical;
 }
-.try-side textarea:focus { border-color: var(--accent); }
+.try-side textarea:focus { border-color: var(--accent); outline: none; }
 .try-small { margin-top: 0.9rem; font-size: 0.86rem; color: var(--text-muted); }
 .try-small q { color: var(--text-secondary); }
 
