@@ -20,7 +20,7 @@ export const LATER_FLAG = 'loore.bothProvidersLater';
 // could not show there, and leaving the page would count as "later" for
 // the rest of the visit.
 export const NO_ASK_PATHS = [
-  '/voice', '/textmode', WELCOME_PATH, '/account', '/import',
+  '/voice', '/call', '/textmode', WELCOME_PATH, '/account', '/import',
   '/beta-thank-you', '/alpha-thank-you', '/landing', '/login', '/confirm-email',
   '/account-deleted', ...QUIET_PATHS,
   '/terms', '/privacy', PRICING_PATH, `${PRICING_PATH}/`,

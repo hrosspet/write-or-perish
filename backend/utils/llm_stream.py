@@ -64,14 +64,23 @@ class PartialTextWriter:
     throttled, encrypted with one DEK for the whole generation (one KMS
     wrap, not one per write), and written without bumping ``updated_at``
     (the embedding sweep keys on it and must not pick up a node
-    mid-generation). Runs in the task's thread, on its session."""
+    mid-generation). Runs in the task's thread, on its session.
 
-    def __init__(self, node, canonicalize=None, clock=time.monotonic):
+    *call*: a live call's reply (utils/live_call_reply.CallReply). Its
+    text is written more often, under the call's data key, and only while
+    the node is still being written (it can be stopped at any moment);
+    the page's stream is told of every write."""
+
+    def __init__(self, node, canonicalize=None, clock=time.monotonic,
+                 call=None):
         self._node_id = node.id
         self._public = node.privacy_level == "public"
         self._canonicalize = canonicalize
         self._clock = clock
-        self._dek = None
+        self._call = call
+        self._interval = (PARTIAL_WRITE_INTERVAL_SECS if call is None
+                          else call.text_write_seconds)
+        self._dek = None if call is None else call.dek
         self._raw = []
         self._written = ""
         self._last_write = None
@@ -80,7 +89,7 @@ class PartialTextWriter:
         self._raw.append(text)
         now = self._clock()
         if (self._last_write is None
-                or now - self._last_write >= PARTIAL_WRITE_INTERVAL_SECS):
+                or now - self._last_write >= self._interval):
             self.flush()
 
     def reset(self):
@@ -99,12 +108,19 @@ class PartialTextWriter:
         if text and sealed and self._dek is None:
             self._dek = new_dek()
         value = encrypt_with_dek(text, self._dek) if sealed else text
-        db.session.execute(
-            update(Node).where(Node.id == self._node_id).values(
-                streaming_content=value or None,
-                updated_at=Node.updated_at))
+        write = update(Node).where(Node.id == self._node_id)
+        if self._call is not None:
+            write = write.where(Node.llm_task_status == "processing",
+                                Node.deleted_at.is_(None))
+        written = db.session.execute(write.values(
+            streaming_content=value or None, updated_at=Node.updated_at))
         db.session.commit()
         self._written = text
+        if self._call is not None:
+            if written.rowcount == 0:
+                from backend.utils.live_call_reply import CallStopped
+                raise CallStopped()
+            self._call.wake()
 
 
 class ReplyStream:
@@ -118,14 +134,26 @@ class ReplyStream:
     Both are best-effort: a failure there (a KMS wrap, the mid-stream
     UPDATE, a bug in the speech side) is logged and switches that side
     off. It must never propagate into the provider's stream loop, which
-    would abort the model call itself."""
+    would abort the model call itself.
 
-    def __init__(self, node, canonicalize=None, speech=None, show=True):
+    *call*: a live call's reply. The answer ``[listening]`` ends it before
+    a word is shown or spoken (CallStopped, which is no Exception)."""
+
+    def __init__(self, node, canonicalize=None, speech=None, show=True,
+                 call=None):
         self._node_id = node.id
         self._parts = []
-        self._writer = (PartialTextWriter(node, canonicalize)
+        self._writer = (PartialTextWriter(node, canonicalize, call=call)
                         if show else None)
         self._speech = speech
+        self._call = call
+        self._gate = self._new_gate()
+
+    def _new_gate(self):
+        if self._call is None:
+            return None
+        from backend.utils.live_call_text import ListeningGate
+        return ListeningGate()
 
     @property
     def text(self):
@@ -159,6 +187,20 @@ class ReplyStream:
             return None
 
     def on_text(self, text):
+        if self._gate is not None:
+            text = self._gate.feed(text)
+            if self._gate.listening:
+                from backend.utils.live_call_reply import CallStopped
+                raise CallStopped("listening")
+        self._take(text)
+
+    def finish(self):
+        """A live call's model call is over: what the gate still held."""
+        if self._gate is not None:
+            self._take(self._gate.close())
+        self._writer_call("flush")
+
+    def _take(self, text):
         if not text:
             return
         self._parts.append(text)
@@ -170,6 +212,8 @@ class ReplyStream:
         # all and let the speech finish it now, not after the tool input
         # has streamed too. A round with no text is closed later, with
         # the fallback line it speaks instead.
+        if self._gate is not None:
+            self._take(self._gate.close())
         self._writer_call("flush")
         if self._parts:
             self._speech_call("close")
@@ -178,6 +222,7 @@ class ReplyStream:
         if self._speech is not None and self._speech_call("restart") is False:
             return False
         self._parts = []
+        self._gate = self._new_gate()
         self._writer_call("reset")
         return True
 
