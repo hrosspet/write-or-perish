@@ -256,6 +256,39 @@ final class CallUITests: XCTestCase {
         XCTAssertTrue(element("call.unsaved").exists, "what they said last can be copied")
     }
 
+    /// The card on the lock screen, and Mute on it (iOS 18).
+    func testLockScreen() throws {
+        try launch(explained: true)
+        try startFromVoice()
+        try wait("words") { self.element("call.words").exists }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let lock = NSSelectorFromString("pressLockButton")
+        XCUIDevice.shared.perform(lock)
+        pass(2)
+        XCUIDevice.shared.press(.home) // the screen goes on, still locked
+        pass(3)
+        if springboard.buttons["Allow"].exists { springboard.buttons["Allow"].tap() }
+        pass(1)
+        snapshot("lock-screen")
+        let mute = springboard.buttons["Mute"].firstMatch
+        XCTAssertTrue(mute.waitForExistence(timeout: 5), "Mute on the lock screen")
+        mute.tap()
+        pass(2)
+        snapshot("lock-screen-muted")
+        XCTAssertTrue(springboard.buttons["Unmute"].firstMatch.exists)
+        app.activate()
+        try wait("the page says so, too") { self.element("call.mute").exists && self.element("call.mute").label == "Unmute" }
+        element("call.end").tap()
+        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 20), "the thread opens")
+        XCUIDevice.shared.press(.home)
+        XCUIDevice.shared.perform(lock)
+        pass(2)
+        XCUIDevice.shared.press(.home)
+        pass(2)
+        snapshot("lock-screen-after")
+        XCTAssertFalse(springboard.staticTexts["Call with Loore"].exists)
+    }
+
     /// Nobody speaks for three minutes.
     func testSilence() throws {
         try launch(explained: true)

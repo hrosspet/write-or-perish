@@ -49,7 +49,8 @@ final class AudioCenter {
     /// A call that went on in the Voice screen's thread: that screen goes on where
     /// the call ended, not beside it.
     private func callEnded(at node: Int?) {
-        if let voice = voiceController, !voice.isActive, voice.threadParentId != nil, let node {
+        if let node, let voice = voiceController, !voice.isActive,
+           voice.threadParentId != nil || voice.lastReplyNodeId != nil {
             voice.startNewConversation(parentId: node, glean: voice.gleanSession)
         }
         refreshNowPlaying()

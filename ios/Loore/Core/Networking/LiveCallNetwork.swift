@@ -155,7 +155,7 @@ private final class LiveCallStream: CallStream {
     private var isCancelled = false
 
     func start(api: APIClient, replyId: Int, news: @escaping @MainActor (CallStreamNews) -> Void) {
-        task = Task { [weak self] in
+        task = Task {
             var request = APIRequest(.get, CallPath.reply(replyId))
             request.accept = "text/event-stream"
             request.timeout = 90
