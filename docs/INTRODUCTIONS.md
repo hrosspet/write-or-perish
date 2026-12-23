@@ -6,7 +6,7 @@ Status: built behind `INTRODUCTIONS_V1` (off by default), December 2026, as a dr
 
 A person who has published an intention can ask Loore to look for somebody whose intention moves theirs forward while theirs moves the other's. Loore compares published intentions and nothing else, and shows at most three people a week. Often it shows nobody, and says so.
 
-The person who searched reads it first: what the two could do together, what each would have from it, what may not fit, and only then who the other one is. The other person hears of it only when the first one presses "Introduce us", and says yes or no. After two yeses both see the contact the other one gave.
+The person who searched reads it first: what the two could do together, what each would have from it, what may not fit, and only then who the other one is. The other person hears of it only when the first one presses "Introduce us", and says yes or no. After two yeses Loore opens a thread that only the two can read. Where one of them has no Circles, both see the contact the other one gave instead.
 
 A new market has few people in it. The people of the Community Archive, who write in public and are not on Loore, are compared as well. They are marked as not on Loore, and what they are trying to do is Loore's guess from their public posts, and called a guess. Loore writes to none of them; the user can.
 
@@ -31,7 +31,7 @@ No match is a good result. When one of the four is missing, nobody is shown.
 
 1. **What is compared.** Of the person who searches: the intentions they published from their Intentions page. Of everybody else with an account who takes part: the intentions they published. Of the archive's people: the facts of the pool. An intention counts only while everybody can read it and its AI usage lets a model read it. No entry, profile or unpublished intention is in any request.
 2. **Counterparts.** The person's own model describes, for each of their intentions, wishes from other fields that would complete it.
-3. **Everyone.** With these examples the small model of the same provider reads every person, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding. Not read: whoever was shown to them before, whoever asked them or said "Not for me" of them, and themselves. A person of the archive who has a Loore account is compared only by what they publish there.
+3. **Everyone.** With these examples the small model of the same provider reads every person, 25 at a time, and names one point of contact for each. No similarity search anywhere: it removes the pairs worth finding. Not read: whoever was shown to them before, whoever asked them or said "Not for me" of them, whoever hid what the other one shares (either way), and themselves. A person of the archive who has a Loore account is compared only by what they publish there.
 4. **Digging.** The person's model takes 24 of them (up to 12 places go to people with an account first; four are drawn at random) and writes the introduction, or leaves the person out when there is no match. For the archive it sees the posts and lists the facts too private to use; an introduction that rests on such a fact is dropped.
 5. **Choosing.** One request sees all of them and gives each four numbers, the four points of the measure. At most three pass, and only with at least 3 of 4 in every one. The numbers are not kept.
 6. **The other side.** For somebody with an account the same introduction is written once more as they would read it. The person who searched can read that text before they ask.
@@ -55,16 +55,31 @@ Code: `backend/utils/introductions.py` (requests and what is accepted), `backend
 | "Not for me" | it is set aside, with an undo | hears nothing, ever |
 | "Introduce us" | "You asked to be introduced on …", can take it back | one line in "While you were away", a page written from their side, 14 days to answer |
 | "Take it back" | can ask again until the end of the same 14 days | the page and the line are gone; asked again, they are there as before |
-| "Yes, introduce us" | a line in "While you were away"; both read how to reach the other | the same |
+| "Yes, introduce us" | a line in "While you were away" that leads to the thread of the two | the thread is there at once |
 | "No", or no answer | after the 14 days: "It did not come about." | a no can become a yes until the 14 days are over |
 
-- **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed before "Introduce us" and before a yes, and is shown only after both said yes. A changed contact goes with the open requests as well. An emptied one takes them back, and the card says so before it is saved. What was given with a yes stays given.
+- **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed only where the two cannot meet in a thread: before "Introduce us" and before a yes, and it is shown only after both said yes. A changed contact goes with the open requests as well. An emptied one takes them back, and the card says so before it is saved. What was given with a yes stays given.
 - **Words that are taken out are gone.** A request is open only while every intention it rests on says what it said. When either of the two edits one or takes it back, the other person's page, notice, answer and "Think about it" are closed, and the person who asked no longer reads the text either. They are told which it was only when it was their own change: the other person's texts are public, so that they changed is said, and that the other person switched something off is not. The same words published again open it again, within the 14 days. After a yes both have read the introduction, and it stays.
 - **One period for each pair.** The 14 days run from the first "Introduce us". Taken back and asked again, it is the same request with the days that are left, and there is no second notice. After it ended without an answer Loore asks neither of the two for the other again.
 - **A no reads as silence.** The first person sees nothing before the 14 days are over, because an earlier word would tell a no from no answer. The same sentence stands there when the other person stopped taking part or deleted their account meanwhile. It names nobody. Taking the request back and asking again shows no difference either.
 - **The notice** is a `UserNotification` for one person, not the changelog. What is stored is a fixed sentence. The words of the person's own intention are put in each time it is shown, and it is not shown any more when the request was taken back or is over.
 - **When both were shown each other**, the first who asks is the one who asked; the other one reads the request instead of their own introduction.
 - **"Not for me" is an answer.** Whoever said it of somebody is not told when that person asks: it counts as a no, and their page stays exactly as it was. "Introduce us" from an old tab answers that they said "Not for me", with the same words whether or not the other one asked, and the number of that request answers like one nobody has. The undo lets the request through, with its notice, for the time that is left. A "No" to a request sets the person's own introduction to the other one aside in the same way, and a yes after it brings it back. Somebody who said no can still ask themselves once the time of the other one's request is over.
+
+### After two yeses: a thread
+
+When both have Circles, a yes opens a thread that only the two can read (`utils/thread_of_two.py`). It starts with an entry by Loore: the two texts of the introduction, each under the name of the person it was written for. So each reads there what the other one was told. The page says that before "Introduce us" and before the yes, and shows the other one's text in both places. They write to each other as they do in any thread. Loore reads nothing in it but the thread, and answers only when one of them asks.
+
+- **No contact is asked for.** The card then has the name and the sentence. A contact given earlier stays with the person's card, goes to nobody new, and can be deleted there. Two people who said yes before keep what they had.
+- **Circles is asked for at the moment of the yes.** With it switched off for one of the two after a request without a contact, the yes answers 409 `no_thread` and is not kept: it can be given again. A request that carried a contact leads to the contacts.
+- **At the same moment.** When both press "Introduce us", the first one has asked and the other one reads the request. A second yes finds the same thread.
+- **The way in** is on the introduction for both, in "While you were away" for the one who asked, and in "Shared with you".
+- **Leaving.** Either can leave the thread; for them the introduction then says that it isn't open to them any more. The other one keeps it, with what was written. When the second one leaves too, it is deleted.
+- **An intention taken back, changed or set to AI usage None** before the yes closes the request, as described above. After the yes the thread stays: both have read its texts.
+- **Deleted accounts.** When one of the two deletes the account, the thread is closed for the other one from that moment and deleted with the account. "Delete all my content" takes the person's own entries out of it and leaves the thread, as in every shared thread.
+- **Never introduced again.** Two people who have met are not found for each other again, also after both left. When they hide each other they are not found either.
+
+Without Circles for one of them everything is as in the table's older form: the contact is asked for before "Introduce us" and before a yes, and is shown after both said yes.
 
 ## "Think about it in Loore"
 
@@ -178,7 +193,9 @@ All under `/api/introductions`, signed in, 404 while the feature is not availabl
 ```
 { "people": {"total": 2041, "archive": true},      // archive: some of them are not on Loore
   "own": [ {"id": 1, "text": "", "url": "/@name/…"} ],   // what a search would compare
-  "card": {"name": "", "about": "", "contact": "", "username": "", "suggested_contact": ""},
+  "card": {"name": "", "about": "", "contact": "", "username": "", "suggested_contact": "",
+           "saved": true,              // the person has saved it once
+           "contact_used": false},     // false: they have Circles, no contact is asked for
   "search": null | {"id": 1, "state": "queued|reading|writing|choosing|done|failed",
             "intentions": 2, "people_total": 2041, "people_read": 75,
             "written_total": 24, "written": 6, "found": 3, "error": null,
@@ -200,7 +217,9 @@ An introduction with an account, for the person who searched:
   "asked": null | {"at": iso, "until": iso, "contact": "",    // contact: one's own, as given
                    "ended_by_you": false},                    // closed by a change of one's own
   "ask_until": null | iso,                                    // taken back: may ask again until then
-  "contact": null | "" }                                      // the other one's, only with "met"
+  "contact": null | "",                                       // the other one's, only with "met"
+  "in_thread": true,                                          // both have Circles: a yes opens a thread
+  "thread": null | {"id": 1 | null} }                         // with "met"; id null: not open to the person any more
 ```
 
 With `over` the title, the person and the intention are null and the six texts are not there. The same holds for `asked` once an intention it rests on was changed or taken back, by either of the two. `their_side` is null with `ended_by_you`.
@@ -215,7 +234,7 @@ With somebody of the archive: `state` is `new|written|set_aside|left_out`; the s
 
 After the person asked to be left out an introduction is only `{"id", "search_id", "position", "state": "left_out", "created_at"}`, and every route below that changes it answers 409 (`left_out`).
 
-`requests` is what others asked the user, written from the user's side: `{"id", "state": "open|no|met", the six texts, "person", "intention", "own", "asked": {"at", "until", "contact"}, "contact"}`. One answered with no is not in the list; its own address shows it until the time is over.
+`requests` is what others asked the user, written from the user's side: `{"id", "state": "open|no|met", the six texts, "person", "intention", "own", "asked": {"at", "until", "contact"}, "contact", "in_thread", "thread", "their_side"}`. `their_side` is what the person who asked read, while the two would meet in a thread and the answer is open; otherwise null. One answered with no is not in the list; its own address shows it until the time is over.
 
 `found` counts the introductions of that search that are in the answer. While the account does not take part and none of them is shown, `search` is null once it is done.
 
@@ -226,8 +245,8 @@ After the person asked to be left out an introduction is only `{"id", "search_id
 
 Two accounts:
 
-- `POST /<id>/ask` is "Introduce us", `DELETE /<id>/ask` takes it back and returns the introduction, or null when the page does not show it any more. 409: `contact_missing` (save the card first), `set_aside`, `over` (the period is over), `asked_you`, `answered`, `not_in_loore`, `gone`, `not_asked`.
-- `POST /<id>/answer {"kind": "yes|no"}`, for the other person, returns `{"theirs": request}`. 409 `contact_missing`, `answered`.
+- `POST /<id>/ask` is "Introduce us", `DELETE /<id>/ask` takes it back and returns the introduction, or null when the page does not show it any more. 409: `contact_missing` (save the card first; not where the two meet in a thread), `set_aside`, `over` (the period is over), `asked_you`, `answered`, `not_in_loore`, `gone`, `not_asked`.
+- `POST /<id>/answer {"kind": "yes|no"}`, for the other person, returns `{"theirs": request}`. 409 `contact_missing`, `answered`, `no_thread` (Loore can't open a thread for the two now; nothing is kept).
 - `POST /<id>/think` 201 returns `{"id"}`, the reference to quote in the entry that is about to be saved. With the archive 409 `posts_gone`, 503 `posts_unchecked`.
 
 Somebody of the archive:
@@ -235,7 +254,7 @@ Somebody of the archive:
 - `POST /<id>/message/draft` 202. `PUT /<id>/message {"message", "for_them"}`.
 - `POST /<id>/page {"message", "for_them", "name"}` makes or updates the page and returns the introduction. `name` is how the sender is named there: optional, one line, 1 to 80 characters, normalised (NFKC), refused (400) with hidden characters, with "loore" in it, or when it looks like an address or a handle ("@", "://", "www."); without it the page keeps the name it has, and a new page gets the username. `DELETE /<id>/page` takes it down.
 
-Notices (`GET /api/updates`): the types `introduction_request` and `introduction_made`, with the link `/introductions/<id>`. "Take a look" is their main button and marks them as read. The phone apps (told by `utils/client_platform.from_phone_app`) do not get them; they stay unread for the web.
+Notices (`GET /api/updates`): the types `introduction_request` and `introduction_made`, with the link `/introductions/<id>`, or to the thread (`/node/<id>`) once there is one. "Take a look" is their main button and marks them as read. The phone apps (told by `utils/client_platform.from_phone_app`) do not get them; they stay unread for the web.
 
 Without a session, for the person written to:
 
@@ -289,7 +308,7 @@ An estimate from the length of the requests, with 2,000 people of the archive an
 
 ## Columns and tables
 
-`user.intention_matching_enabled` (boolean, not null, default false); `share_draft.intention_entry` (text, null: the entry's name and sentences as they were when it was published, encrypted); `share_draft.unlicensed_input` (string 16, null); the table `deleted_intention`. The tables `introduction_card`, `introduction_search`, `introduction` and `public_person` belong to this feature alone.
+`user.intention_matching_enabled` (boolean, not null, default false); `share_draft.intention_entry` (text, null: the entry's name and sentences as they were when it was published, encrypted); `share_draft.unlicensed_input` (string 16, null); the table `deleted_intention`. `introduction.thread_node_id` (integer, null: the thread of the two; a plain number, because either of them can leave the thread and the entry can go). The tables `introduction_card`, `introduction_search`, `introduction` and `public_person` belong to this feature alone.
 
 - `introduction_card` (new): `user_id`, `card` (name, sentence and contact, encrypted), `created_at`, `updated_at`. It takes the place of `introduction_lines`, which is gone; that table was never on `main`.
 - `introduction_search.intentions` (new): how many of the person's intentions were compared.
