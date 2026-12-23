@@ -291,6 +291,7 @@ def test_the_page_is_in_no_prompt_and_no_list(app, client, model):
     page(js="loore.show('</scr' + 'ipt>'); // </script><script>1"),
     page(css="</style><script>1</script><style>"),
     page(js=" "),
+    page(js="loore.show('') ; import /* x */ ('https://a.example/x')"),
     page().replace("start();", "//# sourceMappingURL=https://a.example/x"),
     page(css="p {} /*# sourceMappingURL=https://a.example/x */"),
     page(js="const a = 1;"),

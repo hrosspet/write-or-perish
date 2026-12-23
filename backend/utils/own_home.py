@@ -86,6 +86,11 @@ _PAGE = re.compile(
     r'<style>(.*?)</style>\s*<script>(.*)</script>\s*\Z', re.S)
 
 
+# import(...), also with a comment in between (frame.js has the same).
+_IMPORT = re.compile(
+    r"\bimport\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*[(.]", re.S)
+
+
 class PageRefused(Exception):
     """The page is not one Loore can run. ``code``: one of FAILURES;
     ``hint``: what the model is told."""
@@ -112,6 +117,9 @@ def parse_page(code):
         raise PageRefused("not_written", hint=(
             "The style and the script must not contain <script, </script, "
             "<style, </style or <!-- anywhere, also not in a text."))
+    if _IMPORT.search(js):
+        raise PageRefused("not_written", hint=(
+            "The script must not use import: a page loads nothing."))
     if re.search(r"source\s*(?:mapping)?\s*url\s*=", css + js, re.I):
         # The browser's developer tools would ask for that address.
         raise PageRefused("not_written", hint=(

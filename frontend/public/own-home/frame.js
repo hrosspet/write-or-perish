@@ -161,7 +161,14 @@
     return URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
   }
 
+  // import(...) is a word of the language and can't be taken out of the
+  // worker as the names above can. The policy stops it. So that this is not
+  // the only thing that does, a page that uses it is not run (the server
+  // refuses it as well, own_home.parse_page).
+  var IMPORT = /\bimport\s*(?:\/\*[^]*?\*\/\s*|\/\/[^\n]*\n\s*)*[(.]/;
+
   function start(d) {
+    if (IMPORT.test(d.js)) { stop('left'); return; }
     look(d);
     pageStyle(d.css);
     worker = new Worker(blob('(' + bootstrap + ')()'));

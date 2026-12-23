@@ -64,7 +64,8 @@ The person's wish comes before Loore's look: someone who sees badly gets very la
 
 - All margins and paddings start at 0, and buttons, fields and lists without border, background and bullets, in the font around them. Give a field a visible border.
 - It must work at 360 pixels width and at 1200, without scrolling sideways. The width of the page is yours; the height grows with the content. Don't use `vh` or `position: fixed`; `var(--page-height)` is the height a person sees.
-- Everything that can be pressed is a `button` with words or an `aria-label`, at least 44 pixels high.
+- Everything that can be pressed is a `button` with words or an `aria-label`, at least 44 pixels high; on a page that is meant to be dense, rows may be lower.
+- Read once, when the page opens, not on a timer: every visit to Home opens it anew.
 - Draw something at once, before the reading is done, and say plainly when there is nothing to show yet ("No intentions yet."). When a wish names one of several things ("the intention about the garden"), look for it by its words in title and text, in any letter case. When nothing matches, say so on the page in a few words and offer `loore.go` to the place, rather than showing another one as if it were the one meant.
 - Dates in the person's language are fine with `toLocaleDateString(undefined, ...)`. Loore speaks English; labels follow the language of the wish.
 - No counts that measure the person, no streaks, no badges, no praise, no urgency, nothing that calls them back, unless they ask for a number themselves.
