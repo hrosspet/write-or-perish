@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import api from "../api";
 import Bubble, { splitPreview } from "./Bubble";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
-import { DELETE_FAILED, othersMayReply } from "../utils/deleteWords";
+import { DELETE_FAILED } from "../utils/deleteWords";
 import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
@@ -269,7 +269,8 @@ function Log({ onSearchClick, onNewEntryClick }) {
       <DeleteConfirmDialog
         open={deleteTarget !== null}
         mode="thread"
-        othersReply={!!deleteTarget && othersMayReply(deleteTarget)}
+        // Without a level the card shows somebody else's reply.
+        othersReply={!!deleteTarget && deleteTarget.privacy_level !== 'private'}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDeleteThread}
       />
