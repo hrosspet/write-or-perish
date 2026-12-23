@@ -117,7 +117,7 @@ picture of each state:
 ```sh
 node ios/scripts/call_server.js <folder> 5092 &
 android/scripts/call_walk.py --folder <folder> --shots <folder for the pictures> \
-  whole states last-words refusals lock-screen swiped-away real-sound
+  whole states last-words next-call link refusals lock-screen swiped-away real-sound long-phone-call
 ```
 
 `--theme light`, `--font 2.0` and `--side` change the look of a run. The

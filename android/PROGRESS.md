@@ -1882,12 +1882,19 @@ The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
   between a call's start and its end: a recording on the Voice screen finds the
   phone as before (`AudioRouting` is unchanged).
 - **The call follows its route**, not the Activity: rotation and an Activity
-  made anew don't end it; leaving the screen does, and so does swiping the app
-  away. A restored stack never brings a call back (`RouterSnapshot`).
+  made anew don't end it; leaving the screen does (its last words are tried on,
+  and the next call hears nothing of it), and so does swiping the app away. A restored stack never brings a call back (`RouterSnapshot`).
 - **Different from the iPhone:** muted, the microphone is really off; the
   notification has "Mute", "End" and "Continue" in place of a Live Activity and
   stays with "Ending" until the last words are sent; a tablet without an
   earpiece waits when its headphones go; Back does nothing during a call.
+- **Taken over from the web's and the iPhone's reviews (2026-12-23):** whatever
+  may be a word is sent, and only a voice that is surely one makes Loore quieter
+  or wait; "Thinking" stands there only when the turn is over; a call that waits
+  for three minutes ends, also in the middle of an answer; opening the
+  microphone again has a limit; nothing that was still loading begins to play in
+  a call (`ChunkQueue.mayPlay`, `rest`); `/call` opens Voice without
+  `live_call`.
 - **To look at it without a microphone, a model or a payment:** README, "A live
   call on the emulator" (`scripts/call_walk.py`).
 

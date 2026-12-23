@@ -132,9 +132,10 @@ class Walk:
     def happened(self, what, since=0):
         return [e for e in self.server()["events"][since:] if e["what"] == what]
 
-    def fresh(self, **more):
+    def fresh(self, liveCall=True, **more):  # noqa: N803 - the server's name
         """The app from its start, signed in, on the Voice screen (or a route)."""
-        self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat", "firstWord": 900})
+        self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat", "firstWord": 900,
+                     "liveCall": liveCall})
         self.since = len(self.server()["events"])
         self.places = {}
         self.shell(f"am force-stop {APP}")
@@ -378,6 +379,57 @@ class Walk:
         self.shell(f"input swipe {size[0] // 2} {size[1] // 2} {size[0] // 2} 0 200")
         self.until("the server has the end", lambda: self.happened("end", self.since) or self.happened("turn", self.since), 30)
         self.until("the notification is gone", lambda: self.card() is None, 60)
+
+    def next_call(self):
+        """The last words of a call are not saved when its screen is left: they are saved while the next call is on."""
+        self.fresh()
+        self.start()
+        self.until("words", lambda: self.find("call.words"), 40)
+        time.sleep(2)
+        self.server({"down": True})
+        self.tap("call.end")
+        self.until("the words that are not saved", lambda: self.find("call.unsaved"), 30)
+        time.sleep(13)  # the next try is twenty seconds away
+        self.shell("input keyevent KEYCODE_BACK")
+        self.until("the Voice screen", lambda: self.find("voice.startCall"))
+        self.server({"down": False})
+        saved = len(self.happened("end", self.since) + self.happened("turn", self.since))
+        self.start()
+        self.says("Listening", seconds=30)
+        self.until("the words are saved", lambda: len(self.happened("end", self.since) + self.happened("turn", self.since)) > saved, 40)
+        time.sleep(3)
+        self.picture("next-call")
+        self.expect("the next call goes on", self.find("call.end") and self.state() not in ("Ending", None))
+        self.tap("call.end")
+        self.until("its own thread opens", lambda: self.find("thread.focal"), 30)
+
+    def long_phone_call(self):
+        """A phone call is taken while Loore speaks and lasts more than three minutes: the call ends."""
+        self.fresh()
+        self.start()
+        self.says("Speaking", seconds=90)
+        self.adb("emu", "gsm", "call", "5551234")
+        time.sleep(3)
+        self.adb("emu", "gsm", "accept", "5551234")
+        self.says("No microphone")
+        self.until("the call ends", lambda: self.card() is None, 230)
+        self.adb("emu", "gsm", "cancel", "5551234")
+        self.shell(f"am start -n {APP}/.MainActivity")
+        self.until("why it ended", lambda: self.find("call.why"), 20)
+        self.picture("held-too-long")
+
+    def link(self):
+        """A link to a call waits for its button; without live calls Voice opens."""
+        self.fresh(route="/call?node=501")
+        self.until("the call's screen", lambda: self.find("call.start"), 40)
+        time.sleep(1)
+        self.picture("link")
+        self.expect("a link starts nothing", not self.happened("start", self.since))
+        self.fresh(route="/call?node=501", liveCall=False)
+        self.until("the Voice screen", lambda: self.find("voice.screen"), 40)
+        time.sleep(1)
+        self.picture("link-without-live-calls")
+        self.expect("no call is offered", not self.find("call.start") and not self.find("voice.startCall"))
 
     def silence(self):
         """Nobody speaks for three minutes. The server's folder is one without clips."""
