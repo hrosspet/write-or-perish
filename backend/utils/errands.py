@@ -2,12 +2,68 @@
 that belongs to an intention.
 
 This module holds the errand itself: who may use it, what may be done with
-it in which state, and what goes when its entries go."""
+it in which state, what the page is told, how what it brought back gets into
+the session, and what goes when its entries go. The work is done by
+tasks/errands; every text of it is made in utils/errand_text."""
+import logging
+import re
+from datetime import datetime
+
 from flask import current_app
 
 from backend.extensions import db
-from backend.models import Errand
+from backend.models import Errand, Node
+from backend.utils import errand_text as et
 from backend.utils.hidden_rows import including_hidden_rows
+
+logger = logging.getLogger(__name__)
+
+# The heading a reply ends with when it offers an errand, and the entry it
+# leaves in the reply's record (prompts/errand_offer.txt, utils/proposals).
+OFFER_HEADING = "Errand"
+OFFER_TOOL = "propose_errand"
+# Node.provenance of the two entries, and the note on them for the apps.
+RESULT_ENTRY, MEANING_ENTRY = "errand_result", "errand_meaning"
+ENTRY_KINDS = (RESULT_ENTRY, MEANING_ENTRY)
+ENTRY_NOTE = "_errand"
+NOTIFICATION = "errand"
+
+# The longest text that goes out, in characters. A note has a few hundred;
+# this leaves room for a letter somebody wants looked at.
+MAX_NOTE_CHARS = 8000
+MAX_ANSWER_CHARS = 1000
+
+# Why an errand (or its note) ended without a result, or why something was
+# refused: what the page says. Never what the errand is about.
+FAILURES = {
+    "ai_off": "Your account is set to No AI, so Loore stopped.",
+    "entry_off": "AI may no longer read this session, so Loore stopped.",
+    "no_access": "Your account has no AI replies at the moment, so Loore "
+                 "stopped.",
+    "capped": "This month's AI usage is used up, so Loore stopped.",
+    "provider": "The model's provider didn't answer, not at a second try "
+                "either.",
+    "declined": "The model's provider declined this text.",
+    "unreadable": "The model's answer couldn't be read, not at a second try "
+                  "either.",
+    "late": "It took longer than Loore allows for one errand.",
+    "too_long": "This session is too long for another AI reply. Ask for it "
+                "in a new session.",
+    "changed": "The session was being changed while Loore read it.",
+    "interrupted": "Something went wrong on Loore's side.",
+    "no_search": "The model of this session can't search the web.",
+    "gone": "The session was deleted.",
+}
+
+
+class Refused(Exception):
+    """Something that can't be done with this errand now; ``code`` for the
+    page, ``message`` in its words."""
+
+    def __init__(self, code, message=None, status=409):
+        self.code, self.status = code, status
+        self.message = message or FAILURES[code]
+        super().__init__(code)
 
 
 def enabled_for(user):
@@ -19,6 +75,415 @@ def enabled_for(user):
     return bool(getattr(user, "is_admin", False)
                 or config.get("ERRANDS_FOR_ALL")
                 or user.id in (config.get("ERRANDS_USER_IDS") or ()))
+
+
+def offered_to(user):
+    """Whether a reply may offer *user* an errand: they have errands, and
+    AI replies outside a first reflection."""
+    from backend.utils.privacy import account_allows_ai
+    from backend.utils.subscriptions import ai_replies_allowed
+    return (enabled_for(user) and account_allows_ai(user)
+            and ai_replies_allowed(user))
+
+
+def refusal(errand, user):
+    """The code of why no (further) request may be made for *errand* now,
+    or None. Asked at every press and right before every request."""
+    from backend.utils.hidden_rows import account_on_hold
+    from backend.utils.llm_nodes import reply_refusal
+    from backend.utils.privacy import account_allows_ai
+    from backend.utils.spend import refresh_user_cap, user_is_capped
+    from backend.utils.subscriptions import ai_replies_allowed
+    if user is None or account_on_hold(user.id):
+        return "gone"
+    node = _alive(errand.node_id)
+    if node is None:
+        return "gone"
+    if not account_allows_ai(user):
+        return "ai_off"
+    if not ai_replies_allowed(user):
+        return "no_access"
+    if reply_refusal(node, user.id, "chat") is not None:
+        return "entry_off"
+    refresh_user_cap(user.id, current_app.config)
+    if user_is_capped(user.id):
+        return "capped"
+    return None
+
+
+def _alive(node_id):
+    """The entry as it is now, or None when it is gone or deleted."""
+    if node_id is None:
+        return None
+    node = db.session.get(Node, node_id, populate_existing=True)
+    return node if node is not None and node.deleted_at is None else None
+
+
+def _query(errand_id):
+    # A query, not session.get: it leaves out a row that a waiting deletion
+    # hides (utils/hidden_rows).
+    return Errand.query.filter_by(id=errand_id)
+
+
+def locked(errand_id, state="away"):
+    """For the worker: the errand's row, locked to the end of the
+    transaction, or None when it is gone or no longer in *state*."""
+    errand = _query(errand_id).with_for_update().populate_existing(
+        ).one_or_none()
+    return errand if errand is not None and errand.state == state else None
+
+
+def own(user, errand_id):
+    """The person's errand, or None: also when the entry it belongs to was
+    deleted."""
+    errand = _query(errand_id).filter_by(user_id=user.id).one_or_none()
+    if errand is None or _alive(errand.node_id) is None:
+        return None
+    return errand
+
+
+# ── What the person does ────────────────────────────────────────────────
+
+def dispatch(errand):
+    """Hand the errand to a worker. One that isn't taken over is picked up
+    by the beat (tasks/errands.poll_errands)."""
+    from backend.tasks import errands as tasks
+    task = tasks.write_note if errand.state == "writing" else tasks.go
+    try:
+        task.delay(errand.id)
+    except Exception as e:  # noqa: BLE001 - the beat sends it again
+        logger.warning("errand %s not queued yet (%s)", errand.id,
+                       type(e).__name__)
+
+
+def offer_line(node):
+    """The sentence of the offer *node* ends with, or ""."""
+    match = re.search(rf"^#{{2,4}}\s*{OFFER_HEADING}\s*$(.*)\Z",
+                      (node.get_content() or "") if node else "",
+                      re.M | re.S | re.I)
+    lines = [ln.strip() for ln in (match.group(1) if match else "")
+             .splitlines() if ln.strip()]
+    return lines[0][:MAX_ANSWER_CHARS] if lines else ""
+
+
+def _model_for(errand, user):
+    """The model a reply in this session would run on. An errand never
+    leaves it for another one."""
+    from backend.utils.llm_nodes import resolve_chat_model
+    from backend.utils.web_requests import can_search
+    model_id = resolve_chat_model(_alive(errand.node_id), user)[0]
+    if not can_search(model_id):
+        raise Refused("no_search")
+    return model_id
+
+
+def _check(errand, user):
+    code = refusal(errand, user)
+    if code is not None:
+        raise Refused(code)
+    errand.model_id = _model_for(errand, user)
+
+
+def of_offer(node_id):
+    """The errand made from the offer in *node_id*, or None."""
+    return Errand.query.filter_by(
+        offer_node_id=node_id, again_of=None).order_by(
+        Errand.id.desc()).first()
+
+
+def write(user, offer_node, said_in=None):
+    """"Write the note": a new errand from the offer in *offer_node*, agreed
+    in *said_in* (the reply that heard the yes; the offer's own unless
+    given). A second press finds the first one's errand."""
+    from backend.utils.node_deletion import lock_node
+    from backend.utils.tool_meta import update_tool_meta
+    offer_id, before = offer_node.id, of_offer(offer_node.id)
+    if before is not None:
+        return before
+    errand = Errand(user_id=user.id, offer_node_id=offer_id,
+                    node_id=(said_in or offer_node).id, state="writing")
+    _check(errand, user)
+    # Under the entry's lock from here on: of two presses one writes.
+    offer_node = lock_node(offer_id)
+    if offer_node is None or offer_node.deleted_at is not None:
+        raise Refused("gone", status=404)
+    before = of_offer(offer_id)
+    if before is not None:
+        return before
+    db.session.add(errand)
+    db.session.flush()
+    update_tool_meta(offer_node, OFFER_TOOL, {
+        "apply_status": "completed", "errand_id": errand.id})
+    db.session.commit()
+    dispatch(errand)
+    return errand
+
+
+def write_again(user, errand):
+    """"Try again" after the note couldn't be written."""
+    if errand.sent_at is not None:
+        raise _wrong_state()
+    _check(errand, user)
+    errand = _hold(errand, "failed")
+    errand.state, errand.error, errand.tries = "writing", None, 0
+    _touch(errand)
+    db.session.commit()
+    dispatch(errand)
+
+
+def answer(user, errand, answers):
+    """The person's answers to Loore's questions; the note is written with
+    them. An empty one means: go without it."""
+    _check(errand, user)
+    errand = _hold(errand, "questions")
+    note = errand.read("note")
+    texts = [str(a or "").strip()[:MAX_ANSWER_CHARS]
+             for a in (answers if isinstance(answers, list) else [])]
+    texts += [""] * len(note["questions"])
+    note["questions"] = [{**q, "a": a} for q, a in
+                         zip(note["questions"], texts)]
+    errand.write("note", note)
+    errand.state, errand.tries = "writing", 0
+    _touch(errand)
+    db.session.commit()
+    dispatch(errand)
+
+
+def edit(errand, text=None, hers=None):
+    """What the person changed in the note, before it goes."""
+    errand = _hold(errand, "note")
+    note = errand.read("note")
+    if text is not None:
+        note["text"] = _note_text(text)
+    if hers is not None:
+        note["hers"] = str(hers).strip()[:MAX_ANSWER_CHARS]
+    errand.write("note", note)
+    db.session.commit()
+
+
+def _note_text(text):
+    text = str(text).replace("\r\n", "\n").strip()
+    if len(text) > MAX_NOTE_CHARS:
+        raise Refused("note_too_long", "This note is too long to send: it "
+                      f"can have {MAX_NOTE_CHARS:,} characters.", 400)
+    return text
+
+
+def send(user, errand, text):
+    """"Send it": exactly *text*, the one before the person's eyes, goes
+    out."""
+    text = _note_text(text or "")
+    if not text:
+        raise Refused("empty", "There is nothing in the note yet.", 400)
+    _check(errand, user)
+    errand = _hold(errand, "note")
+    note = errand.read("note")
+    note["text"] = note["sent"] = text
+    errand.write("note", note)
+    errand.state, errand.step = "away", "searching"
+    errand.error, errand.tries, errand.requests = None, 0, 0
+    errand.searches = errand.pages = errand.cost_microdollars = 0
+    errand.trail = errand.work = errand.result = None
+    errand.sent_at = datetime.utcnow()
+    _touch(errand)
+    db.session.commit()
+    dispatch(errand)
+
+
+def stop(errand):
+    """"Stop": the worker sends nothing more, and a running request is cut
+    off at its next sign of life. What it had looked at stays on the page.
+    A note still being written is dropped."""
+    if errand.state == "writing":
+        remove(errand)
+        return
+    errand = _hold(errand, "away")
+    if errand.step not in ("searching", "writing_up"):
+        raise _wrong_state()
+    errand.state, errand.step, errand.work = "stopped", None, None
+    errand.finished_at = datetime.utcnow()
+    db.session.commit()
+
+
+def again(errand, missing):
+    """"Send it again": a new note with the old text and what the person
+    says was missing, to be read and sent like the first. One that waits
+    unsent is written anew."""
+    errand = _hold(errand, "back", "stopped", "failed")
+    if errand.sent_at is None:
+        raise _wrong_state()
+    old = errand.read("note")
+    waiting = Errand.query.filter_by(
+        again_of=errand.id, state="note").first()
+    new = waiting or Errand(
+        user_id=errand.user_id, node_id=errand.node_id, again_of=errand.id,
+        offer_node_id=errand.offer_node_id, model_id=errand.model_id,
+        state="note")
+    text = _note_text(et.with_missing(old.get("sent") or "",
+                                      str(missing or "")))
+    new.write("note", {
+        "text": text, "hers": old.get("hers") or "",
+        "left_out": old.get("left_out") or [],
+        "intention": old.get("intention") or ""})
+    db.session.add(new)
+    db.session.commit()
+    return new
+
+
+def fine(errand):
+    """The person pressed "That's what I needed"."""
+    errand = _hold(errand, "back")
+    errand.fine_at = errand.fine_at or datetime.utcnow()
+    db.session.commit()
+
+
+def remove(errand):
+    """The errand's row with every text in it. What it brought back stays
+    in the session: that is an entry, deleted like any other."""
+    errand = _hold(errand, *(s for s in Errand.STATES if s != "away"))
+    from backend.utils.tool_meta import get_tool_meta_entry, update_tool_meta
+    offer = _alive(errand.offer_node_id)
+    meta = get_tool_meta_entry(offer, OFFER_TOOL) if offer else None
+    if meta and meta.get("errand_id") == errand.id:
+        update_tool_meta(offer, OFFER_TOOL, {
+            "apply_status": "dismissed", "errand_id": None})
+    Errand.query.filter_by(again_of=errand.id).update({"again_of": None})
+    db.session.delete(errand)
+    db.session.commit()
+
+
+def _hold(errand, *states):
+    """The row locked, in one of *states*: of two presses at one moment the
+    second finds that the errand has moved on."""
+    row = _query(errand.id).with_for_update().populate_existing(
+        ).one_or_none()
+    if row is None or row.state not in states:
+        db.session.rollback()
+        raise _wrong_state()
+    return row
+
+
+def _wrong_state():
+    return Refused("not_now", "This errand has moved on meanwhile.")
+
+
+def _touch(errand):
+    errand.touched_at = datetime.utcnow()
+
+
+# ── What the page is told ───────────────────────────────────────────────
+
+def view(errand):
+    """The errand for the person it belongs to."""
+    from backend.utils.timefmt import iso_utc
+    note = errand.read("note")
+    result = result_now(errand)
+    provider = (current_app.config["SUPPORTED_MODELS"].get(errand.model_id)
+                or {}).get("provider")
+    following = Errand.query.filter_by(again_of=errand.id).order_by(
+        Errand.id.desc()).first()
+    return {
+        "id": errand.id, "state": errand.state, "step": errand.step,
+        "node_id": errand.node_id, "again_of": errand.again_of,
+        "next_id": following.id if following else None,
+        "intention": note.get("intention") or "",
+        "questions": note.get("questions") or [],
+        "text": note.get("text") or "", "hers": note.get("hers") or "",
+        "left_out": note.get("left_out") or [],
+        "sent": note.get("sent") or "",
+        "provider": {"anthropic": "Anthropic", "openai": "OpenAI"}.get(
+            provider),
+        # Not begun: another errand holds the place.
+        "waiting": (errand.state == "away" and errand.step == "searching"
+                    and errand.work is None),
+        "trail": [{**step, "url": et.address(step.get("url")),
+                   "host": et.host(step["url"]) if step.get("url") else ""}
+                  for step in errand.read("trail")],
+        "result": result,
+        "result_node_id": errand.result_node_id if result else None,
+        "error": errand.error,
+        "message": FAILURES.get(errand.error, FAILURES["interrupted"])
+        if errand.error else None,
+        "fine": errand.fine_at is not None,
+        "sent_at": iso_utc(errand.sent_at),
+        "finished_at": iso_utc(errand.finished_at),
+    }
+
+
+def result_now(errand):
+    """What came back, while the entry that shows it is there."""
+    if errand.state != "back" or _alive(errand.result_node_id) is None:
+        return None
+    result = errand.read("result")
+    if not result:
+        return None
+    return {**result, "findings": [
+        {**f, "words": et.FOUND_WORDS[f.get("found", "")],
+         "host": et.host(f["url"]) if f.get("url") else ""}
+        for f in result.get("findings") or []]}
+
+
+# ── Back in the session ─────────────────────────────────────────────────
+
+def place(errand, user, text, kind):
+    """Write one of the two entries into the session and return it, or None
+    when the entry it goes under was deleted. The errand's row is locked by
+    the caller; nothing is committed here."""
+    import json
+    from backend.utils.first_reflection import _model_account
+    from backend.utils.node_deletion import lock_node
+    from backend.utils.privacy import AIUsage, WEB_INPUT
+    from backend.utils.tokens import approximate_token_count
+    parent = lock_node(_under(errand, kind))
+    if parent is None or parent.deleted_at is not None:
+        return None
+    node = Node(
+        user_id=_model_account(errand.model_id).id, human_owner_id=user.id,
+        parent_id=parent.id, node_type="llm", llm_model=errand.model_id,
+        llm_task_status="completed", llm_task_progress=100,
+        privacy_level="private", ai_usage=AIUsage.CHAT.value,
+        # Words from the web: never on the training key (privacy.WEB_INPUT).
+        unlicensed_input=WEB_INPUT, provenance=kind,
+        token_count=approximate_token_count(text),
+        tool_calls_meta=json.dumps([{
+            "name": ENTRY_NOTE, "status": "success",
+            "errand_id": errand.id,
+            "part": "result" if kind == RESULT_ENTRY else "meaning"}]))
+    node.set_content(text)
+    db.session.add(node)
+    db.session.flush()
+    return node
+
+
+def _under(errand, kind):
+    """What the new entry stands under: Loore's words under the result, the
+    result under the entry where the errand was agreed, and a repeated
+    errand's under what the one before brought back."""
+    if kind == MEANING_ENTRY:
+        return errand.result_node_id
+    before = _query(errand.again_of).one_or_none() if errand.again_of else None
+    if before is not None:
+        for node_id in (before.meaning_node_id, before.result_node_id):
+            if _alive(node_id) is not None:
+                return node_id
+    return errand.node_id
+
+
+def finish(errand, state, error=None):
+    """The end of an errand that was away, with the line the person finds
+    when they come back. Nothing in it says what the errand was about."""
+    from backend.utils.notifications import notify_user
+    errand.state, errand.step, errand.error = state, None, error
+    errand.work, errand.finished_at = None, datetime.utcnow()
+    _touch(errand)
+    user_id, errand_id = errand.user_id, errand.id
+    link = (f"/node/{errand.result_node_id}" if state == "back"
+            else f"/errands/{errand_id}")
+    db.session.commit()
+    notify_user(
+        user_id, type=NOTIFICATION, link=link, replace_unread=False,
+        title=("Your errand is back" if state == "back"
+               else "Your errand ended without a result"))
 
 
 # ── What goes when an entry goes ────────────────────────────────────────

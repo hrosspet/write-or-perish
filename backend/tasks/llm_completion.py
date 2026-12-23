@@ -4314,6 +4314,32 @@ def _note_in_render(usage, sys_text, node_ids, item_ids):
                             what="saved reference in the system prompt")
 
 
+def system_render(system_node, user_id):
+    """(text, why its own rows are not licensed for training or None, the
+    marks of its rows) of the system message of a prompt without volatile
+    placeholders: from the #192 cache, else rendered and stored there as
+    the generation loop would. The pre-warm and the errands' private
+    requests (utils/errand_private) ask here."""
+    from backend.utils.prompt_cache import get_cached_render, store_render
+    render_variant = _system_render_variant(system_node, user_id)
+    cached = get_cached_render(
+        flask_app.config, system_node, render_variant, user_id=user_id)
+    if cached is not None:
+        return cached.text, cached.unlicensed, cached.inputs
+    sys_content = system_node.get_content() or ""
+    usage = ContextUsage()
+    sys_text = render_system_message(system_node, user_id, usage=usage)
+    # The render resolves only the placeholders in its own text, so this
+    # is the same filtered verdict generation stores.
+    unlicensed = usage.reason(sys_content)
+    inputs = usage.inputs(sys_content)
+    store_render(flask_app.config, system_node, sys_text, render_variant,
+                 unlicensed=unlicensed, rows=usage.rows(sys_content),
+                 references=usage.named_references, inputs=inputs,
+                 user_id=user_id)
+    return sys_text, unlicensed, inputs
+
+
 @celery.task(name='backend.tasks.llm_completion.prewarm_anthropic_cache')
 def prewarm_anthropic_cache(system_node_id, user_id, model_id,
                             transcript_so_far=None, recording_stamp_iso=None,
@@ -4395,29 +4421,8 @@ def _prewarm_anthropic_cache(system_node_id, user_id, model_id,
             if not model_config or model_config["provider"] != "anthropic":
                 return {"status": "skipped", "reason": "not_anthropic"}
 
-            from backend.utils.prompt_cache import (
-                get_cached_render, store_render,
-            )
-            render_variant = _system_render_variant(system_node, user_id)
-            cached = get_cached_render(
-                flask_app.config, system_node, render_variant,
-                user_id=user_id)
-            if cached is not None:
-                sys_text, unlicensed = cached.text, cached.unlicensed
-            else:
-                usage = ContextUsage()
-                sys_text = render_system_message(
-                    system_node, user_id, usage=usage)
-                # The render resolves only the placeholders in its own
-                # text, so this is the same filtered verdict generation
-                # stores.
-                unlicensed = usage.reason(sys_content)
-                store_render(flask_app.config, system_node, sys_text,
-                             render_variant, unlicensed=unlicensed,
-                             rows=usage.rows(sys_content),
-                             references=usage.named_references,
-                             inputs=usage.inputs(sys_content),
-                             user_id=user_id)
+            sys_text, unlicensed, _inputs = system_render(
+                system_node, user_id)
 
             key_type = determine_api_key_type([system_node], logger=logger)
             # The render carries the user's own rows, each licensed by

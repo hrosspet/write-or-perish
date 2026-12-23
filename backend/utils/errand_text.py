@@ -143,6 +143,7 @@ def address(value):
     rest = [quote(part, safe="%/:?@!$&'*+,=~-._") for part in parts[2:]]
     return urlunsplit((parts.scheme.lower(), netloc, *rest))
 
+
 def read_result(answer):
     """The result as data, or None when *answer* holds none."""
     data = json_in(answer)
