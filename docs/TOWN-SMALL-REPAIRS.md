@@ -4,9 +4,9 @@
 |---|---|---|---|
 | Loore can say who reads what | `backend/prompts/agentic.txt`, one paragraph before "Intentions" | same prompt | same prompt |
 | The Commons count leaves out your own replies | `routes/commons.py` | same server number | same server number |
-| Share page: drafts above published, newest first | `pages/SharePage.js` | not yet: `Features/Share/ShareView.swift` lists Published first | not yet: `core/.../feature/ShareCommons.kt` lists Published first |
+| Share page: drafts above published, newest first | `pages/SharePage.js` | `Features/Share/ShareView.swift` | `core/.../feature/ShareCommons.kt` |
 | A card's lower row opens the card | `components/Bubble.js` | already does (`Features/Thread/Bubble.swift`, one tap gesture on the card) | already does (`feature/log/BubbleCard.kt`, the whole column is clickable) |
-| "Discard draft" moves no button and asks first | `components/NodeForm.js` | not yet: `Features/Write/NodeFormView.swift`, a trash button between Send and the microphone, no question | not yet: `feature/write/NodeForm.kt`, a button between Send and the dictation buttons, no question |
+| "Discard draft" moves no button and asks first | `components/NodeForm.js`: on the "Draft saved" line | `Features/Write/NodeFormView.swift`: the trash button, last in the row | `feature/write/NodeForm.kt`: now a trash button, last in the row |
 
 **The prompt's claims** rest on: artifact, todo and profile routes answer
 their owner only; Loore's replies are private when made; publishing a share
@@ -15,9 +15,10 @@ starts showing one of these to another person (publishing an intention, a
 share for chosen people), the paragraph has to change with it.
 
 **HEURISTIC:** "Discard draft" asks first for a text of more than 200
-characters (`ASK_BEFORE_DISCARD_CHARS` in `NodeForm.js`).
+characters (`ASK_BEFORE_DISCARD_CHARS` in `NodeForm.js` and in Android's
+`NodeFormModel`, `askBeforeDiscardChars` in the iPhone's `NodeFormModel`).
+The phones count UTF-16 units of the trimmed text, as the web does.
 
-**For the phones:** put "Discard draft" on the draft status line, which
-keeps its height when empty, and ask with the app's delete confirmation
-("Discard this text?" / "It can't be brought back." / "Discard" / "Keep
-it"). On the Share screen, swap the Published and Drafts groups.
+**Why the place differs on the phones:** their row with Send stays above the
+keyboard while typing and the draft status line does not, so the button stays
+in the row, after every other button.
