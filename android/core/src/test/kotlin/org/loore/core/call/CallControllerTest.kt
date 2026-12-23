@@ -333,6 +333,27 @@ class CallControllerTest {
     }
 
     @Test
+    fun aCallThatOnlyStartsDoesNotBeginAfterTheAppIsSwipedAway() {
+        call.appeared(7)
+        call.start()
+        call.appCloses()
+        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
+        assertFalse(phone.isOpen)
+        assertNull(phone.cards.last())
+        net.answer(CallPath.START, started)
+        assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
+        assertTrue(net.sockets.isEmpty())
+
+        phone.isMicrophoneAllowed = false
+        call.start()
+        call.appCloses()
+        assertFalse(screen.asksForMicrophone)
+        phone.asked!!(true)
+        assertEquals("the answer comes too late", CallScreenState.Phase.BEFORE, screen.phase)
+        assertFalse(phone.isOpen)
+    }
+
+    @Test
     fun signingOutWaitsForWordsThatAreNowhereElse() {
         assertFalse(call.waitsWithSignOut(ApiEvent.Unauthorized()))
         goLive()

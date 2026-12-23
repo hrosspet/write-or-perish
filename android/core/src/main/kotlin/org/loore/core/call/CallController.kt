@@ -386,9 +386,15 @@ class CallController(
         if (!isOn) phone.show(if (leaving.isEmpty()) null else card())
     }
 
-    /** The app was swiped away with a call on. */
+    /** The app was swiped away: a call that is on ends, and one that only starts doesn't begin. */
     fun appCloses() {
-        val session = session ?: return
+        val session = session
+        if (session == null) {
+            if (!isOn) return
+            attempt += 1
+            now = CallScreenState(nodeId = now.nodeId, place = now.place, places = now.places)
+            return letGo()
+        }
         session.closeNow()
         // Seen when Loore is opened again before Android ends it.
         now = now.copy(phase = CallScreenState.Phase.OVER, over = CallOutcome(CallEndReason.LEAVE, node = now.nodeId))

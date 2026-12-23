@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -135,13 +136,15 @@ fun CallRoute(route: AppRoute.Call, container: AppContainer) {
     val call = container.audio.call
     val phone = container.audio.callPhone
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         phone.permissions?.answered()
     }
     DisposableEffect(phone, launcher) {
         // Turned on its side while Android asks: the answer comes to the new one, for the same question.
         phone.permissions = phone.permissions?.also { it.launch = launcher::launch } ?: CallPermissions(context.applicationContext, launcher::launch)
-        onDispose { }
+        // Swiped away while Android asks: nobody answers any more. (With a call on, the service hears of it.)
+        onDispose { if (activity?.isFinishing == true && !call.screen.value.isLive) call.appCloses() }
     }
     val state by call.screen.collectAsState()
     val user by app.user.collectAsState()
