@@ -53,6 +53,10 @@ class AppRouteTest {
         assertNull(AppRoute.permalink("/@seowriter"))
         assertNull(AppRoute.permalink("/@/a-slug"))
         assertEquals(AppRoute.WebPage("/vision"), AppRoute.parse("/vision", env))
+        // The hash is kept, so the page opens at that part.
+        for (link in listOf("/vision#find-your-people", "https://loore.org/vision#find-your-people")) {
+            assertEquals(link, AppRoute.WebPage("/vision#find-your-people"), AppRoute.parse(link, env))
+        }
         // The sign-in screen's "Terms & privacy" (#899): the public terms and privacy page.
         assertEquals(AppRoute.WebPage("/terms"), AppRoute.parse("/terms", env))
         assertEquals(AppRoute.WebPage("/privacy"), AppRoute.parse("/privacy", env))
@@ -94,6 +98,54 @@ class AppRouteTest {
         router.open(AppRoute.Voice(), env, false)
         assertEquals(AppRoute.Voice(), router.path(AppTab.REFLECT).last())
         assertEquals("Home's Voice is pushed on Reflect's stack", 6, router.path(AppTab.REFLECT).size)
+    }
+
+    /**
+     * `/pricing` opened Home: it opens in the phone's own browser, at the address
+     * the link names (2026-12-22, the Beta announcement and the Terms).
+     */
+    @Test
+    fun thePricingPageGoesToThePhonesBrowser() {
+        val cases = mapOf(
+            "https://loore.org/pricing" to "https://loore.org/pricing",
+            "https://www.loore.org/pricing" to "https://www.loore.org/pricing",
+            "https://loore.org/pricing/" to "https://loore.org/pricing/",
+            "https://loore.org/pricing#levels" to "https://loore.org/pricing#levels",
+            "https://loore.org/pricing?from=changelog" to "https://loore.org/pricing?from=changelog",
+            "https://loore.org/pricing?from=changelog#levels" to "https://loore.org/pricing?from=changelog#levels",
+            "/pricing" to "https://loore.org/pricing",
+            "/pricing#levels" to "https://loore.org/pricing#levels",
+            "/pricing?from=changelog" to "https://loore.org/pricing?from=changelog",
+            "/pricing?from=changelog#levels" to "https://loore.org/pricing?from=changelog#levels",
+        )
+        for ((link, address) in cases) {
+            val route = AppRoute.parse(link, env)
+            assertEquals(link, AppRoute.BrowserPage(address), route)
+            assertEquals("the sheet it was tapped in stays: $link", true, route?.opensOutside)
+            assertNull(link, route?.preferredTab)
+        }
+        assertEquals(AppRoute.BrowserPage("https://staging.loore.org/pricing"), AppRoute.parse("/pricing", AppEnvironment.STAGING))
+        // As on the web, an unknown address below it is Home.
+        assertEquals(AppRoute.Home, AppRoute.parse("/pricing/other", env))
+        // A page over the app closes the sheet first; other sites do not.
+        assertEquals(false, AppRoute.parse("/vision#find-your-people", env)?.opensOutside)
+        assertEquals(true, AppRoute.parse("https://example.com", env)?.opensOutside)
+    }
+
+    /** The system's browser gets the page and the app stays where it is. */
+    @Test
+    fun openingThePricingPageLeavesTheAppWhereItIs() {
+        val router = Router()
+        router.select(AppTab.LOG)
+        router.push(AppRoute.Thread(5))
+        router.open(AppRoute.BrowserPage("https://loore.org/pricing"), env, false)
+        assertEquals(WebPresentation("https://loore.org/pricing", WebPresentation.Kind.SYSTEM), router.presentedWeb.value)
+        assertEquals(AppTab.LOG, router.selectedTab.value)
+        assertEquals(listOf<AppRoute>(AppRoute.Thread(5)), router.path(AppTab.LOG))
+
+        router.open(AppRoute.WebPage("/vision#find-your-people"), env, false)
+        assertEquals("https://loore.org/vision#find-your-people", router.presentedWeb.value?.url)
+        assertEquals(WebPresentation.Kind.BROWSER, router.presentedWeb.value?.kind)
     }
 
     @Test

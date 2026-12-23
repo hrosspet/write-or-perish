@@ -6,7 +6,7 @@ from datetime import datetime
 from html import escape
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from flask import current_app
+from flask import current_app, has_app_context
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +103,50 @@ _NOTE_STYLES = (
     "color: #736b5f; font-size: 12px; font-weight: 300; margin: 0; line-height: 1.5;",
 )
 
+# The logo beside the word "Loore" at the top of the card (Peter,
+# 2026-12-22). The image is this server's own (FRONTEND_URL, as the sign-in
+# links: staging shows its copy), or the public site's from a server a mail
+# program cannot reach (no https, a local one); the same address for
+# everybody, so it tells nothing about who opened the mail. Width and height
+# are fixed so that the text does not move when the image loads. The alt
+# text is empty because the word stands next to it. The image has no
+# background and reads on a light card too, for a mail program that
+# recolours the dark one.
+PUBLIC_SITE = "https://loore.org"
+LOGO_PATH = "/loore-logo-transparent.png"
+
+
+def logo_url():
+    site = ""
+    if has_app_context():
+        site = (current_app.config.get("FRONTEND_URL") or "").rstrip("/")
+    return (site if site.startswith("https://") else PUBLIC_SITE) + LOGO_PATH
+
+
+_BRAND_STYLE = (
+    "font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; "
+    "font-size: 14px; font-weight: 300; text-transform: uppercase; "
+    "letter-spacing: 0.3em; color: #736b5f;")
+
+
+def _brand():
+    """The logo and the word, as two cells of a table: the space between
+    them is the cell's padding, which every mail program keeps. A margin on
+    the image was dropped by one (Peter, 2026-12-22: "there should be
+    little bit more space between the logo and Loore")."""
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0">'
+        '<tr><td style="padding: 0 13px 0 0; vertical-align: middle;">'
+        f'<img src="{escape(logo_url())}" width="26" height="26" alt="" '
+        'style="display: block; border: 0;"></td>'
+        f'<td style="{_BRAND_STYLE} padding: 0; vertical-align: middle;">'
+        'Loore</td></tr></table>')
+
 
 def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=()):
-    """The dark Loore mail card every mail uses. ``heading``, ``paragraphs``
-    and ``footnotes`` are HTML: escape anything a user typed."""
+    """The dark Loore mail card every mail uses, with the logo at its top.
+    ``heading``, ``paragraphs`` and ``footnotes`` are HTML: escape anything
+    a user typed."""
     # The wider gap below the last paragraph is room for the button.
     body = "".join(
         f'\n    <p style="{_P_STYLE.format(gap="28px" if button_url and i == len(paragraphs) - 1 else "8px")}">'
@@ -134,8 +174,8 @@ def _card(heading, paragraphs, button_label=None, button_url=None, footnotes=())
 <html>
 <body style="font-family: 'Outfit', -apple-system, sans-serif; background: #0e0d0b; color: #ede8dd; padding: 40px 20px; margin: 0;">
   <div style="max-width: 460px; margin: 0 auto; background: #181714; border-radius: 10px; border: 1px solid #302c27; padding: 48px 40px;">
-    <div style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-size: 14px; font-weight: 300; text-transform: uppercase; letter-spacing: 0.3em; color: #736b5f; margin-bottom: 32px;">
-      Loore
+    <div style="margin-bottom: 32px;">
+      {_brand()}
     </div>
     <h2 style="font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif; font-weight: 300; font-size: 28px; color: #ede8dd; margin: 0 0 12px 0;">
       {heading}

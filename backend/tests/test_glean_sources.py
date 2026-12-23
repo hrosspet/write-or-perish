@@ -83,20 +83,20 @@ def test_glean_off_means_no_source(dash, monkeypatch):
 
 def test_the_defaults_and_the_tick_boxes(dash, monkeypatch):
     _on(dash, monkeypatch)
-    # No X or Community Archive data: People unticked by Glean's own rule.
+    # Every source is ticked, People also without X or Community Archive
+    # data (Peter, 2026-12-22).
     boss = _make_user("boss", is_admin=True)
     _db.session.commit()
     fields = gs.user_fields(boss)
-    assert [s["key"] for s in fields["glean_sources"]] == ["news"]
-    assert fields["glean_source"] == "news"
+    assert [s["key"] for s in fields["glean_sources"]] == ["people", "news"]
+    assert fields["glean_source"] == "people"
     choices = {c["key"]: c for c in fields["glean_source_choices"]}
     assert choices["people"] == {"key": "people", "name": "People",
-                                 "available": True, "ticked": False,
+                                 "available": True, "ticked": True,
                                  "note": None}
     assert choices["world_risks"]["available"] is False
     assert "Sentinel sign-in" in choices["world_risks"]["note"]
-    # With X data People is ticked; with a sign-in World risks is offered.
-    boss.twitter_id = "x-1"
+    # With a sign-in World risks is offered too.
     _sign_in()
     assert gs.enabled(boss) == ["people", "news", "world_risks"]
 

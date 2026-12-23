@@ -50,12 +50,66 @@ final class AppRouteTests: XCTestCase {
         XCTAssertNil(AppRoute.permalink(in: "/@seowriter"))
         XCTAssertNil(AppRoute.permalink(in: "/@/a-slug"))
         XCTAssertEqual(AppRoute.parse("/vision", environment: env), .webPage(path: "/vision"))
+        // The hash is kept, so the page opens at that part.
+        for link in ["/vision#find-your-people", "https://loore.org/vision#find-your-people"] {
+            XCTAssertEqual(AppRoute.parse(link, environment: env), .webPage(path: "/vision#find-your-people"), link)
+        }
         // The legal pages (#440) open as web pages, also from a link in an entry.
         XCTAssertEqual(AppRoute.parse("/terms", environment: env), .webPage(path: "/terms"))
         XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
         XCTAssertEqual(AppRoute.parse("/somewhere/else", environment: env), .home)
         XCTAssertEqual(AppRoute.parse("/", environment: env), .home)
         XCTAssertNil(AppRoute.parse("", environment: env))
+    }
+
+    /// `/pricing` opened Home: it opens in the phone's own browser, at the
+    /// address the link names (2026-12-22, the Beta announcement and the Terms).
+    func testThePricingPageGoesToThePhonesBrowser() {
+        let cases = [
+            ("https://loore.org/pricing", "https://loore.org/pricing"),
+            ("https://www.loore.org/pricing", "https://www.loore.org/pricing"),
+            ("https://loore.org/pricing/", "https://loore.org/pricing/"),
+            ("https://loore.org/pricing#levels", "https://loore.org/pricing#levels"),
+            ("https://loore.org/pricing?from=changelog", "https://loore.org/pricing?from=changelog"),
+            ("https://loore.org/pricing?from=changelog#levels", "https://loore.org/pricing?from=changelog#levels"),
+            ("/pricing", "https://loore.org/pricing"),
+            ("/pricing#levels", "https://loore.org/pricing#levels"),
+            ("/pricing?from=changelog", "https://loore.org/pricing?from=changelog"),
+            ("/pricing?from=changelog#levels", "https://loore.org/pricing?from=changelog#levels"),
+        ]
+        for (link, address) in cases {
+            let route = AppRoute.parse(link, environment: env)
+            XCTAssertEqual(route, .browserPage(URL(string: address)!), link)
+            XCTAssertEqual(route?.outsideURL?.absoluteString, address, "the sheet it was tapped in stays: \(link)")
+            XCTAssertNil(route?.preferredTab, link)
+        }
+        XCTAssertEqual(AppRoute.parse("/pricing", environment: .staging)?.outsideURL?.absoluteString,
+                       "https://staging.loore.org/pricing")
+        // As on the web, an unknown address below it is Home.
+        XCTAssertEqual(AppRoute.parse("/pricing/other", environment: env), .home)
+        // A page inside the app closes the sheet first; other sites do not.
+        XCTAssertNil(AppRoute.parse("/vision#find-your-people", environment: env)?.outsideURL)
+        XCTAssertNotNil(AppRoute.parse("https://example.com", environment: env)?.outsideURL)
+    }
+
+    /// The browser gets the page and the app stays where it is: no page or
+    /// sheet inside it, no other tab.
+    @MainActor
+    func testOpeningThePricingPageLeavesTheAppWhereItIs() {
+        let router = Router()
+        var opened: [String] = []
+        router.openInBrowser = { opened.append($0.absoluteString) }
+        router.selectedTab = .log
+        router.paths[.log] = [.thread(id: 5, awaitLLM: nil)]
+        router.open(.browserPage(URL(string: "https://loore.org/pricing")!), environment: env, commonsAvailable: false)
+        XCTAssertEqual(opened, ["https://loore.org/pricing"])
+        XCTAssertNil(router.presentedWeb)
+        XCTAssertEqual(router.selectedTab, .log)
+        XCTAssertEqual(router.path(for: .log), [.thread(id: 5, awaitLLM: nil)])
+
+        router.open(.webPage(path: "/vision#find-your-people"), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/vision#find-your-people")
+        XCTAssertEqual(opened.count, 1, "the vision stays a page inside the app")
     }
 
     func testTabs() {

@@ -4,6 +4,7 @@
 // user (PUT glean_source) and never starts the card; the card starts the
 // same flow as before.
 const mockPut = jest.fn();
+jest.mock('../contexts/AudioContext', () => ({ useAudio: () => ({}) }));
 jest.mock('../api', () => ({
   __esModule: true,
   default: { put: (...args) => mockPut(...args) },

@@ -12,13 +12,13 @@ import {
 
 // /pricing: the prices as a public page (Peter, 2026-12-11: "only the
 // public pricing page is needed and the link on the dialog"), for anyone,
-// signed in or not, outside the app's frame as /terms is (App renders it
+// signed in or not, under the navigation bar as /terms is (App renders it
 // before any gate, so the free period's dialog and the subscribe page
 // never take its place). The amounts are the server's settings
 // (GET /api/pricing), never written here. While payments are off the
 // server has no such route, and the page goes where an unknown address
-// goes ("/"). The free period's dialog links here (web only); no other
-// page does.
+// goes ("/"). The free period's dialog links here (web only), and the
+// navigation bar's About menu.
 //
 // The levels are cards side by side on a wide screen and one under the
 // other on a narrow one (Peter, 2026-12-18: "I was expecting a side by
@@ -343,7 +343,9 @@ function Prices({ pricing, ownDays }) {
   );
 }
 
-export default function PricingPage() {
+// underNavBar: the app's navigation bar is over the page (App), so it needs
+// no bar of its own.
+export default function PricingPage({ underNavBar = false }) {
   const { user, loading: userLoading } = useUser();
   // 'loading', 'ready', 'failed' (said in one sentence), or 'absent'
   // (payments off: the server has no such route).
@@ -380,7 +382,8 @@ export default function PricingPage() {
 
   const count = answer.pricing ? answer.pricing.levels.length + 1 : 1;
   return (
-    <div className="loore-pricing" style={pageStyle}>
+    <div className="loore-pricing" style={underNavBar ? { ...pageStyle, paddingTop: '60px' } : pageStyle}>
+      {!underNavBar && (
       <header style={barStyle}>
         <Link to={user ? '/' : '/landing'} style={brandStyle}>
           <img src="/loore-logo-transparent.svg" alt=""
@@ -388,6 +391,7 @@ export default function PricingPage() {
           Loore
         </Link>
       </header>
+      )}
       <div style={bodyStyle}>
       <div style={{ maxWidth: columnWidth(count), margin: '0 auto' }}>
         <h1 style={titleStyle}>{PAGE_TITLE}</h1>

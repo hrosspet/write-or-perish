@@ -49,7 +49,7 @@ class RouterSnapshotTest {
             AppRoute.Voice(), AppRoute.Voice(resumeLLMId = 3), AppRoute.Voice(glean = true), AppRoute.TextMode(glean = true),
             AppRoute.Call(), AppRoute.Call(9),
             AppRoute.ConfirmEmail("secret-token"), AppRoute.ConfirmAccountDeletion("secret-token"),
-            AppRoute.WebPage("/vision"), AppRoute.External("https://example.com"), AppRoute.Admin, AppRoute.Waitlist,
+            AppRoute.WebPage("/vision"), AppRoute.BrowserPage("https://loore.org/pricing"), AppRoute.External("https://example.com"), AppRoute.Admin, AppRoute.Waitlist,
         )) {
             assertNull(route.toString(), RouterSnapshot.restorablePath(route))
         }

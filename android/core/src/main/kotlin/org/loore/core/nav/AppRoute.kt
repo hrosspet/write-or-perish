@@ -46,8 +46,13 @@ sealed interface AppRoute {
     data class ConfirmEmail(val token: String?) : AppRoute
     data class ConfirmAccountDeletion(val token: String?) : AppRoute
     data object Waitlist : AppRoute
-    /** Marketing and public pages shown as web pages (`/@user`, `/vision`, …). */
+    /**
+     * Marketing and public pages shown as web pages (`/@user`, `/vision`, …).
+     * [path] may end in the web hash of a part of the page.
+     */
     data class WebPage(val path: String) : AppRoute
+    /** A public page of Loore that opens in the phone's own browser, never over the app (`/pricing`). */
+    data class BrowserPage(val url: String) : AppRoute
     /** A link to another site (or another scheme). */
     data class External(val url: String) : AppRoute
 
@@ -60,8 +65,12 @@ sealed interface AppRoute {
             Commons -> AppTab.COMMONS
             is Account, is ImportData, is References, is Reference, Prompts, is Prompt, Admin, is ConfirmEmail,
             is ConfirmAccountDeletion -> AppTab.MORE
-            is Thread, Waitlist, is WebPage, is External -> null
+            is Thread, Waitlist, is WebPage, is BrowserPage, is External -> null
         }
+
+    /** Opens outside the app: the sheet or screen the link was tapped in stays as it is (the changelog). */
+    val opensOutside: Boolean
+        get() = this is BrowserPage || this is External
 
     /** Voice on a thread opened from another tab: Home takes over that tab's screens, so Back returns to the thread. */
     val carriesItsThreadToReflect: Boolean
@@ -108,7 +117,7 @@ sealed interface AppRoute {
             is ConfirmEmail -> "Confirm email"
             is ConfirmAccountDeletion -> "Delete account"
             Waitlist -> "Waitlist"
-            is WebPage -> "Loore"
+            is WebPage, is BrowserPage -> "Loore"
             is External -> "Link"
         }
 
@@ -146,11 +155,13 @@ sealed interface AppRoute {
         fun parse(link: String, environment: AppEnvironment): AppRoute? {
             val trimmed = link.trim()
             if (trimmed.isEmpty()) return null
-            if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return route(LooseUrl.parse(trimmed))
+            if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+                return route(LooseUrl.parse(trimmed), environment.frontendUrl(trimmed))
+            }
             val url = LooseUrl.parse(trimmed)
             val scheme = url.scheme ?: return schemeOnly(trimmed)
             if ((scheme == "http" || scheme == "https") && url.host != null && url.host in environment.ownHosts) {
-                return route(url)
+                return route(url, trimmed)
             }
             return External(trimmed)
         }
@@ -174,7 +185,8 @@ sealed interface AppRoute {
         /** The node id of a thread link, if [link] is one. */
         fun nodeId(link: String, environment: AppEnvironment): Int? = (parse(link, environment) as? Thread)?.id
 
-        private fun route(url: LooseUrl): AppRoute {
+        /** [address]: the link's full web address, for a page the phone's browser opens. */
+        private fun route(url: LooseUrl, address: String): AppRoute {
             val parts = url.path.split('/').filter { it.isNotEmpty() }.map { LooseUrl.percentDecode(it) ?: it }
             fun query(key: String) = url.queryItem(key)
             fun int(key: String) = query(key)?.toIntOrNull()
@@ -210,8 +222,11 @@ sealed interface AppRoute {
                 first == "confirm-account-deletion" && parts.size == 1 -> ConfirmAccountDeletion(query("token"))
                 (first == "beta-thank-you" || first == "alpha-thank-you") && parts.size == 1 -> Waitlist
                 // The terms and the privacy text are a public web page, as the About pages (the
-                // sign-in screen's "Terms & privacy").
-                first in setOf("landing", "vision", "why-loore", "how-to", "terms", "privacy") && parts.size == 1 -> WebPage("/$first")
+                // sign-in screen's "Terms & privacy"). The hash is kept: the page opens at that part
+                // (`/vision#find-your-people`).
+                first in setOf("landing", "vision", "why-loore", "how-to", "terms", "privacy") && parts.size == 1 ->
+                    WebPage("/$first" + (anchor?.let { "#$it" } ?: ""))
+                first == "pricing" && parts.size == 1 -> BrowserPage(address)
                 else -> Home // the web's catch-all redirects to "/"; /login too
             }
         }

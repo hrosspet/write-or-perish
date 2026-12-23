@@ -1863,6 +1863,20 @@ change.
   Android's UI (the phone has no Create token, #899); its place is unit
   tested only through the model.
 
+## A link to /pricing opens in the phone's browser (2026-12-22)
+
+- `/pricing` was an unknown address, so its links (the Beta announcement, the
+  Terms) opened Home. `AppRoute.BrowserPage`, as on the iPhone: the default
+  browser opens the address (`ACTION_VIEW`, not a Custom Tab), and the
+  changelog sheet or the Terms screen stays as it is.
+- The hash of the About and legal pages is kept (`/vision#find-your-people`).
+- **Fixed on the way:** an in-app link in the Updates sheet (a changelog link,
+  "Take a look") closed the sheet and opened nothing: the opening waited 0.35 s
+  in the sheet's own coroutine scope, which ends with the sheet. It now opens
+  as the sheet closes.
+- Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
+  over the Terms, the Terms screen).
+
 ## A live call (2026-12-23)
 
 The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
