@@ -37,6 +37,7 @@ import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
 import GleanSourceGroup from "./GleanSourceGroup";
 import ToolActionsTaken from "./ToolActionsTaken";
+import LooreChanges from "./LooreChanges";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
 import {
@@ -90,7 +91,10 @@ function findInSubtree(node, targetId) {
 // Recursive component to render children nodes.
 // `asLine(node)`: an entry drawn as one line instead of a card (Loore's
 // instructions for a session, for somebody without craft mode).
-function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, asLine }) {
+// `changedPages(node)`: what Loore changed in a reply, under its card.
+function RenderChildTree({
+  nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, asLine, changedPages,
+}) {
   return (
     <div>
       {nodes.map((child, index) => {
@@ -112,6 +116,7 @@ function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, pr
                   privateNote={!!privateNoteFor && privateNoteFor(child, parentPrivacy)}
                 />
               )}
+              {changedPages && changedPages(child)}
               {child.children && child.children.length > 0 &&
                 <RenderChildTree
                   nodes={child.children}
@@ -120,6 +125,7 @@ function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, pr
                   parentPrivacy={child.privacy_level}
                   privateNoteFor={privateNoteFor}
                   asLine={asLine}
+                  changedPages={changedPages}
                 />
               }
             </div>
@@ -1351,20 +1357,36 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       });
   };
 
+  // The replies here whose owner is the viewer and that changed one of
+  // their pages (LOORE_CHANGES_V1; no list while it is off): the change
+  // stands under the reply's card.
+  const changedPages = (n) => (node.loore_changes?.includes(n.id) ? (
+    <LooreChanges nodeId={n.id} style={{ margin: '4px 30px 14px 1.8rem' }} />
+  ) : null);
+  // The reply this page showed while it was written: the list came before
+  // it was finished, its record with the finished text.
+  const focalChangedPages = Array.isArray(node.loore_changes) && isOwner
+    && (node.loore_changes.includes(node.id)
+      || (node.llm_task_status === 'completed' && Array.isArray(node.tool_calls_meta)
+        && node.tool_calls_meta.some((tc) => tc?.name === 'update_artifact'
+          && tc.status === 'success' && !tc.approval)));
+
   // Ancestors section rendered as a list of bubbles.
   const ancestorsSection = node.ancestors && node.ancestors.length > 0 && (
     <div style={{ display: "flex", flexDirection: "column", marginBottom: "10px" }}>
       {node.ancestors.map((ancestor, i) => (instructionsAsLine(ancestor) ? (
         <SessionInstructionsLine key={ancestor.id} node={ancestor} onOpen={handleBubbleClick} />
       ) : (
-        <Bubble
-          key={ancestor.id}
-          node={ancestor}
-          onClick={handleBubbleClick}
-          leftAlign={true}
-          actions={buildActions(ancestor)}
-          privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
-        />
+        <React.Fragment key={ancestor.id}>
+          <Bubble
+            node={ancestor}
+            onClick={handleBubbleClick}
+            leftAlign={true}
+            actions={buildActions(ancestor)}
+            privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
+          />
+          {changedPages(ancestor)}
+        </React.Fragment>
       )))}
     </div>
   );
@@ -2060,6 +2082,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             onMarkedAll={handlePicksMarkedAll}
           />
         )}
+        {focalChangedPages && (
+          <LooreChanges
+            key={node.llm_task_status} nodeId={node.id} style={{ marginTop: '14px' }}
+          />
+        )}
         <ToolActionsTaken
           toolCallsMeta={node.tool_calls_meta}
           detailed={!!isOwner}
@@ -2256,6 +2283,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           onBubbleClick={handleBubbleClick}
           buildActions={buildActions}
           asLine={instructionsAsLine}
+          changedPages={changedPages}
         />
       )}
     </div>

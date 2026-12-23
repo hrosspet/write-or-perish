@@ -25,7 +25,7 @@ from backend.utils.request_size import LONG_TEXT_MAX_BODY_BYTES, body_limit
 
 loore_changes_bp = Blueprint("loore_changes", __name__)
 
-CHANGED_SINCE = "This has changed since, so nothing was changed now."
+CHANGED_SINCE = "Nothing was changed now."
 
 
 def _own_reply(node_id):

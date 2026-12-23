@@ -183,7 +183,7 @@ def test_only_the_replys_owner(app, ines, reply):
     _db.session.add(other)
     _db.session.commit()
     c = _client(app, other)
-    assert "loore_changes" not in c.get(f"/api/nodes/{reply.id}").get_json()
+    assert c.get(f"/api/nodes/{reply.id}").get_json()["loore_changes"] == []
     assert c.get(f"/api/loore-changes/{reply.id}").status_code == 404
     [change] = _changes(app, ines, reply)
     assert _act(app, other, reply, change, "take_out").status_code == 404
