@@ -1064,8 +1064,8 @@ class Errand(db.Model):
     came back.
 
     Every text is JSON, encrypted at rest and private always. ``note`` is
-    the private half's: the offer, Loore's questions and the answers, the
-    text the person edits, what was left out of it, and (``sent``) the text
+    the private half's: Loore's questions and the answers, the text the
+    person edits, what was left out of it, and (``sent``) the text
     that went out, word for word. ``trail`` is what the one who goes said it
     was looking for, with its search words and pages. ``work`` is the
     conversation with the provider between two requests, deleted once the
@@ -1087,14 +1087,22 @@ class Errand(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
                         index=True)
-    # The entry where it was agreed: what came back goes under it. And the
-    # reply with the offer, where the card stands (the same one, unless the
-    # yes was said in a later turn). No foreign keys: an errand goes with
-    # its entry (tasks/node_cleanup), not before it.
-    node_id = db.Column(db.Integer, nullable=False, index=True)
-    offer_node_id = db.Column(db.Integer, nullable=True, index=True)
+    # The entry where it was agreed: what came back goes under it, and the
+    # errand goes with it (utils/errands.entries_gone, called wherever an
+    # entry is removed for good; the database does the same for a row
+    # deleted any other way).
+    node_id = db.Column(
+        db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    # The reply with the offer, where the card stands (the same one, unless
+    # the yes was said in a later turn). Its words are not copied here.
+    offer_node_id = db.Column(
+        db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
+        nullable=True, index=True)
     # The errand this one repeats ("Send it again").
-    again_of = db.Column(db.Integer, nullable=True)
+    again_of = db.Column(
+        db.Integer, db.ForeignKey("errand.id", ondelete="SET NULL"),
+        nullable=True, index=True)
     state = db.Column(db.String(16), nullable=False, default="writing",
                       index=True)
     # While away: "searching", "writing_up", "checking" or "meaning".
@@ -1107,9 +1115,14 @@ class Errand(db.Model):
     trail = db.Column(db.Text, nullable=True)
     work = db.Column(db.Text, nullable=True)
     result = db.Column(db.Text, nullable=True)
-    # The two entries in the thread.
-    result_node_id = db.Column(db.Integer, nullable=True, index=True)
-    meaning_node_id = db.Column(db.Integer, nullable=True, index=True)
+    # The two entries in the thread. ``result`` and ``trail`` go with the
+    # first one (entries_gone).
+    result_node_id = db.Column(
+        db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
+        nullable=True, index=True)
+    meaning_node_id = db.Column(
+        db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
+        nullable=True, index=True)
     # What it used, against the limits (config.ERRAND_MAX_*). ``tries``: how
     # often the request under way was sent.
     requests = db.Column(db.Integer, nullable=False, default=0)

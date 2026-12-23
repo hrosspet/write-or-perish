@@ -5,7 +5,8 @@ Runs once per day. Two distinct actions per soft-deleted candidate:
 
 1. **Full purge** when the row has zero children in DB. Deletes the
    node's audio files, then NodeVersion / NodeTranscriptChunk / TTSChunk /
-   Draft references and the row itself. Same body as the legacy
+   Draft references, the errands agreed in it and the row itself. Same
+   body as the legacy
    `delete_node()` cleanup minus the orphan-children step (which is
    unnecessary by the predicate).
 
@@ -147,6 +148,10 @@ def _full_purge(node):
         {"public_node_id": None}
     )
 
+    # Errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
+
     # No orphan-children: predicate guarantees zero child rows.
     db.session.delete(node)
     return audio
@@ -188,6 +193,9 @@ def _wipe_content_and_versions(node):
     # Edit drafts' copies of the entry's text (#799); their own text stays.
     Draft.query.filter_by(node_id=node.id).update(
         {"base_content": None}, synchronize_session=False)
+    # The errands agreed in it (A.240), and what one brought back into it.
+    from backend.utils.errands import entries_gone
+    entries_gone([node.id])
     # The files are gone; clear the URL columns too so the frontend
     # doesn't try to fetch them.
     node.audio_original_url = None
