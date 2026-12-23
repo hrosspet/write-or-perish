@@ -1150,6 +1150,44 @@ def test_nothing_is_written_under_an_issue_with_a_name(app, github, service,
     assert github["comments"] == []
 
 
+@pytest.mark.parametrize("waiting", ["failed", "pending"])
+@pytest.mark.parametrize("how", ["same-as", "named later"])
+def test_a_sentence_from_before_is_not_written_under_a_name(
+        app, github, service, queued, monkeypatch, waiting, how):
+    """The answer was given while the issue showed nobody's name; since
+    then the request follows one that does."""
+    row = file_it(app, "other")
+    offer(app, row.issue_number)
+    version = go_in(app, row, "other")
+    version.pull_number = None
+    monkeypatch.setattr(fix_requests, "post_sentence", lambda i: None)
+    say(app, row, "works", name="other")
+    monkeypatch.undo()
+    said = FixAnswer.query.one()
+    said.public_state = waiting
+    said.created_at = datetime.utcnow() - timedelta(hours=1)
+    old = FixRequest(
+        issue_number=700, filed_issue_number=700, title="Old",
+        user_id=user().id, shows_name=True)
+    _db.session.add(old)
+    _db.session.commit()
+    if how == "same-as":
+        run(app, "same-as", "--issue", str(row.issue_number), "--as", "700")
+    else:
+        old.issue_number = row.issue_number
+        _db.session.commit()
+    comments = []
+    monkeypatch.setattr("backend.utils.github.comment",
+                        lambda n, text: comments.append(n))
+    run(app, "answers", "--retry")
+    fix_requests.post_sentence(said.id)     # the job, late
+    assert comments == []
+    assert _db.session.get(FixAnswer, said.id).public_state == "none"
+    one = client(app, "other").get(
+        f"/api/fix-requests/{row.id}").get_json()["request"]
+    assert one["public_sentences"] is None
+
+
 @pytest.mark.parametrize("state, type", [
     ("live", fix_requests.LIVE), ("declined", fix_requests.DECLINED)])
 def test_who_asks_for_something_decided_already_hears_it(

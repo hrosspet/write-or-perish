@@ -417,7 +417,7 @@ def answer(row, version_id, verdict, text):
     again = before is not None and before.answer == verdict
     said = FixAnswer(user_id=row.user_id, request_id=row.id,
                      version_id=version.id, answer=verdict,
-                     public_state="none" if row.shows_name or again
+                     public_state="none" if again or names_somebody(row)
                      else "pending")
     said.set_content(text)
     db.session.add(said)
@@ -431,6 +431,20 @@ def answer(row, version_id, verdict, text):
         except Exception:  # noqa: BLE001 - `answers` shows it is missing
             logger.exception("The sentence for GitHub was not queued")
     return said
+
+
+def names_somebody(row):
+    """Whether the issue *row* follows now shows an account's name. Nobody's
+    answer is written there: it would be read as that person's. A named
+    request its person has deleted (hidden) counts, the label is still
+    there; ``same-as`` keeps it with every follower for afterwards."""
+    from backend.utils.hidden_rows import including_hidden_rows
+    if row.shows_name:
+        return True
+    with including_hidden_rows():
+        return db.session.query(FixRequest.id).filter(
+            FixRequest.issue_number == row.issue_number,
+            FixRequest.shows_name.is_(True)).first() is not None
 
 
 def _overtaken(said):
@@ -456,7 +470,10 @@ def _not_written(e):
 
 def post_sentence(answer_id):
     """Write the fixed sentence of one answer on GitHub, once: the process
-    that turns the row to "posting" writes it, no other."""
+    that turns the row to "posting" writes it, no other. This is the only
+    place that writes one, so whether it may still be written is asked
+    here, however old the answer is: the request can follow another issue
+    since, and the person can have said something else."""
     from backend.utils.github import comment
     said = db.session.get(FixAnswer, answer_id)
     if said is None:
@@ -464,8 +481,8 @@ def post_sentence(answer_id):
     mine = FixAnswer.query.filter(
         FixAnswer.id == answer_id,
         FixAnswer.public_state.in_(("pending", "failed"))).update(
-        {"public_state": "none" if _overtaken(said) else "posting"},
-        synchronize_session=False)
+        {"public_state": "none" if names_somebody(said.request)
+         or _overtaken(said) else "posting"}, synchronize_session=False)
     db.session.commit()
     if not mine or said.public_state == "none":
         return None
@@ -871,7 +888,8 @@ def detail(row):
         } for v in versions],
         # What appears on GitHub after an answer, word for word; null:
         # nothing does.
-        "public_sentences": None if row.shows_name else PUBLIC_SENTENCES,
+        "public_sentences": None if names_somebody(row)
+        else PUBLIC_SENTENCES,
     }
 
 
