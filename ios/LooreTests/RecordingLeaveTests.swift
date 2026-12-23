@@ -309,6 +309,8 @@ final class DictationLeaveTests: XCTestCase {
     private var stored: [StoredChunk] = []
     /// Seconds the session's init takes.
     private var initDelay: TimeInterval = 0
+    /// Whose account a sign-in loads.
+    private var dashboard = "{}"
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString)")
@@ -326,6 +328,8 @@ final class DictationLeaveTests: XCTestCase {
             case ("POST", APIPath.streamingInit):
                 return StubResponse(status: 200, chunks: [Data(#"{"session_id":"d1","draft_id":5}"#.utf8)],
                                     chunkDelay: self.initDelay)
+            case ("GET", APIPath.dashboard):
+                return .json(200, self.dashboard)
             case ("GET", APIPath.streamingStatus("d1")):
                 return .json(200, #"{"session_id":"d1","streaming_status":"completed","content":"hello","chunks":[]}"#)
             case (_, _) where path.contains("/sse/"):
@@ -463,6 +467,55 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertTrue(stored.isEmpty)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(uploader.holdsUnsentAudio(account: nil))
+    }
+
+    /// Account 5 records, account 7's unsent audio is on this phone too, and the
+    /// person logs out while the last piece cannot go: Logout waits.
+    private func logOutAndWait() async throws -> Task<Void, Never> {
+        app.audio.uploader = uploader
+        gate.open = false
+        uploader.resumePending(account: 7)
+        uploader.open(sessionId: "s7", uploadURL: URL(string: "http://x/s7/c")!)
+        uploader.enqueue(sessionId: "s7", chunk: RecordedChunk(index: 0, data: Data(repeating: 7, count: 32), duration: 15))
+        uploader.hold()
+        uploader.resumePending(account: 5)
+        let (dictation, _) = start()
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        let signOut = Task { await app.signOut() }
+        await wait("Logout waits for the last piece") { dictation.state == .idle && uploader.holdsUnsentAudio(account: 5) }
+        XCTAssertEqual(app.phase, .signedIn)
+        return signOut
+    }
+
+    // The sign-in ends by itself during that wait (a 401): only this account's
+    // audio goes, as the person agreed.
+    func testASignInThatEndsWhileLogoutWaitsDeletesOnlyItsOwnAudio() async throws {
+        let signOut = try await logOutAndWait()
+
+        await app.signOutLocally()
+        await signOut.value
+
+        XCTAssertEqual(app.phase, .signedOut)
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: 7), "another account's audio is never this Logout's")
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: 5))
+    }
+
+    // ...and another account signs in meanwhile: its session and its audio are
+    // left alone.
+    func testANewSignInWhileLogoutWaitsIsLeftAlone() async throws {
+        dashboard = #"{"user":\#(StubbedAppTestCase.userJSON.replacingOccurrences(of: "\"id\":5", with: "\"id\":7"))}"#
+        let signOut = try await logOutAndWait()
+
+        await app.signOutLocally()
+        await app.signInCompleted()
+        XCTAssertEqual(app.user?.id, 7)
+        await signOut.value
+
+        XCTAssertEqual(app.phase, .signedIn)
+        XCTAssertEqual(app.user?.id, 7)
+        XCTAssertEqual(uploader.account, 7)
+        gate.open = true
+        await wait("its audio is sent") { stored.contains { $0.session == "s7" } }
     }
 
     // A sign-out the person did not ask for (a 401) keeps the last piece of a

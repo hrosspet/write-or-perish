@@ -563,6 +563,7 @@ class AppState(
      * page; `/account-restore` is not a sign-in: the restore question shows.
      */
     suspend fun signInCompleted(landing: String? = null) {
+        signIns += 1
         if (AccountDeletion.isRestoreLanding(landing)) {
             pendingLandingPath = null
             _phase.value = Phase.RestoreOffer
@@ -608,14 +609,33 @@ class AppState(
      * piece is on its way does not stop the sign-out.
      */
     suspend fun signOut() {
+        // Read before anything waits: a 401 meanwhile empties the user, and
+        // null would mean every account's audio.
+        val account = _user.value?.id
+        val signIn = signIns
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             leaveRecording()
-            recordingHooks?.signedOutByPerson(_user.value?.id)
-            auth.signOut()
+            if (signIn != signIns) {
+                // This sign-in ended by itself during the wait (a 401). The
+                // person agreed that its account's unsent audio goes; whoever
+                // signed in meanwhile keeps their session and their audio.
+                if (_phase.value == Phase.SignedOut) recordingHooks?.signedOutByPerson(account)
+                return@launch
+            }
+            recordingHooks?.signedOutByPerson(account)
+            auth.signOut { signIn == signIns }
+            if (signIn != signIns) return@launch
             clearPlatformSession()
             resetSessionState()
         }.join()
     }
+
+    /**
+     * Raised when a sign-in ends on this phone and when one begins, so a
+     * sign-out that waited sees whether it is still about the same one.
+     */
+    @Volatile
+    private var signIns = 0
 
     /**
      * Sign out everywhere (A.153) was answered: the server ended every sign-in
@@ -671,6 +691,7 @@ class AppState(
 
     private fun resetSessionState(newPhase: Phase = Phase.SignedOut) {
         _session.value += 1
+        signIns += 1
         _user.value = null
         _phase.value = newPhase
         _spendCapped.value = false

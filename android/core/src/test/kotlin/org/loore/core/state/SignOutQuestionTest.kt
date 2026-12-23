@@ -1,5 +1,6 @@
 package org.loore.core.state
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,6 +9,7 @@ import org.junit.Test
 import org.loore.core.StubbedAppTest
 import org.loore.core.audio.ChunkUploader
 import org.loore.core.audio.RecordedChunk
+import org.loore.core.auth.StoredCookie
 import org.loore.core.model.DeletedAccount
 import java.io.IOException
 import java.nio.file.Files
@@ -96,5 +98,71 @@ class SignOutQuestionTest : StubbedAppTest() {
         queue(5, "s5")
         app.signOutLocally()
         assertTrue(uploader.holdsUnsentAudio(5))
+    }
+
+    // The sign-in can end by itself while Logout waits (a 401 to the last piece), and somebody can sign in meanwhile.
+
+    /** Two accounts' unsent audio on this phone, account 5 signed in with a cookie. */
+    private fun twoAccountsAudio() {
+        app.recordingHooks = hooks
+        queue(7, "s7")
+        queue(5, "s5")
+        signInCookie("of 5")
+    }
+
+    private fun signInCookie(value: String) =
+        backend.jar.set(StoredCookie("session", value, "127.0.0.1").toCookie(sessionOnly = true))
+
+    /** Account 5's session ends (a 401), and account 7 signs in. */
+    private suspend fun anotherAccountSignsIn() {
+        app.signOutLocally()
+        signInCookie("of 7")
+        app.signInCompleted()
+    }
+
+    private fun assertAccount7IsSignedIn() {
+        assertEquals(Phase.SignedIn, app.phase.value)
+        assertEquals(7, app.user.value?.id)
+        assertTrue("its sign-in is still in the jar", backend.auth.hasAuthCookies)
+        assertEquals("its recordings go on uploading", 7, uploader.account)
+        assertTrue(uploader.holdsUnsentAudio(7))
+    }
+
+    @Test
+    fun aSignInThatEndsWhileLogoutWaitsDeletesOnlyItsOwnAudio() = test {
+        twoAccountsAudio()
+        app.leaveRecording = { app.signOutLocally() }
+
+        app.signOut()
+
+        assertEquals(Phase.SignedOut, app.phase.value)
+        assertTrue("another account's audio is never this Logout's", uploader.holdsUnsentAudio(7))
+        assertFalse("this account's goes, as the person agreed", uploader.holdsUnsentAudio(5))
+    }
+
+    @Test
+    fun aNewSignInWhileLogoutWaitsIsLeftAlone() = test {
+        backend.stub { json(200, """{"user":{"id":7,"username":"another","approved":true,"terms_up_to_date":true}}""") }
+        twoAccountsAudio()
+        app.leaveRecording = { anotherAccountSignsIn() }
+
+        app.signOut()
+
+        assertAccount7IsSignedIn()
+        assertFalse(calls.toString(), calls.any { it.endsWith("/auth/logout") })
+    }
+
+    @Test
+    fun aNewSignInWhileTheLogoutRequestIsOnItsWayIsLeftAlone() = test {
+        backend.stub { seen ->
+            if (seen.path == "/auth/logout") runBlocking(main) { anotherAccountSignsIn() }
+            json(200, """{"user":{"id":7,"username":"another","approved":true,"terms_up_to_date":true}}""")
+        }
+        twoAccountsAudio()
+
+        app.signOut()
+
+        assertTrue(calls.any { it.endsWith("/auth/logout") })
+        assertAccount7IsSignedIn()
     }
 }

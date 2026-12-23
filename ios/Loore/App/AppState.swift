@@ -682,6 +682,7 @@ final class AppState {
     /// A landing on `/account-restore` is not a sign-in: the account is in its
     /// deletion grace period, and the restore question shows instead.
     func signInCompleted(landing: String? = nil) async {
+        signIns += 1
         if AccountDeletion.isRestoreLanding(landing) {
             pendingLandingPath = nil
             phase = .restoreOffer
@@ -742,13 +743,25 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        let signIn = signIns
         // A running recording's last piece goes while the session works (#768).
         await audio.leaveRecordingBeforeSignOut()
         // The share sheet's token ends first, while the session still works.
-        await shareSignIn.end(api: api)
-        await auth.signOut()
+        if signIn == signIns { await shareSignIn.end(api: api) }
+        if signIn == signIns { await auth.signOut(while: { self.signIns == signIn }) }
+        guard signIn == signIns else {
+            // This sign-in ended by itself during a wait (a 401). The person
+            // agreed that its account's unsent audio goes; whoever signed in
+            // meanwhile keeps their session and their audio.
+            if phase == .signedOut { audio.uploader.reset(account: account) }
+            return
+        }
         resetSessionState(unsentAudio: .delete(account: account))
     }
+
+    /// Raised when a sign-in ends on this phone and when one begins, so a
+    /// sign-out that waited sees whether it is still about the same one.
+    @ObservationIgnored private var signIns = 0
 
     /// Sign out everywhere (A.153) was answered: the server ended every sign-in
     /// of the account, this phone's too, and the share sheet's tokens with them.
@@ -803,6 +816,7 @@ final class AppState {
     }
 
     private func resetSessionState(to newPhase: Phase = .signedOut, unsentAudio: AudioCenter.UnsentAudio) {
+        signIns += 1
         audio.signedOut(unsentAudio: unsentAudio)
         user = nil
         phase = newPhase
