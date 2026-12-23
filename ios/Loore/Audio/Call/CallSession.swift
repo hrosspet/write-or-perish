@@ -10,6 +10,8 @@ protocol CallVoicePlaying: AnyObject {
     func load(replyId: Int, index: Int, url: String)
     func begin(_ replyId: Int)
     func quieter()
+    /// It waits where it is, until `louder`.
+    func hold()
     func louder()
     func silence()
     /// How far the voice has come, nil when nothing of a reply was heard yet.
@@ -94,6 +96,7 @@ final class CallSession {
 
     private var isOver = false
     private var isDeaf = false // the call ends: nothing more is heard
+    private var isDropped = false // signed out: what still comes changes nothing
     private var isMuted = false
     private var segment = 1 // the one sound goes to now
     private var frames = 0
@@ -160,6 +163,7 @@ final class CallSession {
 
     /// Events that come while commands are carried out wait their turn.
     private func dispatch(_ event: CallEvent) {
+        if isDropped { return }
         events.append(event)
         if isWorking { return }
         isWorking = true
@@ -192,6 +196,7 @@ final class CallSession {
         case .load(let replyId, let index, let url, _): player.load(replyId: replyId, index: index, url: url)
         case .begin(let replyId): player.begin(replyId)
         case .quieter: player.quieter()
+        case .hold: player.hold()
         case .louder: player.louder()
         case .silence: player.silence()
         case .stop(let replyId, let heard): server.stopReply(replyId, heard: heard)
@@ -358,6 +363,15 @@ final class CallSession {
         isClosing = true
         if let unsent { server.endCallNow(unsent()) }
         dispatch(.leave)
+    }
+
+    /// Signed out: nothing can be sent any more, and nothing goes on.
+    func drop() {
+        isDropped = true
+        isOver = true
+        isClosing = true
+        unsent = nil
+        close()
     }
 
     private func close() {

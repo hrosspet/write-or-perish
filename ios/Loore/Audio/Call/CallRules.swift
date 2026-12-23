@@ -27,7 +27,9 @@ enum CallRules {
     static let answer = 1500.0
     static let keep = 2500.0
     static let unheardSpeech = 1200.0
-    static let stoppedByVoice = 700.0
+    /// The voice went on this long: Loore waits until it knows more.
+    static let hold = 700.0
+    static let stoppedByVoice = 1600.0
     static let wrongStops = 3
     static let noEcho = 2000.0
     static let ending = 2000.0
@@ -101,6 +103,8 @@ enum CallCommand: Equatable {
     case load(replyId: Int, index: Int, url: String, seconds: Double?)
     case begin(replyId: Int)
     case quieter
+    /// Its voice waits where it is, and `louder` lets it go on.
+    case hold
     case louder
     case silence
     /// Tell the server; heard in characters.

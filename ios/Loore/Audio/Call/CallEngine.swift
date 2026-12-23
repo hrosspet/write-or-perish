@@ -165,6 +165,7 @@ final class CallEngine {
     private var offlineSince: Double?
     private var lastOffline: (since: Double, until: Double)? // the break before
     private var isQuieter = false
+    private var isHeld = false
 
     private var voice = false
     private var voiceSince: Double
@@ -349,9 +350,17 @@ final class CallEngine {
         command(.quieter)
     }
 
+    private func hold() {
+        guard !isHeld else { return }
+        isHeld = true
+        isQuieter = true
+        command(.hold)
+    }
+
     private func beLouder() {
         guard isQuieter else { return }
         isQuieter = false
+        isHeld = false
         command(.louder)
     }
 
@@ -395,6 +404,7 @@ final class CallEngine {
         lastReply = reply
         reply = nil
         isQuieter = false
+        isHeld = false
         entry = Entry()
         lastActivity = now
     }
@@ -419,6 +429,7 @@ final class CallEngine {
         }
         reply = nil
         isQuieter = false
+        isHeld = false
         entry.unused += 1
         entry.owed = true
     }
@@ -471,7 +482,7 @@ final class CallEngine {
         command(.lessSensitive)
     }
 
-    /// Loore was stopped by the voice alone: whether it was a voice.
+    /// Loore was held or stopped by the voice alone: whether it was a voice.
     private func judgeStop(_ segment: Segment, _ wasRight: Bool, isLoore: Bool = false) {
         guard segment.stopped else { return }
         segment.stopped = false
@@ -746,10 +757,10 @@ final class CallEngine {
         if let soundAt = speaking?.soundAt, !voice,
            now - max(soundAt, voiceEndedAt) >= CallRules.noEcho { noEcho = true }
         if speaking?.soundAt != nil, offlineSince == nil, voice, let speech = segments[current],
-           now - voiceSince >= CallRules.stoppedByVoice, dip == 0, !CallWords.hasWords(speech.text),
-           mayStopByVoice {
+           now - voiceSince >= CallRules.hold, dip == 0, !CallWords.hasWords(speech.text),
+           isHeld || mayStopByVoice {
             speech.stopped = true
-            stopLoore(speech)
+            if now - voiceSince >= CallRules.stoppedByVoice { stopLoore(speech) } else { hold() }
         }
         if isQuieter, speaking != nil {
             let undecided = loose.contains { !$0.aside && !$0.echo && isWaiting($0, patience: CallRules.noWord) }

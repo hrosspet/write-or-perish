@@ -485,6 +485,7 @@ final class CallSimulation {
             var parts: [Part?] = []
             var isBegun = false
             var isOut = false
+            var isHeld = false
             var part = 0
             var at = 0.0
             init(_ id: Int) { self.id = id }
@@ -511,7 +512,7 @@ final class CallSimulation {
             world.note("BEGIN", "\(replyId)")
         }
         func step() {
-            guard let sound, sound.isBegun, sound.part < sound.parts.count,
+            guard let sound, sound.isBegun, !sound.isHeld, sound.part < sound.parts.count,
                   let part = sound.parts[sound.part], part.isReady else { return }
             if !sound.isOut {
                 sound.isOut = true
@@ -525,7 +526,12 @@ final class CallSimulation {
             onHeard?(sound.id, sound.part - 1)
         }
         func quieter() {}
-        func louder() {}
+        func hold() { if let sound, sound.isOut { sound.isHeld = true } }
+        func louder() {
+            guard let sound, sound.isHeld else { return }
+            sound.isHeld = false
+            sound.at = max(0, sound.at - 600)
+        }
         func silence() { sound = nil }
         func position() -> CallPosition? {
             guard let sound, sound.isOut else { return nil }

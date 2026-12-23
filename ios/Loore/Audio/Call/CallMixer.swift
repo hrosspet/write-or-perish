@@ -2,8 +2,8 @@ import AVFoundation
 import os
 
 /// Loore's voice as samples: the parts of a reply one after the other without a
-/// gap, quieter and silent within 40 ms, and exact to the sample about how much
-/// of it was heard. The phone's audio thread takes from it (`render`), or in
+/// gap, quieter, waiting and silent within 40 ms, and exact to the sample about
+/// how much of it was heard. The phone's audio thread takes from it (`render`), or in
 /// tests and the simulator a clock does. While nobody takes (a phone call, a new
 /// route) nothing passes, so the voice goes on where it stopped.
 final class CallMixer: @unchecked Sendable {
@@ -14,6 +14,11 @@ final class CallMixer: @unchecked Sendable {
     static let quiet: Float = 0.22
     /// Sound is still in the room for a moment.
     static let after = 0.3
+    // INTRODUCED HEURISTICS (the web's): after it was held the voice begins again
+    // at the shortest pause between two words that it finds this far back.
+    static let backSeconds = 1.2
+    static let backLeast = 0.1
+    static let gapSeconds = 0.04
 
     private struct Part {
         var samples: [Float]
@@ -30,6 +35,8 @@ final class CallMixer: @unchecked Sendable {
         var isBegun = false
         /// When its last sound went out.
         var lastAt: Int?
+        /// Where it waits: the part, and the sample of it that was heard last.
+        var held: (part: Int, at: Int)?
     }
 
     private let lock = OSAllocatedUnfairLock()
@@ -62,12 +69,64 @@ final class CallMixer: @unchecked Sendable {
     /// The voice stops, and what is added next is another one.
     func silence() {
         lock.withLockUnchecked {
-            if current.lastAt != nil, current.part < current.parts.count {
-                current.target = 0
-                leaving.append(current)
-            }
+            fadeOut()
             current = Voice()
         }
+    }
+
+    /// What still sounds goes on for the 40 ms of its way to nothing.
+    private func fadeOut() {
+        guard current.held == nil, current.lastAt != nil, current.part < current.parts.count else { return }
+        var going = current
+        going.target = 0
+        leaving.append(going)
+    }
+
+    /// The voice waits where it is. Nothing happens when nothing of it was heard.
+    func hold() {
+        lock.withLockUnchecked {
+            guard current.held == nil, let place = place() else { return }
+            fadeOut()
+            current.held = place
+        }
+    }
+
+    var isHeld: Bool { lock.withLockUnchecked { current.held != nil } }
+
+    /// The voice that waited goes on, from the last pause between two words.
+    func goOn() {
+        lock.withLockUnchecked {
+            guard let held = current.held else { return }
+            let samples = current.parts[held.part].samples
+            let at = held.at < samples.count ? Self.goOnFrom(samples, held.at) : samples.count
+            current.held = nil
+            current.part = held.part
+            current.at = at
+            current.gain = 1
+            current.target = 1
+            // As if it had been played from its beginning without a break.
+            current.parts[held.part].startsAt = time - at
+            for later in current.parts.indices where later > held.part { current.parts[later].startsAt = nil }
+        }
+    }
+
+    /// Where to begin again after the voice was held at `at` (a sample): at the
+    /// quietest moment shortly before.
+    static func goOnFrom(_ samples: [Float], _ at: Int) -> Int {
+        let size = Int((gapSeconds * rate).rounded())
+        let last = at - Int(backLeast * rate) - size
+        var from = max(0, at - Int(backSeconds * rate))
+        guard last > from else { return from }
+        var least = Float.infinity
+        for i in stride(from: from, through: last, by: size / 2) {
+            var sum: Float = 0
+            for sample in samples[i..<min(i + size, samples.count)] { sum += abs(sample) }
+            if sum <= least {
+                least = sum
+                from = i
+            }
+        }
+        return from + size / 2
     }
 
     // MARK: How far it has come
@@ -81,16 +140,19 @@ final class CallMixer: @unchecked Sendable {
 
     func position() -> CallPosition? {
         lock.withLockUnchecked {
-            guard current.isBegun else { return nil }
-            let at = heardNow()
-            var found: CallPosition?
-            for (index, part) in current.parts.enumerated() {
-                guard let startsAt = part.startsAt, Double(startsAt) <= at else { continue }
-                let share = part.samples.isEmpty ? 1 : (at - Double(startsAt)) / Double(part.samples.count)
-                found = CallPosition(part: index, share: max(0, min(1, share)))
-            }
-            return found
+            guard let place = current.held ?? place() else { return nil }
+            let count = current.parts[place.part].samples.count
+            return CallPosition(part: place.part, share: count == 0 ? 1 : Double(place.at) / Double(count))
         }
+    }
+
+    /// The part that is heard now, and the sample of it.
+    private func place() -> (part: Int, at: Int)? {
+        guard current.isBegun else { return nil }
+        let at = heardNow()
+        guard let part = current.parts.lastIndex(where: { $0.startsAt.map { Double($0) <= at } ?? false }),
+              let startsAt = current.parts[part].startsAt else { return nil }
+        return (part, min(current.parts[part].samples.count, Int(at) - startsAt))
     }
 
     /// Whether its sound is in the room now (and shortly after).
@@ -115,7 +177,8 @@ final class CallMixer: @unchecked Sendable {
     var partsHeard: Int {
         lock.withLockUnchecked {
             let at = heardNow()
-            return current.parts.prefix { part in
+            // While it waits the time goes on, but not the part it waits in.
+            return current.parts.prefix(current.held?.part ?? current.parts.count).prefix { part in
                 part.startsAt.map { Double($0 + part.samples.count) <= at } ?? false
             }.count
         }
@@ -138,7 +201,7 @@ final class CallMixer: @unchecked Sendable {
     func render(_ out: UnsafeMutablePointer<Float>, _ count: Int) {
         lock.withLockUnchecked {
             for i in 0..<count { out[i] = 0 }
-            if current.isBegun { Self.play(&current, into: out, count, time) }
+            if current.isBegun, current.held == nil { Self.play(&current, into: out, count, time) }
             if !leaving.isEmpty {
                 for k in leaving.indices { Self.play(&leaving[k], into: out, count, time) }
                 leaving.removeAll { $0.gain == 0 || $0.part >= $0.parts.count }

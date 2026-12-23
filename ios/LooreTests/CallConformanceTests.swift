@@ -12,6 +12,11 @@ final class CallConformanceTests: XCTestCase {
         let json = try CallConformance.json(recorded("rules"))
         let different = CallConformance.rules(json["rules"] as? CallConformance.JSON ?? [:])
         XCTAssertEqual(different, [], different.prefix(5).joined(separator: "\n"))
+        // The web's own tests of its rules, one call each.
+        let calls = json["calls"] as? [CallConformance.JSON] ?? []
+        XCTAssertGreaterThan(calls.count, 150)
+        let wrong = CallConformance.engine(calls)
+        XCTAssertEqual(wrong, [], wrong.prefix(5).joined(separator: "\n"))
     }
 
     func testTheWords() throws {

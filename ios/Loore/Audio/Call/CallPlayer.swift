@@ -119,7 +119,8 @@ final class CallPlayer: CallVoicePlaying {
     }
 
     func quieter() { mixer.fade(to: CallMixer.quiet) }
-    func louder() { mixer.fade(to: 1) }
+    func hold() { mixer.hold() }
+    func louder() { mixer.isHeld ? mixer.goOn() : mixer.fade(to: 1) }
 
     func silence() {
         reply = nil

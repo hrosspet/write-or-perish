@@ -81,6 +81,7 @@ enum CallConformance {
             return ["type": "load", "replyId": id, "index": index, "url": url, "seconds": plain(seconds)]
         case .begin(let id): return ["type": "begin", "replyId": id]
         case .quieter: return ["type": "quieter"]
+        case .hold: return ["type": "hold"]
         case .louder: return ["type": "louder"]
         case .silence: return ["type": "silence"]
         case .stop(let id, let heard): return ["type": "stop", "replyId": id, "heard": heard]
@@ -156,7 +157,8 @@ enum CallConformance {
             "NO_WORD_MS": CallRules.noWord, "NOISE_MS": CallRules.noise,
             "HESITATION_MS": CallRules.hesitation, "SAME_MOMENT_MS": CallRules.sameMoment,
             "ANSWER_MS": CallRules.answer, "KEEP_MS": CallRules.keep,
-            "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "STOPPED_BY_VOICE_MS": CallRules.stoppedByVoice,
+            "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "HOLD_MS": CallRules.hold,
+            "STOPPED_BY_VOICE_MS": CallRules.stoppedByVoice,
             "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
             "ENDING_MS": CallRules.ending, "WORDLESS": Double(CallRules.wordless),
             "SENSITIVE_AGAIN_MS": CallRules.sensitiveAgain, "UNHEARD_SOUND_MS": CallRules.unheardSound,
