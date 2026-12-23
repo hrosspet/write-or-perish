@@ -920,6 +920,12 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
             return AIUsageRefused(CIRCLE_ENTRY_NONE_MESSAGE)
         if parent_node.ai_usage not in AI_ALLOWED:
             return AIUsageRefused()
+        # A thread Loore opened for two holds what Loore wrote about both:
+        # the account of either keeps AI out of it.
+        from backend.utils.thread_of_two import (
+            ONE_KEEPS_AI_OUT, both_ids, is_opening)
+        if is_opening(entry) and owners_without_ai(set(both_ids(entry.id))):
+            return AIUsageRefused(ONE_KEEPS_AI_OUT)
         return None
     # Where Loore reads only the thread, only the thread is asked: an entry
     # above it that keeps AI out is not sent, so it refuses nothing.

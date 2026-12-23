@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import api from '../api';
 import { CircleConfirmDialog } from './CircleDialogs';
 import {
-  leaveEntryBody, leaveNote, leavePersonBody, leavePersonTitle,
+  leaveEntryBody, leaveEntryNote, leaveNote, leavePersonBody, leavePersonTitle,
   leavePreviewRequest, leaveRequest,
 } from '../utils/circles';
 
@@ -88,7 +88,7 @@ export function LeaveThreadButton({ entryId, onLeft }) {
         open={!!leave.preview}
         title="Leave this thread?"
         body={leaveEntryBody(leave.preview)}
-        note={leaveNote(leave.preview?.author)}
+        note={leaveEntryNote(leave.preview)}
         error={leave.error}
         confirmLabel="Leave"
         busy={leave.busy}

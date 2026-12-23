@@ -44,7 +44,11 @@ const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, ll
     <div style={footerStyle}>
       {/* A placeholder whose author deleted the account (#269) carries no
           name: nothing to show or link to. */}
-      {displayUsername ? (
+      {byLoore && (!humanOwnerUsername || humanOwnerUsername === username) ? (
+        // The entry Loore opened a thread of two with belongs to no
+        // person: a name, and nobody's page to go to.
+        <span style={{ color: "var(--text-muted)" }}>{displayUsername}</span>
+      ) : displayUsername ? (
         <Link to={linkUrl} style={{ color: "var(--text-muted)", textDecoration: "none", transition: "color 0.3s ease" }}>
           {displayUsername}
         </Link>

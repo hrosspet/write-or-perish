@@ -4,7 +4,7 @@ import {
   atName, aiReplyAckKey, aiReplyOffReason, possessive,
   joinPlain, aiReadsPrivateSentence,
   removeMemberRequest, showPersonAgainRequest,
-  leaveEntryBody, leavePersonBody, leavePersonTitle, leaveNote,
+  leaveEntryBody, leavePersonBody, leavePersonTitle, leaveNote, leaveEntryNote,
   leavePreviewRequest, leaveRequest,
 } from './circles';
 
@@ -163,4 +163,49 @@ test('why no AI reply can be generated in a shared thread', () => {
     .toBe("This entry's AI usage is None, so no AI can read it.");
   expect(aiReplyOffReason(open, { ai_usage: 'chat' }, { default_ai_usage: 'none' }))
     .toBe('Your own AI usage is set to None in Account settings.');
+});
+
+// A thread Loore opened for two people (utils/thread_of_two).
+describe('a thread Loore opened for two', () => {
+  const both = {
+    author: null, by_loore: true, other: 'ben', readers: ['anna', 'ben'],
+    reads_only_thread: true,
+  };
+
+  test('the banner names the other one, and says when only one reads it', () => {
+    expect(sharedBannerText(both)).toBe(
+      'Loore opened this thread for you and @ben. Only you two can read it. '
+      + 'Loore reads only this thread.');
+    expect(sharedBannerText({ ...both, readers: ['anna'] })).toBe(
+      'Loore opened this thread for you and @ben. Only you read it now. '
+      + 'Loore reads only this thread.');
+    expect(sharedBannerText({ ...both, other: null, readers: ['anna'] })).toBe(
+      'Loore opened this thread for two people. Only you read it now. '
+      + 'Loore reads only this thread.');
+  });
+
+  test('a reply there is read by the other one', () => {
+    expect(replyAudienceNames(both, 'anna')).toEqual(['ben']);
+  });
+
+  test('leaving says what the other one sees, and what goes with the last', () => {
+    const preview = { author: null, by_loore: true, other: 'ben', closes: 1, last: false };
+    expect(leaveEntryBody(preview)).toBe(
+      'You will no longer read this thread or write in it. @ben gets no '
+      + 'note, and sees that only they read it now.');
+    expect(leaveEntryBody({ ...preview, last: true })).toBe(
+      'You will no longer read this thread or write in it. Nobody else '
+      + 'reads it, so what Loore wrote in it is deleted.');
+    expect(leaveEntryNote(preview)).toBe(
+      'Your replies stay, with your name. In your Log you can still take '
+      + 'one back to Only me.');
+    expect(leaveEntryNote({ author: 'ben' })).toBe(leaveNote('ben'));
+  });
+});
+
+test('the banner says when Loore reads only the thread', () => {
+  expect(sharedBannerText({
+    author: 'anna', readers: ['ben'], reads_only_thread: true,
+  })).toBe('@anna shared this with you. Only you and @anna can read it, and '
+    + 'nobody but @anna can make it public. Loore reads only this thread.');
 });

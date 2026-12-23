@@ -100,6 +100,7 @@ export const READS_ONLY_THREAD = 'Loore reads only this thread.';
 
 // The banner over a shared entry, for a reader.
 export function sharedBannerText(audience) {
+  if (audience.by_loore) return threadOfTwoText(audience);
   const author = atName(audience.author);
   const others = Math.max((audience.readers || []).length - 1, 0);
   const whom = others === 0
@@ -111,6 +112,17 @@ export function sharedBannerText(audience) {
   return `${author} shared this with ${whom}. ${only}, and nobody but `
     + `${author} can make it public.`
     + (audience.reads_only_thread ? ` ${READS_ONLY_THREAD}` : '');
+}
+
+// A thread Loore opened for the reader and one other person. `other` is
+// null once that account is deleted. After one of them left, the other
+// reads it alone, and this line is all that says so.
+export function threadOfTwoText(audience) {
+  const other = audience.other ? atName(audience.other) : null;
+  const alone = (audience.readers || []).length < 2;
+  return `Loore opened this thread for ${other ? `you and ${other}` : 'two people'}. `
+    + (alone ? 'Only you read it now.' : 'Only you two can read it.')
+    + ` ${READS_ONLY_THREAD}`;
 }
 
 // "Don't ask again in this thread": per thread, per user, on this device.
@@ -170,6 +182,14 @@ export function showPersonAgainRequest(client, username) {
 // entries that close with it, this one included. How many circles that
 // is stays the author's (only she sees her circles).
 export function leaveEntryBody(preview) {
+  if (preview?.by_loore) {
+    const base = 'You will no longer read this thread or write in it.';
+    if (preview.last) {
+      return `${base} Nobody else reads it, so what Loore wrote in it is deleted.`;
+    }
+    const other = preview.other ? atName(preview.other) : 'The other person';
+    return `${base} ${other} gets no note, and sees that only they read it now.`;
+  }
   const author = atName(preview?.author);
   const others = Math.max((preview?.closes || 0) - 1, 0);
   const base = 'You will no longer read this thread or reply in it, and '
@@ -190,6 +210,12 @@ export function leavePersonBody(name) {
   return `You leave ${possessive(name)} circles and the entries ${author} `
     + 'named you for, and nobody sees your name among their readers any '
     + `more, ${author} included.`;
+}
+
+export function leaveEntryNote(preview) {
+  return preview?.by_loore
+    ? 'Your replies stay, with your name. In your Log you can still take one back to Only me.'
+    : leaveNote(preview?.author);
 }
 
 export function leaveNote(name) {

@@ -29,8 +29,8 @@ from sqlalchemy import and_, func, or_, select
 
 from backend.extensions import db
 from backend.models import (
-    Circle, CircleMember, CircleMute, Node, NodeCircle, NodeReader, User,
-    UserNotification,
+    Circle, CircleMember, CircleMute, Node, NodeCircle, NodeReader,
+    ThreadOfTwo, User, UserNotification,
 )
 from backend.utils.privacy import (
     PrivacyLevel, circles_enabled_for, forget_circle_access,
@@ -347,6 +347,14 @@ def entry_owner_id(entry):
     return entry.human_owner_id or entry.user_id
 
 
+def entry_open(entry) -> bool:
+    """Circles is on for the owner of the shared entry *entry*; an entry
+    Loore opened a thread of two with is open whenever Circles is on for
+    its readers (CIRCLES_USER_IDS doesn't name Loore's own account)."""
+    from backend.utils.thread_of_two import is_opening
+    return circles_enabled_for(entry_owner_id(entry)) or is_opening(entry)
+
+
 def reader_ids(entry_id):
     """Ids of the people who read the entry as its audience now: named
     for it, or members of a circle it is shared with (after their "Only
@@ -402,6 +410,13 @@ def audience_for_viewer(node, viewer_id):
         # "Loore reads only this thread": shown to everybody in it.
         "reads_only_thread": reads_only_thread(entry),
     }
+    from backend.utils.thread_of_two import is_opening, others_of
+    if is_opening(entry):
+        # Nobody's entry: Loore opened the thread for the viewer and
+        # ``other`` (None once that account is deleted).
+        other = others_of([entry.id], viewer_id).get(entry.id)
+        data.update(author=None, by_loore=True,
+                    other=other.username if other else None)
     if is_author and entry.id == node.id:
         data["circle_ids"] = [cid for (cid,) in db.session.query(
             NodeCircle.circle_id).filter_by(node_id=entry.id)
@@ -1036,7 +1051,10 @@ def request_still_allowed(entry_id, user_id, node_ids) -> bool:
         Node.id.in_(node_ids)).all()
     if len(rows) != len(node_ids):
         return False
+    from backend.utils.thread_of_two import both_ids
     owners = {r.human_owner_id or r.user_id for r in rows} | {user_id}
+    if entry_id is not None:
+        owners.update(both_ids(entry_id))
     if owners_without_ai(owners) or db.session.query(User.id).filter(
             User.id.in_(owners), User.deleted_at.isnot(None)).first():
         return False
@@ -1331,7 +1349,7 @@ def reply_thread_entry(parent, user_id):
             or not is_shared_entry(entry)):
         return None
     owner_id = entry_owner_id(entry)
-    if not circles_enabled_for(owner_id):
+    if not entry_open(entry):
         return None
     if user_id != owner_id and not in_audience(entry.id, user_id):
         return None
@@ -1384,7 +1402,7 @@ def thread_write_refusal(source, user):
     from backend.utils.privacy import in_audience
     entry = (db.session.get(Node, source.entry_id)
              if source is not None and source.entry_id is not None else None)
-    if entry is None or not circles_enabled_for(entry_owner_id(entry)):
+    if entry is None or not entry_open(entry):
         return None
     if (entry.deleted_at is None and is_shared_entry(entry)
             and circles_enabled(user) and in_audience(entry.id, user.id)):
@@ -1427,8 +1445,7 @@ def apply_requested_sharing(node, user, data, *, old_privacy=None,
     source = thread_source(node) if pointers_may_exist() else None
     if source is not None and source.is_someone_elses(user.id):
         if node.privacy_level == PrivacyLevel.PUBLIC.value:
-            raise AudienceError(THREAD_PUBLIC, code="circle_thread_public",
-                                status=403)
+            raise _thread_public_refusal(source.entry_id)
         if node.privacy_level != CIRCLES:
             leave_audience(node)
             return None
@@ -1546,6 +1563,15 @@ def circle_reply_required_response():
 THREAD_PUBLIC = "Only the author of the entry can make this thread public."
 
 
+def _thread_public_refusal(entry_id):
+    """Everyone, for a node in someone else's thread: refused."""
+    from backend.utils.thread_of_two import THREAD_STAYS_PRIVATE, is_opening
+    opening = entry_id is not None and is_opening(
+        db.session.get(Node, entry_id))
+    return AudienceError(THREAD_STAYS_PRIVATE if opening else THREAD_PUBLIC,
+                         code="circle_thread_public", status=403)
+
+
 def new_node_thread_refusal(parent, privacy_level, user):
     """The rule apply_requested_sharing holds a node written into someone
     else's shared thread to, for a node *user* is about to create under
@@ -1575,8 +1601,7 @@ def new_node_thread_refusal(parent, privacy_level, user):
     if source is None or not source.is_someone_elses(user.id):
         return None
     if privacy_level == PrivacyLevel.PUBLIC.value:
-        return AudienceError(THREAD_PUBLIC, code="circle_thread_public",
-                             status=403)
+        return _thread_public_refusal(source.entry_id)
     if privacy_level != CIRCLES:
         return None
     refused = thread_write_refusal(source, user)
@@ -1828,6 +1853,7 @@ def node_rows_filters(node_ids):
         (NodeCircle, NodeCircle.node_id.in_(node_ids)),
         (NodeReader, NodeReader.node_id.in_(node_ids)),
         (UserNotification, UserNotification.node_id.in_(node_ids)),
+        (ThreadOfTwo, ThreadOfTwo.node_id.in_(node_ids)),
     )
 
 

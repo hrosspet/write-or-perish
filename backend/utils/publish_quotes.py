@@ -161,12 +161,15 @@ def circle_readers(node):
     empty set when it is not shared with circles (circles.shared_entry_of)
     or Circles is off for the entry's author, when nobody but its writer
     reads it."""
-    from backend.utils.circles import entry_owner_id, readers_of, shared_entry_of
-    from backend.utils.privacy import circles_enabled_for
+    from backend.utils.circles import (
+        entry_open, entry_owner_id, readers_of, shared_entry_of)
+    from backend.utils.thread_of_two import is_opening
     entry = shared_entry_of(node)
-    if entry is None or not circles_enabled_for(entry_owner_id(entry)):
+    if entry is None or not entry_open(entry):
         return set()
-    return {u.id for u in readers_of(entry)} | {entry_owner_id(entry)}
+    # Loore's own account reads nothing: its openings have two readers.
+    return {u.id for u in readers_of(entry)} | (
+        set() if is_opening(entry) else {entry_owner_id(entry)})
 
 
 def circle_share_refusal(changes, user_id):

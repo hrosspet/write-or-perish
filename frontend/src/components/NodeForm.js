@@ -686,7 +686,8 @@ const NodeForm = forwardRef(
     const audienceFields = () => ({
       circle_ids: audience.circleIds || [],
       circle_usernames: splitNames(audience.namesText),
-      circle_reads_only_thread: threadOnly,
+      ...((threadOnly || savedThreadOnly)
+        && { circle_reads_only_thread: threadOnly }),
       ...(editMode && startedNames && { circle_usernames_from: startedNames }),
       ...(threadPath && (sharePath || threadPath.shared)
         && { share_path: sharePath }),

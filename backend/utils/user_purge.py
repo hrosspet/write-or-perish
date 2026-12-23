@@ -1247,6 +1247,10 @@ def _count_user_data(user_id, plan, scope):
     for model, cond, key in cz.user_rows_filters(
             U, everything=scope.everything, before=scope.requested_at):
         c[key] = _count(model, cond)
+    if scope.everything:
+        from backend.models import ThreadOfTwo
+        from backend.utils.thread_of_two import naming
+        c["thread_of_two"] = _count(ThreadOfTwo, naming(U))
 
     user = db.session.get(User, U)
     from backend.utils.cohort import reflection_texts_count
@@ -1346,6 +1350,7 @@ def _tombstone(ids, now):
         Node.content: None,
         Node.streaming_content: None,
         Node.tool_calls_meta: None,
+        Node.written_with: None,
         Node.public_slug: None,
         Node.source_key: None,
         Node.audio_original_url: None,
@@ -1538,6 +1543,11 @@ def _purge_round(user, plan, counts, heartbeat):
     for model, cond, key in user_rows_filters(
             U, everything=scope.everything, before=scope.requested_at):
         counts[key] = counts.get(key, 0) + _delete(model, cond)
+    if scope.everything:
+        # The threads Loore opened for this person and one other: they
+        # hold what Loore wrote about them (utils/thread_of_two).
+        from backend.utils.thread_of_two import forget_person
+        counts["thread_of_two"] += forget_person(U)
     # First letters: the reflection's first message and the question it
     # asks, kept on the founder's invitation, hold the person's
     # information too (Peter, 2026-12-07); the thread made ahead went with

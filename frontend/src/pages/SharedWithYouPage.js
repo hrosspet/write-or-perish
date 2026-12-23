@@ -105,7 +105,8 @@ function SharedWithYouPage() {
   };
 
   const meta = (entry) => {
-    const when = sharedDate(entry.created_at);
+    const when = (entry.by_loore ? 'Opened by Loore, ' : '')
+      + sharedDate(entry.created_at);
     if (!entry.last_reply_by) return when;
     const who = entry.last_reply_by_me ? 'You' : atName(entry.last_reply_by);
     return `${when}. ${who} replied.`;
@@ -152,7 +153,7 @@ function SharedWithYouPage() {
       )}
 
       {(people || []).map((person) => (
-        <section key={person.username}
+        <section key={person.username || ''}
           style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div style={{
             display: 'flex', justifyContent: 'space-between',
@@ -163,12 +164,15 @@ function SharedWithYouPage() {
               margin: 0, fontFamily: 'var(--sans)', fontWeight: 400,
               fontSize: '0.94rem', color: 'var(--accent)',
             }}>
-              {atName(person.username)}
+              {person.username ? atName(person.username) : 'Loore'}
             </h2>
-            <button type="button" style={quietButton}
-              onClick={() => setHiding(person.username)}>
-              Stop showing {possessive(person.username)} entries
-            </button>
+            {/* A thread Loore opened for the two is left in the thread. */}
+            {person.entries.some((entry) => !entry.by_loore) && (
+              <button type="button" style={quietButton}
+                onClick={() => setHiding(person.username)}>
+                Stop showing {possessive(person.username)} entries
+              </button>
+            )}
           </div>
           {person.entries.map((entry) => (
             <Link key={entry.id} to={`/node/${entry.id}`} style={{

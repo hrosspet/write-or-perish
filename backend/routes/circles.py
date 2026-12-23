@@ -358,6 +358,8 @@ def _title_and_preview(text):
     """An entry's title (its first line, without Markdown heading marks)
     and a short preview of what follows."""
     lines = [ln.strip() for ln in (text or "").strip().splitlines()]
+    lines = [lines[0]] + [ln.lstrip("#").strip() if ln.startswith("#")
+                          else ln for ln in lines[1:]] if lines else []
     lines = [ln for ln in lines if ln]
     if not lines:
         return "", ""
@@ -426,9 +428,20 @@ def shared_with_me():
     repliers = _last_repliers([n.id for n in rows])
     prefetch_deks(n.content for n in rows)
 
+    # A thread Loore opened for two stands under the other person's name
+    # (None once that account is gone: the page then says "Loore").
+    from backend.utils.thread_of_two import is_opening, others_of
+    openings = {n.id for n in rows if is_opening(n)}
+    others = others_of(openings, current_user.id)
+
     people, by_owner = [], {}
     for n in rows:
         owner_id = cz.entry_owner_id(n)
+        if n.id in openings:
+            other = others.get(n.id)
+            owner_id = other.id if other is not None else None
+            if other is not None:
+                names[other.id] = other.username
         group = by_owner.get(owner_id)
         if group is None:
             group = by_owner[owner_id] = {
@@ -443,6 +456,7 @@ def shared_with_me():
             "created_at": iso_utc(n.created_at),
             "last_reply_by": replied,
             "last_reply_by_me": replied == current_user.username,
+            **({"by_loore": True} if n.id in openings else {}),
         })
 
     hidden_rows = (db.session.query(User.id, User.username)
@@ -472,7 +486,10 @@ def add_mute():
     name = cz.clean_name((request.get_json(silent=True) or {}).get("username"))
     sender = User.query.filter(
         func.lower(User.username) == name.lower()).first() if name else None
-    if sender is not None and sender.id != current_user.id:
+    from backend.utils.system_accounts import SYSTEM_USERNAMES
+    if sender is not None and sender.id != current_user.id and (
+            # Loore's own account: its threads are left one by one.
+            sender.username not in SYSTEM_USERNAMES):
         shares = db.session.query(Node.id).filter(
             Node.id.in_(readable_entry_ids(current_user.id)),
             func.coalesce(Node.human_owner_id, Node.user_id) == sender.id,
@@ -528,7 +545,14 @@ def _leave_target():
     return author, entry, plan
 
 
-def _leave_answer(author, plan):
+def _leave_answer(author, entry, plan):
+    from backend.utils.thread_of_two import is_opening, others_of
+    if is_opening(entry):
+        other = others_of([entry.id], current_user.id).get(entry.id)
+        return {"author": None, "by_loore": True, "closes": plan.closes,
+                "other": other.username if other else None,
+                # Nobody else reads it: it is deleted when they leave.
+                "last": cz.reader_ids(entry.id) == {current_user.id}}
     return {"author": author.username, "closes": plan.closes}
 
 
@@ -540,8 +564,7 @@ def leave_preview():
     target = _leave_target()
     if target is None:
         return jsonify({"error": "Not found"}), 404
-    author, _entry, plan = target
-    return jsonify(_leave_answer(author, plan)), 200
+    return jsonify(_leave_answer(*target)), 200
 
 
 @circles_bp.route("/leave", methods=["POST"])
@@ -554,10 +577,13 @@ def leave():
     target = _leave_target()
     if target is None:
         return jsonify({"error": "Not found"}), 404
-    author, _entry, plan = target
+    answer = _leave_answer(*target)
+    _author, entry, plan = target
     cz.leave(plan)
+    from backend.utils.thread_of_two import after_leaving
+    after_leaving(entry)
     db.session.commit()
-    return jsonify({"left": True, **_leave_answer(author, plan)}), 200
+    return jsonify({"left": True, **answer}), 200
 
 
 @circles_bp.route("/mutes", methods=["DELETE"])

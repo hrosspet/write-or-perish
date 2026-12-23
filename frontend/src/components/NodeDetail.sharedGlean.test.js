@@ -32,7 +32,6 @@ jest.mock('./NodeFormModal', () => () => null);
 jest.mock('./ModelSelector', () => () => null);
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
-jest.mock('./SemanticNeighbors', () => () => null);
 jest.mock('./FeedPicks', () => () => null);
 jest.mock('./NodeFooter', () => (props) => <div>{props.children}</div>);
 jest.mock('./QuotedContent', () => (props) => <div>{props.content}</div>);

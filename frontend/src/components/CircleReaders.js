@@ -54,8 +54,9 @@ function CircleReaders({ audience, myUsername }) {
 
   if (!audience) return null;
   const people = [
-    audience.author === myUsername
-      ? 'You, the author' : `${atName(audience.author)}, the author`,
+    // A thread Loore opened for two belongs to neither of them.
+    ...(audience.by_loore ? [] : [audience.author === myUsername
+      ? 'You, the author' : `${atName(audience.author)}, the author`]),
     ...(audience.readers || []).filter((n) => n !== myUsername).map(atName),
     ...((audience.readers || []).includes(myUsername) ? ['You'] : []),
   ];

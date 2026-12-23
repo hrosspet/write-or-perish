@@ -275,6 +275,10 @@ def _load_circle_sets(user_id) -> CircleSets:
                 if muted:
                     q = q.filter(~owner.in_(muted))
                 readable.update(i for (i,) in q)
+            # A thread Loore opened for two closes with the account of
+            # either, like every entry of an account being deleted.
+            from backend.utils.thread_of_two import closed_by_deletion
+            readable -= closed_by_deletion(readable)
     # The user's own nodes that carry a pointer: their shared entries
     # (pointing at themselves) and what they wrote into threads.
     own_entries, pointing = set(), []

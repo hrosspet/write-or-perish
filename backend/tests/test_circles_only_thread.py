@@ -361,3 +361,115 @@ def test_the_record_holds_no_text():
     _run(w, w["ben"])
     stored = _fresh(w["last"]).written_with
     assert "ANNA" not in stored and "BENS" not in stored
+
+
+# ── In a thread Loore opened for two ────────────────────────────────────
+
+def _two():
+    """anna and ben, who have never met, each with a profile, a memory and
+    a private entry; the thread Loore opened for them; a reply of each."""
+    from backend.models import UserProfile
+    from backend.tests.test_retrieval_loop import _mk_artifact, _mk_user
+    from backend.utils.thread_of_two import open_thread_of_two
+    people = {}
+    for name in ("anna", "ben"):
+        u = people[name] = _mk_user(
+            name, approved=True, plan="alpha", default_ai_usage="train",
+            preferred_model="gpt-5")
+        profile = UserProfile(user_id=u.id, generated_by="test",
+                              ai_usage="chat")
+        profile.set_content(f"SECRET-{name}-PROFILE")
+        _db.session.add(profile)
+        _mk_artifact(u.id, "memory", f"SECRET-{name}-MEMORY")
+        people[f"{name}s_own"] = _node(
+            u, None, f"SECRET-{name}-ENTRY", ai_usage="train")
+    _mk_user("gpt-5", twitter_id="llm-gpt-5")
+    entry = open_thread_of_two(people["anna"], people["ben"],
+                               "FOR-ANNA", "FOR-BEN")
+    hers = _node(people["anna"], entry, "ANNA-ANSWERS", privacy="circles",
+                 ai_usage="train")
+    his = _node(people["ben"], hers, "BEN-ANSWERS", privacy="circles",
+                ai_usage="train")
+    _db.session.commit()
+    return dict(people, entry=entry, hers=hers, his=his)
+
+
+@pytest.mark.parametrize("who,under", [("anna", "hers"), ("ben", "his")])
+@pytest.mark.parametrize("key", [None, "textmode", "voice", "my_own"])
+def test_two_strangers_and_whatever_prompt_somebody_puts_there(
+        who, under, key):
+    """A prompt node of any kind, everybody's or the asker's alone, that
+    names every document there is: nothing is filled, no tool is offered,
+    the training key is not used, and nothing private of either leaves."""
+    from backend.models import NodeContextArtifact, UserPrompt
+    w = _two()
+    asker, parent = w[who], w[under]
+    everything = " ".join("{%s}" % p for p in (
+        "user_profile", "user_memory", "user_intentions", "user_todo",
+        "user_scratchpad", "user_recent", "user_recent_raw",
+        "user_ai_preferences", "user_artifacts_index"))
+    if key is not None:
+        for level in ("circles", "private"):
+            prompt = UserPrompt(user_id=asker.id, prompt_key=key,
+                                title="Mine", generated_by="user")
+            prompt.set_content(f"PROMPT {everything}")
+            _db.session.add(prompt)
+            _db.session.flush()
+            parent = _node(asker, parent, "x", privacy=level,
+                           ai_usage="train")
+            parent.prompt_key = key
+            _db.session.add(NodeContextArtifact(
+                node_id=parent.id, artifact_type="prompt",
+                artifact_id=prompt.id))
+    parent = _node(asker, parent, f"QUESTION {everything} {{quote:%d}}"
+                   % w[f"{who}s_own"].id, ai_usage="train")
+    _db.session.commit()
+    for mode in (None, "textmode", "voice"):
+        node = _ask(asker, parent, source_mode=mode)
+        sent = _sent()
+        assert "FOR-ANNA" in sent and "FOR-BEN" in sent
+        assert "ANNA-ANSWERS" in sent and "QUESTION" in sent
+        assert "author Loore: " in sent
+        assert "SECRET" not in sent and "PROMPT" not in sent
+        assert "loore-introductions" not in sent
+        call = _ScriptedProvider.calls[0]
+        assert not call["tools"]
+        assert "sk-train" not in call["api_keys"].values()
+        assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+        assert node.privacy_level == "private"
+
+
+def test_a_tool_the_model_calls_there_anyway_is_not_run():
+    w = _two()
+    llm_node, _ = create_llm_placeholder(
+        w["his"].id, "gpt-5", w["ben"].id, ai_usage="chat", enqueue=False,
+        source_mode="textmode")
+    _ScriptedProvider.reset([
+        _resp("ANSWER", tool_calls=[{
+            "id": "1", "name": "semantic_search",
+            "input": {"query": "SECRET"}}]), _resp("second")])
+    generate_llm_response(_FakeSelf(), w["his"].id, llm_node.id, "gpt-5",
+                          w["ben"].id, source_mode="textmode")
+    assert len(_ScriptedProvider.calls) == 1
+    assert _fresh(llm_node.id).get_content() == "ANSWER"
+
+
+def test_the_account_of_either_keeps_ai_out(monkeypatch):
+    from backend.utils.thread_of_two import ONE_KEEPS_AI_OUT
+    w = _two()
+    assert reply_refusal(w["his"], w["ben"].id, "chat") is None
+    _set(w["anna"], default_ai_usage="none")
+    _db.session.commit()
+    _db.session.expire_all()
+    refused = reply_refusal(w["his"], w["ben"].id, "chat")
+    assert refused.message == ONE_KEEPS_AI_OUT
+    assert not cz.request_still_allowed(
+        w["entry"].id, w["ben"].id, {w["entry"].id, w["his"].id})
+
+
+def test_a_reply_set_to_none_there_is_left_out():
+    w = _two()
+    w["hers"].ai_usage = "none"
+    _db.session.commit()
+    _ask(w["ben"], w["his"])
+    assert "BEN-ANSWERS" in _sent() and "ANNA-ANSWERS" not in _sent()

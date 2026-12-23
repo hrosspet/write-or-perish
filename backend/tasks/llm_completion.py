@@ -4813,6 +4813,7 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # filled in, no tool is offered and a quote resolves only when
             # everybody in the thread can read it.
             from backend.utils import circles as _cz
+            from backend.utils.thread_of_two import is_opening
             thread_only = _cz.reply_reads_only_thread(llm_node)
             if thread_only:
                 node_chain = _cz.thread_only_chain(
@@ -6314,6 +6315,8 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 for node in node_chain:
                     msg_start[node.id] = len(messages)
                     author = node.user.username if node.user else "Unknown"
+                    if thread_only and is_opening(node):
+                        author = "Loore"
                     is_llm_node = node.node_type == "llm" or (node.llm_model is not None)
                     time_prefix = local_stamp(node.updated_at or node.created_at, user_tz)
 

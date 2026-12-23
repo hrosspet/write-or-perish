@@ -1620,6 +1620,22 @@ class NodeReader(db.Model):
     )
 
 
+class ThreadOfTwo(db.Model):
+    """A shared entry Loore opened for two people
+    (utils/thread_of_two): who they are, also after one of them left."""
+    __tablename__ = "thread_of_two"
+    id = db.Column(db.Integer, primary_key=True)
+    node_id = db.Column(
+        db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
+        nullable=False, unique=True)
+    first_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                              nullable=False, index=True)
+    second_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                               nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+
+
 class CircleMute(db.Model):
     """``user_id`` chose "Don't show <name>'s entries" for
     ``muted_user_id``: no notes about that person's shared entries, and

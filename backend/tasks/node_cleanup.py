@@ -163,7 +163,7 @@ def _full_purge(node):
 # error and warning texts shown under the entry. The same columns the
 # account purge clears on the rows it keeps (utils/user_purge._tombstone).
 _KEPT_TEXT_COLUMNS = (
-    "tool_calls_meta", "streaming_content", "llm_task_error",
+    "tool_calls_meta", "written_with", "streaming_content", "llm_task_error",
     "llm_task_warnings", "transcription_error",
 )
 
