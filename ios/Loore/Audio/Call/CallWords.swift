@@ -10,8 +10,9 @@ enum CallWords {
     private static let agreeing = [
         "mhm", "mhmm", "mmhm", "mmhmm", "mmmhmm", "mm", "mmm", "m h m", "uhhuh", "aha", "ah", "oh", "yeah", "yea", "yep",
         "yup", "yes", "right", "ok", "okay", "sure", "exactly", "true", "indeed",
-        "i see", "got it", "of course", "makes sense", "go on",
-        "jo", "jojo", "jasně", "přesně", "dobře", "ano",
+        "i see", "i know", "got it", "of course", "makes sense", "go on",
+        "thats right", "thats true",
+        "jo", "jojo", "to jo", "jasně", "přesně", "přesně tak", "dobře", "ano", "to je pravda",
         "ja", "genau", "klar", "stimmt", "sí", "claro", "vale", "oui", "daccord", "voilà",
     ]
     /// Sounds of thinking: they stop nothing and are no answer on their own.
@@ -66,6 +67,25 @@ enum CallWords {
     }
 
     static func words(_ text: String) -> [String] { tokens(text).map(\.word) }
+
+    private static let spelled = try! NSRegularExpression(
+        pattern: "(^|[^\\p{L}\\p{N}])M H M(?![\\p{L}\\p{N}])")
+    private static let sentenceBegins = try! NSRegularExpression(pattern: "(^|[.?!])\(space)*$")
+
+    /// How a text is written down: where the transcription spells mhm in letters
+    /// ("M H M"), as the word it was. Everything else stays as it was understood.
+    static func asSaid(_ text: String) -> String {
+        let ns = text as NSString
+        var said = text as NSString
+        // From the end, so that the places before stay where they are.
+        for match in spelled.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let at = NSMaxRange(match.range(at: 1))
+            let isFirst = sentenceBegins.firstMatch(in: text, range: NSRange(location: 0, length: at)) != nil
+            let letters = NSRange(location: at, length: NSMaxRange(match.range) - at)
+            said = said.replacingCharacters(in: letters, with: isFirst ? "Mhm" : "mhm") as NSString
+        }
+        return said as String
+    }
 
     static func trimmed(_ text: String) -> String {
         text.trimmingCharacters(in: spaces)

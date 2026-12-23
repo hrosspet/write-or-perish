@@ -58,11 +58,15 @@ final class CallEngine {
         var stopped = false
         var fixed: String?
         var resent = false
+        var sure: Bool
+        /// Where Loore's voice was when this was said; more: how much further it came.
+        var place: (at: CallPosition?, more: Double)?
         var known: Known?
         var shares: [String] = []
 
-        init(number: Int, startedAt: Double, again: Again) {
+        init(number: Int, startedAt: Double, again: Again, sure: Bool) {
             self.number = number
+            self.sure = sure
             self.startedAt = startedAt
             self.again = again.numbers
             skip = again.skip
@@ -160,7 +164,7 @@ final class CallEngine {
     private var blocked: String? // the microphone is refused: what to do
     private var wordless = 0 // sounds without a word while Loore spoke
     private var alarmAt: Double? // the last time Loore's voice, or a noise, was taken for the person's
-    private var stops: [Bool] = [] // by the voice alone: whether each was right
+    private var stops: [Bool] = [] // Loore held by the voice alone: whether each was right
     private var noEcho = false // Loore's voice doesn't come back through the microphone
     private var offlineSince: Double?
     private var lastOffline: (since: Double, until: Double)? // the break before
@@ -169,6 +173,8 @@ final class CallEngine {
 
     private var voice = false
     private var voiceSince: Double
+    private var sure = false // that it is a voice
+    private var sureSince: Double
     private var voiceEndedAt: Double
     private var dip = 0.0 // the voice may be over already (see tick)
     private var lastWordAt = 0.0
@@ -198,6 +204,7 @@ final class CallEngine {
         self.parentId = parentId
         now = clock()
         voiceSince = now
+        sureSince = now
         voiceEndedAt = now
         lastActivity = now
     }
@@ -283,9 +290,10 @@ final class CallEngine {
 
     // MARK: Time
 
-    /// Sound that holds no words: a fan that was switched on, a street.
+    /// Sound that holds no words: a fan that was switched on, a street. A voice that
+    /// begins while it goes on counts from there.
     private var isNoise: Bool {
-        voice && offlineSince == nil && now - max(voiceSince, lastWordAt) > CallRules.noise
+        voice && offlineSince == nil && now - max(voiceSince, lastWordAt, sure ? sureSince : 0) > CallRules.noise
     }
 
     /// Since when the person has said nothing.
@@ -482,7 +490,7 @@ final class CallEngine {
         command(.lessSensitive)
     }
 
-    /// Loore was held or stopped by the voice alone: whether it was a voice.
+    /// Loore was held by the voice alone: whether it was a voice.
     private func judgeStop(_ segment: Segment, _ wasRight: Bool, isLoore: Bool = false) {
         guard segment.stopped else { return }
         segment.stopped = false
@@ -490,7 +498,7 @@ final class CallEngine {
         stops += isLoore ? [Bool](repeating: false, count: CallRules.wrongStops) : [wasRight]
     }
 
-    private var mayStopByVoice: Bool {
+    private var mayHold: Bool {
         let last = stops.suffix(CallRules.wrongStops)
         return noEcho && (last.count < CallRules.wrongStops || last.contains(true))
     }
@@ -672,7 +680,7 @@ final class CallEngine {
 
     private func openSegment() {
         let again = soundAgain()
-        let segment = Segment(number: current, startedAt: voiceSince, again: again)
+        let segment = Segment(number: current, startedAt: voiceSince, again: again, sure: sure)
         segments[current] = segment
         if !again.numbers.isEmpty {
             command(.again(segment: current, segments: again.numbers,
@@ -688,6 +696,13 @@ final class CallEngine {
         }
     }
 
+    /// How much of Loore's answer was left when this was said, in ms.
+    private func left(after segment: Segment) -> Double {
+        guard let place = segment.place, let at = place.at else { return now - (segment.endedAt ?? now) }
+        let lengths = (lastReply?.parts ?? []).dropFirst(at.part).map { ($0?.seconds ?? 0) * 1000 }
+        return lengths.reduce(0, +) - at.share * (lengths.first ?? 0) + place.more
+    }
+
     private func finishReply() {
         guard let reply, reply.done, reply.played >= reply.loaded else { return }
         if !reply.begun, reply.loaded > 0 { return } // waits for the person's sound
@@ -698,7 +713,7 @@ final class CallEngine {
         // "Yes", said over Loore's last words, is an answer; earlier it only
         // showed that the person was listening.
         for s in loose where s.aside {
-            if now - (s.endedAt ?? now) < CallRules.answer {
+            if left(after: s) < CallRules.answer {
                 join(s)
             } else if s.final {
                 s.closed = true
@@ -745,7 +760,8 @@ final class CallEngine {
         }
 
         if speaking != nil { loose.filter { !$0.final }.forEach(listenAlong) }
-        if reply != nil, offlineSince != nil, voice, now - voiceSince >= CallRules.unheardSpeech,
+        if reply != nil, offlineSince != nil, voice, sure || speaking == nil,
+           now - (speaking != nil ? sureSince : voiceSince) >= CallRules.unheardSpeech,
            let segment = segments[current] {
             if speaking != nil {
                 interrupt(segment)
@@ -756,15 +772,17 @@ final class CallEngine {
         }
         if let soundAt = speaking?.soundAt, !voice,
            now - max(soundAt, voiceEndedAt) >= CallRules.noEcho { noEcho = true }
-        if speaking?.soundAt != nil, offlineSince == nil, voice, let speech = segments[current],
-           now - voiceSince >= CallRules.hold, dip == 0, !CallWords.hasWords(speech.text),
-           isHeld || mayStopByVoice {
+        if speaking?.soundAt != nil, offlineSince == nil, voice, sure, let speech = segments[current],
+           now - sureSince >= CallRules.hold, dip == 0, !CallWords.hasWords(speech.text), !isNoise,
+           isHeld || mayHold {
             speech.stopped = true
-            if now - voiceSince >= CallRules.stoppedByVoice { stopLoore(speech) } else { hold() }
+            hold()
         }
         if isQuieter, speaking != nil {
-            let undecided = loose.contains { !$0.aside && !$0.echo && isWaiting($0, patience: CallRules.noWord) }
-            if voice ? isNoise : !undecided { beLouder() }
+            let undecided = loose.contains {
+                $0.sure && !$0.aside && !$0.echo && isWaiting($0, patience: CallRules.noWord)
+            }
+            if voice && sure ? isNoise : !undecided { beLouder() }
         }
         if let reply = speaking, now - (reply.soundAt ?? now) >= CallRules.keep { keepRecording() }
         if let at = alarmAt, now - at >= CallRules.sensitiveAgain {
@@ -841,8 +859,9 @@ final class CallEngine {
         guard let segment = segments[number], !segment.closed, !segment.settled,
               !segment.final || final else { return }
         let before = CallWords.words(newWords(of: segment)).count
-        if text != segment.text { segment.wordAt = now }
-        segment.text = text
+        let said = CallWords.asSaid(text)
+        if said != segment.text { segment.wordAt = now }
+        segment.text = said
         if final { segment.final = true }
         let gained = CallWords.words(newWords(of: segment)).count
         // Words of the sound that goes on now show that it is speech.
@@ -850,7 +869,7 @@ final class CallEngine {
         if final, !lost, gained == 0, !segment.again.isEmpty { entry.nothing += 1 }
         if final, !lost { segment.unheard = false }
         if lost { segment.lost = true }
-        if final, !lost, segment.from != nil, !CallWords.hasWords(segment.text) {
+        if final, !lost, segment.from != nil, segment.sure, !CallWords.hasWords(segment.text) {
             wordless += 1
             if wordless >= CallRules.wordless { falseAlarm() }
         }
@@ -861,16 +880,22 @@ final class CallEngine {
 
     private func take(_ event: CallEvent) {
         switch event {
-        case .sound(let since):
-            if muted || !microphone || ending != nil || voice { return }
-            voice = true
-            voiceSince = now - since
+        case .sound(let since, let isSure):
+            if muted || !microphone || ending != nil || (voice && (sure || !isSure)) { return }
+            if !voice {
+                voice = true
+                voiceSince = now - since
+            }
+            sure = isSure
+            if sure { sureSince = now - since }
             if segments[current] == nil { openSegment() }
-            if speaking != nil { beQuieter() }
+            if sure { segments[current]?.sure = true }
+            if sure, speaking != nil { beQuieter() }
         case .silence(let since):
             guard voice else { return }
             voice = false
             voiceEndedAt = max(voiceSince, now - since)
+            if speaking != nil { segments[current]?.place = (position(), isHeld ? 0 : since) }
         case .words(let segment, let text, let final, let lost):
             heardWords(segment, text, final: final, lost: lost)
         case .offline:
@@ -996,6 +1021,19 @@ final class CallEngine {
 
     // MARK: What the screen shows
 
+    /// "Thinking" says that the person's turn is over. A pause is not the end of it,
+    /// though a reply is already asked for: they may go on until Loore's voice begins,
+    /// and with an unfinished sentence Loore waits for them. So it is over when the
+    /// model has begun to answer (it could have waited), when the sentence was closed
+    /// and stayed so, or after a long silence.
+    private var isThinking: Bool {
+        if reply == nil, entry.posting == nil { return false }
+        if !mayBegin { return false } // they speak, or may be going on
+        if entry.silentSent || reply?.text.isEmpty == false { return true }
+        let isClosed = entry.posting?.missing == true || CallWords.endsSentence(text(of: entry.segments))
+        return quietFor >= (isClosed ? CallRules.turnOver : CallRules.silent)
+    }
+
     private var state: CallPicture.State {
         if over != nil { return .ended }
         if ending != nil { return .ending }
@@ -1004,8 +1042,7 @@ final class CallEngine {
         if entry.posting?.trouble == true { return .reconnecting }
         if muted { return .muted }
         if speaking != nil { return .speaking }
-        if reply != nil || entry.posting != nil { return .thinking }
-        return .listening
+        return isThinking ? .thinking : .listening
     }
 
     /// The sentence being said, or the last one that was.

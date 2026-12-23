@@ -26,7 +26,8 @@ enum CallConformance {
         let reply = int(json["replyId"]) ?? -1
         let key = text(json["key"]) ?? ""
         switch text(json["type"]) {
-        case "sound": return .sound(since: number(json["since"]) ?? 0)
+        case "sound":
+            return .sound(since: number(json["since"]) ?? 0, sure: isNull(json["sure"]) || flag(json["sure"]))
         case "silence": return .silence(since: number(json["since"]) ?? 0)
         case "words":
             return .words(segment: int(json["segment"]) ?? -1, text: text(json["text"]) ?? "",
@@ -158,7 +159,7 @@ enum CallConformance {
             "HESITATION_MS": CallRules.hesitation, "SAME_MOMENT_MS": CallRules.sameMoment,
             "ANSWER_MS": CallRules.answer, "KEEP_MS": CallRules.keep,
             "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "HOLD_MS": CallRules.hold,
-            "STOPPED_BY_VOICE_MS": CallRules.stoppedByVoice,
+            "TURN_OVER_MS": CallRules.turnOver,
             "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
             "ENDING_MS": CallRules.ending, "WORDLESS": Double(CallRules.wordless),
             "SENSITIVE_AGAIN_MS": CallRules.sensitiveAgain, "UNHEARD_SOUND_MS": CallRules.unheardSound,
@@ -192,6 +193,7 @@ enum CallConformance {
                 switch name {
                 case "wordsOf": got = CallWords.words(string(0))
                 case "hasWords": got = CallWords.hasWords(string(0))
+                case "asSaid": got = CallWords.asSaid(string(0))
                 case "onlyHesitation": got = CallWords.onlyHesitation(string(0))
                 case "endsSentence": got = CallWords.endsSentence(string(0))
                 case "letsLooreGoOn": got = CallWords.letsLooreGoOn(string(0), final: final)
@@ -245,6 +247,8 @@ enum CallConformance {
             "TONE": CallVoice.tone, "TONE_FRAMES": Double(CallVoice.toneFrames),
             "TONE_WITHIN": Double(CallVoice.toneWithin), "TONELESS_MS": CallVoice.tonelessMs,
             "WHISPER_FRAMES": Double(CallVoice.whisperFrames), "WHISPER_WITHIN": Double(CallVoice.whisperWithin),
+            "TONE_BELOW": CallVoice.toneBelow, "SURE_FRAMES": Double(CallVoice.sureFrames),
+            "WHISPER_KEPT_MS": CallVoice.whisperKeptMs,
         ]
         return compare(web["voice"] as? JSON ?? [:], here)
             + detectors(web["detectors"] as? [JSON] ?? [])
@@ -262,8 +266,9 @@ enum CallConformance {
                     if let change = detector.push(level) { return differs(change) }
                 } else if let given = step as? [Any] {
                     let got = detector.push(number(given[0]) ?? 0, number(given[1]) ?? 0)
-                    let change = given.count < 4 ? nil
-                        : CallVoiceDetector.Change(voice: flag(given[2]), since: number(given[3]) ?? 0)
+                    let change = given.count < 4 ? nil : CallVoiceDetector.Change(
+                        voice: flag(given[2]), since: number(given[3]) ?? 0,
+                        from: given.count > 4 ? number(given[4]) ?? 0 : 0, sure: given.count > 5 && flag(given[5]))
                     if got != change { return differs(got as Any) }
                 } else if let asked = step as? JSON {
                     if let dip = number(asked["dip"]), dip != detector.dip { return differs(detector.dip) }
