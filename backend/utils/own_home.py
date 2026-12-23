@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from backend.extensions import db
 from backend.models import OwnHome, OwnHomeProposal, UserArtifact
+from backend.utils.review_account import is_test_account
 
 KIND = UserArtifact.HOME_PAGE_KIND
 STARTED_FROM = "own_home"
@@ -100,8 +101,10 @@ def take_turn(user_id):
 
 
 def user_fields(user, config):
-    """``own_home`` in the signed-in user's data; no key while off."""
-    if not on(config):
+    """``own_home`` in the signed-in user's data; no key while off, and
+    none for a review account: it never uses a model, so the line on Home
+    could only end in a refusal."""
+    if not on(config) or is_test_account(user):
         return {}
     row = row_of(user.id)
     return {"own_home": {"active": bool(row and row.active)}}

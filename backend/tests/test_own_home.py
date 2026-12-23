@@ -200,6 +200,21 @@ def test_nothing_while_off(app, client):
     assert own_home.user_fields(user(), app.config) == {}
 
 
+def test_a_review_account_is_not_offered_a_page(app, client, model):
+    """The accounts of the app stores' reviewers never use a model: no
+    line on Home that could only end in a refusal."""
+    ines = user()
+    assert "own_home" in own_home.user_fields(ines, app.config)
+    ines.plan = "test"
+    _db.session.commit()
+    assert own_home.user_fields(ines, app.config) == {}
+    # In the whole app utils/review_account.REFUSED answers before this.
+    res = client.post("/api/own-home/proposals", json={"wish": "A button"})
+    assert res.status_code == 403
+    assert res.get_json()["code"] == "ai_off"
+    assert OwnHomeProposal.query.count() == 0
+
+
 def test_the_users_data_says_whose_home(app, client, model):
     assert own_home.user_fields(user(), app.config) == {
         "own_home": {"active": False}}
