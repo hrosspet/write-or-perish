@@ -46,11 +46,6 @@ class LiveCallNetwork(
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    /** What was sent last and is still on its way ([postLast]), and when that is over. */
-    private var last = 0
-    override val isQuiet: Boolean get() = last == 0
-    override var onQuiet: (() -> Unit)? = null
-
     private fun send(request: ApiRequest, streamed: RequestBody?, timeoutMs: Long, done: (CallAnswer) -> Unit) {
         // Tried again on a new connection when the kept one was closed meanwhile, as
         // browsers do. The rest of the app doesn't, because a POST could arrive twice:
@@ -85,14 +80,6 @@ class LiveCallNetwork(
         val request = ApiRequest.json("POST", path, body)
         val hint = if (path == CallPath.START || path == CallPath.SECRET) hint(languages()) else ""
         send(if (hint.isEmpty()) request else request.copy(extraHeaders = mapOf("Accept-Language" to hint)), null, timeoutMs, done)
-    }
-
-    override fun postLast(path: String, body: JsonObject) {
-        last += 1
-        post(path, body, LAST_MS) {
-            last -= 1
-            if (last == 0) onQuiet?.invoke()
-        }
     }
 
     override fun upload(upload: CallUpload, done: (CallAnswer) -> Unit) {
@@ -248,7 +235,6 @@ class LiveCallNetwork(
     }
 
     companion object {
-        private const val LAST_MS = 25_000L
         private const val UPLOAD_MS = 600_000L
         private const val STREAM_MS = 90_000L
 

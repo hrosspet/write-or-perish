@@ -110,7 +110,7 @@ class CallTakenTest {
 
 /** The phone's sound with engines that only pretend (the iPhone's `PhoneCallSoundTests`). */
 class PhoneCallSoundTest {
-    private class Engine(private val fails: Boolean) : CallSoundEngine {
+    internal class Engine(private val fails: Boolean = false) : CallSoundEngine {
         var isRunning = false
         var isMuted = false
         var hasMicrophone = false

@@ -92,8 +92,6 @@ interface CallSocket {
 interface CallNetwork {
     fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit)
 
-    /** The app closes: sent now, and waited for as long as it may. */
-    fun postLast(path: String, body: JsonObject)
     fun upload(upload: CallUpload, done: (CallAnswer) -> Unit)
     fun follow(replyId: Int, news: (CallStreamNews) -> Unit): CallStream
     fun socket(url: String, secret: String): CallSocket
@@ -169,14 +167,12 @@ class CallServer(private val network: CallNetwork, private val time: CallTime) {
      * Sends one turn until the server has taken or refused it; the same key
      * every time, so a repeated one makes nothing twice.
      *
-     * [onTrouble]: a try has failed, another follows. [isTaken]: whether its
-     * words were given to the call's end instead. [isLast]: whether the call is
+     * [onTrouble]: a try has failed, another follows. [isLast]: whether the call is
      * over: no later turn brings its words, so it is tried until the server answers.
      */
     fun sendTurn(
         turn: JsonObject,
         onTrouble: () -> Unit,
-        isTaken: () -> Boolean,
         isLast: () -> Boolean,
         done: (CallTurnAnswer) -> Unit,
     ) {
@@ -191,11 +187,8 @@ class CallServer(private val network: CallNetwork, private val time: CallTime) {
                 if (!failure.mayPass || (errors >= SERVER_ERRORS && !isLast())) {
                     return@post done(CallTurnAnswer.refusal(failure))
                 }
-                if (isTaken()) return@post done(CallTurnAnswer(refused = true))
                 onTrouble()
-                time.after(TURN_RETRY_MS[minOf(i, TURN_RETRY_MS.size - 1)]) {
-                    if (isTaken()) done(CallTurnAnswer(refused = true)) else attempt(i + 1, errors)
-                }
+                time.after(TURN_RETRY_MS[minOf(i, TURN_RETRY_MS.size - 1)]) { attempt(i + 1, errors) }
             }
         }
         attempt(0, 0)
@@ -215,8 +208,6 @@ class CallServer(private val network: CallNetwork, private val time: CallTime) {
     }
 
     fun endCall(end: CallEnd, done: (CallAnswer) -> Unit) = network.post(CallPath.END, end.body, 15_000, done)
-
-    fun endCallNow(end: CallEnd) = network.postLast(CallPath.END, end.body)
 
     /** Follows a reply as it is written and spoken, until it is over. */
     fun followReply(replyId: Int, onEvent: (CallEvent) -> Unit) = CallReplyFollower(replyId, network, time, onEvent)

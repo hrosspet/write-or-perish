@@ -1909,6 +1909,12 @@ The web's and the iPhone's live call (`docs/LIVE-CALL.md`, part "Android"):
   microphone again has a limit; nothing that was still loading begins to play in
   a call (`ChunkQueue.mayPlay`, `rest`); `/call` opens Voice without
   `live_call`.
+- **After the second review of Android's own (2026-12-23):** a swipe from
+  Recents is an ordinary end (`CallController.appCloses`; the web's end without
+  waiting, `closeNow`, is not in the app any more); a microphone that is silent
+  before the call is on is said (`CallSound.isLost`); "End" and "Mute" on the
+  notification work while the call starts; a headset that goes during a phone
+  call never makes Loore go on aloud by itself.
 - **To look at it without a microphone, a model or a payment:** README, "A live
   call on the emulator" (`scripts/call_walk.py`).
 

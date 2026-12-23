@@ -135,7 +135,7 @@ class Walk:
     def fresh(self, liveCall=True, **more):  # noqa: N803 - the server's name
         """The app from its start, signed in, on the Voice screen (or a route)."""
         self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat", "firstWord": 900,
-                     "liveCall": liveCall})
+                     "liveCall": liveCall, "startTakes": 0})
         self.since = len(self.server()["events"])
         self.places = {}
         self.shell(f"am force-stop {APP}")
@@ -366,19 +366,121 @@ class Walk:
         self.shell("input text 1234; input keyevent KEYCODE_ENTER")
         self.until("the thread is open", lambda: self.find("thread.focal"), 20)
 
+    def swipe(self, picture=None):
+        """Loore is swiped away from Recents."""
+        self.shell("input keyevent KEYCODE_APP_SWITCH")
+        time.sleep(2)
+        size = [int(x) for x in re.findall(r"\d+", self.shell("wm size"))[-2:]]
+        if picture:
+            self.picture(picture)
+        self.shell(f"input swipe {size[0] // 2} {size[1] // 2} {size[0] // 2} 0 200")
+
     def swiped_away(self):
         """The app is swiped away from Recents: the call ends, and what was said last is sent."""
         self.fresh()
         self.start()
         self.until("words", lambda: self.find("call.words"), 40)
         time.sleep(2)
-        self.shell("input keyevent KEYCODE_APP_SWITCH")
-        time.sleep(2)
-        size = [int(x) for x in re.findall(r"\d+", self.shell("wm size"))[-2:]]
-        self.picture("recents")
-        self.shell(f"input swipe {size[0] // 2} {size[1] // 2} {size[0] // 2} 0 200")
+        self.swipe("recents")
         self.until("the server has the end", lambda: self.happened("end", self.since) or self.happened("turn", self.since), 30)
         self.until("the notification is gone", lambda: self.card() is None, 60)
+
+    def saved(self):
+        """The words the server has got, each time they came."""
+        return [e["text"] for e in self.server()["events"][self.since:] if e["what"] in ("turn", "end") and e.get("text")]
+
+    def swiped_offline(self):
+        """
+        Swiped away without a connection: "Ending" stays until the words are saved. And swiped
+        away after "End", when the connection has just come back: they are saved once.
+        """
+        for is_ended in (False, True):
+            self.fresh()
+            self.start()
+            self.until("words", lambda: self.find("call.words"), 40)
+            time.sleep(1.5)
+            self.server({"down": True})
+            time.sleep(0.5)
+            if is_ended:
+                self.tap("call.end")
+                self.until("the words that are not saved", lambda: self.find("call.unsaved"), 30)
+                time.sleep(13)  # the next try is up to twenty seconds away
+                self.server({"down": False})
+            self.swipe()
+            if not is_ended:
+                time.sleep(8)
+                self.expect("the notification stays with Ending", self.card() == ("Ending", []))
+                self.expect("nothing has arrived", not self.saved())
+                self.shell("cmd statusbar expand-notifications")
+                time.sleep(1.5)
+                self.picture("swiped-without-a-connection")
+                self.shell("cmd statusbar collapse")
+                self.server({"down": False})
+            self.until("the notification goes when they are saved", lambda: self.card() is None, 40)
+            time.sleep(10)
+            self.expect(f"saved once, not {self.saved()}", len(self.saved()) == 1)
+
+    def blocked_microphone(self):
+        """The phone's own switch for the microphone (Quick Settings) is off when the call starts."""
+        self.fresh(callSound=None)
+        self.until("the Voice screen", lambda: self.find("voice.startCall"), 40)
+        self.shell("cmd sensor_privacy enable 0 microphone")
+        try:
+            self.start()
+            self.says("No microphone")
+            if not self.find("call.state"):  # Android's own question lies over the page
+                self.picture("android-asks")
+                self.shell("input keyevent KEYCODE_BACK")
+            self.until("the page says so", lambda: self.find("No microphone") and self.find("call.explanation"))
+            time.sleep(1)
+            self.picture("no-microphone-from-the-start")
+        finally:
+            self.shell("cmd sensor_privacy disable 0 microphone")
+        self.says("Listening")
+        self.until("the page, too", lambda: self.find("Listening"))
+        self.tap("call.end")
+        self.until("the notification goes", lambda: self.card() is None, 30)
+
+    def slow_start(self):
+        """The server is slow: "Mute" and "End" on the notification while the call only starts."""
+        def press(button):
+            self.shell("cmd statusbar expand-notifications")
+            time.sleep(1.5)
+            self.picture(f"starting-{button.lower()}")
+            self.places = {}
+            self.tap(button)
+
+        for button in ("Mute", "End"):
+            self.fresh(callSound=None)
+            self.until("the Voice screen", lambda: self.find("voice.startCall"), 40)
+            self.server({"startTakes": 15_000})
+            self.start()
+            self.until("it starts", lambda: self.card() == ("Starting", ["Mute", "End"]))
+            self.until("the microphone is on", self.is_recording, 10)
+            press(button)
+            self.until("the microphone is off", lambda: not self.is_recording(), 10)
+            self.expect("before the server has answered", not self.happened("start", self.since))
+            if button == "End":
+                self.until("the notification goes", lambda: self.card() is None, 5)
+                self.shell("cmd statusbar collapse")
+                self.until("the Voice screen is back", lambda: self.find("voice.startCall"))
+                self.until("the server answers", lambda: self.happened("start", self.since), 30)
+                time.sleep(3)
+                self.expect("the call doesn't begin", self.card() is None and not self.is_recording())
+                self.picture("ended-while-it-started")
+                continue
+            self.expect("the card offers Unmute", self.card() == ("Starting", ["Unmute", "End"]))
+            self.shell("cmd statusbar collapse")
+            self.says("Muted", seconds=30)
+            self.until("the page says so", lambda: self.find("Muted") and self.find("Unmute"))
+            self.expect("the microphone is off", not self.is_recording())
+            time.sleep(1)
+            self.picture("begins-muted")
+            self.tap("call.mute")
+            self.says("Listening")
+            self.until("the microphone is on again", self.is_recording, 10)
+            self.tap("call.end")
+            self.until("the notification goes", lambda: self.card() is None, 30)
 
     def next_call(self):
         """The last words of a call are not saved when its screen is left: they are saved while the next call is on."""

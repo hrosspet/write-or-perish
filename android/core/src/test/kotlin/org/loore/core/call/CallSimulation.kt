@@ -410,10 +410,6 @@ class CallSimulation(seed: Int, private val options: Options = Options()) {
             time.after(ms) { done(answer) }
         }
 
-        override fun postLast(path: String, body: JsonObject) {
-            if (serverIs == ServerIs.UP) answer(path, body)
-        }
-
         override fun upload(upload: CallUpload, done: (CallAnswer) -> Unit) {
             requests += time.now to "recording"
             if (isBroken(15_000.0, done)) return

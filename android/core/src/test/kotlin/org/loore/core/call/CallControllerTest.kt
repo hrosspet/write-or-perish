@@ -21,6 +21,7 @@ class CallControllerTest {
         override var onBack: (() -> Unit)? = null
         var state = "made"
         var isMuted = false
+        override val isLost: Boolean get() = state == "held"
         override fun start(mixer: CallMixer) {
             state = "on"
         }
@@ -97,15 +98,9 @@ class CallControllerTest {
         class Asked(val path: String, val body: JsonObject, val done: (CallAnswer) -> Unit)
 
         val asked = ArrayList<Asked>()
-        val last = ArrayList<Asked>()
         val sockets = ArrayList<Socket>()
         override fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit) {
             asked += Asked(path, body, done)
-        }
-
-        override fun postLast(path: String, body: JsonObject) {
-            last += Asked(path, body) {}
-            isQuiet = false
         }
 
         override fun upload(upload: CallUpload, done: (CallAnswer) -> Unit) = done(CallAnswer.Ok(JsonObject(emptyMap())))
@@ -116,8 +111,6 @@ class CallControllerTest {
         }
 
         override fun loadSound(url: String, done: (CallLoaded) -> Unit) = done(CallLoaded.Samples(FloatArray(2400)))
-        override var isQuiet = true
-        override var onQuiet: (() -> Unit)? = null
 
         fun answer(path: String, body: String) = take(path).done(CallAnswer.Ok(LooreJson.parseObject(body)))
         fun refuse(path: String, status: Int?, body: String = "{}") =
@@ -336,6 +329,53 @@ class CallControllerTest {
         assertNull("the headset is back", screen.held)
     }
 
+    /** It goes while a phone call has the sound: then only the person's press goes on aloud. */
+    @Test
+    fun theHeadsetGoesDuringAPhoneCall() {
+        phone.place = CallPlace.headset("Buds", 3)
+        goLive()
+        fun phoneCall(on: Boolean) {
+            phone.isTaken = on
+            phone.onTaken!!(on)
+        }
+        phoneCall(true)
+        assertEquals(CallController.HELD_TEXT, screen.held)
+        phone.places = listOf(CallPlace.SPEAKER)
+        phone.onPlaces!!(true)
+        assertEquals(CallController.ONLY_ALOUD_TEXT, screen.held)
+        phoneCall(false)
+        call.appBecameActive()
+        time.pass(20_000.0)
+        assertNotNull(screen.held)
+        assertEquals("held", phone.sound.state)
+        assertTrue(call.goOn())
+        assertEquals(CallPlace.SPEAKER, screen.place)
+
+        // It is back before the phone call is over.
+        phone.place = CallPlace.headset("Buds", 3)
+        phoneCall(true)
+        phone.onPlaces!!(true)
+        phone.onPlaces!!(false)
+        assertEquals("the reason is the phone call again", CallController.HELD_TEXT, screen.held)
+        phoneCall(false)
+        assertNull(screen.held)
+    }
+
+    /** The phone call is over, the sound isn't given yet, and in this moment the headset goes. */
+    @Test
+    fun theHeadsetGoesWhileTheCallIsAboutToGoOn() {
+        phone.place = CallPlace.headset("Buds", 3)
+        goLive()
+        phone.isTaken = true
+        phone.onTaken!!(true)
+        phone.onTaken!!(false)
+        phone.onPlaces!!(true)
+        phone.isTaken = false
+        time.pass(20_000.0)
+        assertEquals(CallController.ONLY_ALOUD_TEXT, screen.held)
+        assertEquals("held", phone.sound.state)
+    }
+
     @Test
     fun theLastWordsAreSentWhenTheScreenIsLeftOrTheAppIsSwipedAway() {
         goLive()
@@ -346,17 +386,18 @@ class CallControllerTest {
         assertTrue(phone.cards.last()!!.isEnding)
         time.pass(3000.0)
         net.answer(CallPath.END, "{}")
-        assertTrue("sent once", net.last.isEmpty())
+        assertTrue("sent once", net.asked.isEmpty())
         assertNull(phone.cards.last())
 
         goLive()
         call.appCloses()
         assertEquals("stopped", phone.sound.state)
-        assertEquals(CallEndReason.LEAVE, screen.over?.reason)
-        assertEquals(1, net.last.size)
         assertEquals("Ending", phone.cards.last()?.word)
-        time.pass(CallController.LAST_WORDS_FOR_MS + 1)
-        assertNull("not for ever", phone.cards.last())
+        time.pass(3000.0)
+        assertEquals("an ordinary end", 1, net.asked.count { it.path == CallPath.END })
+        net.answer(CallPath.END, "{}")
+        assertNull(phone.cards.last())
+        assertEquals(CallEndReason.LEAVE, screen.over?.reason)
     }
 
     @Test
@@ -394,7 +435,7 @@ class CallControllerTest {
         assertEquals(CallScreenState.Phase.BEFORE, screen.phase)
         assertNull(screen.nodeId)
         assertNull(phone.cards.last())
-        assertTrue("nothing is sent for nobody", net.last.isEmpty())
+        assertTrue("nothing is sent for nobody", net.asked.isEmpty())
         assertFalse(phone.isOpen)
     }
 

@@ -35,6 +35,7 @@ const MODEL = 'claude-opus-5.5';
 const mode = {
   down: false, // no connection at all
   start: null, // a refusal of the start: none | hour | limit | thread
+  startTakes: 0, // ms until a start is answered
   turn: null, // a refusal of a turn: limit
   signedOut: false, // 401 for everything
   aiUsage: 'chat',
@@ -359,9 +360,12 @@ const server = http.createServer((req, res) => {
       const last = req.headers['last-event-id'] ?? url.searchParams.get('after');
       return stream(id, last ? Number(last) : -1, res);
     }
-    const [status, answer] = route(req.method, url, body, req.headers);
-    if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
-    return say(status, answer);
+    const act = () => {
+      const [status, answer] = route(req.method, url, body, req.headers);
+      if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
+      say(status, answer);
+    };
+    return url.pathname === '/api/call/start' && mode.startTakes ? setTimeout(act, mode.startTakes) : act();
   });
 });
 const wss = new WebSocket.Server({ noServer: true });

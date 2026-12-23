@@ -12,6 +12,9 @@ interface CallSound {
     var onLost: (() -> Unit)?
     var onBack: (() -> Unit)?
 
+    /** It is gone now: for a call that is on only after the microphone was opened. */
+    val isLost: Boolean
+
     /** Throws when the phone gives no sound. */
     fun start(mixer: CallMixer)
     fun mute(on: Boolean)
@@ -61,7 +64,8 @@ class PhoneCallSound(
     private var isMuted = false
     private var isHeld = false
     private var isStopped = false
-    private var isLost = false
+    override var isLost = false
+        private set
     private var isSilenced = false
     private var generation = 0 // of the engine: what an old one still sends is ignored
     private var retry: CallTimer? = null

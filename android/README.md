@@ -117,14 +117,16 @@ picture of each state:
 ```sh
 node ios/scripts/call_server.js <folder> 5092 &
 android/scripts/call_walk.py --folder <folder> --shots <folder for the pictures> \
-  whole states last-words next-call link refusals lock-screen swiped-away real-sound long-phone-call
+  whole states last-words next-call link refusals lock-screen swiped-away swiped-offline \
+  blocked-microphone slow-start real-sound long-phone-call
 ```
 
 `--theme light`, `--font 2.0` and `--side` change the look of a run. The
 emulator needs `-no-audio`; the script reaches the server through `adb
 reverse` and shuts the emulator's way to the computer's own local backend.
-`real-sound` uses the phone's own microphone and player instead of files (both
-silent on that emulator) and answers Android's questions.
+`real-sound`, `blocked-microphone` and `slow-start` use the phone's own
+microphone and player instead of files (both silent on that emulator);
+`real-sound` answers Android's questions.
 
 ## Install on a phone
 

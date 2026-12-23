@@ -116,7 +116,7 @@ class CallBesideThePhoneTest {
         var news: ((CallStreamNews) -> Unit)? = null
 
         override fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit) {
-            time.after(100.0) {
+            time.after(if (path == CallPath.START) startTakes else 100.0) {
                 if (!isOnline) return@after done(CallAnswer.Failed(CallFailure(null)))
                 arrived += path to body.string("text").orEmpty()
                 nodes += 2
@@ -127,10 +127,6 @@ class CallBesideThePhoneTest {
                 }
                 done(CallAnswer.Ok(LooreJson.parseObject(answer)))
             }
-        }
-
-        override fun postLast(path: String, body: JsonObject) {
-            if (isOnline) arrived += path to body.string("text").orEmpty()
         }
 
         override fun upload(upload: CallUpload, done: (CallAnswer) -> Unit) {
@@ -146,14 +142,28 @@ class CallBesideThePhoneTest {
 
         override fun socket(url: String, secret: String): CallSocket = Socket(this).also { socket = it }
         override fun loadSound(url: String, done: (CallLoaded) -> Unit) = done(CallLoaded.Samples(FloatArray(48_000) { 0.1f }))
-        override val isQuiet = true
-        override var onQuiet: (() -> Unit)? = null
         fun timesArrived(words: String) = arrived.count { words in it.second }
     }
 
     private val phone = CallControllerTest.Phone()
     private val networks = ArrayList<Network>()
-    private val call = CallController(time, phone, makeNetwork = { Network().also { networks += it } })
+    private var startTakes = 100.0
+
+    /** With the app's own [PhoneCallSound] on these engines, instead of a pretended sound. */
+    private var engines: ArrayList<PhoneCallSoundTest.Engine>? = null
+
+    private inner class PhoneWithEngines : CallPhone by phone {
+        override fun makeSound(): CallSound {
+            val engines = engines ?: return phone.makeSound()
+            return PhoneCallSound(time, onThread = { it() }) { PhoneCallSoundTest.Engine().also { engines += it } }
+        }
+    }
+
+    private val told = ArrayList<String>()
+    private val call = CallController(time, PhoneWithEngines(), makeNetwork = { Network().also { networks += it } }).apply {
+        didEnd = { told += "over at $it" }
+        openThread = { told += "thread $it" }
+    }
     private val screen get() = call.screen.value
 
     /** The page opens and its button is pressed. */
@@ -241,18 +251,153 @@ class CallBesideThePhoneTest {
         assertNull(phone.cards.last())
     }
 
-    /** Then the app is swiped away: they go out at once. */
+    // The app is swiped away
+
+    /** Without a connection: Android lets the app go on, so what was said is tried on. */
     @Test
-    fun theAppClosesWhileACallThatWasLeftIsStillEnding() {
+    fun swipedAwayWithoutAConnectionLosesNothing() {
+        for (isTurnOnItsWay in listOf(false, true)) {
+            startCall(node = 7)
+            val network = networks.last()
+            network.isOnline = false
+            hear(voice = true, 1500.0)
+            if (isTurnOnItsWay) hear(voice = false, 1500.0)
+            call.appCloses()
+            call.appCloses() // the service and the screen both tell it
+            assertEquals("the microphone is off at once", "stopped", phone.sound.state)
+            time.pass(10_000.0)
+            assertEquals("the notification keeps the app awake", CallCard("Ending", isEnding = true), phone.cards.last())
+            assertEquals("opened again, Loore shows them", SAID, screen.over?.unsaved)
+            network.isOnline = true
+            time.pass(30_000.0)
+            assertEquals("a turn on its way: $isTurnOnItsWay", 1, network.timesArrived(SAID))
+            assertNull(phone.cards.last())
+            assertEquals(CallEndReason.LEAVE, screen.over?.reason)
+            assertNull(screen.over?.unsaved)
+            assertTrue(told.last().startsWith("over at"))
+            call.closed()
+        }
+    }
+
+    @Test
+    fun withoutAConnectionTheNotificationStaysForThreeMinutes() {
         startCall()
         networks[0].isOnline = false
         hear(voice = true, 1500.0)
-        call.closed()
-        time.pass(4000.0)
-        networks[0].isOnline = true
         call.appCloses()
-        call.appCloses() // the service and the screen both tell it
-        assertEquals(1, networks[0].timesArrived(SAID))
+        time.pass(CallController.LAST_WORDS_FOR_MS - 1000)
+        assertEquals("Ending", phone.cards.last()?.word)
+        time.pass(2000.0)
+        assertNull(phone.cards.last())
+    }
+
+    /**
+     * "End" was pressed, or the page was left, before the swipe, and the connection is
+     * just back: the words are on their way already.
+     */
+    @Test
+    fun swipedAwayWhileTheCallIsStillEndingSendsNothingTwice() {
+        for (isLeft in listOf(false, true)) for (isTurnOnItsWay in listOf(false, true)) {
+            startCall(node = 7)
+            val network = networks.last()
+            network.isOnline = false
+            hear(voice = true, 1500.0)
+            if (isTurnOnItsWay) hear(voice = false, 1500.0)
+            if (isLeft) call.closed() else call.end()
+            time.pass(12_000.0)
+            network.isOnline = true
+            call.appCloses()
+            time.pass(60_000.0)
+            assertEquals("left: $isLeft, a turn on its way: $isTurnOnItsWay", 1, network.timesArrived(SAID))
+            assertNull(phone.cards.last())
+            call.closed()
+        }
+    }
+
+    // While the call starts
+
+    /** Another app has the microphone, or Android's own switch is off, before the call is on. */
+    @Test
+    fun aMicrophoneThatIsSilentFromTheStart() {
+        val engines = ArrayList<PhoneCallSoundTest.Engine>().also { engines = it }
+        startTakes = 1000.0
+        call.appeared(null)
+        call.start()
+        time.pass(100.0)
+        engines.last().silenced!!(true)
+        time.pass(1000.0)
+        assertEquals(CallScreenState.Phase.LIVE, screen.phase)
+        assertEquals(CallPicture.State.NO_MICROPHONE, screen.picture?.state)
+        assertEquals("No microphone", phone.cards.last()?.word)
+        repeat(100) {
+            engines.last().hear()
+            time.pass(CallVoice.FRAME_MS)
+        }
+        assertEquals("the silence changes nothing", CallPicture.State.NO_MICROPHONE, screen.picture?.state)
+        engines.last().silenced!!(false)
+        engines.last().hear()
+        assertEquals(CallPicture.State.LISTENING, screen.picture?.state)
+        assertEquals("Listening", phone.cards.last()?.word)
+    }
+
+    /** It brings nothing at all, and the server takes longer than that is waited for. */
+    @Test
+    fun aDeadMicrophoneAndASlowServer() {
+        val engines = ArrayList<PhoneCallSoundTest.Engine>().also { engines = it }
+        startTakes = 3000.0
+        call.appeared(null)
+        call.start()
+        time.pass(3200.0)
+        assertEquals(CallScreenState.Phase.LIVE, screen.phase)
+        assertEquals(CallPicture.State.NO_MICROPHONE, screen.picture?.state)
+        engines.last().hear()
+        assertEquals(CallPicture.State.LISTENING, screen.picture?.state)
+    }
+
+    /** The notification has its buttons from the first moment, a page that starts has none. */
+    @Test
+    fun endWhileTheCallStarts() {
+        startTakes = 20_000.0
+        call.appeared(7)
+        call.start()
+        time.pass(1000.0)
+        assertEquals(CallCard("Starting"), phone.cards.last())
+        call.end()
+        assertEquals("stopped", phone.sound.state)
+        assertFalse(phone.isOpen)
+        assertNull(phone.cards.last())
+        assertEquals("the page goes, as when it is left", listOf("over at 7", "thread null"), told)
+        time.pass(30_000.0)
+        assertEquals("what the server still says is ignored", CallScreenState.Phase.BEFORE, screen.phase)
+        assertNull(phone.cards.last())
+    }
+
+    @Test
+    fun muteWhileTheCallStarts() {
+        startTakes = 20_000.0
+        call.appeared(null)
+        call.start()
+        time.pass(1000.0)
+        call.mute(true)
+        assertTrue(phone.sound.isMuted)
+        assertEquals(CallCard("Starting", isMuted = true), phone.cards.last())
+        time.pass(20_000.0)
+        assertEquals(CallScreenState.Phase.LIVE, screen.phase)
+        assertEquals(CallPicture.State.MUTED, screen.picture?.state)
+        assertEquals(CallCard("Muted", isMuted = true), phone.cards.last())
+        call.mute(false)
+        assertFalse(phone.sound.isMuted)
+        assertEquals(CallCard("Listening"), phone.cards.last())
+        call.closed()
+
+        // Taken back before the call is on; and the next call knows nothing of it.
+        call.start()
+        assertEquals(CallCard("Starting"), phone.cards.last())
+        call.mute(true)
+        call.mute(false)
+        time.pass(21_000.0)
+        assertEquals(CallPicture.State.LISTENING, screen.picture?.state)
+        call.closed()
     }
 
     @Test

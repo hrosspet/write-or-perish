@@ -28,6 +28,7 @@ import org.loore.core.call.CallTaken
 import org.loore.core.state.InMemoryPrefs
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.AudioDeviceInfoBuilder
 import java.time.Duration
 
 /** A live call's notification and service, the phone's sound, and what its names for modes and devices mean. */
@@ -83,6 +84,39 @@ class CallServiceTest {
         phone.takeBack()
         phone.close()
         assertEquals(AudioManager.MODE_NORMAL, audio.mode)
+    }
+
+    /** The headset goes while another app has the sound. */
+    @Test
+    fun whereTheSoundGoesAfterAPhoneCallWithoutTheHeadset() {
+        fun device(type: Int) = AudioDeviceInfoBuilder.newBuilder().setType(type).build()
+        val audio = context.getSystemService(AudioManager::class.java)
+        val headset = device(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        val speaker = device(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        for (rest in listOf(listOf(speaker), listOf(speaker, device(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)))) {
+            val isTablet = rest.size == 1
+            shadowOf(audio).setAvailableCommunicationDevices(rest + headset)
+            val told = ArrayList<Boolean>()
+            val phone = AndroidCallPhone(
+                context, MainCallTime(), CoroutineScope(Dispatchers.Main), InMemoryPrefs(), notes = {}, beginNotes = {}, debugFolder = null,
+            )
+            phone.onPlaces = { told += it }
+            phone.open()
+            assertEquals(CallPlace.Kind.HEADSET, phone.place.kind)
+            // Android says so a moment later than it is so.
+            shadowOf(audio).setAvailableCommunicationDevices(rest)
+            audio.clearCommunicationDevice()
+            if (isTablet) {
+                assertThrows("not aloud by itself", IllegalStateException::class.java) { phone.takeBack() }
+                assertEquals(listOf(true), told)
+                assertNull(audio.communicationDevice)
+                phone.choose(CallPlace.SPEAKER)
+            }
+            phone.takeBack()
+            assertEquals(if (isTablet) CallPlace.SPEAKER else CallPlace.PHONE, phone.place)
+            assertEquals(rest.last().type, audio.communicationDevice?.type)
+            phone.close()
+        }
     }
 
     @Test

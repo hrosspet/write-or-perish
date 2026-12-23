@@ -29,6 +29,7 @@ class FileCallSound(private val folder: File, private val time: CallTime) : Call
     private var at = 0
     private var isMuted = false
     private var isHeld = false
+    override val isLost: Boolean get() = isHeld
     private var clock = 0.0 // seconds
     private var quietSince = 0.0
 

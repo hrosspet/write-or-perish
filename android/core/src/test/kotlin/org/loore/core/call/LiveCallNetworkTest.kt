@@ -250,14 +250,4 @@ class LiveCallNetworkTest {
         assertEquals("closed", told.next())
         assertFalse(none.isOpen)
     }
-
-    @Test
-    fun whatIsSentLastIsWaitedFor() {
-        backend.server.enqueue(MockResponse().setBody("{}").setHeadersDelay(300, TimeUnit.MILLISECONDS))
-        val told = Told<Boolean>()
-        network.onQuiet = { told.tell(network.isQuiet) }
-        thread.submit { network.postLast(CallPath.END, JsonObject(emptyMap())) }.get()
-        assertFalse(network.isQuiet)
-        assertTrue(told.next())
-    }
 }

@@ -139,7 +139,13 @@ class AndroidCallPhone(
         }
         val before = places
         places = readPlaces()
-        place = CallPlace.next(place, before, places) ?: place
+        val next = CallPlace.next(place, before, places)
+        if (next == null) {
+            // The headset went, and Android has not said so yet.
+            onPlaces?.invoke(true)
+            error("only the loudspeaker is left")
+        }
+        place = next
         apply(place)
     }
 

@@ -95,10 +95,6 @@ class CallController(
     /** The network of one call: [CallNetwork], and what else is asked of it. */
     interface Net : CallNetwork {
         fun loadSound(url: String, done: (CallLoaded) -> Unit)
-
-        /** Nothing that was sent last is on its way any more. */
-        val isQuiet: Boolean
-        var onQuiet: (() -> Unit)?
     }
 
     private val _screen = MutableStateFlow(CallScreenState())
@@ -143,6 +139,9 @@ class CallController(
     private var signOutWaits: ApiEvent? = null
     private var isOnlyAloud = false
 
+    /** "Mute" on the notification while the call only starts: it begins muted. */
+    private var startsMuted = false
+
     /** When another app took the sound, and what ends the call after too long. */
     private var heldSince = 0.0
     private var heldTooLong: CallTimer? = null
@@ -156,7 +155,7 @@ class CallController(
     init {
         phone.onTaken = { taken ->
             goingOn?.cancel()
-            if (taken) taken(HELD_TEXT) else if (!isOnlyAloud) goOnWhenGiven(FREE_TRIES)
+            if (taken) taken(HELD_TEXT) else goOnWhenGiven(FREE_TRIES)
         }
         phone.onPlaces = ::placesChanged
         phone.onNetwork = ::pathChanged
@@ -217,10 +216,20 @@ class CallController(
     fun mute(on: Boolean) {
         session?.mute(on)
         sound?.mute(on)
+        if (now.phase == CallScreenState.Phase.STARTING && sound != null) {
+            startsMuted = on
+            phone.show(card())
+        }
     }
 
+    /** The notification has "End" already while the call starts: then its page goes, as if it were left. */
     fun end() {
-        session?.end()
+        if (now.phase == CallScreenState.Phase.STARTING) {
+            closed()
+            openThread(null)
+        } else {
+            session?.end()
+        }
     }
 
     fun choose(place: CallPlace) {
@@ -239,6 +248,7 @@ class CallController(
 
     private fun begin(attempt: Int) {
         willStart()
+        startsMuted = false
         val mixer = CallMixer()
         val sound: CallSound
         try {
@@ -277,7 +287,7 @@ class CallController(
     private fun goLive(started: CallStart, sound: CallSound, mixer: CallMixer, network: Net) {
         val queue = CallRecordingQueue(network, time)
         val player = CallPlayer(time, mixer, network::loadSound)
-        val last = Leaving(queue, network)
+        val last = Leaving(queue)
         leaving += last
         var mine: CallSession? = null // not yet, while the session is made
         val session = CallSession(
@@ -302,7 +312,11 @@ class CallController(
         sound.onBack = session::microphoneBack
         phone.isExplained = true
         now = now.copy(phase = CallScreenState.Phase.LIVE)
-        now.held?.let(session::microphoneLost) // the sound was taken while the call began
+        // What happened while the call began: the sound was taken, the microphone brought
+        // nothing, "Mute" was pressed.
+        if (now.held != null || sound.isLost) session.microphoneLost(now.held)
+        if (startsMuted) session.mute(true)
+        startsMuted = false
         phone.show(card())
         if (knowsPath && path == null) session.networkLost()
     }
@@ -338,7 +352,7 @@ class CallController(
         val isEnding = !now.isOn || now.phase == CallScreenState.Phase.ENDING
         return CallCard(
             if (isEnding) word(CallPicture.State.ENDING) else word,
-            isMuted = picture?.muted ?: false, isHeld = now.held != null && !isEnding, isEnding = isEnding,
+            isMuted = picture?.muted ?: startsMuted, isHeld = now.held != null && !isEnding, isEnding = isEnding,
         )
     }
 
@@ -367,15 +381,14 @@ class CallController(
      * The notification stays until the last words and recordings are sent: without
      * it Android lets the app sleep as soon as another one is in front.
      */
-    private inner class Leaving(private val queue: CallRecordingQueue, private val network: Net) {
+    private inner class Leaving(private val queue: CallRecordingQueue) {
         var session: CallSession? = null
         private var isSettled = false
         private var limit: CallTimer? = null
-        val isDone: Boolean get() = isSettled && queue.isEmpty && network.isQuiet
+        val isDone: Boolean get() = isSettled && queue.isEmpty
 
         init {
             queue.onEmpty = { look() }
-            network.onQuiet = { look() }
         }
 
         fun begin() {
@@ -405,18 +418,15 @@ class CallController(
 
     /**
      * The app was swiped away: a call that is on ends, and one that only starts doesn't
-     * begin. The last words go out at once, also those of a call that was just left.
+     * begin. The end is an ordinary one: with the notification Android lets the app go
+     * on, so the last words are tried until they are saved, as after "End". A call that
+     * is ending already goes on with that; its words are on their way once.
      */
     fun appCloses() {
-        calls().forEach { it.closeNow() }
-        if (session == null) {
-            if (!isOn) return
-            attempt += 1
-            now = CallScreenState(nodeId = now.nodeId, place = now.place, places = now.places)
-            return letGo()
-        }
-        // Seen when Loore is opened again before Android ends it.
-        now = now.copy(phase = CallScreenState.Phase.OVER, over = CallOutcome(CallEndReason.LEAVE, node = now.nodeId))
+        session?.let { return it.leave() }
+        if (!isOn) return
+        attempt += 1
+        now = CallScreenState(nodeId = now.nodeId, place = now.place, places = now.places)
         letGo()
     }
 
@@ -479,19 +489,19 @@ class CallController(
 
     /** A phone call is over: Android may need a moment longer until it gives the sound to anybody. */
     private fun goOnWhenGiven(tries: Int) {
-        if (goOn() || now.held == null || tries <= 1) return
+        if (goOnByItself() || now.held == null || isOnlyAloud || tries <= 1) return
         goingOn = time.after(FREE_AGAIN_MS) { goOnWhenGiven(tries - 1) }
     }
 
     /** Back in the app: the end of an interruption is not always told. */
     fun appBecameActive() {
-        if (!isOnlyAloud) goOn()
+        goOnByItself()
     }
 
-    /**
-     * "Continue", and by itself when the sound is given back. While the other
-     * app still has it, it can't, and the call waits on.
-     */
+    /** Never aloud in place of a headset: that takes the person's "Continue". */
+    private fun goOnByItself(): Boolean = !isOnlyAloud && goOn()
+
+    /** "Continue". While the other app still has the sound it can't, and the call waits on. */
     fun goOn(): Boolean {
         val sound = sound ?: return false
         // First of all: the phone may have slept, and no timer came.
@@ -513,12 +523,13 @@ class CallController(
     private fun placesChanged(onlyAloud: Boolean) {
         lookAtPlaces()
         if (!hasSound) return
-        if (onlyAloud && now.held == null) {
+        if (onlyAloud) {
             isOnlyAloud = true
-            taken(ONLY_ALOUD_TEXT)
+            // In a phone call, too: after it only the person's press goes on aloud.
+            if (now.held == null) taken(ONLY_ALOUD_TEXT) else now = now.copy(held = ONLY_ALOUD_TEXT)
         } else if (isOnlyAloud && now.place.kind == CallPlace.Kind.HEADSET) {
             isOnlyAloud = false
-            goOn()
+            if (!goOn() && now.held != null) now = now.copy(held = HELD_TEXT)
         }
     }
 

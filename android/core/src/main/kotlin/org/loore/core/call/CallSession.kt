@@ -109,24 +109,14 @@ class CallSession(
     private var shown: CallPicture? = null
     private val following = HashMap<Int, CallReplyFollower>()
 
-    /**
-     * The turns the server has not answered yet, and who waits for each; and
-     * those of which a try has failed.
-     */
+    /** The turns the server has not answered yet, and who waits for each. */
     private val onTheWay = HashMap<String, ArrayList<(CallTurnAnswer) -> Unit>>()
-    private val inTrouble = HashSet<String>()
-
-    /** The segments whose words went with the call's end, not with a turn. */
-    private var endTook: List<Int> = emptyList()
 
     /** Which segments an entry's recording in the thread already has. */
     private val attached = HashMap<Int, List<Int>>()
 
     private val events = ArrayDeque<CallEvent>()
     private var isWorking = false
-
-    private var isClosing = false // the app closes: nothing can be waited for
-    private var unsent: (() -> CallEnd)? = null // what a closing app still sends after the call's end
 
     private val transcriber = CallTranscriber(
         time = time,
@@ -219,15 +209,10 @@ class CallSession(
         val file = if (turn.missing) recordings.file(turn.segments) else null
         server.sendTurn(
             body,
-            onTrouble = {
-                inTrouble += key
-                dispatch(CallEvent.Trouble(key))
-            },
-            isTaken = { turn.segments.any { it in endTook } },
+            onTrouble = { dispatch(CallEvent.Trouble(key)) },
             isLast = { isOver },
         ) { answer ->
             if (turn.missing && !answer.refused && answer.entryId != null) {
-                inTrouble -= key
                 dispatch(CallEvent.Taken(key))
                 fromRecording(turn, answer.entryId, file) { turnAnswered(key, it) }
             } else {
@@ -237,7 +222,6 @@ class CallSession(
     }
 
     private fun turnAnswered(key: String, answer: CallTurnAnswer) {
-        inTrouble -= key
         onTheWay.remove(key)?.forEach { it(answer) }
         if (answer.refused) {
             val message = answer.message ?: if (answer.ends) null else NOT_SENT_TEXT
@@ -360,25 +344,17 @@ class CallSession(
     fun end(reason: CallEndReason = CallEndReason.PERSON) = dispatch(CallEvent.End(reason))
 
     /**
-     * The screen is gone, the app is not (the web's `leave`): an ordinary end, whose
-     * words are tried on. A call that has ended goes on trying as it is.
+     * The screen is gone, or the app was swiped away: an ordinary end, whose words are
+     * tried on. A call that has ended goes on trying as it is. (The web's page has another
+     * end for when it is closed, which sends everything once and waits for nothing. Behind
+     * the call's notification Android's app goes on after a swipe, and needs none.)
      */
     fun leave() = dispatch(CallEvent.End(CallEndReason.LEAVE))
-
-    /** The app closes: what was said goes out now, and nothing is waited for. */
-    fun closeNow() {
-        if (isClosing) return
-        isClosing = true
-        unsent?.let { server.endCallNow(it()) }
-        dispatch(CallEvent.Leave)
-    }
 
     /** Signed out: nothing can be sent any more, and nothing goes on. */
     fun drop() {
         isDropped = true
         isOver = true
-        isClosing = true
-        unsent = null
         close()
         onSettled?.invoke()
     }
@@ -397,15 +373,9 @@ class CallSession(
         val file = if (how.segments.isEmpty()) null else recordings.file(how.segments)
         val end = CallEnd(
             callId = callId, key = "${callKey}end", text = how.text, parentId = how.parentId,
-            seconds = transcriber.takeSeconds(), recording = how.missing && file != null && !isClosing,
+            seconds = transcriber.takeSeconds(), recording = how.missing && file != null,
         )
         close()
-        if (isClosing) {
-            endTook = how.segments
-            server.endCallNow(end)
-            onSettled?.invoke()
-            return
-        }
         lastTurn(how, end) { sendEnd(how, it, file) }
     }
 
@@ -417,10 +387,7 @@ class CallSession(
      * its entry, so its answer is waited for, however long it takes.
      */
     private fun lastTurn(how: CallFinish, end: CallEnd, done: (CallEnd) -> Unit) {
-        val key = how.after
-        val waiting = onTheWay[key] ?: return done(end)
-        val instead = end.copy(text = how.unsaved, recording = false)
-        unsent = { if (key in inTrouble) instead else end }
+        val waiting = onTheWay[how.after] ?: return done(end)
         val notYet = time.after(NOT_YET_SAVED_MS) { say(how, unsaved = how.unsaved ?: "", trying = true) }
         waiting.add { answer ->
             notYet.cancel()
@@ -436,10 +403,8 @@ class CallSession(
 
     private fun sendEnd(how: CallFinish, end: CallEnd, file: ByteArray?) {
         val isWorthIt = !end.text.isNullOrEmpty() || end.recording
-        unsent = if (isWorthIt) ({ end }) else null
 
         fun over(entryId: Int?, unsaved: String?) {
-            unsent = null
             say(how, node = entryId, unsaved = unsaved)
             if (entryId == null || file == null) {
                 onSettled?.invoke()
