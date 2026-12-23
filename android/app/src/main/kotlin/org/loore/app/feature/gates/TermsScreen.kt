@@ -45,13 +45,15 @@ import org.loore.app.designsystem.LooreType
 import org.loore.app.markdown.InlineMarkdown
 import org.loore.core.net.ApiError
 import org.loore.core.state.AppState
+import org.loore.core.text.TermsAcceptance
 import org.loore.core.text.TermsBlock
 import org.loore.core.text.TermsText
 
 /**
  * The blocking Terms screen (`TermsView.swift`; web `TermsModal`): over
  * everything while the accepted terms are out of date. No close; Back does
- * nothing here. "I Agree" → `POST /api/terms/accept`.
+ * nothing here. "I Agree" → `POST /api/terms/accept` with the version shown
+ * (#440); the text is generated from `frontend/src/legal/terms.json`.
  */
 @Composable
 fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
@@ -81,6 +83,7 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
                 .padding(LooreSpacing.dialog),
         ) {
             TermsText.blocks.forEach { TermsBlockView(it, onLink) }
+            TermsBlockView(TermsBlock.Paragraph(TermsText.ACCEPT_NOTE), onLink)
             error?.let { Text(it, style = LooreType.body, color = c.accent, modifier = Modifier.padding(top = 16.dp).testTag("terms.error")) }
             LooreButton(
                 if (accepting) "Processing..." else "I Agree",
@@ -95,8 +98,9 @@ fun TermsScreen(app: AppState, onLink: (String) -> Unit) {
                     scope.launch {
                         try {
                             app.acceptTerms()
-                        } catch (_: ApiError) {
-                            error = "Error accepting terms. Please try again."
+                        } catch (e: ApiError) {
+                            error = if (TermsAcceptance.isOutdated(e)) TermsAcceptance.OUTDATED_MESSAGE
+                            else TermsAcceptance.FAILED_MESSAGE
                         }
                         accepting = false
                     }

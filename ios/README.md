@@ -372,7 +372,8 @@ Release build they are compiled out.
 cd ios && xcodegen
 xcodebuild -project Loore.xcodeproj -scheme Loore \
   -destination 'platform=iOS Simulator,name=iPhone 17' test      # 1,495 unit tests (2026-12-14, train)
-python3 ios/scripts/check_terms_text.py                          # Terms text == TermsText.js
+python3 ios/scripts/check_terms_text.py                          # TermsText.swift == frontend/src/legal/terms.json
+python3 ios/scripts/check_terms_text.py --write                  # regenerate TermsText.swift after editing terms.json
 ```
 
 With `TEST_RUNNER_LOORE_SNAPSHOT_DIR=<folder>` some tests draw their screens there (light and dark) for a

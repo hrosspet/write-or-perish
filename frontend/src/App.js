@@ -8,7 +8,6 @@ import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
-import TermsPage from "./pages/TermsPage";
 import ClipperPrivacyPage from "./pages/ClipperPrivacyPage";
 import { CLIPPER_PRIVACY_PATH } from "./utils/clipperConnect";
 import PricingPage from "./pages/PricingPage";
@@ -30,6 +29,7 @@ import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./com
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
+import LegalPage, { LEGAL_PATHS } from "./pages/LegalPage";
 import AlphaThankYouPage from "./pages/AlphaThankYouPage";
 import WelcomePage from "./pages/WelcomePage";
 import FirstReflectionPage from "./pages/FirstReflectionPage";
@@ -145,6 +145,19 @@ function AtRoute() {
   return <PublicSharePage usernameOverride={username} />;
 }
 
+// Pages the Terms dialog stays off (#440): the legal pages, and the
+// signed-out pages of an account deletion (#269).
+export const TERMS_DIALOG_EXEMPT_PATHS = [
+  ...LEGAL_PATHS, "/confirm-account-deletion", "/account-deleted", "/account-restore",
+];
+
+// The Vision page too, inside the app's frame: anybody can read it signed
+// out, and an announcement read before the Terms links to it (2026-12-22).
+// The next page brings the dialog. Not for an account without
+// a subscription, which gets the subscribe page at this address. (The
+// prices, linked there as well, are shown before any dialog.)
+const TERMS_DIALOG_EXEMPT_IN_APP = [...TERMS_DIALOG_EXEMPT_PATHS, "/vision"];
+
 function RootRoute() {
   const { user, loading } = useUser();
   if (loading) return null;
@@ -152,6 +165,17 @@ function RootRoute() {
   if (!user.approved) return <Navigate to="/beta-thank-you" replace />;
   return <HomePage />;
 }
+
+// Where the terms dialog stands while the changelog is asked for before
+// it (A.226): its dimmed backdrop, without the dialog, over everything.
+const BEFORE_TERMS_COVER = {
+  position: "fixed",
+  top: 0, left: 0, right: 0, bottom: 0,
+  backgroundColor: "rgba(0, 0, 0, 0.7)",
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  zIndex: 10000,
+};
 
 function App() {
   const [showNewEntry, setShowNewEntry] = useState(false);
@@ -194,8 +218,15 @@ function App() {
   // dialog that starts the period instead (useFreePeriodGate).
   const freePeriod = useFreePeriodGate(user, setUser, showTerms);
   const quiet = noSubscription || freePeriod.notStarted;
-  const [updates, clearUpdates] = useSessionUpdates(
+  const [updates, clearUpdates, waitingBeforeTerms] = useSessionUpdates(
     quiet ? null : user, pathname);
+  // Before the terms (A.226; Peter, 2026-12-21): unread changelog sections
+  // first, in place of the terms dialog, which follows however they are
+  // closed. Until the ask for them answers, a plain cover stands there
+  // instead of either dialog. Either way nothing of the app can be used.
+  const changelogBeforeTerms = showTerms && !!(updates && updates.beforeTerms);
+  const termsWait = showTerms && (changelogBeforeTerms || !!waitingBeforeTerms);
+  const termsStayOff = TERMS_DIALOG_EXEMPT_IN_APP.includes(pathname);
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
@@ -214,12 +245,14 @@ function App() {
 
   // Cmd+K / Ctrl+K to open search, on every system (utils/searchShortcut
   // names the one the viewer presses). With Caps Lock on, the key arrives
-  // as "K"; Shift+K stays free.
+  // as "K"; Shift+K stays free. Not before the terms are accepted: the
+  // Vision page shows no dialog over it that would stop the search.
   useEffect(() => {
     const handleSearchShortcut = (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey
           && typeof e.key === 'string' && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (showTerms) return;
         setSearchScope(window.location.pathname.startsWith('/references')
           ? 'external' : 'archive');
         setShowSearch((prev) => !prev);
@@ -227,7 +260,7 @@ function App() {
     };
     window.addEventListener('keydown', handleSearchShortcut);
     return () => window.removeEventListener('keydown', handleSearchShortcut);
-  }, []);
+  }, [showTerms]);
 
   // A letter's page (first letters, /invitation/<code>): a public page of
   // its own, without the navigation bar or anything of the app around it,
@@ -244,10 +277,29 @@ function App() {
     );
   }
 
-  // The terms and the privacy text: a public page for everyone, with no
-  // navigation bar and no acceptance dialog over it.
-  if (pathname === '/terms' || pathname === '/privacy') {
-    return <TermsPage />;
+  // A public page shown before anything of the app, under the app's
+  // navigation bar as the about pages are (Peter, 2026-12-22). The
+  // providers and the bar stand where the app's own frame has them, so
+  // what is playing goes on when the page opens from the menu. A person
+  // the subscribe page stands for has no bar there, nor here.
+  const publicPage = (page) => (noSubscription ? page(false) : (
+    <AudioProvider>
+      <AppDialogProvider value={false}>
+      <div>
+        <NavBar />
+        {page(true)}
+      </div>
+      </AppDialogProvider>
+    </AudioProvider>
+  ));
+
+  // The Terms and the Privacy Policy (#440): public pages for everyone,
+  // with no acceptance dialog over them (the dialog's links open them in a
+  // new tab, to be read before agreeing).
+  if (LEGAL_PATHS.includes(pathname)) {
+    return publicPage((underNavBar) => (
+      <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} underNavBar={underNavBar} />
+    ));
   }
 
   // The Loore Clipper's privacy page (its Chrome Web Store listing links
@@ -264,18 +316,18 @@ function App() {
   // As on a letter's page, an arrival here is forgotten here, so the next
   // page load is not sent back to the prices.
   if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
-    return (
+    return publicPage((underNavBar) => (
       <>
         <ForgetArrivalHere />
-        <PricingPage />
+        <PricingPage underNavBar={underNavBar} />
       </>
-    );
+    ));
   }
 
   if (noSubscription) {
     return (
       <>
-        {showTerms && (
+        {showTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
           <TermsModal
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
@@ -351,8 +403,20 @@ function App() {
         <SearchModal scope={searchScope} onClose={() => setShowSearch(false)} onOpenNode={openThread} />
       )}
 
-      {/* Render the Terms Modal if the user hasn't accepted the terms yet */}
-      {showTerms && (
+      {/* Before the terms: the changelog, or the cover while it is asked
+          for (A.226). Not over the pages the Terms dialog leaves alone. */}
+      {changelogBeforeTerms && !termsStayOff && (
+        <UpdatesModal data={updates} onClose={clearUpdates} overTerms />
+      )}
+      {termsWait && !changelogBeforeTerms && !termsStayOff && (
+        <div data-testid="before-terms-cover" style={BEFORE_TERMS_COVER} />
+      )}
+
+      {/* Render the Terms Modal if the user hasn't accepted the terms yet.
+          Not over the pages of an account deletion started from the dialog
+          (#440), so a person who doesn't accept can confirm it from the
+          emailed link (/terms and /privacy are rendered above). */}
+      {showTerms && !termsWait && !termsStayOff && (
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
@@ -462,7 +526,8 @@ function App() {
           {/* Before the free period starts (#849): what is open of the
               Account page (FreePeriodAccount). */}
           <Route path="/account" element={<ProtectedRoute>
-            {freePeriod.notStarted ? <FreePeriodAccount /> : <AccountPage />}
+            {freePeriod.notStarted
+              ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
           </ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
           {/* /admin/<tab>: each tab has its own address, so a reload stays

@@ -346,7 +346,8 @@ private struct ThreadContent: View {
         let busy = model.readLoading || model.llmRequesting || model.llmTaskNodeId != nil || NodePrefetch.shared.isPending
         return AdaptiveStack(spacing: 0, verticalSpacing: 6) {
             GleanSourceCell(model: model, busy: busy)
-            ModelPicker(nodeId: node.id, selectedModel: $model.readModel, purpose: .read, disabled: busy)
+            ModelPicker(nodeId: node.id, selectedModel: $model.readModel, purpose: .read, disabled: busy,
+                        onPick: { [model] id in model.readModelPicked(id) })
                 .padding(.leading, -1)
             Spacer(minLength: 0)
         }

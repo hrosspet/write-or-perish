@@ -31,6 +31,7 @@ from backend.tests.test_glean_paging import (
     _RecordingProvider, _count, _placeholder, _thread,
 )
 from backend.config import Config
+from backend.extensions import db as _db
 from backend.llm_providers import message_text, model_input_cap
 from backend.models import APICostLog, FeedRender, User
 from backend.utils import community_archive as ca
@@ -473,3 +474,81 @@ def test_the_estimate_keeps_a_haiku_glean_under_the_step_with_room_to_spare(pric
     assert round((STEP - REST) / o200k, 2) == 2.92
     assert [round(REST + o200k * ratio, -3) for ratio in (1.3, 1.9)] \
         == [56_000, 72_000]
+
+
+# ── News and World risks on Haiku (Peter, 2026-12-21) ────────────────────
+# Haiku 5.5 is now the default Glean model of an account that keeps to
+# Anthropic, for every source. News and World risks fit their list with
+# the same function and the same budget as the tweets (_fit_read_list,
+# glean_prompt_budget), and a thread with no room under Haiku's step is
+# refused with the model's sentence, as a tweets Glean is.
+
+# What the estimate counts a character of a Haiku prompt at off a
+# measured ratio: the claude_new threads prior (2.2 tokens per unit).
+HAIKU_THREADS_PER_CHAR = (TOKENS_PER_UNIT_PRIOR["threads"]["claude_new"]
+                          / CHARS_PER_UNIT)
+
+
+@pytest.fixture
+def news_day(priced, monkeypatch):
+    """The news glean on (one step), the price table, the local count."""
+    from backend.utils import tokens
+    monkeypatch.setitem(priced.config, "NEWS_GLEAN_V1", True)
+    monkeypatch.setitem(priced.config, "NEWS_GLEAN_STEPS", 1)
+    monkeypatch.setattr(tokens, "local_token_counter", _local_count)
+    return priced
+
+
+def _news_glean_on(monkeypatch, boss, entry, model_id):
+    from backend.tests.test_news_glean_task import _news_prompt, _pending
+    prompt = _news_prompt(boss, entry.id)
+    reply = _pending(boss, prompt)
+    _RecordingProvider.reset([_resp(json.dumps(
+        {"verdict": "Nothing today.", "picks": []}))])
+    monkeypatch.setattr(_llm_task_mod, "LLMProvider", _RecordingProvider)
+    result = generate_llm_response(_FakeSelf(), prompt.id, reply.id,
+                                   model_id, boss.id, source_mode=None)
+    sent = _RecordingProvider.requests
+    assert len(sent) <= 1
+    return result, (sent[0] if sent else None), _fresh(reply.id)
+
+
+def test_a_haiku_news_glean_stays_under_its_price_step(news_day, monkeypatch):
+    """600 articles of about 400 characters, some 130,000 tokens at the
+    estimate: a Haiku news Glean lists the newest that fit 98,000."""
+    from backend.models import NewsRender
+    from backend.tests.test_news_glean_task import _article, _entry
+    boss = _mk_user("boss", approved=True, plan="alpha", is_admin=True)
+    for n in range(600):
+        _article(n, 1 + n / 100, summary="A summary about pacing the "
+                 "mornings and reading the news. " * 7)
+    entry = _entry(boss, None, "how do I pace the mornings?")
+    _db.session.commit()
+
+    result, request, reply = _news_glean_on(monkeypatch, boss, entry, HAIKU)
+
+    assert request is not None, result
+    assert reply.llm_task_status == "completed"
+    render = NewsRender.query.filter_by(node_id=reply.id).one()
+    assert 0 < render.item_count < 600
+    chars = sum(len(message_text(m)) for m in request["messages"])
+    assert 90_000 < chars * HAIKU_THREADS_PER_CHAR <= 98_000
+
+
+def test_a_haiku_news_glean_with_no_room_names_the_model(news_day, monkeypatch):
+    """A thread whose rest alone is past Haiku's 98,000 but under the
+    thread limit's 245,000: refused before any call with the model's
+    sentence and code, not the thread-length one."""
+    from backend.tests.test_news_glean_task import _article, _entry
+    boss = _mk_user("boss", approved=True, plan="alpha", is_admin=True)
+    _article(1, 1)
+    entry = _entry(boss, None, "pacing the mornings " * 10_400)
+    _db.session.commit()
+
+    result, request, reply = _news_glean_on(monkeypatch, boss, entry, HAIKU)
+
+    assert request is None
+    assert result["reason"] == GLEAN_TOO_LONG_FOR_MODEL_CODE
+    assert reply.llm_task_error == (
+        "This thread is too long for a Glean on Haiku 5.5. Pick another "
+        "model for this Glean, or start a new thread.")

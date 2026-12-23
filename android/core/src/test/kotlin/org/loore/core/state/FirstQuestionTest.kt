@@ -16,6 +16,7 @@ import org.loore.core.model.FirstQuestionText
 import org.loore.core.model.FreePeriodState
 import org.loore.core.model.FreePeriodText
 import org.loore.core.nav.AppRoute
+import org.loore.core.text.TermsText
 import org.loore.core.voice.VoiceScreenModel
 
 /**
@@ -59,6 +60,8 @@ class FirstQuestionTest : StubbedAppTest() {
         assertTrue(app.needsTerms)
         assertEquals(RootScreen.NO_SUBSCRIPTION, screen(app.user.value))
         app.acceptTerms()
+        // "I Agree" names the Terms it showed; the server records only its current version (#440).
+        assertEquals(TermsText.VERSION, backend.body("POST /api/terms/accept")?.string("version"))
         // Read again after the terms: the dialog, not the not-let-in screen.
         assertEquals(2, calls.count { it == "GET /api/dashboard/" })
         assertFalse(app.needsTerms)

@@ -118,14 +118,20 @@ const glean = () => screen.queryByRole('button', { name: /^(Glean|Gleaning)$/ })
 
 test('a fresh Glean session: no Glean before the first recording, then under the record button', async () => {
   renderAt('/voice?glean=1');
-  expect(await screen.findByText("What's on your mind?")).toBeInTheDocument();
+  expect(await screen.findByText('What are you up to today?')).toBeInTheDocument();
   // The new thread is marked as started from the Glean card.
   expect(mockSessionOptions.entry).toBe('glean');
   expect(glean()).toBeNull();
 
+  // Its own question, with what Glean does (Peter, 2026-12-22).
+  expect(screen.getByText("Loore looks through today's tweets for what could help. After Loore replies, press Glean."))
+    .toBeInTheDocument();
+
   // The first recording is saved; its reply is still coming.
   act(() => { mockSessionOptions.onEntrySaved(); });
   expect(glean()).toBeDisabled();
+  expect(screen.queryByText('What are you up to today?')).toBeNull();
+  expect(screen.queryByText(/After Loore replies/)).toBeNull();
 
   // The reply is in: Glean starts under it.
   mockThreadParent = 55;
@@ -145,7 +151,7 @@ test('a fresh Glean session: no Glean before the first recording, then under the
 
 test('a failed reply stops Glean waiting: the glean starts under the failed reply', async () => {
   renderAt('/voice?glean=1');
-  await screen.findByText("What's on your mind?");
+  await screen.findByText('What are you up to today?');
   act(() => { mockSessionOptions.onEntrySaved(); });
   expect(glean()).toBeDisabled();
 
@@ -165,7 +171,7 @@ test('a failed reply stops Glean waiting: the glean starts under the failed repl
 
 test('cancelling the reply while it thinks: Glean starts under the user message (#514)', async () => {
   renderAt('/voice?glean=1');
-  await screen.findByText("What's on your mind?");
+  await screen.findByText('What are you up to today?');
   act(() => { mockSessionOptions.onEntrySaved(); });
   expect(glean()).toBeDisabled();
 
@@ -242,6 +248,7 @@ test('a session continuing a Glean-card thread shows Glean at once', async () =>
 test('a Reflect session has no Glean button at any turn', async () => {
   renderAt('/voice');
   await screen.findByText("What's on your mind?");
+  expect(screen.queryByText(/press Glean/)).toBeNull();
   expect(mockSessionOptions.entry).toBeNull();
   act(() => { mockSessionOptions.onEntrySaved(); });
   mockThreadParent = 55;
@@ -253,7 +260,7 @@ test('a Reflect session has no Glean button at any turn', async () => {
 test('the Glean button on the voice screen has no tooltip, in any state', async () => {
   // Peter, 2026-10-14. Screen readers still name and describe it.
   renderAt('/voice?glean=1');
-  await screen.findByText("What's on your mind?");
+  await screen.findByText('What are you up to today?');
   act(() => { mockSessionOptions.onEntrySaved(); });
   // Fake timers: a tooltip that opens after a pause would open here.
   jest.useFakeTimers();

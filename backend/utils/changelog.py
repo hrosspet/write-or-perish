@@ -5,7 +5,12 @@ The changelog is a markdown file (backend/user_changelog.md) with one
 stable id — an ``<!-- id: ... -->`` comment on the line above the heading,
 falling back to the slugified heading title — and a date parsed from the
 ``## YYYY-MM-DD — Title`` heading. Sections dated before a user's signup
-are treated as read (new users get no backlog).
+are treated as read (new users get no backlog); for an account that came
+in by an invitation, those dated on or before the day it accepted it; for
+one let in without an invitation under the Beta's rules, those dated on or
+before the day its free period started, and none before the start
+(not_in_yet); an alpha account on the Beta's waiting list is shown none
+(counts_from, A.225).
 
 Parsed results are cached on (mtime, size) so the file is only re-read
 when it changes.
@@ -13,7 +18,7 @@ when it changes.
 import os
 import re
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -121,14 +126,101 @@ def parse_changelog(path=None):
     return result
 
 
+def counts_from(user):
+    """The first day whose sections *user* is shown (a section dated
+    before it is treated as read):
+
+    * an account that came in by an invitation of the first letters: the
+      day after it accepted it, so that a section dated on that day or
+      earlier is hidden (Peter, 2026-12-21: a person let in by a letter
+      does not meet, as their first experience, announcements written
+      before they came in; the Beta's announcement is dated the opening
+      day, and an account invited that same day must not see it). The
+      day is the UTC date of CohortInvitation.claimed_at, the moment the
+      claim bound the account to the invitation (routes/cohort.claim),
+      the latest one when there were several. It covers an alpha account
+      on the Beta's waiting list invited later, and a prospective
+      person's account prepared ahead (made the day it was prepared);
+    * an alpha account moved to the Beta's waiting list (A.225): also the
+      day after the move (User.alpha_waitlisted_at), however it is let in
+      later (an invitation, a plan set by hand), so the announcements of
+      the opening day and before stay hidden; the latest of the days that
+      later (an invitation, a plan set by hand), so the announcements of
+      the opening day and before stay hidden; the latest of the days that
+      apply counts;
+    * an account without an invitation let in with a free period (D8): the
+      day after the period started (User.free_period_started_at). It may
+      have signed up long before and waited for the approval (Peter,
+      2026-12-22, of the Beta's announcement: "New users shouldn't be
+      shown this");
+ the free month, invited or not, and every
+      other account that did not come in by an invitation or with a free
+      period and was not moved:
+      the day the account was made, as always (the Beta's announcement is
+      the testers').
+
+    None: no date known (every dated section shows)."""
+    made = user.created_at.date() if user.created_at else None
+    days = [made]
+    moved_at = getattr(user, "alpha_waitlisted_at", None)
+    if isinstance(moved_at, datetime):
+        days.append(moved_at.date() + timedelta(days=1))
+    user_id = getattr(user, "id", None)
+    if getattr(user, "is_alpha_tester", False) is not True \
+            and isinstance(user_id, int):
+        from sqlalchemy import func
+        from backend.extensions import db
+        from backend.models import CohortInvitation
+        accepted = db.session.query(
+            func.max(CohortInvitation.claimed_at)).filter(
+            CohortInvitation.user_id == user_id,
+            CohortInvitation.claimed_at.isnot(None)).scalar()
+        if accepted is not None:
+            days.append(accepted.date() + timedelta(days=1))
+    from backend.utils.free_period import SOURCE_SIGNUP
+    started_at = getattr(user, "free_period_started_at", None)
+    if getattr(user, "free_period_source", None) == SOURCE_SIGNUP \
+            and isinstance(started_at, datetime):
+        days.append(started_at.date() + timedelta(days=1))
+    known = [d for d in days if d is not None]
+    return max(known) if known else None
+
+
+def not_in_yet(user):
+    """*user* has never used Loore: free periods exist for people without
+    an invitation (COHORT_V1 and the Beta's rules on), and the account has
+    no access of its own, no free run used, no accepted invitation (that
+    one counts from its acceptance) and no period started. It is shown no
+    section: the apps ask before the terms are accepted (A.226),
+    so the Beta's announcement would otherwise be the first thing a new
+    person reads."""
+    from backend.utils.free_period import (
+        SOURCE_COHORT, free_run_used, own_access, periods_without_letter)
+    if not periods_without_letter():
+        return False
+    return (getattr(user, "free_period_started_at", None) is None
+            and getattr(user, "free_period_source", None) != SOURCE_COHORT
+            and not own_access(user) and not free_run_used(user))
+
+
 def unread_sections_for(user, read_states, path=None):
     """Sections the user should see: not marked 'read', and not dated
-    before the user signed up. 'skipped' states stay unread by design.
+    before the day they count from (counts_from: the signup, or the day
+    after the acceptance of the invitation the account came in by).
+    'skipped'
+    states stay unread by design. An alpha account on the Beta's waiting
+    list (A.225) is shown none: it is not in the Beta yet, and it is
+    told so in its own sentence (utils/alpha_waiting_list); once an
+    invitation lets it in, it counts from that acceptance. Nor is an
+    account that has never used Loore (not_in_yet).
 
     read_states: iterable of ChangelogReadState for this user.
     """
+    from backend.utils.alpha_waiting_list import on_waiting_list
+    if on_waiting_list(user) or not_in_yet(user):
+        return []
     read_ids = {rs.section_id for rs in read_states if rs.status == "read"}
-    signup_date = user.created_at.date() if user.created_at else None
+    signup_date = counts_from(user)
     unread = []
     for section in parse_changelog(path):
         if section["id"] in read_ids:

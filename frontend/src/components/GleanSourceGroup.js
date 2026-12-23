@@ -33,13 +33,13 @@ function useKeyboardRing() {
 }
 
 /**
- * The Glean group (NEWS_GLEAN_V1): [Glean: News ▾ | model ▾].
+ * Glean's name and its source list, one cell: [Glean: News ▾].
  *
- * The name gleans the group's source: one press, as the Glean button
+ * The name gleans the chosen source: one press, as the Glean button
  * always did. With more than one enabled source a small caret beside the
  * name opens a list of them, each with what is waiting there (GET
  * /read/sources, asked when the group appears and when the list opens); choosing one makes it
- * the group's source (`onSourceChange`, which remembers it). With one
+ * the source (`onSourceChange`, which remembers it). With one
  * source there is no caret and the button reads "Glean" as before.
  *
  * The list is the model picker's (ModelSelector): the same look, the same
@@ -47,15 +47,15 @@ function useKeyboardRing() {
  * or Space chooses; Escape closes), and it opens leftwards when there is
  * no room on the right, upwards when there is none below.
  *
- * `groupStyle`, `buttonStyle` and `pickerStyle` place it: in the action
- * row (stacked on a phone, the name and the picker each fill a column of
- * the row's grid; the group is one of the row's `data-action-group`s) or
- * among the thread's top-right controls (`inActionRow` false).
+ * The thread page shows it beside a model picker (GleanSourceGroup), the
+ * Voice screen alone under the record button: there with its own words
+ * while it gleans (`children`), its attributes for screen readers
+ * (`buttonProps`) and no tooltips (`title` and `caretTitle` left out).
  */
-const GleanSourceGroup = ({
-  sources, source, onSourceChange, onGlean, busy = false, starting = false,
-  title, nodeId, readModel, onReadModelChange,
-  groupStyle, buttonStyle, caretStyle, pickerStyle, nameStyle, inActionRow = true,
+export const GleanSourceCell = ({
+  sources, source, onSourceChange, onGlean, busy = false,
+  title, caretTitle, buttonProps, buttonStyle, caretStyle, caretColor = 'var(--text-muted)',
+  nameStyle, children,
 }) => {
   const [open, setOpen] = useState(false);
   const [activeKey, setActiveKey] = useState(null);
@@ -201,6 +201,7 @@ const GleanSourceGroup = ({
       className="glean-cell-part"
       onClick={onGlean}
       disabled={busy}
+      {...buttonProps}
       {...nameRingHandlers}
       style={{
         display: 'inline-flex', alignItems: 'center', gap: '8px',
@@ -209,112 +210,131 @@ const GleanSourceGroup = ({
         ...nameRing,
       }}
     >
-      {starting ? 'Starting…' : label}
+      {children || label}
     </button>
   );
 
   return (
-    <span data-action-group={inActionRow ? '' : undefined} style={groupStyle}>
-      <span
-        ref={rootRef}
-        className="glean-cell"
-        style={{ position: 'relative', display: 'inline-flex', alignItems: 'stretch', ...nameStyle }}
-      >
-        <LooreTooltip text={title}>{nameButton}</LooreTooltip>
-        {several && (
-          <button
-            ref={caretRef}
-            type="button"
-            className="glean-cell-part"
-            aria-haspopup="listbox"
-            aria-expanded={open}
-            aria-controls={open ? listId : undefined}
-            aria-label={`Glean source: ${current ? current.name : ''}`}
-            title="Choose what Glean reads"
-            disabled={busy}
-            onClick={() => (open ? closeMenu() : openMenu())}
-            onKeyDown={onCaretKeyDown}
-            {...caretRingHandlers}
-            style={{
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              padding: '0 10px 0 0', borderRadius: 0,
-              ...caretStyle,
-              // After caretStyle: its `border` shorthand would otherwise bring
-              // the left border back and draw a line between the name and
-              // the arrow. The name and its arrow read as one cell, like the
-              // model picker's name and arrow.
-              borderLeft: 'none',
-              ...caretRing,
-            }}
-          >
-            <FaChevronDown aria-hidden="true" size={10} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-          </button>
-        )}
-        {open && (
-          <div
-            ref={listRef}
-            id={listId}
-            role="listbox"
-            aria-label="Glean source"
-            aria-activedescendant={activeKey ? rowId(activeKey) : undefined}
-            tabIndex={-1}
-            onKeyDown={onListKeyDown}
-            style={{
-              position: 'absolute',
-              [dropUp ? 'bottom' : 'top']: 'calc(100% + 4px)',
-              [alignRight ? 'right' : 'left']: 0,
-              minWidth: '100%',
-              maxHeight: `${MENU_MAX_HEIGHT}px`,
-              overflowY: 'auto',
-              padding: '4px',
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border)',
-              borderRadius: '8px',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
-              zIndex: 1000,
-              fontFamily: 'var(--sans)',
-              fontWeight: 300,
-              outline: 'none',
-              textAlign: 'left',
-            }}
-          >
-            {sources.map((s) => (
-              <div
-                key={s.key}
-                id={rowId(s.key)}
-                role="option"
-                aria-selected={s.key === source}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActiveKey(s.key)}
-                onClick={() => choose(s.key)}
-                style={rowStyle(s.key)}
-              >
-                <span>{s.name}</span>
-                {waiting && waiting[s.key] ? (
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                    {waiting[s.key]}
-                  </span>
-                ) : null}
-                <span style={{ marginLeft: 'auto', width: '10px', display: 'inline-flex' }}>
-                  {s.key === source && (
-                    <FaCheck aria-hidden="true" size={10} style={{ color: 'var(--accent)' }} />
-                  )}
+    <span
+      ref={rootRef}
+      className="glean-cell"
+      style={{ position: 'relative', display: 'inline-flex', alignItems: 'stretch', ...nameStyle }}
+    >
+      {title ? <LooreTooltip text={title}>{nameButton}</LooreTooltip> : nameButton}
+      {several && (
+        <button
+          ref={caretRef}
+          type="button"
+          className="glean-cell-part"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          aria-label={`Glean source: ${current ? current.name : ''}`}
+          title={caretTitle}
+          disabled={busy}
+          onClick={() => (open ? closeMenu() : openMenu())}
+          onKeyDown={onCaretKeyDown}
+          {...caretRingHandlers}
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            padding: '0 10px 0 0', borderRadius: 0,
+            ...caretStyle,
+            // After caretStyle: its `border` shorthand would otherwise bring
+            // the left border back and draw a line between the name and
+            // the arrow. The name and its arrow read as one cell, like the
+            // model picker's name and arrow.
+            borderLeft: 'none',
+            ...caretRing,
+          }}
+        >
+          <FaChevronDown aria-hidden="true" size={10} style={{ color: caretColor, flexShrink: 0 }} />
+        </button>
+      )}
+      {open && (
+        <div
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Glean source"
+          aria-activedescendant={activeKey ? rowId(activeKey) : undefined}
+          tabIndex={-1}
+          onKeyDown={onListKeyDown}
+          style={{
+            position: 'absolute',
+            [dropUp ? 'bottom' : 'top']: 'calc(100% + 4px)',
+            [alignRight ? 'right' : 'left']: 0,
+            minWidth: '100%',
+            maxHeight: `${MENU_MAX_HEIGHT}px`,
+            overflowY: 'auto',
+            padding: '4px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderRadius: '8px',
+            boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
+            zIndex: 1000,
+            fontFamily: 'var(--sans)',
+            fontWeight: 300,
+            outline: 'none',
+            textAlign: 'left',
+          }}
+        >
+          {sources.map((s) => (
+            <div
+              key={s.key}
+              id={rowId(s.key)}
+              role="option"
+              aria-selected={s.key === source}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => setActiveKey(s.key)}
+              onClick={() => choose(s.key)}
+              style={rowStyle(s.key)}
+            >
+              <span>{s.name}</span>
+              {waiting && waiting[s.key] ? (
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {waiting[s.key]}
                 </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </span>
-      <ModelSelector
-        nodeId={nodeId}
-        purpose="read"
-        selectedModel={readModel}
-        onModelChange={onReadModelChange}
-        disabled={busy}
-        style={pickerStyle}
-      />
+              ) : null}
+              <span style={{ marginLeft: 'auto', width: '10px', display: 'inline-flex' }}>
+                {s.key === source && (
+                  <FaCheck aria-hidden="true" size={10} style={{ color: 'var(--accent)' }} />
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </span>
   );
 };
+
+/**
+ * The Glean group (NEWS_GLEAN_V1): [Glean: News ▾ | model ▾], the cell
+ * above and the model picker.
+ *
+ * `groupStyle`, `buttonStyle` and `pickerStyle` place it: in the action
+ * row (stacked on a phone, the name and the picker each fill a column of
+ * the row's grid; the group is one of the row's `data-action-group`s) or
+ * among the thread's top-right controls (`inActionRow` false).
+ */
+const GleanSourceGroup = ({
+  busy = false, starting = false, nodeId, readModel, onReadModelChange, readDefaultKey,
+  groupStyle, pickerStyle, inActionRow = true, ...cell
+}) => (
+  <span data-action-group={inActionRow ? '' : undefined} style={groupStyle}>
+    <GleanSourceCell {...cell} busy={busy} caretTitle="Choose what Glean reads">
+      {starting ? 'Starting…' : null}
+    </GleanSourceCell>
+    <ModelSelector
+      nodeId={nodeId}
+      purpose="read"
+      selectedModel={readModel}
+      onModelChange={onReadModelChange}
+      refreshKey={readDefaultKey}
+      disabled={busy}
+      style={pickerStyle}
+    />
+  </span>
+);
 
 export default GleanSourceGroup;

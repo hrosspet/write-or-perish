@@ -28,6 +28,7 @@ jest.mock('../contexts/UserContext', () => ({
 import React from 'react';
 import { render, screen, act, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import legalTerms from '../legal/terms.json';
 import InvitationPage, {
   INVITATION_TEXT, coverLine, deleteBody, deleteNotAtOnce,
 } from './InvitationPage';
@@ -398,7 +399,7 @@ test('terms not accepted yet: no dialog on the letter; back from X the rest open
   await renderPage();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(mockPost).toHaveBeenCalledWith('/cohort/claim', { code: CODE });
-  expect(mockPost).not.toHaveBeenCalledWith('/terms/accept');
+  expect(mockPost.mock.calls.map(([url]) => url)).not.toContain('/terms/accept');
   expect(screen.getByText(PRIVATE)).toBeInTheDocument();
 });
 
@@ -468,8 +469,8 @@ test('terms due: a card agrees to the terms first, then starts the reflection', 
   });
   const urls = mockPost.mock.calls.map(([url]) => url);
   expect(urls).toEqual(['/terms/accept', '/cohort/reflection/start']);
-  // As the acceptance dialog sends it: no body.
-  expect(mockPost.mock.calls[0]).toEqual(['/terms/accept']);
+  // As the acceptance dialog sends it: the version of the Terms (#440).
+  expect(mockPost.mock.calls[0]).toEqual(['/terms/accept', { version: legalTerms.version }]);
   // The app's user says the terms are accepted before the page opens.
   const update = mockSetUser.mock.calls.map(([arg]) => arg).find((a) => typeof a === 'function');
   expect(update({ id: 5, terms_up_to_date: false })).toEqual({ id: 5, terms_up_to_date: true });

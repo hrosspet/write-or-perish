@@ -28,9 +28,11 @@ export function ownProviderName(user) {
 }
 
 // What still goes to OpenAI for an account whose own provider is Anthropic,
-// whatever it answers (transcription, speech, Glean's default model).
+// whatever it answers (transcription, speech), and what keeping to
+// Anthropic changes: Glean runs on Haiku by default and search by meaning
+// is off (Peter, 2026-12-21; the wording is his).
 export const OPENAI_PATHS_NOTE =
-  "Three things use OpenAI whichever you choose: turning recordings into text, reading text aloud, and Glean with its default model.";
+  "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI.";
 
 // The note when the account's own provider is Anthropic, else null.
 export function openaiPathsNote(own) {

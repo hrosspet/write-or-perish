@@ -1,11 +1,11 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import Fade from "../utils/Fade";
 import { useUser } from "../contexts/UserContext";
 import api from "../api";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import { emailState } from "../utils/emailState";
-import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
+import DeleteAccountBlock from "../components/DeleteAccountBlock";
 import { forgetCohortOnSignOut } from "../utils/cohort";
 import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
 
@@ -337,7 +337,10 @@ export default function AlphaThankYouPage() {
       </Fade>
 
       <Fade delay={0.48}>
-        <WaitlistDeleteAccount user={user} />
+        {/* "Delete my account" for a waitlisted account (#269): every
+            account can delete itself, and this is the only page an
+            unapproved account reaches. */}
+        <DeleteAccountBlock user={user} style={{ maxWidth: 420, marginTop: "3rem" }} />
       </Fade>
     </div>
   );
@@ -426,61 +429,7 @@ function AccountNotActive({ user }) {
       {problem && (
         <p role="alert" style={{ ...deleteTextStyle, marginTop: "1rem" }}>{problem}</p>
       )}
-      <WaitlistDeleteAccount user={user} />
-    </div>
-  );
-}
-
-// "Delete my account" for a waitlisted account (#269): every account can
-// delete itself, and this is the only page an unapproved account reaches.
-// The same dialog and request as the Account page.
-function WaitlistDeleteAccount({ user }) {
-  const [open, setOpen] = useState(false);
-  const [linkSent, setLinkSent] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const info = user.account_deletion;
-  if (!info) return null;
-
-  const requestDeletion = async (typed) => {
-    const res = await api.post("/account/delete", { confirm: typed });
-    setOpen(false);
-    if (res.data.status === "scheduled") {
-      // Signed out on the server: a full load drops the app's state.
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
-      return;
-    }
-    setLinkSent(true);
-  };
-
-  const days = info.grace_days || 30;
-  const minutes = Math.round((info.link_expires_in || 3600) / 60);
-  return (
-    <div style={{ maxWidth: 420, marginTop: "3rem" }}>
-      <p style={deleteTextStyle}>
-        {linkSent
-          ? `Check your email: Loore sent a confirmation link to ${user.email}. `
-            + "Nothing changes until you open it and confirm there. "
-            + `The link works for ${minutes} minutes.`
-          : deleteAccountSectionText(!!info.confirm_by_email, days)}
-      </p>
-      {!linkSent && (info.refusal ? (
-        <p style={deleteTextStyle}>{info.refusal.message}</p>
-      ) : (
-        <button type="button" onClick={() => setOpen(true)} style={deleteButtonStyle}>
-          Delete my account…
-        </button>
-      ))}
-      <DeleteAccountDialog
-        open={open}
-        username={user.username}
-        email={user.email}
-        info={info}
-        xConnected={!!user.data_deletion?.x_connected}
-        writingDeletionAt={user.data_deletion?.status === "scheduled" ? user.data_deletion.purge_at : null}
-        onConfirm={requestDeletion}
-        onClose={close}
-      />
+      <DeleteAccountBlock user={user} style={{ maxWidth: 420, marginTop: "3rem" }} />
     </div>
   );
 }
@@ -488,12 +437,6 @@ function WaitlistDeleteAccount({ user }) {
 const deleteTextStyle = {
   fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
   lineHeight: 1.6, color: "var(--text-muted)", marginBottom: "0.8rem",
-};
-
-const deleteButtonStyle = {
-  padding: "8px 16px", borderRadius: "6px", border: "1px solid var(--border)",
-  background: "none", color: "var(--error)", cursor: "pointer",
-  fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.85rem",
 };
 
 // The answer to a request never says whether the address already belongs to

@@ -27,6 +27,12 @@ jobs:
             backend:
               - 'backend/**'
               - 'migrations/**'
+              # backend/tests/test_launch_date.py and test_terms_version.py
+              # read these.
+              - 'frontend/src/legal/**'
+              - 'docs/RUNBOOKS.md'
+              - 'ios/**/TermsText.swift'
+              - 'android/**/TermsText.kt'
             frontend:
               - 'frontend/**'
 
@@ -138,6 +144,15 @@ jobs:
       - name: Lint frontend
         working-directory: frontend
         run: npm run lint || echo "No lint script found - skipping"
+
+      # frontend/src/legal/terms.json is the one source of the Terms (#440);
+      # the iPhone app's TermsText.swift and the Android app's TermsText.kt
+      # are generated from it and must match.
+      - name: iPhone Terms text matches terms.json
+        run: python3 ios/scripts/check_terms_text.py
+
+      - name: Android Terms text matches terms.json
+        run: python3 android/scripts/check_terms_text.py
 
       - name: Run frontend tests
         working-directory: frontend

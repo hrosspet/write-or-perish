@@ -88,8 +88,8 @@ overwrite a backup for 28 days — not the project owner, not a compromised VM.
 
 **Why 28 days.** The terms say that after an account is deleted for good,
 "Copies in our backups are erased within another 30 days"
-(`frontend/src/components/TermsModal.js`,
-`ios/Loore/Features/Onboarding/TermsText.swift`; the deletion email in
+(`frontend/src/legal/terms.json`, the one source the web and the iPhone
+app show, and the privacy policy in `frontend/src/legal/privacy.json`; the deletion email in
 `backend/utils/email.py` says the same). The lifecycle rule deletes each
 object at age 28, but Cloud Storage runs lifecycle actions asynchronously,
 so a deletion can happen some time after the object reaches that age (in
@@ -1224,7 +1224,7 @@ web app in `GET /api/dashboard` (`clipper_web_store_url`).
 
 | Setting | Default | What it does |
 |---|---|---|
-| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. The developer install steps stay under "For developers" either way |
+| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. |
 
 Anything but an https address with a host stops the app at boot
 (`validate_clipper_settings` in `backend/__init__.py`), so a typo shows as
@@ -1330,13 +1330,25 @@ start (the web app and both Celery workers):
 
 | Setting | What it does |
 |---|---|
-| `FREE_PERIODS_ENABLED` | With `COHORT_V1`: the Beta's rules (who is let in, a new account on "free", the start dialog, the 14 days, the period's usage ceiling, the first reflection's limits, the waiting list) with payments off. Nothing offers a way to pay. Without `COHORT_V1` it does nothing, and the app logs `FREE_PERIODS_ENABLED is set, but COHORT_V1 is off` at start. |
-| `PAYMENTS_ENABLED` | Checkout, the billing portal, the webhooks, referrals and the alpha testers' month. In production only with a live key; otherwise the app logs `payments stay off in production` at start and keeps them off. It also turns the Beta's rules on by itself. |
+| `FREE_PERIODS_ENABLED` | With `COHORT_V1`: the Beta's rules (who is let in, a new account on "free", the start dialog, the 14 days, the period's usage ceiling, the first reflection's limits, the waiting list, the alpha testers' month and the alpha accounts' waiting list) with payments off. Nothing offers a way to pay. Without `COHORT_V1` it does nothing, and the app logs `FREE_PERIODS_ENABLED is set, but COHORT_V1 is off` at start. |
+| `PAYMENTS_ENABLED` | Checkout, the billing portal, the webhooks and referrals. In production only with a live key; otherwise the app logs `payments stay off in production` at start and keeps them off. It also turns the Beta's rules on by itself. |
 
 Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
 "Before the payment provider is live".
 
 ### 1. At the Beta's start
+
+Before the Beta's branch is merged (the merge deploys), set the launch day
+everywhere it is written, and commit what it changed:
+
+```sh
+python3 backend/scripts/set_launch_date.py YYYY-MM-DD
+```
+
+It changes the announcement's date, the "Last updated" line of the Terms and
+the Privacy Policy, the apps' copies of the Terms and the date in the commands
+below. Without a date it shows what each place says. The phone apps show the
+new Terms date from their next build.
 
 1. `COHORT_V1=true` (the letters) and `FREE_PERIODS_ENABLED=true` in the
    server's environment; `PAYMENTS_ENABLED` stays unset.
@@ -1350,9 +1362,58 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
      "alpha" and meets no dialog;
    - an invited test account gets the start dialog, and Account says
      "Subscriptions are not open yet." once its days run.
+4. The alpha accounts (A.225), in this order. Each command shows what it
+   would do; run it again with `--apply` to act. The ids below are
+   made-up; take the real ones from the admin's Users tab.
+
+   1. The free month for the alpha testers who stay, dry run first:
+
+      ```sh
+      flask alpha-free-month --start 2026-12-22 --ids 101,102,103
+      flask alpha-free-month --start 2026-12-22 --ids 101,102,103 --apply
+      ```
+
+      It names every id it leaves out and why (an admin, not on "alpha",
+      prepared ahead, came in by an invitation, already on the waiting
+      list, no such account).
+   2. Then every other alpha account someone used goes on the Beta's
+      waiting list, dry run first:
+
+      ```sh
+      flask alpha-to-waiting-list
+      flask alpha-to-waiting-list --apply
+      ```
+
+      The dry run lists every account it would move. That list must not
+      contain a tester: if it does, stop, and give that id the month
+      first (step 1). Accounts that accepted an invitation earlier are
+      listed apart: they move to "free" too, but get their invitation's
+      free period and are held at their letter until Start; a tester
+      among them belongs in step 1.
+
+   `--except-ids 104,105` leaves accounts as they are; `--ids` moves only
+   those named. Without `--ids` it also moves accounts prepared ahead that
+   nobody signed in to, and accounts that came in by their invitation, to
+   "free" for their own rule, as the month command does. Admin accounts
+   are never changed.
+
+   If the order was wrong (the waiting list first, so testers 101 and 102
+   were moved; the month command then names them "on the Beta's waiting
+   list already" and gives nothing), take them off the waiting list and
+   give the month again:
+
+   ```sh
+   flask alpha-to-waiting-list --undo --apply --ids 101,102
+   flask alpha-free-month --start 2026-12-22 --ids 101,102 --apply
+   ```
+
+   `--undo` leaves an account that accepted an invitation since. Until the
+   waiting-list command has run, nobody is moved to the waiting list by
+   anything else, so the testers are safe between the deploy and step 1.
 
 What it changes for accounts that exist: an alpha tester (plan "alpha"
-on an account someone signed in to) keeps the alpha plan's access. An
+on an account someone signed in to) keeps the alpha plan's access until
+step 4 moves it. An
 "alpha" account that came in by its invitation while the rules were off
 moves to "free" at its next request and gets its invitation's start
 dialog. An
@@ -1362,9 +1423,40 @@ at its owner's first sign-in (A.180). An approved account on "free" with
 no letter, no subscription and no free run used gets the start dialog at
 its next request.
 
+After step 4: an alpha tester given the month has everything until its
+end, and nothing shows a way to pay (Account says "Subscriptions are not
+open yet."). An account on the alpha accounts' waiting list signs in,
+reads, writes, exports and deletes its own writing; it gets no AI
+replies, Voice mode, profile updates, digests or Glean, and no
+background job that costs money. Account and every refused AI call say:
+"Loore is now in its Beta, and your account is on the waiting list. Your
+writing is saved: you can read it, export it or delete it. AI replies
+are paused until you are invited." It is never offered the free period
+of a person without a letter, it cannot subscribe, and it is shown no
+announcement of What's new. To let one in, make an invitation for its X
+handle in Cohorts: accepting it gives the invitation's free period (the
+cohort's days), exactly as to a person invited from outside; before its
+Start, the letter and the first reflection, as for everyone invited. An
+account on the waiting list without an X account cannot be invited yet.
+An alpha account that comes in later (unblocked, restored from a
+deletion) joins the waiting list once the command has been run, else it
+gets the month.
+
+Who sees the Beta's announcement in What's new (it is dated the opening
+day): accounts made on or before that day that were not moved to the
+waiting list and did not come in by an invitation, the alpha testers
+given the month among them (also one that accepted an invitation). An
+account made on the opening day itself without an invitation sees it
+too. An account that comes in by an invitation is shown nothing dated on
+or before the UTC day it accepted it, so one invited on the opening day
+does not see it. An account moved to the waiting list sees nothing while
+it waits, and, however it is let in later (an invitation, a plan set by
+hand), nothing dated on or before the day it was moved.
+
 While payments are off, a period that ends keeps the account open (its
 usage ceiling still counts from its start), and the person is told that
-subscriptions are not open yet.
+subscriptions are not open yet. The same holds for an alpha tester's
+month that ends while payments are off.
 
 ### 2. The day payments open
 
@@ -1377,17 +1469,15 @@ subscriptions are not open yet.
    - `GET /api/pricing` answers `"payments_open": true`;
    - after the first signed-in request, the web app's log has
      `Payments are on: N free periods started while no payment could be
-     taken run until at least <time>` when there were such periods. Each
-     web process settles them once, at its first signed-in request; the
-     first one does the work.
-4. Only then, if planned: `flask alpha-free-month --start YYYY-MM-DD`
-   (it refuses while payments are off). It never gives the month to an
-   account that came in under the Beta's rules. It prints four lists: the
-   alpha testers who get the month; prepared accounts nobody signed in to
-   (to "free"); accounts that came in by their invitation while the rules
-   were off (to "free", for their invitation's free period; most have
-   moved already at their own next request); and every "alpha" account it
-   leaves as it is, with why. Set those by hand.
+     taken run until at least <time>` when there were such periods, and
+     `Payments are on: N alpha testers' months given while no payment
+     could be taken run until at least <time>` when there were such
+     months. Each web process settles them once, at its first signed-in
+     request; the first one does the work.
+4. The alpha testers' month was given at the Beta's start (step 4
+   there). If it was not, `flask alpha-free-month --start YYYY-MM-DD
+   --ids ...` works the same now. It never gives the month to an account
+   that came in under the Beta's rules.
 
 What the switch does to periods that started while payments were off:
 one that already ended, or that would end within 3 days, runs until 3
@@ -1395,7 +1485,11 @@ days after the switch (`SWITCH_GRACE_DAYS`), with the ordinary "ends
 soon" notice; then the ordinary end, with Subscribe. One that runs longer
 keeps its own end. Nothing is charged, no card trial starts and no second
 free period is offered. No email is sent: the notice in the app is how
-people are told.
+people are told. An alpha tester's month given while payments were off
+follows the same rule: one that ended, or ends within 3 days, runs until
+3 days after the switch (the web's "Your free month ends on …" notice
+shows then), then the discounted price, or lapsed (reading, writing and
+export) without a subscription.
 
 ### Turning back
 
@@ -1404,4 +1498,8 @@ people are told.
   answers 404. A later switch on settles the periods started meanwhile.
 - Both off: the alpha's rules, as before the Beta. Accounts the gate let
   in without a running or kept-open period and without a payment wait for
-  approval again (`approval.waiting_again`).
+  approval again (`approval.waiting_again`). Accounts on the alpha
+  accounts' waiting list are on "free": with both off they have what a
+  "free" account had in the alpha (AI replies, no Voice mode or profile
+  updates). `flask alpha-to-waiting-list --undo --apply` puts them back
+  on "alpha" (it works with both off).

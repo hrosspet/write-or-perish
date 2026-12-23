@@ -50,9 +50,66 @@ final class AppRouteTests: XCTestCase {
         XCTAssertNil(AppRoute.permalink(in: "/@seowriter"))
         XCTAssertNil(AppRoute.permalink(in: "/@/a-slug"))
         XCTAssertEqual(AppRoute.parse("/vision", environment: env), .webPage(path: "/vision"))
+        // The hash is kept, so the page opens at that part.
+        for link in ["/vision#find-your-people", "https://loore.org/vision#find-your-people"] {
+            XCTAssertEqual(AppRoute.parse(link, environment: env), .webPage(path: "/vision#find-your-people"), link)
+        }
+        // The legal pages (#440) open as web pages, also from a link in an entry.
+        XCTAssertEqual(AppRoute.parse("/terms", environment: env), .webPage(path: "/terms"))
+        XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
         XCTAssertEqual(AppRoute.parse("/somewhere/else", environment: env), .home)
         XCTAssertEqual(AppRoute.parse("/", environment: env), .home)
         XCTAssertNil(AppRoute.parse("", environment: env))
+    }
+
+    /// `/pricing` opened Home: it opens in the phone's own browser, at the
+    /// address the link names (2026-12-22, the Beta announcement and the Terms).
+    func testThePricingPageGoesToThePhonesBrowser() {
+        let cases = [
+            ("https://loore.org/pricing", "https://loore.org/pricing"),
+            ("https://www.loore.org/pricing", "https://www.loore.org/pricing"),
+            ("https://loore.org/pricing/", "https://loore.org/pricing/"),
+            ("https://loore.org/pricing#levels", "https://loore.org/pricing#levels"),
+            ("https://loore.org/pricing?from=changelog", "https://loore.org/pricing?from=changelog"),
+            ("https://loore.org/pricing?from=changelog#levels", "https://loore.org/pricing?from=changelog#levels"),
+            ("/pricing", "https://loore.org/pricing"),
+            ("/pricing#levels", "https://loore.org/pricing#levels"),
+            ("/pricing?from=changelog", "https://loore.org/pricing?from=changelog"),
+            ("/pricing?from=changelog#levels", "https://loore.org/pricing?from=changelog#levels"),
+        ]
+        for (link, address) in cases {
+            let route = AppRoute.parse(link, environment: env)
+            XCTAssertEqual(route, .browserPage(URL(string: address)!), link)
+            XCTAssertEqual(route?.outsideURL?.absoluteString, address, "the sheet it was tapped in stays: \(link)")
+            XCTAssertNil(route?.preferredTab, link)
+        }
+        XCTAssertEqual(AppRoute.parse("/pricing", environment: .staging)?.outsideURL?.absoluteString,
+                       "https://staging.loore.org/pricing")
+        // As on the web, an unknown address below it is Home.
+        XCTAssertEqual(AppRoute.parse("/pricing/other", environment: env), .home)
+        // A page inside the app closes the sheet first; other sites do not.
+        XCTAssertNil(AppRoute.parse("/vision#find-your-people", environment: env)?.outsideURL)
+        XCTAssertNotNil(AppRoute.parse("https://example.com", environment: env)?.outsideURL)
+    }
+
+    /// The browser gets the page and the app stays where it is: no page or
+    /// sheet inside it, no other tab.
+    @MainActor
+    func testOpeningThePricingPageLeavesTheAppWhereItIs() {
+        let router = Router()
+        var opened: [String] = []
+        router.openInBrowser = { opened.append($0.absoluteString) }
+        router.selectedTab = .log
+        router.paths[.log] = [.thread(id: 5, awaitLLM: nil)]
+        router.open(.browserPage(URL(string: "https://loore.org/pricing")!), environment: env, commonsAvailable: false)
+        XCTAssertEqual(opened, ["https://loore.org/pricing"])
+        XCTAssertNil(router.presentedWeb)
+        XCTAssertEqual(router.selectedTab, .log)
+        XCTAssertEqual(router.path(for: .log), [.thread(id: 5, awaitLLM: nil)])
+
+        router.open(.webPage(path: "/vision#find-your-people"), environment: env, commonsAvailable: false)
+        XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/vision#find-your-people")
+        XCTAssertEqual(opened.count, 1, "the vision stays a page inside the app")
     }
 
     func testTabs() {
@@ -111,17 +168,17 @@ final class AppRouteTests: XCTestCase {
         XCTAssertEqual(router.presentedWeb?.kind, .authenticated)
     }
 
-    /// The Beta walk of 2026-12-12: the web's sign-in card links "Terms &
-    /// privacy" and the app's had no such link. It opens the public page in
-    /// the sheet the About links use; a "/terms" or "/privacy" link elsewhere
-    /// opens the same page instead of Home.
+    /// The Beta walk of 2026-12-12: the web's sign-in card links the Terms and
+    /// the Privacy Policy and the app's had no such link. The sign-in screen's
+    /// "Terms" and "Privacy" (#440) open the public pages in the sheet the About
+    /// links use; a "/terms" or "/privacy" link elsewhere opens the same page
+    /// instead of Home.
     @MainActor
-    func testTheSignInScreensTermsLinkOpensThePublicPageInTheAboutSheet() {
-        XCTAssertEqual(SignInView.termsLabel, "Terms & privacy")
-        XCTAssertEqual(AppRoute.parse(SignInView.termsPath, environment: env), .webPage(path: "/terms"))
+    func testTheSignInScreensTermsLinksOpenThePublicPagesInTheAboutSheet() {
+        XCTAssertEqual(AppRoute.parse("/terms", environment: env), .webPage(path: "/terms"))
         XCTAssertEqual(AppRoute.parse("/privacy", environment: env), .webPage(path: "/privacy"))
         let router = Router()
-        router.open(.webPage(path: SignInView.termsPath), environment: env, commonsAvailable: false)
+        router.open(.webPage(path: "/terms"), environment: env, commonsAvailable: false)
         XCTAssertEqual(router.presentedWeb?.url.absoluteString, "https://loore.org/terms")
         XCTAssertEqual(router.presentedWeb?.kind, .safari, "the sheet Why Loore, Vision and How To open in")
     }
@@ -224,17 +281,36 @@ final class DesignSystemTests: XCTestCase {
     }
 }
 
+/// `TermsText` is generated from `frontend/src/legal/terms.json` (#440);
+/// `ios/scripts/check_terms_text.py` keeps the two identical.
 final class TermsTextTests: XCTestCase {
     func testStructure() {
         let sections = TermsText.blocks.compactMap { block -> String? in
             if case .sectionTitle(let t) = block { return t }
             return nil
         }
-        XCTAssertEqual(sections.count, 10)
-        XCTAssertEqual(sections.first, "1. What Loore Is")
-        XCTAssertEqual(sections.last, "10. Contact")
-        XCTAssertEqual(TermsText.version, "2.0")
-        XCTAssertTrue(TermsText.blocks.contains(.footnote("*Terms Version: 2.0 — Last updated: February 9, 2026*")))
+        XCTAssertEqual(TermsText.blocks.first, .title("Terms of Service"))
+        // "What Loore is for" (Peter, 2026-11-20) comes before section 1,
+        // unnumbered; the numbered sections follow it.
+        XCTAssertEqual(sections.first, "What Loore is for")
+        let numbered = Array(sections.dropFirst())
+        XCTAssertEqual(numbered.first, "1. Who runs Loore")
+        XCTAssertEqual(numbered.last, "\(numbered.count). Contact")
+        XCTAssertEqual(TermsText.version, "3.0")
+        XCTAssertTrue(TermsText.blocks.contains { block in
+            if case .footnote(let t) = block { return t.contains("Terms version 3.0") }
+            return false
+        })
+        XCTAssertTrue(TermsText.acceptNote.contains("I Agree"))
+        XCTAssertTrue(TermsText.acceptNote.contains("[Privacy Policy](https://loore.org/privacy)"))
+    }
+
+    /// The Beta terms (#440) drop the alpha disclaimer and "no refunds".
+    func testNoAlphaDisclaimer() {
+        let all = TermsText.blocks.map { "\($0)" }.joined(separator: "\n")
+        XCTAssertFalse(all.localizedCaseInsensitiveContains("alpha software"))
+        XCTAssertFalse(all.localizedCaseInsensitiveContains("no refunds"))
+        XCTAssertTrue(all.contains("Beta"))
     }
 
     /// Account deletion (#269): the web's sentence, Peter's text of
@@ -268,6 +344,56 @@ final class TermsTextTests: XCTestCase {
                 XCTAssertFalse(String(parsed.map { String($0.characters) } ?? "").contains("**"), "unbalanced bold in: \(text)")
             }
         }
+    }
+}
+
+/// "I Agree" sends the version the screen showed (#440). The server records only
+/// the current one; an older build gets 409 `terms_version_mismatch` and is asked
+/// to update, while export, deletion and sign-out stay on the screen.
+@MainActor
+final class TermsAcceptTests: StubbedAppTestCase {
+    /// The stub user, with Terms that are out of date.
+    private func useUserWithOldTerms() throws {
+        let json = Self.userJSON.replacingOccurrences(
+            of: #""terms_up_to_date":true"#, with: #""terms_up_to_date":false"#)
+        app.useForTesting(api: makeStubbedClient(environment: .local), user: try decode(CurrentUser.self, json))
+        XCTAssertEqual(app.user?.termsUpToDate, false)
+    }
+
+    func testAcceptingSendsTheBundledVersion() async throws {
+        StubURLProtocol.install { _ in
+            .json(200, #"{"message":"Terms accepted","accepted_terms_version":"3.0"}"#)
+        }
+        try useUserWithOldTerms()
+        try await app.acceptTerms()
+        let request = try XCTUnwrap(StubURLProtocol.requests.first {
+            $0.httpMethod == "POST" && $0.url?.path == "/api/terms/accept"
+        })
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(sent["version"] as? String, TermsText.version)
+        XCTAssertEqual(app.user?.termsUpToDate, true)
+    }
+
+    func testNewerTermsOnTheServerAreNotAcceptedHere() async throws {
+        StubURLProtocol.install { _ in
+            .json(409, #"{"error":"terms_version_mismatch","current_version":"3.1","message":"x"}"#)
+        }
+        try useUserWithOldTerms()
+        do {
+            try await app.acceptTerms()
+            XCTFail("a 409 must not accept")
+        } catch {
+            XCTAssertTrue(TermsAcceptance.isOutdated(error))
+        }
+        XCTAssertEqual(app.user?.termsUpToDate, false)
+        XCTAssertTrue(TermsAcceptance.outdatedMessage.contains("Update Loore"))
+        XCTAssertTrue(TermsAcceptance.outdatedMessage.contains("sign out"))
+    }
+
+    func testOtherFailuresAreNotMistakenForOutdatedTerms() {
+        XCTAssertFalse(TermsAcceptance.isOutdated(APIError.server(status: 409, body: ServerErrorBody(error: "other"))))
+        XCTAssertFalse(TermsAcceptance.isOutdated(APIError.server(status: 500, body: nil)))
+        XCTAssertFalse(TermsAcceptance.isOutdated(APIError.transport(code: -1009, description: "offline")))
     }
 }
 

@@ -495,6 +495,7 @@ private fun ReplyActions(
     if (model.readActions()) {
         val readLoading by model.readLoading.collectAsState()
         val readModel by model.readModel.collectAsState()
+        val user by models.app.user.collectAsState()
         Row(Modifier.padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             LooreButton(
                 model.readLabel, model::gleanHere, kind = ButtonKind.PRIMARY, enabled = !readLoading,
@@ -504,9 +505,10 @@ private fun ReplyActions(
                 catalog = models.modelCatalog,
                 nodeId = model.gleanTarget,
                 selected = readModel,
-                onSuggested = { model.readModel.value = it },
-                onPick = { model.readModel.value = it },
+                onSuggested = model::readModelSuggested,
+                onPick = model::readModelPicked,
                 purpose = org.loore.core.feature.ModelPurpose.READ,
+                refreshKey = user?.profileBothProviders to user?.profileProvider,
             )
         }
     }
