@@ -175,14 +175,28 @@ private struct NotificationItemView: View {
             }
             ItemButtons {
                 Button("Later") { mark("skip") }.buttonStyle(UpdatesButtonStyle())
-                if let link = notification.link, !link.isEmpty {
-                    Button("Take a look") { takeALook(link) }.buttonStyle(UpdatesButtonStyle())
-                        .accessibilityIdentifier("updates.takeALook")
+                if notification.lookFirst {
+                    gotIt(accent: false)
+                    look(accent: true)
+                } else {
+                    look(accent: false)
+                    gotIt(accent: true)
                 }
-                Button("Got it") { mark("read") }.buttonStyle(UpdatesButtonStyle(accent: true))
-                    .accessibilityIdentifier("updates.gotIt")
             }
         }
+    }
+
+    @ViewBuilder
+    private func look(accent: Bool) -> some View {
+        if let link = notification.link, !link.isEmpty {
+            Button("Take a look") { takeALook(link) }.buttonStyle(UpdatesButtonStyle(accent: accent))
+                .accessibilityIdentifier("updates.takeALook")
+        }
+    }
+
+    private func gotIt(accent: Bool) -> some View {
+        Button("Got it") { mark("read") }.buttonStyle(UpdatesButtonStyle(accent: accent))
+            .accessibilityIdentifier("updates.gotIt")
     }
 
     private func mark(_ action: String) {

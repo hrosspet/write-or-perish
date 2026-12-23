@@ -270,6 +270,16 @@ final class ErrandTests: StubbedAppTestCase {
         XCTAssertEqual(APIPath.errand(7, "send"), "/api/errands/7/send")
     }
 
+    func testLookingIsTheMainButtonOfItsNoticeOnly() throws {
+        func notice(_ type: String, _ link: String) throws -> UpdateNotification {
+            try JSONDecoder().decode(UpdateNotification.self, from: Data(
+                #"{"id": 1, "type": "\#(type)", "title": "Your errand is back", "link": \#(link)}"#.utf8))
+        }
+        XCTAssertTrue(try notice("errand", #""/node/235""#).lookFirst)
+        XCTAssertFalse(try notice("errand", "null").lookFirst)
+        XCTAssertFalse(try notice("profile_ready", #""/profile""#).lookFirst)
+    }
+
     func testOtherPlacesThatNameWhatAnErrandBrought() {
         XCTAssertEqual(ForeignTextKind(rawString: "errand"), .errand)
         XCTAssertEqual(ToolApprovalGroup.reason([.errand]),

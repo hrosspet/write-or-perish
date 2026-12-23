@@ -439,15 +439,18 @@ private struct ErrandAway: View {
         let now = ErrandText.now(errand)
         ErrandTitle("On its way")
         ErrandLead("It takes some minutes, up to half an hour. You can close this page. What comes back will stand in your session.")
-        ErrandTrail(steps: ErrandText.trail(errand), now: now).padding(.top, 16)
+        // Above the trail, which grows: here it stays where it is under the finger. Once there
+        // is nothing left to stop, its room stays, so that the trail doesn't jump.
+        let stops = ErrandText.canStop(errand)
+        Button("Stop") { Task { _ = await model.stop() } }
+            .buttonStyle(.errand)
+            .disabled(model.press.busy || !stops)
+            .opacity(stops ? 1 : 0)
+            .accessibilityHidden(!stops)
+            .accessibilityIdentifier("errand.stop")
+            .padding(.top, 22)
+        ErrandTrail(steps: ErrandText.trail(errand), now: now).padding(.top, 22)
             .onChange(of: now) { _, line in UIAccessibility.post(notification: .announcement, argument: line) }
-        if ErrandText.canStop(errand) {
-            Button("Stop") { Task { _ = await model.stop() } }
-                .buttonStyle(.errand)
-                .disabled(model.press.busy)
-                .accessibilityIdentifier("errand.stop")
-                .padding(.top, 22)
-        }
         SentNote(errand: errand)
     }
 }

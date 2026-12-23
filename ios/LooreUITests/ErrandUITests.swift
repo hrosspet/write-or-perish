@@ -336,6 +336,8 @@ final class ErrandUITests: XCTestCase {
         press("errand.send")
         page("On its way")
         XCTAssertTrue(app.buttons["errand.page"].firstMatch.waitForExistence(timeout: 40))
+        // Above the trail, which grows below it.
+        XCTAssertLessThan(element("errand.stop").frame.maxY, app.buttons["errand.page"].firstMatch.frame.minY)
         press("errand.stop")
         page("Stopped")
         pictures("stopped")
@@ -395,6 +397,8 @@ final class ErrandUITests: XCTestCase {
         try launch("/", updates: true)
         XCTAssertTrue(app.staticTexts["Your errand is back"].waitForExistence(timeout: 20))
         snapshot("home-line")
+        // The link is what this notice is for: its button is the last one.
+        XCTAssertGreaterThan(app.buttons["Take a look"].frame.minX, app.buttons["Got it"].frame.maxX)
         app.buttons["Take a look"].tap()
         XCTAssertTrue(element("errand.meaning").waitForExistence(timeout: 20))
     }
