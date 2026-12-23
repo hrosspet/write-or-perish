@@ -312,6 +312,7 @@ private struct CallStateText: View {
 private struct CallRing<Icon: View>: View {
     var name: String
     var isQuiet = false
+    var width: CGFloat = 96
     @ViewBuilder var icon: () -> Icon
 
     var body: some View {
@@ -330,7 +331,7 @@ private struct CallRing<Icon: View>: View {
         }
         // Three stand side by side at every text size.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .frame(width: 96)
+        .frame(width: width)
         .contentShape(Rectangle())
     }
 }
@@ -372,8 +373,9 @@ private struct CallStartButtons: View {
                 : call.asksForMicrophone ? "Starting. Your iPhone asks for the microphone." : "Starting", isWord: false)
                 .accessibilityIdentifier("call.starting")
             Button { call.start() } label: {
-                CallRing(name: "Start the call") { Circle().fill(LooreColor.accent).frame(width: 16, height: 16) }
-                    .frame(width: 140)
+                CallRing(name: "Start the call", width: 200) {
+                    Circle().fill(LooreColor.accent).frame(width: 16, height: 16)
+                }
             }
             .buttonStyle(CallRingStyle())
             .disabled(isStarting)
