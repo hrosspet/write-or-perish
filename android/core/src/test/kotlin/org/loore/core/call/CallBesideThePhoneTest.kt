@@ -11,7 +11,9 @@ import org.loore.core.json.LooreJson
 import org.loore.core.json.string
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * The call beside the rest of the phone (the iPhone's `CallControllerTests`): a call
@@ -36,8 +38,10 @@ class CallBesideThePhoneTest {
         }
 
         override fun send(message: String) {
-            if (LooreJson.parseObject(message).string("type") != "input_audio_buffer.commit") return
-            network.items += 1
+            val type = LooreJson.parseObject(message).string("type")
+            if (type == "input_audio_buffer.append") network.sent += 1
+            if (type != "input_audio_buffer.commit") return
+            if (isFirstWordKnown) isFirstWordKnown = false else network.items += 1
             val item = "item${network.items}"
             val text = network.sentences.removeFirstOrNull().orEmpty()
             onMessage?.invoke("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
@@ -48,15 +52,61 @@ class CallBesideThePhoneTest {
             }
         }
 
+        /** A word of the sound that still goes on. */
+        fun understand(word: String) {
+            network.items += 1
+            isFirstWordKnown = true
+            onMessage?.invoke(
+                """{"type":"conversation.item.input_audio_transcription.delta","item_id":"item${network.items}","delta":"$word"}""",
+            )
+        }
+
+        private var isFirstWordKnown = false
         override fun close() {
             isOpen = false
         }
+    }
+
+    /** Loore's voice, without a sound. */
+    private class Player : CallVoicePlaying {
+        override var onSounding: ((Int) -> Unit)? = null
+        override var onHeard: ((Int, Int) -> Unit)? = null
+        override var isSounding = false
+        val done = ArrayList<String>()
+        override fun load(replyId: Int, index: Int, url: String) = Unit
+        override fun begin(replyId: Int) {
+            isSounding = true
+            onSounding?.invoke(replyId)
+        }
+
+        override fun quieter() {
+            done += "quieter"
+        }
+
+        override fun hold() {
+            done += "hold"
+        }
+
+        override fun louder() {
+            done += "louder"
+        }
+
+        override fun silence() {
+            isSounding = false
+            done += "silence"
+        }
+
+        override fun position() = if (isSounding) CallPosition(0, 0.3) else null
+        override fun latest(count: Int) = FloatArray(0)
+        override fun close() = Unit
     }
 
     private inner class Network : CallController.Net {
         var isOnline = true
         val sentences = ArrayDeque(listOf(SAID))
         var items = 0
+        var sent = 0 // frames of sound
+        lateinit var socket: Socket
         private var nodes = 10
 
         /** What reached the server: path and words. */
@@ -94,7 +144,7 @@ class CallBesideThePhoneTest {
             return CallStream {}
         }
 
-        override fun socket(url: String, secret: String): CallSocket = Socket(this)
+        override fun socket(url: String, secret: String): CallSocket = Socket(this).also { socket = it }
         override fun loadSound(url: String, done: (CallLoaded) -> Unit) = done(CallLoaded.Samples(FloatArray(48_000) { 0.1f }))
         override val isQuiet = true
         override var onQuiet: (() -> Unit)? = null
@@ -261,6 +311,55 @@ class CallBesideThePhoneTest {
         assertNotNull(screen.held)
         assertEquals(CallScreenState.Phase.LIVE, screen.phase)
         assertTrue(call.goOn())
+    }
+
+    // Over Loore's voice
+
+    /**
+     * The web's test of the same: all of a whisper is sent, but Loore goes on at its
+     * level until there is a word, and that stops it.
+     */
+    @Test
+    fun aWhisperOverLooreStopsItByItsFirstWordOnly() {
+        val network = Network()
+        val player = Player()
+        val session = CallSession(
+            time, network, CallRecordingQueue(network, time), player, CallTiming(time) { _, _ -> },
+            CallStart("c", secret = CallSecret("key", "ws://127.0.0.1/t")), onView = {}, onOver = {},
+        )
+        val random = Random(4)
+        fun hear(ms: Double, size: (Double) -> Double) {
+            val count = (ms / CallVoice.FRAME_MS).toInt()
+            repeat(count) { i ->
+                val loud = 9 + 6000 * size(i.toDouble() / count)
+                session.frame(ShortArray(CallVoice.FRAME) { random.nextDouble(-loud, loud).toInt().toShort() })
+                time.pass(CallVoice.FRAME_MS)
+            }
+        }
+        val quiet = { _: Double -> 0.0 }
+        fun syllables(count: Int) = { t: Double -> 0.12 + 0.88 * sin(PI * count * t).pow(2) }
+        hear(500.0, quiet)
+        hear(1500.0, syllables(6)) // a whisper is known while Loore is silent, too
+        hear(1500.0, quiet)
+        val news = network.news!!
+        news(CallStreamNews.Event("text", """{"text":"You could tell her on Sunday."}"""))
+        news(CallStreamNews.Event("part", """{"index":0,"url":"/a.mp3","seconds":9,"text":"You could tell her on Sunday."}"""))
+        hear(1000.0, quiet)
+        assertTrue(player.isSounding)
+
+        val before = network.sent
+        hear(620.0, syllables(3))
+        hear(420.0, quiet)
+        hear(1500.0, syllables(6))
+        hear(100.0, quiet)
+        assertTrue("from its first sound", (network.sent - before) * CallVoice.FRAME_MS > 2500)
+        assertEquals(emptyList<String>(), player.done)
+        assertEquals(0, network.arrived.count { it.first == CallPath.STOP })
+        network.socket.understand("Wait")
+        assertEquals(listOf("silence"), player.done)
+        time.pass(500.0)
+        assertEquals(1, network.arrived.count { it.first == CallPath.STOP })
+        session.drop()
     }
 
     private companion object {

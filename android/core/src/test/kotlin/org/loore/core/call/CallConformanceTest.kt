@@ -224,6 +224,7 @@ class CallConformanceTest {
                 fun text(i: Int) = args.getOrNull(i)?.jsonPrimitive?.contentOrNull ?: ""
                 fun flag(i: Int) = args.getOrNull(i)?.jsonPrimitive?.booleanOrNull ?: true
                 val got: Any? = when (name) {
+                    "asSaid" -> CallWords.asSaid(text(0))
                     "wordsOf" -> CallWords.words(text(0))
                     "hasWords" -> CallWords.hasWords(text(0))
                     "onlyHesitation" -> CallWords.onlyHesitation(text(0))
