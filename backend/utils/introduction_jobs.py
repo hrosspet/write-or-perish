@@ -40,6 +40,7 @@ from backend.models import (
 from backend.utils import intention_matching as matching
 from backend.utils import introductions as pipeline
 from backend.utils import public_people as pool
+from backend.utils.row_locks import lock_accounts, locked
 from backend.utils.timefmt import iso_utc
 
 log = logging.getLogger(__name__)
@@ -294,25 +295,14 @@ def _still_allowed(user_id, looking, model_id):
     return user
 
 
-def lock_accounts(user_ids):
-    """Lock the accounts until the commit, so that a change of their
-    settings is either seen from here on or comes after what is saved.
-    Always in the order of their ids: two people may be saving something
-    about each other. (With key_share: a row that is saved for an account
-    checks that the account exists, which a full lock would make wait.)"""
-    db.session.query(User.id).filter(User.id.in_(set(user_ids))).order_by(
-        User.id).with_for_update(key_share=True).all()
-
-
 def lock_with_people(introduction_id):
     """An introduction read again under its lock, or None. Locked first,
-    in the order of every other place: the person of the archive (public_
-    people.exclude), then the accounts of the two."""
+    in the order of every other place (row_locks): the person of the
+    archive (public_people.exclude), then the accounts of the two. For the
+    work of ``locked``."""
     people = db.session.query(
         Introduction.public_person_id, Introduction.user_id,
         Introduction.other_user_id).filter_by(id=introduction_id).first()
-    # The commit makes what is read after the locks fresh.
-    db.session.commit()
     if people is None:
         return None
     if people[0] is not None:
@@ -449,15 +439,6 @@ def _queued(name, *args):
         return False
 
 
-def _lock_user(user):
-    """One start at a time per account: the account's row, locked until
-    the next commit. The commit here makes what is read after the lock
-    fresh, not what this request read before it."""
-    db.session.commit()
-    db.session.query(User.id).filter(User.id == user.id) \
-        .with_for_update().one()
-
-
 def _refuse(user, looking=False):
     why = looking_refusal(user) if looking else refusal(user)
     if why is not None:
@@ -481,12 +462,18 @@ def _user_for_job(user_id, looking=False):
 # ── The search ──────────────────────────────────────────────────────────
 
 def _settle(search):
-    """Fail *search* when its worker is gone. Returns it."""
+    """Fail *search* when its worker is gone, unless it gives a sign of
+    life at this moment. Returns it."""
     if search is not None and search.state in ACTIVE:
         limit = (SEARCH_QUEUED_TIMEOUT if search.state == "queued"
                  else SEARCH_TIMEOUT)
         if _now() - search.heartbeat_at > limit:
-            _fail_search(search, SEARCH_FAILED)
+            IntroductionSearch.query.filter_by(
+                id=search.id, state=search.state,
+                heartbeat_at=search.heartbeat_at).update(
+                {"state": "failed", "error": SEARCH_FAILED,
+                 "finished_at": _now()}, synchronize_session=False)
+            db.session.commit()
     return search
 
 
@@ -598,11 +585,18 @@ def start_search(user):
     or none can start now."""
     _refuse(user, looking=True)
     latest_search(user.id)   # fail a lost one, before the lock
-    _lock_user(user)
+    search = locked(lambda: _new_search(user))
+    if not _queued("run_search", search.id):
+        _fail_search(search, NOT_QUEUED)
+    return search
+
+
+def _new_search(user):
+    """One start at a time per account: its row is locked."""
+    lock_accounts([user.id])
     if not matching.takes_part(user):
         # Turned off meanwhile. From here to the commit it cannot be: the
         # switch is on the account's row, which is locked.
-        db.session.rollback()
         raise IntroductionError(matching.OFF, 409, matching.OFF_CODE)
     own = matching.own(user)
     blocked = search_blocked(user, latest_search(user.id), own)
@@ -614,9 +608,6 @@ def start_search(user):
         intentions=min(len(own), pipeline.MAX_INTENTIONS),
         people_total=sum(people_count(user)))
     db.session.add(search)
-    db.session.commit()
-    if not _queued("run_search", search.id):
-        _fail_search(search, NOT_QUEUED)
     return search
 
 
@@ -787,6 +778,12 @@ def _digests(said):
 
 
 def _store(search_id, own, people, picks, calls):
+    """``_stored``, with a data key for every introduction."""
+    locked(lambda: _stored(search_id, own, people, picks, calls),
+           new_texts=len(picks))
+
+
+def _stored(search_id, own, people, picks, calls):
     """The chosen introductions, as far as they still stand at this moment
     (matching.Now): both people take part, and all that was read of the
     two is public, word for word. Nobody takes the place of one that does
@@ -853,7 +850,6 @@ def _store(search_id, own, people, picks, calls):
         db.session.add(row)
     search.state, search.found = "done", len(made)
     search.finished_at = search.heartbeat_at = _now()
-    db.session.commit()
 
 
 # ── One introduction ────────────────────────────────────────────────────
@@ -940,8 +936,7 @@ def _usable(row):
 def usable(user, introduction_id):
     """``_usable`` for a request of the user's that makes a copy.
     Commits."""
-    _usable(with_archive(user, introduction_id, lock=True))
-    db.session.commit()
+    locked(lambda: _usable(with_archive(user, introduction_id, lock=True)))
 
 
 def _keep_held(row, held, export_id):
@@ -1047,20 +1042,34 @@ def save_message(row, message, for_them):
     row.message_state, row.message_error = "ready", None
 
 
+def change(user, introduction_id, how, archive=True):
+    """how(row) on *user*'s introduction (with somebody of the archive,
+    unless *archive* is false), locked and committed. Returns it."""
+    def work():
+        row = (with_archive if archive else own_introduction)(
+            user, introduction_id, lock=True)
+        how(row)
+        return row
+    return locked(work)
+
+
 def start_message(user, introduction_id):
     """Ask for a draft of the first message, in the background. A draft
     already under way is the answer to a second press."""
     _refuse(user)
-    row = with_archive(user, introduction_id, lock=True)
-    _own_text(row)
-    if row.message_state == "drafting" and not _message_stale(row):
-        db.session.rollback()
-        return with_archive(user, introduction_id)
-    row.message_state, row.message_error = "drafting", None
-    row.message_started_at = _now()
-    db.session.commit()
-    if not _queued("draft_message", row.id,
-                   row.message_started_at.isoformat()):
+    started = []
+
+    def start(row):
+        started.clear()
+        _own_text(row)
+        if row.message_state == "drafting" and not _message_stale(row):
+            return
+        row.message_state, row.message_error = "drafting", None
+        row.message_started_at = _now()
+        started.append(True)
+    row = change(user, introduction_id, start)
+    if started and not _queued("draft_message", row.id,
+                               row.message_started_at.isoformat()):
         row.message_state, row.message_error = "failed", NOT_QUEUED
         db.session.commit()
     return row
@@ -1091,11 +1100,11 @@ def run_message(introduction_id, run):
     """The task's work. It reads the introduction, the other person's
     posts and the user's published intention, nothing else of the user's.
     Returns a short status."""
-    row = _message_run(introduction_id, run)
-    user_id = row.user_id
+    def read():
+        row = _message_run(introduction_id, run)
+        return row.user_id, _usable(row), _own_text(row)
     try:
-        content, own_text = _usable(row), _own_text(row)
-        db.session.commit()
+        user_id, content, own_text = locked(read)
         user = _user_for_job(user_id)
         calls = Calls(user, COST_MESSAGE, f"introduction:{introduction_id}",
                       lambda: _message_run(introduction_id, run))
@@ -1106,16 +1115,18 @@ def run_message(introduction_id, run):
                 [p["text"] for p in content["posts"]], calls))
         finally:
             calls.log_costs()
-        calls.allowed_to_store()
+
+        def store():
+            calls.allowed_to_store()
+            save_message(_message_run(introduction_id, run),
+                         text["message"][:MAX_MESSAGE_CHARS],
+                         text["for_them"][:MAX_MESSAGE_CHARS])
+        locked(store)
     except (IntroductionError, pipeline.AnswerUnreadable) as e:
         db.session.rollback()
         fail_message(introduction_id, run,
                      getattr(e, "message", MESSAGE_FAILED))
         return "failed"
-    row = _message_run(introduction_id, run)
-    save_message(row, text["message"][:MAX_MESSAGE_CHARS],
-                 text["for_them"][:MAX_MESSAGE_CHARS])
-    db.session.commit()
     return "done"
 
 
@@ -1143,7 +1154,11 @@ def make_page(user, introduction_id, message, for_them, name=None):
     while the page is up. What it shows is stored with it, as the user
     read it. Without a *name* the page keeps the one it has; a new page
     gets the username."""
-    row = with_archive(user, introduction_id, lock=True)
+    return change(user, introduction_id, lambda row: _put_page(
+        user, row, message, for_them, name))
+
+
+def _put_page(user, row, message, for_them, name):
     content = _usable(row)
     name = name or _page_name(row)
     save_message(row, message, for_them)
@@ -1155,8 +1170,6 @@ def make_page(user, introduction_id, message, for_them, name=None):
     if row.page_made_at is None:
         row.page_token = secrets.token_urlsafe(TOKEN_BYTES)
         row.page_made_at = _now()
-    db.session.commit()
-    return row
 
 
 def _page_name(row):
@@ -1215,6 +1228,11 @@ def page_json(row, reader):
 
 
 def answer_page(token, kind, note, reader):
+    """The other person's answer, or None: no such page. Commits."""
+    return locked(lambda: _answer_page(token, kind, note, reader))
+
+
+def _answer_page(token, kind, note, reader):
     """The other person's answer, or None: no such page. Whoever holds the
     link can give it, except the user who made the page. It is given
     once; only "leave me out" may still follow a yes or a no. That takes
@@ -1248,7 +1266,6 @@ def answer_page(token, kind, note, reader):
         set_state(row, "written")
     if kind == "leave_out":
         pool.exclude(row.person, "asked_on_page", row.id)
-    db.session.commit()
     return row
 
 
@@ -1311,7 +1328,6 @@ def overview(user):
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.search_id.desc(), Introduction.position)
             .all())
-    requests.settle(rows)
     asked = requests.for_user(user)
     now = matching.Now(rows)
     rows = requests.without_answered(user, matching.shown(rows, now))

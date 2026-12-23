@@ -159,6 +159,8 @@ TASK_QUEUES = {
     # page can be left.
     "backend.tasks.introductions.draft_message": _I,
     "backend.tasks.introductions.run_search": _B,
+    # Beat: the next request to a person, in its turn.
+    "backend.tasks.introductions.next_requests": _B,
     # Intentions runs, read in windows (#846, A.167; the admin's Infer
     # intentions and the letter screen's step 5): the task that renders
     # and sends the windows of one run, and the beat that moves runs on.

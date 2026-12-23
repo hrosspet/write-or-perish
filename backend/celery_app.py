@@ -282,6 +282,14 @@ celery.conf.update(
             'task': 'backend.tasks.letter_drafts.poll_letter_drafts',
             'schedule': 60.0,  # every minute
         },
+        # Introductions (INTRODUCTIONS_V1): a person gets one request at a
+        # time. The next one's turn, when the one before ended without an
+        # answer; an answer hands it over at once. Returns at once while
+        # the switch is off; one query when nobody waits.
+        'hand-over-next-introduction-requests': {
+            'task': 'backend.tasks.introductions.next_requests',
+            'schedule': 600.0,  # every 10 minutes
+        },
         # Intentions runs (A.167: the admin's Infer intentions and the
         # letter screen's step 5): collects their window batches, sends
         # the merge, collects it and saves the list. Not behind COHORT_V1;

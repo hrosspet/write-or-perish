@@ -1,7 +1,9 @@
-"""Introductions (INTRODUCTIONS_V1): the two background jobs. The work is
-in utils/introduction_jobs.py; here is only what a task adds: the app
-context, and a job that broke shown as failed at once (one whose worker
-was killed is failed later, when it is next read).
+"""Introductions (INTRODUCTIONS_V1): the background jobs. The work of the
+two that ask a model is in utils/introduction_jobs.py, of the one that
+hands over the next request in utils/introduction_requests.py; here is
+only what a task adds: the app context, and a job that broke shown as
+failed at once (one whose worker was killed is failed later, when it is
+next read).
 
 A job whose row is no longer its own (failed as stale, replaced by the
 person's own text, hidden by "Delete all my content") saves nothing.
@@ -40,3 +42,12 @@ def run_search(search_id):
 def draft_message(introduction_id, run):
     return _run(jobs.run_message, jobs.fail_message, "message",
                 introduction_id, run)
+
+
+@celery.task(name="backend.tasks.introductions.next_requests")
+def next_requests():
+    """Beat: whoever waits behind a request that ended without an answer
+    gets their turn (introduction_requests.move_on)."""
+    from backend.utils import introduction_requests as requests
+    with flask_app.app_context():
+        return requests.move_on()

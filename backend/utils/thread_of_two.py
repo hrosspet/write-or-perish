@@ -269,8 +269,8 @@ def open_thread_of_two(first, second, first_text, second_text):
            for t in (first_text, second_text)):
         raise CannotOpen("a text quotes an entry")
     # Both rows, in one order: two calls at once make one thread. (With
-    # key_share, as introduction_jobs.lock_accounts: a full lock would wait
-    # for whoever is saving a row for one of the two.)
+    # key_share, as row_locks.lock_accounts: a full lock would wait for
+    # whoever is saving a row for one of the two.)
     people = {u.id: u for u in User.query.filter(
         User.id.in_([first.id, second.id])).order_by(
         User.id).with_for_update(key_share=True).populate_existing()}

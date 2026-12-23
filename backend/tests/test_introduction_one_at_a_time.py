@@ -1,4 +1,4 @@
-"""One request at a time (utils/introduction_requests.give_next): a person
+"""One request at a time (utils/introduction_requests._hand_over): a person
 who has a request to answer gets the next one afterwards, and only then its
 two weeks begin. The people of test_introduction_requests, and two more who
 want to meet Daniel."""
@@ -63,6 +63,7 @@ def otto(two):  # noqa: F811
 def _with_daniel(two):  # noqa: F811
     """The people whose request Daniel can read on his page. He is told of
     no more than one."""
+    requests.move_on()
     page = two.page("daniel")["requests"]
     assert len([n for n in two.notices("daniel")
                 if n["type"] == requests.REQUEST]) <= 1
@@ -152,6 +153,7 @@ def test_he_never_comes_back_and_nobody_waits_for_ever(two, vera, otto):  # noqa
     _days(two.row, 30)
     _days(vera.row, 29)
     _days(otto.row, 28)
+    requests.move_on()
     assert otto.reads()["state"] == "asked"
     assert vera.reads()["state"] == "over"
     row = _db.session.get(Introduction, otto.row.id)
@@ -290,14 +292,15 @@ def test_after_an_old_silence_the_one_before_is_deleted(two, vera, otto):  # noq
 
 def test_nobody_looked_when_the_one_before_was_taken_back(two, vera, otto):  # noqa: F811,E501
     """Ines empties her contact, which takes her request back without a
-    word to Daniel's account. Three days later somebody looks: Otto's time
-    has run since that day, not since Vera's was over."""
+    word to Daniel's account. The job doesn't run for three days: Otto's
+    time has run since that day, not since Vera's was over."""
     _silent_once(two, vera)
     two.ask()
     otto.call("POST", "/ask")
     _pass(10)
     two.card("ines", contact="")
     _pass(3)
+    requests.move_on()
     assert otto.reads()["state"] == "asked"
     assert timedelta(days=10, hours=23) < _left(otto) < timedelta(days=11)
 
@@ -331,12 +334,16 @@ def test_a_pause_does_not_use_up_the_line(two, vera, otto, what):  # noqa: F811
     try:
         _switch(two, what, False)
         # He opens Home: Ines's request is still the one that is with him.
+        requests.move_on()
         assert two.notices("daniel") == []
         assert _reached() == 1
-        # And the line moves on in its two weeks, one at a time.
+        # And the line moves on in its two weeks, one at a time. (With the
+        # feature off the job does nothing: it counts back afterwards.)
         _pass(15)
-        assert two.notices("daniel") == [] and two.notices("daniel") == []
-        assert _reached() == 2
+        requests.move_on()
+        requests.move_on()
+        assert two.notices("daniel") == []
+        assert _reached() == (1 if what == "feature" else 2)
     finally:
         _switch(two, what, True)
     assert _with_daniel(two) == ["vera"]
@@ -432,3 +439,47 @@ def test_he_asks_for_the_one_who_hid_him(two, vera):  # noqa: F811
                                           json={"kind": "no"})
     assert _own(two, own, "POST", "/ask")["state"] == "asked"
     assert two.page("ines")["requests"] == []
+
+
+# ── A page only reads; the job hands over ───────────────────────────────
+
+def test_a_page_that_is_opened_moves_nothing(two, vera):  # noqa: F811
+    two.ask()
+    vera.call("POST", "/ask")
+    _pass(15)
+    for _ in range(2):
+        assert two.page("daniel")["requests"] == []
+        assert two.notices("daniel") == []
+        assert vera.reads()["state"] == "asked"
+    assert _reached() == 1
+    assert requests.move_on() == 1
+    assert _reached() == 2 and _with_daniel(two) == ["vera"]
+    assert requests.move_on() == 0
+
+
+def test_trouble_with_one_person_does_not_stop_the_job(  # noqa: F811
+        two, vera, monkeypatch):
+    """Two lines: behind Ines's request to Daniel, and one to somebody
+    else that can't be read."""
+    two.ask()
+    vera.call("POST", "/ask")
+    _pass(15)
+    zoe = _ann(two.app, "zoe")
+    row = Introduction(
+        user_id=two.ines.id, other_user_id=zoe.id,
+        search_id=two.row.search_id, own_share_id=two.cafe.id,
+        other_share_id=two.hut.id, state="asked", asked_at=requests._now())
+    _db.session.add(row)
+    _db.session.commit()
+    give, seen = requests.give_next, []
+
+    def one(user_id):
+        seen.append(user_id)
+        if len(seen) == 1:
+            raise RuntimeError("not this one")
+        give(user_id)
+    monkeypatch.setattr(requests, "give_next", one)
+    assert requests.move_on() == 2
+    assert seen == sorted([two.daniel.id, zoe.id])
+    monkeypatch.undo()
+    assert requests.move_on() >= 1

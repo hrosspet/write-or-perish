@@ -121,12 +121,20 @@ def attach(user, introduction_id):
     the copy (``forget``)."""
     from backend.utils import introduction_requests as requests
     from backend.utils import introduction_jobs as jobs
-    from backend.utils.document_reference import compose
-    from backend.utils.hidden_rows import reclaim_external_items
+    from backend.utils.row_locks import locked
     found = requests.one(user, introduction_id)
     if "yours" in found and found["yours"].get("posts") is not None:
         # The lookup may take seconds: not under the locks below.
         jobs.usable(user, introduction_id)
+    return {"id": locked(lambda: _attach(user, introduction_id),
+                         new_texts=1).id}
+
+
+def _attach(user, introduction_id):
+    from backend.utils import introduction_requests as requests
+    from backend.utils import introduction_jobs as jobs
+    from backend.utils.document_reference import compose
+    from backend.utils.hidden_rows import reclaim_external_items
     row = jobs.lock_with_people(introduction_id)
     if row is not None and row.content and row.public_person_id is not None:
         jobs._usable(row)   # a newer export since: usually nothing to do
@@ -147,8 +155,7 @@ def attach(user, introduction_id):
         db.session.add(item)
     if item.content is None or item.edited_at is None:
         item.set_content(text)
-    db.session.commit()
-    return {"id": item.id}
+    return item
 
 
 def _copies(introduction_ids):

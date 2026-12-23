@@ -4801,7 +4801,7 @@ class Introduction(db.Model):
     # me" on their own introduction: they don't know that they were asked.
     asked_at = db.Column(db.DateTime, nullable=True)
     # When the request reached the other person. NULL while it waits: they
-    # get one at a time (introduction_requests.give_next).
+    # get one at a time (introduction_requests._hand_over).
     reached_at = db.Column(db.DateTime, nullable=True)
     contact = db.Column(db.Text, nullable=True)
     other_contact = db.Column(db.Text, nullable=True)

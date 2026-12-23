@@ -175,7 +175,6 @@ def start_search():
 @_error_answers
 def get_introduction(introduction_id):
     """For either of the two: whoever searched, and whom they asked."""
-    requests.give_next(current_user.id)
     return jsonify({**requests.one(current_user, introduction_id),
                     "card": requests.card_json(current_user),
                     "sender": jobs.sender_of(current_user)})
@@ -198,9 +197,10 @@ def patch_introduction(introduction_id):
         row = requests.mark(current_user, introduction_id, state, reason,
                             note)
     else:
-        row = jobs.own_introduction(current_user, introduction_id, lock=True)
-        jobs.set_state(row, state, reason, note)
-        db.session.commit()
+        row = jobs.change(
+            current_user, introduction_id,
+            lambda r: jobs.set_state(r, state, reason, note),
+            archive=False)
     return jsonify(jobs.introduction_json(row))
 
 
@@ -252,10 +252,9 @@ def draft_message(introduction_id):
 @_error_answers
 def put_message(introduction_id):
     message, for_them = _message_texts(_body())
-    row = jobs.with_archive(current_user, introduction_id, lock=True)
-    jobs.save_message(row, message, for_them)
-    db.session.commit()
-    return jsonify(jobs.introduction_json(row))
+    return jsonify(jobs.introduction_json(jobs.change(
+        current_user, introduction_id,
+        lambda row: jobs.save_message(row, message, for_them))))
 
 
 @introductions_bp.route("/<int:introduction_id>/page", methods=["POST"])
@@ -273,10 +272,8 @@ def make_page(introduction_id):
 @introductions_bp.route("/<int:introduction_id>/page", methods=["DELETE"])
 @_error_answers
 def remove_page(introduction_id):
-    row = jobs.with_archive(current_user, introduction_id, lock=True)
-    jobs.take_page_down(row)
-    db.session.commit()
-    return jsonify(jobs.introduction_json(row))
+    return jsonify(jobs.introduction_json(jobs.change(
+        current_user, introduction_id, jobs.take_page_down)))
 
 
 # ── The person written to ───────────────────────────────────────────────

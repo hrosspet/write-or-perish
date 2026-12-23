@@ -30,7 +30,9 @@ and its text is shown to neither. After a yes it stays: both have read it.
 
 A person gets one request at a time (``_hand_over``): the next one waits
 until they have answered, or until the time for it is over, and its own
-time begins on the day it reaches them. Whoever asks reads this rule before
+time begins on the day it reaches them. An answer hands over the next one
+at once; what ends without one is found by a job (``move_on``). A page that
+is opened only reads. Whoever asks reads this rule before
 and after; that theirs waits at this moment is not said, because it would
 tell that somebody else has written to that person. It holds while the
 person takes no part for a while, too (``_with_them``). When one of the two
@@ -58,6 +60,7 @@ from backend.models import (
 )
 from backend.utils import intention_matching as matching
 from backend.utils import introductions as pipeline
+from backend.utils.row_locks import lock_accounts, locked
 from backend.utils.timefmt import iso_utc
 
 log = logging.getLogger(__name__)
@@ -141,9 +144,11 @@ def save_card(user, card):
     one takes that back, because a yes would hand over a contact the
     person has removed. What was asked for without a contact, to meet in a
     thread, is left alone. Commits."""
+    locked(lambda: _save_card(user, card), new_texts=1)
+
+
+def _save_card(user, card):
     from backend.utils.hidden_rows import drop_hidden_introduction_card
-    from backend.utils.introduction_jobs import lock_accounts
-    db.session.commit()
     lock_accounts([user.id])
     row = IntroductionCard.query.filter_by(user_id=user.id).first()
     if row is None:
@@ -161,7 +166,6 @@ def save_card(user, card):
         asked.set_text("contact", card["contact"])
         if not card["contact"] and outcome(asked) == "asked":
             _take_back(asked)
-    db.session.commit()
 
 
 # ── Where an introduction stands ────────────────────────────────────────
@@ -360,7 +364,6 @@ def for_user(user):
     answer, and whom they said yes to. What they said no to is gone from
     here; its own address shows it until the time is over, so that they
     can change their mind."""
-    give_next(user.id)
     rows = _asked_of(user).order_by(Introduction.asked_at.desc()).all()
     now = matching.Now(rows)
     return [side for side in (other_side(r, now) for r in rows)
@@ -429,9 +432,9 @@ def _hand_over(user_id, look_back=False):
     The caller has locked their account, and commits.
 
     The two weeks of the next one begin now: something ended the one
-    before at this moment. *look_back*: nothing did, a page is opened. Then
-    they began on the day the one before ended (``_free_since``), or
-    somebody who never comes back would keep the next one waiting."""
+    before at this moment. *look_back*: nothing did, the job looks. Then
+    they began on the day the one before ended (``_free_since``), however
+    long the job didn't run."""
     rows = _unanswered(user_id).populate_existing().with_for_update(
         of=Introduction).all()
     now = matching.Now(rows)
@@ -458,39 +461,57 @@ def _hand_over(user_id, look_back=False):
 
 
 def give_next(user_id):
-    """The same for a page that is opened. Commits when somebody waits."""
-    from backend.utils.introduction_jobs import lock_accounts
-    if not db.session.query(_unanswered(user_id).filter(
-            Introduction.reached_at.is_(None)).order_by(None).exists()
-            ).scalar():
+    """The same without an answer: the one before ran out, or can't be
+    read any more. The account is locked only when there is something to
+    hand over. Commits then."""
+    rows = _unanswered(user_id).all()
+    now = matching.Now(rows)
+    if not any(_waits(r) for r in rows) or any(
+            not _waits(r) and _with_them(r, now) for r in rows):
         return
-    db.session.commit()
-    lock_accounts([user_id])
-    _hand_over(user_id, look_back=True)
-    db.session.commit()
+
+    def work():
+        lock_accounts([user_id])
+        _hand_over(user_id, look_back=True)
+    locked(work)
 
 
-def settle(rows):
-    """For whoever asked: what of *rows* waits behind a request whose time
-    is over moves on, also when the other person never comes back."""
-    for user_id in sorted({r.other_user_id for r in rows if _waits(r)}):
-        give_next(user_id)
+def move_on():
+    """The job (tasks/introductions): ``give_next`` for everybody somebody
+    waits for. What goes wrong with one of them stops nobody else. Nothing
+    while the feature is off: the line counts back when it is on again."""
+    from backend.utils.introduction_jobs import introductions_on
+    if not introductions_on():
+        return 0
+    waited_for = sorted(i for (i,) in db.session.query(
+        Introduction.other_user_id).filter(
+        Introduction.state == "asked", Introduction.answer.is_(None),
+        Introduction.reached_at.is_(None),
+        Introduction.other_user_id.isnot(None)).distinct())
+    for user_id in waited_for:
+        try:
+            give_next(user_id)
+        except Exception:  # noqa: BLE001 - the others go on
+            db.session.rollback()
+            log.exception("Introductions: the next request for user %s",
+                          user_id)
+    return len(waited_for)
 
 
 # ── Asking ──────────────────────────────────────────────────────────────
 
 def _of_two(user, introduction_id):
     """The asker's introduction with an account, locked with both
-    accounts: the switches and the cards stay as they are read here."""
+    accounts: the switches and the cards stay as they are read here. For
+    the work of ``locked``."""
     from backend.utils import introduction_jobs as jobs
-    row = jobs.own_introduction(user, introduction_id)
+    other = db.session.query(Introduction.other_user_id).filter_by(
+        id=introduction_id, user_id=user.id).scalar()
+    lock_accounts([user.id] + ([other] if other else []))
+    row = jobs.own_introduction(user, introduction_id, lock=True)
     if row.public_person_id is not None:
         raise jobs.IntroductionError(NOT_IN_LOORE, 409, "not_in_loore")
-    # The commit makes what is read after the lock fresh.
-    db.session.commit()
-    jobs.lock_accounts([user.id] + (
-        [row.other_user_id] if row.other_user_id else []))
-    return jobs.own_introduction(user, introduction_id, lock=True)
+    return row
 
 
 def _other_way(row):
@@ -520,6 +541,7 @@ def _refuse_asked(theirs):
             # They want to meet that very person: it needs no turn.
             theirs.reached_at = _now()
             _tell(theirs)
+            # Kept, although their own press is refused.
             db.session.commit()
         raise jobs.IntroductionError(ASKED_YOU, 409, "asked_you")
     if stands == "asked" or theirs.answer is None:
@@ -529,6 +551,10 @@ def _refuse_asked(theirs):
 def ask(user, introduction_id):
     """"Introduce us". A second press is the same request, and so is one
     after it was taken back. Commits."""
+    return locked(lambda: _ask(user, introduction_id))
+
+
+def _ask(user, introduction_id):
     from backend.utils import introduction_jobs as jobs
     row = _of_two(user, introduction_id)
     if row.state == "asked":
@@ -556,7 +582,6 @@ def ask(user, introduction_id):
         _queue(row)
     else:
         row.reached_at = row.reached_at or _now()
-    db.session.commit()
     return row
 
 
@@ -585,6 +610,10 @@ def _take_back(row):
 def withdraw(user, introduction_id):
     """The asker takes it back while there is no yes. A "no" given
     meanwhile stays, unsaid: asked again, the person is not. Commits."""
+    return locked(lambda: _withdraw(user, introduction_id))
+
+
+def _withdraw(user, introduction_id):
     from backend.utils import introduction_jobs as jobs
     row = _of_two(user, introduction_id)
     if outcome(row) != "asked":
@@ -597,7 +626,6 @@ def withdraw(user, introduction_id):
         db.session.delete(row)
     if other is not None:
         _hand_over(other)
-    db.session.commit()
     return row if left else None
 
 
@@ -606,6 +634,10 @@ def mark(user, introduction_id, state, reason=None, note=None):
     ("new"). It is also their answer when the other person has asked:
     after "Not for me" that request is not shown to them, after the undo
     it is, for the time that is left. Commits."""
+    return locked(lambda: _mark(user, introduction_id, state, reason, note))
+
+
+def _mark(user, introduction_id, state, reason, note):
     from backend.utils import introduction_jobs as jobs
     row = _of_two(user, introduction_id)
     if row.state == "asked" or outcome(row) == "over":
@@ -625,19 +657,25 @@ def mark(user, introduction_id, state, reason=None, note=None):
             theirs.reached_at = theirs.reached_at or _now()
             _hand_over(user.id)
     jobs.set_state(row, state, reason, note)
-    db.session.commit()
     return row
 
 
 def answer(user, introduction_id, kind):
     """The other person's yes or no. A no may still become a yes while the
     asker has not been told that it is over; a yes stays. Commits."""
+    from backend.utils.circles import circles_enabled
+    # A yes can open a thread, whose entry has a key of its own.
+    row = locked(lambda: _answer(user, introduction_id, kind),
+                 new_texts=int(kind == "yes" and circles_enabled(user)))
+    return other_side(row, matching.Now([row]))
+
+
+def _answer(user, introduction_id, kind):
     from backend.utils import introduction_jobs as jobs
     asker = _asked_of(user).filter(
         Introduction.id == introduction_id).with_entities(
         Introduction.user_id).scalar()
-    db.session.commit()
-    jobs.lock_accounts([i for i in (user.id, asker) if i is not None])
+    lock_accounts([i for i in (user.id, asker) if i is not None])
     row = _asked_of(user).filter(
         Introduction.id == introduction_id).populate_existing(
         ).with_for_update(of=Introduction).first()
@@ -646,7 +684,7 @@ def answer(user, introduction_id, kind):
         raise jobs.IntroductionError(jobs.GONE, 404, "gone")
     if side["state"] == "met":
         if kind == "yes":
-            return side
+            return row
         raise jobs.IntroductionError(ANSWERED, 409, "answered")
     if kind == "yes":
         _meet(row, user)
@@ -660,8 +698,7 @@ def answer(user, introduction_id, kind):
     _notices_of(user.id, REQUEST, row).filter_by(status="unread").update(
         {"status": "read", "read_at": _now()}, synchronize_session=False)
     _hand_over(user.id)
-    db.session.commit()
-    return other_side(row, matching.Now([row]))
+    return row
 
 
 def _meet(row, user):

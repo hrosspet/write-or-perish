@@ -488,3 +488,68 @@ def test_a_yes_while_the_same_person_writes_something_else(
     finally:
         pg_app.config.update(CIRCLES_V1=False)
     assert out == ["met", "written"], out
+
+
+@pytest.mark.parametrize("reader", [0, 1, 2])
+def test_a_page_opens_while_the_others_accounts_are_changed(
+        pg_app, monkeypatch, reader):
+    """Ann's request to Ben ran out, and Cy's waits behind it. While the
+    accounts of the two others are being changed (the strongest lock there
+    is on a row), each of the three opens every page there is."""
+    from datetime import timedelta
+    from sqlalchemy import text
+    from backend.routes import dashboard
+    from backend.routes.intentions import intentions_bp
+    from backend.routes.introductions import introductions_bp
+    from backend.routes.updates import updates_bp
+    from backend.tests.test_payments_gate import _client
+    monkeypatch.setattr(dashboard, "_terms_up_to_date", lambda user: True)
+    for blueprint, prefix in ((introductions_bp, "/api/introductions"),
+                              (updates_bp, "/api/updates"),
+                              (intentions_bp, "/api/intentions")):
+        pg_app.register_blueprint(blueprint, url_prefix=prefix)
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        first, second = _introduced(ids, search_id)
+        requests.ask(_db.session.get(User, ids[0]), first)
+        Introduction.query.filter_by(id=first).update(
+            {"reached_at": requests._now() - timedelta(days=15)})
+        cy = User(username="cy", approved=True, plan="alpha",
+                  default_ai_usage="chat", preferred_model=MODEL,
+                  public_sharing_enabled=True,
+                  intention_matching_enabled=True)
+        _db.session.add(cy)
+        _db.session.commit()
+        _publish(cy, "What cy wants")
+        third, _ = _introduced((cy.id, ids[1]), search_id)
+        requests.ask(cy, third)
+        # As it was before the job came by.
+        Introduction.query.filter_by(id=third).update({"reached_at": None})
+        _db.session.commit()
+        people = [*ids, cy.id]
+        reads = people.pop(reader)
+        numbers = (first, second, third)
+        _db.session.remove()
+        engine = _db.engine
+    with engine.connect() as holds:
+        holds.execute(text('SELECT id FROM "user" WHERE id IN (:a, :b) '
+                           "FOR UPDATE"), dict(zip("ab", people)))
+        out = []
+
+        def opens():
+            with pg_app.app_context():
+                client = _client(pg_app, _db.session.get(User, reads))
+                for path in ("/api/introductions", "/api/updates",
+                             "/api/intentions",
+                             *(f"/api/introductions/{i}" for i in numbers)):
+                    out.append((path, client.get(path).status_code))
+                _db.session.remove()
+        page = threading.Thread(target=opens, daemon=True)
+        page.start()
+        page.join(20)
+        waits = page.is_alive()
+        holds.rollback()
+        page.join(30)
+    assert not waits, f"it waited after {out}"
+    assert [code for _, code in out[:3]] == [200] * 3 and len(out) == 6, out
+    assert {code for _, code in out[3:]} <= {200, 404}, out
