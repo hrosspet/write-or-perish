@@ -8,6 +8,8 @@ import { useUser } from '../contexts/UserContext';
 import { formatDate } from '../utils/date';
 import QuotesNotPublicDialog from '../components/QuotesNotPublicDialog';
 import { quotesNotPublicError } from '../utils/sharedThread';
+import ShareLook from '../components/ShareLook';
+import WhoGetsIt, { isOut } from '../components/WhoGetsIt';
 
 const SHARE_TYPES = ['need', 'offering', 'insight', 'exploration', 'intention', 'other'];
 
@@ -47,6 +49,11 @@ export default function SharePage() {
   const navigate = useNavigate();
   const [shares, setShares] = useState([]);
   const [loading, setLoading] = useState(true);
+  // SHARE_SUGGEST_V1: Loore can look for something to give, and a draft
+  // can go to people one chooses as well as to everybody (WhoGetsIt).
+  const suggest = !!user?.share_suggest_available;
+  const [givers, setGivers] = useState({});     // what "Who gets it?" offers
+  const [givingId, setGivingId] = useState(null);
 
   // editingId: null | 'new' | share id
   const [editingId, setEditingId] = useState(null);
@@ -67,6 +74,9 @@ export default function SharePage() {
     try {
       const res = await api.get('/share');
       setShares(res.data.shares);
+      setGivers({
+        canPeople: !!res.data.can_give_to_people, canPublish: !!res.data.can_publish,
+      });
     } catch (err) {
       console.error('Failed to load shares:', err);
     }
@@ -147,7 +157,7 @@ export default function SharePage() {
 
   // Defense in depth: the nav link is hidden when the flag is off, but the
   // route may still be reachable directly.
-  if (user && !user.share_v1_enabled) {
+  if (user && !user.share_v1_enabled && !suggest) {
     return (
       <div style={{ padding: '120px 24px', textAlign: 'center' }}>
         <p style={{ color: 'var(--text-muted)', fontFamily: 'var(--sans)', fontSize: '0.9rem' }}>
@@ -218,10 +228,12 @@ export default function SharePage() {
     if (editingId === share.id) {
       return <div key={share.id}>{renderEditForm()}</div>;
     }
-    const dateLabel = share.status === 'published'
+    const dateLabel = share.status === 'circles'
+      ? `shared ${formatDate(share.published_at)}`
+      : share.status === 'published'
       ? `published ${formatDate(share.published_at)}`
       : share.status === 'revoked'
-        ? `revoked ${formatDate(share.revoked_at)}`
+        ? `${suggest ? 'taken back' : 'revoked'} ${formatDate(share.revoked_at)}`
         : formatDate(share.created_at);
     const linksToThread = share.status === 'published' && share.public_node_id;
     return (
@@ -321,6 +333,33 @@ export default function SharePage() {
                 Cancel
               </button>
             </div>
+          ) : suggest ? (
+            <>
+              {(isOut(share) || givingId === share.id) && (
+                <WhoGetsIt share={share} {...givers} onChanged={() => { setGivingId(null); fetchShares(); }} />
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', marginTop: '14px' }}>
+                {!isOut(share) && (
+                  <button
+                    onClick={() => setGivingId(givingId === share.id ? null : share.id)}
+                    aria-expanded={givingId === share.id} style={quietAction}
+                  >
+                    Who gets it?
+                  </button>
+                )}
+                {!isOut(share) && (
+                  <button onClick={() => openEdit(share)} style={quietAction}>Edit</button>
+                )}
+                {share.suggestion_id && (
+                  <Link to={`/share/suggestions/${share.suggestion_id}`} style={quietAction}>
+                    What it was made from
+                  </Link>
+                )}
+                {!isOut(share) && (
+                  <button onClick={() => setConfirmDeleteId(share.id)} style={quietAction}>Delete</button>
+                )}
+              </div>
+            </>
           ) : (
             <div style={{ display: 'flex', gap: '16px' }}>
               {share.status !== 'published' && (
@@ -351,9 +390,10 @@ export default function SharePage() {
   };
 
   const groups = [
+    { title: 'With people you chose', items: shares.filter((s) => s.status === 'circles') },
     { title: 'Published', items: shares.filter((s) => s.status === 'published') },
     { title: 'Drafts', items: shares.filter((s) => s.status === 'draft') },
-    { title: 'Revoked', items: shares.filter((s) => s.status === 'revoked') },
+    { title: suggest ? 'Taken back' : 'Revoked', items: shares.filter((s) => s.status === 'revoked') },
   ];
 
   return (
@@ -391,6 +431,7 @@ export default function SharePage() {
           </button>
         )}
         <div style={{ flex: 1 }} />
+        {user?.share_v1_enabled && (
         <Link
           to="/commons"
           style={{
@@ -403,6 +444,7 @@ export default function SharePage() {
         >
           Commons →
         </Link>
+        )}
       </div>
       <p style={{
         fontFamily: 'var(--sans)', fontSize: '0.75rem', fontWeight: 300,
@@ -414,6 +456,8 @@ export default function SharePage() {
       </p>
 
       <div style={{ height: '1px', background: 'var(--accent-dim)', opacity: 0.3, margin: '24px 0' }} />
+
+      {suggest && <ShareLook />}
 
       {editingId === 'new' && renderEditForm()}
 

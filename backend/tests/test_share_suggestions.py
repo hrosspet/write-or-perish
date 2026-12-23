@@ -161,6 +161,7 @@ def only():
 # ── Off, and whose it is ────────────────────────────────────────────────
 
 ROUTES = [("get", ""), ("post", "/looks"), ("post", "/looks/1/stop"),
+          ("get", "/looks/1"),
           ("get", "/put-away"), ("get", "/1"), ("put", "/1/text"),
           ("post", "/1/keep"), ("post", "/1/put-away"),
           ("post", "/1/bring-back")]
@@ -394,6 +395,18 @@ def test_nothing_of_the_text_is_logged(app, ines, model, caplog):
 
 
 # ── Starting ────────────────────────────────────────────────────────────
+
+def test_the_page_asks_how_far_it_is(app, ines, model):
+    entry(ines)
+    look = run(ines)
+    other = User(username="other", approved=True)
+    _db.session.add(other)
+    _db.session.commit()
+    path = f"/api/share-suggestions/looks/{look.id}"
+    got = _client(app, "ines").get(path).get_json()
+    assert (got["state"], got["found"]) == ("done", 1)
+    assert _client(app, "other").get(path).status_code == 404
+
 
 def test_one_look_at_a_time(app, ines, queued):
     entry(ines)
@@ -666,6 +679,7 @@ def test_a_draft_without_public_sharing_is_private(app, ines, model):
     got = client.get("/api/share").get_json()
     assert [s["id"] for s in got["shares"]] == [draft.id]
     assert (got["can_publish"], got["can_give_to_people"]) == (False, False)
+    assert got["shares"][0]["suggestion_id"] == only().id
     assert client.patch(f"/api/share/{draft.id}",
                         json={"content": "Mine."}).status_code == 200
     # Or on the suggestion's own page: the same text.

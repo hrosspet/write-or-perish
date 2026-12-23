@@ -454,7 +454,7 @@ export default function HomePage() {
     setPickedSource(key);
     saveGleanSource(key, setUser);
   };
-  const shares = !!user?.share_v1_enabled;
+  const shares = !!user?.share_v1_enabled || !!user?.share_suggest_available;
   const first = useFirstQuestion();
   // What the wait for the person's tweets left to say (A.202).
   const afterWait = first.waits ? afterWaitLine(user) : null;

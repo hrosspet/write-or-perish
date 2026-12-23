@@ -474,6 +474,15 @@ def latest_look(user_id):
     return look
 
 
+def own_look(user, look_id):
+    """One look of the person's, a lost one failed first."""
+    latest_look(user.id)
+    look = ShareLook.query.filter_by(id=look_id, user_id=user.id).first()
+    if look is None:
+        raise ShareLookError(GONE, 404, "not_found")
+    return look
+
+
 def look_json(look):
     if look is None:
         return None
@@ -939,6 +948,17 @@ def suggestion_json(user, suggestion_id):
             data["names"], [{"text": t} for _, t in texts.values()]),
         "look_over": look_over(piece, data),
     }
+
+
+def suggestion_of(user):
+    """{share draft: the suggestion it was}, for the Share page's link to
+    what it was made from."""
+    if not suggestions_available(user):
+        return {}
+    return dict(db.session.query(
+        ShareSuggestion.share_draft_id, ShareSuggestion.id).filter(
+        ShareSuggestion.user_id == user.id,
+        ShareSuggestion.share_draft_id.isnot(None)).all())
 
 
 def look_over(piece, data):

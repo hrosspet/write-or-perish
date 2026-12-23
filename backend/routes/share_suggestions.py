@@ -56,6 +56,14 @@ def start_look():
     return jsonify(looks.look_json(look)), 202
 
 
+@share_suggestions_bp.route("/looks/<int:look_id>", methods=["GET"])
+@_mine
+def look_state(look_id):
+    """What the page asks while Loore looks: its state and numbers."""
+    return jsonify(looks.look_json(
+        looks.own_look(current_user, look_id))), 200
+
+
 @share_suggestions_bp.route("/looks/<int:look_id>/stop", methods=["POST"])
 @_mine
 def stop_look(look_id):

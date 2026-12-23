@@ -105,7 +105,11 @@ def list_shares():
     shares = ShareDraft.query.filter_by(user_id=current_user.id).order_by(
         ShareDraft.created_at.desc()).all()
     from backend.utils.share_audience import people_ready
-    return jsonify({"shares": [_serialize(s) for s in shares],
+    from backend.utils.share_looks import suggestion_of
+    made_of = suggestion_of(current_user)
+    return jsonify({"shares": [{**_serialize(s),
+                                "suggestion_id": made_of.get(s.id)}
+                               for s in shares],
                     # What "Who gets it?" can offer.
                     "can_give_to_people": people_ready(current_user),
                     "can_publish": _share_enabled_for_me()}), 200
@@ -116,7 +120,7 @@ def list_shares():
 @login_required
 def create_share():
     """Manually create a share draft from the Share page."""
-    if not _share_enabled_for_me():
+    if not _drafts_for_me():
         return jsonify({"error": "Not found"}), 404
     data = request.get_json() or {}
     content = (data.get("content") or "").strip()

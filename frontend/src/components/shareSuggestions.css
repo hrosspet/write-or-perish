@@ -1,0 +1,288 @@
+/* Something to give (SHARE_SUGGEST_V1): the look on the Share page, one
+   suggestion beside the entries it was made from, and who gets it.
+   The text that would leave is the only sheet on the page; the person's
+   own entries stand on the page's ground beside it. */
+
+.share-page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 40px 24px 96px;
+}
+.share-page h2 {
+  font-family: var(--serif);
+  font-size: 1.5rem;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--text-primary);
+  margin: 0 0 14px;
+}
+.share-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 56px;
+  align-items: start;
+  margin-top: 28px;
+}
+@media (max-width: 860px) {
+  .share-page { padding: 24px 20px 72px; }
+  .share-columns { grid-template-columns: minmax(0, 1fr); gap: 56px; margin-top: 20px; }
+}
+
+.share-back, .share-back:link, .share-back:visited {
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+/* What would leave */
+.share-sheet {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hover);
+  border-radius: 3px;
+  padding: 34px 36px;
+  font-family: var(--reading-serif);
+  font-size: 1.05rem;
+  line-height: 1.62;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+}
+[data-theme="light"] .share-sheet { background: var(--bg-input); }
+.share-sheet h1, .share-sheet h2, .share-sheet h3 {
+  font-family: var(--serif);
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.share-sheet h1 { font-size: 1.95rem; line-height: 1.15; margin: 0 0 20px; }
+.share-sheet h2 { font-size: 1.4rem; line-height: 1.25; margin: 26px 0 8px; }
+.share-sheet h3 { font-size: 1.2rem; line-height: 1.3; margin: 22px 0 6px; }
+.share-sheet p, .share-sheet ul, .share-sheet ol { margin: 0 0 14px; }
+.share-sheet ul, .share-sheet ol { padding-left: 1.3em; }
+.share-sheet li { margin-bottom: 6px; }
+.share-sheet > *:last-child, .share-sheet > div > *:last-child { margin-bottom: 0; }
+.share-sheet textarea {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.share-sheet:focus-within { border-color: var(--accent); }
+@media (max-width: 480px) {
+  .share-sheet { padding: 24px 20px; font-size: 1.02rem; }
+  .share-sheet h1 { font-size: 1.7rem; }
+}
+
+.share-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+}
+.share-sheet-row { margin: 12px 0 18px; min-height: 28px; }
+.share-state {
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+.share-note {
+  max-width: 62ch;
+  margin: 0 0 10px;
+  font-family: var(--sans);
+  font-size: 0.88rem;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.share-warn { color: var(--accent); font-weight: 400; }
+
+.share-for { margin-top: 34px; }
+.share-for p {
+  margin: 0 0 8px;
+  max-width: 60ch;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.share-decide { margin-top: 34px; }
+.share-decide .share-row { margin-bottom: 12px; }
+.share-who { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+.share-who > * { margin-bottom: 0; }
+.share-who > div:not(.share-row) { width: 100%; }
+.share-who-now {
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+/* The person's own entries: what is in the text, what stays, the rest. */
+.share-source { margin-top: 28px; }
+.share-source h3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 6px;
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+.share-source h3 a, .share-source h3 a:visited { color: var(--text-secondary); }
+.share-source-none { font-weight: 300; color: var(--text-secondary); }
+.share-source p {
+  margin: 0;
+  max-width: 64ch;
+  font-family: var(--reading-serif);
+  font-size: 0.97rem;
+  line-height: 1.68;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.share-used {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.share-stays {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  border-radius: 2px;
+  padding: 1px 3px;
+  margin: 0 -1px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.share-why {
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.share-fold { margin: 0 6px; }
+
+/* Buttons */
+.share-quiet, .share-do, .share-other, .share-ask, .share-choice {
+  font-family: var(--sans);
+  box-shadow: none;
+  transform: none;
+  cursor: pointer;
+}
+.share-quiet {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 2px 0;
+  font-size: 0.85rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.share-quiet:hover:not(:disabled) { background: none; color: var(--accent); box-shadow: none; transform: none; }
+.share-do {
+  min-height: 42px;
+  padding: 0 22px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--bg-deep);
+  font-size: 0.92rem;
+  font-weight: 400;
+}
+.share-do:hover:not(:disabled) { background: var(--accent-hover); box-shadow: none; transform: none; }
+.share-do:disabled { opacity: 0.5; cursor: default; }
+.share-other, .share-choice {
+  min-height: 42px;
+  padding: 0 20px;
+  border: 1px solid var(--border-hover);
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-weight: 300;
+}
+.share-other:hover:not(:disabled), .share-choice:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: none;
+  box-shadow: none;
+  transform: none;
+}
+.share-choice[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+.share-page button:focus-visible, .share-look button:focus-visible, .share-who button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* On the Share page */
+.share-look { margin: 0 0 44px; }
+.share-ask {
+  min-height: 48px;
+  margin-bottom: 14px;
+  padding: 10px 24px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.98rem;
+  font-weight: 400;
+  text-align: left;
+}
+.share-ask:hover:not(:disabled) { background: var(--accent-subtle); box-shadow: none; transform: none; }
+.share-look-now {
+  margin: 0 0 8px;
+  max-width: 34ch;
+  font-family: var(--serif);
+  font-size: 1.45rem;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+.share-found-list { list-style: none; margin: 26px 0 18px; padding: 0; }
+.share-found {
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+}
+.share-found:last-child { border-bottom: 1px solid var(--border); }
+.share-found-title, .share-found-title:link, .share-found-title:visited {
+  display: block;
+  font-family: var(--serif);
+  font-size: 1.45rem;
+  line-height: 1.25;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.share-found-title:hover { color: var(--accent); }
+.share-found-who {
+  margin: 6px 0 0;
+  max-width: 62ch;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 300;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.share-found .share-quiet { margin-top: 8px; }
+.share-put-away { margin-top: 18px; }
+.share-put-title {
+  margin: 28px 0 12px;
+  font-family: var(--serif);
+  font-size: 1.95rem;
+  font-weight: 400;
+  color: var(--text-primary);
+}

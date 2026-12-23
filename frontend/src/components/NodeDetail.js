@@ -54,6 +54,7 @@ import FirstReflectionClosed, {
 } from "./FirstReflectionClosed";
 import { freePeriodEnded } from "../utils/freePeriod";
 import { notLetIn } from "../utils/subscription";
+import { ENTRY_LABEL, errorOf } from "../utils/shareSuggestions";
 
 // First letters' private reflection (backend utils/cohort.REFLECTION_KEY):
 // a failed opening under its prompt sends the person back to their letter,
@@ -820,6 +821,20 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     color: 'var(--text-primary)',
   });
 
+  // "Is there something in this to give?": an entry the viewer wrote, that
+  // nobody else reads and AI may read. The server says why when it can't.
+  const givableFromMenu = (n) => !!currentUser?.share_suggest_available
+    && n.node_type === 'user' && !n.llm_model && !n.is_system_prompt && !n.deleted && !accountOff
+    && n.privacy_level === 'private' && n.ai_usage !== 'none';
+  const lookForGift = async (nodeId) => {
+    try {
+      await api.post('/share-suggestions/looks', { node_id: nodeId });
+      navigate('/share');
+    } catch (err) {
+      addToast(errorOf(err), 8000);
+    }
+  };
+
   const buildActions = (n) => {
     // `kind` is the stable identifier — Bubble pulls the reply action
     // out of this list to wire the comment-icon click. The label is
@@ -842,6 +857,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         color: 'var(--accent)',
       });
       if (gleanFromMenu(n)) actions.push(gleanMenuItem(n));
+      if (givableFromMenu(n)) {
+        actions.push({
+          label: ENTRY_LABEL,
+          action: () => lookForGift(n.id),
+          color: 'var(--text-primary)',
+        });
+      }
     }
     return actions;
   };
