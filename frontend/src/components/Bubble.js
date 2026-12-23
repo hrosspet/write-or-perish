@@ -213,7 +213,7 @@ const Bubble = ({
         />
       )}
       {isTombstone ? (
-        <div style={tombstoneStyle}>[Node deleted]</div>
+        <div style={tombstoneStyle}>[Deleted]</div>
       ) : isInaccessible ? (
         <div style={tombstoneStyle}>[Node inaccessible]</div>
       ) : expanded ? (

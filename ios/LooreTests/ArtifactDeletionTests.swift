@@ -115,7 +115,7 @@ final class ArtifactMenuTests: XCTestCase {
     func testTheDialogNamesTheArtifactInBoldAndSaysNothingOfTheGracePeriod() {
         let body = DeleteConfirmDialog.artifactBody(title: "Loore Development Map", unsavedEdits: false)
         XCTAssertEqual(String(body.characters),
-                       "Loore Development Map and its version history will be removed. The AI will no longer see it.")
+                       "Loore Development Map is deleted, with its earlier versions. Loore no longer reads it.")
         let first = body.runs.first.map { String(body[$0.range].characters) }
         XCTAssertEqual(first, "Loore Development Map")
         XCTAssertEqual(body.runs.count, 2)
@@ -124,7 +124,7 @@ final class ArtifactMenuTests: XCTestCase {
 
     func testTheDialogSaysWhenUnsavedEditsGoToo() {
         let body = DeleteConfirmDialog.artifactBody(title: "Notes", unsavedEdits: true)
-        XCTAssertTrue(String(body.characters).hasSuffix("The AI will no longer see it. Your unsaved edits go with it."))
+        XCTAssertTrue(String(body.characters).hasSuffix("Loore no longer reads it. Your unsaved edits go with it."))
     }
 }
 

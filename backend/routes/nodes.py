@@ -4185,7 +4185,8 @@ def delete_node(node_id):
         db.session.rollback()
         current_app.logger.exception("Error soft-deleting node %s: %s",
                                      node_id, describe_exception(e))
-        return jsonify({"error": "Error deleting node"}), 500
+        return jsonify({
+            "error": "This could not be deleted. Please try again."}), 500
 
     # The delete is committed: from here on the answer is 200 whatever
     # happens, or the client keeps a card for a node that is gone.

@@ -42,6 +42,7 @@ import org.loore.app.designsystem.LooreType
 import org.loore.app.designsystem.HeaderPlus
 import org.loore.app.feature.write.WriteNewEntrySheet
 import org.loore.app.state.SessionModels
+import org.loore.core.feature.DeleteWords
 import org.loore.core.feature.LogModel
 import org.loore.core.feature.WriteNewEntry
 import org.loore.core.state.AppState
@@ -87,13 +88,15 @@ fun LogScreen(app: AppState, model: LogModel, models: SessionModels, onOpenNode:
         }
     }
     deleteTarget?.let { card ->
-        org.loore.app.designsystem.LooreDialog("Delete entire thread?", { deleteTarget = null }) {
+        val isThread = card.canRename
+        val title = if (isThread) DeleteWords.THREAD_TITLE else DeleteWords.title(isReply = true)
+        org.loore.app.designsystem.LooreDialog(title, { deleteTarget = null }) {
             org.loore.app.designsystem.DialogBodyText(
-                "Your content in this thread will be removed. Your nodes remain as placeholders so other users' replies stay reachable (they own them).",
+                if (isThread) DeleteWords.threadBody(DeleteWords.othersReadThread(card, state.cards)) else DeleteWords.PINNED_BODY,
             )
-            org.loore.app.designsystem.ChoiceButton("Delete thread", accent = true) {
+            org.loore.app.designsystem.ChoiceButton(if (isThread) "Delete thread" else "Delete", accent = true) {
                 deleteTarget = null
-                scope.launch { app.toasts.show(model.deleteThread(card.threadRootId), 4.0) }
+                scope.launch { app.toasts.show(model.deleteThread(card.threadRootId, isThread), 4.0) }
             }
             org.loore.app.designsystem.ChoiceButton("Cancel") { deleteTarget = null }
         }
@@ -153,7 +156,9 @@ fun LogScreen(app: AppState, model: LogModel, models: SessionModels, onOpenNode:
                                 onOpen = { onOpenNode(card.newestNodeId ?: card.id) },
                                 actions = buildList {
                                     if (card.canRename) add(BubbleAction("Rename thread") { renameTarget = card })
-                                    add(BubbleAction("Delete thread", destructive = true) { deleteTarget = card })
+                                    add(BubbleAction(if (card.canRename) "Delete thread" else "Delete reply", destructive = true) {
+                                        deleteTarget = card
+                                    })
                                 },
                                 severalGleanSources = app.capabilities.choosesGleanSource,
                             )

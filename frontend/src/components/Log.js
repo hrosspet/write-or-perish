@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import api from "../api";
 import Bubble, { splitPreview } from "./Bubble";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
+import { DELETE_FAILED } from "../utils/deleteWords";
 import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
@@ -115,6 +116,9 @@ function Log({ onSearchClick, onNewEntryClick }) {
   // A thread can hold several cards: its root and any pinned replies.
   // Rename and delete act on the thread, so every card of it follows.
   const threadOf = (card) => card.thread_root_id || card.id;
+  // A reply pinned in somebody else's thread: the card stands for the reply,
+  // and only it and what is below it can be deleted here.
+  const pinnedElsewhere = (card) => card.can_rename === false;
 
   // Empty name = clear it; the card then falls back to the entry's own
   // title. The name lives on the thread root (see thread_root_id note
@@ -152,11 +156,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
     })
       .then(response => {
         const data = response.data || {};
-        const n = data.scheduled || 1;
-        addToast(
-          `Deleted ${n} node${n === 1 ? "" : "s"}`,
-          3000,
-        );
+        addToast(pinnedElsewhere(deleteTarget) ? "Deleted." : "Thread deleted.", 3000);
         // Every card of the thread goes, and so does every card of a
         // pinned node the cascade took (a reply of ours pinned deeper in
         // someone else's thread is its own card, keyed by itself).
@@ -168,7 +168,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
       .catch(err => {
         console.error(err);
         const msg = (err.response && err.response.data && err.response.data.error)
-          || "Error deleting thread.";
+          || DELETE_FAILED;
         addToast(msg, 4000);
       })
       .finally(() => {
@@ -223,13 +223,13 @@ function Log({ onSearchClick, onNewEntryClick }) {
               actions={[
                 // Only a thread root the user owns can be named; a reply
                 // pinned in someone else's thread has no rename.
-                ...(node.can_rename === false ? [] : [{
+                ...(pinnedElsewhere(node) ? [] : [{
                   label: 'Rename thread',
                   action: () => setRenameTarget(node),
                   color: 'var(--text-primary)',
                 }]),
                 {
-                  label: 'Delete thread',
+                  label: pinnedElsewhere(node) ? 'Delete reply' : 'Delete thread',
                   action: () => handleDeleteThread(node),
                   color: 'var(--accent)',
                 },
@@ -271,8 +271,12 @@ function Log({ onSearchClick, onNewEntryClick }) {
       />
       <DeleteConfirmDialog
         open={deleteTarget !== null}
-        mode="thread"
-        hasChildren={!!(deleteTarget && deleteTarget.child_count)}
+        mode={deleteTarget && pinnedElsewhere(deleteTarget) ? "pinned" : "thread"}
+        // Others can read a card of this thread. Without a level the card
+        // shows somebody else's reply. A public reply further down that has
+        // no card of its own is not known here, and then nothing is said.
+        othersReply={!!deleteTarget && logNodes.some((card) => (
+          threadOf(card) === threadOf(deleteTarget) && card.privacy_level !== 'private'))}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDeleteThread}
       />

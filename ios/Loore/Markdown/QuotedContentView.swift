@@ -97,7 +97,7 @@ struct InlineQuoteBubble: View {
         if !loaded {
             UnavailableChip(text: "Loading quote…")
         } else if let quote, quote.deleted {
-            UnavailableChip(text: "[Quoted node deleted]")
+            UnavailableChip(text: "[Quoted entry deleted]")
         } else if let quote {
             let text = quote.content ?? ""
             let truncated = text.jsLength > 250 ? text.jsPrefix(250) + "..." : text

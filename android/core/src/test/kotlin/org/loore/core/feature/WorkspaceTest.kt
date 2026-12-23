@@ -77,9 +77,9 @@ class ArtifactMenuTest {
     @Test
     fun theDialogSaysWhatGoesAndNothingOfTheGracePeriod() {
         val body = ArtifactTexts.deleteBody("Loore Development Map", unsavedEdits = false)
-        assertEquals("Loore Development Map and its version history will be removed. The AI will no longer see it.", body)
+        assertEquals("Loore Development Map is deleted, with its earlier versions. Loore no longer reads it.", body)
         assertFalse(body.contains("30"))
-        assertTrue(ArtifactTexts.deleteBody("Notes", unsavedEdits = true).endsWith("The AI will no longer see it. Your unsaved edits go with it."))
+        assertTrue(ArtifactTexts.deleteBody("Notes", unsavedEdits = true).endsWith("Loore no longer reads it. Your unsaved edits go with it."))
     }
 
     @Test

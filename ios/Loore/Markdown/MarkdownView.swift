@@ -612,7 +612,7 @@ struct InlineAttributedBuilder {
             case .title(let title)?:
                 return styled(title, traits, link: url)
             case .deleted?:
-                return unavailable("[Node deleted]", traits)
+                return unavailable("[Deleted]", traits)
             case .inaccessible?:
                 return unavailable("[Node inaccessible]", traits)
             case .untitled?, nil:

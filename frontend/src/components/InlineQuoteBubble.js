@@ -23,7 +23,7 @@ const InlineQuoteBubble = ({ quote, onClick }) => {
     // "this was deleted" vs "I can't see this".
     return (
       <div style={notAccessibleStyle}>
-        [Quoted node deleted]
+        [Quoted entry deleted]
       </div>
     );
   }

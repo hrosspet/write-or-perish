@@ -12,6 +12,10 @@ struct NodeFormConfig {
         var detachPrompt = false
         var hasGeneratedTTS = false
         var hasChildren = false
+        /// One of Loore's replies, not an entry; other people may have replied
+        /// below it: the words of "Apply to replies too?".
+        var isReply = false
+        var othersReply = false
         /// Fetched through the X API: the AI usage select offers no Train (#689).
         var trainRefused = false
     }
@@ -491,8 +495,9 @@ final class NodeFormModel {
             return "Transcribing... \(transcriptionProgress)%"
         }
         if loading && transcriptionStatus == .pending { return "Waiting to transcribe..." }
-        if loading { return "Sending..." }
-        return "Send"
+        // An edit is saved, it goes to nobody.
+        if loading { return config.isEdit ? "Saving..." : "Sending..." }
+        return config.isEdit ? "Save" : "Send"
     }
 
     // MARK: Typing

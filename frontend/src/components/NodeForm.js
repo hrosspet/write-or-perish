@@ -43,7 +43,7 @@ export const AUDIO_NEEDS_AI_ACCOUNT =
 
 const NodeForm = forwardRef(
   (
-    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
+    { parentId, onSuccess, hideSubmit, initialContent, editMode = false, nodeId, initialPrivacyLevel, initialAiUsage, detachPrompt, hidePowerFeatures = false, placeholder, onSubmitOverride, uploadReplyOptions, compact = false, hideAudioUpload = false, allowAgenticPrompt = false, hasGeneratedTts = false, hasChildren = false, isReply = false, othersReply = false, parentPrivacyLevel, parentOwnedByViewer, trainRefused = false },
     ref
   ) => {
     const { user } = useUser();
@@ -1348,8 +1348,8 @@ const NodeForm = forwardRef(
                 : loading && transcriptionStatus === 'pending'
                 ? "Waiting to transcribe..."
                 : loading
-                ? "Sending..."
-                : "Send"}
+                ? (editMode ? "Saving..." : "Sending...")
+                : (editMode ? "Save" : "Send")}
             </button>
             {hasDraft && (
               <button
@@ -1462,6 +1462,8 @@ const NodeForm = forwardRef(
         open={showScopeDialog}
         privacyChanged={initialPrivacyLevel != null && privacyLevel !== initialPrivacyLevel}
         aiUsageChanged={initialAiUsage != null && aiUsage !== initialAiUsage}
+        isReply={isReply}
+        othersReply={othersReply || privacyLevel !== "private"}
         onClose={() => setShowScopeDialog(false)}
         onChoice={(applyToReplies) => {
           setShowScopeDialog(false);

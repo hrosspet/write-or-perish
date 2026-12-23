@@ -330,7 +330,7 @@ object ArtifactTexts {
 
     /** The delete dialog's text; the title is shown in bold. */
     fun deleteBody(title: String, unsavedEdits: Boolean): String =
-        "$title and its version history will be removed. The AI will no longer see it." +
+        "$title is deleted, with its earlier versions. Loore no longer reads it." +
             if (unsavedEdits) " Your unsaved edits go with it." else ""
 }
 

@@ -123,7 +123,7 @@ final class WritingFlowUITests: XCTestCase {
         app.buttons["Delete"].firstMatch.tap()
         sleep(1)
         snapshot("m2w-14-delete")
-        let withReplies = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Delete this node and all my replies'")).firstMatch
+        let withReplies = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Delete it and the replies below it'")).firstMatch
         if withReplies.exists { withReplies.tap() } else { app.buttons["Delete"].firstMatch.tap() }
         let alsoPrompt = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Also delete the system prompt'")).firstMatch
         if alsoPrompt.waitForExistence(timeout: 5) {

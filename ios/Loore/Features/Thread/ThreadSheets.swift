@@ -25,6 +25,7 @@ struct ThreadSheets: ViewModifier {
                         edit: .init(nodeId: target.id, initialContent: target.content, initialPrivacy: target.privacy,
                                     initialAIUsage: target.aiUsage, detachPrompt: target.hasPromptArtifact,
                                     hasGeneratedTTS: target.hasTTS, hasChildren: target.hasChildren,
+                                    isReply: target.isReply, othersReply: target.othersReply,
                                     trainRefused: target.trainRefused))) { result in
                         Task { await model.editSaved(result, autoGenerate: $autoGenerate) }
                     } onClose: {
@@ -73,7 +74,9 @@ struct ThreadSheets: ViewModifier {
                                             model.pendingPromptDelete = nil
                                         })
                 } else {
-                    DeleteConfirmDialog(mode: .single(hasChildren: model.deleteTarget?.hasChildren ?? false),
+                    DeleteConfirmDialog(mode: .single(hasChildren: model.deleteTarget?.hasChildren ?? false,
+                                                      isReply: model.deleteTarget?.isReply ?? false,
+                                                      othersReply: model.deleteTarget?.othersReply ?? false),
                                         onConfirm: { model.confirmDelete(withDescendants: $0) },
                                         onCancel: { model.deleteTarget = nil })
                     .disabled(model.deleteChecking)

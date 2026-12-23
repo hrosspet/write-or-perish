@@ -70,6 +70,7 @@ import org.loore.app.feature.write.NodeFormSheet
 import org.loore.app.markdown.MarkdownStyle
 import org.loore.app.markdown.QuotedContent
 import org.loore.app.state.SessionModels
+import org.loore.core.feature.DeleteWords
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeTarget
 import org.loore.core.feature.ThreadModel
@@ -622,7 +623,8 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
                 edit = NodeFormConfig.Edit(
                     nodeId = editing.id, initialContent = editing.content, initialPrivacy = editing.privacy,
                     initialAIUsage = editing.aiUsage, detachPrompt = editing.hasPromptArtifact,
-                    hasGeneratedTTS = editing.hasTTS, hasChildren = editing.hasChildren, trainRefused = editing.trainRefused,
+                    hasGeneratedTTS = editing.hasTTS, hasChildren = editing.hasChildren,
+                    isReply = editing.isReply, othersReply = editing.othersReply, trainRefused = editing.trainRefused,
                 ),
             ),
             app = app,
@@ -647,16 +649,16 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
     }
     val deleting = state.deleteTarget
     if (deleting != null) {
-        LooreDialog("Delete node?", model::cancelDelete, dismissible = !state.deleteChecking) {
+        LooreDialog(DeleteWords.title(deleting.isReply), model::cancelDelete, dismissible = !state.deleteChecking) {
             if (deleting.hasChildren) {
-                DialogBodyText("This node has replies. Choose how to handle them:")
-                ChoiceButton("Delete this node only", "Replies stay; this node becomes a placeholder.", enabled = !state.deleteChecking) {
+                DialogBodyText(DeleteWords.REPLIES_BELOW)
+                ChoiceButton(DeleteWords.onlyThis(deleting.isReply), DeleteWords.onlyThisDetail(deleting.isReply), enabled = !state.deleteChecking) {
                     model.confirmDelete(withDescendants = false)
                 }
-                ChoiceButton("Delete this node and all my replies", "Other users' replies are kept (they own them).",
+                ChoiceButton(DeleteWords.WITH_REPLIES, DeleteWords.withRepliesDetail(deleting.othersReply),
                     accent = true, enabled = !state.deleteChecking) { model.confirmDelete(withDescendants = true) }
             } else {
-                DialogBodyText("Content and edit history will be removed.")
+                DialogBodyText(DeleteWords.TEXT)
                 ChoiceButton("Delete", accent = true, enabled = !state.deleteChecking) { model.confirmDelete(withDescendants = false) }
             }
             ChoiceButton("Cancel", enabled = !state.deleteChecking, onClick = model::cancelDelete)
@@ -665,7 +667,7 @@ private fun ThreadSheets(model: ThreadModel, app: AppState, models: SessionModel
     if (state.pendingPromptDelete != null) {
         val listedIn = if (model.threadRootIsPublic) "your public page" else "your Log"
         LooreDialog("Delete the system prompt too?", model::cancelDelete) {
-            DialogBodyText("After this, nothing is left in the session but its system prompt, and $listedIn would list the session by the prompt's text.")
+            DialogBodyText(DeleteWords.promptBody(listedIn))
             ChoiceButton("Also delete the system prompt", "The whole session leaves $listedIn.", accent = true) {
                 model.confirmPromptDelete(includePrompt = true)
             }

@@ -119,6 +119,9 @@ class NodeFormModelTest : StubbedAppTest() {
     @Test
     fun editAboveTheCapIsAnErrorNotASplit() = test {
         val model = form(NodeFormConfig(edit = NodeFormConfig.Edit(9, "x")))
+        // An edit is saved, it goes to nobody (A.243).
+        assertEquals("Save", model.sendLabel)
+        assertEquals("Send", form(NodeFormConfig(parentId = 12)).sendLabel)
         model.content = "a".repeat(NODE_CHAR_CAP + 1)
         model.submit()
         assertEquals(

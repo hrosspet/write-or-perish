@@ -169,6 +169,8 @@ private struct NodeFormBody: View {
                 ApplyToRepliesDialog(
                     privacyChanged: model.openedPrivacy != nil && model.privacy != model.openedPrivacy,
                     aiUsageChanged: model.openedAIUsage != nil && model.aiUsage != model.openedAIUsage,
+                    isReply: model.config.edit?.isReply ?? false,
+                    othersReply: (model.config.edit?.othersReply ?? false) || model.privacy != .private,
                     onChoice: model.answerScope, onCancel: model.cancelDialog)
             case .publicReply?:
                 PublicReplyDialog(onConfirm: model.answerPublicReply, onCancel: model.cancelDialog)

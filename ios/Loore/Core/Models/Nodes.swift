@@ -831,9 +831,13 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
     var origin: String?
     var hasOriginalAudio: Bool
     var promptKey: String?
+    /// The person's own entry's level; missing when the card shows somebody
+    /// else's reply (`privacy_level`).
+    var privacyLevel: PrivacyLevel?
 
     enum CodingKeys: String, CodingKey {
         case id, preview, username, origin
+        case privacyLevel = "privacy_level"
         case threadRootId = "thread_root_id"
         case newestNodeId = "newest_node_id"
         case threadName = "thread_name"
@@ -868,6 +872,7 @@ struct LogCard: Decodable, Identifiable, Hashable, Sendable {
         origin = c.tolerant(.origin)
         hasOriginalAudio = c.tolerant(.hasOriginalAudio, default: false)
         promptKey = c.tolerant(.promptKey)
+        privacyLevel = c.tolerant(.privacyLevel)
     }
 }
 
