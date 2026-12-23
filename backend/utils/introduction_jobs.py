@@ -1005,15 +1005,17 @@ def _check_used_posts():
         [t for ids in posts.values() for t in ids])
     if held is None:
         return
-    for introduction_id in [i for i, ids in posts.items()
-                            if not held.issuperset(ids)]:
+
+    def keep(introduction_id):
         with including_hidden_rows():
             row = Introduction.query.filter_by(
                 id=introduction_id).populate_existing().with_for_update(
                 of=Introduction).first()
         if row is not None and row.content is not None:
             _keep_held(row, held, export_id)
-        db.session.commit()
+    for introduction_id in [i for i, ids in posts.items()
+                            if not held.issuperset(ids)]:
+        locked(lambda i=introduction_id: keep(i))
 
 
 def _own_text(row):

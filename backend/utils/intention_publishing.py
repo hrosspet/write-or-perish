@@ -52,6 +52,12 @@ def refusal(user):
     return None
 
 
+def _words(text):
+    """*text* for comparing: line breaks and spaces don't count. The page
+    shows an entry's lines as one paragraph."""
+    return " ".join((text or "").split())
+
+
 class Said(NamedTuple):
     """What a published intention said at one moment (Piece.said)."""
     share_id: int
@@ -81,6 +87,12 @@ class Piece:
         """Of ``text``: whether it still says what it said."""
         return hashlib.sha256(self.text.encode()).hexdigest()
 
+    @property
+    def edited(self):
+        """Whether its text was changed on its own page after it was
+        published: others read words of a later day, which is not kept."""
+        return _words(self.text) != _words(self.share.get_content())
+
     def said(self):
         return Said(self.share.id, self.text, self.digest)
 
@@ -88,15 +100,16 @@ class Piece:
         """What others read, next to all the person's own page shows of
         *entry*: "all" of it; all but what was "added" since it was
         published; all but its "notes", some of which were there then; or
-        "other" words."""
-        public, noted = self.text, self.entry.get("noted", True)
-        if entry.text == public and not entry.has_notes:
-            return "all"
-        if noted:
-            return "notes" if entry.text == public else "other"
-        rest = entry.text[len(public):]
-        if self.entry["text"] == public and entry.text.startswith(public) \
-                and (not rest or rest[0].isspace()):
+        "other" words. For a piece that was ``edited`` "added" would have
+        no day it counts from."""
+        public, now = _words(self.text), _words(entry.text)
+        since = not self.entry.get("noted", True) and not self.edited
+        if now == public:
+            if not entry.has_notes:
+                return "all"
+            return "added" if since else "notes"
+        if (since and _words(self.entry["text"]) == public
+                and now.startswith(f"{public} ")):
             return "added"
         return "other"
 
@@ -113,8 +126,11 @@ class Piece:
         }
         if entry is not None:
             # Not when it reads now as others read it.
-            out["changed"] = entry.text not in (self.entry["text"], out["text"])
+            out["changed"] = _words(entry.text) not in (
+                _words(self.entry["text"]), _words(out["text"]))
             out["others_read"] = self.others_read(entry)
+            # The day of the words others read, None when it isn't known.
+            out["words_of"] = None if self.edited else out["published_at"]
         return out
 
 

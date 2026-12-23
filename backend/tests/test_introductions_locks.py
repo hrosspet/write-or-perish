@@ -16,10 +16,11 @@ from sqlalchemy.orm import Session
 from backend.models import Introduction, PublicPerson
 from backend.tests.test_introduction_requests import two  # noqa: F401
 from backend.tests.test_introductions import (  # noqa: F401 - fixtures
-    API, _ann, _client, _db, _found, _pool, _publish, _stranger, app, model,
-    queued, real_app,
+    API, _ann, _client, _db, _found, _pool, _publish, _stranger, app, export,
+    model, queued, real_app,
 )
 from backend.utils import encryption
+from backend.utils import intention_matching as matching
 from backend.utils import introduction_jobs as jobs
 from backend.utils import introduction_requests as requests
 from backend.utils.row_locks import locked
@@ -187,6 +188,77 @@ def test_the_job_locks_one_account_and_only_to_hand_over(
     encryption._clear_dek_cache()
     assert requests.move_on() == 1
     assert set(locks.all) == {"user", "introduction"}
+    assert keys.under_lock == [] and locks.wrong == []
+
+
+@pytest.mark.parametrize("who", ["ines", "daniel"])
+def test_a_deletion_locks_in_the_same_order(keys, locks, two, who):  # noqa: F811,E501
+    """Each of them has a copy in an entry, which gets a new text."""
+    two.shown_to_daniel()
+    two.ask()
+    for one in ("ines", "daniel"):
+        two.call(one, "POST", "/think", 201)
+    keys.under_lock.clear()
+    locks.all.clear()
+    encryption._clear_dek_cache()
+    gone = requests.forget_account(getattr(two, who).id)
+    assert gone == {"introduction.other_user_id": 1, "introduction": 1}
+    from backend.models import ExternalItem
+    from backend.utils.introduction_notes import FORGOTTEN
+    assert [FORGOTTEN in i.get_content() for i in ExternalItem.query] == [
+        True, True]
+    assert keys.under_lock == [] and locks.wrong == []
+    assert locks.all == ["user", "introduction"]
+
+
+def test_whoever_is_left_out_goes_from_every_copy(
+        keys, locks, app, model, queued):  # noqa: F811
+    """Nobody has counted the copies before: the work begins again a few
+    times, and not once for each."""
+    from backend.models import ExternalItem
+    users = [_ann(app)]
+    rows = _found(app, users[0], model, queued)[:1]
+    for name in ("bea", "cyd", "dov", "eli"):
+        user = _ann(app, name)
+        row = Introduction(
+            user_id=user.id, search_id=rows[0].search_id, state="new",
+            own_share_id=_publish(user, f"What {name} wants").id,
+            public_person_id=rows[0].public_person_id)
+        row.set_json("content", {
+            **rows[0].get_json("content"), "rests_on": {
+                "own": jobs._digests([matching.own(user)[0].said()])}})
+        _db.session.add(row)
+        _db.session.commit()
+        users.append(user)
+        rows.append(row)
+    for user, row in zip(users, rows):
+        _send(app, user, "POST", f"{API}/{row.id}/think", 201)
+    made = _send(app, users[0], "POST", f"{API}/{rows[0].id}/page",
+                 message="Dear you")
+    token = made["page"]["url"].rsplit("/", 1)[1]
+    keys.under_lock.clear()
+    asked = keys.asked
+    _send(app, None, "POST", f"{API}/page/{token}/answer", kind="leave_out")
+    assert ExternalItem.query.count() == 5
+    assert keys.under_lock == [] and locks.wrong == []
+    # 1, 1, 2, then 4 new keys at the most, and what the page itself reads.
+    assert keys.asked - asked <= 12
+
+
+def test_posts_that_are_gone_go_without_a_key_under_a_lock(
+        keys, locks, app, model, queued, export):  # noqa: F811
+    """A new export: the job rewrites the copy in an entry."""
+    from backend.models import ExternalItem
+    ann = _ann(app)
+    row = _found(app, ann, model, queued)[0]
+    _send(app, ann, "POST", f"{API}/{row.id}/think", 201)
+    post = row.get_json("content")["posts"][0]
+    assert post["text"] in ExternalItem.query.one().get_content()
+    export.id, export.gone = "export-2", {post["tweet_id"]}
+    keys.under_lock.clear()
+    encryption._clear_dek_cache()
+    jobs.after_new_export()
+    assert post["text"] not in ExternalItem.query.one().get_content()
     assert keys.under_lock == [] and locks.wrong == []
 
 

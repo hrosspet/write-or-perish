@@ -29,9 +29,13 @@ export const WORDS = {
   publish: 'Publish',
   published: (iso) => `Published ${formatLongDate(iso)}`,
   // What of an intention others don't read (the server's `others_read`).
+  // `iso`: the day of what they read; null when that was changed on its
+  // own page since, and the day isn't known.
   added: (iso) => `Others read the words of ${day(iso)}, without what was added since.`,
-  notes: (iso) => `Others read the words of ${day(iso)}, without the notes.`,
-  other: (iso) => `Others read the words of ${day(iso)}, which differ from these.`,
+  notes: (iso) => (iso ? `Others read the words of ${day(iso)}, without the notes.`
+    : 'Others read these words, without the notes.'),
+  other: (iso) => (iso ? `Others read the words of ${day(iso)}, which differ from these.`
+    : 'Others read words that differ from these.'),
   showTheirs: 'Show their version',
   hideTheirs: 'Hide their version',
   notReadable: "Published, but public sharing is off, so others can't read it now.",
@@ -39,7 +43,8 @@ export const WORDS = {
   takeBack: 'Take back',
   takeBackQuestion: "Take it back? Others won't be able to read it any more.",
   keepPublished: 'Leave it published',
-  changedSince: (iso) => `This intention changed after you published it. Others read the words of ${day(iso)}.`,
+  changedSince: (iso) => (iso ? `This intention changed after you published it. Others read the words of ${day(iso)}.`
+    : 'This intention changed after you published it. Others read words that differ from these.'),
   update: 'Update it',
   keep: 'Leave it as it is',
   apart: 'Published, and no longer on your list',

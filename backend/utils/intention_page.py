@@ -17,6 +17,7 @@ from backend.models import DeletedIntention, UserArtifact
 from backend.utils import deleted_intentions
 from backend.utils import intention_entries as entries
 from backend.utils import intention_publishing as publishing
+from backend.utils.encryption import prefetch_deks
 from backend.utils.intentions_versions import KIND, lock_current
 from backend.utils.share_publish import NotClaimed
 
@@ -165,7 +166,9 @@ def overview(user):
     version = UserArtifact.latest_for(user.id, KIND)
     found = entries.parse(version.get_content() if version else "")
     on = publishing.switched_on()
-    mine, apart = publishing.match(found, publishing.pieces(user.id))
+    pieces = publishing.pieces(user.id)
+    prefetch_deks([p.share.content for p in pieces])   # Piece.edited
+    mine, apart = publishing.match(found, pieces)
     out = []
     for e in found:
         item = {"key": e.key, "name": e.name, "kind": e.kind}

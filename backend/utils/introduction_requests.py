@@ -461,8 +461,11 @@ def _hand_over(user_id, look_back=False):
     before at this moment. *look_back*: nothing did, the job looks. Then
     they began on the day the one before ended (``_free_since``), however
     long the job didn't run."""
-    rows = _unanswered(user_id).populate_existing().with_for_update(
-        of=Introduction).all()
+    # Locked by id, as everywhere, and then taken in the order they asked.
+    rows = sorted(
+        _unanswered(user_id).order_by(None).order_by(Introduction.id)
+        .populate_existing().with_for_update(of=Introduction),
+        key=lambda r: (r.asked_at, r.id))
     now = matching.Now(rows)
     if any(not _waits(r) and _with_them(r, now) for r in rows):
         return
@@ -877,23 +880,68 @@ def of_account(user_id, before=None):
         cond, Introduction.created_at <= before)
 
 
-def forget_account(user_id, before=None):
+def forget_account(user_id, before=None, own=None):
     """The person's content, or their account, is being deleted
-    (utils/user_purge): what others have about them goes. One that waits
+    (utils/user_purge): their own introductions go (*own*, a filter; all
+    of them without one), and what others have about them. One that waits
     for their answer is emptied and stays, so that the asker reads at the
-    end of the time that it did not come about. Returns how many. The
-    caller commits, and reads the hidden rows too."""
+    end of the time that it did not come about. Returns how many of each,
+    by the purge's names for them. In a transaction of its own: it locks
+    the accounts of others, and must not keep them for the rest of the
+    purge. The caller reads the hidden rows too."""
     from backend.utils import introduction_notes
-    own = Introduction.user_id == user_id
-    if before is not None:
-        own = db.and_(own, Introduction.created_at <= before)
-    # Locked before the copies are looked for: one of them may be made at
-    # this moment (introduction_notes.attach).
-    both = Introduction.query.filter(
-        db.or_(own, of_account(user_id, before))).order_by(
+    if own is None:
+        own = Introduction.user_id == user_id
+        if before is not None:
+            own = db.and_(own, Introduction.created_at <= before)
+    both = db.or_(own, of_account(user_id, before))
+    copies = introduction_notes.copies_of(
+        [i for (i,) in db.session.query(Introduction.id).filter(both)])
+    gone = None
+    while gone is None:
+        gone = locked(lambda: _forget_account(user_id, both),
+                      new_texts=len(copies))
+    return gone
+
+
+def _lock_people_of(user_id, which):
+    """Lock *user_id*, and whoever the introductions *which* (a filter)
+    name, in the order of utils/row_locks. Returns those introductions,
+    locked after them; None when one more person is named there by now."""
+    from backend.models import PublicPerson
+
+    def people(rows):
+        rows = list(rows)
+        return ({r.public_person_id for r in rows} - {None},
+                {i for r in rows for i in (r.user_id, r.other_user_id)}
+                - {None})
+    persons, accounts = people(db.session.query(
+        Introduction.public_person_id, Introduction.user_id,
+        Introduction.other_user_id).filter(which))
+    if persons:
+        db.session.query(PublicPerson.id).filter(
+            PublicPerson.id.in_(persons)).order_by(
+            PublicPerson.id).with_for_update(key_share=True).all()
+    lock_accounts(accounts | {user_id})
+    # From here on nobody saves an introduction with this account: that
+    # locks it first.
+    rows = Introduction.query.filter(which).order_by(
         Introduction.id).populate_existing().with_for_update(
         of=Introduction).all()
+    now = people(rows)
+    return rows if (now[0] <= persons
+                    and now[1] <= accounts | {user_id}) else None
+
+
+def _forget_account(user_id, which):
+    from backend.utils import introduction_notes
+    # Locked before the copies are looked for: one of them may be made at
+    # this moment (introduction_notes.attach).
+    both = _lock_people_of(user_id, which)
+    if both is None:
+        return None
     rows = [r for r in both if r.other_user_id == user_id]
+    mine = [r for r in both if r.user_id == user_id]
     ids = [r.id for r in both]
     introduction_notes.forget(ids)
     UserNotification.query.filter(
@@ -910,8 +958,10 @@ def forget_account(user_id, before=None):
             setattr(row, field, None)
         # One that waited has nobody to reach: its time runs from now on.
         row.reached_at = row.reached_at or _now()
-    db.session.flush()
-    return len(rows)
+    for row in mine:
+        db.session.delete(row)
+    return {"introduction.other_user_id": len(rows),
+            "introduction": len(mine)}
 
 
 def thread_part(thread):

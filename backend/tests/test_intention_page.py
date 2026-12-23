@@ -510,6 +510,77 @@ def test_the_page_says_what_others_read_of_it(
     assert piece["text"] == (told or CAFE_TEXT)
 
 
+def _published(app, ann, doc="It should open on a Saturday when I am away."):
+    """The café, published as it stands in October."""
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\n{doc}")
+    page = Page(app, ann)
+    page.press("publish", CAFE, text=f"{CAFE}\n\n{doc}")
+    return ShareDraft.query.filter_by(user_id=ann.id).one()
+
+
+@pytest.mark.parametrize("entry, read, changed", [
+    # As it was, with and without a note.
+    ("It should open on a Saturday when I am away.", "other", False),
+    ("It should open on a Saturday when I am away.\n- 2027-01-08: x",
+     "other", False),
+    # The person changed it here as well: the same words again.
+    ("On two Saturdays.", "all", False),
+    # When the note was added, before or after the words others read, is
+    # not known.
+    ("On two Saturdays.\n- 2027-01-08: x", "notes", False),
+    ("On two Saturdays.\n\nAnd in winter.", "other", True),
+])
+def test_a_piece_changed_on_its_own_page_has_no_day(
+        app, ann, entry, read, changed):
+    """Others read the newer words, not those of the day it was
+    published."""
+    share = _published(app, ann)
+    page = Page(app, ann)
+    assert page.entry(CAFE)["published"]["words_of"] == (
+        page.entry(CAFE)["published"]["published_at"])
+    res = page.client.put(f"/api/nodes/{share.public_node_id}", json={
+        "content": f"{CAFE}\n\nOn two Saturdays."})
+    assert res.status_code == 200, res.get_json()
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\n{entry}")
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert piece["text"] == f"{CAFE}\n\nOn two Saturdays."
+    assert (piece["others_read"], piece["changed"], piece["words_of"]) == (
+        read, changed, None)
+    assert piece["published_at"]
+
+
+@pytest.mark.parametrize("doc", [
+    "It should open on a Saturday\nwhen I am away.",
+    "It should open  on a Saturday when I am away. ",
+    "It should open on a Saturday\n\nwhen I am away."])
+def test_a_line_break_is_no_other_word(app, ann, doc):
+    _published(app, ann)
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\n{doc}")
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert (piece["others_read"], piece["changed"]) == ("all", False)
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\n{doc}\n\nAnd in winter.")
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert (piece["others_read"], piece["changed"]) == ("added", True)
+
+
+@pytest.mark.parametrize("kept_with, read", [
+    ("\nAnd in winter.", "added"),
+    ('\nAnd in winter.\n- in their words: "I will"', "notes")])
+def test_left_as_it_is_and_then_back_to_the_same_words(
+        app, ann, kept_with, read):
+    """A sentence was added, "Leave it as it is", the sentence went again:
+    the words are equal, whatever was looked at in between."""
+    share = _published(app, ann)
+    doc = (f"# Endorsed\n## {CAFE}\n*active*\n"
+           "It should open on a Saturday when I am away.\n")
+    _write(ann, doc + kept_with)
+    page = Page(app, ann)
+    page.press("keep", CAFE, text=share.get_content())
+    _write(ann, doc + "- 2027-01-08: talked to Ann")
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert (piece["others_read"], piece["changed"]) == (read, False)
+
+
 def test_an_entry_that_reads_as_others_read_it_has_not_changed(app, ann):
     _write(ann, f"# Endorsed\n## {CAFE}\n*active*\nOlder words.")
     page = Page(app, ann)

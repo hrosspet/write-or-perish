@@ -300,7 +300,9 @@ class KeysAtHand:
     def new(self):
         """(a new DEK, its wrapped form), used for one text."""
         if self._used == len(self._new):
-            raise KeyNeeded(new=1)
+            # Twice as many each time, so that many texts nobody counted
+            # are a few beginnings and not one for each.
+            raise KeyNeeded(new=max(1, self._used))
         self._used += 1
         return self._new[self._used - 1]
 

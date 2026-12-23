@@ -252,7 +252,7 @@ export default function YourIntentions({ content, onArtifact }) {
       const words = read === 'other' && published.changed ? WORDS.changedSince : WORDS[read];
       return (
         <Published key={`${published.id}-${published.published_at}`} piece={published} busy={busy}
-          said={read && read !== 'all' ? words(published.published_at) : null}
+          said={read && read !== 'all' ? words(published.words_of) : null}
           onTakeBack={() => takeBack(key, published)}>
           {asks && (
             <>

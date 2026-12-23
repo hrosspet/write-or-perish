@@ -273,6 +273,20 @@ def _introduced(ids, search_id):
     return [r.id for r in rows]
 
 
+def _asks(name, other_id, search_id):
+    """One more person, who asks for *other_id*: (their id, the
+    introduction's)."""
+    user = User(username=name, approved=True, plan="alpha",
+                default_ai_usage="chat", preferred_model=MODEL,
+                public_sharing_enabled=True, intention_matching_enabled=True)
+    _db.session.add(user)
+    _db.session.commit()
+    _publish(user, f"What {name} wants")
+    row, _ = _introduced((user.id, other_id), search_id)
+    requests.ask(user, row)
+    return user.id, row
+
+
 def test_two_people_ask_for_each_other_at_once(pg_app, monkeypatch):
     """One of them has asked, the other is told so; never both, and never
     a deadlock."""
@@ -445,7 +459,8 @@ def test_deleting_all_while_the_other_one_writes_about_it(
         return gone
     thought, gone = _run(pg_app, (0, lambda: _think(ids[0], rows[0])),
                          (PAUSE / 2, delete))
-    assert gone == 1, repr(gone)
+    assert gone == {"introduction.other_user_id": 1,
+                    "introduction": 1}, repr(gone)
     assert "id" in thought, repr(thought)
     with pg_app.app_context():
         assert _copies() == [f"*By Loore*\n\n{notes.FORGOTTEN}"]
@@ -514,19 +529,11 @@ def test_a_page_opens_while_the_others_accounts_are_changed(
         requests.ask(_db.session.get(User, ids[0]), first)
         Introduction.query.filter_by(id=first).update(
             {"reached_at": requests._now() - timedelta(days=15)})
-        cy = User(username="cy", approved=True, plan="alpha",
-                  default_ai_usage="chat", preferred_model=MODEL,
-                  public_sharing_enabled=True,
-                  intention_matching_enabled=True)
-        _db.session.add(cy)
-        _db.session.commit()
-        _publish(cy, "What cy wants")
-        third, _ = _introduced((cy.id, ids[1]), search_id)
-        requests.ask(cy, third)
+        cy, third = _asks("cy", ids[1], search_id)
         # As it was before the job came by.
         Introduction.query.filter_by(id=third).update({"reached_at": None})
         _db.session.commit()
-        people = [*ids, cy.id]
+        people = [*ids, cy]
         reads = people.pop(reader)
         numbers = (first, second, third)
         _db.session.remove()
@@ -553,3 +560,95 @@ def test_a_page_opens_while_the_others_accounts_are_changed(
     assert not waits, f"it waited after {out}"
     assert [code for _, code in out[:3]] == [200] * 3 and len(out) == 6, out
     assert {code for _, code in out[3:]} <= {200, 404}, out
+
+
+@pytest.mark.parametrize("first", ["job", "deletion"])
+def test_the_next_request_while_the_person_deletes_everything(pg_app, first):
+    """Three people asked for Ben, and the one who asked first has the
+    highest number: the order they asked in and the order of the rows are
+    opposite. Two other connections hold the rows for a moment, so that
+    the job and the deletion both stand in the middle of theirs."""
+    from datetime import timedelta
+    from sqlalchemy import text
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        row, _ = _introduced(ids, search_id)
+        requests.ask(_db.session.get(User, ids[0]), row)
+        people = [(ids[0], row)] + [
+            _asks(name, ids[1], search_id) for name in ("cy", "dee")]
+        rows = [r for _, r in people]
+        for n, r in enumerate(rows):
+            Introduction.query.filter_by(id=r).update({
+                "asked_at": requests._now() - timedelta(days=15, minutes=n),
+                "reached_at": None})
+        # The one that was with him has run out.
+        Introduction.query.filter_by(id=rows[-1]).update(
+            {"reached_at": requests._now() - timedelta(days=15)})
+        _db.session.commit()
+        _db.session.remove()
+        engine = _db.engine
+
+    def deletes():
+        gone = requests.forget_account(ids[1])
+        _db.session.commit()
+        return gone
+    out = []
+    late = 0.3
+    with engine.connect() as ends, engine.connect() as middle:
+        hold = text("SELECT id FROM introduction WHERE id IN (:a, :b) "
+                    "FOR UPDATE")
+        middle.execute(hold, {"a": rows[1], "b": rows[1]})
+        ends.execute(hold, {"a": rows[0], "b": rows[-1]})
+        both = threading.Thread(target=lambda: out.extend(_run(
+            pg_app, (0 if first == "job" else late,
+                     lambda: requests.give_next(ids[1])),
+            (late if first == "job" else 0, deletes))))
+        both.start()
+        time.sleep(1.5)
+        ends.rollback()
+        time.sleep(0.5)
+        middle.rollback()
+        both.join(30)
+    # Neither was ended by the database.
+    handed, gone = out
+    assert handed is None, repr(handed)
+    assert gone == {"introduction.other_user_id": 3,
+                    "introduction": 3}, repr(gone)
+    with pg_app.app_context():
+        assert Introduction.query.filter_by(other_user_id=ids[1]).count() == 0
+        # Whoever asked reads in two weeks that it did not come about.
+        assert {r.user_id for r in Introduction.query.filter_by(
+            state="asked")} == {i for i, _ in people}
+
+
+def test_somebody_new_while_the_accounts_are_locked(pg_app, monkeypatch):
+    """An introduction with one more person is saved between the look at
+    who is named and the locks: the deletion starts again, and takes it
+    along."""
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        _introduced(ids, search_id)
+        _db.session.remove()
+    lock, tries = requests.lock_accounts, []
+
+    def and_one_more(user_ids):
+        tries.append(set(user_ids))
+        if len(tries) == 1:
+            def another():
+                with pg_app.app_context():
+                    _asks("cy", ids[1], search_id)
+                    _db.session.remove()
+            other = threading.Thread(target=another)
+            other.start()
+            other.join(20)
+        return lock(user_ids)
+
+    def deletes():
+        monkeypatch.setattr(requests, "lock_accounts", and_one_more)
+        gone = requests.forget_account(ids[1])
+        _db.session.commit()
+        return gone
+    gone, = _run(pg_app, (0, deletes))
+    assert gone == {"introduction.other_user_id": 2,
+                    "introduction": 2}, repr(gone)
+    assert len(tries) >= 2 and len(tries[-1]) == 3

@@ -232,7 +232,7 @@ def test_who_met_is_not_found_again_without_the_introduction(pair, left):
     for who in left:
         _leave(pair, who, node_id)
     requests.forget_account(pair.ines.id)
-    Introduction.query.filter_by(user_id=pair.ines.id).delete()
+    assert Introduction.query.filter_by(user_id=pair.ines.id).count() == 0
     IntroductionSearch.query.delete()
     _db.session.commit()
     if len(left) == 2:

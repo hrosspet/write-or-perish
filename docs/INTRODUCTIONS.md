@@ -146,7 +146,7 @@ Code: `utils/intention_entries.py` (the document: text in, text out), `utils/int
 - It is a share like those of the Share page (`share_draft`, type `intention`): a piece on `/@username` and in the Commons, also listed on the Share page. Both pages publish through `utils/share_publish.py`.
 - An inferred entry cannot be published before "This is mine".
 - The published text never follows the entry. When the entry's name or plain sentences change, the page says so and offers to update the text or to leave it. Leaving it only records that the person has seen the change: it never publishes, and is refused (409) when exactly that text is not public any more. A new note or status is not such a change.
-- Where the page shows more of an entry than others read, or other words, it says so in one line, with the day of what they read: "Others read the words of October 14, without what was added since." (or "without the notes", when it had some when it was published; or "which differ from these"). "Show their version" opens exactly the public text, with the link to its page. Where they read all of it, there is only the link "Published October 14, 2026".
+- Where the page shows more of an entry than others read, or other words, it says so in one line, with the day of what they read: "Others read the words of October 14, without what was added since." (or "without the notes", when it had some when it was published; or "which differ from these"). "Show their version" opens exactly the public text, with the link to its page. Where they read all of it, there is only the link "Published October 14, 2026". When the piece was changed on its own page since, the line names no day ("Others read words that differ from these."): the day of those words is not kept. Line breaks and spaces are no difference.
 - Changing the text makes a new piece at a new address, and replies stay with the earlier one; the same text again brings the same piece back. That is the Share page's rule.
 - A published piece belongs to the entry that reads as it did then, else to the only one with its name, else to the only one with its sentences. One that fits none is listed under the list and can be taken back there.
 - With "Public sharing" off, or for a review account, nothing can be published; the dialog says why. What was published before can always be taken back.
@@ -167,7 +167,7 @@ While it is off:
 A change while something runs counts at once. Before every single request the job reads the account again: with AI usage None, the switch off, or a model of another provider, the job ends, no further request is sent and nothing is stored. The settings page ends it as well. The same is asked once more under a lock on the account when a result is stored. Another model of the same provider ends nothing. A first message being drafted ends with AI usage None and with another provider, not with the switch. A person who stops taking part while somebody else's search runs is left out when its result is stored.
 ## What Loore knows of it in a conversation
 
-An account that has Introductions has one paragraph about them in Loore's prompt (`INTRODUCTIONS_GUIDANCE_TEXT` in `utils/share_guidance.py`, in the place of `{share_guidance}`; nobody else's prompt changes). It says what the page does, where it is, that Loore can't start a search from the conversation or see what one found, and that nobody is written to before the user has seen the words and pressed the button. Loore names the page once, when somebody asks for people or when an intention plainly needs somebody else, and doesn't recommend it.
+An account that has Introductions has one paragraph about them in Loore's prompt (`INTRODUCTIONS_GUIDANCE_TEXT` in `utils/share_guidance.py`, in the place of `{share_guidance}`; nobody else's prompt changes). It says what the page does, where it is, that looking for people is off until the user turns it on there, that Loore can't start a search from the conversation and sees what one found only when the user brings it along ("Think about it in Loore"), and that nobody is written to before the user has seen the words and pressed the button. Loore names the page once, when somebody asks for people or when an intention plainly needs somebody else, and doesn't recommend it.
 
 ## The pool of public people
 
@@ -194,9 +194,13 @@ An account that has Introductions has one paragraph about them in Loore's prompt
 
 ## Rows that are locked
 
-A page that is opened (`GET`) locks nothing and changes nothing of anybody else's. A search whose worker is gone is marked as failed when it is read, with an UPDATE that names the state and the last sign of life it was read with.
+A page of Introductions that is opened (`GET`) locks nothing, waits for nobody else's row and changes nothing of anybody else's. (Loore also notes now and then on the reader's own account that they were here; that waits while the account is being changed.) A search whose worker is gone is marked as failed when it is read, with an UPDATE that names the state and the last sign of life it was read with.
 
-What changes something locks in one order (`utils/row_locks`): the person of the archive, then the accounts, all with one `lock_accounts` in the order of their ids, then the introduction. Both accounts are locked where the switches or the cards of both decide what is saved: asking, taking back, answering, setting aside, and a search's results. The work runs in `locked(...)`: no request to a model and no data key is waited for while a row is locked. A key that is missing ends the transaction, is fetched, and the work starts again, so it may only read and write the database.
+Whatever locks more than one of these takes them in one order (`utils/row_locks`): people of the archive, then accounts, all with one `lock_accounts`, then introductions, and several of a kind by their ids. The accounts are locked where the switches or the cards of the people decide what is saved: asking, taking back, answering, setting aside, a search's results, the next request's turn, and a deletion (`forget_account`: the person's and those of everybody their introductions name). What changes only one introduction of the user's own with somebody of the archive (the message, the page, a mark) locks only that one.
+
+This work runs in `locked(...)`: no request to a model and no data key is waited for while a row is locked. A key that is missing ends the transaction, is fetched, and the work starts again, so it may only read and write the database.
+
+Two things are outside this. A search's results are saved after a look at whether the posts are still public, in the server's copy of the archive, with the people of the archive locked; the accounts are locked after it. And the import of the pool, a command, takes the people in the order of its file, all in one transaction, and gets its keys on the way: it belongs in an hour without searches.
 
 ## Server interface
 
@@ -292,7 +296,9 @@ Signed in, 404 while the feature is not available to the account. The document i
                 "text": "",                     // endorsed only: what publishing starts from
                 "published": null | {"id": 1, "text": "", "url": "/@name/…" | null,
                                      "published_at": iso, "changed": false,
-                                     "others_read": "all|added|notes|other"} } ],
+                                     "others_read": "all|added|notes|other",
+                                     "words_of": iso | null} } ],   // the day of what others read; null when it
+                                                     // was changed on its own page since
   "published_apart": [ {"id": 1, "text": "", "url": "", "published_at": iso} ],
   "publishing": null | {"refusal": null | {"code": "", "text": ""}, "max_chars": 2000} }
 ```

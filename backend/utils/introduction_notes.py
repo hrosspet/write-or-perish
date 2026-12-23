@@ -158,7 +158,7 @@ def _attach(user, introduction_id):
     return item
 
 
-def _copies(introduction_ids):
+def copies_of(introduction_ids):
     from backend.utils.hidden_rows import including_hidden_rows
     if not introduction_ids:
         return []
@@ -191,7 +191,7 @@ def forget(introduction_ids):
     that quotes one stays, and shows that it is gone. The caller
     commits."""
     from backend.utils.document_reference import compose
-    for item in _copies(introduction_ids):
+    for item in copies_of(introduction_ids):
         _replace(item, compose(None, AUTHOR, FORGOTTEN))
 
 
@@ -226,7 +226,7 @@ def posts_gone(row, posts):
             person_name(row.person), row.person.handle)
     gone = paragraphs(parts)
     stay = paragraphs(_post(p) for p in content["posts"] if p not in posts)
-    for item in _copies([row.id]):
+    for item in copies_of([row.id]):
         if all_gone and item.edited_at is None:
             _replace(item, compose(None, AUTHOR, POSTS_GONE))
             continue

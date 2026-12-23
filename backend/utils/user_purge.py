@@ -1544,11 +1544,12 @@ def _purge_round(user, plan, counts, heartbeat):
             UserRecentContext.profile_id.in_(chunk),
             scope.other_rows(UserRecentContext)).update(
             {UserRecentContext.profile_id: None}, synchronize_session=False)
-    # Introductions of others with the account in them, and their copies
-    # of its own (before those go below).
+    # Its introductions, those of others with the account in them, and
+    # everybody's copies of both. Commits (also what is above).
     from backend.utils.introduction_requests import forget_account
-    counts["introduction.other_user_id"] += forget_account(
-        U, scope.requested_at)
+    for key, n in forget_account(U, scope.requested_at,
+                                 scope.rows(Introduction)).items():
+        counts[key] += n
     for model, key in _USER_TABLES:
         if model is ExternalAccount:
             continue

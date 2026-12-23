@@ -41,7 +41,7 @@ const state = (content, entries, more = {}) => ({
 });
 const PIECE = {
   id: 7, text: 'My words.', url: '/@ann/my-words', published_at: '2026-12-22T09:00:00Z', changed: false,
-  others_read: 'all',
+  others_read: 'all', words_of: '2026-12-22T09:00:00Z',
 };
 const SAIL_TEXT = 'Sail across\n\nOne long trip.';
 const sail = (published) => endorsed('s', 'Sail across', SAIL_TEXT, published);
@@ -269,7 +269,7 @@ test('what others read is said where it differs, and can be opened', async () =>
   jest.useFakeTimers({ doNotFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'performance'] });
   jest.setSystemTime(new Date('2026-12-23T12:00:00Z'));
   try {
-    onServer = withPiece({ others_read: 'added', published_at: '2026-10-14T09:00:00Z' });
+    onServer = withPiece({ others_read: 'added', published_at: '2026-10-14T09:00:00Z', words_of: '2026-10-14T09:00:00Z' });
     const { unmount } = await open();
     expect(screen.getByText('Others read the words of October 14, without what was added since.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: WORDS.change })).toBeInTheDocument();
@@ -285,11 +285,28 @@ test('what others read is said where it differs, and can be opened', async () =>
     expect(screen.queryByText('My words.')).toBeNull();
     unmount();
     // Another year is named.
-    onServer = withPiece({ others_read: 'notes', published_at: '2025-10-14T09:00:00Z' });
+    onServer = withPiece({ others_read: 'notes', published_at: '2025-10-14T09:00:00Z', words_of: '2025-10-14T09:00:00Z' });
     await open();
     expect(screen.getByText('Others read the words of October 14, 2025, without the notes.')).toBeInTheDocument();
   } finally {
     jest.useRealTimers();
+  }
+});
+
+test('changed on its own page since: what they read has no day', async () => {
+  const since = (more) => withPiece({ text: 'Newer words.', words_of: null, ...more });
+  for (const [more, sentence] of [
+    [{ others_read: 'notes' }, 'Others read these words, without the notes.'],
+    [{ others_read: 'other' }, 'Others read words that differ from these.'],
+    [{ others_read: 'other', changed: true },
+      'This intention changed after you published it. Others read words that differ from these.'],
+  ]) {
+    onServer = since(more);
+    const { unmount } = await open();
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+    await press(WORDS.showTheirs);
+    expect(screen.getByText('Newer words.')).toBeInTheDocument();
+    unmount();
   }
 });
 
