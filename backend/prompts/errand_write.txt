@@ -1,0 +1,12 @@
+{why} Stop searching and write what you bring back, in the language of the note, for somebody who hasn't seen any of the pages. Use only what you found in this conversation. JSON, nothing else:
+
+{"answer": "", "sure": "", "findings": [{"claim": "", "url": "", "title": "", "sentence": ""}], "not_found": [""], "draft": "", "next": ""}
+
+- "answer": the answer to the question in the note, in at most three sentences. The first one answers it. If it depends on something, say on what. If there is no answer, say that first.
+- "sure": one or two sentences: how sure this is, what it rests on, and what could make it wrong for this person.
+- "findings": what the answer and the draft rest on, the most important first, at most eight. "claim" is one sentence in your words that says no more than the source does. "sentence" is one sentence from a page you opened, copied character for character in the page's own language: nothing left out, nothing joined together, nothing corrected, at most 300 characters. If a sentence is longer, copy an unbroken part of it. It is looked up in the page and shown to the person. For something you know without a page, leave "url", "title" and "sentence" empty.
+- "not_found": what the note asked for and you couldn't find or confirm, and who could say it. Empty if there is nothing.
+- "draft": the text the note asks for, ready to send, with [square brackets] where only the writer can fill something in. It states nothing that isn't in your findings or in the note. "" if none was asked for.
+- "next": the one thing that is now for the person to decide or to do. "" if there is none.
+
+Plain words, short sentences. Name a law or a paragraph only together with what it says. No praise, no introduction, nothing about how hard you searched.

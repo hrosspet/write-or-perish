@@ -1,0 +1,231 @@
+"""An errand's texts (A.240; docs/ERRANDS.md): its prompts, the note as one
+text, the model's answer as data, and the result as the entry the person
+reads. Only words: nothing here asks a model or the database."""
+import json
+import os
+import re
+
+from backend.utils.errand_quotes import NOT_THERE, THERE, UNREAD
+
+# What the models may return, cut to what is shown. The prompts ask for
+# less; these only keep a runaway answer small.
+MAX_FINDINGS = 8
+MAX_LEFT_OUT = 6
+MAX_QUESTIONS = 2
+MAX_SENTENCE_CHARS = 600
+MAX_DRAFT_CHARS = 8000
+MAX_TEXT_CHARS = 2000
+
+
+def prompt(name, **values):
+    """backend/prompts/errand_<name>.txt with its {places} filled in one
+    pass: a filled-in text is never searched for another place."""
+    path = os.path.join(os.path.dirname(__file__), "..", "prompts",
+                        f"errand_{name}.txt")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if values:
+        text = re.sub(r"\{(" + "|".join(map(re.escape, values)) + r")\}",
+                      lambda m: str(values[m.group(1)]), text)
+    return text.strip()
+
+
+def today(user):
+    """"Monday 4 January 2027", in the person's time zone."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(user.timezone or "UTC")
+    except Exception:  # noqa: BLE001 - an unknown name in an old account
+        zone = ZoneInfo("UTC")
+    now = datetime.now(zone)
+    return f"{now:%A} {now.day} {now:%B %Y}"
+
+
+def json_in(text):
+    """The JSON object in a model's answer, or None."""
+    text = text or ""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _text(value, most=MAX_TEXT_CHARS):
+    return value.strip()[:most] if isinstance(value, str) else ""
+
+
+def _texts(value, most):
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [t for t in (_text(v) for v in value) if t][:most]
+
+
+# ── The note ────────────────────────────────────────────────────────────
+
+def read_note(answer, known_intentions=""):
+    """What the private half answered: {"questions": [...]} or the note as
+    the page needs it, else None. The intention's name counts only when it
+    stands in the person's list."""
+    data = json_in(answer)
+    if data is None:
+        return None
+    questions = _texts(data.get("questions"), MAX_QUESTIONS)
+    if questions:
+        return {"questions": questions}
+    note = data.get("note")
+    if not isinstance(note, dict):
+        return None
+    text = note_text(note)
+    if not text:
+        return None
+    name = _text(data.get("intention"), 300)
+    if name.casefold() not in (known_intentions or "").casefold():
+        name = ""
+    return {"text": text, "hers": _text(note.get("hers")),
+            "left_out": _texts(data.get("left_out"), MAX_LEFT_OUT),
+            "intention": name}
+
+
+def note_text(note):
+    """The parts of the note as one text the person can edit: what is to
+    be found out, what to bring back, what has to be known for it."""
+    know = _texts(note.get("know"), 20)
+    parts = [_text(note.get("want")), _text(note.get("bring")),
+             "\n".join(f"- {line}" for line in know)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def with_missing(text, missing):
+    """The note once more, with what the person says was missing."""
+    return "\n\n".join(p for p in (text.strip(), missing.strip()) if p)
+
+
+# ── The result ──────────────────────────────────────────────────────────
+
+def read_result(answer):
+    """The result as data, or None when *answer* holds none."""
+    data = json_in(answer)
+    if data is None or not _text(data.get("answer")):
+        return None
+    findings = []
+    for item in data.get("findings") or []:
+        if not isinstance(item, dict) or not _text(item.get("claim")):
+            continue
+        url = _text(item.get("url"))
+        if not re.match(r"https?://[^\s/]+", url, re.I):
+            url = ""
+        findings.append({
+            "claim": _text(item.get("claim")), "url": url,
+            "title": _text(item.get("title"), 300) if url else "",
+            "sentence": (_text(item.get("sentence"), MAX_SENTENCE_CHARS)
+                         if url else "")})
+    return {"answer": _text(data["answer"]), "sure": _text(data.get("sure")),
+            "findings": findings[:MAX_FINDINGS],
+            "not_found": _texts(data.get("not_found"), MAX_FINDINGS),
+            "draft": _text(data.get("draft"), MAX_DRAFT_CHARS),
+            "next": _text(data.get("next"))}
+
+
+# What the page and the entry say about a quoted sentence.
+FOUND_WORDS = {
+    THERE: "Loore opened the page: the sentence stands there.",
+    UNREAD: "Loore couldn't open the page to check the sentence.",
+    NOT_THERE: "Loore opened the page and did not find this sentence there.",
+    "": "From the model's own knowledge, without a page.",
+}
+
+
+def _one_line(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _plain(text):
+    """Text of a model or a page inside Markdown: it draws no picture,
+    makes no link and quotes no entry of the person's."""
+    text = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", _one_line(text))
+    # {quote:12} and the like are Loore's own markers.
+    return text.replace("{", "(").replace("}", ")")
+
+
+def _link(finding):
+    url = finding["url"].replace("(", "%28").replace(")", "%29")
+    url = url.replace("<", "%3C").replace(">", "%3E").replace("{", "%7B")
+    url = url.replace("}", "%7D")
+    return f"[{_plain(finding['title'] or host(finding['url']))}]({url})"
+
+
+def host(url):
+    from urllib.parse import urlsplit
+    try:
+        name = urlsplit(url).hostname or url
+    except ValueError:
+        return url
+    return name[4:] if name.startswith("www.") else name
+
+
+def result_entry(result):
+    """The first entry in the thread: the result as Markdown that reads
+    well aloud and in every app."""
+    parts = ["### What came back", _plain(result["answer"])]
+    if result.get("why"):
+        parts.append(f"{_plain(result['why'])} Loore stopped searching "
+                     "there; this is what it had by then.")
+    if result.get("sure"):
+        parts.append("**How sure this is.** " + _plain(result["sure"]))
+    if result.get("findings"):
+        parts.append("**What it rests on**")
+        for number, f in enumerate(result["findings"], 1):
+            lines = [f"{number}. {_plain(f['claim'])}"]
+            if f.get("sentence"):
+                lines.append(f"“{_plain(f['sentence'])}”")
+            if f.get("url"):
+                lines.append(_link(f))
+            if f.get("sentence") or not f.get("url"):
+                lines.append(f"*{FOUND_WORDS[f.get('found', '')]}*")
+            parts.append("\n\n   ".join(lines))
+    if result.get("not_found"):
+        parts.append("**What wasn't found**\n\n" + "\n".join(
+            f"- {_plain(t)}" for t in result["not_found"]))
+    if result.get("draft"):
+        draft = result["draft"].replace("{", "(").replace("}", ")")
+        parts.append("**A draft**\n\n" + "\n".join(
+            ("> " + _escaped_line(line)).rstrip()
+            for line in draft.splitlines()))
+    if result.get("next"):
+        parts.append("**Now yours.** " + _plain(result["next"]))
+    return "\n\n".join(parts)
+
+
+def _escaped_line(line):
+    return _plain(line) + ("  " if line.strip() else "")
+
+
+def result_for_model(result):
+    """The result for the request that knows the person: as data, with
+    what the code found about each sentence."""
+    shown = {k: v for k, v in result.items() if v}
+    shown["findings"] = [
+        {**{k: v for k, v in f.items() if v and k != "found"},
+         "checked": FOUND_WORDS[f.get("found", "")]}
+        for f in result.get("findings") or []]
+    return json.dumps(shown, ensure_ascii=False, indent=1)
+
+
+def only_known_links(text, result):
+    """*text* without links that aren't the result's own: Loore's words
+    about it add no address of their own."""
+    known = {f["url"] for f in result.get("findings") or [] if f.get("url")}
+
+    def keep(match):
+        return match.group(0) if match.group(2) in known else match.group(1)
+    text = re.sub(r"!?\[([^\]]*)\]\(\s*<?([^)\s>]+)>?[^)]*\)", keep, text)
+    bare = re.compile(r"(?<![(\w\"'])<?(https?://[^\s<>)]+)>?")
+    return bare.sub(lambda m: m.group(0) if m.group(1).rstrip(".,;")
+                    in known else "", text).strip()
