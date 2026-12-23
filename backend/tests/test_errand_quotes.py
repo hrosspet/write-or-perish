@@ -214,6 +214,42 @@ def test_details_stand_before_the_sources_line_by_line():
     assert "detail" not in et.result_entry(et.read_result(json.dumps(RESULT)))
 
 
+def test_line_breaks_and_their_hyphens_are_no_difference():
+    page = eq.bare("Der Nutzer haftet f\u00fcr alle im Zusammenhang mit der "
+                   "Veranstal-\n tung entstehenden Scha\u0308den, auch "
+                   "Sach- und Personen\u00adsch\u00e4den.")
+    for quote in ("mit der Veranstaltung entstehenden Sch\u00e4den",
+                  "mit der Veranstal- tung  entstehenden Sch\u00e4den",
+                  "Sach- und Personensch\u00e4den"):
+        assert eq.stands_in(eq.bare(quote), page), quote
+
+
+@pytest.mark.parametrize("quote, page", [
+    ("Able to pay for the damage", "The signer is unable to pay for the "
+     "damage."),
+    ("5 days after the notice", "It ends 15 days after the notice."),
+    ("It ends after 3", "It ends after 30 days."),
+    ("They are liable", "They are not liable."),
+    ("The fee is 10-20 euros", "The fee is 1020 euros."),
+    ("They must pay", "They must pays no heed.")])
+def test_another_sentence_is_not_the_quoted_one(quote, page):
+    assert not eq.stands_in(eq.bare(quote), eq.bare(page))
+
+
+def test_a_sentence_may_begin_where_a_tag_or_a_number_ends():
+    page = eq.html_text(b"<h2>Rules</h2>Whoever signs is liable.<p>2.5A "
+                        b"decision needs a majority.</p>")
+    for quote in ("Whoever signs is liable.", "A decision needs a majority"):
+        assert eq.stands_in(eq.bare(quote), eq.bare(page)), quote
+
+
+def test_a_sentence_inside_other_words_ends_the_look(monkeypatch):
+    page = eq.bare("a" * 400_000)
+    began = time.monotonic()
+    assert not eq.stands_in(eq.bare("a" * 1500), page)
+    assert time.monotonic() - began < 2
+
+
 def test_a_list_ends_where_it_ends():
     lines = "Yours:\n- the gap\n  between the two\nNot yours:\n- the rest"
     entry = et.result_entry(et.read_result(json.dumps({

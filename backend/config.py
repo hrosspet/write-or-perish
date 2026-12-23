@@ -752,14 +752,14 @@ class Config:
     # The limits of one errand. The one who goes is told the searches, pages
     # and minutes; at any limit it stops searching and writes up what it has.
     # Searches: a fact with its source takes one to five, a comparison about
-    # ten; past a dozen a search mostly returns the same pages.
+    # ten. In 16 test errands they were seven to fifteen.
     ERRAND_MAX_SEARCHES = max(1, int(float_from_env(
-        "ERRAND_MAX_SEARCHES", 12)))
+        "ERRAND_MAX_SEARCHES", 15)))
     # Pages opened. In tests a model with twenty opened eighteen to twenty,
     # whatever its prompt said about needing fewer, so the number is held
-    # here and not asked for. A dozen: the rule itself, who applies it and
-    # what would prove it wrong, for three or four things in one note. Each
-    # page is read again by every later step of the same errand.
+    # here and not asked for. Compared blind, errands with a dozen were as
+    # good as with twenty. A page that doesn't open counts (one in five).
+    # Each page is read again by every later step of the same errand.
     ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 12)))
     # How much of one page is read, in tokens (Anthropic's parameter; OpenAI
     # has none): most pages are far below it, a long law needs it.

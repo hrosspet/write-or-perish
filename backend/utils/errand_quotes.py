@@ -47,6 +47,9 @@ PARSE_SECONDS = 5
 PIECE_CHARS = 1000
 # Less text than this is a sign-in wall or a page that a browser fills in.
 MIN_CHARS = 200
+# How often a sentence is looked for in a page that has it only inside
+# other words.
+MAX_PLACES = 50
 # Each takes a few times its size in memory while it is compared.
 PAGES_AT_ONCE = 2
 
@@ -94,7 +97,8 @@ def html_text(body, encoding=None):
             end, at = tag, tag + 1
         if end == -1:
             break                   # never closed: nothing more is text
-    return html.unescape("".join(parts))
+    # Where a tag stood a word can begin: "<h2>Rules</h2>Whoever signs".
+    return html.unescape("\u200b".join(parts))
 
 
 def _body_text(body, content_type, encoding):
@@ -156,10 +160,16 @@ _SAME = str.maketrans({
     "“": '"', "”": '"', "„": '"', "«": '"', "»": '"', "‟": '"',
     **dict.fromkeys("‐‑‒–—―−", "-"),
     # Characters nobody sees.
-    **dict.fromkeys("\u00ad\u200b\u200c\u200d\u2060\ufeff"),
+    **dict.fromkeys("\u00ad\u200c\u200d\u2060\ufeff"),
     # Marks of the Markdown a PDF is read as.
     **dict.fromkeys("\\*_#"),
 })
+
+
+class Bare(str):
+    """A text as ``bare`` makes it. ``begins``: 1 for each character with
+    which a word began before the spaces were taken out."""
+    begins = b""
 
 
 def bare(text):
@@ -169,14 +179,54 @@ def bare(text):
     punctuation stay. Raises TimeoutError when it takes PARSE_SECONDS: the
     normal form of a long run of accents alone could take for ever, so it is
     made for one piece at a time."""
-    words, clock = [], _Clock()
-    for word in (text or "").split():
+    words, begins, clock, last = [], bytearray(), _Clock(), "  "
+    for word in (text or "").replace("\u200b", " ").split():
+        pieces = []
         for start in range(0, len(word), PIECE_CHARS):
             clock.look()
-            words.append(unicodedata.normalize(
+            pieces.append(unicodedata.normalize(
                 "NFKC", word[start:start + PIECE_CHARS]))
-    text = "".join("".join(words).translate(_SAME).split())
-    return re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", "", text).casefold()
+        for piece in "".join(pieces).translate(_SAME).split():
+            whole = last + _HYPHEN.sub("", piece).casefold()
+            begin = 1
+            if whole[1] == "-" and whole[0].isalpha() and whole[2].isalpha():
+                # "Veranstal- tung": one word; "it - and": two.
+                words[-1] = words[-1][:-1]
+                begins.pop()
+                begin = 0 if len(words[-1]) else 1
+            elif (whole[2] == "-" and whole[1].isalpha()
+                    and whole[3:4].isalpha()):
+                whole = whole[:2] + whole[3:]
+            words.append(whole[2:])
+            begins += bytes((begin,)) + bytes(len(whole) - 3)
+            last = whole[-2:]
+    result = Bare("".join(words))
+    result.begins = bytes(begins)
+    return result
+
+
+_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
+
+
+def stands_in(sentence, page):
+    """Whether *sentence* stands in *page* (both ``bare``) from the
+    beginning of a word to the end of one: "able to pay" doesn't stand in
+    "unable to pay", nor "5 days" in "15 days". Between a figure and a
+    letter a word may end: a law's "2.5A decision is made ..."."""
+    def edge(at):
+        if at in (0, len(page)) or page.begins[at]:
+            return True
+        before, after = page[at - 1], page[at]
+        return not (before.isalpha() and after.isalpha()
+                    or before.isdigit() and after.isdigit())
+    at = -1
+    for _ in range(MAX_PLACES):
+        at = page.find(sentence, at + 1)
+        if at == -1:
+            return False
+        if edge(at) and edge(at + len(sentence)):
+            return True
+    return False
 
 
 def look_up(findings, read=page_text):
@@ -197,4 +247,4 @@ def _found(finding, pages):
     page = pages.get(finding.get("url"))
     if page is None:        # also an address that is none (errand_text)
         return UNREAD
-    return THERE if sentence in page else NOT_THERE
+    return THERE if stands_in(sentence, page) else NOT_THERE

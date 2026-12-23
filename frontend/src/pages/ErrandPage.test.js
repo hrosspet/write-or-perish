@@ -134,7 +134,7 @@ test('on its way it says what it looks for, and can be stopped', async () => {
   expect(screen.getByText('Looking for what the lender of a hall may ask')).toBeInTheDocument();
 });
 
-test('it is back: the answer, the way to the session, and "Something is missing" asks what', async () => {
+test('it is back: the answer, the way to the session, and "Send it again" asks what is missing', async () => {
   await open(back);
   expect(screen.getByText('You would be liable for what you cause.')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Read all of it in your session' })).toHaveAttribute('href', '/node/41');
@@ -145,7 +145,7 @@ test('it is back: the answer, the way to the session, and "Something is missing"
   fireEvent.click(button('Copy the draft'));
   expect(await screen.findByText('Copied.')).toBeInTheDocument();
   expect(writeText).toHaveBeenCalledWith('Dear Ms [name],');
-  fireEvent.click(button('Something is missing'));
+  fireEvent.click(button('Send it again with what is missing'));
   fireEvent.change(screen.getByLabelText('What is missing?'), { target: { value: 'What an insurance costs' } });
   api.post.mockResolvedValue({ data: { ...base, id: 8 } });
   fireEvent.click(button('Add it to the note'));

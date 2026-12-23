@@ -133,6 +133,7 @@
 }
 .errand-missing textarea { min-height: 6.5rem; resize: vertical; }
 .errand-missing { max-width: 34em; }
+#errand-missing-how { font-size: 0.92rem; line-height: 1.6; color: var(--text-muted); margin: 0 0 0.75rem; }
 
 /* On its way: what it said it was looking for. */
 .errand-trail { list-style: none; margin: 2rem 0 0; padding: 0; max-width: 40em; }

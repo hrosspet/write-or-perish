@@ -22,10 +22,11 @@ const entryOf = (meta, name) => (Array.isArray(meta)
 /** The offer's entry in a reply's record, or null. */
 export const errandOffer = (meta) => entryOf(meta, 'propose_errand');
 
-/** The id of the errand whose result this entry is, or null. */
+/** The id of the errand this entry came back from (the result, or Loore's
+ * words below it), or null. */
 export const errandOfResult = (meta) => {
   const entry = entryOf(meta, '_errand');
-  return (entry && entry.part === 'result' && entry.errand_id) || null;
+  return (entry && entry.errand_id) || null;
 };
 
 export function errandProblem(err) {

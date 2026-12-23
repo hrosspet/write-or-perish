@@ -21,23 +21,37 @@ MAX_TEXT_CHARS = 2000
 
 def prompt(name, **values):
     """backend/prompts/errand_<name>.txt with its {places} filled in one
-    pass: a filled-in text is never searched for another place."""
+    pass: a filled-in text is never searched for another place. The line of
+    a place whose value is None is left out."""
     path = os.path.join(os.path.dirname(__file__), "..", "prompts",
                         f"errand_{name}.txt")
     with open(path, encoding="utf-8") as f:
         text = f.read()
+    for place in [k for k, v in values.items() if v is None]:
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if "{" + place + "}" not in line)
+        del values[place]
     if values:
         text = re.sub(r"\{(" + "|".join(map(re.escape, values)) + r")\}",
                       lambda m: str(values[m.group(1)]), text)
     return text.strip()
 
 
-def today(user):
-    """"Monday 4 January 2027", in the person's time zone."""
+def clock(user):
+    """The time zone the person's browser reported, when it names a place
+    ("Europe/Berlin"), else None: UTC is also what stands there when none
+    was reported. Only for the note's request, which knows the person."""
+    zone = (user.timezone or "").strip()
+    return zone if "/" in zone and not zone.startswith("Etc/") else None
+
+
+def today(user=None):
+    """"Monday 4 January 2027", in the person's time zone; without a
+    person in UTC (the one who goes isn't told where they are)."""
     from datetime import datetime
     from zoneinfo import ZoneInfo
     try:
-        zone = ZoneInfo(user.timezone or "UTC")
+        zone = ZoneInfo(getattr(user, "timezone", None) or "UTC")
     except Exception:  # noqa: BLE001 - an unknown name in an old account
         zone = ZoneInfo("UTC")
     now = datetime.now(zone)

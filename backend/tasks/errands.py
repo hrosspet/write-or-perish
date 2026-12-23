@@ -44,8 +44,9 @@ WRITING_MINUTES = 10
 ONE_GO_MINUTES = 50
 # What one search or page adds to an OpenAI request, in tokens: for
 # translating the money ceiling into a number of tool calls (documented as
-# an estimate in docs/ERRANDS.md).
-TOKENS_PER_CALL = 8000
+# an estimate in docs/ERRANDS.md). In 16 test errands a page had 4,000 on
+# average, a search 4,000 to 5,000.
+TOKENS_PER_CALL = 6000
 
 WHY = {
     "searches": "The searches and pages one errand may use are used up.",
@@ -146,7 +147,8 @@ def _asked_note(errand):
     said = "" if not asked else "You asked, and the user answered:\n" + (
         "\n".join(f"- {q['q']}\n  {q['a'] or '(no answer)'}" for q in asked)
         + "\n")
-    last = et.prompt("note", today=et.today(user), offer=offer, asked=said)
+    last = et.prompt("note", today=et.today(user), clock=et.clock(user),
+                     offer=offer, asked=said)
     code = "unreadable"
     while True:
         _one_more_try(errand_id, "writing", code)
@@ -269,7 +271,7 @@ def _work(errand):
         return work
     searches, pages = _allowed(errand.model_id)
     work = {"system": et.prompt(
-        "go", today=et.today(errand.user), searches=searches, pages=pages,
+        "go", today=et.today(), searches=searches, pages=pages,
         minutes=round(_config("ERRAND_MAX_MINUTES"))),
         "turns": [{"by": "us", "text": errand.read("note")["sent"]}],
         "sources": {}, "why": "",
@@ -376,8 +378,9 @@ def _allowed(model_id):
             if spent > _config("ERRAND_MAX_USD") * 1_000_000 and calls:
                 break
             calls += 1
-        searches = min(searches, calls)
-        pages = min(pages, calls - searches)
+        # Fewer calls: fewer of both, not only pages.
+        pages = min(pages, round(calls * pages / (searches + pages)))
+        searches = min(searches, max(1, calls - pages))
     return searches, pages
 
 

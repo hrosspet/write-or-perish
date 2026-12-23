@@ -1,5 +1,6 @@
 Today is {today}. The user wants this errand: "{offer}"
 {asked}
+The user's clock is set to {clock}: take the country from it instead of asking, unless their entries name another, and write it into "know", where they read it and can change it.
 Write the note for it. Somebody who knows nothing about the user will take it, search public web pages and come back with a result. The note is all they have. They can't ask back, contact anybody or sign in anywhere. The user reads the note first, may change it, and sends it.
 
 # Questions

@@ -309,7 +309,7 @@ def test_stopping_by_itself_at_the_limit_is_no_early_end(
     assert "Loore stopped searching" not in said
 
 
-@pytest.mark.parametrize("usd, calls", [(0.0001, 1), (0.2, 2), (30, 24)])
+@pytest.mark.parametrize("usd, calls", [(0.0001, 1), (0.2, 2), (30, 27)])
 def test_the_money_ceiling_as_a_number_of_calls(
         app, monkeypatch, usd, calls):  # noqa: F811
     """OpenAI does everything in one request, so the ceiling has to be in
@@ -317,7 +317,54 @@ def test_the_money_ceiling_as_a_number_of_calls(
     from backend.tasks import errands as tasks
     monkeypatch.setitem(app.config, "ERRAND_MAX_USD", usd)
     assert sum(tasks._allowed("gpt-6.3-astra")) == calls
-    assert tasks._allowed("claude-opus-5.6") == (12, 12)
+    assert tasks._allowed("claude-opus-5.6") == (15, 12)
+    # A lower ceiling takes from both, not only from the pages.
+    monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 1)
+    searches, pages = tasks._allowed("gpt-6.3-astra")
+    assert searches > pages > 3 and searches + pages < 15
+
+
+def test_the_code_holds_the_number_of_pages_too(
+        ines, offer, workers, pages, play):  # noqa: F811
+    """A provider that goes on past its own limit: the thirteenth page is
+    not waited for. Pages that didn't open count."""
+    page = ("page", LAW, "Section 31a", RULE)
+    fake = play([page] * 14 + [("pause",)], says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert row(errand).pages == 13 and len(fake.requests) == 3
+    said = _db.session.get(Node, row(errand).result_node_id).get_content()
+    assert "searches and pages" in said
+
+
+def test_the_clock_goes_only_to_the_half_that_knows_the_person(
+        ines, offer, workers, pages, play):  # noqa: F811
+    fake = play(says(NOTE), ENOUGH, says(RESULT), says(MEANING))
+    errand = errands.write(ines, offer)
+    workers.run()
+    errands.send(ines, row(errand), SENT)
+    workers.run()
+    assert row(errand).state == "back"
+    assert "clock is set to Europe/Berlin: take the country" in text_of(
+        fake.requests[0])
+    for request in fake.requests[1:3]:
+        assert "Europe" not in text_of(request)
+
+
+@pytest.mark.parametrize("zone", ["UTC", "", None, "Etc/GMT+3"])
+def test_no_clock_when_the_browser_reported_no_place(
+        ines, offer, workers, play, zone):  # noqa: F811
+    ines.timezone = zone
+    _db.session.commit()
+    fake = play(says({"note": {"want": "What does the signer pay for?"}}))
+    errand = errands.write(ines, offer)
+    workers.run()
+    asked = text_of(fake.requests[0])
+    assert "clock" not in asked and "Write the note for it" in asked
+    # What the model left out of its answer counts as empty.
+    view = errands.view(row(errand))
+    assert view["state"] == "note" and view["text"].startswith("What does")
+    assert (view["hers"], view["left_out"], view["intention"]) == ("", [], "")
 
 
 def test_a_search_instead_of_the_result_is_cut_off(

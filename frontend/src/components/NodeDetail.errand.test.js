@@ -115,3 +115,8 @@ test('under what came back the person says whether it is enough', async () => {
   expect(screen.getByRole('link', { name: 'The note, and what it looked at' })).toHaveAttribute('href', '/errands/7');
   expect(screen.queryByText(/Actions taken/)).toBeNull();
 });
+
+test('under what it means for them too: that is where they see what is missing', async () => {
+  await open('You put it back again.', [{ name: '_errand', status: 'success', errand_id: 7, part: 'meaning' }]);
+  expect(await screen.findByRole('button', { name: 'Send it again with what is missing' })).toBeInTheDocument();
+});

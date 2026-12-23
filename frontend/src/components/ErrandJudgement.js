@@ -25,8 +25,9 @@ export function CopyDraft({ draft }) {
   );
 }
 
-/** "That's what I needed", or what is missing, which goes into a new note
- * that is read before it is sent, like the first. */
+/** "That's what I needed", or "Send it again" with what is missing: most
+ * people want their own town or their own paper looked at next. It goes into
+ * a new note that is read before it is sent, like the first. */
 export function ErrandJudgement({ errand, onChange }) {
   const navigate = useNavigate();
   const { busy, problem, press } = usePress();
@@ -49,7 +50,10 @@ export function ErrandJudgement({ errand, onChange }) {
     return (
       <div className="errand-missing">
         <label htmlFor="errand-missing">What is missing?</label>
-        <textarea id="errand-missing" ref={field} value={missing} maxLength={2000} onChange={(e) => setMissing(e.target.value)} />
+        <p id="errand-missing-how">
+          Your own town, a sentence from a paper you have, a date. It is added to the note, and you read the note before it goes.
+        </p>
+        <textarea id="errand-missing" aria-describedby="errand-missing-how" ref={field} value={missing} maxLength={2000} onChange={(e) => setMissing(e.target.value)} />
         <div className="errand-buttons">
           <button type="button" className="errand-button" disabled={busy} onClick={write}>Add it to the note</button>
           <button type="button" className="errand-link" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
@@ -72,8 +76,8 @@ export function ErrandJudgement({ errand, onChange }) {
               That's what I needed
             </button>
           ))}
-        <button type="button" className={back ? 'errand-link' : 'errand-button'} disabled={busy} onClick={() => setOpen(true)}>
-          {back ? 'Something is missing' : 'Send it again'}
+        <button type="button" className="errand-button" disabled={busy} onClick={() => setOpen(true)}>
+          {back ? 'Send it again with what is missing' : 'Send it again'}
         </button>
       </div>
       {problem && <p className="errand-problem" role="alert">{problem}</p>}
