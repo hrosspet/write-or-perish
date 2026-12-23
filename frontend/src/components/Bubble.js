@@ -287,7 +287,11 @@ const Bubble = ({
             />
           )}
           {!isPlaceholder && (
-            <div style={{ display: "flex", alignItems: "center" }}>
+            <div style={{
+              display: "flex", alignItems: "center",
+              // Below the footer the tag starts where the text does.
+              ...(ownPublic && { marginLeft: "-8px" }),
+            }}>
               {privateNote && (
                 <span style={{
                   ...tagStyle,
