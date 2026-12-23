@@ -566,7 +566,7 @@ describe('meeting in a thread', () => {
     expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
     const said = screen.getByText(TEXT.asked(ASKED.at), { exact: false });
     expect(said).toHaveFocus();
-    expect(said).toHaveTextContent('If they say yes, a thread opens that only the two of you can read. If they say no,');
+    expect(said).toHaveTextContent('If they say yes, a thread opens for the two of you, which no other user can read. If they say no,');
     await click(TEXT.theyRead('Person 1'));
     expect(screen.getByText('Their Why 1')).toBeInTheDocument();
     expect(screen.queryByText(/how to reach you/)).toBeNull();

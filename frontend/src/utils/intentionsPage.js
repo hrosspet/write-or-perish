@@ -8,7 +8,7 @@ import { parseIntentions } from './intentions';
 
 export const MATCHING = {
   label: 'Look for people whose intentions meet mine',
-  on: "Loore looks when you ask it to, under Introductions. Nobody reads an intention you haven't published.",
+  on: "Loore looks when you ask it to, under Introductions. No other user can read an intention you haven't published.",
   off: "While this is off, Loore looks for nobody on your behalf and doesn't suggest you to others. What you published stays on your public page.",
   aiOff: "AI usage is off for this account, so Loore can't look for people. You can turn it on in Settings.",
   failed: "Couldn't save this. Please try again.",
@@ -34,10 +34,10 @@ export const WORDS = {
   other: (iso) => `Others read the words of ${day(iso)}, which differ from these.`,
   showTheirs: 'Show their version',
   hideTheirs: 'Hide their version',
-  notReadable: "Published, but public sharing is off, so nobody can read it now.",
+  notReadable: "Published, but public sharing is off, so others can't read it now.",
   change: 'Change',
   takeBack: 'Take back',
-  takeBackQuestion: 'Take it back? Nobody will be able to read it any more.',
+  takeBackQuestion: "Take it back? Others won't be able to read it any more.",
   keepPublished: 'Leave it published',
   changedSince: (iso) => `This intention changed after you published it. Others read the words of ${day(iso)}.`,
   update: 'Update it',

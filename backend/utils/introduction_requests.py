@@ -815,8 +815,8 @@ def _made_notice(row, name):
     if thread["id"] is None:
         return None
     return {"title": title,
-            "body": "There is a thread now that only the two of you can "
-                    "read.",
+            "body": "There is a thread now for the two of you. No other "
+                    "user can read it.",
             "link": f"/node/{thread['id']}"}
 
 

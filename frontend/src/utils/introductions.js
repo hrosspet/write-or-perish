@@ -115,11 +115,11 @@ export const TEXT = {
   theyReadContact: (contact) => `If they say yes, they also read how to reach you: ${contact}`,
   write: 'Write to them',
   // Where the two meet: what the sentence beside "Introduce us" says.
-  threadIfYes: (name) => `If ${name} says yes too, a thread opens in Loore that only the two of you can read. It starts with this text and the one ${name} reads.`,
+  threadIfYes: (name) => `If ${name} says yes too, a thread opens in Loore for the two of you. No other user can read it. It starts with this text and the one ${name} reads.`,
 
   // Waiting for the other person
   asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
-  waiting: (name, inThread) => `Everybody gets one request at a time, so yours may wait until ${name} has answered another. Then they have two weeks. ${inThread ? 'If they say yes, a thread opens that only the two of you can read. ' : ''}If they say no, or don't answer, you read only that it did not come about.`,
+  waiting: (name, inThread) => `Everybody gets one request at a time, so yours may wait until ${name} has answered another. Then they have two weeks. ${inThread ? 'If they say yes, a thread opens for the two of you, which no other user can read. ' : ''}If they say no, or don't answer, you read only that it did not come about.`,
   waitingUnknown: "An intention of theirs changed or is no longer public, so the introduction isn't shown. When their time to answer is over, you read here how it ended.",
   endedByYou: "They can't read it any more: you changed or took back an intention it rests on, or Loore isn't looking for people for you now.",
   takeBack: 'Take it back',
@@ -131,7 +131,7 @@ export const TEXT = {
   bothYes: 'Both of you said yes.',
   reach: (name) => `How to reach ${name}`,
   haveYours: (contact) => `They read how to reach you: ${contact}`,
-  thread: 'There is a thread now that only the two of you can read.',
+  thread: 'There is a thread now for the two of you. No other user can read it.',
   openThread: 'Open the thread',
   threadGone: "The thread of the two of you isn't open to you any more.",
   // No, or no answer: the same words, always.
@@ -147,7 +147,7 @@ export const TEXT = {
   no: 'No',
   ifNo: (iso) => `If you say no, or don't answer by ${formatLongDate(iso)}, they read only that it did not come about.`,
   ifYes: (contact) => `If you say yes, you read how to reach them, and they read how to reach you: ${contact}`,
-  ifYesThread: (name) => `If you say yes, a thread opens in Loore that only you and ${name} can read. It starts with this text and the one ${name} read.`,
+  ifYesThread: (name) => `If you say yes, a thread opens in Loore for you and ${name}. No other user can read it. It starts with this text and the one ${name} read.`,
   theyHaveRead: (name) => `What ${name} read`,
   ifYesNoContact: 'If you say yes, you read how to reach them, and they read how to reach you.',
   saidNo: (name, iso) => `You said no. ${name} isn't told. After ${formatLongDate(iso)} they read that it did not come about, as if you hadn't answered.`,

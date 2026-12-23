@@ -97,7 +97,8 @@ def test_the_notice_leads_to_the_thread(pair):
     notice, = pair.notices("ines")
     assert (notice["title"], notice["link"]) == (
         "Daniel said yes", f"/node/{node_id}")
-    assert "only the two of you" in notice["body"]
+    # Not "only the two of you": the operator could decrypt it.
+    assert "No other user can read it" in notice["body"]
     # Nothing about it is stored in plain text.
     stored = UserNotification.query.filter_by(user_id=pair.ines.id).one()
     assert stored.body is None and "Daniel" not in stored.title
