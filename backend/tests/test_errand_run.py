@@ -489,8 +489,11 @@ def test_a_result_deleted_at_once_is_sent_nowhere(
         datetime.utcnow())
     _db.session.commit()
     workers.run()
-    assert row(errand).error == "gone" and len(fake.requests) == 2
-    assert not UserNotification.query.count()
+    assert len(fake.requests) == 2 and not UserNotification.query.count()
+    # The page then says that they deleted what came back.
+    errand = row(errand)
+    assert (errand.state, errand.error, errand.work) == ("back", None, None)
+    assert errands.view(errand)["result"] is None
 
 
 def test_a_reply_that_is_still_written_is_not_in_the_request(

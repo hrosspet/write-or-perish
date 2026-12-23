@@ -8,7 +8,7 @@ tasks/errands; every text of it is made in utils/errand_text."""
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import current_app
 
@@ -40,6 +40,8 @@ MAX_NOTE_CHARS = 8000
 MAX_ANSWER_CHARS = 1000
 # A text longer than so many times its limit is not even looked through.
 RAW_TIMES = et.RAW_TIMES
+# Longer than a task may run (an hour): whoever made this request is gone.
+LOST_AFTER = timedelta(minutes=70)
 
 # Why an errand (or its note) ended without a result, or why something was
 # refused: what the page says. Never what the errand is about.
@@ -488,37 +490,81 @@ def _touch(errand):
 
 # ── What a request costs ────────────────────────────────────────────────
 
+def _ref(errand_id):
+    return f"errand:{errand_id}"
+
+
+def _running(fields):
+    """*fields* of a request that runs: its cost is an estimate, kept
+    beside the cost, where it counts towards nobody's ceiling."""
+    return {**fields, "cost_microdollars": 0,
+            "running_microdollars": fields["cost_microdollars"]}
+
+
 def cost_row(errand, request_type, fields):
     """The cost row of a request that is about to go out, with an estimate
     in it (*fields*): nothing that may be paid is ever without a row.
-    ``settle`` corrects it. The caller commits."""
+    ``settle`` puts the cost in. The caller commits."""
     log = APICostLog(
         user_id=errand.user_id, model_id=errand.model_id,
-        request_type=request_type, request_ref=f"errand:{errand.id}",
-        **fields)
+        request_type=request_type, request_ref=_ref(errand.id),
+        **_running(fields))
     db.session.add(log)
     return log
 
 
-def settle(errand_id, log_id, fields):
-    """Put *fields* into the cost row: the provider's numbers, or a better
-    estimate. None: nothing was paid, the row goes. *errand_id*: whose sum
-    against the ceiling changes with it (None: nobody's). The caller
+def estimate(errand_id, log_id, fields):
+    """A better estimate for a request that still runs. The caller
     commits."""
     log = db.session.get(APICostLog, log_id)
+    if log is not None:
+        _book(errand_id, log, _running(fields))
+
+
+def settle(errand_id, log_id, fields):
+    """The request is over. *fields*: the provider's numbers, or the last
+    estimate when it named none. None: nothing was paid, the row goes.
+    *errand_id*: whose sum against the errand's own ceiling changes with it
+    (None: nobody's). Commits, and only then looks whether the person has
+    reached the ceiling of their account."""
+    log = db.session.get(APICostLog, log_id)
     if log is None:         # gone with the account
+        db.session.commit()
         return
-    more = -log.cost_microdollars
+    user_id, counted = log.user_id, log.cost_microdollars
+    _book(errand_id, log, fields and {**fields, "running_microdollars": None})
+    db.session.commit()
+    now = fields["cost_microdollars"] if fields else 0
+    from backend.utils.spend import recheck_user_cap
+    recheck_user_cap(user_id, current_app.config, lowered=now < counted)
+
+
+def _book(errand_id, log, fields):
+    more = -(log.cost_microdollars + (log.running_microdollars or 0))
     if fields is None:
         db.session.delete(log)
     else:
-        more += fields["cost_microdollars"]
+        more += (fields["cost_microdollars"]
+                 + (fields["running_microdollars"] or 0))
         for name, value in fields.items():
             setattr(log, name, value)
     if errand_id is not None:
         _query(errand_id).update(
             {Errand.cost_microdollars: Errand.cost_microdollars + more},
             synchronize_session=False)
+
+
+def count_lost(errand_id=None):
+    """The requests whose worker was killed: nobody will bring their
+    numbers, so the estimate counts from now on. *errand_id*: those of this
+    errand, which the caller holds alone; else all that began longer ago
+    than a task may run."""
+    lost = APICostLog.query.filter(
+        APICostLog.running_microdollars.isnot(None),
+        APICostLog.request_ref == _ref(errand_id) if errand_id is not None
+        else APICostLog.created_at < datetime.utcnow() - LOST_AFTER)
+    for log_id, cost in [(r.id, r.running_microdollars) for r in lost]:
+        settle(None, log_id, {"cost_microdollars": cost})
 
 
 # ── What the page is told ───────────────────────────────────────────────

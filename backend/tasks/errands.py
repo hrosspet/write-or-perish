@@ -109,6 +109,7 @@ def _alone(errand_id, work, places=()):
             held.append(place)
         with run_locks.heartbeat(held[0], RUN_BEAT_EVERY), \
                 run_locks.heartbeat(held[-1], RUN_BEAT_EVERY):
+            errands.count_lost(errand_id)
             work(errand_id)
         return True
     finally:
@@ -260,9 +261,13 @@ def _step(errand_id):
         if errand is None:
             db.session.rollback()
         elif e.code == "gone":
-            # The person deleted the entry or the account: no word about it.
-            errand.state, errand.step, errand.work = "stopped", None, None
-            errand.error, errand.finished_at = "gone", datetime.utcnow()
+            # The person deleted the entry, the account, or what had come
+            # back already: no word about it.
+            back = errand.result_node_id is not None
+            errand.state = "back" if back else "stopped"
+            errand.error = None if back else "gone"
+            errand.step, errand.work = None, None
+            errand.finished_at = datetime.utcnow()
             db.session.commit()
         elif errand.result_node_id is not None:
             # The result is in the session already; only Loore's own words
@@ -345,7 +350,7 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
             row.trail = sealed
             row.searches, row.pages = used
             row.touched_at = datetime.utcnow()
-        errands.settle(errand_id, log_id, cost)
+        errands.estimate(errand_id, log_id, cost)
         db.session.commit()
         # While it writes up, a search is one too many. OpenAI counts the
         # searches and pages itself, together.
@@ -676,6 +681,7 @@ def _add_meaning(errand_id):
 @celery.task(name="backend.tasks.errands.poll_errands")
 def poll_errands():
     with flask_app.app_context():
+        errands.count_lost()
         if not flask_app.config.get("ERRANDS_V1"):
             return 0
         return pick_up()

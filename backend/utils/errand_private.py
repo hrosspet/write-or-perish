@@ -21,6 +21,7 @@ from backend.utils import web_requests as wr
 from backend.utils.api_keys import (
     PayloadLicence, chain_inputs, determine_api_key_type,
     get_api_keys_for_usage)
+from backend.utils.llm_nodes import AIUsageRefused
 from backend.utils.privacy import WEB_INPUT
 
 logger = logging.getLogger(__name__)
@@ -45,18 +46,24 @@ class NoAnswer(Exception):
         self.code, self.paid = code, paid
 
 
-def ask(errand, user, last, request_type, may_go_on, beside=None):
+def ask(errand, user, last, request_type, may_go_on, beside=None,
+        with_tools=True):
     """The model's text to *last*, asked under the entry where the errand
     was agreed. *may_go_on* is called right before the request and raises
     when it may not go out any more. *beside*: what else *last* holds,
-    ANSWERS or WEB_RESULT."""
+    ANSWERS or WEB_RESULT. *with_tools*: it begins as the reply's request
+    does, with all its tools withdrawn."""
     from backend.utils.thread_size import thread_length_refusal
     node = db.session.get(Node, errand.node_id)
     user_id, model_id = user.id, errand.model_id
     if thread_length_refusal(node, user_id, model_id, user=user) is not None:
         raise NoAnswer("too_long")
     for _ in range(3):
-        messages, licence, used, like = _context(node, user)
+        may_go_on()
+        try:
+            messages, licence, used, like = _context(node, user)
+        except AIUsageRefused:      # closed to AI in this moment
+            raise NoAnswer("entry_off") from None
         may_go_on()
         if not _changed(used):
             break
@@ -71,38 +78,33 @@ def ask(errand, user, last, request_type, may_go_on, beside=None):
     # when the provider names no number. No transaction stays open while
     # the model writes.
     from backend.utils.cost import llm_cost_log_fields
-    log = errands.cost_row(errand, request_type, llm_cost_log_fields(
+    estimated = llm_cost_log_fields(
         model_id, {"input_tokens": wr.tokens_of(messages),
-                   "output_tokens": OUTPUT_TOKENS}))
+                   "output_tokens": OUTPUT_TOKENS})
+    log = errands.cost_row(errand, request_type, estimated)
     db.session.flush()
     log_id = log.id
     db.session.commit()
-    try:
-        answer = _request(model_id, messages, keys, user_id, like, may_go_on)
-    except NoAnswer as e:
-        if not e.paid:
-            errands.settle(None, log_id, None)
-            db.session.commit()
-        raise
-    errands.settle(None, log_id, llm_cost_log_fields(model_id, answer))
-    db.session.commit()
-    return answer.get("content") or ""
-
-
-def _request(model_id, messages, keys, user_id, like, may_go_on):
-    """*like*: how the reply's request in this session begins (its tools
-    and its cache key). A provider that doesn't take the tools with the word
-    that none may be called gets the same request without any."""
+    # How the reply's request in this session begins: its tools, with the
+    # word that none may be called, and its cache key.
     cfg = current_app.config["SUPPORTED_MODELS"][model_id]
-    if like["tools"] and (cfg["provider"] == "openai"
-                          or cfg.get("withdraws_tools")):
-        try:
-            return _send(model_id, messages, keys, user_id,
-                         withdraw_tools=True, **like)
-        except _NotTaken:
-            may_go_on()
-            db.session.commit()
-    return _send(model_id, messages, keys, user_id)
+    like = {**like, "withdraw_tools": True} if (
+        with_tools and like["tools"] and (
+            cfg["provider"] == "openai" or cfg.get("withdraws_tools"))
+        ) else {}
+    try:
+        answer = _send(model_id, messages, keys, user_id, **like)
+    except NoAnswer as e:
+        errands.settle(None, log_id, estimated if e.paid else None)
+        raise
+    except _NotTaken:
+        # Without any tools then: a request of its own, for which
+        # everything is read and asked again.
+        errands.settle(None, log_id, None)
+        return ask(errand, user, last, request_type, may_go_on, beside,
+                   with_tools=False)
+    errands.settle(None, log_id, llm_cost_log_fields(model_id, answer))
+    return answer.get("content") or ""
 
 
 class _NotTaken(Exception):
@@ -115,9 +117,18 @@ def _send(model_id, messages, keys, user_id, **options):
     from backend.utils.error_privacy import describe_exception
     from backend.utils.refusal_backoff import report_policy_block
     provider = current_app.config["SUPPORTED_MODELS"][model_id]["provider"]
+
+    class Once(lp.StreamListener):
+        """A stream that breaks isn't begun again down there: before every
+        request it is looked at what may go out, and every request has its
+        cost row. The errand asks once more itself."""
+
+        def on_restart(self):
+            return False
     try:
         return lp.LLMProvider.get_completion(
-            model_id, messages, keys, user_id=user_id, **options)
+            model_id, messages, keys, user_id=user_id, listener=Once(),
+            **options)
     except Exception as e:  # noqa: BLE001 - the page says what happened
         soft_limit.reraise(e)
         code = lp.policy_block_code(e)

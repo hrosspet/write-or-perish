@@ -588,11 +588,16 @@ def new_tokens_cost(model_id, tokens):
 
 def unpaid(exc):
     """Whether a request that ended with *exc* was never answered: the
-    provider turned it down, or was never reached."""
+    provider turned it down, or was never reached. The provider's own error
+    may stand behind one or two of llm_providers'."""
     import httpx
-    return ((getattr(exc, "status_code", None) or 0) >= 400
-            or isinstance(exc.__cause__,
-                          (httpx.ConnectError, httpx.ConnectTimeout)))
+    while exc is not None:
+        if ((getattr(exc, "status_code", None) or 0) >= 400
+                or isinstance(exc, (httpx.ConnectError,
+                                    httpx.ConnectTimeout))):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _fields(model_id, usage, searches):

@@ -40,8 +40,9 @@ def test_the_cost_row_is_there_before_the_request(
     def then(steps):
         def answer(request):
             with app.app_context():
-                seen.append([(c.request_type, c.cost_microdollars > 0)
-                             for c in logs()])
+                seen.append([
+                    (c.request_type, c.cost_microdollars > 0,
+                     (c.running_microdollars or 0) > 0) for c in logs()])
                 _db.session.rollback()
             return steps
         return answer
@@ -54,8 +55,9 @@ def test_the_cost_row_is_there_before_the_request(
     workers.run()
     kinds = ["errand_note", *["errand"] * (1 if model == GPT else 2),
              "errand_meaning"]
-    assert seen == [[(kind, True) for kind in kinds[:n + 1]]
-                    for n in range(len(kinds))]
+    # Of the one that runs an estimate, beside the cost.
+    assert seen == [[(kind, True, False) for kind in kinds[:n]]
+                    + [(kinds[n], False, True)] for n in range(len(kinds))]
     # At the end the provider's numbers stand in every one of them.
     errand = row(errand)
     assert errand.requests == len(kinds) - 2
@@ -171,8 +173,11 @@ def test_an_openai_errand_whose_worker_died_is_not_begun_again(
     kill_at(workers, monkeypatch, 12)
     # What it had cost until then stands there, by a careful estimate.
     log, = logs()
-    assert row(errand).cost_microdollars == log.cost_microdollars > 800_000
+    assert (row(errand).cost_microdollars == log.running_microdollars
+            > 800_000)
     picked_up(workers)
+    assert (row(errand).cost_microdollars == logs()[0].cost_microdollars
+            > 800_000)
     errand = row(errand)
     assert (errand.state, errand.error) == ("failed", "broken")
     assert errands.view(errand)["message"] == "The connection broke off."

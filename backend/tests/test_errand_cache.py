@@ -155,9 +155,9 @@ def test_a_provider_that_turns_that_down_gets_no_tools(
     assert "tool_choice" not in second
     assert "anthropic-beta" not in {
         k.lower() for k in fake.requests[1]["headers"]}
-    # Looked at again before the second, and one row for the one that is
-    # paid.
-    assert len(looks) == 2 and APICostLog.query.count() == 1
+    # Looked at before and after the session was read for each of them, and
+    # one row for the one that is paid.
+    assert len(looks) == 4 and APICostLog.query.count() == 1
 
 
 def test_a_session_without_tools_has_none_here(ines, play):  # noqa: F811

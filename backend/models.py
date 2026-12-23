@@ -2421,6 +2421,11 @@ class APICostLog(db.Model):
         db.Index("ix_api_cost_log_x_prefill_user", "user_id",
                  postgresql_where=db.text("request_type = 'x_prefill'"),
                  sqlite_where=db.text("request_type = 'x_prefill'")),
+        # The few rows of requests that run now (running_microdollars),
+        # looked for every minute.
+        db.Index("ix_api_cost_log_running", "created_at",
+                 postgresql_where=db.text("running_microdollars IS NOT NULL"),
+                 sqlite_where=db.text("running_microdollars IS NOT NULL")),
     )
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
@@ -2441,6 +2446,10 @@ class APICostLog(db.Model):
     request_ref = db.Column(db.String(64), nullable=True, index=True)
     audio_duration_seconds = db.Column(db.Float, nullable=True)
     cost_microdollars = db.Column(db.Integer, nullable=False)
+    # An errand's request that is still running (A.240): a careful estimate
+    # of it, while cost_microdollars is 0, so that it counts towards nobody's
+    # ceiling. NULL on every row whose cost is known (utils/errands.settle).
+    running_microdollars = db.Column(db.Integer, nullable=True)
     # OpenAI Prompt Cache Diagnostics (#348), conversation calls only; all
     # NULL on Anthropic rows and on rows from before the feature.
     # provider_response_id: OpenAI's response id, the baseline the next
