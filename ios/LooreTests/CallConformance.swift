@@ -291,7 +291,8 @@ enum CallConformance {
             var gate = CallGate<Int>(before: number(options["before"]) ?? 400, after: number(options["after"]) ?? 300)
             for (i, step) in (item["steps"] as? [Any] ?? []).enumerated() {
                 if let pushed = step as? [Any] {
-                    let out = gate.push(i, flag(pushed[0])).count
+                    let since = pushed.count > 2 ? number(pushed[2]) ?? 0 : 0
+                    let out = gate.push(i, flag(pushed[0]), since: since).count
                     if out != int(pushed[1]) { return "gate step \(i): \(step), here \(out)" }
                 } else if step as? String == "close" { gate.close() } else { gate.reset() }
             }

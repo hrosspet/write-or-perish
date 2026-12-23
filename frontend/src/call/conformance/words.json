@@ -551,6 +551,8 @@
 [["mhm"],true],
 [["M H M."],true],
 [["Mm-hmm."],true],
+[["Mm-hm."],true],
+[["Mhmm."],true],
 [["Yeah, yeah."],true],
 [["OK, I see."],true],
 [["right"],true],

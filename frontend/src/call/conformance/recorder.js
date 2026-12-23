@@ -175,9 +175,9 @@ export function recordedVoice(voice) {
       const steps = [];
       recording.gates.push({ options: options || {}, steps });
       return {
-        push(frame, on) {
-          const out = gate.push(frame, on);
-          steps.push([!!on, out.length]);
+        push(frame, on, since = 0) {
+          const out = gate.push(frame, on, since);
+          steps.push(since ? [!!on, out.length, since] : [!!on, out.length]);
           return out;
         },
         close() { steps.push('close'); gate.close(); },

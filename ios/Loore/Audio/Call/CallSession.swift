@@ -294,12 +294,13 @@ final class CallSession {
         frames += 1
         if !isMuted {
             detector.loore(player.isSounding)
-            if let change = detector.push(meter.level(samples), toneMeter.tone(samples)) {
+            let change = detector.push(meter.level(samples), toneMeter.tone(samples))
+            if let change {
                 wave.voice(change.voice, since: change.since + 40)
                 dispatch(change.voice ? .sound(since: change.since) : .silence(since: change.since))
             }
             if isOver { return }
-            for frame in gate.push(samples, detector.voice) {
+            for frame in gate.push(samples, detector.voice, since: change?.voice == true ? change?.since ?? 0 : 0) {
                 transcriber.append(frame)
                 recordings.append(segment, frame)
             }

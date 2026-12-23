@@ -247,6 +247,13 @@ describe('what is sent', () => {
     expect(after).toHaveLength(15);
     expect(after[0]).toBe(110);
   });
+  test('a voice that is known late is sent from its beginning', () => {
+    const gate = createGate();
+    push(gate, 0, 100, false);
+    // It began 24 frames ago, with a word that has no tone at first.
+    expect(gate.push(100, true, 480)).toEqual(Array.from({ length: 45 }, (_, i) => 56 + i));
+    expect(gate.push(101, true)).toEqual([101]);
+  });
   test('closed with the segment, and nothing twice or left out', () => {
     const gate = createGate();
     push(gate, 0, 10, true);

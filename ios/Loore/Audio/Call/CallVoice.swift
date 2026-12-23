@@ -250,23 +250,28 @@ final class CallVoiceDetector {
     var dip: Double { voice ? Double(quiet) * CallVoice.frameMs : 0 }
 }
 
-/// Which frames are sent: from 0.4 s before the voice until 0.5 s after it, or
-/// until the segment is closed. No silence is sent, and no frame twice.
+/// Which frames are sent: from 0.4 s before the voice began until 0.5 s after it,
+/// or until the segment is closed. No silence is sent, and no frame twice. A voice
+/// is known only a while after it began (a whisper more than a second), so that
+/// much more is kept.
 struct CallGate<Frame> {
     let before: Double
     /// Counts from the detector's "ended", 200 ms after the voice.
     let after: Double
     private var kept: [Frame] = []
     private var left = 0
+    private let longest: Int
 
     init(before: Double = 400, after: Double = 300) {
         self.before = before
         self.after = after
+        longest = CallVoice.frames(before) + CallVoice.whisperWithin
     }
 
-    mutating func push(_ frame: Frame, _ voice: Bool) -> [Frame] {
+    /// `since`: how long ago the voice began, with the frame that made it known.
+    mutating func push(_ frame: Frame, _ voice: Bool, since: Double = 0) -> [Frame] {
         if voice {
-            let all = kept + [frame]
+            let all = Array(kept.suffix(CallVoice.frames(before) + CallVoice.frames(since))) + [frame]
             kept = []
             left = CallVoice.frames(after)
             return all
@@ -276,7 +281,7 @@ struct CallGate<Frame> {
             return [frame]
         }
         kept.append(frame)
-        if kept.count > CallVoice.frames(before) { kept.removeFirst() }
+        if kept.count > longest { kept.removeFirst() }
         return []
     }
 
