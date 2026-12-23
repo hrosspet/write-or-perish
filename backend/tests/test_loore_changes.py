@@ -160,12 +160,58 @@ def test_a_new_heading_goes_with_the_lines_under_it():
     (WRITTEN + "\n- and a last one", (3, 4)),
     (PAGE, None),
     (WRITTEN.replace("the van", "the car"), None),
-    (LINE + "\n" + PAGE, (0, 1)),                 # moved: still there, once
-    (LINE + "\n" + PAGE + "\n" + LINE, None),      # moved and twice
+    (LINE + "\n" + PAGE, None),                   # under no heading now
+    (PAGE + "\n" + LINE, None),                   # under another one
+    (WRITTEN + "\n" + LINE, (3, 4)),              # and once more elsewhere
+    ("# Noticed\n- Cooks for all\n\n# Endorsed\n\n"
+     "- Saying no more often\n" + LINE, (6, 7)),  # the parts changed places
+    (WRITTEN.replace("# Endorsed", "# Mine"), None),
 ])
 def test_where_a_line_stands_now(now, place):
     [change] = changes_between(PAGE, WRITTEN)
     assert _place_in(change, WRITTEN, now) == place
+
+
+TWO_RESTS = ("# Intentions\n\n## Today\n- Write\n- Rest\n\n"
+             "## This week\n- Rest\n- Walk")
+ONE_REST = TWO_RESTS.replace("- Write\n- Rest", "- Write")
+
+
+@pytest.mark.parametrize("old, written, now, place", [
+    # Loore's line under Today, the person's own under This week.
+    (ONE_REST, TWO_RESTS, TWO_RESTS + "\n- Swim", (4, 5)),
+    (ONE_REST, TWO_RESTS, ONE_REST, None),
+    (ONE_REST, TWO_RESTS, TWO_RESTS.replace("week\n- Rest", "week"),
+     (4, 5)),
+    # The person took Loore's out and wrote the same one elsewhere.
+    ("## Today\n## Week\n- Walk", "## Today\n- Rest\n## Week\n- Walk",
+     "## Today\n## Week\n- Rest\n- Walk", None),
+    ("**Today**\n**Week**\n- Walk", "**Today**\n- Rest\n**Week**\n- Walk",
+     "**Today**\n**Week**\n- Rest\n- Walk", None),
+    ("- a\n- b\n- c\n- d", "- a\n- Rest\n- b\n- c\n- d",
+     "- a\n- b\n- c\n- Rest\n- d", None),
+    # Two in one list, one of them gone: which one can't be told.
+    ("- Rest\n- a\n- b", "- Rest\n- a\n- Rest\n- b", "- a\n- Rest\n- b",
+     None),
+    # Two parts of one name, one of them gone.
+    ("# A\n- a\n# A\n- b", "# A\n- a\n- Rest\n# A\n- b",
+     "# A\n- a\n- Rest", None),
+    # A removed line: back by hand, there or elsewhere; else its old place.
+    ("- a\n- b\n- c", "- a\n- c", "- a\n- b\n- c", None),
+    ("- a\n- b\n- c", "- a\n- c", "- a\n- c\n- b", None),
+    ("- a\n- b\n- c", "- a\n- c", "- a\n- c\n- d", (1, 1)),
+    ("- a\n- b\n- c", "- a\n- C", "- a\n- b\n- C", None),
+    # A heading with its lines: not while the person's line stands under it.
+    ("# A\n- a", "# A\n- a\n## T\n- t", "# A\n- a\n## T\n- t\n- mine",
+     None),
+    ("# A\n- a", "# A\n- a\n## T\n- t", "# A\n- a\n## T\n- t\n## U\n- u",
+     (2, 4)),
+    ("# A\n- a\n## T\n- t", "# A\n- a", "# A\n- a\n- mine", None),
+])
+def test_a_line_with_the_same_words_is_not_taken_for_loores(
+        old, written, now, place):
+    change = changes_between(old, written)[0]
+    assert _place_in(change, written, now) == place
 
 
 # ── The routes ───────────────────────────────────────────────────────────
@@ -225,13 +271,75 @@ def test_take_it_out_leaves_everything_else_and_can_be_undone(
     [now] = res.get_json()["changes"]
     assert (now["state"], now["can_undo"]) == ("taken_out", True)
 
-    # Pressed twice (another tab): nothing happens the second time.
+    # Pressed twice (another tab, a retry): nothing happens again.
     assert _act(app, ines, reply, change, "take_out").status_code == 409
     assert _page(ines).id == page.id
 
     [back] = _act(app, ines, reply, change, "undo").get_json()["changes"]
     assert back["state"] == "stands"
     assert _page(ines).get_content() == later
+
+
+def test_the_persons_same_line_elsewhere_stays(app, ines):
+    v1 = _version(ines, ONE_REST, by="user")
+    reply = _reply(ines, _write(_version(ines, TWO_RESTS), v1))
+    [change] = _changes(app, ines, reply)
+    assert change["state"] == "stands"
+    assert _act(app, ines, reply, change, "take_out").status_code == 200
+    assert _page(ines).get_content() == ONE_REST
+    assert _act(app, ines, reply, change, "take_out").status_code == 409
+    assert _act(app, ines, reply, change, "change",
+                text="- Nap").status_code == 409
+    assert _page(ines).get_content() == ONE_REST
+
+
+def test_taken_out_or_put_back_by_hand_is_not_offered(app, ines):
+    v1 = _version(ines, ONE_REST, by="user")
+    reply = _reply(ines, _write(_version(ines, TWO_RESTS), v1))
+    m1 = _version(ines, "- a\n- b\n- c", kind="memory", by="user")
+    other = _reply(ines, _write(_version(ines, "- a\n- c", kind="memory"),
+                                m1))
+    for text, kind in ((ONE_REST, "intentions"), ("- a\n- b\n- c", "memory")):
+        _version(ines, text, kind=kind, by="user")
+    _db.session.commit()
+    for node, kind, text in ((reply, "intentions", ONE_REST),
+                             (other, "memory", "- a\n- b\n- c")):
+        [change] = _changes(app, ines, node)
+        assert change["state"] == "gone"
+        res = _act(app, ines, node, change, "take_out")
+        assert res.status_code == 409
+        assert res.get_json()["error"] == "Nothing was changed now."
+        assert _page(ines, kind).get_content() == text
+
+
+def test_put_back_twice_is_once(app, ines):
+    v1 = _version(ines, "- a\n- b\n- c", by="user")
+    reply = _reply(ines, _write(_version(ines, "- a\n- c"), v1))
+    [change] = _changes(app, ines, reply)
+    assert [_act(app, ines, reply, change, "take_out").status_code
+            for _ in range(2)] == [200, 409]
+    assert _page(ines).get_content() == "- a\n- b\n- c"
+
+
+def test_what_another_request_has_done_is_read_under_the_lock(
+        app, ines, reply, monkeypatch):
+    """The second of two presses at once read the reply before the first
+    was saved."""
+    [change] = _changes(app, ines, reply)
+    lock = loore_changes._locked_latest
+
+    def after_the_other(user_id, kind):
+        _db.session.execute(_db.text(
+            "UPDATE node SET tool_calls_meta = :meta WHERE id = :id"),
+            {"id": reply.id, "meta": json.dumps([{
+                **json.loads(reply.tool_calls_meta)[0],
+                "person": {"0": {"action": "taken_out",
+                                 "artifact_id": 1, "from": 1}}}])})
+        return lock(user_id, kind)
+
+    monkeypatch.setattr(loore_changes, "_locked_latest", after_the_other)
+    with pytest.raises(loore_changes.ChangedSince):
+        loore_changes.act(reply, ines, change["version_id"], 0, "take_out")
 
 
 def test_the_persons_own_edit_of_the_line_wins(app, ines, reply):
@@ -262,6 +370,51 @@ def test_change_puts_the_persons_words_in_place(app, ines, reply):
     _db.session.commit()
     assert _changes(app, ines, reply)[0]["can_undo"] is False
     assert _act(app, ines, reply, change, "undo").status_code == 409
+
+
+def test_paragraphs_stay_paragraphs(app, ines):
+    v1 = _version(ines, "Para one.", by="user")
+    v2 = _version(ines, "Para one.\n\nPara two.\n\nPara three.\n")
+    reply = _reply(ines, _write(v2, v1))
+    [change] = _changes(app, ines, reply)
+    # As it stands in the page, without the blank lines around it.
+    assert change["lines"] == ["Para two.", "", "Para three."]
+    [now] = _act(app, ines, reply, change, "change",
+                 text="Para 2.\n\nPara three.").get_json()["changes"]
+    assert now["state"] == "changed"
+    assert _page(ines).get_content() == \
+        "Para one.\n\nPara 2.\n\nPara three.\n"
+    _act(app, ines, reply, change, "undo")
+    _act(app, ines, reply, change, "take_out")
+    assert _page(ines).get_content() == "Para one."
+
+
+@pytest.mark.parametrize("before, latest, expected", [
+    ("chat", "none", "none"), ("chat", "chat", "chat"),
+    ("chat", "train", "train"), ("none", "chat", "chat"),
+])
+@pytest.mark.parametrize("action", ["take_out", "change"])
+def test_the_page_keeps_its_ai_usage(
+        app, ines, action, before, latest, expected):
+    ines.default_ai_usage = "train"
+    v1 = _version(ines, "- a", by="user", ai_usage=before)
+    reply = _reply(ines, _write(_version(ines, "- a\n- b"), v1))
+    _version(ines, "- a\n- b\n- mine", by="user", ai_usage=latest)
+    _db.session.commit()
+    [change] = _changes(app, ines, reply)
+    assert _act(app, ines, reply, change, action,
+                text="- B").status_code == 200
+    assert _page(ines).ai_usage == expected
+    assert _act(app, ines, reply, change, "undo").status_code == 200
+    assert _page(ines).ai_usage == expected
+
+
+def test_lines_come_back_with_the_ai_usage_they_had(app, ines):
+    v1 = _version(ines, "- a\n- b", by="user", ai_usage="none")
+    reply = _reply(ines, _write(_version(ines, "- a"), v1))
+    [change] = _changes(app, ines, reply)
+    _act(app, ines, reply, change, "take_out")
+    assert _page(ines).ai_usage == "none"
 
 
 def test_replaced_and_removed_lines_come_back(app, ines):

@@ -48,7 +48,8 @@ const changedPart = (oldLine, newLine) => {
 
 // The first line that is not a heading: a new page, or a new part of one,
 // begins with its name.
-const firstSaid = (lines) => withoutMarks(lines.find((l) => !/^\s*#/.test(l)) || lines[0]);
+// Blank lines between paragraphs are among the lines.
+const firstSaid = (lines) => withoutMarks(lines.find((l) => l.trim() && !/^\s*#/.test(l)) || lines[0]);
 
 function shortText(change) {
   const { type, lines, old_lines: old } = change;
@@ -70,8 +71,9 @@ function PageName({ change }) {
   );
 }
 
-// The person's own words for the changed lines. Of a single line only the
-// words are edited: its list mark and indentation stay.
+// The person's own words for the changed lines, edited as they stand in the
+// page, blank lines included. Of a single line only the words are edited: its
+// list mark and indentation stay.
 function ChangeForm({ change, saving, onSave, onCancel }) {
   const one = change.lines.length === 1;
   const mark = one ? change.lines[0].match(LIST_MARK)[0] : '';
@@ -148,9 +150,14 @@ function ChangedText({ change }) {
           <DiffRows rows={refineWordDiffs([
             ...change.old_lines.map((text) => ({ type: 'del', text })),
             ...change.lines.map((text) => ({ type: 'add', text })),
-          ])} />
+          ].filter((row) => row.text.trim()))} />
         ) : change.lines.map((line, i) => (
-          <span key={i} style={{ display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          <span
+            key={i}
+            style={{
+              display: 'block', minHeight: '0.6em', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+            }}
+          >
             {withoutMarks(line)}
           </span>
         ))}

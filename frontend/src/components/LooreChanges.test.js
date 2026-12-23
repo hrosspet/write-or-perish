@@ -78,6 +78,22 @@ test('change: the words alone are edited, the list mark stays', async () => {
   expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();
 });
 
+test('change: paragraphs are edited as they stand, and sent as they were written', async () => {
+  await show({ ...added, lines: ['First.', '', 'Second.'] });
+  await press('Change');
+  const field = screen.getByRole('textbox');
+  expect(field.value).toBe('First.\n\nSecond.');
+  fireEvent.change(field, { target: { value: 'First.\n\nMine.' } });
+  mockPost.mockResolvedValueOnce({ data: { changes: [
+    { ...added, state: 'changed', can_undo: true, lines: ['Mine.', '', 'And more.'] },
+  ] } });
+  await press('Save');
+  expect(mockPost).toHaveBeenCalledWith('/loore-changes/5/77/0', {
+    action: 'change', text: 'First.\n\nMine.',
+  });
+  expect(screen.getByRole('button', { name: 'Mine.' })).toBeInTheDocument();
+});
+
 test('the page has changed there: it says so and leads to the page', async () => {
   await show(added);
   mockPost.mockRejectedValueOnce({ response: { status: 409, data: {

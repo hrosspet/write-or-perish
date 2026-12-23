@@ -93,9 +93,17 @@ reply that did so shows the change under its card and on its own page:
   several changes the first, and "2 more".
 - "Take it out" and "Change" save the person's own next version of the page and
   touch only the lines of that change. "Undo" while that version is the newest.
-  The page's history keeps the older versions, and the line says so.
+  The page's history keeps the older versions, and the line says so. "Change" shows
+  the text as it stands, blank lines included; those around it stay in the page.
+- These versions keep the AI usage of the page's latest version, or of the version
+  the lines come back from if that is lower. The card doesn't show the setting, so a
+  press never raises it.
 - If the lines are not in the page any more as Loore wrote them, nothing is changed
-  (409 `content_changed`) and it says so, with the link.
+  (409 `content_changed`) and it says so, with the link. The same where it is in
+  doubt: a person may have the same line elsewhere. So it must stand under the same
+  heading, next to a line it stood next to, with every other copy under that heading
+  still there (`_place_in`). A line the person moved elsewhere is theirs. Something
+  already taken out or put back, by the button or by hand, is not done again.
 - What the person did is kept with the reply's record (`person` in the
   `update_artifact` entry of `tool_calls_meta`), and later turns of the same thread
   are told, so that the model does not write it again.
