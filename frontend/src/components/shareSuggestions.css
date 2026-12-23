@@ -196,6 +196,7 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+a.share-quiet, a.share-quiet:visited { color: var(--text-secondary); }
 .share-quiet:hover:not(:disabled) { background: none; color: var(--accent); box-shadow: none; transform: none; }
 .share-do {
   min-height: 42px;
