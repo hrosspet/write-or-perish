@@ -209,6 +209,39 @@ class ChunkQueueTest {
         assertEquals(1, q.entries.size)
     }
 
+    /** A live call has the sound: what plays rests, and what has loaded meanwhile waits. */
+    @Test
+    fun nothingBeginsToPlayDuringACall() {
+        queue.load(listOf("a", "b"), listOf(10.0, 5.0), title = "An entry", source = null)
+        engine.index = 0
+        engine.offset = 4.0
+        queue.tick()
+        var isInCall = true
+        queue.mayPlay = { !isInCall }
+        queue.rest()
+        assertFalse(queue.isPlaying)
+        assertFalse(engine.playing)
+        assertTrue("no button of a headset can start it", engine.urls.isEmpty())
+        queue.play()
+        assertFalse(engine.playing)
+        isInCall = false
+        queue.play()
+        assertTrue(engine.playing)
+        assertEquals("from where it was", 4.0, engine.offset, 0.0)
+
+        queue.rest()
+        isInCall = true
+        queue.load(listOf("c"), title = "Another entry", source = null)
+        assertTrue(queue.isLoaded)
+        assertFalse(queue.isPlaying)
+        assertFalse(engine.playing)
+        assertTrue(engine.urls.isEmpty())
+        isInCall = false
+        queue.play()
+        assertEquals(listOf("c"), engine.urls)
+        assertTrue(engine.playing)
+    }
+
     @Test
     fun theFirstPlayingCallbackRunsOnce() {
         var first = 0

@@ -67,10 +67,13 @@ class PhoneCallSound(
     private var retry: CallTimer? = null
     private var watch: CallTimer? = null
     private var lastFrameAt = 0.0
+    private var startedAt = 0.0
+    private var restarts = 0 // since the last frame
 
     override fun start(mixer: CallMixer) {
         this.mixer = mixer
         startEngine()
+        lastFrameAt = time.now
         watch = time.every(LOOK_EVERY_MS) { lookForFrames() }
     }
 
@@ -95,7 +98,7 @@ class PhoneCallSound(
         }
         this.engine = engine
         if (isMuted) engine.mute(true)
-        lastFrameAt = time.now
+        startedAt = time.now
         note("call: sound started")
     }
 
@@ -107,11 +110,9 @@ class PhoneCallSound(
     private fun take(frame: ShortArray, number: Int) {
         if (number != generation || isStopped || isHeld) return
         lastFrameAt = time.now
+        restarts = 0
         if (isSilenced) return
-        if (isLost) {
-            isLost = false
-            onBack?.invoke()
-        }
+        back()
         onFrame?.invoke(frame)
     }
 
@@ -126,15 +127,16 @@ class PhoneCallSound(
     private fun broke(why: String, number: Int) {
         if (number != generation || isStopped || isHeld || retry != null) return
         note("call: the sound stopped: $why")
-        restart(0)
+        restart()
     }
 
     private fun lookForFrames() {
         // Muted, the microphone is off.
-        if (isStopped || isHeld || isMuted || retry != null || time.now - lastFrameAt <= STALLED_AFTER_MS) return
-        note("call: no sound from the microphone")
+        if (isStopped || isHeld || isMuted || time.now - lastFrameAt <= STALLED_AFTER_MS) return
         lost()
-        restart(0)
+        if (retry != null || time.now - startedAt <= STALLED_AFTER_MS) return
+        note("call: no sound from the microphone")
+        restart()
     }
 
     private fun lost() {
@@ -143,13 +145,35 @@ class PhoneCallSound(
         onLost?.invoke()
     }
 
-    private fun restart(attempt: Int) {
-        retry?.cancel()
+    private fun back() {
+        if (!isLost) return
+        isLost = false
+        onBack?.invoke()
+    }
+
+    /**
+     * Both anew, at once: one of them has stopped, or the microphone brings nothing.
+     * Those that start and stop again would go round for ever.
+     */
+    private fun restart() {
+        if (retry != null) return
+        if (time.now - startedAt > RAN_LONG_ENOUGH_MS) restarts = 0
+        restarts += 1
+        if (restarts <= AT_ONCE) return tryAgain(0)
+        lost()
+        retry = time.after(AGAIN_EVERY_MS) { tryAgain(0) }
+    }
+
+    private fun tryAgain(attempt: Int) {
         retry = null
         if (isStopped || isHeld) return
-        if (runCatching { startEngine() }.isSuccess) return
+        if (runCatching { startEngine() }.isSuccess) {
+            // Muted, no frame comes to say so.
+            if (isMuted) back()
+            return
+        }
         if (attempt > 0) lost()
-        retry = time.after(RESTART_DELAYS_MS.getOrElse(attempt) { AGAIN_EVERY_MS }) { restart(attempt + 1) }
+        retry = time.after(RESTART_DELAYS_MS.getOrElse(attempt) { AGAIN_EVERY_MS }) { tryAgain(attempt + 1) }
     }
 
     override fun mute(on: Boolean) {
@@ -172,6 +196,9 @@ class PhoneCallSound(
         if (isStopped || !isHeld) return
         startEngine()
         isHeld = false
+        lastFrameAt = time.now
+        restarts = 0
+        if (isMuted) back()
     }
 
     override fun stop(then: () -> Unit) {
@@ -194,6 +221,11 @@ class PhoneCallSound(
         const val AGAIN_EVERY_MS = 3000.0
         const val STALLED_AFTER_MS = 2000.0
         const val LOOK_EVERY_MS = 500.0
+
+        // So many tries at once without a sound from the microphone between them; then
+        // each has to wait (AGAIN_EVERY_MS). One that ran this long was no failure.
+        const val AT_ONCE = 3
+        const val RAN_LONG_ENOUGH_MS = 5000.0
 
         /** Silence is over by then ([CallMixer.FADE_SECONDS]); the player's own buffer comes on top. */
         const val FADE_OUT_MS = 200.0

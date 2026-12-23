@@ -359,8 +359,15 @@ class CallSession(
 
     fun end(reason: CallEndReason = CallEndReason.PERSON) = dispatch(CallEvent.End(reason))
 
+    /**
+     * The screen is gone, the app is not (the web's `leave`): an ordinary end, whose
+     * words are tried on. A call that has ended goes on trying as it is.
+     */
+    fun leave() = dispatch(CallEvent.End(CallEndReason.LEAVE))
+
     /** The app closes: what was said goes out now, and nothing is waited for. */
     fun closeNow() {
+        if (isClosing) return
         isClosing = true
         unsent?.let { server.endCallNow(it()) }
         dispatch(CallEvent.Leave)

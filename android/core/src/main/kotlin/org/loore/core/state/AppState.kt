@@ -484,7 +484,9 @@ class AppState(
                 return
             }
         }
-        router.open(route, environment, capabilities.showsCommons)
+        // A link to a call opens Voice, in the same thread, where live calls are off (the web's `CallPage`).
+        val shown = if (route is AppRoute.Call && !capabilities.liveCall) AppRoute.Voice(route.nodeId) else route
+        router.open(shown, environment, capabilities.showsCommons)
     }
 
     /**

@@ -43,6 +43,10 @@ class CallPlaceTest {
         assertEquals(phone, CallPlace.next(phone, listOf(buds, phone, speaker), listOf(phone, speaker)))
         // A cable takes the earpiece away on some phones.
         assertEquals(speaker, CallPlace.next(phone, listOf(phone, speaker), listOf(speaker)))
+        // The headset is still the same one when the phone gives it another number.
+        val same = CallPlace.headset("Buds", 9)
+        assertEquals(speaker, CallPlace.next(speaker, listOf(buds, phone, speaker), listOf(same, phone, speaker)))
+        assertEquals(same, CallPlace.next(buds, listOf(cable, buds, phone, speaker), listOf(cable, same, phone, speaker)))
     }
 }
 
@@ -175,8 +179,41 @@ class PhoneCallSoundTest {
         fails = false
         sound.goOn()
         assertTrue(engines[2].isMuted)
+        assertEquals("muted, no frame comes to say it", listOf("lost", "back"), said)
         engines[2].hear()
         assertEquals(listOf("lost", "back"), said)
+    }
+
+    /** Both open, and stop again at once, and so on. */
+    @Test
+    fun tryingAgainHasALimit() {
+        sound.start(CallMixer())
+        repeat(10) { engines.last().broken!!("dead object") }
+        assertEquals(1 + PhoneCallSound.AT_ONCE, engines.size)
+        assertEquals("the screen says so", listOf("lost"), said)
+        time.pass(PhoneCallSound.AGAIN_EVERY_MS + 1)
+        assertEquals(2 + PhoneCallSound.AT_ONCE, engines.size)
+        repeat(10) { engines.last().broken!!("dead object") }
+        assertEquals("from then on each waits", 2 + PhoneCallSound.AT_ONCE, engines.size)
+
+        // It works at last, and the next time is an ordinary one.
+        time.pass(PhoneCallSound.AGAIN_EVERY_MS + 1)
+        engines.last().hear()
+        assertEquals(listOf("lost", "back"), said)
+        val before = engines.size
+        engines.last().broken!!("dead object")
+        assertEquals(before + 1, engines.size)
+    }
+
+    @Test
+    fun nothingHeardForTwoSecondsIsSaidAlsoWhenTheMicrophoneWasJustOpened() {
+        sound.start(CallMixer())
+        engines[0].hear()
+        time.pass(1500.0)
+        engines[0].broken!!("dead object")
+        assertEquals(2, engines.size)
+        time.pass(1100.0)
+        assertEquals(listOf("lost"), said)
     }
 
     @Test

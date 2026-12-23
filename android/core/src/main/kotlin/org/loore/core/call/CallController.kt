@@ -34,6 +34,9 @@ data class CallScreenState(
     enum class Phase { BEFORE, STARTING, LIVE, ENDING, OVER }
 
     val isOn: Boolean get() = phase == Phase.STARTING || phase == Phase.LIVE || phase == Phase.ENDING
+
+    /** The call is on, or its screen shows words that are nowhere else. */
+    val needsItsScreen: Boolean get() = isOn || over?.unsaved != null
     val isLive: Boolean get() = phase == Phase.LIVE || phase == Phase.ENDING
 }
 
@@ -140,6 +143,10 @@ class CallController(
     private var signOutWaits: ApiEvent? = null
     private var isOnlyAloud = false
 
+    /** When another app took the sound, and what ends the call after too long. */
+    private var heldSince = 0.0
+    private var heldTooLong: CallTimer? = null
+
     /** Calls whose last words or recordings are still being sent. */
     private val leaving = ArrayList<Leaving>()
 
@@ -167,11 +174,11 @@ class CallController(
         if (isPressed && phone.isExplained) start()
     }
 
-    /** The screen is gone: what is still said ends here, and goes out. */
+    /** The screen is gone: the call ends here, and what was said last goes out. */
     fun closed() {
         attempt += 1
         val wasOn = isOn || session != null
-        session?.closeNow()
+        session?.leave()
         val node = now.nodeId
         now = CallScreenState(place = now.place, places = now.places)
         letGo()
@@ -271,17 +278,19 @@ class CallController(
         var mine: CallSession? = null // not yet, while the session is made
         val session = CallSession(
             time, network, queue, player, CallTiming(time, report), started, now.nodeId,
+            // A call that was left may still report: the next one hears nothing of it.
             onView = { if (this.session === mine) show(it) },
             onOver = { if (this.session === mine) ended(it) },
         )
         mine = session
         this.session = session
+        last.session = session
         wave = session.wave
         // From the press on End the microphone is off, also while the last words
         // are still on their way.
         session.onDeaf = {
             last.begin()
-            closeSound()
+            if (this.session === session) closeSound()
         }
         session.onSettled = last::settled
         sound.onFrame = session::frame
@@ -334,7 +343,7 @@ class CallController(
     private fun closeSound() {
         val sound = sound ?: return
         this.sound = null
-        now = now.copy(held = null)
+        notHeld()
         isOnlyAloud = false
         sound.stop {
             // Another call may have begun meanwhile.
@@ -355,6 +364,7 @@ class CallController(
      * it Android lets the app sleep as soon as another one is in front.
      */
     private inner class Leaving(private val queue: CallRecordingQueue, private val network: Net) {
+        var session: CallSession? = null
         private var isSettled = false
         private var limit: CallTimer? = null
         val isDone: Boolean get() = isSettled && queue.isEmpty && network.isQuiet
@@ -381,21 +391,26 @@ class CallController(
         }
     }
 
+    /** The call that is on, and those that were left. */
+    private fun calls(): List<CallSession> = (leaving.mapNotNull { it.session } + listOfNotNull(session)).distinct()
+
     private fun look() {
         leaving.removeAll { last -> last.isDone.also { if (it) last.stopWaiting() } }
         if (!isOn) phone.show(if (leaving.isEmpty()) null else card())
     }
 
-    /** The app was swiped away: a call that is on ends, and one that only starts doesn't begin. */
+    /**
+     * The app was swiped away: a call that is on ends, and one that only starts doesn't
+     * begin. The last words go out at once, also those of a call that was just left.
+     */
     fun appCloses() {
-        val session = session
+        calls().forEach { it.closeNow() }
         if (session == null) {
             if (!isOn) return
             attempt += 1
             now = CallScreenState(nodeId = now.nodeId, place = now.place, places = now.places)
             return letGo()
         }
-        session.closeNow()
         // Seen when Loore is opened again before Android ends it.
         now = now.copy(phase = CallScreenState.Phase.OVER, over = CallOutcome(CallEndReason.LEAVE, node = now.nodeId))
         letGo()
@@ -406,9 +421,10 @@ class CallController(
     /** Signed out: nothing more can be sent for this account. */
     fun signedOut() {
         attempt += 1
-        session?.drop()
+        val calls = calls()
         leaving.forEach { it.stopWaiting() }
         leaving.clear()
+        calls.forEach { it.drop() }
         now = CallScreenState(place = now.place, places = now.places)
         signOutWaits = null
         letGo()
@@ -432,8 +448,27 @@ class CallController(
         val sound = sound ?: return
         if (now.held != null) return
         now = now.copy(held = why)
+        heldSince = time.now
+        heldTooLong = time.after(CallRules.NOBODY_SPOKE_MS) { endIfHeldTooLong() }
         sound.hold()
         phone.show(card())
+    }
+
+    /**
+     * Three minutes without a word end a call, also when Loore was in the middle of
+     * its answer: after an hour on the phone nobody expects it to go on aloud.
+     */
+    private fun endIfHeldTooLong(): Boolean {
+        val session = session ?: return false
+        if (now.held == null || time.now - heldSince < CallRules.NOBODY_SPOKE_MS) return false
+        session.end(CallEndReason.QUIET)
+        return true
+    }
+
+    private fun notHeld() {
+        now = now.copy(held = null)
+        heldTooLong?.cancel()
+        heldTooLong = null
     }
 
     /** Back in the app: the end of an interruption is not always told. */
@@ -447,13 +482,14 @@ class CallController(
      */
     fun goOn(): Boolean {
         val sound = sound ?: return false
-        if (now.held == null) return false
+        // First of all: the phone may have slept, and no timer came.
+        if (now.held == null || endIfHeldTooLong()) return false
         try {
             if (isOnlyAloud) phone.choose(CallPlace.SPEAKER)
             phone.takeBack()
             sound.goOn()
             isOnlyAloud = false
-            now = now.copy(held = null)
+            notHeld()
         } catch (_: Exception) {
             // It is still taken.
         }

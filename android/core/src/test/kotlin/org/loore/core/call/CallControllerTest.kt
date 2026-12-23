@@ -15,7 +15,7 @@ import org.loore.core.net.ApiEvent
 class CallControllerTest {
     private val time = SimulatedTime()
 
-    private class Sound : CallSound {
+    internal class Sound : CallSound {
         override var onFrame: ((ShortArray) -> Unit)? = null
         override var onLost: (() -> Unit)? = null
         override var onBack: (() -> Unit)? = null
@@ -45,7 +45,7 @@ class CallControllerTest {
         }
     }
 
-    private class Phone : CallPhone {
+    internal class Phone : CallPhone {
         override var isMicrophoneAllowed = true
         var asked: ((Boolean) -> Unit)? = null
         override fun askForMicrophone(done: (Boolean) -> Unit) {
@@ -314,13 +314,14 @@ class CallControllerTest {
     fun theLastWordsAreSentWhenTheScreenIsLeftOrTheAppIsSwipedAway() {
         goLive()
         call.closed()
-        assertEquals(CallPath.END, net.last.single().path)
+        assertEquals("stopped", phone.sound.state)
+        assertEquals("over at 7", said.last())
         assertEquals("the notification waits for them", "Ending", phone.cards.last()?.word)
         assertTrue(phone.cards.last()!!.isEnding)
-        net.isQuiet = true
-        net.onQuiet!!()
+        time.pass(3000.0)
+        net.answer(CallPath.END, "{}")
+        assertTrue("sent once", net.last.isEmpty())
         assertNull(phone.cards.last())
-        assertEquals("over at 7", said.last())
 
         goLive()
         call.appCloses()

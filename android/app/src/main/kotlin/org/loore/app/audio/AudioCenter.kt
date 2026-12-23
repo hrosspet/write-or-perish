@@ -175,13 +175,11 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
                 if (route != null) call.appeared(route.nodeId) else call.closed()
             }
         }
-        scope.launch { call.screen.collect { _callIsOn.value = it.isOn } }
+        scope.launch { call.screen.collect { _callNeedsItsScreen.value = it.needsItsScreen } }
     }
 
-    private val _callIsOn = MutableStateFlow(false)
-
-    /** A call begins, is on, or ends. */
-    val callIsOn: StateFlow<Boolean> = _callIsOn.asStateFlow()
+    /** A call is on, or its screen shows words that are nowhere else. */
+    private val _callNeedsItsScreen = MutableStateFlow(false)
 
     /** A Voice turn or a dictation is being recorded or sent. */
     private val isRecordingSound: Boolean
@@ -190,7 +188,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     /** A call begins: what plays stops, and the notification of the Voice screen goes. */
     private fun makeRoomForCall() {
-        if (player.isPlaying) player.pause()
+        // An entry whose sound is still loading would begin in the middle of the call.
+        listen.stopLoading()
+        player.rest()
         sounds.stopCue()
         refusalVoice.stop()
         stopFirstQuestion()
@@ -261,6 +261,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     init {
         AudioService.bindPlayer(this.context, engine.player)
+        player.mayPlay = { !hasCall || !call.isOn }
         container.uploads.release = { backend.release(it) }
         player.onDrained = { if (player.source == ChunkQueue.Source.Voice) controller?.queueDrained() }
         player.onStartedPlaying = { if (player.source == ChunkQueue.Source.Voice) controller?.queueStartedPlaying() }
@@ -680,7 +681,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
      * screen it is made on instead of the not-let-in screen.
      */
     val recordingInProgress: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(
-        _voiceState, _dictationInProgress, _callIsOn,
+        _voiceState, _dictationInProgress, _callNeedsItsScreen,
     ) { voice, dictation, call ->
         call || org.loore.core.state.Gates.recordingInProgress(voice, dictation)
     }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)

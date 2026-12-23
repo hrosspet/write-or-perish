@@ -14,7 +14,8 @@ data class CallPlace(val kind: Kind, val name: String, val id: Int? = null) {
 
         fun headset(name: String?, id: Int) = CallPlace(Kind.HEADSET, name?.trim()?.ifEmpty { null } ?: "Headphones", id)
 
-        private fun headset(places: List<CallPlace>) = places.firstOrNull { it.kind == Kind.HEADSET }
+        private fun headset(places: List<CallPlace>, name: String? = null) =
+            places.firstOrNull { it.kind == Kind.HEADSET && (name == null || it.name == name) }
 
         /** A call begins: a headset that is connected, else the loudspeaker. */
         fun first(places: List<CallPlace>): CallPlace = headset(places) ?: SPEAKER
@@ -25,11 +26,14 @@ data class CallPlace(val kind: Kind, val name: String, val id: Int? = null) {
          * hands over to another one or to the earpiece, never to the loudspeaker:
          * Loore would say private things aloud among other people. Null: there is
          * neither (a tablet), and the call waits.
+         *
+         * A headset is known by its name: a phone that numbers its devices anew has
+         * none that connects, and the person's own choice of another place stays.
          */
         fun next(now: CallPlace, before: List<CallPlace>, places: List<CallPlace>): CallPlace? {
-            places.firstOrNull { it.kind == Kind.HEADSET && it !in before }?.let { return it }
+            places.firstOrNull { it.kind == Kind.HEADSET && headset(before, it.name) == null }?.let { return it }
             if (now in places || now.kind == Kind.SPEAKER) return now
-            return headset(places) ?: PHONE.takeIf { it in places } ?: SPEAKER.takeIf { now.kind == Kind.PHONE }
+            return headset(places, now.name) ?: headset(places) ?: PHONE.takeIf { it in places } ?: SPEAKER.takeIf { now.kind == Kind.PHONE }
         }
     }
 }
