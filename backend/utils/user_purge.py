@@ -85,8 +85,8 @@ from backend.models import (
     NodeContextArtifact,
     NodeEmbedding,
     NodeTranscriptChunk,
-    NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
-    PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
+    NodeVersion, OwnHome, OwnHomeProposal, PollDraftBatchJob, PollResponse,
+    PrefillBundleLoad, PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
@@ -1130,6 +1130,10 @@ _USER_TABLES = (
     (UserTodo, "user_todo"),
     (UserArtifact, "user_artifact"),
     (ArtifactView, "artifact_view"),
+    # Their own Home page (its versions are user_artifact rows): what the
+    # page keeps, and a page asked for and not kept yet.
+    (OwnHome, "own_home"),
+    (OwnHomeProposal, "own_home_proposal"),
     (UserPrompt, "user_prompt"),
     (UserFeedback, "user_feedback"),
     (UserNotification, "user_notification"),

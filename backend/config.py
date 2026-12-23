@@ -736,6 +736,13 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- A Home page of one's own (docs/OWN-HOME.md, A.234) ---
+    # Dark, default off. Off: every /api/own-home route answers 404, the
+    # user's data has no `own_home` key, and Home is Loore's for everyone
+    # (kept pages stay stored and come back when it is switched on).
+    OWN_HOME_V1 = os.environ.get(
+        "OWN_HOME_V1", "false").lower() in ("1", "true", "yes")
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment

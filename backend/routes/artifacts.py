@@ -36,6 +36,8 @@ _RESERVED_KIND_ERRORS = {
                 "artifact."),
     "recent_context": ("Recent context is built by Loore and can't be saved "
                        "as an artifact."),
+    "own_home": ("This name is used for your own Home page. Pick another "
+                 "name."),
 }
 
 

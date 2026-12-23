@@ -885,6 +885,10 @@ def create_app():
     from backend.routes.artifacts import artifacts_bp
     app.register_blueprint(artifacts_bp, url_prefix="/api/artifacts")
 
+    # A Home page of one's own (OWN_HOME_V1; routes 404 while off).
+    from backend.routes.own_home import own_home_bp
+    app.register_blueprint(own_home_bp, url_prefix="/api/own-home")
+
     # Write tool calls waiting for the user's approval (Peter, 2026-11-12).
     from backend.routes.tool_approvals import tool_approvals_bp
     app.register_blueprint(tool_approvals_bp,

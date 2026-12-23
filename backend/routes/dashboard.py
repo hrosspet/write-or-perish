@@ -35,6 +35,7 @@ from backend.utils.glean import glean_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.news_glean import news_glean_available
+from backend.utils.own_home import user_fields as own_home_user_fields
 from backend.utils.glean_sources import (
     parse_source as parse_glean_source, parse_ticked as parse_glean_ticked,
     user_fields as glean_source_fields)
@@ -191,6 +192,9 @@ def _serialize_current_user():
         # one and the Account page's tick boxes; none of it with the
         # experiment off (utils/glean_sources.py).
         **glean_source_fields(current_user),
+        # Their own Home page (OWN_HOME_V1; no key while it is off):
+        # whether Home shows it.
+        **own_home_user_fields(current_user, current_app.config),
         # First letters (COHORT_V1 only; no key while it is off): the
         # person's own letter link and the profile banner's state.
         **cohort_user_fields(current_user),

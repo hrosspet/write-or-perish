@@ -982,6 +982,11 @@ RESERVED_ARTIFACT_KINDS = {
     "profile": ("The profile is system-generated and read-only — there is no "
                 "tool to edit it."),
     "recent_context": "Recent context is system-generated and can't be edited.",
+    # The person's own Home page (utils/own_home.py): a program, written in
+    # a request of its own that carries none of their writing.
+    "own_home": ("Their own Home page isn't an artifact and can't be read or "
+                 "changed in a conversation. They change it themselves on "
+                 "Home, under \"Change this page\"."),
 }
 
 # update_artifact on a kind whose latest version AI may not read (ai_usage
@@ -3063,6 +3068,10 @@ def _execute_tool_calls(tool_calls, llm_node, node_chain, user_id,
                     result["kind"] = kind
                     result["status"] = "error"
                     result["error"] = REFERENCES_DIGEST_OFF_ERROR
+                elif kind == UserArtifact.HOME_PAGE_KIND:
+                    result["kind"] = kind
+                    result["status"] = "error"
+                    result["error"] = RESERVED_ARTIFACT_KINDS[kind]
                 else:
                     # Any other readable kind.
                     artifact = UserArtifact.latest_for(user_id, kind)

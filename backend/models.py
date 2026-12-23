@@ -1188,7 +1188,9 @@ class Node(db.Model):
 
     # Which home card started this thread, on its ROOT node only: "glean"
     # for a Voice / Text session started from the Glean card (#435), whose
-    # every turn then offers the Glean button; NULL for everything else
+    # every turn then offers the Glean button; "own_home" for one started
+    # with a question of the person's own Home page (utils/own_home), whose
+    # first message is that question; NULL for everything else
     # (the Reflect card, older threads), which offer "Glean for this
     # reflection" in the entry's menu instead (utils/glean.py).
     started_from = db.Column(db.String(16), nullable=True)
@@ -1997,14 +1999,23 @@ class UserArtifact(db.Model):
     # and read_artifact on "todo" reads the list, never it (#218). The AI's
     # update_artifact refuses them (RESERVED_ARTIFACT_KINDS) and so do the
     # artifact routes.
-    RESERVED_KINDS = ("todo", "profile", "recent_context")
+    RESERVED_KINDS = ("todo", "profile", "recent_context", "own_home")
+
+    # The person's own Home page (OWN_HOME_V1, utils/own_home.py): the
+    # versions they kept, as versions of an artifact. It is a program,
+    # not a document, and only Home shows it: latest_per_kind leaves it
+    # out, so it is in no list of artifacts, no prompt's index and no
+    # session's pins, and the AI's tools and the artifact routes refuse
+    # it like the reserved names.
+    HOME_PAGE_KIND = "own_home"
 
     # Kinds the user cannot delete (#603): the built-ins, which the list
     # would bring back empty at once, and the saved-references digest
     # (backend/tasks/external_digest.py DIGEST_KIND), which the nightly
     # job rebuilds. Only custom artifacts (made by the user or the AI)
     # can be deleted.
-    UNDELETABLE_KINDS = frozenset(DEFAULT_KINDS) | {"external_digest"}
+    UNDELETABLE_KINDS = frozenset(DEFAULT_KINDS) | {
+        "external_digest", HOME_PAGE_KIND}
 
     # The names Loore defines: the built-ins, the reserved names of the
     # documents with their own models, and the saved-references digest
@@ -2147,13 +2158,93 @@ class UserArtifact(db.Model):
 
     @classmethod
     def latest_per_kind(cls, user_id):
-        """Latest version of every artifact kind the user has, as a dict."""
-        rows = cls.live().filter_by(user_id=user_id).order_by(
+        """Latest version of every artifact kind the user has, as a dict,
+        without their own Home page (HOME_PAGE_KIND)."""
+        rows = cls.live().filter_by(user_id=user_id).filter(
+            cls.kind != cls.HOME_PAGE_KIND).order_by(
             cls.created_at.asc(), cls.id.asc()).all()
         latest = {}
         for row in rows:
             latest[row.kind] = row  # later rows overwrite earlier
         return latest
+
+
+class OwnHome(db.Model):
+    """A person's own Home page (OWN_HOME_V1, utils/own_home.py): whether
+    Home shows it, what they agreed that it reads, and the small memory
+    the page keeps for itself. The page's versions are UserArtifact rows
+    of the kind ``own_home``: code only. What the person typed on the
+    page is here, encrypted, and never goes to a model."""
+    __tablename__ = "own_home"
+    id = db.Column(db.Integer, primary_key=True)
+    # One row per person, the newest (own_home.row_of). Not a unique key:
+    # a row hidden by a waiting "Delete all my content" would be in the
+    # way of a new one (utils/hidden_rows).
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # False: Home is Loore's own, and the person's page waits.
+    active = db.Column(db.Boolean, nullable=False, default=False)
+    # What the person agreed that their page may read, space-separated
+    # (own_home.READS).
+    agreed_reads = db.Column(db.String(64), nullable=False, default="")
+    # The page's own memory (loore.remember), a JSON object.
+    memory = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           onupdate=datetime.utcnow)
+
+    def set_memory(self, plaintext):
+        self.memory = (encrypt_content(plaintext)
+                       if plaintext is not None else None)
+
+    def get_memory(self):
+        return (decrypt_content(self.memory)
+                if self.memory is not None else None)
+
+
+class OwnHomeProposal(db.Model):
+    """A page the person asked for and has not kept yet: their wish, what
+    Loore says about the page, and its code. One at a time: a new wish
+    replaces the last one, and keeping or dropping it deletes the row.
+    All text is encrypted."""
+    __tablename__ = "own_home_proposal"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # writing -> ready | failed
+    status = db.Column(db.String(16), nullable=False, default="writing")
+    # The person's wish; for a repair, the wish the page was written for.
+    wish = db.Column(db.Text, nullable=False)
+    # The code the wish starts from (None: a page from nothing).
+    base_code = db.Column(db.Text, nullable=True)
+    # What Loore says to the person, and the page. A ready proposal
+    # without code: nothing of the wish can be done.
+    says = db.Column(db.Text, nullable=True)
+    code = db.Column(db.Text, nullable=True)
+    # A failed one: a code of own_home.FAILURES, and its detail (the date
+    # of the entry whose words the page carried).
+    failure = db.Column(db.String(32), nullable=True)
+    failure_detail = db.Column(db.String(64), nullable=True)
+    # A repair of a page that did not run: the kind of failure and the
+    # line, never an error's text, which could hold the person's words.
+    repair_of = db.Column(db.String(32), nullable=True)
+    model_id = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    TEXTS = ("wish", "base_code", "says", "code")
+
+    def put(self, **texts):
+        """Set the encrypted texts by name."""
+        for name, value in texts.items():
+            assert name in self.TEXTS
+            setattr(self, name,
+                    encrypt_content(value) if value is not None else None)
+
+    def text(self, name):
+        assert name in self.TEXTS
+        value = getattr(self, name)
+        return decrypt_content(value) if value is not None else None
 
 
 class UserFeedback(db.Model):
@@ -4387,7 +4478,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, OwnHome, OwnHomeProposal,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402
