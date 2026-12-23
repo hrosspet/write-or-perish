@@ -283,7 +283,7 @@ function route(method, url, body, headers) {
   if (at === '/api/drafts/interrupted') return [200, []];
   if (at === '/api/drafts') return [404, { error: 'No draft' }];
   if (at === '/api/voice/timing/clock') return [200, { t: Date.now() / 1000 }];
-  if (at === '/api/voice/timing') { note('timing', { marks: body.marks }); return [200, {}]; }
+  if (at === '/api/voice/timing') { note('timing', { reply: body.node_id, marks: body.marks, offset: body.offset_ms, rtt: body.rtt_ms }); return [200, {}]; }
   if (at === '/api/call/start') {
     note('start', { node: body.node_id ?? null, languages: headers['accept-language'] });
     if (mode.start) return REFUSALS[mode.start];
