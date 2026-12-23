@@ -4,7 +4,8 @@
 // reach the page once each.
 import { renderHook, act } from '@testing-library/react';
 import {
-  useSSE, useTTSStreamSSE, useLlmTextStream, reconnectWait, RECONNECT_MAX_DELAY_MS,
+  useSSE, useTTSStreamSSE, useDraftTranscriptionSSE, useLlmTextStream,
+  reconnectWait, RECONNECT_MAX_DELAY_MS,
 } from './useSSE';
 
 class MockEventSource {
@@ -202,5 +203,99 @@ describe('reconnecting after refusals', () => {
     expect(reconnectWait(3000, 1)).toBe(3000);
     expect(reconnectWait(3000, 3)).toBe(12000);
     expect(reconnectWait(3000, 30)).toBe(RECONNECT_MAX_DELAY_MS);
+  });
+});
+
+// The browser reports the same `error` when the server closes a stream
+// after its last event as when a connection fails (#906). Only the second
+// is written to the console; what the page does about either is the same.
+describe('what the console holds when a stream closes', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    console.error.mockRestore();
+    console.warn.mockRestore();
+  });
+
+  // The browser's own error event: on the attribute, then the listeners.
+  const closes = (es, readyState = MockEventSource.CONNECTING) => act(() => {
+    es.readyState = readyState;
+    es.onerror(new Event('error'));
+    (es.listeners.error || []).forEach((fn) => fn(new Event('error')));
+  });
+  const opens = (es) => act(() => {
+    es.readyState = MockEventSource.OPEN;
+    es.onopen();
+  });
+  const start = (options) => {
+    const view = renderHook(() => useTTSStreamSSE(42, { enabled: true, ...options }));
+    const es = MockEventSource.instances[0];
+    opens(es);
+    return { ...view, es };
+  };
+
+  test.each([
+    ['speech', () => useTTSStreamSSE(42, { enabled: true }), 'all_complete'],
+    ['dictation', () => useDraftTranscriptionSSE('s1', { enabled: true }), 'all_complete'],
+    ['a recording continued elsewhere',
+      () => useDraftTranscriptionSSE('s1', { enabled: true }), 'session_taken_over'],
+    ["the server's longest time", () => useTTSStreamSSE(42, { enabled: true }), 'close'],
+  ])('nothing at the normal end: %s', (_name, hook, lastEvent) => {
+    const { result } = renderHook(hook);
+    const es = MockEventSource.instances[0];
+    opens(es);
+    expect(result.current.isConnected).toBe(true);
+    act(() => es.emit(lastEvent, { content: 'words' }));
+    closes(es);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    // What hangs on the error still runs.
+    expect(result.current.isConnected).toBe(false);
+  });
+
+  test("nothing at the end of a reply's text", () => {
+    const { result } = renderHook(() => useLlmTextStream(7, { enabled: true }));
+    const es = MockEventSource.instances[0];
+    opens(es);
+    act(() => { es.emit('done', { status: 'completed' }); });
+    closes(es);
+    expect(result.current.done).toEqual({ status: 'completed' });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  test('a stream cut off in the middle is an error', () => {
+    const { es, result } = start();
+    act(() => es.emit('chunk_ready', { chunk_index: 0, audio_url: '/a/0.mp3' }));
+    closes(es);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error.mock.calls[0][0]).toBe('SSE connection error:');
+    expect(result.current.isConnected).toBe(false);
+  });
+
+  test("a stream that ends with the server's own error is one too", () => {
+    const onError = jest.fn();
+    const { es } = start({ onError });
+    act(() => es.emit('error', { message: 'TTS generation failed' }));
+    closes(es);
+    expect(onError).toHaveBeenCalledWith({ message: 'TTS generation failed' });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  test('a failure after a normal end is written, and tried again', () => {
+    const { es, result } = start();
+    act(() => es.emit('all_complete', { tts_url: '/a.mp3' }));
+    closes(es);
+    expect(console.error).not.toHaveBeenCalled();
+    // The browser asks again, and the server refuses.
+    closes(es, MockEventSource.CLOSED);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Connection closed');
+    act(() => { jest.advanceTimersByTime(3000); });
+    expect(MockEventSource.instances).toHaveLength(2);
   });
 });
