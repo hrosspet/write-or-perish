@@ -19,7 +19,7 @@ Under "introductions", one entry for each person you write for:
 - "own": the number of the seeker's intention.
 - "items": of somebody with published intentions the number of the one intention it rests on; of the others the numbers of the one to three facts.
 - "guess": for a person of whom you read facts, what they seem to be trying to do, in one sentence that starts with a verb, at most 25 words, only from those facts. For a person with published intentions "".
-- "title": who this is for the seeker, plain, at most 10 words, for example "Somebody who knows how a place like yours can end". No name, no wordplay.
+- "title": who this is for the seeker, plain, at most 10 words, for example "Somebody who writes down by ear what others play". No name, no wordplay.
 - "why": the two wishes side by side, in 2 to 4 short sentences, at most 60 words: first what the seeker wants ("You want ..."), then what the other person is trying to do and what they are missing.
 - "together": what the two could do, in 2 to 4 short sentences, at most 60 words. It says the first step: what they do, how long it takes, by which means, when this month. It says what each of them does in it.
 - "you_get": what the seeker would have afterwards, one sentence, at most 25 words.
