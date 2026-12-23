@@ -19,6 +19,7 @@ from backend.models import (
     FixAnswer, FixCopy, FixRequest, FixVersion, Node, User, UserNotification)
 from backend.utils import fix_copies
 from backend.utils.fix_copies import CopiesError
+from backend.utils.privacy import account_allows_ai
 
 logger = logging.getLogger(__name__)
 
@@ -489,7 +490,10 @@ def make_copy(user, row, version_id, seed):
         db.session.commit()
         try:
             return copy, _take(copy, fix_copies.make(
-                copy.service_id, version, provider_of(user), seed))
+                copy.service_id, version, provider_of(user), seed,
+                # An account at AI usage None reaches no model from its
+                # copy either, whoever's entries are in it.
+                answers=account_allows_ai(user)))
         except CopiesError:
             copy.state, copy.ended_at = "failed", _now()
             db.session.commit()

@@ -4,6 +4,8 @@ import React, {
 import { useParams } from 'react-router-dom';
 import api from '../api';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
+import { useUser } from '../contexts/UserContext';
+import { accountAiOff } from '../utils/aiUsage';
 import { bringToCopy } from '../utils/bringToCopy';
 import { skipUpdatesOnce } from '../hooks/useSessionUpdates';
 import { errorCode, errorText, formatEnd } from '../utils/fixRequests';
@@ -69,6 +71,7 @@ function Waiting({ title, children, bar, actions }) {
 
 export default function TryCopyPage() {
   const { id } = useParams();
+  const { user } = useUser() || {};
   const [request, setRequest] = useState(null);
   const [copy, setCopy] = useState(null);
   const [frame, setFrame] = useState('');
@@ -313,8 +316,10 @@ export default function TryCopyPage() {
       </header>
       {copy && copy.ai === 'limit_reached' && !stop && (
         <p className="try-note" role="status">
-          The model has answered as often as it can in one copy, so nothing answers in
-          it any more. Everything else in it still works.
+          {accountAiOff(user)
+            ? "Your account's AI usage is set to None, so no model answers in this copy. "
+            : 'The model has answered as often as it can in one copy, so nothing answers in it any more. '}
+          Everything else in it works.
         </p>
       )}
       {left > 0 && !stop && (

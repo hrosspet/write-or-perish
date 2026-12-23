@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../api';
+import { useUser } from '../contexts/UserContext';
+import { accountAiOff } from '../utils/aiUsage';
 import { ownSize } from '../utils/bringToCopy';
 import {
   COMPANY, errorText, formatEnd, whatComesAlong, whereItStands,
@@ -14,13 +16,13 @@ export const openTryPage = (id) => window.location.assign(`/requests/${id}/try`)
 
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-const PROTECTED = (company) => 'This version passed a second check, but Peter, who makes Loore, '
+const PROTECTED = (outside) => 'This version passed a second check, but Peter, who makes Loore, '
   + 'has not approved it yet. Whatever it does, it can do only inside the copy: '
-  + `the copy has no connection to anything but ${company}, whose model answers you, `
+  + `the copy has no connection to anything ${outside}, `
   + 'and it is erased with everything in it.';
 
 /** The three starts of a copy, the one that suits the fix first. */
-function Starts({ version, seed, setSeed, size, company }) {
+function Starts({ version, seed, setSeed, size, outside }) {
   const starts = [
     {
       key: 'sample',
@@ -66,7 +68,7 @@ function Starts({ version, seed, setSeed, size, company }) {
                     {whatComesAlong(size).map((line) => <li key={line}>{line}</li>)}
                   </ul>
                 )}
-                <p>{PROTECTED(company)}</p>
+                <p>{PROTECTED(outside)}</p>
               </>
             )}
           </div>
@@ -80,6 +82,7 @@ function Starts({ version, seed, setSeed, size, company }) {
 // copy made before is still here to open or to erase.
 function TryIt({ request, version, offered }) {
   const { id } = request;
+  const { user } = useUser() || {};
   const [copies, setCopies] = useState(null);
   const [seed, setSeed] = useState(version.suggested_seed);
   const [size, setSize] = useState(null);
@@ -118,7 +121,8 @@ function TryIt({ request, version, offered }) {
   };
 
   if (!copies) return null;
-  const company = COMPANY[copies.provider] || 'one company';
+  const outside = accountAiOff(user) || !COMPANY[copies.provider] ? 'outside it'
+    : `but ${COMPANY[copies.provider]}, whose model answers you`;
   const { copy } = copies;
   const mine = copy && ['making', 'ready'].includes(copy.state);
   if (mine) {
@@ -161,7 +165,7 @@ function TryIt({ request, version, offered }) {
         You get a private copy of Loore with this change in it, for two days. You can
         do anything there.
       </p>
-      <Starts {...{ version, seed, setSeed, size, company }} />
+      <Starts {...{ version, seed, setSeed, size, outside }} />
       <p className="asked-small">
         Only you can open the copy. It is erased after two days, or when you press
         Erase it now. This version was checked a second time and is not released yet.

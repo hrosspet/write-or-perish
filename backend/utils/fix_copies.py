@@ -69,8 +69,10 @@ def room(timeout=TIMEOUT):
     return int(_call("GET", "/copies", timeout=timeout).get("room") or 0)
 
 
-def make(service_id, version, provider, seed):
+def make(service_id, version, provider, seed, answers=True):
+    """*answers* false: no model answers in this copy."""
     return _call("POST", "/copies", {
+        **({} if answers else {"limit_usd": 0}),
         "id": service_id,
         "commit": version.commit,
         "reviewed_commit": version.reviewed_commit,

@@ -121,7 +121,7 @@ describe('one request', () => {
     await act(async () => arrive({ entries: 412, no_ai: 5, documents: 23, recordings: 38 }));
     const what = screen.getByRole('list', { name: 'What goes into the copy' });
     expect(what).toHaveTextContent('412 entries');
-    expect(what).toHaveTextContent('5 of them are marked AI usage None');
+    expect(what).toHaveTextContent('5 entries are marked AI usage None');
     expect(what).toHaveTextContent('Your 38 recordings');
     expect(screen.getByText(/Peter, who makes Loore, has not approved it yet/))
       .toHaveTextContent('no connection to anything but Anthropic');

@@ -550,6 +550,18 @@ def test_a_copy_the_service_lost_is_gone(app, ready, service):
                   json={"for": "enter"}).status_code == 410
 
 
+def test_ai_usage_none_reaches_no_model_from_a_copy(app, ready, service):
+    row, version = ready
+    path = f"/api/fix-requests/{row.id}/copy"
+    body = {"version_id": version.id, "seed": "sample"}
+    client(app).post(path, json=body)
+    user().default_ai_usage = "none"
+    _db.session.commit()
+    client(app).post(path, json=body)
+    sent = [b for m, p, b in service.calls if (m, p) == ("POST", "/copies")]
+    assert "limit_usd" not in sent[0] and sent[1]["limit_usd"] == 0
+
+
 def test_ten_copies_a_day(app, ready, service):
     row, version = ready
     c = client(app)

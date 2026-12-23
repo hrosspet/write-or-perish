@@ -54,15 +54,16 @@ const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one :
 /** What goes into a copy with one's own entries, from ownSize(). */
 export function whatComesAlong(size) {
   const lines = [
-    `${plural(size.entries, 'entry', 'entries')} with the replies in their sessions, and `
-    + 'every version of your profile, intentions, todo list and artifacts.',
+    `${plural(size.entries, 'entry', 'entries')}, yours and the replies in your sessions.`,
+    'Every version of your profile, intentions, todo list, artifacts and prompts.',
+    'Your username and your settings.',
   ];
   if (size.no_ai) {
-    lines.push(`${plural(size.no_ai, 'of them is', 'of them are')} marked AI usage None `
-      + 'and stay so in the copy: no model reads them there either.');
+    lines.push(`${plural(size.no_ai, 'entry is', 'entries are')} marked AI usage None `
+      + 'and stay so: no model reads them in the copy either.');
   }
   lines.push(size.recordings
-    ? `Your ${plural(size.recordings, 'recording', 'recordings')}, your drafts and your email address stay out of the copy.`
-    : 'Your drafts and your email address stay out of the copy.');
+    ? `Your ${plural(size.recordings, 'recording', 'recordings')}, your drafts and your email address stay out.`
+    : 'Your drafts and your email address stay out.');
   return lines;
 }
