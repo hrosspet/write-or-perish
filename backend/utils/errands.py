@@ -38,6 +38,8 @@ NOTIFICATION = "errand"
 # this leaves room for a letter somebody wants looked at.
 MAX_NOTE_CHARS = 8000
 MAX_ANSWER_CHARS = 1000
+# A text longer than so many times its limit is not even looked through.
+RAW_TIMES = et.RAW_TIMES
 
 # Why an errand (or its note) ended without a result, or why something was
 # refused: what the page says. Never what the errand is about.
@@ -344,7 +346,8 @@ def edit(errand, text=None, hers=None):
     if text is not None:
         changed["text"] = _note_text(text)
     if hers is not None:
-        changed["hers"] = et.seen_text(str(hers))[:MAX_ANSWER_CHARS]
+        changed["hers"] = et.seen_text(
+            str(hers)[:RAW_TIMES * MAX_ANSWER_CHARS])[:MAX_ANSWER_CHARS]
 
     def edited(note):
         # From here on nothing but the person writes it (``again``).
@@ -357,7 +360,9 @@ def edit(errand, text=None, hers=None):
 
 def _note_text(text):
     """What the person wrote as it is kept and sent: what they can see."""
-    text = et.seen_text(str(text))
+    text = str(text)
+    if len(text) <= RAW_TIMES * MAX_NOTE_CHARS:
+        text = et.seen_text(text)
     if len(text) > MAX_NOTE_CHARS:
         raise Refused("note_too_long", "This note is too long to send: it "
                       f"can have {MAX_NOTE_CHARS:,} characters.", 400)

@@ -3,6 +3,7 @@ entry, on what came back or on the account, a deleted account, the training
 key, and signs in the note that nobody can see. Each is looked at right
 before a request and while one runs, whenever it changed."""
 import json
+import time
 
 import pytest
 
@@ -144,6 +145,39 @@ HIDDEN = "".join(chr(0xE0000 + ord(c)) for c in "MARLENE rang")
 def test_only_what_can_be_seen_stays(text, seen):
     assert et.seen_text(text) == seen
     assert et.seen_text(seen) == seen
+
+
+def test_a_long_run_of_spaces_takes_no_time():
+    """Every one of these was tried from each of its places once, which
+    takes minutes at this length."""
+    long = 60_000
+    began = time.monotonic()
+    assert et.seen_text("a" + " " * long + "b") == "a" + " " * long + "b"
+    assert et.note_text({"bring": "1. a" + " " * long + "2"})
+    assert et.loores_words("a" * long)
+    assert not et._may_be_address("a" * long)
+    assert errands.offer_in("### Errand" + "\n" * long + "I could.")
+    assert errands.offer_in("###" + " " * long + "x") == ""
+    assert time.monotonic() - began < 1
+
+
+def test_a_text_far_over_its_limit_is_not_looked_through(
+        ines, offer, workers, play, monkeypatch):  # noqa: F811
+    play(says(NOTE))
+    errand = errands.write(ines, offer)
+    workers.run()
+    kept, seen = et.seen_text, []
+    monkeypatch.setattr(et, "seen_text",
+                        lambda text: seen.append(len(text)) or kept(text))
+    for change in (lambda: errands.send(ines, row(errand), "a" * 10 ** 6),
+                   lambda: errands.edit(row(errand), "a" * 10 ** 6)):
+        with pytest.raises(errands.Refused) as refused:
+            change()
+        assert refused.value.code == "note_too_long"
+    errands.edit(row(errand), hers="b" * 10 ** 6)
+    assert max(seen) <= 4 * errands.MAX_ANSWER_CHARS
+    assert errands.view(row(errand))["hers"] == "b" * 1000
+    assert errands.view(row(errand))["text"] == SENT
 
 
 def test_the_sheet_and_the_request_hold_the_same_text(

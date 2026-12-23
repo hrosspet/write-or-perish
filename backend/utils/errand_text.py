@@ -71,8 +71,15 @@ def json_in(text):
     return value if isinstance(value, dict) else None
 
 
+# How much longer than its limit a text may be before what can't be seen is
+# taken out of it. What is over that is never looked at.
+RAW_TIMES = 4
+
+
 def _text(value, most=MAX_TEXT_CHARS):
-    return seen_text(value)[:most].strip() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    return seen_text(value[:RAW_TIMES * most])[:most].strip()
 
 
 # ── What one can see ────────────────────────────────────────────────────
@@ -110,7 +117,8 @@ def seen_text(text):
             kept.append(char)
         elif char == _BLANK or unicodedata.category(char) == "Zs":
             kept.append(" ")
-    return re.sub(r"[ \t]+$", "", "".join(kept), flags=re.M).strip()
+    return "\n".join(line.rstrip(" \t")
+                     for line in "".join(kept).split("\n")).strip()
 
 
 def _shows(text, at, kept):
@@ -183,7 +191,8 @@ def note_text(note):
     know = _texts(note.get("know"), 20)
     bring = _text(note.get("bring"))
     if re.match(r"1[.)]\s", bring):     # "1. ... 2. ..." in one line
-        bring = re.sub(r"\s+(?=[2-9][.)]\s)", "\n", bring)
+        # Every run of spaces is tried from its beginning only.
+        bring = re.sub(r"(?<!\s)\s+(?=[2-9][.)]\s)", "\n", bring)
     parts = [_text(note.get("want")), bring,
              "\n".join(f"- {line}" for line in know)]
     return "\n\n".join(p for p in parts if p)
@@ -385,4 +394,18 @@ def _may_be_address(word):
     "//...", "www...", "mailto:...", a mail address."""
     word = unicodedata.normalize("NFKC", word).casefold()
     return ("//" in word or "www." in word or "@" in word
-            or re.search(r"[a-z][a-z0-9+.-]*:[^\s]", word) is not None)
+            or _has_scheme(word))
+
+
+def _has_scheme(word):
+    """Whether *word* has a letter, then letters, figures and "+.-", then a
+    colon that something follows. Every character is looked at once; a
+    pattern would begin anew at every letter."""
+    allowed, start = "abcdefghijklmnopqrstuvwxyz0123456789+.-", 0
+    while (at := word.find(":", start)) not in (-1, len(word) - 1):
+        run = word[start:at]
+        run = run[len(run.rstrip(allowed)):]
+        if not word[at + 1].isspace() and any("a" <= c <= "z" for c in run):
+            return True
+        start = at + 1
+    return False
