@@ -433,17 +433,19 @@ def answer(row, version_id, verdict, text):
     return said
 
 
-def names_somebody(row):
-    """Whether the issue *row* follows now shows an account's name. Nobody's
-    answer is written there: it would be read as that person's. A named
-    request its person has deleted (hidden) counts, the label is still
-    there; ``same-as`` keeps it with every follower for afterwards."""
+def names_somebody(row, version=None):
+    """Whether the issue *row* follows now, or the one *version* was made
+    for, shows an account's name. Nobody's answer is written there: it would
+    be read as that person's. A named request its person has deleted
+    (hidden) counts, the label is still there; ``same-as`` keeps it with
+    every follower for afterwards."""
     from backend.utils.hidden_rows import including_hidden_rows
     if row.shows_name:
         return True
     with including_hidden_rows():
         return db.session.query(FixRequest.id).filter(
-            FixRequest.issue_number == row.issue_number,
+            FixRequest.issue_number.in_(
+                {row.issue_number, (version or row).issue_number}),
             FixRequest.shows_name.is_(True)).first() is not None
 
 
@@ -481,12 +483,13 @@ def post_sentence(answer_id):
     mine = FixAnswer.query.filter(
         FixAnswer.id == answer_id,
         FixAnswer.public_state.in_(("pending", "failed"))).update(
-        {"public_state": "none" if names_somebody(said.request)
+        {"public_state": "none" if names_somebody(said.request, said.version)
          or _overtaken(said) else "posting"}, synchronize_session=False)
     db.session.commit()
     if not mine or said.public_state == "none":
         return None
-    number = said.version.pull_number or said.request.issue_number
+    # Where that version was made, also when the request has moved since.
+    number = said.version.pull_number or said.version.issue_number
     try:
         comment(number, PUBLIC_SENTENCES[said.answer])
     except Exception as e:  # noqa: BLE001 - shown by `answers`

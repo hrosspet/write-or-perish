@@ -1151,7 +1151,8 @@ def test_nothing_is_written_under_an_issue_with_a_name(app, github, service,
 
 
 @pytest.mark.parametrize("waiting", ["failed", "pending"])
-@pytest.mark.parametrize("how", ["same-as", "named later"])
+@pytest.mark.parametrize("how", ["same-as", "named later",
+                                 "named, then same-as"])
 def test_a_sentence_from_before_is_not_written_under_a_name(
         app, github, service, queued, monkeypatch, waiting, how):
     """The answer was given while the issue showed nobody's name; since
@@ -1176,6 +1177,19 @@ def test_a_sentence_from_before_is_not_written_under_a_name(
     else:
         old.issue_number = row.issue_number
         _db.session.commit()
+    if how == "named, then same-as":
+        _db.session.add(FixRequest(
+            issue_number=701, filed_issue_number=701, title="Another",
+            user_id=user().id))
+        _db.session.commit()
+        run(app, "same-as", "--issue", str(row.issue_number), "--as", "701")
+        # It takes the name along, which is one door; the other:
+        FixRequest.query.filter_by(issue_number=701).update(
+            {"shows_name": False})
+        _db.session.commit()
+        old.issue_number = said.version.issue_number
+        old.shows_name = True
+        _db.session.commit()
     comments = []
     monkeypatch.setattr("backend.utils.github.comment",
                         lambda n, text: comments.append(n))
@@ -1185,7 +1199,30 @@ def test_a_sentence_from_before_is_not_written_under_a_name(
     assert _db.session.get(FixAnswer, said.id).public_state == "none"
     one = client(app, "other").get(
         f"/api/fix-requests/{row.id}").get_json()["request"]
-    assert one["public_sentences"] is None
+    # The next answer is about the issue followed now.
+    named_now = how != "named, then same-as"
+    assert (one["public_sentences"] is None) == named_now
+
+
+def test_a_late_sentence_stands_where_that_version_was_made(
+        app, github, service, queued, monkeypatch):
+    row = file_it(app, "other")
+    number = row.issue_number
+    offer(app, number)
+    go_in(app, row, "other").pull_number = None
+    monkeypatch.setattr(fix_requests, "post_sentence", lambda i: None)
+    say(app, row, "works", name="other")
+    monkeypatch.undo()
+    _db.session.add(FixRequest(
+        issue_number=701, filed_issue_number=701, title="Another",
+        user_id=user().id))
+    _db.session.commit()
+    run(app, "same-as", "--issue", str(number), "--as", "701")
+    comments = []
+    monkeypatch.setattr("backend.utils.github.comment",
+                        lambda n, text: comments.append(n))
+    fix_requests.post_sentence(FixAnswer.query.one().id)
+    assert comments == [number]
 
 
 @pytest.mark.parametrize("state, type", [
