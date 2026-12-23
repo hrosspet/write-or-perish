@@ -17,11 +17,12 @@ corpus at all.
 
 - A guard over the build modules: each call that picks API keys names
   "chat".
-- The recent-context build and the intentions build run for real, the
-  author's and a reader's, in an account that is Train with every note
-  at Train and a shared thread in the corpus: the call goes out on the
-  chat key, nobody else's words are in it, and the summary is saved at
-  the account's AI usage.
+- The recent-context build runs for real, the author's and a reader's, in
+  an account that is Train with every note at Train and a shared thread
+  in the corpus: the call goes out on the chat key, nobody else's words
+  are in it, and the summary is saved at the account's AI usage. The
+  window the profile and the intentions are read in holds nobody else's
+  words either.
 
 No model is called (the provider is stubbed), nothing is billed.
 """
@@ -47,6 +48,7 @@ CHAT_KEYS = {"openai": "sk-chat", "anthropic": "ant-chat"}
 BUILD_MODULES = (
     "tasks/exports.py", "tasks/profile_batch.py", "tasks/profile_windows.py",
     "tasks/recent_context.py", "tasks/intentions.py",
+    "utils/intentions_windows.py",
 )
 
 
@@ -149,28 +151,15 @@ def test_the_recent_context_build_goes_out_on_the_chat_key(
 
 
 @pytest.mark.parametrize("who, own, others", CORPORA)
-def test_the_intentions_build_goes_out_on_the_chat_key(
-        app, circles, monkeypatch, who, own, others):  # noqa: F811
-    import backend.llm_providers as lp
-    import backend.tasks.intentions as it
-    import backend.utils.llm_nodes as llm_nodes
+def test_a_profile_window_holds_only_the_persons_own_notes(
+        app, circles, who, own, others):  # noqa: F811
+    """The profile and the intentions are read in the same windows
+    (tasks/profile_windows, utils/intentions_windows): one render, on the
+    chat key (above), with nobody else's words in it."""
+    from backend.tasks.exports import render_profile_window
     w = _world()
-    seen = {}
-
-    def fit(model_id, api_keys, limit, cap, build, **kwargs):
-        seen["keys"] = dict(api_keys)
-        built = build(cap or 100_000)
-        seen["text"] = built[1]
-        return built, cap, None
-
-    monkeypatch.setattr(lp, "fit_by_count", fit)
-    monkeypatch.setattr(llm_nodes, "default_model_for", lambda u: "gpt-5")
-    prep = it._prepare(w[who].id)
-
-    # The sync call and the batch both send prep["api_keys"].
-    assert prep["api_keys"] == CHAT_KEYS
-    assert seen["keys"] == CHAT_KEYS
+    text = render_profile_window(w[who], 100_000, None)["content"]
     for words in own:
-        assert words in seen["text"], words
+        assert words in text, words
     for words in others:
-        assert words not in seen["text"], words
+        assert words not in text, words

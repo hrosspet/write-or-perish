@@ -399,6 +399,10 @@ class _QuotedEntries:
         if self.licence is not None:
             self.licence.note_usage(ai_usage, what, row=row)
 
+    def to_chat(self, reason, kind=None):
+        if self.licence is not None:
+            self.licence.to_chat(reason, kind)
+
     def note_nodes(self, node_ids, what="quoted node"):
         self.ids.update(i for i in node_ids or () if i is not None)
         if self.licence is not None:

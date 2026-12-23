@@ -5,7 +5,7 @@ import { useUser } from '../contexts/UserContext';
 import { formatDateTime } from '../utils/date';
 import CircleReaders from './CircleReaders';
 
-const NodeFooter = ( username) => {
+const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, llmModel, llmLabel = null, byLoore = false, origin, onReplyClick, publicPage = false, audience = null, children }) => {
   const { user } = useUser();
 
   // LLM nodes: private threads show just the model — whose thread it is

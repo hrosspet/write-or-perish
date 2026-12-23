@@ -94,7 +94,14 @@ class AudienceError(Exception):
 
 
 def circles_enabled(user) -> bool:
-    return user is not None and circles_enabled_for(getattr(user, "id", None))
+    """Circles is on for this account. Never for a review account
+    (utils/review_account: private, with nothing public): it sees no
+    Circles screen, nobody finds it by name and nothing can be shared
+    with it, so what people share never reaches a store's reviewer."""
+    from backend.utils.review_account import is_test_account
+    return (user is not None
+            and circles_enabled_for(getattr(user, "id", None))
+            and not is_test_account(user))
 
 
 def circles_user_fields(user):

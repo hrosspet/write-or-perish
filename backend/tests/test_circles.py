@@ -132,8 +132,11 @@ def app():
     app = _make_app()
     with app.app_context():
         _db.create_all()
+        from backend.routes.terms import CURRENT_TERMS_VERSION
         users = [User(username=name, default_ai_usage="chat", approved=True,
-                      email=f"{name}@example.com")
+                      email=f"{name}@example.com",
+                      accepted_terms_version=CURRENT_TERMS_VERSION,
+                      accepted_terms_at=datetime.utcnow())
                  for name in PEOPLE + ("eve",)]
         _db.session.add_all(users)
         _db.session.commit()
@@ -662,6 +665,38 @@ def test_one_note_per_shared_entry_per_reader(app):
     _client(app, "anna").put(f"/api/nodes/{second}", json={
         "content": "second", "privacy_level": "private"})
     assert [n["node_id"] for n in _notes(app, "ben")] == [first]
+
+
+def test_the_notes_wait_until_the_terms_are_accepted(app):
+    """Before a reader accepted the terms the page asks for them and shows
+    no notes (A.226); the note about a shared entry is there after."""
+    first = _share(app, names=["ben"])
+    ben = _user("ben")
+    version, ben.accepted_terms_version = ben.accepted_terms_version, "1.0"
+    _db.session.commit()
+    assert _notes(app, "ben") == []
+    _user("ben").accepted_terms_version = version
+    _db.session.commit()
+    assert [n["node_id"] for n in _notes(app, "ben")] == [first]
+
+
+def test_a_review_account_has_no_circles(app):
+    """A review account (the level "test") shows nothing in public and is
+    looked at by a store's reviewers: no Circles page, not found by name,
+    and an entry shared with the account before it became one is closed."""
+    entry = _share(app, names=["ben"])
+    assert _client(app, "ben").get(f"/api/nodes/{entry}").status_code == 200
+    ben = _user("ben")
+    ben.plan = "test"
+    _db.session.commit()
+    c = _client(app, "ben")
+    assert c.get("/api/circles/").status_code == 404
+    assert c.get(f"/api/nodes/{entry}").status_code in (403, 404)
+    assert _client(app, "anna").get(
+        "/api/circles/person?username=ben").status_code == 404
+    r = _client(app, "anna").put(f"/api/nodes/{entry}/audience", json={
+        "circle_ids": [], "circle_usernames": ["ben", "chidi"]})
+    assert r.status_code in (400, 404), r.get_json()
 
 
 def test_notes_of_closed_entries_leave_the_other_notifications_shown(app):
@@ -1254,13 +1289,18 @@ def test_search_scope_is_the_users_own(app):
     assert "user_id" in cols
 
 
-def test_similar_nodes_list_an_ai_reply_only_while_its_thread_is_open(app):
-    """The "similar nodes" list of one of ben's nodes names his AI reply
-    in anna's thread while he reads the thread, not after anna removed
-    him, and again once he is back."""
+def test_search_by_meaning_finds_an_ai_reply_only_while_its_thread_is_open(
+        app, monkeypatch):
+    """Search by meaning finds ben's AI reply in anna's thread while he
+    reads the thread, not after anna removed him, and again once he is
+    back."""
     from backend.models import NodeEmbedding
     from backend.routes.search import search_bp
+    import backend.utils.embeddings as emb
     from backend.utils.embeddings import pack_vector
+    monkeypatch.setattr(emb, "embed_texts",
+                        lambda texts, key, **kw: [[1.0, 0.0, 0.0]])
+    monkeypatch.setitem(app.config, "OPENAI_API_KEY_CHAT", "sk-chat")
     if "search_bp" not in app.blueprints:
         app.register_blueprint(search_bp, url_prefix="/api")
     close = _circle(app, "anna", "Close", ["ben", "chidi"])
@@ -1282,21 +1322,21 @@ def test_similar_nodes_list_an_ai_reply_only_while_its_thread_is_open(app):
     _db.session.commit()
 
     def listed():
-        r = _client(app, "ben").get(f"/api/search/neighbors?node_id={note}")
+        r = _client(app, "ben").get("/api/search/semantic?q=words")
         assert r.status_code == 200, r.get_json()
-        return [x["id"] for x in r.get_json()["results"]]
+        return {x["id"] for x in r.get_json()["results"]}
 
-    assert listed() == [aid]
+    assert listed() == {aid, note}
     assert _client(app, "anna").delete(
         f"/api/circles/{close}/members", json={"username": "ben"}).status_code == 200
     _db.session.expire_all()
-    assert listed() == []
+    assert listed() == {note}
     assert NodeEmbedding.query.filter_by(node_id=aid).count() == 1
     assert _client(app, "anna").post(
         f"/api/circles/{close}/members",
         json={"username": "ben", "include_existing": True}).status_code == 201
     _db.session.expire_all()
-    assert listed() == [aid]
+    assert listed() == {aid, note}
 
 
 # ── The flag ────────────────────────────────────────────────────────────

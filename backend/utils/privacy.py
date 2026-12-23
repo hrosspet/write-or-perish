@@ -241,7 +241,7 @@ _install_cache_reset()
 def _load_circle_sets(user_id) -> CircleSets:
     from backend.extensions import db
     from backend.models import (
-        CircleMember, CircleMute, Node, NodeCircle, NodeReader)
+        CircleMember, CircleMute, Node, NodeCircle, NodeReader, User)
     readable = set()
     if circles_enabled_for(user_id):
         # From the user's own rows (indexed), then the entries by key.
@@ -252,6 +252,11 @@ def _load_circle_sets(user_id) -> CircleSets:
         ).filter(CircleMember.user_id == user_id,
                  or_(CircleMember.entries_from.is_(None),
                      NodeCircle.shared_at >= CircleMember.entries_from)))
+        # A review account reads no shared entry, also one shared with it
+        # before the account became one (circles.circles_enabled).
+        from backend.utils.review_account import is_test_account
+        if named and is_test_account(db.session.get(User, user_id)):
+            named = set()
         if named:
             owner = func.coalesce(Node.human_owner_id, Node.user_id)
             muted = [i for (i,) in db.session.query(
