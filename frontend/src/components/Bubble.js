@@ -106,8 +106,9 @@ const Bubble = ({
   // a card they would read as raw markup, so they are left out (a
   // gleaning's picks above a "Glean again" are all markers, #435).
   // So is the heading over an errand's offer (A.240); its sentence stays.
+  // The heading over what came back loses its marks.
   const plain = stripQuoteMarkers(node.content || node.preview || "");
-  const text = node.llm_model ? plain.replace(/^### Errand\s+/m, "") : plain;
+  const text = node.llm_model ? plain.replace(/^### (Errand\s+|(?=What came back\n))/m, "") : plain;
 
   // Extract title (first line, "# " stripped) and body (rest)
   const { title, body, isHeading } = splitPreview(text);

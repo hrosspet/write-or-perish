@@ -188,7 +188,8 @@
   border: 1px solid var(--accent);
   border-radius: 4px;
   cursor: pointer;
-  white-space: nowrap;
+  max-width: 100%;
+  text-align: left;
 }
 .errand-button:hover:not(:disabled) { background: var(--accent-subtle); color: var(--accent-hover); border-color: var(--accent-hover); }
 .errand-button-send { background: var(--accent); color: var(--bg-deep); }
@@ -235,7 +236,7 @@ a.errand-link:is(:link, :visited) {
 .errand-under { display: grid; gap: 0.9rem; }
 .errand-under .errand-buttons { margin-top: 0; }
 .errand-under .errand-missing .errand-buttons { margin-top: 1rem; }
-.errand-under label { font-size: 1rem; }
+.errand-under label { display: block; font-size: 1rem; margin-bottom: 0.3rem; }
 .errand-page p.errand-fine,
 .errand-under p.errand-fine { color: var(--text-secondary); }
 
