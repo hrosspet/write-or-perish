@@ -1001,6 +1001,7 @@ export default function TodoPage() {
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
         onRevert={handleRevert}
+        documentName="todo list"
       />
     </div>
   );

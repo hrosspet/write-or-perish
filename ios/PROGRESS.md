@@ -1961,3 +1961,10 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web (`RevertDialog`): `VersionHistorySheet` shows `RevertDialog`, a `looreDialog` card with the same
+words (`RevertQuestion`), before any revert. `RevertFlow` runs nothing before the yes, and one yes runs it once.
+Cancel, Escape and a tap outside leave the history as it was. `LooreDialogCard` takes a title font: this title
+uses lining figures. Android does the same. Tests: `RevertQuestionTests`.

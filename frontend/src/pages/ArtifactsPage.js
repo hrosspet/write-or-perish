@@ -665,6 +665,7 @@ export default function ArtifactsPage() {
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
         onRevert={handleRevert}
+        documentName={active ? active.title : undefined}
       />
     </div>
   );

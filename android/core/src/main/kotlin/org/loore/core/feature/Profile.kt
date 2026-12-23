@@ -455,6 +455,7 @@ class ProfileModel(private val app: AppState) {
     companion object {
         fun historySource(app: AppState) = VersionHistorySource(
             "Profile History",
+            "profile",
             loadVersions = { app.api.get(ApiPath.PROFILE_VERSIONS, read = VersionSummary::list) },
             loadContent = { v -> v.id.rowId?.let { app.api.get(ApiPath.profileVersion(it), read = VersionSummary::content) } ?: "" },
             revert = { v -> v.id.rowId?.let { app.api.send(ApiRequest("POST", ApiPath.profileRevert(it))) } },

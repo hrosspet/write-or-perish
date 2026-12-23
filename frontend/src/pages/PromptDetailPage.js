@@ -423,6 +423,7 @@ export default function PromptDetailPage() {
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
         onRevert={prompt.editable === false ? undefined : handleRevert}
+        documentName="prompt"
       />
     </div>
   );

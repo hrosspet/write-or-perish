@@ -159,6 +159,7 @@ class PromptDetailModel(private val app: AppState, val key: String) {
      */
     fun historySource(title: String, editable: Boolean = true) = VersionHistorySource(
         "$title History",
+        "prompt",
         loadVersions = { app.api.get(ApiPath.promptVersions(key), read = VersionSummary::list) },
         loadContent = { v ->
             when (val id = v.id) {
