@@ -45,8 +45,8 @@ logger = logging.getLogger(__name__)
 REQUEST_TYPE = "year_review"
 
 # ── Heuristics (named here, flagged in docs/YOUR-YEAR.md) ───────────────
-# Tokens of entries (Loore's estimate) the chat model reads itself. At
-# Opus 5.5 prices the two requests then cost about 0.45 USD at most.
+# Tokens of entries (Loore's estimate) the chat model reads itself: this
+# bounds what one making costs, also on the dearest chat model.
 DIRECT_TOKENS = 40_000
 # One window of the small model: below Haiku 5.5's 100,000-token price
 # tier also where a text counts nearly twice the estimate.

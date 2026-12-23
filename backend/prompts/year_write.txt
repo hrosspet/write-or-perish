@@ -1,6 +1,6 @@
 Read all the entries first. Then write the person's year, in three parts and one question.
 
-One rule for every "said", in all parts: it states only what stands in the quotes you give with it, and their dates. A fact from another entry does not go in, even when it is true and would explain a lot: give the sentence that says it as a quote, where there is room for one, or leave it out. The only thing you may say about other entries is that no later one mentions something. A quote is one sentence, or two or three that follow each other in the entry when the fact needs them.
+One rule for every "said", in all parts: it states only what stands in the quotes you give with it, and their dates. A fact from another entry does not go in, even when it is true and would explain a lot: give the sentence that says it as a quote, where there is room for one, or leave it out. The only thing you may say about other entries is that no later one mentions something. A quote is one sentence, or two that follow each other in the entry when the fact needs both.
 
 PART 1, "wanted". What the person set out to do or wished for: a list at the start of the year, a resolution, a plan, "I want to", "from now on I", also a small one, also one made in the middle of the year. For each: their own sentence, and what came of it.
 - "became" is one of: "happened" (an entry shows it came about), "changed" (it turned into something else), "let_go" (they gave it up, or stopped, and an entry shows it), "open" (neither).
