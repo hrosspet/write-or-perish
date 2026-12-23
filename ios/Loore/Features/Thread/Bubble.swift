@@ -28,7 +28,16 @@ enum BubblePreview {
         let name = (threadName ?? "").jsTrimmed
         let heading = name.isEmpty ? parts.title : name
         let body = !name.isEmpty && !parts.isHeading ? (text ?? "").jsTrimmed : parts.body
-        return (heading, body)
+        return (heading, withoutMarks(body))
+    }
+
+    /// The two lines under a card's title are plain text: without the marks of
+    /// headings, quotes and bold, also of a bold that the preview cuts off (web
+    /// `withoutMarks`).
+    static func withoutMarks(_ text: String) -> String {
+        var s = JSRegex.replaceAll(text, #"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)+"#, "", options: .anchorsMatchLines)
+        s = JSRegex.replaceAll(s, #"\*\*(\S(?:[^*]*\S)?)\*\*"#, "$1")
+        return JSRegex.replaceAll(s, #"(^|\s)\*\*(?=\S)"#, "$1")
     }
 
     /// A reply's quote markers (`{quote:12}`, `{quote_ext:34}`) become cards on
