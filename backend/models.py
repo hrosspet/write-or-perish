@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from flask_login import UserMixin
 import logging
@@ -1055,6 +1056,89 @@ class IntentionsRun(db.Model):
     # collected for their cost rows (``details["closing"]``), then
     # deleted at the provider; the beat looks at these runs too.
     closing_since = db.Column(db.DateTime, nullable=True, index=True)
+
+
+class Errand(db.Model):
+    """A piece of work Loore does for a person (ERRANDS_V1, A.240;
+    utils/errands.py, docs/ERRANDS.md): the note, who goes out with it, what
+    came back.
+
+    Every text is JSON, encrypted at rest and private always. ``note`` is
+    the private half's: the offer, Loore's questions and the answers, the
+    text the person edits, what was left out of it, and (``sent``) the text
+    that went out, word for word. ``trail`` is what the one who goes said it
+    was looking for, with its search words and pages. ``work`` is the
+    conversation with the provider between two requests, deleted once the
+    result is written. ``result`` is what came back, with what the code
+    found when it looked each quoted sentence up.
+
+    One row for each time a note goes out: "Send it again" adds a row that
+    names the one before."""
+    __tablename__ = "errand"
+
+    # "writing" (the note is being written), "questions" (Loore has asked),
+    # "note" (the person has it), "away" (sent), "back", "stopped" (by the
+    # person), "failed" (``error`` says why).
+    STATES = ("writing", "questions", "note", "away", "back", "stopped",
+              "failed")
+    # The ones a worker has something to do for.
+    AT_WORK = ("writing", "away")
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
+                        index=True)
+    # The entry where it was agreed: what came back goes under it. And the
+    # reply with the offer, where the card stands (the same one, unless the
+    # yes was said in a later turn). No foreign keys: an errand goes with
+    # its entry (tasks/node_cleanup), not before it.
+    node_id = db.Column(db.Integer, nullable=False, index=True)
+    offer_node_id = db.Column(db.Integer, nullable=True, index=True)
+    # The errand this one repeats ("Send it again").
+    again_of = db.Column(db.Integer, nullable=True)
+    state = db.Column(db.String(16), nullable=False, default="writing",
+                      index=True)
+    # While away: "searching", "writing_up", "checking" or "meaning".
+    step = db.Column(db.String(16), nullable=True)
+    # A code of utils/errands.FAILURES, never text.
+    error = db.Column(db.String(32), nullable=True)
+    # The model of both halves, fixed at each press of the person.
+    model_id = db.Column(db.String(64), nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    trail = db.Column(db.Text, nullable=True)
+    work = db.Column(db.Text, nullable=True)
+    result = db.Column(db.Text, nullable=True)
+    # The two entries in the thread.
+    result_node_id = db.Column(db.Integer, nullable=True, index=True)
+    meaning_node_id = db.Column(db.Integer, nullable=True, index=True)
+    # What it used, against the limits (config.ERRAND_MAX_*). ``tries``: how
+    # often the request under way was sent.
+    requests = db.Column(db.Integer, nullable=False, default=0)
+    tries = db.Column(db.Integer, nullable=False, default=0)
+    searches = db.Column(db.Integer, nullable=False, default=0)
+    pages = db.Column(db.Integer, nullable=False, default=0)
+    cost_microdollars = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    # The last sign of work: what the beat goes by.
+    touched_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    sent_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # "That's what I needed" was pressed.
+    fine_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship("User", backref="errands")
+
+    def read(self, column):
+        """The JSON in *column* ({} or [] when empty)."""
+        stored = getattr(self, column)
+        if not stored:
+            return [] if column == "trail" else {}
+        return json.loads(decrypt_content(stored))
+
+    def write(self, column, value):
+        setattr(self, column, None if value is None else encrypt_content(
+            json.dumps(value, ensure_ascii=False)))
 
 
 class Node(db.Model):
@@ -4387,7 +4471,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, Errand,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

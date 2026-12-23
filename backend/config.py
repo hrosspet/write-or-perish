@@ -736,6 +736,49 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Errands (A.240, docs/ERRANDS.md) ---
+    # Dark, default off. Off: every /api/errands route answers 404, no reply
+    # offers one, and nothing goes out. On: for admins, for the user ids in
+    # ERRANDS_USER_IDS (comma-separated) and, with ERRANDS_FOR_ALL, for
+    # everyone.
+    ERRANDS_V1 = os.environ.get(
+        "ERRANDS_V1", "false").lower() in ("1", "true", "yes")
+    ERRANDS_FOR_ALL = os.environ.get(
+        "ERRANDS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    ERRANDS_USER_IDS = {
+        int(uid) for uid in
+        os.environ.get("ERRANDS_USER_IDS", "").replace(" ", "").split(",")
+        if uid.isdigit()}
+    # The limits of one errand. The one who goes is told the searches, pages
+    # and minutes; at any limit it stops searching and writes up what it has.
+    # Searches: a fact with its source takes one to five, a comparison about
+    # ten; past a dozen a search mostly returns the same pages.
+    ERRAND_MAX_SEARCHES = max(1, int(float_from_env(
+        "ERRAND_MAX_SEARCHES", 12)))
+    # Pages opened: more than the searches, because a page leads to the one
+    # it quotes; each is read again by every later step of the same errand.
+    ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 20)))
+    # How much of one page is read, in tokens (Anthropic only): a law or a
+    # long guide fits, a book does not.
+    ERRAND_PAGE_TOKENS = max(1000, int(float_from_env(
+        "ERRAND_PAGE_TOKENS", 20000)))
+    # Requests that search. Anthropic pauses after about ten steps and is
+    # asked to go on: four are about forty steps, more than the searches and
+    # pages above. OpenAI does everything in one.
+    ERRAND_MAX_REQUESTS = max(1, int(float_from_env(
+        "ERRAND_MAX_REQUESTS", 4)))
+    # Minutes from the press of "Send it": the page says "some minutes, up
+    # to half an hour".
+    ERRAND_MAX_MINUTES = positive_float_from_env("ERRAND_MAX_MINUTES", 25)
+    # The most one errand may cost, search fees included, in USD. Checked
+    # before every request against what was spent plus what the last request
+    # cost, so it can be passed by one request (docs/ERRANDS.md, "Limits").
+    ERRAND_MAX_USD = positive_float_from_env("ERRAND_MAX_USD", 3.0)
+    # How many errands work at the same moment, for everybody together. An
+    # errand holds one of the background worker's two places while a request
+    # runs; the other stays free for profiles and imports.
+    ERRANDS_AT_ONCE = max(1, int(float_from_env("ERRANDS_AT_ONCE", 1)))
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment
@@ -1567,6 +1610,8 @@ class Config:
             "provider": "anthropic",
             "api_model": "claude-3-opus-20240229",
             "display_name": "Opus 3",
+            # Too old for Anthropic's search tool: no errands (A.240).
+            "web_search": False,
             "context_window": 200000,
             "max_output_tokens": 4096,
             "input_price_per_mtok": 15.00,
