@@ -44,6 +44,15 @@ class LaunchOptionsTest {
         assertEquals("cookie", options.sessionCookie)
     }
 
+    /** A debug call's folder: a plain name, so nothing outside files/debug-audio/ is written. */
+    @Test
+    fun theCallsSoundIsAPlainFolderName() {
+        fun folder(name: String) = LaunchOptions.from(intent().putExtra(LaunchOptions.EXTRA_CALL_SOUND, name), markerPresent = true).callSound
+        assertEquals("ines", folder("ines"))
+        for (name in listOf("..", ".", "../x", "a/b", "/data", "")) assertNull(name, folder(name))
+        assertNull(LaunchOptions.from(intent().putExtra(LaunchOptions.EXTRA_CALL_SOUND, "ines"), markerPresent = false).callSound)
+    }
+
     @Test
     fun theSessionCookieCountsOnlyForTheLocalBackend() {
         val options = LaunchOptions.from(intent(), markerPresent = true)

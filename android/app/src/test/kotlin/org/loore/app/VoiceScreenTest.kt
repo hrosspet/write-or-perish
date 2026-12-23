@@ -190,6 +190,10 @@ class VoiceScreenTest {
 
     private class Host : VoiceScreenHost {
         val visible = mutableListOf<Boolean>()
+        var callPresses = 0
+        override fun callPressed() {
+            callPresses += 1
+        }
         override suspend fun ensureMicrophone() = true
         override suspend fun requestNotificationPermission() = Unit
         override fun voiceScreenVisible(visible: Boolean) {
@@ -223,10 +227,11 @@ class VoiceScreenTest {
         glean: Boolean = false,
         player: ChunkQueue.Snapshot = ChunkQueue.Snapshot(),
         chapterStarts: List<Double> = emptyList(),
+        call: Boolean = false,
     ) = VoiceScreenState(
         turn = turn, screen = screen, aiBlock = aiBlock, online = online, showsGleanButton = glean, canGlean = glean,
         gleanLabel = "Glean", gleanHint = "Find today's tweets worth your time, from what you have said so far",
-        player = player, chapterStarts = chapterStarts,
+        player = player, chapterStarts = chapterStarts, offersCall = call,
     )
 
     private fun show(state: VoiceScreenState, model: VoiceScreenModel = model()) {
@@ -257,6 +262,31 @@ class VoiceScreenTest {
         compose.onNodeWithTag("voice.record").assertIsNotEnabled()
         compose.onNodeWithTag("voice.errorDot").assertExists()
         compose.onNodeWithTag("voice.threadLengthNotice").assertIsDisplayed()
+    }
+
+    /** `docs/LIVE-CALL.md`: under Record, only where the server says so, and off where Record is. */
+    @Test
+    fun startACallOnlyWhereItIsOffered() {
+        val host = Host()
+        val model = model(user = USER.copy(liveCall = true), host = host)
+        assertEquals(true, model.offersCall)
+        assertEquals(false, model(user = USER).offersCall)
+        assertEquals("a call needs voice mode", false, model(user = USER.copy(liveCall = true, voiceModeEnabled = false)).offersCall)
+        show(state(call = true), model)
+        compose.onNodeWithTag("voice.startCall").assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals("the press reaches the call before its screen opens", 1, host.callPresses)
+    }
+
+    @Test
+    fun noCallWhereItIsNotOffered() {
+        show(state())
+        compose.onNodeWithTag("voice.startCall").assertDoesNotExist()
+    }
+
+    @Test
+    fun noCallWhileOffline() {
+        show(state(call = true, online = false))
+        compose.onNodeWithTag("voice.startCall").assertIsNotEnabled()
     }
 
     @Test

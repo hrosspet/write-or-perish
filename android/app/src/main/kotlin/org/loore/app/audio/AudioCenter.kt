@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -22,6 +23,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.loore.app.call.AndroidCallPhone
+import org.loore.app.call.CallButton
+import org.loore.app.call.CallService
+import org.loore.app.call.CallSpeech
+import org.loore.app.call.MainCallTime
 import org.loore.app.state.AppContainer
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.audio.DictationController
@@ -30,6 +36,8 @@ import org.loore.core.audio.RecordedChunk
 import org.loore.core.audio.ThinkingCueLevel
 import org.loore.core.audio.VoiceActivityState
 import org.loore.core.audio.VoiceRecorder
+import org.loore.core.call.CallController
+import org.loore.core.call.LiveCallNetwork
 import org.loore.core.nav.AppRoute
 import org.loore.core.voice.LiveVoiceBackend
 import org.loore.core.voice.LocalNotice
@@ -116,6 +124,109 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         get() = controller ?: makeVoice().also { controller = it }
 
     val hasVoice: Boolean get() = controller != null
+
+    /** What a live call takes of the phone (`docs/LIVE-CALL.md`, "Android"). */
+    val callPhone: AndroidCallPhone by lazy {
+        AndroidCallPhone(
+            this.context, callTime, scope, container.prefs, container.uploads.log, container.uploads.log::begin,
+            // Debug builds only (`LaunchOptions` reads nothing in the others).
+            debugFolder = container.options.callSound?.let { File(File(this.context.filesDir, "debug-audio"), it) },
+        )
+    }
+    private val callTime = MainCallTime()
+
+    /** The live call, made at its first use. */
+    val call: CallController by lazy {
+        CallController(
+            callTime, callPhone,
+            makeNetwork = { LiveCallNetwork(container.api, ::phoneLanguages, CallSpeech::samples, callTime::onThread) },
+            report = ::reportCallTiming,
+        ).also(::connect)
+    }
+    private var hasCall = false
+
+    private fun phoneLanguages(): List<String> =
+        android.os.LocaleList.getDefault().let { list -> List(list.size()) { list[it].toLanguageTag() } }
+
+    private fun connect(call: CallController) {
+        hasCall = true
+        call.isRecording = { isRecordingSound }
+        call.willStart = ::makeRoomForCall
+        call.didEnd = ::callEnded
+        call.openThread = ::openThreadOfCall
+        call.signOut = { event -> scope.launch { app.handle(event) } }
+        app.signOutWaits = call::waitsWithSignOut
+        CallService.handler = { button ->
+            when (button) {
+                CallButton.MUTE -> call.mute(true)
+                CallButton.UNMUTE -> call.mute(false)
+                CallButton.CONTINUE -> call.goOn()
+                CallButton.END -> call.end()
+            }
+        }
+        CallService.onTaskRemoved = call::appCloses
+        // The call belongs to its screen, not to the Activity that draws it: turned
+        // on its side, or made anew by Android, the call goes on. It ends when the
+        // screen is left.
+        scope.launch {
+            kotlinx.coroutines.flow.combine(app.router.selectedTab, app.router.paths) { tab, paths ->
+                paths[tab]?.lastOrNull() as? AppRoute.Call
+            }.distinctUntilChanged().collect { route ->
+                if (route != null) call.appeared(route.nodeId) else call.closed()
+            }
+        }
+        scope.launch { call.screen.collect { _callIsOn.value = it.isOn } }
+    }
+
+    private val _callIsOn = MutableStateFlow(false)
+
+    /** A call begins, is on, or ends. */
+    val callIsOn: StateFlow<Boolean> = _callIsOn.asStateFlow()
+
+    /** A Voice turn or a dictation is being recorded or sent. */
+    private val isRecordingSound: Boolean
+        get() = org.loore.core.state.Gates.recordingInProgress(controller?.state, dictationsInProgress.isNotEmpty()) ||
+            controller?.state == VoiceTurnController.State.STARTING
+
+    /** A call begins: what plays stops, and the notification of the Voice screen goes. */
+    private fun makeRoomForCall() {
+        if (player.isPlaying) player.pause()
+        sounds.stopCue()
+        refusalVoice.stop()
+        stopFirstQuestion()
+        voiceConversationEnded()
+    }
+
+    /**
+     * A call that went on in the Voice screen's thread: that screen goes on where
+     * the call ended, not beside it.
+     */
+    private fun callEnded(node: Int?) {
+        val voice = controller ?: return
+        val turn = voice.snapshot.value
+        if (node == null || turn.isActive || (turn.threadParentId == null && turn.lastReplyNodeId == null)) return
+        voice.startNewConversation(node, voice.gleanSession)
+    }
+
+    /** The thread takes the place of the call's screen; without a node the screen just goes. */
+    private fun openThreadOfCall(node: Int?) {
+        val router = app.router
+        val (tab, path) = router.paths.value.entries.firstOrNull { it.value.lastOrNull() is AppRoute.Call } ?: return
+        router.setPath(tab, path.dropLast(1) + listOfNotNull(node?.let { AppRoute.Thread(it) }))
+    }
+
+    /** The times of a turn, with the difference between the two clocks (the web's `voiceTiming`). */
+    private fun reportCallTiming(replyId: Int, marks: Map<String, Double>) {
+        scope.launch {
+            val best = (1..3).map {
+                val asked = System.currentTimeMillis().toDouble()
+                val server = runCatching { backend.timingClock() }.getOrNull() ?: return@launch
+                val answered = System.currentTimeMillis().toDouble()
+                (answered - asked) to (server * 1000 - (asked + answered) / 2)
+            }.minBy { it.first }
+            backend.postTiming(replyId, marks, best.second, best.first)
+        }
+    }
 
     /** Listen-aloud outside Voice: nodes, profiles and saved references in the shared queue (§3.20). */
     val listen = org.loore.core.audio.ListenAloud(
@@ -253,6 +364,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     fun appBecameActive() {
         Alerts.appInFront = true
         idleStop?.cancel()
+        if (hasCall) call.appBecameActive()
         controller?.appDidBecomeActive()
     }
 
@@ -266,8 +378,9 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         _voiceScreenVisible.value = visible
     }
 
-    /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
+    /** Sign-out: the conversation, a call and a dictation end, the queue closes, the service stops. */
     fun signedOut() {
+        if (hasCall) call.signedOut()
         controller?.tearDown()
         activeDictation?.signedOut()
         dictationCopies(context).deleteRecursively()
@@ -566,8 +679,10 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
      * `Gates.recordingInProgress`): while one is, the root screen keeps the
      * screen it is made on instead of the not-let-in screen.
      */
-    val recordingInProgress: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(_voiceState, _dictationInProgress) { voice, dictation ->
-        org.loore.core.state.Gates.recordingInProgress(voice, dictation)
+    val recordingInProgress: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(
+        _voiceState, _dictationInProgress, _callIsOn,
+    ) { voice, dictation, call ->
+        call || org.loore.core.state.Gates.recordingInProgress(voice, dictation)
     }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
 
     /** The service was started for a dictation (not for a conversation already running). */

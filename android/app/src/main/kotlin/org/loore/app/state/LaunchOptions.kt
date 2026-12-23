@@ -34,6 +34,13 @@ data class LaunchOptions(
      * without the computer's microphone.
      */
     val audioFile: String? = null,
+    /**
+     * Debug builds: a folder in `files/debug-audio/` whose WAV files are the
+     * person in a live call; what both said is written there (`FileCallSound`).
+     */
+    val callSound: String? = null,
+    /** Debug builds: the local backend's address for this launch, instead of the stored one (never stored). */
+    val localBackend: String? = null,
 ) {
     companion object {
         const val EXTRA_ENVIRONMENT = "loore.environment"
@@ -42,6 +49,11 @@ data class LaunchOptions(
         const val EXTRA_THEME = "loore.theme"
         const val EXTRA_SKIP_UPDATES = "loore.skipUpdates"
         const val EXTRA_AUDIO_FILE = "loore.audioFile"
+        const val EXTRA_CALL_SOUND = "loore.callSound"
+        const val EXTRA_LOCAL_BACKEND = "loore.localBackend"
+
+        /** A plain name only: nothing outside files/debug-audio/ is read or written. */
+        private val PLAIN_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
         /** Created by `adb shell run-as <package> touch no_backup/debug-launch-options`. */
         const val MARKER_FILE = "debug-launch-options"
@@ -73,8 +85,9 @@ data class LaunchOptions(
                 route = intent.getStringExtra(EXTRA_ROUTE)?.takeIf { it.isNotEmpty() },
                 theme = intent.getStringExtra(EXTRA_THEME)?.takeIf { it == "light" || it == "dark" },
                 skipUpdates = intent.getStringExtra(EXTRA_SKIP_UPDATES)?.lowercase() in setOf("1", "yes", "true"),
-                // A plain file name only: nothing outside files/debug-audio/ is read.
-                audioFile = intent.getStringExtra(EXTRA_AUDIO_FILE)?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) },
+                audioFile = intent.getStringExtra(EXTRA_AUDIO_FILE)?.takeIf { it.matches(PLAIN_NAME) },
+                callSound = intent.getStringExtra(EXTRA_CALL_SOUND)?.takeIf { it.matches(PLAIN_NAME) },
+                localBackend = intent.getStringExtra(EXTRA_LOCAL_BACKEND)?.takeIf { it.startsWith("http://") },
             )
         }
 
@@ -90,7 +103,7 @@ data class LaunchOptions(
          */
         fun resolveEnvironment(options: LaunchOptions, prefs: DevicePrefs): AppEnvironment {
             if (!BuildConfig.DEBUG) return AppEnvironment.PRODUCTION
-            AppEnvironment.localBackendOverride = prefs.string(PrefKey.LOCAL_BACKEND_URL)
+            AppEnvironment.localBackendOverride = options.localBackend ?: prefs.string(PrefKey.LOCAL_BACKEND_URL)
             AppEnvironment.localFrontendOverride = prefs.string(PrefKey.LOCAL_FRONTEND_URL)
             options.environment?.let { return it }
             AppEnvironment.fromId(prefs.string(PrefKey.ENVIRONMENT))?.let { return it }
