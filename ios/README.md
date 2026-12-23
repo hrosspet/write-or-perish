@@ -362,6 +362,7 @@ Release build they are compiled out.
 | `-LooreResetState YES` | forget stored cookies and preferences |
 | `-LooreSkipUpdates YES` | don't show the Updates sheet |
 | `-LooreDebugAudioFile <path>` | feed an audio file to the recorder instead of the mic (voice mode and dictation); the file's end acts as Stop |
+| `-LooreDebugCallSound <folder>` | a live call's microphone and loudspeaker are files in this folder (`1.wav`, `2-over-25.wav`, …; what both said is written to `call.wav`), so a whole call runs in the simulator with no device |
 | `-LooreDebugVoiceAutoStart YES` | with `-LooreDebugAudioFile` and `-LooreRoute /voice`: start recording at once |
 | `-LooreDebugListenNode <id>` | play a node's audio in the global player at launch (the speaker icon's path; billed if the node has no audio yet) |
 | `-LooreDebugImportFile <path>` + `-LooreDebugImportKind markdown\|claude\|chatgpt\|twitter` | Import page: a "Debug: import …" button that imports that file instead of opening the file picker |
