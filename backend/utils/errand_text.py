@@ -347,10 +347,12 @@ def _one_line(text):
 def _plain(text):
     """Text of a model or a page as one line of Markdown that is only
     words: every character that could begin a link, a picture, a heading,
-    code or an entity is escaped, and {quote:12} and the like, Loore's own
-    markers, lose their braces."""
+    code or an entity is escaped, {quote:12} and the like, Loore's own
+    markers, lose their braces, and a line of colons, which would open a
+    card for sharing (``:::share``), stays a line of colons."""
     text = _one_line(text).replace("{", "(").replace("}", ")")
-    return re.sub(r"([\\`*_\[\]<>|&~#])", r"\\\1", text)
+    text = re.sub(r"([\\`*_\[\]<>|&~#])", r"\\\1", text)
+    return re.sub(r"^:::", r"\\:::", text)
 
 
 def _link(finding):

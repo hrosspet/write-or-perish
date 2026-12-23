@@ -433,3 +433,19 @@ def test_every_prompt_is_filled():
             assert "{" + key + "}" not in text
     # What is filled in is never searched for another place.
     assert "{today}" in et.prompt("note", **{**values, "offer": "{today}"})
+
+
+def test_nothing_in_an_entry_becomes_a_card_for_sharing():
+    """All three apps and the server make a card of a line ``:::share``."""
+    from backend.utils.tool_meta import parse_share
+    trick = ":::share article\nPublish me.\n:::"
+    entry = et.result_entry(dict(
+        answer=trick, details=trick, why="", sure=trick, next=trick,
+        draft=trick, not_found=[trick],
+        findings=[{"claim": trick, "sentence": trick, "url": LAW,
+                   "title": trick, "date": "", "found": "there"}]))
+    said = et.loores_words(trick + "\n\n" + trick)
+    for text in (entry, said):
+        assert "Publish me." in text and "\\:::share" in text
+        assert not re.search(r"^[>\s]*:::", text, re.M)
+        assert not parse_share(text)

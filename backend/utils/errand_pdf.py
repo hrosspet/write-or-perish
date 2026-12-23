@@ -39,6 +39,8 @@ KEEP_CHARS = 1_000_000
 
 _NOT_KNOWN = ("This address stands neither in the note nor in your search "
               "results nor on a page you have opened, so it isn't opened.")
+_TOO_MANY = ("The limit of pages for this errand is reached, so this PDF isn't "
+             "opened. Work with what you have.")
 _NO_PDF = "This is no PDF. Open it with web_fetch."
 _UNREAD = "This PDF couldn't be opened or read."
 _SCANNED = "This PDF is scanned: it consists of pictures and has no text."
@@ -48,12 +50,25 @@ _SCANNED_LEAVE = (" It can't be read within the limits of this errand: look "
                   "for the same thing elsewhere.")
 
 
-def answer(call, work, page_tokens, may_open_scanned):
-    """What the model gets for its *call* ({"id", "url", "part"}), as text;
-    *work* is the errand's conversation so far."""
+def asked(block):
+    """A call of the tool as {"id", "url", "part"}. The address is cleaned
+    here and nowhere else."""
+    given = block.get("input") or {}
+    part = given.get("part")
+    return {"id": block["id"], "url": str(given.get("url") or "").strip(),
+            "part": part if isinstance(part, int) and part > 0 else 1}
+
+
+def answer(call, work, page_tokens, may_open_scanned, opens):
+    """What the model gets for its *call* (from ``asked``), as text; *work*
+    is the errand's conversation so far. *opens* is called right before the
+    address is opened: it counts the page, and says False when that would
+    be one too many."""
     url, kept = call["url"], work.setdefault("pdfs", {})
     if not known(url, work["sources"], work["turns"]):
         return _NOT_KNOWN
+    if not opens():
+        return _TOO_MANY
     text, why = (kept[url], "") if url in kept else (
         errand_quotes.pdf_text(url))
     if text is None:
@@ -93,11 +108,11 @@ def _path(url, page):
 
 def opened(turns):
     """(address, text) of every page the conversation holds."""
-    asked = {}
+    calls = {}
     for turn in turns:
         for block in turn.get("blocks") or ():
             if block.get("type") == "tool_use":
-                asked[block["id"]] = (block.get("input") or {}).get("url")
+                calls[block["id"]] = asked(block)["url"]
             page = block.get("content")
             if (block.get("type") != "web_fetch_tool_result"
                     or not isinstance(page, dict)):
@@ -106,8 +121,8 @@ def opened(turns):
             if source.get("type") == "text" and page.get("url"):
                 yield page["url"], source.get("data") or ""
         for result in turn.get("results") or ():
-            if asked.get(result["id"]):
-                yield asked[result["id"]], result["text"]
+            if calls.get(result["id"]):
+                yield calls[result["id"]], result["text"]
 
 
 def _parts(text, most):

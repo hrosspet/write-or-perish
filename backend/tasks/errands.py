@@ -380,10 +380,6 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
     writes, ended_by = writing or not anthropic or since is not None, []
 
     def on_step(step, answer):
-        if step.ours and not errand_pdf.known(
-                step.url, {**work["sources"], **answer.sources},
-                [*turns, {"by": "model", "blocks": answer.blocks}]):
-            return False        # not opened, so no page
         trail.append({"kind": step.kind, "line": step.line[:300],
                       "words": step.words[:300], "url": step.url[:2000]})
         used, sealed = _used(trail), Errand.seal(trail)
@@ -508,14 +504,13 @@ def _search(errand_id):
     if answer.ended == "broken" and not any(
             "_tool_result" in b.get("type", "") for b in blocks):
         return      # Nothing was found yet: the same request once more.
-    before = _used(work["trail"])
     _kept(work, answer, blocks)
     if answer.ended == "called":
         # Read here, before a limit is looked at: a call without its answer
         # can't stay in the conversation.
-        work["turns"].append({"by": "us", "results": _pdfs(
-            errand_id, work, answer.calls)})
-        if _used(work["trail"]) != before:
+        before = len(work["trail"])
+        _pdfs(errand_id, work, answer)
+        if len(work["trail"]) > before:
             work["reads"] += 1      # not one that only asked in vain
     result = et.read_result(answer.text) if answer.ended == "done" else None
     if result is not None:
@@ -531,21 +526,40 @@ def _search(errand_id):
     _writing(errand_id, work, why)
 
 
-def _pdfs(errand_id, work, calls):
-    """The answers to the model's calls of ``read_pdf``."""
+def _pdfs(errand_id, work, answer, since=None):
+    """Answer the model's calls of ``read_pdf``. A PDF is a page, in the
+    trail, in the count and for the limit, when it is opened and not when it
+    is asked for. *since* as in ``_request``."""
     errand = errands._query(errand_id).one()
-    model_id, spent = errand.model_id, errand.cost_microdollars
+    model_id, at = errand.model_id, errand.step
+    room = _config("ERRAND_MAX_USD") * 1_000_000 - errand.cost_microdollars
+    most = _allowed(model_id)[1] if since is None else REREAD_CALLS
     db.session.rollback()       # no transaction stays open meanwhile
-    room = _config("ERRAND_MAX_USD") * 1_000_000 - spent
+
+    def opens(call):
+        trail = work["trail"]
+        if _used(trail[since or 0:])[1] >= most:
+            answer.at_limit = True
+            return False
+        trail.append({"kind": "page", "line": call["line"][:300],
+                      "words": "", "url": call["url"][:2000]})
+        sealed = Errand.seal(trail)
+        row = errands.locked(errand_id)
+        if row is not None and row.step == at:
+            row.trail, row.pages = sealed, _used(trail)[1]
+            row.touched_at = datetime.utcnow()
+        db.session.commit()
+        return True
+
     results = []
-    for call in calls:
+    for call in answer.calls:
         _may_go_on(errand_id)
         db.session.rollback()
         results.append({"id": call["id"], "text": errand_pdf.answer(
             call, work, _config("ERRAND_PAGE_TOKENS"), may_open_scanned=(
                 wr.new_tokens_cost(model_id, errand_pdf.SCANNED_TOKENS)
-                < room))})
-    return results
+                < room), opens=lambda: opens(call))})
+    work["turns"].append({"by": "us", "results": results})
 
 
 def _next_costs(model_id, work, calls, writes):
@@ -750,8 +764,7 @@ def _read_again(errand_id):
             return _first_stands(errand_id, "broken")
         _kept(work, answer, answer.blocks)
         if answer.ended == "called":
-            work["turns"].append({"by": "us", "results": _pdfs(
-                errand_id, work, answer.calls)})
+            _pdfs(errand_id, work, answer, since=work["reread"])
         return _save(errand_id, "rereading", work=Errand.seal(work), tries=0)
     changes = et.read_changes(answer.text)
     if changes is not None:

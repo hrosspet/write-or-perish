@@ -60,7 +60,6 @@ class Step:
     line: str = ""
     words: str = ""
     url: str = ""
-    ours: bool = False      # Loore is asked to read a PDF
 
 
 @dataclass
@@ -99,7 +98,8 @@ class Answer:
         default_factory=lambda: {"search": 0, "page": 0})
     # For the caller: its steps as the page shows them.
     trail: list = field(default_factory=list)
-    # The PDFs Loore has to read for it: [{"id", "url", "part"}].
+    # The PDFs Loore has to read for it: [{"id", "url", "part", "line"}],
+    # each a step only when it is opened.
     calls: list = field(default_factory=list)
 
 
@@ -280,7 +280,7 @@ def _plain(block):
 
 def _anthropic(kwargs, api_key, watch, so_far):
     from anthropic import Anthropic
-    line = ""
+    line, said = "", {}
     client = Anthropic(api_key=api_key)
     with client.messages.stream(**kwargs) as stream:
         for event in stream:
@@ -300,7 +300,9 @@ def _anthropic(kwargs, api_key, watch, so_far):
             so_far.blocks.append(block)
             if block["type"] == "text":
                 line = _last_line(block.get("text")) or line
-            elif block["type"] in ("server_tool_use", "tool_use"):
+            elif block["type"] == "tool_use":
+                said[block["id"]], line = line, ""
+            elif block["type"] == "server_tool_use":
                 watch.step(_anthropic_step(block, line))
                 line = ""
             else:
@@ -320,7 +322,9 @@ def _anthropic(kwargs, api_key, watch, so_far):
     billed = getattr(used, "web_search_requests", None)
     if billed is not None:
         so_far.searches = billed
-    so_far.calls = [_call(b) for b in so_far.blocks if b["type"] == "tool_use"]
+    so_far.calls = [
+        {**errand_pdf.asked(b), "line": said.get(b["id"], "")}
+        for b in so_far.blocks if b["type"] == "tool_use"]
     so_far.ended = {
         "pause_turn": "paused", "refusal": "refused", "max_tokens": "cut",
         "tool_use": "called",
@@ -331,17 +335,9 @@ def _anthropic(kwargs, api_key, watch, so_far):
 
 def _anthropic_step(block, line):
     given = block.get("input") or {}
-    if block.get("name") in ("web_fetch", errand_pdf.TOOL["name"]):
-        return Step("page", line, url=str(given.get("url") or ""),
-                    ours=block["name"] == errand_pdf.TOOL["name"])
+    if block.get("name") == "web_fetch":
+        return Step("page", line, url=str(given.get("url") or ""))
     return Step("search", line, words=str(given.get("query") or ""))
-
-
-def _call(block):
-    given = block.get("input") or {}
-    part = given.get("part")
-    return {"id": block["id"], "url": str(given.get("url") or "").strip(),
-            "part": part if isinstance(part, int) and part > 0 else 1}
 
 
 def _count_result(block, answer):

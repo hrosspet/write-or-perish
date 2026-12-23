@@ -1,6 +1,8 @@
 """A PDF is read by Loore and not by the provider's opener (A.240,
 utils/errand_pdf): which addresses, how much of it, what the model is told
 when it can't be read, and how the conversation goes on."""
+import json
+
 import pytest
 
 from backend.models import Node
@@ -128,6 +130,34 @@ def test_an_address_in_the_note_is_read(
     assert row(errand).read("trail")[0]["url"] == PDF
 
 
+def test_a_space_around_the_address(
+        ines, offer, workers, pages, pdfs, play):  # noqa: F811
+    """One address, cleaned once: what is opened stands in the trail and is
+    counted."""
+    fake = play(FOUND + [("pdf", f" {PDF}\n")], ENOUGH, says(RESULT),
+                says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert results_in(fake.requests[1]) == [pdfs[PDF][0]]
+    assert pdfs["asked"] == [PDF] and row(errand).pages == 2
+    assert row(errand).read("trail")[1]["url"] == PDF
+
+
+def test_one_pdf_too_many_is_not_opened(
+        app, ines, offer, workers, pages, pdfs, play,  # noqa: F811
+        monkeypatch):
+    monkeypatch.setitem(app.config, "ERRAND_MAX_PAGES", 1)
+    fake = play(FOUND + [("pdf", PDF), ("pdf", PDF, 2)], says(RESULT),
+                says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    # The answers stand before what the model is told to do now.
+    told = fake.requests[1]["body"]["messages"]
+    assert errand_pdf._TOO_MANY in json.dumps(told)
+    assert pdfs["asked"] == [PDF] and row(errand).pages == 1
+    assert row(errand).state == "back"
+
+
 def test_asking_in_vain_again_and_again_ends(
         ines, offer, workers, pages, pdfs, play):  # noqa: F811
     made_up = [("pdf", "https://elsewhere.example/a.pdf")]
@@ -163,9 +193,9 @@ def test_reading_pdfs_uses_up_no_steps_but_pages(
     errand = away(ines, offer, workers)
     workers.run()
     errand = row(errand)
-    # The thirteenth page is one too many: it isn't opened, and what there
-    # is gets written up.
-    assert (errand.state, errand.pages) == ("back", 13)
+    # The thirteenth page is one too many: it isn't opened and isn't one,
+    # and what there is gets written up.
+    assert (errand.state, errand.pages) == ("back", 12)
     assert len(pdfs["asked"]) == 12
     write = fake.requests[-2]["body"]
     assert "used up. Stop searching" in write["messages"][-1][
@@ -174,7 +204,7 @@ def test_reading_pdfs_uses_up_no_steps_but_pages(
            if b["type"] == "tool_use"]
     answered = [b["tool_use_id"] for m in write["messages"]
                 for b in m["content"] if b["type"] == "tool_result"]
-    assert ids == answered and len(ids) == 12
+    assert ids == answered and len(ids) == 13
 
 
 def test_out_of_time_with_a_pdf_just_read(
