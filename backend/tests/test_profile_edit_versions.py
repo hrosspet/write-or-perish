@@ -332,38 +332,6 @@ def test_a_new_profile_or_a_revert_also_ends_a_pending_merge(app, alice):  # noq
     assert _db.session.get(type(alice), alice.id).profile_pending_merge_id is None
 
 
-def test_an_edit_of_a_rebuilds_starting_copy_keeps_the_pending_merge(  # noqa: F811
-        app, alice):
-    """#619: while a rebuild runs, the page shows its starting copy, which
-    never held the user's correction. An edit of that text keeps the
-    pending merge of the correction; an edit of the correction ends it, and
-    so does a revert, whichever version it chooses."""
-    from backend.tasks.exports import retip_profile_chain
-    generated = _generated(alice)
-    correction = _edit(app, alice, generated, "MY CORRECTION")
-    copy = retip_profile_chain(alice.id, generated)
-    alice.profile_pending_merge_id = correction
-    _db.session.commit()
-
-    def pending():
-        return _db.session.get(type(alice), alice.id).profile_pending_merge_id
-
-    again = _edit(app, alice, copy, "SOMETHING ELSE")
-    assert pending() == correction
-    _edit(app, alice, UserProfile.query.get(again), "SOMETHING ELSE, MORE")
-    assert pending() == correction
-
-    _edit(app, alice, UserProfile.query.get(correction), "CORRECTION, MORE")
-    assert pending() is None
-
-    _db.session.get(type(alice), alice.id).profile_pending_merge_id = correction
-    _db.session.commit()
-    client = app.test_client()
-    _login(client, alice)
-    assert client.post(f"/profile/revert/{generated.id}").status_code == 200
-    assert pending() is None
-
-
 def test_a_none_edit_keeps_a_pending_merge(app, alice):  # noqa: F811
     """Review finding 4: an edit saved while the account is 'none' is a
     'none' version, never a base, so the pending merge of the user's older

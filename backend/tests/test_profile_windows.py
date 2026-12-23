@@ -1301,40 +1301,6 @@ def test_421c_a_rebuilds_final_merges_an_older_round_reduced(world):
     assert u.profile_pending_merge_id is None
 
 
-def test_619_a_final_merges_an_edit_of_the_starting_copy_and_the_pending_one(
-        world):
-    """While the set is built the page shows a re-tip's copy, without the
-    user's two rounds of edits (the pending merge). They edit that copy:
-    the final merges the pending rounds, the older one still reduced
-    (#421 (c)), and then the new edit whole."""
-    first_text = BASE421.replace("WRONG GUESS", "RIGHT GUESS") \
-        + f"\n{CELLO421}"
-    u, first, second = _rebuild_with_two_rounds(
-        world, first_text, first_text,
-        first_text.replace(f"\n{CELLO421}", ""))
-    copy = _profile(u, gen_type="revert", cutoff=T0 + timedelta(days=1),
-                    text="THE COPY", created_at=second.created_at
-                    + timedelta(hours=1))
-    third = _edit(u, copy)
-
-    _advance(u)
-
-    item = _items("final")[0]
-    assert item["user_version_id"] == third.id
-    mine = [i for i in item["inputs"] if i in (first.id, second.id, third.id)]
-    assert mine == [first.id, second.id, third.id]
-    texts = [t for t in _final_texts(world) if "Written by the user" in t]
-    assert "RIGHT GUESS" in texts[0] and CELLO421 not in texts[0]
-    assert texts[1].endswith(f"\n\n{second.get_content()}")
-    assert texts[2].endswith(f"\n\n{third.get_content()}")
-    _poll()
-    db.session.refresh(u)
-    assert u.profile_pending_merge_id is None
-    n = len(world.provider.submits)
-    _advance(u)
-    assert len(world.provider.submits) == n      # the final is current
-
-
 def test_421c_a_rebuilds_final_leaves_out_a_round_with_nothing_left(world):
     with_cello = f"{BASE421}\n{CELLO421}"
     u, first, second = _rebuild_with_two_rounds(

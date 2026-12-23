@@ -973,13 +973,6 @@ def user_merge_input(version, newest):
     return ReducedUserVersion(version, result.text)
 
 
-def holds_version(profile, version_id):
-    """Whether ``profile`` was written on version ``version_id``: it is in
-    its lineage, or a merge step there merged it. Metadata only."""
-    return any(version_id in (row.id, row.merged_profile_id)
-               for row in _lineage_rows(profile.id, set()))
-
-
 def pending_merge_version(user):
     """The newest version of the user's a rebuild or a re-tip in progress
     still has to merge (User.profile_pending_merge_id), or None. The older
@@ -1003,14 +996,11 @@ def plan_user_version_merge(user, old_base, new_base=None):
     older ones are read from its lineage as the rebuild goes (#421).
     Nothing is recorded when the new chain already holds them all (a re-tip
     at the newest one or after it), and a merge already pending (an
-    interrupted rebuild) is kept, unless the user saved a version after the
-    pending one that does not hold it (#619): only one can be recorded, and
-    the newest version the user saved wins. The caller commits."""
+    interrupted rebuild) is kept. The caller commits."""
+    if pending_merge_version(user) is not None:
+        return None
     carried = carried_user_version(old_base) if old_base is not None else None
     if carried is None:
-        return None
-    pending = pending_merge_version(user)
-    if pending is not None and pending.created_at >= carried.created_at:
         return None
     to_merge = user_versions_to_merge(carried, new_base)
     if not to_merge:

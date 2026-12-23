@@ -803,7 +803,6 @@ class MergePlan:
     waiting: bool = False                            # something in flight
     nothing_read: bool = False                       # every input skipped
     older_versions: list = field(default_factory=list)  # #421: ids
-    pending_version: object = None                   # #619
     _sent: list = None                               # final_inputs_to_send
 
 
@@ -827,8 +826,7 @@ def user_version_for(user, set_id, windows):
     the set started, else the version a rebuild still has to merge
     (User.profile_pending_merge_id, #183), else the one the set's last
     final merged. None when there is none. The older rounds of edits it
-    carries, and a pending version it does not hold (#619), are merged
-    before it (``final_user_versions``, #421)."""
+    carries are merged before it (``final_user_versions``, #421)."""
     started = _set_started_at(windows)
     if started is not None:
         newest = UserProfile.query.filter(
@@ -872,22 +870,16 @@ def set_superseded(user, set_id, final=None):
         user, final.created_at) is not None
 
 
-def final_user_versions(version, base, pending=None):
+def final_user_versions(version, base):
     """The versions of the user's a set's final merges, oldest first:
     the rounds of the user's edits ``version`` carries that the set's
     ``base`` does not already hold (exports.user_versions_to_merge, #421),
     then ``version`` (``user_version_for``) itself, unless it is the base.
-    ``pending``: the version a rebuild still has to merge. ``version`` does
-    not hold it when the user wrote it on the rebuild's starting copy
-    (#619); it and its older rounds then come first. Metadata only."""
+    Metadata only."""
     if version is None or (base is not None and version.id == base.id):
         return []
     older = [v for v in _exports.user_versions_to_merge(version, base)
              if v.id != version.id]
-    if pending is not None:
-        held = _exports.held_user_versions(version)
-        older = [v for v in _exports.user_versions_to_merge(pending, base)
-                 if v.id not in held] + older
     return older + [version]
 
 
@@ -921,16 +913,10 @@ def final_inputs_to_send(plan):
         return None
     if plan._sent is None:
         older = set(plan.older_versions)
-        # A round of the pending version's that user_version does not carry
-        # is read against the pending version (#619).
-        own = (set(_exports.carried_user_versions(plan.user_version))
-               if plan.pending_version is not None else older)
         sent = []
         for p in plan.final_inputs:
             if p.id in older:
-                p = _exports.user_merge_input(
-                    p, (plan.user_version if p.id in own
-                        else plan.pending_version))
+                p = _exports.user_merge_input(p, plan.user_version)
                 if p is None:
                     continue
             sent.append(p)
@@ -1026,11 +1012,9 @@ def merge_plan(user, state, grouped=None, redo_final=False):
     # #421: every round of the user's edits the version carries, each at its
     # date; the older ones are read reduced when the final goes out
     # (final_inputs_to_send).
-    pending = _exports.pending_merge_version(user)
-    users = final_user_versions(version, base, pending)
+    users = final_user_versions(version, base)
     plan.final_inputs = _with_user_versions(inputs, users)
     plan.user_version = version
-    plan.pending_version = pending
     plan.older_versions = [v.id for v in users[:-1]]
     return plan
 
@@ -2782,8 +2766,7 @@ def _collect_merge(user, item, result, job, gen_template, history, notes):
         batch=True, source_origin_stats=item.get("origin_stats"),
         merged_profile_id=version_id, window_set=item["set"],
         read_at=item_read_at(item))
-    if (user.profile_pending_merge_id in (
-            [version_id] + list(item.get("inputs") or ()))
+    if (version_id and user.profile_pending_merge_id == version_id
             and final.ai_usage in AI_ALLOWED):
         user.profile_pending_merge_id = None
     user.profile_batch_attempts = 0
