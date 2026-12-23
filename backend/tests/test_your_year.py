@@ -1458,6 +1458,53 @@ def test_a_correction_made_while_the_new_version_is_saved_is_in_it(
             if p["part"] == "unnoticed"] == [True]
 
 
+@pytest.mark.parametrize("change,back", [
+    ({"out": True}, {"out": False}), ({"own": "Mine."}, {"own": ""})])
+@pytest.mark.parametrize("words", [WISH, DAY, "Had the kitchen radio"])
+def test_what_is_put_back_while_a_version_is_made_is_in_it(
+        app, ines, monkeypatch, words, change, back):
+    """A wish, a find and what came back: taken out or corrected before
+    the run, and as it was again before its end."""
+    def about(row):
+        return [(p["part"], p["said"], p["own"], p["out"], p["shown"])
+                for p in yp.shown(ines, fresh(row))["passages"]
+                if words in everything(p)]
+    first = made(app, ines, monkeypatch)
+    before = about(first)
+    ids = [p["id"] for p in yp.shown(ines, first)["passages"]
+           if words in everything(p)]
+    assert ids
+    for passage in ids:
+        yp.correct(ines, first.id, passage, **change)
+
+    def reads(_text):
+        for passage in ids:
+            yp.correct(ines, first.id, passage, **back)
+        return verdict()
+    Script(monkeypatch, draft(), reads)
+    again = make(app, ines)
+    assert again.state == "done" and about(again) == before
+
+
+@pytest.mark.parametrize("moment", ["content_of", "_sealed", "shown"])
+def test_a_press_that_meets_the_deletion_is_told_so(
+        app, ines, client, monkeypatch, moment):
+    """The year is deleted in another window at the same moment."""
+    monkeypatch.setitem(app.config, "PROPAGATE_EXCEPTIONS", False)
+    old = made(app, ines, monkeypatch)
+    made(app, ines, monkeypatch)
+    in_between(monkeypatch, moment, lambda: client.delete("/api/year/2026"))
+    if moment == "shown":
+        answer = client.post(f"/api/year/reviews/{old.id}/session",
+                             json={"mode": "text"})
+    else:
+        answer = client.put(f"/api/year/reviews/{old.id}/passages/n1",
+                            json={"out": True})
+    assert answer.status_code == 404
+    assert answer.get_json()["error"].startswith("This look back is no")
+    assert YearReview.query.count() == 0
+
+
 def test_two_presses_open_one_session(app, ines, client, monkeypatch):
     row = made(app, ines, monkeypatch)
     opened = []

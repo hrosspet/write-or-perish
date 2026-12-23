@@ -20,6 +20,7 @@ year_bp = Blueprint("year", __name__)
 
 OTHER_YEAR = ("Loore is making your look back on {year} right now, and makes "
               "one at a time. Start this one when that one is done.")
+GONE = "This look back is no longer there. Load the page again."
 
 
 @year_bp.errorhandler(yp.YearBusy)
@@ -230,10 +231,10 @@ def correct(row_id, passage_id):
     if not changes:
         return jsonify({"error": "Nothing to change"}), 400
     row = yp.correct(current_user, row_id, passage_id, **changes)
-    if row is None:
-        return jsonify({"error": "Not found"}), 404
-    latest = yp.latest_done(current_user.id, row.year).id == row.id
-    return jsonify({"review": _review_json(row, latest)}), 200
+    newest = row and yp.latest_done(current_user.id, row.year)
+    if newest is None:
+        return jsonify({"error": GONE}), 404
+    return jsonify({"review": _review_json(row, newest.id == row.id)}), 200
 
 
 @year_bp.route("/reviews/<int:row_id>/session", methods=["POST"])
@@ -264,7 +265,7 @@ def start_session(row_id):
         row = mine.first()
         session = row and _session_json(row)
     if row is None:
-        return jsonify({"error": "Not found"}), 404
+        return jsonify({"error": GONE}), 404
     if session is None:
         raise yp.YearBusy()
     return jsonify({"mode": mode, **session}), 200

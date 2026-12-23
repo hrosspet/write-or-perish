@@ -426,6 +426,8 @@ def correct(user, row_id, passage_id, own=..., out=...):
             p["out"] = at if out else None
         changes = [(row_id, was, _sealed(data))]
         newest = _as_stored(_newest_done(user_id, year))
+        if newest is None:      # the year was deleted this moment
+            raise LookupError
         newest_id = newest.id
         if newest_id != row_id:
             was, data = newest.content, content_of(newest)
@@ -433,7 +435,8 @@ def correct(user, row_id, passage_id, own=..., out=...):
             changes.append((newest_id, was, _sealed(data)))
 
         def write():
-            if latest_done(user_id, year).id != newest_id or not all(
+            last = latest_done(user_id, year)
+            if last is None or last.id != newest_id or not all(
                     _still(n, was) for n, was, _now in changes):
                 return False
             for n, _was, now in changes:
@@ -461,15 +464,19 @@ def finish(row_id, user, data, read_at, **columns):
         raise ym.YearFailed("stopped")
     year = row.year
     made = [p for p in data["passages"] if not (p.get("own") or p.get("out"))]
+    told = ym.corrected(data["passages"])
 
     def prepare():
         before = _as_stored(_newest_done(user_id, year))
         before_id, was, now = before and before.id, None, data
         if before is not None:
-            was = before.content
+            was, stored = before.content, content_of(before)["passages"]
+            # The writer was told to leave these alone, and the person took
+            # their correction back meanwhile: they stay as they were.
+            back = [p for p in stored if not ym.corrected([p]) and any(
+                ym.same_passage(p, k) for k in told)]
             now = {**data, "passages": ym.assemble(
-                [dict(p) for p in made],
-                ym.corrected(content_of(before)["passages"]))}
+                [dict(p) for p in made + back], ym.corrected(stored))}
         now = _sealed(now)
 
         def write():
@@ -655,6 +662,9 @@ def make_session(row, user, mode):
     # The prompt, the question and its sealed text first.
     prompt = get_user_prompt_record(user_id, key)
     db.session.commit()
+    row = db.session.get(YearReview, row_id)
+    if row is None:     # deleted this moment
+        return None
     prompt_text = prompt.get_content() or ""
     model_id = fr.reply_model(user)
     text = shown(user, row)["question"]
