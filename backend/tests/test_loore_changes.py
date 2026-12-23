@@ -389,17 +389,23 @@ def test_paragraphs_stay_paragraphs(app, ines):
     assert _page(ines).get_content() == "Para one."
 
 
-@pytest.mark.parametrize("before, latest, expected", [
-    ("chat", "none", "none"), ("chat", "chat", "chat"),
-    ("chat", "train", "train"), ("none", "chat", "chat"),
+@pytest.mark.parametrize("latest, account, expected", [
+    ("train", "chat", "chat"), ("chat", "train", "chat"),
+    ("none", "train", "none"), ("chat", "none", "none"),
+    ("train", "train", "train"),
 ])
-@pytest.mark.parametrize("action", ["take_out", "change"])
-def test_the_page_keeps_its_ai_usage(
-        app, ines, action, before, latest, expected):
-    ines.default_ai_usage = "train"
-    v1 = _version(ines, "- a", by="user", ai_usage=before)
-    reply = _reply(ines, _write(_version(ines, "- a\n- b"), v1))
-    _version(ines, "- a\n- b\n- mine", by="user", ai_usage=latest)
+@pytest.mark.parametrize("old, new, action", [
+    ("- a", "- a\n- b", "take_out"),       # Take it out
+    ("- a", "- a\n- b", "change"),         # Change
+    ("- a\n- b", "- a", "take_out"),       # Put it back
+])
+def test_the_lower_of_the_pages_and_the_accounts_ai_usage(
+        app, ines, old, new, action, latest, account, expected):
+    """And Undo: the version it saves is no higher either."""
+    ines.default_ai_usage = account
+    v1 = _version(ines, old, by="user", ai_usage="train")
+    reply = _reply(ines, _write(_version(ines, new, ai_usage="train"), v1))
+    _version(ines, new + "\n- mine", by="user", ai_usage=latest)
     _db.session.commit()
     [change] = _changes(app, ines, reply)
     assert _act(app, ines, reply, change, action,
@@ -407,6 +413,20 @@ def test_the_page_keeps_its_ai_usage(
     assert _page(ines).ai_usage == expected
     assert _act(app, ines, reply, change, "undo").status_code == 200
     assert _page(ines).ai_usage == expected
+
+
+def test_undo_after_the_account_went_from_train_to_chat(app, ines):
+    ines.default_ai_usage = "train"
+    v1 = _version(ines, "- a", by="user", ai_usage="train")
+    reply = _reply(ines, _write(
+        _version(ines, "- a\n- b", ai_usage="train"), v1))
+    [change] = _changes(app, ines, reply)
+    _act(app, ines, reply, change, "take_out")
+    assert _page(ines).ai_usage == "train"
+    ines.default_ai_usage = "chat"
+    _db.session.commit()
+    assert _act(app, ines, reply, change, "undo").status_code == 200
+    assert _page(ines).ai_usage == "chat"
 
 
 def test_lines_come_back_with_the_ai_usage_they_had(app, ines):

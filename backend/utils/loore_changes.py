@@ -391,11 +391,13 @@ def _locked_latest(user_id, kind):
 
 
 def _save(user, latest, text, source=None):
-    """*text* as the person's own next version of the page. It keeps the
-    latest version's AI usage, or the lower one of *source*, the version
-    lines come back from: this page doesn't show the setting, so an
-    action here never raises it."""
-    ai_usage = min((row.ai_usage for row in (latest, source or latest)),
+    """*text* as the person's own next version of the page. Its AI usage
+    is the lowest of the latest version's, the account's default (which a
+    Save on the page takes) and that of *source*, the version lines come
+    back from: this page doesn't show the setting, so an action here
+    never raises it."""
+    ai_usage = min(latest.ai_usage, (source or latest).ai_usage,
+                   user.default_ai_usage or "none",
                    key=_USAGE_ORDER.index)
     version = UserArtifact(
         user_id=user.id, kind=latest.kind, title=latest.title,

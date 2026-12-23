@@ -95,9 +95,9 @@ reply that did so shows the change under its card and on its own page:
   touch only the lines of that change. "Undo" while that version is the newest.
   The page's history keeps the older versions, and the line says so. "Change" shows
   the text as it stands, blank lines included; those around it stay in the page.
-- These versions keep the AI usage of the page's latest version, or of the version
-  the lines come back from if that is lower. The card doesn't show the setting, so a
-  press never raises it.
+- These versions take the lowest AI usage (None, Chat, Train) of the page's latest
+  version, the account's default and the version the lines come back from. The card
+  doesn't show the setting, so a press never raises it.
 - If the lines are not in the page any more as Loore wrote them, nothing is changed
   (409 `content_changed`) and it says so, with the link. The same where it is in
   doubt: a person may have the same line elsewhere. So it must stand under the same
