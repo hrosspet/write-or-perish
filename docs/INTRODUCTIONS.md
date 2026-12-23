@@ -76,7 +76,7 @@ When both have Circles, a yes opens a thread that only the two can read (`utils/
 - **The way in** is on the introduction for both, in "While you were away" for the one who asked, and in "Shared with you".
 - **Leaving.** Either can leave the thread; for them the introduction then says that it isn't open to them any more. The other one keeps it, with what was written. When the second one leaves too, it is deleted.
 - **An intention taken back, changed or set to AI usage None** before the yes closes the request, as described above. After the yes the thread stays: both have read its texts.
-- **Deleted accounts.** When one of the two deletes the account, the thread is closed for the other one from that moment and deleted with the account. "Delete all my content" takes the person's own entries out of it and leaves the thread, as in every shared thread.
+- **Deleted accounts.** When one of the two deletes the account, the thread is closed for the other one from that moment, and Loore's entry at its start is wiped with the account; the other one's own replies stay in their download. "Delete all my content" takes the person's own entries out of it and leaves the thread, as in every shared thread.
 - **Never introduced again.** Two people who have met are not found for each other again, also after both left. When they hide each other they are not found either.
 
 Without Circles for one of them everything is as in the table's older form: the contact is asked for before "Introduce us" and before a yes, and is shown after both said yes.

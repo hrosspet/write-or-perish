@@ -291,6 +291,19 @@ def test_a_name_in_the_thread_is_only_a_name(pair, name, shown):
         pair, "daniel", node_id).get_json()["content"]
 
 
+def test_a_reply_in_the_download_says_with_whom(pair):
+    node_id = _met(pair)["thread"]["id"]
+    client = _client(pair.app, pair.daniel)
+    res = client.post("/api/nodes/", json={
+        "content": "Saturday the ninth?", "parent_id": node_id,
+        "privacy_level": "circles", "ai_usage": "chat"})
+    assert res.status_code == 201, res.get_json()
+    text = client.get("/api/export/threads").get_data(as_text=True)
+    reply = text[:text.index("Saturday the ninth?")].rsplit("##", 1)[1]
+    assert "in a thread with @ines" in reply
+    assert "loore-introductions" not in text
+
+
 def test_the_download_names_the_thread(pair):
     node_id = _met(pair)["thread"]["id"]
     for who in (pair.ines, pair.daniel):

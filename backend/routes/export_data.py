@@ -3206,6 +3206,7 @@ def _circle_reply_pieces(user, rows):
     from backend.utils.llm_nodes import model_display_name
     from backend.utils.privacy import (
         audience_entry_owner, can_user_access_node, in_audience)
+    from backend.utils.thread_of_two import others_of
     first = True
     for start in range(0, len(rows), EXPORT_STREAM_BATCH):
         batch = rows[start:start + EXPORT_STREAM_BATCH]
@@ -3225,6 +3226,11 @@ def _circle_reply_pieces(user, rows):
                     User, audience_entry_owner(row.audience_root_id))
                 if author is not None:
                     where = f"in a thread shared by @{author.username}"
+                # Loore opened it for two people: with whom, not by whom.
+                other = others_of([row.audience_root_id], user.id).get(
+                    row.audience_root_id)
+                if other is not None:
+                    where = f"in a thread with @{other.username}"
             kind = ("AI reply you asked for ("
                     f"{model_display_name(node.llm_model)})"
                     if node.node_type == "llm" else "Your reply")
