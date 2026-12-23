@@ -896,6 +896,11 @@ def create_app():
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
 
+    # Your year (dark behind YEAR_V1; every route answers 404 while it is
+    # off).
+    from backend.routes.year import year_bp
+    app.register_blueprint(year_bp, url_prefix="/api/year")
+
     # First letters (experiment, dark behind COHORT_V1; every route
     # answers 404 while it is off): the public letter page and its preview
     # cards, the invited person's own routes and the founder's admin

@@ -90,6 +90,7 @@ from backend.models import (
     ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
+    YearReview,
 )
 from backend.utils import tool_record
 from backend.utils.hidden_rows import (
@@ -1129,6 +1130,7 @@ _USER_TABLES = (
     (UserProfile, "user_profile"),
     (UserTodo, "user_todo"),
     (UserArtifact, "user_artifact"),
+    (YearReview, "year_review"),
     (ArtifactView, "artifact_view"),
     (UserPrompt, "user_prompt"),
     (UserFeedback, "user_feedback"),

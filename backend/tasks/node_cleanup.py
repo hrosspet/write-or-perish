@@ -278,6 +278,20 @@ def finalize_deleted_nodes(now=None):
             errors += 1
             continue
 
+    # The quotes of entries whose text is gone go from the stored years
+    # (YEAR_V1): of every such entry, not only today's.
+    try:
+        from backend.utils.year_page import forget_deleted
+        years_changed, years_failed = forget_deleted()
+    except Exception:
+        db.session.rollback()
+        logger.exception("cleanup_deleted_nodes: quotes in years failed")
+        years_changed, years_failed = 0, 1
+    if years_changed or years_failed:
+        logger.info("cleanup_deleted_nodes: years without the quotes of "
+                    "deleted entries: %d, failed: %d", years_changed,
+                    years_failed)
+
     # Deleted artifacts (#603) go for good after the same grace
     # period, with the sessions' pins to their versions.
     from backend.utils.artifact_deletion import purge_deleted_artifacts

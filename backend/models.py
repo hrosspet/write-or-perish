@@ -202,6 +202,11 @@ class User(db.Model, UserMixin):
     # Preferred AI model for craft-mode operations
     preferred_model = db.Column(db.String(64), nullable=True)
 
+    # Your year (YEAR_V1, A.232): when the person closed Home's line "Look
+    # back on 2026" for good. NULL = never closed. The page stays in the
+    # menu.
+    year_line_closed_at = db.Column(db.DateTime, nullable=True)
+
     # IANA timezone name (e.g. "Europe/Prague") captured from the browser via
     # Intl.DateTimeFormat().resolvedOptions().timeZone. Used to render absolute
     # local-time stamps in the LLM context (#130). Defaults to "UTC" when the
@@ -2154,6 +2159,66 @@ class UserArtifact(db.Model):
         for row in rows:
             latest[row.kind] = row  # later rows overwrite earlier
         return latest
+
+
+class YearReview(db.Model):
+    """One making of a person's year (YEAR_V1, A.232; utils/year_page.py,
+    docs/YOUR-YEAR.md): what they wanted, what happened that they may not
+    have noticed and what kept coming back, each with their own sentences.
+
+    Append-only like UserArtifact's versions: making the year again adds a
+    row, the newest row in state "done" is the one shown, and the person's
+    corrections go on into it. Only the corrections (and the session's
+    node) are written into a finished row.
+
+    Not an artifact: an artifact's text is read as it is stored, and here
+    a quote has to be gone as soon as its entry is deleted, changed or set
+    to None. ``content`` holds the entries' ids beside the words, and
+    utils/year_page.shown() checks each against its entry at every
+    display. Encrypted at rest; private always."""
+    __tablename__ = "year_review"
+
+    STATES = ("waiting", "running", "done", "failed")
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
+                        index=True)
+    # The calendar year looked back at, in the person's time zone.
+    year = db.Column(db.Integer, nullable=False)
+    state = db.Column(db.String(16), nullable=False, default="waiting")
+    # "reading", "writing" or "checking" while it runs: what the page says.
+    step = db.Column(db.String(16), nullable=True)
+    # Why a failed run stopped: a code of year_page.FAILURES, never text.
+    error = db.Column(db.String(32), nullable=True)
+    task_id = db.Column(db.String(64), nullable=True)
+    model_id = db.Column(db.String(64), nullable=True)
+    # JSON (utils/year_page), encrypted. NULL until the run is done.
+    content = db.Column(db.Text, nullable=True)
+    # The ids of the entries ``content`` quotes or rests on (a JSON list,
+    # ids only): the daily cleanup finds by them, without opening any
+    # year, the ones that quote an entry whose text is gone.
+    quoted_nodes = db.Column(db.Text, nullable=True)
+    # Always "chat", never "train": a year is made of all entries, and one
+    # not licensed for training is enough.
+    ai_usage = db.Column(db.String(16), nullable=False, default="chat")
+    # As Node.unlicensed_input (#689): made from posts fetched through the
+    # X API, among others.
+    unlicensed_input = db.Column(db.String(16), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)     # the press
+    started_at = db.Column(db.DateTime, nullable=True)    # the work
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # The root of the session started from this year, or NULL. No foreign
+    # key: the thread can be deleted without the year.
+    session_node_id = db.Column(db.Integer, nullable=True)
+
+    user = db.relationship("User", backref="year_reviews")
+
+    def set_content(self, plaintext):
+        self.content = encrypt_content(plaintext)
+
+    def get_content(self):
+        return decrypt_content(self.content) if self.content else None
 
 
 class UserFeedback(db.Model):
@@ -4387,7 +4452,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, YearReview,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402
