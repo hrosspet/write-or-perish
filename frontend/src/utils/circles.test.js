@@ -197,8 +197,8 @@ describe('a thread Loore opened for two', () => {
       'You will no longer read this thread or write in it. Nobody else '
       + 'reads it, so what Loore wrote in it is deleted.');
     expect(leaveEntryNote(preview)).toBe(
-      'Your replies stay, with your name. In your Log you can still take '
-      + 'one back to Only me.');
+      'Your replies stay, with your name. If one should not stay, delete '
+      + 'it before you leave.');
     expect(leaveEntryNote({ author: 'ben' })).toBe(leaveNote('ben'));
   });
 });

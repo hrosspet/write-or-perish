@@ -307,3 +307,55 @@ def test_account_deletion_hides_and_removes_readers_answers(
     node = _db.session.get(Node, answer)
     assert node is None or node.content is None
     assert _db.session.get(Node, circles.ids["bobs_reply"]).content is not None
+
+
+@pytest.mark.parametrize("left_before", [False, True])
+def test_account_deletion_takes_the_threads_loore_opened(
+        app, world, stubs, circles, left_before):
+    """utils/thread_of_two: what Loore wrote about the person goes with
+    the account, also when they had left the thread; the other person's
+    own reply stays."""
+    from backend.models import ThreadOfTwo
+    from backend.utils.thread_of_two import open_thread_of_two
+    a, b = world.alice, world.bob
+    a_id = a.id
+    entry = open_thread_of_two(a, b, "about bob", "about alice")
+    reply = _node(b, entry, owner=b.id, privacy="circles", text="bob writes")
+    _db.session.commit()
+    entry_id, reply_id = entry.id, reply.id
+    if left_before:
+        NodeReader.query.filter_by(node_id=entry_id, user_id=a_id).delete()
+        _db.session.commit()
+    job = acc.schedule_account_deletion(
+        a, requested_by_id=a_id, source="self")
+    assert up.count_user_data(a_id)["thread_of_two"] == 1
+    tokens = []
+    up.dispatch_due_jobs(lambda j, t: tokens.append(t),
+                         now=datetime.utcnow() + timedelta(days=31))
+    assert up.run_purge_job(job.id, tokens[-1]) == "done"
+    _db.session.expire_all()
+    assert _db.session.get(User, a_id) is None
+    assert acc.references_to_user(a_id) == {}
+    assert ThreadOfTwo.query.count() == 0
+    entry = _db.session.get(Node, entry_id)
+    assert entry is None or (
+        entry.content is None and entry.deleted_at is not None)
+    assert _db.session.get(Node, reply_id).get_content() == "bob writes"
+
+
+def test_delete_all_my_writing_leaves_the_threads_loore_opened(
+        world, stubs, circles):
+    from backend.utils.thread_of_two import open_thread_of_two
+    entry = open_thread_of_two(
+        world.alice, world.bob, "about bob", "about alice")
+    _db.session.commit()
+    entry_id = entry.id
+    job, _ = up.schedule_purge(
+        world.alice, requested_by_id=world.alice.id, source="self")
+    _db.session.commit()
+    tokens = []
+    up.dispatch_due_jobs(lambda j, t: tokens.append(t),
+                         now=datetime.utcnow() + timedelta(days=31))
+    assert up.run_purge_job(job.id, tokens[0]) == "done"
+    _db.session.expire_all()
+    assert "about alice" in _db.session.get(Node, entry_id).get_content()

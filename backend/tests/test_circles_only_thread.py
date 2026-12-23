@@ -473,3 +473,15 @@ def test_a_reply_set_to_none_there_is_left_out():
     _db.session.commit()
     _ask(w["ben"], w["his"])
     assert "BEN-ANSWERS" in _sent() and "ANNA-ANSWERS" not in _sent()
+
+
+def test_a_thread_closed_to_the_asker_says_so():
+    from backend.models import NodeReader
+    from backend.utils.llm_nodes import CIRCLE_CLOSED_MESSAGE
+    w = _two()
+    NodeReader.query.filter_by(
+        node_id=w["entry"].id, user_id=w["ben"].id).delete()
+    _db.session.commit()
+    _db.session.expire_all()
+    refused = reply_refusal(w["his"], w["ben"].id, "chat")
+    assert refused.message == CIRCLE_CLOSED_MESSAGE

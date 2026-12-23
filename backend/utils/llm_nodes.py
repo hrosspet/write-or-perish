@@ -76,6 +76,9 @@ CIRCLE_ENTRY_NONE_MESSAGE = (
 CIRCLE_THREAD_MESSAGE = (
     "An AI reply in a shared thread is made on an entry or a reply of "
     "that thread.")
+CIRCLE_CLOSED_MESSAGE = (
+    "This thread is closed to you now, so Loore can't read it for you "
+    "either.")
 CIRCLE_VOICE_MESSAGE = (
     "Voice Mode is not available in a thread someone else shared with "
     "you.")
@@ -910,11 +913,17 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
         return None
     chain = chain or _Chain(parent_node)
     if in_others_shared_thread(parent_node, user_id, chain=chain):
-        from backend.utils.circles import reply_thread_entry
+        from backend.utils.circles import reply_thread_entry, thread_source
+        from backend.utils.privacy import (
+            can_user_access_node, node_owner_id, owners_without_ai)
         entry = reply_thread_entry(parent_node, user_id)
         if entry is None:
-            return AIUsageRefused(CIRCLE_THREAD_MESSAGE, "thread")
-        from backend.utils.privacy import node_owner_id, owners_without_ai
+            source = thread_source(parent_node)
+            there = source and db.session.get(Node, source.entry_id)
+            closed = not (there and can_user_access_node(there, user_id))
+            return AIUsageRefused(
+                CIRCLE_CLOSED_MESSAGE if closed else CIRCLE_THREAD_MESSAGE,
+                "thread")
         if (entry.ai_usage not in AI_ALLOWED
                 or owners_without_ai({node_owner_id(entry)})):
             return AIUsageRefused(CIRCLE_ENTRY_NONE_MESSAGE)
@@ -962,7 +971,7 @@ def thread_only_part(chain, parent_node, user_id):
 # the reply would answer.
 AUTO_GENERATE_OFF_CODE = "auto_generate_off"
 AUTO_GENERATE_OFF_MESSAGE = (
-    "Auto-generate is off in public threads. Ask for a reply with LLM "
+    "Auto-generate is off in public and shared threads. Ask for a reply with LLM "
     "Response: it stays private until you change it.")
 
 
