@@ -69,7 +69,7 @@ Unless they ask for another look:
 - Nothing stands on the page twice. A date they can change is either words with a button that opens the field in their place, or the field alone.
 
 In every case:
-- All margins and paddings start at 0, and buttons, fields and lists without border, background and bullets, in the font around them. Give a field a visible border.
+- All margins and paddings start at 0, and buttons, fields and lists without border, background and bullets, in the font around them. So write no reset of your own: a rule like `.home button { border: none }` wins over `.record { border: 1px solid }` and takes the outline away again. Give a field a visible border, and a heading a weight from 300 to 500, or it is bold.
 - It must work at 360 pixels width and at 1200, without scrolling sideways. The width of the page is yours; the height grows with the content. Don't use `vh` or `position: fixed`; `var(--page-height)` is the height a person sees.
 - Everything that can be pressed is a `button` with words or an `aria-label`, at least 44 pixels high; on a page that is meant to be dense, rows may be lower.
 - Read once, when the page opens, not on a timer: every visit to Home opens it anew.

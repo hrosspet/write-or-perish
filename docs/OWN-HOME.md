@@ -131,8 +131,8 @@ All of them can be changed without touching anything else.
 - Very heavy styles can make the page itself jerky. The frame runs in a process of its own in Chrome, and Loore was held up for less than half a second in the worst case tried.
 - Name lookups were checked in Chrome only. In WebKit the listener shows that nothing arrives, but its lookups can't be seen without rights on the whole computer.
 - Firefox was not tried.
-- So far one page was written by a real request (Claude Opus 5.5, an invented person's wish: 3,144 tokens in, 3,525 out, 29 seconds). It had everything asked for, ran at the first try, and its note named only what was missing. The other test pages were written by models playing the part with the same prompt. How often a page doesn't run at the first try, and how other models do, isn't known.
-- The real page looked louder than Loore: a filled button, two small headings in capital letters. The prompt could say more about Loore's look.
+- So far two pages were written by real requests (Claude Opus 5.5, the same wish of an invented person, 3,100 to 3,400 tokens in, 3,500 to 4,000 out, about half a minute each). Both had everything asked for, ran at the first try, and their notes named only what was missing. The first looked louder than Loore: a filled button, headings in capital letters. So the prompt got rules on that. The second followed them, but a reset of its own took the outline off its one large button, and only the word was left to see. The prompt names that mistake now; this last sentence was tried only with a model playing the part, like the other test pages.
+- A page that runs and looks wrong isn't noticed by Loore. The person sees it before they keep it, and says what should be different. How often that happens, and how other models do, isn't known.
 - What was set on a page not kept yet is lost with "Change something", and what was set on an earlier page is lost with "Use this page".
 - After a reload of Voice, "What's on your mind?" stands above the thread that opens with the person's own question.
 
