@@ -27,6 +27,8 @@ from collections import deque
 from backend.utils.audio_processing import (
     MIN_FIRST_CHUNK_CHARS, TTS_AUDIO_SECS_PER_CHAR, TTS_CHUNK_OVERHEAD_SECS,
     TTS_GEN_CHARS_PER_SEC, TTS_MAX_CHARS, _split_at_sentence, _split_at_word)
+from backend.utils.spoken_length import (
+    SENTENCE_ENDS, WIDE_CLOSING, past_wide_end, reach, spoken_length)
 from backend.utils.spoken_links import LinkSpeaker
 from backend.utils.timefmt import _EDGE_STAMP_RE
 
@@ -346,10 +348,18 @@ class Chunk:
 
 
 def _last_confirmed_boundary(text):
-    """Index just past the last sentence end (.!? + whitespace, as
-    _split_at_sentence) that released text follows, or 0."""
-    for i in range(len(text) - 2, -1, -1):
-        if text[i] in ".!?" and text[i + 1] in " \n\r\t":
+    """Index just past the last sentence end (.!? + whitespace, or a
+    full-width mark, as _split_at_sentence) that released text follows,
+    or 0."""
+    # A row of full-width marks at the end can still go on: nothing there
+    # is confirmed, and looking at each of them would take the row's length
+    # squared.
+    decided = len(text.rstrip().rstrip(WIDE_CLOSING))
+    for i in range(min(decided, len(text) - 1) - 1, -1, -1):
+        end = past_wide_end(text, i, len(text))
+        if end:
+            return end
+        if text[i] in SENTENCE_ENDS and text[i + 1] in " \n\r\t":
             end = i + 1
             while end < len(text) and text[end] in " \n\r\t":
                 end += 1
@@ -377,7 +387,9 @@ class ChunkPlanner:
 
     @property
     def pending_chars(self):
-        return len(self._pending) + sum(len(s[0]) for s in self._sealed)
+        """What is left to cut, in letters (spoken_length)."""
+        return spoken_length(self._pending) + sum(
+            spoken_length(s[0]) for s in self._sealed)
 
     @property
     def done(self):
@@ -442,8 +454,11 @@ class ChunkPlanner:
         cut then falls at a sentence boundary within the limit), or, with
         *jit* (text is arriving slowly and the queue is about to run
         out), at its last confirmed sentence boundary, if that leaves a
-        chunk of at least *min_chars*."""
-        chunk = self._take(limit, jit, min_chars)
+        chunk of at least *min_chars*. Both numbers are Latin letters: a
+        text in a script that takes longer to say is cut into fewer
+        characters (spoken_length.reach)."""
+        text = self._sealed[0][0] if self._sealed else self._pending
+        chunk = self._take(reach(text, limit), jit, reach(text, min_chars))
         if chunk is not None:
             self.cut += 1
         return chunk

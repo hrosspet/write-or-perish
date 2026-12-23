@@ -948,7 +948,9 @@ typo shows as a failed deploy rather than as failing speech.
    restart, and play to the end, listening for missing words and sentence
    endings:
    - one long reply (several parts of up to 4,096 characters),
-   - one reply in Slovak,
+   - one reply in Slovak, and one in Chinese or Japanese if an account
+     writes in it (their lengths are estimated by script,
+     `backend/utils/spoken_length.py`, from one short reading each),
    - a profile and a voice turn.
 
    Locally works too; the local images need the `websockets` package from
