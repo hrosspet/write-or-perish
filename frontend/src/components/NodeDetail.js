@@ -949,6 +949,14 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     performDelete(targetId, withDescendants, includePrompt);
   };
 
+  // An ancestor comes without its replies; the page holds the ones that lead
+  // here.
+  const belowOnPage = (target) => {
+    const chain = [...(node.ancestors || []), node];
+    const at = chain.findIndex((n) => n.id === target?.id);
+    return at < 0 ? [] : chain.slice(at + 1);
+  };
+
   const performDelete = (targetId, withDescendants, includePrompt) => {
     const wasFocal = targetId === node.id;
     api
@@ -2394,7 +2402,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               || (editTarget.children && editTarget.children.length > 0)
             ),
             isReply: isLooreReply(editTarget),
-            othersReply: othersMayReply(editTarget, currentUser),
+            othersReply: othersMayReply(editTarget, currentUser, belowOnPage(editTarget)),
             onSuccess: handleEditSuccess,
           }}
         />
@@ -2415,7 +2423,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           || (deleteTarget.children && deleteTarget.children.length > 0)
         ))}
         isReply={isLooreReply(deleteTarget)}
-        othersReply={othersMayReply(deleteTarget, currentUser)}
+        othersReply={othersMayReply(deleteTarget, currentUser, belowOnPage(deleteTarget))}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />

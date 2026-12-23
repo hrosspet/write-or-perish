@@ -35,6 +35,9 @@ test.each([
   ['a thread others can read', { mode: 'thread', othersReply: true },
     "Delete the whole thread?Everything you wrote in it is deleted, and so are Loore's replies."
     + ' What other people wrote stays, and above it your entries show as deleted.Delete threadCancel'],
+  ["a reply pinned in somebody else's thread", { mode: 'pinned' },
+    "Delete this reply?This reply and everything below it is deleted, yours and Loore's."
+    + ' What other people wrote stays.DeleteCancel'],
   ['an artifact', { mode: 'artifact', itemTitle: 'Recipes' },
     'Delete artifact?Recipes is deleted, with its earlier versions. Loore no longer reads it.DeleteCancel'],
 ])('deleting %s', (_name, props, expected) => {
@@ -82,5 +85,11 @@ test('others are named where they can read, or have replied', () => {
   // It was public once, and somebody answered.
   expect(othersMayReply(
     { ...mine, children: [{ ...loores, children: [{ ...mine, user_id: 2 }] }] }, me)).toBe(true);
+  // Under a private entry a reply of mine is public: others can answer it,
+  // also where the page holds it as the way here.
+  const open = { ...mine, privacy_level: 'public' };
+  expect(othersMayReply({ ...mine, children: [{ ...loores, children: [open] }] }, me)).toBe(true);
+  expect(othersMayReply(mine, me, [loores, open])).toBe(true);
+  expect(othersMayReply(mine, me, [loores, mine])).toBe(false);
   expect(othersMayReply(null, me)).toBe(false);
 });

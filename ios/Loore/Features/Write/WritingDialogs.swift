@@ -173,6 +173,9 @@ struct DeleteConfirmDialog: View {
         /// people may have replied, so the dialog says that theirs stay.
         case single(hasChildren: Bool, isReply: Bool, othersReply: Bool)
         case thread(othersReply: Bool)
+        /// A reply pinned in somebody else's thread, from its Log card: the
+        /// reply and what stands below it, not the thread.
+        case pinned
         /// A saved reference (References list and page).
         case reference
         /// A custom artifact with all its versions (#603). `unsavedEdits`: its
@@ -227,6 +230,14 @@ struct DeleteConfirmDialog: View {
                     ChoiceButton(title: "Cancel", action: onCancel)
                 }
             }
+        case .pinned:
+            LooreDialogCard(title: DeleteWords.title(isReply: true)) {
+                DialogBodyText(text: DeleteWords.pinnedBody)
+                VStack(spacing: 8) {
+                    ChoiceButton(title: "Delete", tone: .accent) { onConfirm(true) }
+                    ChoiceButton(title: "Cancel", action: onCancel)
+                }
+            }
         case .single(let hasChildren, let isReply, let othersReply) where hasChildren:
             LooreDialogCard(title: DeleteWords.title(isReply: isReply)) {
                 DialogBodyText(text: "There are replies below it.")
@@ -268,10 +279,24 @@ enum DeleteWords {
         yoursAndLoores + (othersReply ? " What other people wrote stays." : "")
     }
 
+    /// The dialog for a card of the Log. `cards`: another card of the same
+    /// thread can be one that others read. A card without a level shows
+    /// somebody else's reply; a public reply that has no card is not known here.
+    static func logMode(_ card: LogCard?, among cards: [LogCard]) -> DeleteConfirmDialog.Mode {
+        guard let card else { return .thread(othersReply: false) }
+        guard card.canRename else { return .pinned }
+        return .thread(othersReply: ([card] + cards).contains {
+            $0.threadRootId == card.threadRootId && $0.privacyLevel != .private
+        })
+    }
+
     static func threadBody(othersReply: Bool) -> String {
         "Everything you wrote in it is deleted, and so are Loore's replies."
             + (othersReply ? " What other people wrote stays, and above it your entries show as deleted." : "")
     }
+
+    static let pinnedBody =
+        "This reply and everything below it is deleted, yours and Loore's. What other people wrote stays."
 
     /// "Deleted, with 3 replies and the system prompt." `scheduled`: every
     /// entry the server took, the one asked for and the prompt among them.
@@ -284,14 +309,31 @@ enum DeleteWords {
     }
 
     /// Whether other people's replies can stand under an entry: others can read
-    /// it, or one of the replies on the page is somebody else's.
+    /// it, or one of the replies below it on the page, or one of these is
+    /// somebody else's.
     static func othersMayReply(privacy: PrivacyLevel?, replies: [TreeNode] = [], me: Int?) -> Bool {
         if let privacy, privacy != .private { return true }
         return replies.contains { reply in
-            let isLoores = reply.nodeType == .llm || reply.llmModel != nil
-            if !reply.inaccessible, !isLoores, let me, let writer = reply.userId, writer != me { return true }
-            return othersMayReply(privacy: nil, replies: reply.children, me: me)
+            (!reply.inaccessible && isSomebodyElses(reply.userId, type: reply.nodeType, model: reply.llmModel, me: me))
+                || othersMayReply(privacy: reply.privacyLevel, replies: reply.children, me: me)
         }
+    }
+
+    /// The same for an ancestor of the entry the page shows: it comes without
+    /// its replies, and the page holds the ones that lead here.
+    static func othersMayReply(to ancestor: AncestorNode, on page: NodeDetail?, me: Int?) -> Bool {
+        if othersMayReply(privacy: ancestor.privacyLevel, me: me) { return true }
+        guard let page, let at = page.ancestors.firstIndex(where: { $0.id == ancestor.id }) else { return false }
+        return page.ancestors[(at + 1)...].contains {
+            othersMayReply(privacy: $0.privacyLevel, me: me)
+                || isSomebodyElses($0.userId, type: $0.nodeType, model: $0.llmModel, me: me)
+        } || isSomebodyElses(page.user?.id, type: page.nodeType, model: page.llmModel, me: me)
+            || othersMayReply(privacy: page.privacyLevel, replies: page.children, me: me)
+    }
+
+    private static func isSomebodyElses(_ writer: Int?, type: NodeType, model: String?, me: Int?) -> Bool {
+        guard type != .llm, model == nil, let me, let writer else { return false }
+        return writer != me
     }
 }
 

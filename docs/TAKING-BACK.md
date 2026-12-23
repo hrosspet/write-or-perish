@@ -16,9 +16,14 @@ entries back and pressed through the dialogs without knowing what a "node", a
 - **What goes, what stays.** "Delete only this entry" says that the replies stay
   and may repeat what the entry said.
 - **Other people** are named only where they can read along: the entry isn't
-  private, or somebody else's reply stands on the page (`othersMayReply`). Under a
-  private entry the old sentence made people wonder who else is there. In the Log a
-  card without a level shows somebody else's reply, so it counts as not private.
+  private, or below it on the page stands a reply that isn't, or somebody else's
+  (`othersMayReply`). Under a private entry the old sentence made people wonder who
+  else is there. The Log knows its cards only: a public reply below a private entry
+  counts when it has a card of its own. A card without a level shows somebody else's
+  reply, so it counts as not private.
+- **A reply pinned in somebody else's thread** has a card in the Log (`can_rename`
+  false). There it is "Delete reply": the reply and what is below it go, not the
+  thread.
 - **The note** says what went besides the entry: "Deleted, with 3 replies and
   Loore's instructions for the session."
 - **A deletion that fails** leaves the page as it is and says so in a note. It
