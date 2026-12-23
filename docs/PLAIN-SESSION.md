@@ -3,8 +3,10 @@
 Invented people lived in the app for two weeks (December 2026) and said what
 they did not understand. This file says how the things they named on the page of an
 ordinary session are drawn now, and why. All of it is for
-somebody **without craft mode**; with craft mode the pages are as they were, but for
-the draft at the end.
+somebody **without craft mode**, except the sentence under the record button of
+Voice: the Voice screen has no privacy or AI usage control in craft mode either, so
+it stands there for everybody. With craft mode everything else is as it was, but
+for the draft at the end.
 
 ## 1. Loore's instructions are one line
 
@@ -28,16 +30,19 @@ first words, under their name.
 - The tree, the counts of replies, links, quotes and the Log are unchanged. A
   public thread shows other people no private instruction entry, as before.
 - Deleting the last entry of a session takes unchanged instructions along without
-  a second question, and the toast says so. Changed ones are asked about as
-  "your instructions". After a delete the page goes to the Log (Commons in a
+  a second question, and the toast says so. Ones changed for this thread exist in
+  their entry alone and are asked about as "your instructions". The page sends
+  `delete_orphaned_prompt=unchanged` when it didn't ask; if they were changed
+  meanwhile (another tab), the server deletes nothing and answers 409
+  `instructions_changed`, and the page asks. After a delete the page goes to the Log (Commons in a
   public thread), not to the instructions.
 
 ## 2. The line that says who can read it
 
 Without craft mode the privacy and AI usage controls are hidden. One quiet line at
 the field says what the entry will be (`utils/whoReads`,
-`components/WhoReadsLine`): Text sessions, replies, Write new entry, and under the
-record button of Voice.
+`components/WhoReadsLine`): Text sessions, replies, Write new entry. The same line
+stands under the record button of Voice, with craft mode too.
 
 - "This entry will be private. No other user can read it." / "This entry will be
   public." and the same with "reply". In Voice, which always saves private: "This
@@ -51,7 +56,9 @@ record button of Voice.
   reply will be public" was switched off with "Don't show this again".
 - Circles have no sentence yet.
 - `GET /api/voice/availability` names the AI usage of the next Voice turn, so that
-  a continued thread says its own and not the account's.
+  a continued thread says its own and not the account's. It does so for a new
+  session and under the user's own node; elsewhere the line says nothing about AI
+  usage.
 
 ## Phones
 
