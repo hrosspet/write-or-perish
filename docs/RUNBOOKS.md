@@ -1338,6 +1338,18 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
 
 ### 1. At the Beta's start
 
+Before the Beta's branch is merged (the merge deploys), set the launch day
+everywhere it is written, and commit what it changed:
+
+```sh
+python3 backend/scripts/set_launch_date.py YYYY-MM-DD
+```
+
+It changes the announcement's date, the "Last updated" line of the Terms and
+the Privacy Policy, the apps' copies of the Terms and the date in the commands
+below. Without a date it shows what each place says. The phone apps show the
+new Terms date from their next build.
+
 1. `COHORT_V1=true` (the letters) and `FREE_PERIODS_ENABLED=true` in the
    server's environment; `PAYMENTS_ENABLED` stays unset.
    `UNINVITED_FREE_PERIOD` as decided for people without an invitation
@@ -1357,8 +1369,8 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
    1. The free month for the alpha testers who stay, dry run first:
 
       ```sh
-      flask alpha-free-month --start 2027-01-04 --ids 101,102,103
-      flask alpha-free-month --start 2027-01-04 --ids 101,102,103 --apply
+      flask alpha-free-month --start 2026-12-22 --ids 101,102,103
+      flask alpha-free-month --start 2026-12-22 --ids 101,102,103 --apply
       ```
 
       It names every id it leaves out and why (an admin, not on "alpha",
@@ -1392,7 +1404,7 @@ Details of what a person meets: `docs/experiments/FIRST-LETTERS.md`,
 
    ```sh
    flask alpha-to-waiting-list --undo --apply --ids 101,102
-   flask alpha-free-month --start 2027-01-04 --ids 101,102 --apply
+   flask alpha-free-month --start 2026-12-22 --ids 101,102 --apply
    ```
 
    `--undo` leaves an account that accepted an invitation since. Until the
