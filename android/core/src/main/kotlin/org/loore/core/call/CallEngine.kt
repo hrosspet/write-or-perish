@@ -37,7 +37,10 @@ class CallEngine(
 
     private data class Known(val olds: List<String>, val own: String, val final: Boolean)
 
-    private class Segment(val number: Int, val startedAt: Double, again: Again) {
+    /** Where Loore's voice was when a segment ended, and for how long (ms) it had gone on since then. */
+    private class Place(val at: CallPosition?, val more: Double)
+
+    private class Segment(val number: Int, val startedAt: Double, again: Again, var sure: Boolean) {
         var endedAt: Double? = null
         var committedAt: Double? = null
         var wordAt = 0.0
@@ -58,6 +61,7 @@ class CallEngine(
         var stopped = false
         var fixed: String? = null
         var resent = false
+        var place: Place? = null
         var known: Known? = null
         var shares: List<String> = emptyList()
     }
@@ -127,7 +131,7 @@ class CallEngine(
     private var blocked: String? = null // the microphone is refused: what to do
     private var wordless = 0 // sounds without a word while Loore spoke
     private var alarmAt: Double? = null // the last time Loore's voice, or a noise, was taken for the person's
-    private val stops = ArrayList<Boolean>() // by the voice alone: whether each was right
+    private val stops = ArrayList<Boolean>() // Loore held by the voice alone: whether each was right
     private var noEcho = false // Loore's voice doesn't come back through the microphone
     private var offlineSince: Double? = null
     private var lastOffline: Break? = null // the break before
@@ -136,6 +140,8 @@ class CallEngine(
 
     private var voice = false
     private var voiceSince = now
+    private var isSure = false // that it is a voice
+    private var sureSince = now
     private var voiceEndedAt = now
     private var dip = 0.0 // the voice may be over already (see tick)
     private var lastWordAt = 0.0
@@ -238,9 +244,13 @@ class CallEngine(
 
     // Time
 
-    /** Sound that holds no words: a fan that was switched on, a street. */
+    /**
+     * Sound that holds no words: a fan that was switched on, a street. A voice
+     * that begins while it goes on counts from there.
+     */
     private val isNoise: Boolean
-        get() = voice && offlineSince == null && now - maxOf(voiceSince, lastWordAt) > CallRules.NOISE_MS
+        get() = voice && offlineSince == null &&
+            now - maxOf(voiceSince, lastWordAt, if (isSure) sureSince else 0.0) > CallRules.NOISE_MS
 
     /** Since when the person has said nothing. */
     private val quietSince: Double
@@ -443,7 +453,7 @@ class CallEngine(
         command(CallCommand.LessSensitive)
     }
 
-    /** Loore was held or stopped by the voice alone: whether it was a voice. */
+    /** Loore was held by the voice alone: whether it was a voice. */
     private fun judgeStop(segment: Segment, wasRight: Boolean, isLoore: Boolean = false) {
         if (!segment.stopped) return
         segment.stopped = false
@@ -451,7 +461,7 @@ class CallEngine(
         if (isLoore) repeat(CallRules.WRONG_STOPS) { stops += false } else stops += wasRight
     }
 
-    private val mayStopByVoice: Boolean
+    private val mayHold: Boolean
         get() {
             val last = stops.takeLast(CallRules.WRONG_STOPS)
             return noEcho && (last.size < CallRules.WRONG_STOPS || last.any { it })
@@ -643,9 +653,9 @@ class CallEngine(
         return again
     }
 
-    private fun openSegment() {
+    private fun openSegment(): Segment {
         val again = soundAgain()
-        val segment = Segment(current, voiceSince, again)
+        val segment = Segment(current, voiceSince, again, isSure)
         segments[current] = segment
         if (again.numbers.isNotEmpty()) {
             val seconds = if (again.skip > 0) CallRules.AGAIN_MS / 1000 else null
@@ -662,6 +672,15 @@ class CallEngine(
             segment.fromCharacter = maxOf(0, last.text.length - CallRules.SAID_BEFORE)
             segment.spoken = last.slice(segment.fromCharacter)
         }
+        return segment
+    }
+
+    /** How much of Loore's answer was left when this was said, in ms. */
+    private fun leftAfter(segment: Segment): Double {
+        val place = segment.place
+        val at = place?.at ?: return now - (segment.endedAt ?: now)
+        val lengths = lastReply?.parts.orEmpty().drop(at.part).map { (it?.seconds ?: 0.0) * 1000 }
+        return lengths.sum() - at.share * (lengths.firstOrNull() ?: 0.0) + place.more
     }
 
     private fun finishReply() {
@@ -675,7 +694,7 @@ class CallEngine(
         // "Yes", said over Loore's last words, is an answer; earlier it only
         // showed that the person was listening.
         for (s in loose.filter { it.aside }) {
-            if (now - (s.endedAt ?: now) < CallRules.ANSWER_MS) join(s) else if (s.final) s.closed = true
+            if (leftAfter(s) < CallRules.ANSWER_MS) join(s) else if (s.final) s.closed = true
         }
     }
 
@@ -722,7 +741,9 @@ class CallEngine(
         }
 
         if (speaking != null) loose.filter { !it.final }.forEach(::listenAlong)
-        if (reply != null && offlineSince != null && voice && now - voiceSince >= CallRules.UNHEARD_SPEECH_MS) {
+        if (reply != null && offlineSince != null && voice && (isSure || speaking == null) &&
+            now - (if (speaking != null) sureSince else voiceSince) >= CallRules.UNHEARD_SPEECH_MS
+        ) {
             segments[current]?.let { segment ->
                 if (speaking != null) {
                     interrupt(segment)
@@ -735,18 +756,18 @@ class CallEngine(
         speaking?.soundAt?.let { soundAt ->
             if (!voice && now - maxOf(soundAt, voiceEndedAt) >= CallRules.NO_ECHO_MS) noEcho = true
         }
-        if (speaking?.soundAt != null && offlineSince == null && voice) {
+        if (speaking?.soundAt != null && offlineSince == null && voice && isSure) {
             val speech = segments[current]
-            if (speech != null && now - voiceSince >= CallRules.HOLD_MS && dip == 0.0 &&
-                !CallWords.hasWords(speech.text) && (isHeld || mayStopByVoice)
+            if (speech != null && now - sureSince >= CallRules.HOLD_MS && dip == 0.0 &&
+                !CallWords.hasWords(speech.text) && !isNoise && (isHeld || mayHold)
             ) {
                 speech.stopped = true
-                if (now - voiceSince >= CallRules.STOPPED_BY_VOICE_MS) stopLoore(speech) else hold()
+                hold()
             }
         }
         if (isQuieter && speaking != null) {
-            val undecided = loose.any { !it.aside && !it.echo && isWaiting(it, CallRules.NO_WORD_MS) }
-            if (if (voice) isNoise else !undecided) beLouder()
+            val undecided = loose.any { it.sure && !it.aside && !it.echo && isWaiting(it, CallRules.NO_WORD_MS) }
+            if (if (voice && isSure) isNoise else !undecided) beLouder()
         }
         speaking?.let { if (now - (it.soundAt ?: now) >= CallRules.KEEP_MS) keepRecording() }
         alarmAt?.let { at ->
@@ -828,8 +849,9 @@ class CallEngine(
         val segment = segments[number] ?: return
         if (segment.closed || segment.settled || (segment.final && !final)) return
         val before = CallWords.words(newWords(segment)).size
-        if (text != segment.text) segment.wordAt = now
-        segment.text = text
+        val said = CallWords.asSaid(text)
+        if (said != segment.text) segment.wordAt = now
+        segment.text = said
         if (final) segment.final = true
         val gained = CallWords.words(newWords(segment)).size
         // Words of the sound that goes on now show that it is speech.
@@ -837,7 +859,7 @@ class CallEngine(
         if (final && !lost && gained == 0 && segment.again.isNotEmpty()) entry.nothing += 1
         if (final && !lost) segment.unheard = false
         if (lost) segment.lost = true
-        if (final && !lost && segment.from != null && !CallWords.hasWords(segment.text)) {
+        if (final && !lost && segment.from != null && segment.sure && !CallWords.hasWords(segment.text)) {
             wordless += 1
             if (wordless >= CallRules.WORDLESS) falseAlarm()
         }
@@ -849,16 +871,22 @@ class CallEngine(
     private fun take(event: CallEvent) {
         when (event) {
             is CallEvent.Sound -> {
-                if (muted || !microphone || ending != null || voice) return
-                voice = true
-                voiceSince = now - event.since
-                if (segments[current] == null) openSegment()
-                if (speaking != null) beQuieter()
+                if (muted || !microphone || ending != null || (voice && (isSure || !event.sure))) return
+                if (!voice) {
+                    voice = true
+                    voiceSince = now - event.since
+                }
+                isSure = event.sure
+                if (isSure) sureSince = now - event.since
+                val segment = segments[current] ?: openSegment()
+                segment.sure = segment.sure || isSure
+                if (isSure && speaking != null) beQuieter()
             }
             is CallEvent.Silence -> {
                 if (!voice) return
                 voice = false
                 voiceEndedAt = maxOf(voiceSince, now - event.since)
+                if (speaking != null) segments[current]?.place = Place(position(), if (isHeld) 0.0 else event.since)
             }
             is CallEvent.Words -> heardWords(event.segment, event.text, event.final, event.lost)
             CallEvent.Offline -> {
@@ -999,6 +1027,23 @@ class CallEngine(
 
     // What the screen shows
 
+    /**
+     * "Thinking" says that the person's turn is over. A pause is not the end of
+     * it, though a reply is already asked for: they may go on until Loore's voice
+     * begins, and with an unfinished sentence Loore waits for them. So it is over
+     * when the model has begun to answer (it could have waited), when the sentence
+     * was closed and stayed so, or after a long silence.
+     */
+    private val isThinking: Boolean
+        get() {
+            val posting = entry.posting
+            if (reply == null && posting == null) return false
+            if (!mayBegin) return false // they speak, or may be going on
+            if (entry.silentSent || !reply?.text.isNullOrEmpty()) return true
+            val isClosed = posting?.missing == true || CallWords.endsSentence(textOf(entry.segments))
+            return quietFor >= if (isClosed) CallRules.TURN_OVER_MS else CallRules.SILENT_MS
+        }
+
     private val state: CallPicture.State
         get() {
             val offline = offlineSince
@@ -1010,7 +1055,7 @@ class CallEngine(
                 entry.posting?.trouble == true -> CallPicture.State.RECONNECTING
                 muted -> CallPicture.State.MUTED
                 speaking != null -> CallPicture.State.SPEAKING
-                reply != null || entry.posting != null -> CallPicture.State.THINKING
+                isThinking -> CallPicture.State.THINKING
                 else -> CallPicture.State.LISTENING
             }
         }

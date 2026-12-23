@@ -67,7 +67,7 @@ class CallConformanceTest {
         val key = json.string("key") ?: ""
         val since = json.double("since") ?: 0.0
         return when (val type = json.string("type")) {
-            "sound" -> CallEvent.Sound(since)
+            "sound" -> CallEvent.Sound(since, sure = json.bool("sure") ?: true)
             "silence" -> CallEvent.Silence(since)
             "words" -> CallEvent.Words(
                 json.int("segment") ?: -1, json.string("text") ?: "", json.bool("final") ?: false, json.bool("lost") ?: false,
@@ -271,7 +271,11 @@ class CallConformanceTest {
                     val change = if (step.size < 4) {
                         null
                     } else {
-                        CallVoiceDetector.Change(step[2].jsonPrimitive.booleanOrNull == true, step[3].jsonPrimitive.double)
+                        // When it began, also from where it is sent, and whether it is sure.
+                        CallVoiceDetector.Change(
+                            step[2].jsonPrimitive.booleanOrNull == true, step[3].jsonPrimitive.double,
+                            step.getOrNull(4)?.jsonPrimitive?.doubleOrNull ?: 0.0, step.getOrNull(5)?.jsonPrimitive?.booleanOrNull ?: false,
+                        )
                     }
                     if (got != change) return differs(got)
                 }

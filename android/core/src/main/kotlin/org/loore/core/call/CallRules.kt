@@ -21,19 +21,23 @@ object CallRules {
     const val AGAIN_MS = 4000.0
     const val AROUND_MS = 700.0
     const val AGAIN_FOR_NOTHING = 3
+
+    /** The screen says "Thinking" when a sentence was closed and nothing followed for this long. */
+    const val TURN_OVER_MS = 1000.0
     const val LAST_WORDS_MS = 2500.0
     const val OFFLINE_MS = 8000.0
     const val NO_WORD_MS = 1500.0
     const val NOISE_MS = 3000.0
     const val HESITATION_MS = 2000.0
     const val SAME_MOMENT_MS = 400.0
+
+    /** "Yes" said when no more than this was left of what Loore says is an answer. */
     const val ANSWER_MS = 1500.0
     const val KEEP_MS = 2500.0
     const val UNHEARD_SPEECH_MS = 1200.0
 
     /** The voice went on this long: Loore waits until it knows more. */
     const val HOLD_MS = 700.0
-    const val STOPPED_BY_VOICE_MS = 1600.0
     const val WRONG_STOPS = 3
     const val NO_ECHO_MS = 2000.0
     const val ENDING_MS = 2000.0
@@ -55,8 +59,14 @@ object CallRules {
 
 /** What happens in a call (engine.js, "Events"). Times are in ms. */
 sealed interface CallEvent {
-    /** The person's voice began / ended, `since` ms ago. */
-    data class Sound(val since: Double = 0.0) : CallEvent
+    /**
+     * The person's voice began `since` ms ago. Over Loore's voice it may not be
+     * `sure` that it is one (a key, a whisper): then only its words count. Comes
+     * once more when it becomes sure.
+     */
+    data class Sound(val since: Double = 0.0, val sure: Boolean = true) : CallEvent
+
+    /** It ended. */
     data class Silence(val since: Double = 0.0) : CallEvent
 
     /** A segment's words so far; lost: the transcription gave up on it. */

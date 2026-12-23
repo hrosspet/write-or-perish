@@ -14,12 +14,14 @@ object CallWords {
     /**
      * INTRODUCED HEURISTIC (as all numbers and lists here, the web's): words
      * that show the person is listening and, on their own, don't stop Loore.
+     * "No jo" is not here: a "no" would have to wait for the next word.
      */
     private val AGREEING = listOf(
         "mhm", "mhmm", "mmhm", "mmhmm", "mmmhmm", "mm", "mmm", "m h m", "uhhuh", "aha", "ah", "oh", "yeah", "yea", "yep",
         "yup", "yes", "right", "ok", "okay", "sure", "exactly", "true", "indeed",
-        "i see", "got it", "of course", "makes sense", "go on",
-        "jo", "jojo", "jasně", "přesně", "dobře", "ano",
+        "i see", "i know", "got it", "of course", "makes sense", "go on",
+        "thats right", "thats true",
+        "jo", "jojo", "to jo", "jasně", "přesně", "přesně tak", "dobře", "ano", "to je pravda",
         "ja", "genau", "klar", "stimmt", "sí", "claro", "vale", "oui", "daccord", "voilà",
     )
 
@@ -50,6 +52,18 @@ object CallWords {
     private val anySpaces = Regex("$SPACE+")
     private val anyOther = Regex("$NOT_SPACE|\\z")
     private val lastSpace = Regex("$SPACE$NOT_SPACE*\\z")
+
+    private val spelledMhm = Regex("(^|[^\\p{L}\\p{N}])M H M(?![\\p{L}\\p{N}])")
+    private val sentenceBegins = Regex("(?:^|[.?!])$SPACE*\\z")
+
+    /**
+     * How a text is written down: where the transcription spells mhm in letters
+     * ("M H M"), as the word it was. Everything else stays as it was understood.
+     */
+    fun asSaid(text: String): String = spelledMhm.replace(text) { match ->
+        val before = match.groupValues[1]
+        before + if (sentenceBegins.containsMatchIn(text.substring(0, match.range.first) + before)) "Mhm" else "mhm"
+    }
 
     data class Token(val word: String, val start: Int, val end: Int)
 

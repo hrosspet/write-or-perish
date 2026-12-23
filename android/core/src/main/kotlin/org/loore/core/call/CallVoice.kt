@@ -43,20 +43,42 @@ object CallVoice {
     /**
      * A voice has a tone, a key, a knock or a step has none: of the last
      * TONE_WITHIN frames this many must have had one before a voice begins.
+     * Three are enough for the short vowel of "Stop.".
      */
     const val TONE = 0.7
-    const val TONE_FRAMES = 5
+    const val TONE_FRAMES = 3
     const val TONE_WITHIN = 12
+
+    /**
+     * What rings after a knock fades away, a voice's tone is its loudest part: a
+     * tone counts while it is at most this far below the loudest of them.
+     */
+    const val TONE_BELOW = 15.0
+
+    /**
+     * Over Loore's voice any tone and any whisper is sent, because a word that is
+     * missed there can't stop it, and an "okay" that the transcription makes of a
+     * knock lets it go on. Only a voice that is sure, with this many tones that
+     * count, makes it quieter, or wait.
+     */
+    const val SURE_FRAMES = 5
 
     /** Without a tone for this long it has ended, however loud it is. */
     const val TONELESS_MS = 600.0
 
     /**
      * Somebody who whispers has no tone either: loud for this many of the last
-     * WHISPER_WITHIN frames, they count all the same, but not over Loore's voice.
+     * WHISPER_WITHIN frames, they count all the same (over Loore's voice as one
+     * that is not sure).
      */
-    const val WHISPER_FRAMES = 54
+    const val WHISPER_FRAMES = 42
     const val WHISPER_WITHIN = 60
+
+    /**
+     * A whisper that is known is sent from its first sound, a few words that were
+     * too short to be known included, but at most from so long ago.
+     */
+    const val WHISPER_KEPT_MS = 4000.0
 
     /** The lowest of a noise lies a little below its middle. */
     const val LOWEST = 2.0
@@ -108,10 +130,11 @@ class CallLevelMeter {
 
 /**
  * How much of a tone the sound has, from 0 to 1: how like itself it is one
- * period later, for the periods of voices (75 to 400 Hz), over the last 40 ms.
- * Speech has 0.9 and more in its vowels; keys, knocks, breath and water stay
- * below 0.6 but for moments. A rumble is like itself a moment later, too: only
- * what became unlike itself in between has a period.
+ * period later, for the periods of voices. Speech has 0.9 and more in its vowels;
+ * keys, knocks, breath and water stay below 0.6 but for moments. A rumble is like
+ * itself a moment later, too: only what became unlike itself in between has a
+ * period. Voices from 75 to 400 Hz are looked for in the last 40 ms, so that a
+ * short vowel is enough, deeper ones down to 45 Hz in 60 ms.
  */
 class CallToneMeter {
     private var kept = DoubleArray(SPAN)
@@ -127,39 +150,50 @@ class CallToneMeter {
             if (to >= 0) next[to] = ((samples[at].toDouble() + samples[at + 1] + samples[at + 2]) / 3).toFloat().toDouble()
         }
         kept = next
-        val middle = next.sum() / SPAN
-        val n = SPAN - LONGEST
+        return maxOf(toneIn(2 * CallVoice.FRAME / STEP, 20, 107), toneIn(SPAN, 107, 178))
+    }
+
+    /** In the newest [within] of the kept samples, for periods [from] to [to]. */
+    private fun toneIn(within: Int, from: Int, to: Int): Double {
+        val start = SPAN - within
+        var sum = 0.0
+        for (i in start until SPAN) sum += kept[i]
+        val middle = sum / within
+        val n = within - to
         var own = 0.0
-        for (i in 0 until n) own += (next[i] - middle) * (next[i] - middle)
+        for (i in start until start + n) own += (kept[i] - middle) * (kept[i] - middle)
         var best = 0.0
         var isUnlike = false
-        for (later in 2 until LONGEST) {
+        for (later in 2 until to) {
             var both = 0.0
             var other = 0.0
-            for (i in 0 until n) {
-                val b = next[i + later] - middle
-                both += (next[i] - middle) * b
+            for (i in start until start + n) {
+                val b = kept[i + later] - middle
+                both += (kept[i] - middle) * b
                 other += b * b
             }
             val like = both / sqrt(own * other + 1)
             isUnlike = isUnlike || like < UNLIKE
-            if (isUnlike && later >= SHORTEST) best = maxOf(best, like)
+            if (isUnlike && later >= from) best = maxOf(best, like)
         }
         return best
     }
 
     private companion object {
         const val STEP = 3 // compared at 8 kHz
-        const val LONGEST = 107
-        const val SHORTEST = 20
         const val UNLIKE = 0.3
-        const val SPAN = 2 * CallVoice.FRAME / STEP
+        const val SPAN = 3 * CallVoice.FRAME / STEP
     }
 }
 
 class CallVoiceDetector {
-    /** The voice began or ended; `since`: how long ago, in ms. */
-    data class Change(val voice: Boolean, val since: Double)
+    /**
+     * The voice began or ended; `since`: how long ago, in ms. When it began, also
+     * `from`: how long ago the sound did that it began with, for what is sent (an
+     * "s", or the keys before it); and whether it is `sure`. A voice that becomes
+     * sure later is said once more.
+     */
+    data class Change(val voice: Boolean, val since: Double, val from: Double = 0.0, val sure: Boolean = false)
 
     var room: Double? = null
         private set
@@ -169,10 +203,12 @@ class CallVoiceDetector {
     private val raw = ArrayDeque<Double>()
     private val above = ArrayDeque<Boolean>()
     private var quiet = 0
-    private val louds = ArrayDeque<Boolean>() // whether each of the last WHISPER_WITHIN frames was loud
-    private val tones = ArrayDeque<Boolean>() // and had a tone
+    private val louds = ArrayDeque<Boolean>() // whether each frame since the last voice was loud
+    private val levels = ArrayDeque<Double>() // the level of each of the last TONE_WITHIN frames
+    private val tones = ArrayDeque<Int>() // 0: no tone, 1: what may ring after a knock, 2: a clear one
     private var toneless = 0 // frames since the last tone
     private var whispers = false
+    private var isSure = false
     private var isLoore = false
     private var extra = 0.0
 
@@ -200,23 +236,38 @@ class CallVoiceDetector {
             return levels.max() - levels.min() < CallVoice.STEADY
         }
 
-    /** Since the first loud frame before which nothing was for 0.1 s. */
-    private val framesSinceFirstLoud: Int
-        get() {
-            var since = 0
-            var gap = 0
-            while (since + gap < louds.size && gap < 5) {
-                if (louds[louds.size - 1 - since - gap]) {
-                    since += gap + 1
-                    gap = 0
-                } else {
-                    gap += 1
-                }
+    /** Since the first loud frame before which nothing was for 0.1 s; a whisper has longer gaps. */
+    private fun framesSinceFirstLoud(isWhisper: Boolean): Int {
+        var since = 0
+        var gap = 0
+        while (since + gap < louds.size && (gap < 5 || isWhisper)) {
+            if (louds[louds.size - 1 - since - gap]) {
+                since += gap + 1
+                gap = 0
+            } else {
+                gap += 1
             }
-            return since
         }
+        return since
+    }
 
-    /** One frame's level and tone. Answers null, or that the voice began or ended. */
+    private fun takeTone(level: Double, isTone: Boolean) {
+        levels.push(level, CallVoice.TONE_WITHIN)
+        val isClear = level >= levels.max() - CallVoice.TONE_BELOW
+        tones.push(if (!isTone) 0 else if (isClear) 2 else 1, CallVoice.TONE_WITHIN)
+    }
+
+    private fun countTones(least: Int) = tones.count { it >= least }
+    private val framesSinceTone: Int get() = tones.size - tones.indexOfFirst { it > 0 }
+
+    private fun end() {
+        voice = false
+        above.clear()
+        levels.clear()
+        tones.clear()
+    }
+
+    /** One frame's level and tone. Answers null, or that the voice began, became sure, or ended. */
     fun push(level: Double, tone: Double = 1.0): Change? {
         raw.push(level, 3)
         val smooth = raw.sum() / raw.size
@@ -224,40 +275,50 @@ class CallVoiceDetector {
         val room = learn(smooth)
         this.room = room
         val more = if (isLoore) CallVoice.OVER_LOORE + extra else 0.0
+        takeTone(level, tone >= CallVoice.TONE && smooth > room + CallVoice.STILL_ABOVE + more)
+        val hasSureTone = countTones(2) >= CallVoice.SURE_FRAMES
 
         if (!voice) {
             val least = recent.takeLast(CallVoice.frames(CallVoice.RISE_MS)).min()
             val risen = smooth - least >= CallVoice.RISE
-            val loud = smooth > room + CallVoice.ABOVE_ROOM + more && smooth > CallVoice.FAINTEST
+            fun isOver(x: Double) = x > room + CallVoice.ABOVE_ROOM + more && x > CallVoice.FAINTEST
+            val loud = isOver(smooth)
             above.push(loud && (risen || above.any { it }), 5)
             val isLoud = above.count { it } >= CallVoice.BEGIN_FRAMES
-            louds.push(loud, CallVoice.WHISPER_WITHIN)
-            tones.push(tone >= CallVoice.TONE && smooth > room + CallVoice.STILL_ABOVE + more, CallVoice.TONE_WITHIN)
-            whispers = !isLoore && louds.count { it } >= CallVoice.WHISPER_FRAMES
-            val hasTone = tones.count { it } >= CallVoice.TONE_FRAMES
-            if (!isLoud || !(hasTone || whispers)) return null
+            // Not smoothed: that would make a key longer.
+            louds.push(isOver(level), CallVoice.frames(CallVoice.WHISPER_KEPT_MS))
+            val hasTone = countTones(if (isLoore) 1 else 2) >= CallVoice.TONE_FRAMES
+            val lately = louds.takeLast(CallVoice.WHISPER_WITHIN)
+            val isWhisper = !hasTone && lately.count { it } >= CallVoice.WHISPER_FRAMES
+            if (!isLoud || !(hasTone || isWhisper)) return null
             voice = true
+            whispers = isWhisper
+            isSure = !isLoore || hasSureTone
             quiet = 0
             toneless = 0
-            val since = maxOf(CallVoice.BEGIN_FRAMES + 1, framesSinceFirstLoud)
+            val from = framesSinceFirstLoud(isWhisper)
             louds.clear()
-            tones.clear()
-            return Change(true, since * CallVoice.FRAME_MS)
+            val since = if (isWhisper) lately.size - lately.indexOf(true) else framesSinceTone
+            return Change(true, long(since), long(from), isSure)
+        }
+        if (!isSure && hasSureTone) {
+            isSure = true
+            return Change(true, framesSinceTone * CallVoice.FRAME_MS, 0.0, true)
         }
         if (isSteady) {
             this.room = smooth
-            voice = false
-            above.clear()
+            end()
             return Change(false, CallVoice.STEADY_MS)
         }
         quiet = if (smooth < room + CallVoice.STILL_ABOVE + more) quiet + 1 else 0
         toneless = if (tone >= CallVoice.TONE || whispers) 0 else toneless + 1
         val isOver = quiet >= CallVoice.frames(CallVoice.END_MS)
         if (!isOver && toneless < CallVoice.frames(CallVoice.TONELESS_MS)) return null
-        voice = false
-        above.clear()
+        end()
         return Change(false, if (isOver) CallVoice.END_MS else CallVoice.TONELESS_MS)
     }
+
+    private fun long(frames: Int) = maxOf(CallVoice.BEGIN_FRAMES + 1, frames) * CallVoice.FRAME_MS
 
     /** Loore's voice is heard in the room now. */
     fun loore(on: Boolean) {
@@ -282,10 +343,14 @@ class CallVoiceDetector {
         raw.clear()
         quiet = 0
         louds.clear()
+        levels.clear()
         tones.clear()
         recent.clear()
         room?.let { recent.addLast(it - CallVoice.LOWEST) }
     }
+
+    /** That it is a voice: over Loore's it may be a key or a whisper, too. */
+    val sure: Boolean get() = voice && isSure
 
     /** For how long (ms) it has been quiet though the voice has not ended yet. */
     val dip: Double get() = if (voice) quiet * CallVoice.FRAME_MS else 0.0
@@ -294,14 +359,14 @@ class CallVoiceDetector {
 /**
  * Which frames are sent: from 0.4 s before the voice began until 0.5 s after it,
  * or until the segment is closed. No silence is sent, and no frame twice. A voice
- * is known only a while after it began (a whisper more than a second), so that
- * much more is kept.
+ * is known only a while after it began (the detector's `from`; a whisper more
+ * than a second), so that much more is kept.
  * [after] counts from the detector's "ended", 200 ms after the voice.
  */
 class CallGate<Frame>(private val before: Double = 400.0, private val after: Double = 300.0) {
     private val kept = ArrayDeque<Frame>()
     private var left = 0
-    private val longest = CallVoice.frames(before) + CallVoice.WHISPER_WITHIN
+    private val longest = CallVoice.frames(before + CallVoice.WHISPER_KEPT_MS)
 
     /** [since]: how long ago the voice began, with the frame that made it known. */
     fun push(frame: Frame, voice: Boolean, since: Double = 0.0): List<Frame> {

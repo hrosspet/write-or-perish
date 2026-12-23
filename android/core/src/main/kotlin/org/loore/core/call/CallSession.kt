@@ -274,19 +274,29 @@ class CallSession(
 
     // The microphone
 
+    private var isDrawn = false // the person's voice, on the line
+
+    /** On the line, too, a key that is pressed while Loore speaks is no voice. */
+    private fun drawVoice(on: Boolean, change: CallVoiceDetector.Change? = null) {
+        if (on == isDrawn) return
+        isDrawn = on
+        wave.voice(on, if (change == null) 0.0 else (if (change.from > 0) change.from else change.since) + 40)
+    }
+
     /** 20 ms of the microphone's sound ([CallVoice.FRAME] samples). */
     fun frame(samples: ShortArray) {
         if (isOver || isDeaf) return
         frames += 1
         if (!isMuted) {
-            detector.loore(player.isSounding)
+            val isLoore = player.isSounding
+            detector.loore(isLoore)
             val change = detector.push(meter.level(samples), toneMeter.tone(samples))
+            drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if (change != null) {
-                wave.voice(change.voice, change.since + 40)
-                dispatch(if (change.voice) CallEvent.Sound(change.since) else CallEvent.Silence(change.since))
+                dispatch(if (change.voice) CallEvent.Sound(change.since, change.sure) else CallEvent.Silence(change.since))
             }
             if (isOver) return
-            for (frame in gate.push(samples, detector.voice, change?.takeIf { it.voice }?.since ?: 0.0)) {
+            for (frame in gate.push(samples, detector.voice, change?.from ?: 0.0)) {
                 transcriber.append(frame)
                 recordings.append(segment, frame)
             }
@@ -302,7 +312,7 @@ class CallSession(
     }
 
     private fun quietMicrophone() {
-        if (detector.voice) wave.voice(false)
+        drawVoice(false)
         detector.reset()
         gate.reset()
     }
