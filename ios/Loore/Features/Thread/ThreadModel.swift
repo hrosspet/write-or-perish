@@ -1125,7 +1125,7 @@ final class ThreadModel {
                    childCount: n.childCount, hasChildren: n.childCount > 0, hasTTS: false,
                    hasPromptArtifact: n.systemPrompt.contextArtifacts?.prompt != nil, trainRefused: n.trainRefused,
                    isReply: n.nodeType == .llm || n.llmModel != nil,
-                   othersReply: DeleteWords.othersMayReply(privacy: n.privacyLevel, me: app?.user?.id))
+                   othersReply: DeleteWords.othersMayReply(to: n, on: node, me: app?.user?.id))
     }
 
     func target(_ n: TreeNode) -> NodeTarget {

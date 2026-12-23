@@ -27,6 +27,38 @@ final class DeleteWordsTests: XCTestCase {
         // It was public once, and somebody answered below Loore's reply.
         let somebody = try tree(#"[{"id":2,"node_type":"llm","user_id":90,"children":[{"id":3,"node_type":"user","user_id":5}]}]"#)
         XCTAssertTrue(DeleteWords.othersMayReply(privacy: .private, replies: somebody, me: 1))
+        // Under a private entry a reply of mine is public: others can answer it.
+        let open = try tree(#"[{"id":2,"node_type":"llm","user_id":90,"children":[{"id":3,"node_type":"user","user_id":1,"privacy_level":"public"}]}]"#)
+        XCTAssertTrue(DeleteWords.othersMayReply(privacy: .private, replies: open, me: 1))
+    }
+
+    /// An ancestor comes without its replies; the page holds the ones that lead
+    /// to the entry it shows.
+    func testAnAncestorIsJudgedByWhatThePageHoldsBelowIt() throws {
+        func page(_ last: String) throws -> NodeDetail {
+            try JSONDecoder().decode(NodeDetail.self, from: Data(#"""
+            {"id":3,"content":"x","node_type":"user","user":{"id":1,"username":"ines"},"children":[],\#(last),
+             "ancestors":[{"id":1,"node_type":"user","user_id":1,"privacy_level":"private"},
+                          {"id":2,"node_type":"llm","llm_model":"m","user_id":90,"privacy_level":"private"}]}
+            """#.utf8))
+        }
+        let shut = try page(#""privacy_level":"private""#)
+        XCTAssertFalse(DeleteWords.othersMayReply(to: shut.ancestors[0], on: shut, me: 1))
+        let open = try page(#""privacy_level":"public""#)
+        XCTAssertTrue(DeleteWords.othersMayReply(to: open.ancestors[0], on: open, me: 1))
+        XCTAssertFalse(DeleteWords.othersMayReply(to: open.ancestors[0], on: nil, me: 1))
+    }
+
+    func testTheLogsDialogs() throws {
+        func card(_ json: String) throws -> LogCard { try JSONDecoder().decode(LogCard.self, from: Data(json.utf8)) }
+        let own = try card(#"{"id":1,"thread_root_id":1,"preview":"","privacy_level":"private"}"#)
+        let pinned = try card(#"{"id":5,"thread_root_id":1,"preview":"","privacy_level":"public"}"#)
+        let elsewhere = try card(#"{"id":7,"thread_root_id":7,"preview":"","privacy_level":"public","can_rename":false}"#)
+        XCTAssertEqual(DeleteWords.logMode(own, among: [own, elsewhere]), .thread(othersReply: false))
+        XCTAssertEqual(DeleteWords.logMode(own, among: [own, pinned]), .thread(othersReply: true))
+        XCTAssertEqual(DeleteWords.logMode(elsewhere, among: [own, elsewhere]), .pinned)
+        XCTAssertEqual(DeleteWords.pinnedBody,
+                       "This reply and everything below it is deleted, yours and Loore's. What other people wrote stays.")
     }
 
     func testTheNoteSaysWhatElseWent() {

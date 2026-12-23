@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.loore.core.model.AncestorNode
+import org.loore.core.model.LogCard
+import org.loore.core.model.NodeDetail
 import org.loore.core.model.NodeType
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.TreeNode
@@ -33,6 +36,31 @@ class DeleteWordsTest {
         assertTrue(DeleteWords.othersMayReply(PrivacyLevel.CIRCLES))
         // It was public once, and somebody answered below Loore's reply.
         assertTrue(DeleteWords.othersMayReply(PrivacyLevel.PRIVATE, listOf(loores(listOf(somebody))), me = 1))
+        // Under a private entry a reply of mine is public: others can answer it.
+        val open = TreeNode(id = 3, userId = 1, privacyLevel = PrivacyLevel.PUBLIC)
+        assertTrue(DeleteWords.othersMayReply(PrivacyLevel.PRIVATE, listOf(loores(listOf(open))), me = 1))
+    }
+
+    /** An ancestor comes without its replies; the page holds the ones that lead to the entry it shows. */
+    @Test
+    fun anAncestorIsJudgedByWhatThePageHoldsBelowIt() {
+        val first = AncestorNode(id = 1, userId = 1, privacyLevel = PrivacyLevel.PRIVATE)
+        val loores = AncestorNode(id = 2, nodeType = NodeType.LLM, llmModel = "m", userId = 90, privacyLevel = PrivacyLevel.PRIVATE)
+        val shut = NodeDetail(id = 3, content = "x", ancestors = listOf(first, loores))
+        assertFalse(DeleteWords.othersMayReply(first, shut, me = 1))
+        assertTrue(DeleteWords.othersMayReply(first, shut.copy(privacyLevel = PrivacyLevel.PUBLIC), me = 1))
+        assertFalse(DeleteWords.othersMayReply(first, null, me = 1))
+    }
+
+    @Test
+    fun theLogKnowsOthersByItsCards() {
+        val own = LogCard(id = 1, privacyLevel = PrivacyLevel.PRIVATE)
+        val pinned = LogCard(id = 5, threadRootId = 1, privacyLevel = PrivacyLevel.PUBLIC)
+        val elsewhere = LogCard(id = 7, privacyLevel = PrivacyLevel.PUBLIC, canRename = false)
+        assertFalse(DeleteWords.othersReadThread(own, listOf(own, elsewhere)))
+        assertTrue(DeleteWords.othersReadThread(own, listOf(own, pinned)))
+        assertEquals("This reply and everything below it is deleted, yours and Loore's. What other people wrote stays.",
+            DeleteWords.PINNED_BODY)
     }
 
     @Test

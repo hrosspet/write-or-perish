@@ -1062,7 +1062,7 @@ class ThreadModel(
     fun target(n: AncestorNode) = NodeTarget(
         n.id, n.content ?: "", n.privacyLevel, n.aiUsage, n.childCount, n.childCount > 0, false,
         n.systemPrompt.hasPromptArtifact, n.trainRefused, isReply = n.nodeType == NodeType.LLM || n.llmModel != null,
-        othersReply = DeleteWords.othersMayReply(n.privacyLevel),
+        othersReply = DeleteWords.othersMayReply(n, node, app.user.value?.id),
     )
 
     fun target(n: TreeNode) = NodeTarget(

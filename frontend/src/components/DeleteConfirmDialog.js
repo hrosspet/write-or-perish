@@ -69,6 +69,8 @@ const buttonBaseStyle = {
  *     "this + the replies below it".
  *   - "thread": always-with-descendants, single Delete button. Used
  *     by the Log card kebab.
+ *   - "pinned": a reply pinned in somebody else's thread, from its Log
+ *     card: the reply and what stands below it, not the thread.
  *   - "reference": a saved reference (#232) — not a node, nothing
  *     nests under it. Single Delete button.
  *   - "artifact": a custom artifact (#603) with all its versions;
@@ -215,9 +217,15 @@ function DeleteConfirmDialog({
         </button>
       </>
     );
-  } else if (mode === "thread") {
-    title = "Delete the whole thread?";
-    body = (
+  } else if (mode === "thread" || mode === "pinned") {
+    const pinned = mode === "pinned";
+    title = pinned ? "Delete this reply?" : "Delete the whole thread?";
+    body = pinned ? (
+      <>
+        This reply and everything below it is deleted, yours and Loore's.
+        What other people wrote stays.
+      </>
+    ) : (
       <>
         Everything you wrote in it is deleted, and so are Loore's replies.
         {othersReply && " What other people wrote stays, and above it your entries show as deleted."}
@@ -229,7 +237,7 @@ function DeleteConfirmDialog({
           onClick={() => onConfirm({ withDescendants: true })}
           style={{ ...buttonBaseStyle, color: "var(--accent)" }}
         >
-          Delete thread
+          {pinned ? "Delete" : "Delete thread"}
         </button>
         <button
           onClick={onClose}

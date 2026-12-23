@@ -1,5 +1,8 @@
 package org.loore.core.feature
 
+import org.loore.core.model.AncestorNode
+import org.loore.core.model.LogCard
+import org.loore.core.model.NodeDetail
 import org.loore.core.model.NodeType
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.model.TreeNode
@@ -16,6 +19,10 @@ object DeleteWords {
     const val WITH_REPLIES = "Delete it and the replies below it"
     const val THREAD_TITLE = "Delete the whole thread?"
     const val THREAD_DELETED = "Thread deleted."
+
+    /** A reply pinned in somebody else's thread, from its Log card: the reply and what is below it, not the thread. */
+    const val PINNED_BODY =
+        "This reply and everything below it is deleted, yours and Loore's. What other people wrote stays."
     private const val YOURS_AND_LOORES = "Yours and Loore's."
 
     fun thing(isReply: Boolean) = if (isReply) "reply" else "entry"
@@ -59,13 +66,37 @@ object DeleteWords {
 
     /**
      * Whether other people's replies can stand under an entry: others can read
-     * it, or one of the replies on the page is somebody else's.
+     * it, or one of the replies below it on the page, or one of these is
+     * somebody else's.
      */
     fun othersMayReply(privacy: PrivacyLevel?, replies: List<TreeNode> = emptyList(), me: Int? = null): Boolean =
         (privacy != null && privacy != PrivacyLevel.PRIVATE) || replies.any { reply ->
-            val isLoores = reply.nodeType == NodeType.LLM || reply.llmModel != null
-            val writer = reply.userId
-            (!reply.inaccessible && !isLoores && me != null && writer != null && writer != me) ||
-                othersMayReply(null, reply.children, me)
+            (!reply.inaccessible && isSomebodyElses(reply.userId, reply.nodeType, reply.llmModel, me)) ||
+                othersMayReply(reply.privacyLevel, reply.children, me)
         }
+
+    /**
+     * The same for an ancestor of the entry the page shows: it comes without its
+     * replies, and the page holds the ones that lead here.
+     */
+    fun othersMayReply(ancestor: AncestorNode, page: NodeDetail?, me: Int?): Boolean {
+        if (othersMayReply(ancestor.privacyLevel)) return true
+        val at = page?.ancestors?.indexOfFirst { it.id == ancestor.id } ?: -1
+        if (page == null || at < 0) return false
+        return page.ancestors.drop(at + 1).any {
+            othersMayReply(it.privacyLevel) || isSomebodyElses(it.userId, it.nodeType, it.llmModel, me)
+        } || isSomebodyElses(page.user?.id, page.nodeType, page.llmModel, me) ||
+            othersMayReply(page.privacyLevel, page.children, me)
+    }
+
+    private fun isSomebodyElses(writer: Int?, type: NodeType, model: String?, me: Int?) =
+        type != NodeType.LLM && model == null && me != null && writer != null && writer != me
+
+    /**
+     * Whether "What other people wrote stays" is said for a Log card's thread:
+     * a card of it is one that others read. A card without a level shows
+     * somebody else's reply; a public reply without a card is not known here.
+     */
+    fun othersReadThread(card: LogCard, cards: List<LogCard>): Boolean =
+        (cards + card).any { it.threadRootId == card.threadRootId && it.privacyLevel != PrivacyLevel.PRIVATE }
 }

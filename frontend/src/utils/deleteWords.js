@@ -7,16 +7,19 @@ export const isLooreReply = (n) => !!n && (n.node_type === 'llm' || !!n.llm_mode
 
 const personsOf = (n) => (isLooreReply(n) ? null : n.user_id ?? n.user?.id ?? null);
 
+const othersRead = (n) => (n.privacy_level || 'private') !== 'private';
+
 // Whether other people's replies can stand under *n*: others can read it, or
-// one of the replies this page holds is somebody else's.
-export function othersMayReply(n, user) {
+// one of the replies below it that this page holds, or one of these is
+// somebody else's. *below*: what the page holds of them besides n.children.
+export function othersMayReply(n, user, below = []) {
   if (!n) return false;
-  if ((n.privacy_level || 'private') !== 'private') return true;
-  const theirs = (kids) => (kids || []).some((c) => {
+  const theirs = (replies) => (replies || []).some((c) => {
     const writer = c.inaccessible ? null : personsOf(c);
-    return (writer !== null && !!user && writer !== user.id) || theirs(c.children);
+    return othersRead(c) || (writer !== null && !!user && writer !== user.id)
+      || theirs(c.children);
   });
-  return theirs(n.children);
+  return othersRead(n) || theirs(below) || theirs(n.children);
 }
 
 // "Deleted, with 3 replies and Loore's instructions for the session."
