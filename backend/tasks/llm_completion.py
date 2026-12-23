@@ -2755,7 +2755,9 @@ def _redact_tool_input(inp):
 
 def _written_from(licence, llm_node, node_chain, previous=None):
     """X_API_INPUT when a tool write of this turn is written from X API
-    posts (#689), else None: what the turn's payload took in (*licence*,
+    posts (#689), else None (an errand's pages mark entries only, not what
+    the person had written into a list or memory, as a glean's tweets
+    don't: Peter, 2026-09-29): what the turn's payload took in (*licence*,
     None when the call runs later, on approval), what the reply that made
     the call was marked with when it was finalized, the chain's own, and
     the version the write replaces (update_artifact rewrites the whole
@@ -6833,13 +6835,14 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 posts (or text written from them) may repeat their words,
                 so it carries the mark (Node.unlicensed_input), is stored
                 at Chat at most, and every later licence decision reads
-                it as Chat; Train is never offered for it. Set on each
-                node as it is finalized, from the licence as it then is.
+                it as Chat; Train is never offered for it. The same for a
+                payload that held an errand's pages (WEB_INPUT). Set on
+                each node as it is finalized, from the licence as it then is.
                 Other people's saved writing marks nothing (Peter,
                 2026-09-29)."""
                 kind = licence.unlicensed_input
                 target.unlicensed_input = kind
-                if kind == X_API_INPUT:
+                if kind:
                     target.ai_usage = chat_at_most(target.ai_usage)
 
             def _finalize(target_node, resp):

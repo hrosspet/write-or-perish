@@ -10,7 +10,7 @@ them — the same promise soft_delete_node makes.
 from backend.models import Node
 from backend.utils.ca_feed import is_feed_node
 from backend.utils.encryption import prefetch_deks
-from backend.utils.privacy import can_user_edit_node, train_refused
+from backend.utils.privacy import can_user_edit_node, never_train
 
 
 def apply_settings_to_descendants(root, user_id, *, privacy_level=None,
@@ -68,10 +68,11 @@ def apply_settings_to_descendants(root, user_id, *, privacy_level=None,
             touched = True
         if ai_usage is not None and n.ai_usage != ai_usage:
             # A read's nodes never take 'train' (ca_feed.FEED_AI_USAGE),
-            # nor do entries fetched through the X API (#689): the cascade
+            # nor do entries fetched through the X API (#689) or written
+            # from an errand's pages: the cascade
             # leaves them as they are, like the editor refuses the same
             # change on the node itself.
-            if ai_usage == "train" and train_refused(n):
+            if ai_usage == "train" and never_train(n):
                 if kept_from_train is not None:
                     kept_from_train.append(n)
             elif not (ai_usage == "train" and is_feed_node(n)):

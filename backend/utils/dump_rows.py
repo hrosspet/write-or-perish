@@ -32,9 +32,9 @@ def dt(value):
 
 def mark(row):
     """A dumped row's unlicensed input mark (#689), if it is a known one."""
-    from backend.utils.privacy import X_API_INPUT
+    from backend.utils.privacy import INPUT_MARKS
     value = row.get("unlicensed_input")
-    return value if value == X_API_INPUT else None
+    return value if value in INPUT_MARKS else None
 
 
 def holds_x_api_input(nd):
@@ -168,13 +168,13 @@ def new_node(nd, user_id, author_id, dek=None):
     the caller once every entry has its new id."""
     from backend.models import Node
     from backend.routes.import_data import PROVENANCES
-    from backend.utils.privacy import X_API_INPUT, cap_ai_usage, chat_at_most
+    from backend.utils.privacy import cap_ai_usage, chat_at_most
     # A tweet fetched through the X API, or a reply written from such
     # posts, comes in at Chat at most (#689): no load lifts it to Train,
     # and a reply keeps the mark of what it was written from.
     marked = mark(nd)
     ai_usage = nd.get("ai_usage", "none")
-    ai_usage = (chat_at_most(ai_usage) if marked == X_API_INPUT
+    ai_usage = (chat_at_most(ai_usage) if marked
                 else cap_ai_usage(ai_usage, nd.get("provenance")))
     new = Node(
         user_id=author_id,
