@@ -30,6 +30,8 @@ import {
 import ThreadLengthNotice from "./ThreadLengthNotice";
 import NodeFormModal from "./NodeFormModal";
 import Bubble from "./Bubble";
+import SessionInstructionsLine, { SESSION_INSTRUCTIONS } from "./SessionInstructionsLine";
+import { isChangedInstructions, showsInstructionsAsLine } from "../utils/sessionInstructions";
 import BubbleKebabMenu from "./BubbleKebabMenu";
 import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
@@ -86,7 +88,9 @@ function findInSubtree(node, targetId) {
 }
 
 // Recursive component to render children nodes.
-function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor }) {
+// `asLine(node)`: an entry drawn as one line instead of a card (Loore's
+// instructions for a session, for somebody without craft mode).
+function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, asLine }) {
   return (
     <div>
       {nodes.map((child, index) => {
@@ -97,13 +101,17 @@ function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, pr
         return (
           <div key={child.id}>
             <div style={containerStyle}>
-              <Bubble
-                node={child}
-                onClick={onBubbleClick}
-                leftAlign={true}
-                actions={buildActions ? buildActions(child) : null}
-                privateNote={!!privateNoteFor && privateNoteFor(child, parentPrivacy)}
-              />
+              {asLine && asLine(child) ? (
+                <SessionInstructionsLine node={child} onOpen={onBubbleClick} />
+              ) : (
+                <Bubble
+                  node={child}
+                  onClick={onBubbleClick}
+                  leftAlign={true}
+                  actions={buildActions ? buildActions(child) : null}
+                  privateNote={!!privateNoteFor && privateNoteFor(child, parentPrivacy)}
+                />
+              )}
               {child.children && child.children.length > 0 &&
                 <RenderChildTree
                   nodes={child.children}
@@ -111,6 +119,7 @@ function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, pr
                   buildActions={buildActions}
                   parentPrivacy={child.privacy_level}
                   privateNoteFor={privateNoteFor}
+                  asLine={asLine}
                 />
               }
             </div>
@@ -180,6 +189,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const { user: currentUser, setUser, markHasOwnEntries } = useUser();
   const { addToast } = useToast();
   const craftMode = !!currentUser?.craft_mode;
+  const instructionsAsLine = (n) => showsInstructionsAsLine(n, currentUser);
   // Opened from another node: its data was fetched before this page opened
   // (useNodePrefetch), so the page renders at once instead of loading.
   const [node, setNode] = useState(() => peekPrefetchedNode(id));
@@ -900,6 +910,15 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       performDelete(targetId, withDescendants, false);
       return;
     }
+    // Drawn as one line above the entries, it goes with the last of them,
+    // without a question about a text the person may never have opened:
+    // the version it shows stays under Prompts. The server takes it only
+    // when nothing else is left. One changed for this thread exists here
+    // alone, so it is asked about below.
+    if (instructionsAsLine(threadRoot) && !isChangedInstructions(threadRoot)) {
+      performDelete(targetId, withDescendants, true);
+      return;
+    }
     api
       .get(`/nodes/${targetId}/delete-impact`, { params: { delete_descendants: withDescendants } })
       .then((r) => (r.data && r.data.orphaned_system_prompt_id) || null)
@@ -935,9 +954,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       })
       .then((response) => {
         const data = response.data || {};
-        const n = data.scheduled || 1;
+        // Loore's instructions that went along are named, not counted.
+        const withInstructions = !!data.orphaned_prompt_deleted
+          && instructionsAsLine(threadRoot);
+        const n = Math.max(1, (data.scheduled || 1) - (withInstructions ? 1 : 0));
         addToast(
-          `Deleted ${n} node${n === 1 ? "" : "s"}`,
+          `Deleted ${n} node${n === 1 ? "" : "s"}${
+            withInstructions ? " and Loore's instructions for the session" : ""}`,
           3000,
         );
         // Where to land when nothing of this thread is left to show:
@@ -987,6 +1010,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         const upperBound = focalCascaded ? ancestorIdx : (node.ancestors?.length ?? 0);
         if (node.ancestors) {
           for (let i = upperBound - 1; i >= 0; i -= 1) {
+            // Loore's instructions are no place to land for somebody who
+            // sees them as one line: then the Log (or the Commons).
+            if (instructionsAsLine(node.ancestors[i])) break;
             if (!node.ancestors[i].deleted) {
               navigate(`/node/${node.ancestors[i].id}`);
               return;
@@ -1328,7 +1354,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // Ancestors section rendered as a list of bubbles.
   const ancestorsSection = node.ancestors && node.ancestors.length > 0 && (
     <div style={{ display: "flex", flexDirection: "column", marginBottom: "10px" }}>
-      {node.ancestors.map((ancestor, i) => (
+      {node.ancestors.map((ancestor, i) => (instructionsAsLine(ancestor) ? (
+        <SessionInstructionsLine key={ancestor.id} node={ancestor} onOpen={handleBubbleClick} />
+      ) : (
         <Bubble
           key={ancestor.id}
           node={ancestor}
@@ -1337,7 +1365,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           actions={buildActions(ancestor)}
           privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
         />
-      ))}
+      )))}
     </div>
   );
 
@@ -1828,7 +1856,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             ]}
           />
         )}
-        {node.is_system_prompt && node.prompt_title && (
+        {(instructionsAsLine(node) || (node.is_system_prompt && node.prompt_title)) && (
           <div style={{
             fontFamily: "var(--sans)",
             fontSize: "0.8rem",
@@ -1839,7 +1867,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             alignItems: "center",
             gap: "0.5em",
           }}>
-            <span>{node.prompt_title}{node.prompt_version_number ? ` v${node.prompt_version_number}` : ''}</span>
+            <span>{instructionsAsLine(node) ? SESSION_INSTRUCTIONS
+              : <>{node.prompt_title}{node.prompt_version_number ? ` v${node.prompt_version_number}` : ''}</>}</span>
             {node.context_artifacts?.profile && (
               <span style={{ opacity: 0.7 }}>
                 {'\u00B7'} Profile v{node.context_artifacts.profile.version_number}
@@ -2226,6 +2255,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           privateNoteFor={privateNoteFor}
           onBubbleClick={handleBubbleClick}
           buildActions={buildActions}
+          asLine={instructionsAsLine}
         />
       )}
     </div>
@@ -2369,6 +2399,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         listedIn={
           threadRoot.privacy_level === "public" ? "your public page" : "your Log"
         }
+        promptName={instructionsAsLine(threadRoot) ? "Loore's instructions" : "system prompt"}
         onClose={() => setPendingPromptDelete(null)}
         onConfirm={handleConfirmPromptDelete}
       />
