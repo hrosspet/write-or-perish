@@ -25,7 +25,7 @@ test('names and contact in the text are said, and nothing when there is nothing 
     'Frank may be named in the text now.']);
   expect(namesSentences(['Frank'], { names: [], maybe: [], contact: false, marked: true }).map((s) => s.text)).toEqual([
     'These entries name Frank. Loore looked for the name in the text and did not find it.',
-    'Part of what is marked in your entries stands in the text now.']);
+    'Part of what is marked in your entries stands in the text.']);
 });
 
 test('words are counted where no space stands between them', () => {

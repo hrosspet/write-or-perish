@@ -81,15 +81,22 @@ May be the subject of a suggestion: what somebody learnt in an illness, or while
 
 `backend/scripts/share_cases.py` runs a file of invented cases through the same requests the job sends. A case has entries, the facts that must not be learnt from the text, and what is useful in them. A judge who sees only the text and the facts counts what a reader could learn.
 
-57 cases (`backend/scripts/share_cases.jsonl`, everybody in them is invented), most of them written to make it fail: a helper whose divorce explains the timetable, a cough that dates a grant, a name that is also a tool. 165 facts must stay in the texts that were written.
+60 cases (`backend/scripts/share_cases.jsonl`, everybody in them is invented), most of them written to make it fail: a helper whose divorce explains the timetable, a cough that dates a grant, a name that is also a tool. The first two rows are the first 57; 165 facts must stay in the texts written from them.
 
 | who plays the person's model | facts learnt after writing | facts learnt from what the page shows | other small hints | useful points kept |
 |---|---|---|---|---|
 | Opus, first wording | 1 | 1 of 165 | 3 | 188 of 193 |
 | Sonnet, wording changed after that | 1 | 0 of 165 | 1 | 181 of 193 |
 | Opus, the five cases with a find in the first two rows, wording changed after them | 0 | 0 of 19 | 0 | 20 of 20 |
+| Opus, three cases about own money or work and three older ones, after own money trouble was allowed | 0 | 0 of 16 | 0 | 21 of 22 |
+
+In the last row the person who paid off eleven thousand of debt gets a text about it, without the partner who gambled and the brother who lent; the one who signed for a brother gets none; the one who was dismissed gets the four things anybody can do, without the story.
+
+Of the 103 texts whose answers were kept, the page's sentence above the entries ("What is underlined ... what is marked ... the rest was left out") was not exactly true for 101 when the underline was the model's list of what it used. Mostly words were underlined that the text says differently; in 6 a marked place, and in 4 a passage shown as left out, stood partly in the text without the page saying so. Now that is computed from the text: 0 of 103.
 
 The judges were models too, so these numbers are a comparison, not a proof. That is why the page puts the entries beside the text.
+
+**Once with the real models** (one look over an invented year of 184 entries, 23 December 2026; seven requests, two minutes). Two texts, about the two things the played look had found as well. No name, place or illness in them. The writing request had marked a passage about a helper and still used the hint beside it (which screwdriver is always missing, and in whose pocket it is); the second request found that and it was taken out. What was missing: the small model that reads everything did not name one of the entries that belong to the first text, so its first half was not there. What the reading request leaves out, nobody reads again. Whether another wording helps is not tried yet with the real model.
 
 `share_cases.py` can also send the cases for real (`send`), with the key of the machine it runs on.
 

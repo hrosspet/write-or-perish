@@ -238,7 +238,7 @@ test('a change is saved while it is written, and a name in it is said', async ()
 });
 
 test('the entries beside it follow the change: what stands in the text now, also inside a mark', async () => {
-  const said = 'Part of what is marked in your entries stands in the text now.';
+  const said = 'Part of what is marked in your entries stands in the text.';
   answers['put /share-suggestions/7/text'] = ({ text }) => ({
     title: 'x', look_over: { names: [], maybe: ['Frank'], contact: false, marked: text.includes('shouting') },
     sources: [{

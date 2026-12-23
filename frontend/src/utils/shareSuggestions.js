@@ -110,7 +110,7 @@ export function namesSentences(names, lookOver) {
     });
   }
   if (lookOver?.marked) {
-    out.push({ warn: true, text: 'Part of what is marked in your entries stands in the text now.' });
+    out.push({ warn: true, text: 'Part of what is marked in your entries stands in the text.' });
   }
   if (lookOver?.contact) {
     out.push({ warn: true, text: 'The text has a telephone number, an address or a private link in it now.' });
