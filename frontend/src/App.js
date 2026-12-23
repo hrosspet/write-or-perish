@@ -23,6 +23,7 @@ import NodeDetailWrapper from "./components/NodeDetailWrapper";
 import EndedReflectionRoute from "./components/EndedReflectionRoute";
 import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
+import useStartAtTop from "./hooks/useStartAtTop";
 import LoginPage from "./components/LoginPage";
 import ProtectedRoute from "./components/ProtectedRoute";
 import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./components/PendingDestination";
@@ -197,6 +198,8 @@ function App() {
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
   useRememberArrival();
+  // A page opened by a link or from the menu begins at its top (#978).
+  useStartAtTop(!!user);
   // A thread opened from a modal (a new entry, a search result): the modal
   // closes, and the thread opens once its node is in, with a spinner over
   // the current page meanwhile; moving elsewhere first drops it.

@@ -24,6 +24,9 @@ from celery.utils.log import get_task_logger
 
 from backend.celery_app import celery, flask_app
 from backend.utils.heavy_slot import HeavyTask
+from backend.utils.prefill_runs import (
+    PREFILL_V1_CONTINUE_COUNTDOWN, PREFILL_V1_MAX_CONTINUATIONS,
+    PrefillContinues)
 
 logger = get_task_logger(__name__)
 
@@ -550,23 +553,8 @@ def _prefill_export_then_newer(user, account, options, state, seed_now,
 # (~360k tweets, the largest account in the archive), and leaves the import
 # of the rows 25 min before the 55-min soft time limit.
 PREFILL_V1_RUN_SECONDS = 30 * 60
-# Follow-up runs one pre-fill may take; past them it fails with a message
-# saying that running it again continues where it stopped. Heuristic: 8
-# runs of 30 min hold any account read at one request every 2 s.
-PREFILL_V1_MAX_CONTINUATIONS = 8
-PREFILL_V1_CONTINUE_COUNTDOWN = 5  # seconds, as the chat import's resume
 # A stash nobody resumed for this long is deleted by the next pre-fill.
 PREFILL_STASH_MAX_AGE_SECONDS = 7 * 24 * 3600
-
-
-class PrefillContinues(Exception):
-    """The pre-fill's API v1 read used its run's time; the stash holds what
-    it read and the next run continues from the cursor."""
-
-    def __init__(self, fetched, requests=None):
-        super().__init__(f"{fetched} tweets read so far; continuing")
-        self.fetched = fetched
-        self.requests = requests
 
 
 def _continue_prefill(task, user_id, handle, stop):

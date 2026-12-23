@@ -7,6 +7,12 @@ import { onPageReturn } from '../utils/pageReturn';
 // starts over at reconnectDelay.
 export const RECONNECT_MAX_DELAY_MS = 60000;
 
+// The events after which the server closes the stream (backend/routes/
+// sse.py): the browser then reports an `error`, as it does for a connection
+// that failed, though nothing went wrong. The server's own `error` event is
+// not one of them: something did fail there.
+const LAST_EVENTS = ['all_complete', 'done', 'session_taken_over', 'close'];
+
 /** The wait before the next try after `failures` refusals in a row. */
 export function reconnectWait(reconnectDelay, failures) {
   return Math.min(reconnectDelay * 2 ** Math.max(failures - 1, 0),
@@ -76,6 +82,14 @@ export function useSSE(url, options = {}) {
       const eventSource = new EventSource(url, { withCredentials: true });
       eventSourceRef.current = eventSource;
 
+      // The server has sent the stream's last event: the next `error` is its
+      // end. Only the next one: a stream still wanted is asked for again by
+      // the browser, and that may fail.
+      let ending = false;
+      LAST_EVENTS.forEach((eventType) => {
+        eventSource.addEventListener(eventType, () => { ending = true; });
+      });
+
       eventSource.onopen = () => {
         failuresRef.current = 0;
         setIsConnected(true);
@@ -83,7 +97,8 @@ export function useSSE(url, options = {}) {
       };
 
       eventSource.onerror = (e) => {
-        console.error('SSE connection error:', e);
+        if (!ending) console.error('SSE connection error:', e);
+        ending = false;
         setIsConnected(false);
 
         // EventSource will automatically try to reconnect for transient errors
@@ -120,9 +135,12 @@ export function useSSE(url, options = {}) {
       Object.entries(eventHandlers).forEach(([eventType, handler]) => {
         eventSource.addEventListener(eventType, (e) => {
           try {
-            // Skip if data is undefined or empty (can happen on connection errors)
+            // Without data an `error` is the browser's own, about the
+            // connection: onerror above has it.
             if (!e.data) {
-              console.warn(`SSE event ${eventType} received with no data`);
+              if (eventType !== 'error') {
+                console.warn(`SSE event ${eventType} received with no data`);
+              }
               return;
             }
             const data = JSON.parse(e.data);
