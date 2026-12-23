@@ -1149,9 +1149,13 @@ class Errand(db.Model):
             return [] if column == "trail" else {}
         return json.loads(decrypt_content(stored))
 
-    def write(self, column, value):
-        setattr(self, column, None if value is None else encrypt_content(
-            json.dumps(value, ensure_ascii=False)))
+    @staticmethod
+    def seal(value):
+        """*value* as a text column holds it: JSON, encrypted. This and
+        ``read`` ask the key service, so both happen before the row is
+        locked, never while it is."""
+        return None if value is None else encrypt_content(
+            json.dumps(value, ensure_ascii=False))
 
 
 class Node(db.Model):

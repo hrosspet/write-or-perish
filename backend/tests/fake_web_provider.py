@@ -9,7 +9,8 @@ A play is a list of steps, the same for both providers:
 
 "pause" ends an Anthropic answer that wants to be asked to go on, "break"
 closes the connection in the middle, "cut" and "refuse" end at the output
-limit and with a refusal; without one of them the answer ends as usual.
+limit and with a refusal, ("fail", code) with an error of OpenAI's; without
+one of them the answer ends as usual.
 
 ``FakeProvider(plays).start()`` gives a server; every request's path,
 headers and body are in ``requests``. ``plays``: a list used up in order, or
@@ -249,6 +250,11 @@ def _openai(play, body):
             yield float(step[1])
         elif kind == "break":
             yield None
+            return
+        elif kind == "fail":
+            yield event("response.failed", response={
+                **response("failed"), "error": {
+                    "code": step[1], "message": "no"}})
             return
         elif kind in ("say", "refuse"):
             content = ({"type": "output_text", "text": step[1],

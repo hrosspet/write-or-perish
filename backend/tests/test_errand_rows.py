@@ -46,7 +46,7 @@ def thread(real_app, monkeypatch, tmp_path):  # noqa: F811
                         offer_node_id=said.id, state="back",
                         result_node_id=result.id, meaning_node_id=meaning.id)
         for column, value in TEXTS.items():
-            errand.write(column, value)
+            setattr(errand, column, Errand.seal(value))
         _db.session.add(errand)
         _db.session.commit()
         yield {"root": root.id, "said": said.id, "result": result.id,

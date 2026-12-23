@@ -5,6 +5,7 @@ This module holds the errand itself: who may use it, what may be done with
 it in which state, what the page is told, how what it brought back gets into
 the session, and what goes when its entries go. The work is done by
 tasks/errands; every text of it is made in utils/errand_text."""
+import json
 import logging
 import re
 from datetime import datetime
@@ -12,7 +13,8 @@ from datetime import datetime
 from flask import current_app
 
 from backend.extensions import db
-from backend.models import Draft, Errand, Node, User, UserNotification
+from backend.models import (
+    APICostLog, Draft, Errand, Node, User, UserNotification)
 from backend.utils import errand_text as et
 from backend.utils.hidden_rows import including_hidden_rows
 
@@ -55,6 +57,8 @@ FAILURES = {
                 "in a new session.",
     "changed": "The session was being changed while Loore read it.",
     "interrupted": "Something went wrong on Loore's side.",
+    "broken": "The connection broke off.",
+    "error": "The model's provider ended it with an error.",
     "no_search": "The model of this session can't search the web.",
     "gone": "The session was deleted.",
     "off": "Errands are switched off at the moment, so Loore stopped.",
@@ -65,8 +69,8 @@ class Refused(Exception):
     """Something that can't be done with this errand now; ``code`` for the
     page, ``message`` in its words."""
 
-    def __init__(self, code, message=None, status=409):
-        self.code, self.status = code, status
+    def __init__(self, code, message=None, status=409, **more):
+        self.code, self.status, self.more = code, status, more
         self.message = message or FAILURES[code]
         # What a reply's tool call says when it couldn't have the note
         # written (error_privacy.user_written_text).
@@ -94,9 +98,10 @@ def offered_to(user):
             and ai_replies_allowed(user))
 
 
-def refusal(errand, user):
+def refusal(errand, user, cap=True):
     """The code of why no (further) request may be made for *errand* now,
-    or None. Asked at every press and right before every request."""
+    or None. Asked at every press, right before every request and, without
+    the month's allowance (*cap*), every two seconds while one runs."""
     from backend.utils.hidden_rows import account_on_hold
     from backend.utils.llm_nodes import reply_refusal
     from backend.utils.privacy import account_allows_ai
@@ -115,6 +120,8 @@ def refusal(errand, user):
         return "no_access"
     if reply_refusal(node, user.id, "chat") is not None:
         return "entry_off"
+    if not cap:
+        return None
     refresh_user_cap(user.id, current_app.config)
     if user_is_capped(user.id):
         return "capped"
@@ -141,6 +148,25 @@ def locked(errand_id, state="away"):
     errand = _query(errand_id).with_for_update().populate_existing(
         ).one_or_none()
     return errand if errand is not None and errand.state == state else None
+
+
+def _with_note(errand, states, make):
+    """The errand's row, locked, in one of *states*, with the note that
+    *make* made of the one before. The lock is held for a comparison and a
+    write only: a note is read and encrypted by the key service before, and
+    once more when somebody else changed it in between."""
+    for _ in range(3):
+        row = _query(errand.id).populate_existing().one_or_none()
+        if row is None or row.state not in states:
+            raise _wrong_state()
+        before = row.note
+        note = Errand.seal(make(row.read("note")))
+        row = _hold(errand, *states)
+        if row.note == before:
+            row.note = note
+            return row
+        db.session.rollback()
+    raise _wrong_state()
 
 
 def own(user, errand_id):
@@ -180,21 +206,18 @@ def offer_line(node):
 
 
 def _model_for(errand, user):
-    """The model a reply in this session would run on. An errand never
-    leaves it for another one."""
+    """Whether the errand may go on now (Refused when not), and the model a
+    reply in this session would run on. An errand never leaves it for
+    another one."""
     from backend.utils.llm_nodes import resolve_chat_model
     from backend.utils.web_requests import can_search
+    code = refusal(errand, user)
+    if code is not None:
+        raise Refused(code)
     model_id = resolve_chat_model(_alive(errand.node_id), user)[0]
     if not can_search(model_id):
         raise Refused("no_search")
     return model_id
-
-
-def _check(errand, user):
-    code = refusal(errand, user)
-    if code is not None:
-        raise Refused(code)
-    errand.model_id = _model_for(errand, user)
 
 
 def of_offer(node_id):
@@ -209,13 +232,12 @@ def write(user, offer_node, said_in=None):
     in *said_in* (the reply that heard the yes; the offer's own unless
     given). A second press finds the first one's errand."""
     from backend.utils.node_deletion import lock_node
-    from backend.utils.tool_meta import update_tool_meta
     offer_id, before = offer_node.id, of_offer(offer_node.id)
     if before is not None:
         return before
     errand = Errand(user_id=user.id, offer_node_id=offer_id,
                     node_id=(said_in or offer_node).id, state="writing")
-    _check(errand, user)
+    errand.model_id = _model_for(errand, user)
     # Under the entry's lock from here on: of two presses one writes.
     offer_node = lock_node(offer_id)
     if offer_node is None or offer_node.deleted_at is not None:
@@ -224,13 +246,40 @@ def write(user, offer_node, said_in=None):
     if before is not None:
         return before
     db.session.add(errand)
-    db.session.flush()
     _drop_pending(offer_id)
-    update_tool_meta(offer_node, OFFER_TOOL, {
-        "apply_status": "completed", "errand_id": errand.id})
     db.session.commit()
+    _mark_offer(offer_id, apply_status="completed", errand_id=errand.id)
     dispatch(errand)
     return errand
+
+
+def _mark_offer(offer_id, was=None, **updates):
+    """Write into the offer's record what became of it, when the record
+    says *was* (the errand's id) until now. No lock: the record is written
+    only if it is still the one that was read. The entry keeps its time:
+    nobody edited it, and the time stands in what a model reads of it."""
+    from backend.utils import tool_record
+    for _ in range(3):
+        node = _alive(offer_id)
+        before = node.tool_calls_meta_stored if node is not None else None
+        if not before:
+            return
+        meta = json.loads(node.tool_calls_meta)
+        entry = next((e for e in meta if e.get("name") == OFFER_TOOL), None)
+        if entry is None or (was is not None
+                             and entry.get("errand_id") != was):
+            return
+        entry.update(updates)
+        done = Node.query.filter(
+            Node.id == offer_id,
+            Node.tool_calls_meta_stored == before).update({
+                Node.tool_calls_meta_stored: tool_record.store(
+                    json.dumps(meta), near=(node.content, before)),
+                Node.updated_at: Node.updated_at},
+            synchronize_session=False)
+        db.session.commit()
+        if done:
+            return
 
 
 def write_after_yes(user_id, node_chain, said_in):
@@ -247,10 +296,10 @@ def write_after_yes(user_id, node_chain, said_in):
 
 def set_aside(offer_node):
     """"Not now": the card goes, the sentence stays in the reply."""
-    from backend.utils.tool_meta import update_tool_meta
-    _drop_pending(offer_node.id)
-    update_tool_meta(offer_node, OFFER_TOOL, {"apply_status": "dismissed"})
+    offer_id = offer_node.id
+    _drop_pending(offer_id)
     db.session.commit()
+    _mark_offer(offer_id, apply_status="dismissed")
 
 
 def _drop_pending(node_id):
@@ -261,8 +310,9 @@ def write_again(user, errand):
     """"Try again" after the note couldn't be written."""
     if errand.sent_at is not None:
         raise _wrong_state()
-    _check(errand, user)
+    model_id = _model_for(errand, user)
     errand = _hold(errand, "failed")
+    errand.model_id = model_id
     errand.state, errand.error, errand.tries = "writing", None, 0
     _touch(errand)
     db.session.commit()
@@ -272,16 +322,17 @@ def write_again(user, errand):
 def answer(user, errand, answers):
     """The person's answers to Loore's questions; the note is written with
     them. An empty one means: go without it."""
-    _check(errand, user)
-    errand = _hold(errand, "questions")
-    note = errand.read("note")
+    model_id = _model_for(errand, user)
     texts = [str(a or "").strip()[:MAX_ANSWER_CHARS]
              for a in (answers if isinstance(answers, list) else [])]
-    texts += [""] * len(note["questions"])
-    note["questions"] = [{**q, "a": a} for q, a in
-                         zip(note["questions"], texts)]
-    errand.write("note", note)
-    errand.state, errand.tries = "writing", 0
+
+    def answered(note):
+        questions = note.get("questions") or []
+        given = texts + [""] * len(questions)
+        return {**note, "questions": [{**q, "a": a} for q, a in
+                                      zip(questions, given)]}
+    errand = _with_note(errand, ("questions",), answered)
+    errand.state, errand.tries, errand.model_id = "writing", 0, model_id
     _touch(errand)
     db.session.commit()
     dispatch(errand)
@@ -289,18 +340,24 @@ def answer(user, errand, answers):
 
 def edit(errand, text=None, hers=None):
     """What the person changed in the note, before it goes."""
-    errand = _hold(errand, "note")
-    note = errand.read("note")
+    changed = {}
     if text is not None:
-        note["text"] = _note_text(text)
+        changed["text"] = _note_text(text)
     if hers is not None:
-        note["hers"] = str(hers).strip()[:MAX_ANSWER_CHARS]
-    errand.write("note", note)
+        changed["hers"] = et.seen_text(str(hers))[:MAX_ANSWER_CHARS]
+
+    def edited(note):
+        # From here on nothing but the person writes it (``again``).
+        same = all((note.get(k) or "") == v for k, v in changed.items())
+        return {**note, **changed,
+                "edited": bool(note.get("edited")) or not same}
+    _with_note(errand, ("note",), edited)
     db.session.commit()
 
 
 def _note_text(text):
-    text = str(text).replace("\r\n", "\n").strip()
+    """What the person wrote as it is kept and sent: what they can see."""
+    text = et.seen_text(str(text))
     if len(text) > MAX_NOTE_CHARS:
         raise Refused("note_too_long", "This note is too long to send: it "
                       f"can have {MAX_NOTE_CHARS:,} characters.", 400)
@@ -313,11 +370,10 @@ def send(user, errand, text):
     text = _note_text(text or "")
     if not text:
         raise Refused("empty", "There is nothing in the note yet.", 400)
-    _check(errand, user)
-    errand = _hold(errand, "note")
-    note = errand.read("note")
-    note["text"] = note["sent"] = text
-    errand.write("note", note)
+    model_id = _model_for(errand, user)
+    errand = _with_note(errand, ("note",),
+                        lambda note: {**note, "text": text, "sent": text})
+    errand.model_id = model_id
     errand.state, errand.step = "away", "searching"
     errand.error, errand.tries, errand.requests = None, 0, 0
     errand.searches = errand.pages = errand.cost_microdollars = 0
@@ -346,24 +402,42 @@ def stop(errand):
 def again(errand, missing):
     """"Send it again": a new note with the old text and what the person
     says was missing, to be read and sent like the first. One that waits
-    unsent is written anew."""
-    errand = _hold(errand, "back", "stopped", "failed")
-    if errand.sent_at is None:
-        raise _wrong_state()
-    old = errand.read("note")
-    waiting = Errand.query.filter_by(
-        again_of=errand.id, state="note").first()
-    new = waiting or Errand(
-        user_id=errand.user_id, node_id=errand.node_id, again_of=errand.id,
-        offer_node_id=errand.offer_node_id, model_id=errand.model_id,
-        state="note")
-    text = _note_text(et.with_missing(old.get("sent") or "",
-                                      str(missing or "")))
-    new.write("note", {
-        "text": text, "hers": old.get("hers") or "",
-        "left_out": old.get("left_out") or [],
+    unsent is written anew, but never over what the person changed in it:
+    then this is refused, and the page shows that one."""
+    errand_id, old = errand.id, errand.read("note")
+    note = Errand.seal({
+        "text": _note_text(et.with_missing(old.get("sent") or "",
+                                           str(missing or ""))),
+        "hers": old.get("hers") or "", "left_out": old.get("left_out") or [],
         "intention": old.get("intention") or ""})
-    db.session.add(new)
+
+    def waiting():
+        return Errand.query.filter_by(
+            again_of=errand_id, state="note").populate_existing().first()
+    for _ in range(3):
+        new = waiting()
+        before = new.note if new is not None else None
+        if new is not None and new.read("note").get("edited"):
+            raise Refused(
+                "newer", "You have changed the new note already, so Loore "
+                "left it as it is.", errand_id=new.id)
+        # Under the old errand's lock: of two presses one makes the row.
+        row = _hold(errand, "back", "stopped", "failed")
+        if row.sent_at is None:
+            raise _wrong_state()
+        new = waiting()
+        if (new.note if new is not None else None) == before:
+            break
+        db.session.rollback()
+    else:
+        raise _wrong_state()
+    if new is None:
+        new = Errand(
+            user_id=row.user_id, node_id=row.node_id, again_of=row.id,
+            offer_node_id=row.offer_node_id, model_id=row.model_id,
+            state="note")
+        db.session.add(new)
+    new.note = note
     db.session.commit()
     return new
 
@@ -379,16 +453,13 @@ def remove(errand):
     """The errand's row with every text in it. What it brought back stays
     in the session: that is an entry, deleted like any other."""
     errand = _hold(errand, *(s for s in Errand.STATES if s != "away"))
-    from backend.utils.tool_meta import get_tool_meta_entry, update_tool_meta
-    offer = _alive(errand.offer_node_id)
-    meta = get_tool_meta_entry(offer, OFFER_TOOL) if offer else None
-    if meta and meta.get("errand_id") == errand.id:
-        update_tool_meta(offer, OFFER_TOOL, {
-            "apply_status": "dismissed", "errand_id": None})
+    errand_id, offer_id = errand.id, errand.offer_node_id
     _line_read(errand)
-    Errand.query.filter_by(again_of=errand.id).update({"again_of": None})
+    Errand.query.filter_by(again_of=errand_id).update({"again_of": None})
     db.session.delete(errand)
     db.session.commit()
+    _mark_offer(offer_id, was=errand_id, apply_status="dismissed",
+                errand_id=None)
 
 
 def _hold(errand, *states):
@@ -408,6 +479,41 @@ def _wrong_state():
 
 def _touch(errand):
     errand.touched_at = datetime.utcnow()
+
+
+# ── What a request costs ────────────────────────────────────────────────
+
+def cost_row(errand, request_type, fields):
+    """The cost row of a request that is about to go out, with an estimate
+    in it (*fields*): nothing that may be paid is ever without a row.
+    ``settle`` corrects it. The caller commits."""
+    log = APICostLog(
+        user_id=errand.user_id, model_id=errand.model_id,
+        request_type=request_type, request_ref=f"errand:{errand.id}",
+        **fields)
+    db.session.add(log)
+    return log
+
+
+def settle(errand_id, log_id, fields):
+    """Put *fields* into the cost row: the provider's numbers, or a better
+    estimate. None: nothing was paid, the row goes. *errand_id*: whose sum
+    against the ceiling changes with it (None: nobody's). The caller
+    commits."""
+    log = db.session.get(APICostLog, log_id)
+    if log is None:         # gone with the account
+        return
+    more = -log.cost_microdollars
+    if fields is None:
+        db.session.delete(log)
+    else:
+        more += fields["cost_microdollars"]
+        for name, value in fields.items():
+            setattr(log, name, value)
+    if errand_id is not None:
+        _query(errand_id).update(
+            {Errand.cost_microdollars: Errand.cost_microdollars + more},
+            synchronize_session=False)
 
 
 # ── What the page is told ───────────────────────────────────────────────
@@ -471,21 +577,17 @@ def meaning_now(errand):
 
 # ── Back in the session ─────────────────────────────────────────────────
 
-def place(errand, user, text, kind):
-    """Write one of the two entries into the session and return it, or None
-    when the entry it goes under was deleted. The errand's row is locked by
-    the caller; nothing is committed here."""
-    import json
+def entry_for(errand, text, kind):
+    """One of the two entries for the session, encrypted and not yet in the
+    database (``place`` puts it there)."""
     from backend.utils.first_reflection import _model_account
-    from backend.utils.node_deletion import lock_node
     from backend.utils.privacy import AIUsage, WEB_INPUT
     from backend.utils.tokens import approximate_token_count
-    parent = lock_node(_under(errand, kind))
-    if parent is None or parent.deleted_at is not None:
-        return None
+    account_id = _model_account(errand.model_id).id
+    db.session.commit()     # the model's account, when this made it
     node = Node(
-        user_id=_model_account(errand.model_id).id, human_owner_id=user.id,
-        parent_id=parent.id, node_type="llm", llm_model=errand.model_id,
+        user_id=account_id, human_owner_id=errand.user_id,
+        node_type="llm", llm_model=errand.model_id,
         llm_task_status="completed", llm_task_progress=100,
         privacy_level="private", ai_usage=AIUsage.CHAT.value,
         # Words from the web: never on the training key (privacy.WEB_INPUT).
@@ -496,9 +598,25 @@ def place(errand, user, text, kind):
             "errand_id": errand.id,
             "part": "result" if kind == RESULT_ENTRY else "meaning"}]))
     node.set_content(text)
+    return node
+
+
+def place(errand_id, node, kind):
+    """Put *node* (from ``entry_for``) into the session. Returns the
+    errand's row, locked, for the caller to write in and commit; None when
+    the errand isn't away any more or the entry it goes under was deleted.
+    Both rows are locked for these writes only."""
+    from backend.utils.node_deletion import lock_node
+    errand = _query(errand_id).one_or_none()
+    parent = lock_node(_under(errand, kind)) if errand is not None else None
+    errand = locked(errand_id) if parent is not None else None
+    if errand is None or parent.deleted_at is not None:
+        db.session.rollback()
+        return None
+    node.parent_id = parent.id
     db.session.add(node)
     db.session.flush()
-    return node
+    return errand
 
 
 def _under(errand, kind):
@@ -566,8 +684,11 @@ def iter_export_part(user):
     """The download's "Errands" part: every note with what was left out of
     it, what was asked and answered, and what it looked for. What came back
     stands in the sessions, as entries."""
-    for number, errand in enumerate(Errand.query.filter_by(
-            user_id=user.id).order_by(Errand.id).all(), 1):
+    # Not one whose entry was deleted: its page is gone too, and the row
+    # goes with the entry when that is removed for good.
+    there = Errand.query.filter_by(user_id=user.id).join(
+        Node, Node.id == Errand.node_id).filter(Node.deleted_at.is_(None))
+    for number, errand in enumerate(there.order_by(Errand.id).all(), 1):
         if number == 1:
             yield ("# Errands\n\nThe notes Loore wrote for your errands. What "
                    "came back stands in the threads above.\n\n")

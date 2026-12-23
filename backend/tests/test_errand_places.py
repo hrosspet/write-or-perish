@@ -41,19 +41,23 @@ def back(ines, offer):  # noqa: F811
     errand = Errand(user_id=ines.id, node_id=offer.id, offer_node_id=offer.id,
                     state="away", step="meaning", model_id="claude-opus-5.6",
                     sent_at=datetime.utcnow())
-    errand.write("note", {"text": SENT, "sent": SENT,
-                          "hers": "Whether you sign.",
-                          "left_out": ["the name of your town"],
-                          "questions": [{"q": "A club?", "a": "No"}]})
-    errand.write("trail", [{"kind": "search", "line": "The rule itself",
-                            "words": "liability volunteers", "url": ""}])
-    errand.write("result", result)
+    errand.note = Errand.seal({
+        "text": SENT, "sent": SENT, "hers": "Whether you sign.",
+        "left_out": ["the name of your town"],
+        "questions": [{"q": "A club?", "a": "No"}]})
+    errand.trail = Errand.seal([{
+        "kind": "search", "line": "The rule itself",
+        "words": "liability volunteers", "url": ""}])
+    errand.result = Errand.seal(result)
     _db.session.add(errand)
-    _db.session.flush()
-    first = errands.place(errand, ines, et.result_entry(result),
-                          errands.RESULT_ENTRY)
+    _db.session.commit()
+    first = errands.entry_for(errand, et.result_entry(result),
+                              errands.RESULT_ENTRY)
+    errands.place(errand.id, first, errands.RESULT_ENTRY)
     errand.result_node_id = first.id
-    second = errands.place(errand, ines, MEANING, errands.MEANING_ENTRY)
+    _db.session.commit()
+    second = errands.entry_for(errand, MEANING, errands.MEANING_ENTRY)
+    errands.place(errand.id, second, errands.MEANING_ENTRY)
     errand.meaning_node_id = second.id
     errands.finish(errand, "back")
     return errand, first, second
@@ -201,7 +205,7 @@ def test_another_persons_download_has_no_errands(app, back):  # noqa: F811
 # ── The routes ──────────────────────────────────────────────────────────
 
 def test_the_way_over_the_routes(app, ines, offer, client, workers,  # noqa
-                                 pages, play):
+                                 pages, play):  # noqa: F811
     fake = play(says(NOTE), ENOUGH, says(RESULT), says(MEANING))
     made = client.post("/api/errands", json={"node_id": offer.id})
     assert made.status_code == 201

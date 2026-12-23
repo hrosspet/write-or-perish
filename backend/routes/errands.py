@@ -18,7 +18,8 @@ errands_bp = Blueprint("errands", __name__)
 @errands_bp.errorhandler(errands.Refused)
 def refused(error):
     db.session.rollback()
-    return jsonify({"error": error.message, "code": error.code}), error.status
+    return jsonify({"error": error.message, "code": error.code,
+                    **error.more}), error.status
 
 
 def _not_found():

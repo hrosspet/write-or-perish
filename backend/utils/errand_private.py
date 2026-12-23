@@ -11,33 +11,44 @@ import logging
 from flask import current_app
 
 from backend.extensions import db
-from backend.models import APICostLog, Node
+from backend.models import Node
+from backend.utils import errands
+from backend.utils import web_requests as wr
 from backend.utils.api_keys import (
     PayloadLicence, chain_inputs, determine_api_key_type,
     get_api_keys_for_usage)
+from backend.utils.privacy import WEB_INPUT
 
 logger = logging.getLogger(__name__)
 
 NOTE_REQUEST, MEANING_REQUEST = "errand_note", "errand_meaning"
+# What *last* may hold beside the session: (its name, its mark for the
+# reply). Neither is an entry, so no entry's setting licenses it for
+# training: it goes out on the chat key.
+ANSWERS = ("the person's answers", None)
+WEB_RESULT = ("the result of an errand", WEB_INPUT)
+# About how much a note or a few paragraphs of Loore's words have, with the
+# model's thinking before them: for the cost row until the provider counts.
+OUTPUT_TOKENS = 1500
 
 
 class NoAnswer(Exception):
     """The request couldn't be made or gave nothing; ``code`` is one of
     utils/errands.FAILURES."""
 
-    def __init__(self, code):
+    def __init__(self, code, paid=False):
         super().__init__(code)
-        self.code = code
+        self.code, self.paid = code, paid
 
 
-def ask(errand, user, last, request_type, may_go_on, web_input=False):
+def ask(errand, user, last, request_type, may_go_on, beside=None):
     """The model's text to *last*, asked under the entry where the errand
     was agreed. *may_go_on* is called right before the request and raises
-    when it may not go out any more. *web_input*: *last* holds an errand's
-    result."""
+    when it may not go out any more. *beside*: what else *last* holds,
+    ANSWERS or WEB_RESULT."""
     from backend.utils.thread_size import thread_length_refusal
     node = db.session.get(Node, errand.node_id)
-    errand_id, user_id, model_id = errand.id, user.id, errand.model_id
+    user_id, model_id = user.id, errand.model_id
     if thread_length_refusal(node, user_id, model_id, user=user) is not None:
         raise NoAnswer("too_long")
     for _ in range(3):
@@ -47,20 +58,29 @@ def ask(errand, user, last, request_type, may_go_on, web_input=False):
             break
     else:
         raise NoAnswer("changed")
-    if web_input:
-        from backend.utils.privacy import WEB_INPUT
-        licence.to_chat("the result of an errand", WEB_INPUT)
+    if beside:
+        licence.to_chat(*beside)
     messages.append({"role": "user", "content": [
         {"type": "text", "text": last}]})
     keys = get_api_keys_for_usage(current_app.config, licence.key_type)
-    # No transaction stays open while the model writes.
-    db.session.commit()
-    answer = _request(model_id, messages, keys, user_id)
+    # Its cost is written down before it goes, as an estimate that stands
+    # when the provider names no number. No transaction stays open while
+    # the model writes.
     from backend.utils.cost import llm_cost_log_fields
-    db.session.add(APICostLog(
-        user_id=user_id, model_id=model_id, request_type=request_type,
-        request_ref=f"errand:{errand_id}",
-        **llm_cost_log_fields(model_id, answer)))
+    log = errands.cost_row(errand, request_type, llm_cost_log_fields(
+        model_id, {"input_tokens": wr.tokens_of(messages),
+                   "output_tokens": OUTPUT_TOKENS}))
+    db.session.flush()
+    log_id = log.id
+    db.session.commit()
+    try:
+        answer = _request(model_id, messages, keys, user_id)
+    except NoAnswer as e:
+        if not e.paid:
+            errands.settle(None, log_id, None)
+            db.session.commit()
+        raise
+    errands.settle(None, log_id, llm_cost_log_fields(model_id, answer))
     db.session.commit()
     return answer.get("content") or ""
 
@@ -79,11 +99,11 @@ def _request(model_id, messages, keys, user_id):
         code = lp.policy_block_code(e)
         if code:
             report_policy_block(user_id, code, model_id, "errand")
-            raise NoAnswer("declined") from None
+            raise NoAnswer("declined", not wr.unpaid(e)) from None
         lp.note_account_failure(e, provider, model=model_id)
         logger.warning("errand: a private request to %s failed: %s",
                        model_id, describe_exception(e))
-        raise NoAnswer("provider") from None
+        raise NoAnswer("provider", not wr.unpaid(e)) from None
 
 
 def _context(node, user):

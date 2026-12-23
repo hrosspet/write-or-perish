@@ -62,8 +62,11 @@ class Answer:
 
     ended: "done"; "paused" (the provider wants to be asked to go on);
     "cut" (at the output limit); "refused"; and for a stream that did not
-    reach its end "broken", "stopped", "late" or "limit" (*on_step* said
-    that this step is one too many), with what came until then.
+    reach its end "broken" (it may be sent again), "stopped", "late" or
+    "limit" (*on_step* said that this step is one too many), with what came
+    until then. "declined" (the provider's content filter), "account" (a
+    key or its credit) and "error" (any other error the provider names) are
+    not sent again.
     """
     ended: str
     blocks: list = field(default_factory=list)
@@ -77,14 +80,17 @@ class Answer:
     # Whether the provider had begun to answer: without that, nothing is
     # paid.
     started: bool = False
-    # As llm_cost_log_fields reads it. ``estimated``: the stream did not
-    # reach the provider's own count.
+    # As llm_cost_log_fields reads it. ``counted``: these are the provider's
+    # numbers at the end; until then only what it named at the beginning.
     usage: dict = field(default_factory=dict)
-    estimated: bool = False
-
-
-class Declined(Exception):
-    """The provider's content filter blocked the request."""
+    counted: bool = False
+    # For the cost of a request without numbers (``expected_fields``): the
+    # tokens that were sent, and the steps taken so far by kind.
+    sent: int = 0
+    called: dict = field(
+        default_factory=lambda: {"search": 0, "page": 0})
+    # For the caller: its steps as the page shows them.
+    trail: list = field(default_factory=list)
 
 
 def can_search(model_id):
@@ -100,13 +106,11 @@ def ask(model_id, system, turns, api_keys, *, user_id, searches, pages,
     """Send one request and collect its stream. *searches* and *pages*: how
     many the model may use (Anthropic counts them over a turn that was
     paused, so they stay the same when it goes on). *on_step* gets each
-    Step and ends the stream by returning True. *deadline*: a
+    Step, with the Answer as far as it has come, and ends the stream by
+    returning True. *deadline*: a
     time.monotonic() value. *no_tools*: the model may only write."""
     cfg = current_app.config["SUPPORTED_MODELS"][model_id]
-    provider = cfg["provider"]
-    from backend.llm_providers import DEFAULT_MAX_OUTPUT_TOKENS
-    max_tokens = min(cfg.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
-                     DEFAULT_MAX_OUTPUT_TOKENS)
+    provider, max_tokens = cfg["provider"], _max_tokens(cfg)
     watch = _Watch(on_step, should_stop, deadline)
     if provider == "anthropic":
         kwargs = anthropic_request(
@@ -120,33 +124,56 @@ def ask(model_id, system, turns, api_keys, *, user_id, searches, pages,
                       watch, user_id)
 
 
+def _max_tokens(cfg):
+    from backend.llm_providers import DEFAULT_MAX_OUTPUT_TOKENS
+    return min(cfg.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
+               DEFAULT_MAX_OUTPUT_TOKENS)
+
+
 def _collected(call, name, cfg, kwargs, api_key, watch, user_id):
     from backend import llm_providers as lp
     from backend.utils import soft_limit
     from backend.utils.refusal_backoff import report_policy_block
-    so_far = Answer(ended="broken")
+    from backend.utils.error_privacy import describe_exception
+    so_far = Answer(ended="broken", sent=tokens_of(
+        [kwargs.get("system") or kwargs.get("instructions"),
+         kwargs.get("messages") or kwargs.get("input")]))
+    watch.answer = so_far
     try:
         return call(kwargs, api_key, watch, so_far)
     except _Stop as stop:
         so_far.ended = stop.why
     except Exception as e:  # noqa: BLE001 - told apart below
         soft_limit.reraise(e)
-        lp.raise_for_account_failure(e, name, cfg["api_model"],
-                                     api_key=api_key)
         code = lp.policy_block_code(e)
-        if code:
+        if lp.note_account_failure(e, name, model=cfg["api_model"],
+                                   api_key=api_key) is not None:
+            so_far.ended = "account"
+        elif code:
             report_policy_block(user_id, code, cfg["api_model"], "errand")
-            raise Declined() from e
-        if not (lp._transient_request_error(e)
+            so_far.ended = "declined"
+        elif (lp._transient_request_error(e)
                 or lp._retryable_stream_error(e)
                 or isinstance(e, _NoEnd)):
+            logger.warning("%s: an errand's stream broke off (%s)", name,
+                           type(e).__name__)
+            so_far.ended = "broken"
+        elif isinstance(e, _providers_errors()):
+            logger.error("%s ended an errand's request: %s", name,
+                         describe_exception(e))
+            so_far.ended = "error"
+        else:
             raise
-        logger.warning("%s: an errand's stream broke off (%s)", name,
-                       type(e).__name__)
-        so_far.ended = "broken"
-    if so_far.started:
-        _estimate(so_far, kwargs)
     return so_far
+
+
+def _providers_errors():
+    import anthropic
+    import httpx
+    import openai
+    from backend.llm_providers import OpenAIStreamError
+    return (anthropic.AnthropicError, openai.OpenAIError, OpenAIStreamError,
+            httpx.HTTPError)
 
 
 class _Stop(Exception):
@@ -163,13 +190,15 @@ class _Watch:
     """Asked at every event of a stream."""
 
     def __init__(self, on_step, should_stop, deadline):
-        self._on_step = on_step or (lambda step: None)
+        self._on_step = on_step or (lambda step, answer: None)
+        self.answer = None
         self.should_stop = should_stop or (lambda: False)
         self.deadline = deadline
         self.asked_at = time.monotonic()
 
     def step(self, step):
-        if self._on_step(step):
+        self.answer.called[step.kind] += 1
+        if self._on_step(step, self.answer):
             raise _Stop("limit")
 
     def look(self):
@@ -267,6 +296,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
         "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
         "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
     }
+    so_far.counted = True
     used = getattr(usage, "server_tool_use", None)
     billed = getattr(used, "web_search_requests", None)
     if billed is not None:
@@ -420,6 +450,7 @@ def _openai(kwargs, api_key, watch, so_far):
         "cache_write_subset_tokens": getattr(
             details, "cache_write_tokens", 0) or 0,
     }
+    so_far.counted = True
     so_far.ended = ("refused" if refused
                     else "cut" if final.status == "incomplete" else "done")
     return so_far
@@ -459,38 +490,80 @@ def _openai_step(item, line, answer):
 
 # ── The cost ────────────────────────────────────────────────────────────
 
-# About how many characters one token has, for a stream that ended before
-# the provider counted. The real count of a request that ended is never
-# replaced by this.
-CHARS_PER_TOKEN = 4
+# For a request whose numbers the provider hasn't named: it is paid for all
+# the same. Careful guesses, so that it is rather too much than too little.
+# A search or page brings this many tokens. Measured 2026-12-23: at Anthropic
+# about 12,000 for a search and 4,000 for a page, and every later step reads
+# all of it again, from the cache; at OpenAI 4,600 to 6,400, counted once:
+# its own steps in between are not billed again.
+CALL_TOKENS = {"anthropic": 12_000, "openai": 7_000}
+# OpenAI's web search describes itself to the model at this length.
+SEARCH_TOKENS = 4_000
+CALL_OUTPUT_TOKENS = 200
+RESULT_OUTPUT_TOKENS = 8_000
+CHARS_PER_TOKEN = 3
 
 
-def _estimate(answer, kwargs):
-    """Tokens of a request that was cut off: it is paid for all the same.
-    What was sent, what the tools brought and what the model wrote until
-    then; the provider names no number."""
-    sent = answer.usage.get("input_tokens")
-    if not sent:
-        sent = len(json.dumps(
-            [kwargs.get("system") or kwargs.get("instructions"),
-             kwargs.get("messages") or kwargs.get("input")],
-            ensure_ascii=False)) // CHARS_PER_TOKEN
-    brought = written = 0
-    for block in answer.blocks:
-        size = len(json.dumps(block, ensure_ascii=False)) // CHARS_PER_TOKEN
-        if str(block.get("type", "")).endswith("_tool_result"):
-            brought += size
-        else:
-            written += size
-    answer.usage = {**answer.usage, "input_tokens": sent + brought,
-                    "output_tokens": written}
-    answer.estimated = True
+def tokens_of(value):
+    """About how many tokens *value* has."""
+    text = value if isinstance(value, str) else json.dumps(
+        value, ensure_ascii=False)
+    return len(text) // CHARS_PER_TOKEN
 
 
 def cost_fields(model_id, answer):
-    """The columns of the errand's cost row (APICostLog): the tokens as for
-    every other request, and the fee of its searches."""
+    """The columns of the errand's cost row (APICostLog) by the provider's
+    numbers: the tokens as for every other request, and the fee of its
+    searches."""
+    return _fields(model_id, answer.usage, answer.searches)
+
+
+def expected_fields(model_id, answer, ahead, writes):
+    """The same for a request without numbers, by the steps it has taken
+    and *ahead* more. *writes*: the result comes in it too."""
+    provider = current_app.config["SUPPORTED_MODELS"][model_id]["provider"]
+    calls, brings = sum(answer.called.values()) + ahead, CALL_TOKENS[provider]
+    begun = answer.usage
+    sent = answer.sent + (0 if provider == "anthropic" else SEARCH_TOKENS)
+    read = begun.get("cache_read_input_tokens") or 0
+    new = ((begun.get("input_tokens") or 0)
+           + (begun.get("cache_creation_input_tokens") or 0)) or sent
+    again = sum(read + new + call * brings for call in range(calls))
+    new += calls * brings
+    said = tokens_of("".join(b.get("text") or "" for b in answer.blocks))
+    output = (max(said, RESULT_OUTPUT_TOKENS if writes else 0)
+              + calls * CALL_OUTPUT_TOKENS)
+    usage = {"output_tokens": output, **(
+        {"cache_read_input_tokens": read + again,
+         "cache_creation_input_tokens": new}
+        if provider == "anthropic" else
+        {"input_tokens": new, "cache_write_subset_tokens": sent})}
+    return _fields(model_id, usage, answer.called["search"] + ahead)
+
+
+def dearest(model_id, sent, calls):
+    """The most that one OpenAI request with *calls* searches and pages may
+    cost, in microdollars: every one of them a search, long pages, and
+    output up to the request's limit."""
+    new = sent + SEARCH_TOKENS
+    return _fields(model_id, {
+        "input_tokens": new + calls * CALL_TOKENS["openai"],
+        "cache_write_subset_tokens": new, "output_tokens": _max_tokens(
+            current_app.config["SUPPORTED_MODELS"][model_id])},
+        calls)["cost_microdollars"]
+
+
+def unpaid(exc):
+    """Whether a request that ended with *exc* was never answered: the
+    provider turned it down, or was never reached."""
+    import httpx
+    return ((getattr(exc, "status_code", None) or 0) >= 400
+            or isinstance(exc.__cause__,
+                          (httpx.ConnectError, httpx.ConnectTimeout)))
+
+
+def _fields(model_id, usage, searches):
     from backend.utils.cost import llm_cost_log_fields
-    fields = llm_cost_log_fields(model_id, answer.usage)
-    fields["cost_microdollars"] += answer.searches * SEARCH_FEE_MICRODOLLARS
+    fields = llm_cost_log_fields(model_id, usage)
+    fields["cost_microdollars"] += searches * SEARCH_FEE_MICRODOLLARS
     return fields

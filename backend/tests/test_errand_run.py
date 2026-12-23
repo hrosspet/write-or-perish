@@ -28,8 +28,9 @@ def away(ines, offer, workers, text=SENT):  # noqa: F811
     """An errand on its way whose note was not asked of a model."""
     errand = Errand(user_id=ines.id, node_id=offer.id, state="note",
                     offer_node_id=offer.id, model_id="claude-opus-5.6")
-    errand.write("note", {"text": text, "hers": "Whether you sign.",
-                          "left_out": ["the town"], "intention": ""})
+    errand.note = Errand.seal({
+        "text": text, "hers": "Whether you sign.",
+        "left_out": ["the town"], "intention": ""})
     _db.session.add(errand)
     _db.session.commit()
     errands.send(ines, errand, text)
@@ -253,8 +254,10 @@ def test_a_provider_that_never_answers(ines, offer, workers, play,  # noqa
     errand = away(ines, offer, workers)
     workers.run()
     errand = row(errand)
-    assert (errand.state, errand.error) == ("failed", "provider")
-    assert len(fake.requests) == 2
+    # At OpenAI everything is one request: once begun, it isn't paid again.
+    assert (errand.state, errand.error, len(fake.requests)) == (
+        ("failed", "provider", 2) if model.startswith("claude")
+        else ("failed", "broken", 1))
     told = UserNotification.query.filter_by(user_id=ines.id).one()
     assert told.title == "Your errand ended without a result"
     assert told.link == f"/errands/{errand.id}"
@@ -309,19 +312,19 @@ def test_stopping_by_itself_at_the_limit_is_no_early_end(
     assert "Loore stopped searching" not in said
 
 
-@pytest.mark.parametrize("usd, calls", [(0.0001, 1), (0.2, 2), (30, 27)])
+@pytest.mark.parametrize("usd, calls", [
+    (0.0001, 1), (2, 10), (3, 25), (30, 27)])
 def test_the_money_ceiling_as_a_number_of_calls(
         app, monkeypatch, usd, calls):  # noqa: F811
     """OpenAI does everything in one request, so the ceiling has to be in
     what the request may do."""
     from backend.tasks import errands as tasks
     monkeypatch.setitem(app.config, "ERRAND_MAX_USD", usd)
-    assert sum(tasks._allowed("gpt-6.3-astra")) == calls
+    searches, pages = tasks._allowed("gpt-6.3-astra")  # noqa: F811
+    assert searches + pages == calls
+    # Fewer calls are fewer of both, not only fewer pages.
+    assert searches > pages >= (calls > 1) * 4
     assert tasks._allowed("claude-opus-5.6") == (15, 12)
-    # A lower ceiling takes from both, not only from the pages.
-    monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 1)
-    searches, pages = tasks._allowed("gpt-6.3-astra")
-    assert searches > pages > 3 and searches + pages < 15
 
 
 def test_the_code_holds_the_number_of_pages_too(
@@ -532,7 +535,7 @@ def test_send_it_again(ines, offer, workers, pages, play):  # noqa: F811
 
 
 def test_the_page_forgets_a_deleted_result(ines, offer, workers, pages,  # noqa
-                                           play):
+                                           play):  # noqa: F811
     play(ENOUGH, says(RESULT), says(MEANING))
     errand = away(ines, offer, workers)
     workers.run()

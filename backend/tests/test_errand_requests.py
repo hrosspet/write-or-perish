@@ -101,7 +101,7 @@ def test_the_headers_name_nobody(app, play, model):
 def test_steps_sources_and_counts(app, play, model):
     play(ROUND + [("say", "I have what I need.")])
     steps = []
-    answer = ask(model, on_step=steps.append)
+    answer = ask(model, on_step=lambda step, so_far: steps.append(step))
     assert [(s.kind, s.line, s.words, s.url) for s in steps] == [
         ("search", "The rule on people who work without pay",
          "liability volunteers", ""),
@@ -144,7 +144,8 @@ def test_a_broken_stream_is_not_sent_again_and_keeps_what_came(app, play):
     answer = ask(CLAUDE)
     assert answer.ended == "broken" and len(fake.requests) == 1
     assert (answer.searches, answer.pages) == (1, 1)
-    assert answer.estimated and answer.usage["input_tokens"] >= 100
+    assert not answer.counted and answer.usage["input_tokens"] >= 100
+    assert answer.called == {"search": 1, "page": 1}
     assert [b["type"] for b in wr.without_loose_end(answer.blocks)][-1] == \
         "web_fetch_tool_result"
 
@@ -154,7 +155,8 @@ def test_a_broken_openai_stream(app, play):
     answer = ask(GPT)
     assert answer.ended == "broken" and len(fake.requests) == 1
     assert (answer.searches, answer.pages) == (1, 1)
-    assert LAW in answer.sources and answer.usage["input_tokens"] > 0
+    assert LAW in answer.sources and answer.sent > 0
+    assert answer.called == {"search": 1, "page": 1}
 
 
 def test_a_page_that_never_came_is_left_out_before_a_new_message(app, play):
@@ -168,10 +170,10 @@ def test_stop_ends_the_stream(app, play, monkeypatch, model):
     monkeypatch.setattr(wr, "STOP_CHECK_SECONDS", 0)
     fake = play(ROUND + [("wait", 0.3)] + ROUND * 3)
     steps = []
-    answer = ask(model, on_step=steps.append,
+    answer = ask(model, on_step=lambda step, so_far: steps.append(step),
                  should_stop=lambda: len(steps) == 2)
     assert answer.ended == "stopped" and len(steps) == 2
-    assert answer.searches == 1 and answer.estimated
+    assert answer.searches == 1 and not answer.counted
     assert len(fake.requests) == 1
 
 
@@ -236,7 +238,7 @@ def test_a_step_too_many_ends_the_stream(app, play, model):
     play(ROUND * 3)
     steps = []
 
-    def on_step(step):
+    def on_step(step, so_far):
         steps.append(step)
         return len(steps) > 2
     answer = ask(model, on_step=on_step)
