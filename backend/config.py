@@ -755,13 +755,16 @@ class Config:
     # ten; past a dozen a search mostly returns the same pages.
     ERRAND_MAX_SEARCHES = max(1, int(float_from_env(
         "ERRAND_MAX_SEARCHES", 12)))
-    # Pages opened: more than the searches, because a page leads to the one
-    # it quotes; each is read again by every later step of the same errand.
-    ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 20)))
-    # How much of one page is read, in tokens (Anthropic only): a law or a
-    # long guide fits, a book does not.
+    # Pages opened. In tests a model with twenty opened eighteen to twenty,
+    # whatever its prompt said about needing fewer, so the number is held
+    # here and not asked for. A dozen: the rule itself, who applies it and
+    # what would prove it wrong, for three or four things in one note. Each
+    # page is read again by every later step of the same errand.
+    ERRAND_MAX_PAGES = max(1, int(float_from_env("ERRAND_MAX_PAGES", 12)))
+    # How much of one page is read, in tokens (Anthropic's parameter; OpenAI
+    # has none): most pages are far below it, a long law needs it.
     ERRAND_PAGE_TOKENS = max(1000, int(float_from_env(
-        "ERRAND_PAGE_TOKENS", 20000)))
+        "ERRAND_PAGE_TOKENS", 12000)))
     # Requests that search. Anthropic pauses after about ten steps and is
     # asked to go on: four are about forty steps, more than the searches and
     # pages above. OpenAI does everything in one.

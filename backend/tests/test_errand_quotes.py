@@ -199,6 +199,21 @@ def test_the_result_as_an_entry():
     assert "> Dear \\[name\\]," in entry and "javascript" not in entry
 
 
+def test_details_stand_before_the_sources_line_by_line():
+    """Steps, a comparison or a plan the note asked for: a list stays a
+    list, and nothing stands there when there is none."""
+    result = et.read_result(json.dumps({**RESULT, "details": (
+        "1. Ask the town.\n2. Read [the form](https://evil.example).\n---\n"
+        "Then decide.")}))
+    entry = et.result_entry(result)
+    assert (entry.index("**How sure this is.**")
+            < entry.index("**In more detail**")
+            < entry.index("**What it rests on**"))
+    assert "1. Ask the town.  \n2. Read \\[the form\\]" in entry
+    assert "\n\\---" in entry
+    assert "detail" not in et.result_entry(et.read_result(json.dumps(RESULT)))
+
+
 def test_a_page_can_put_nothing_into_the_entry_but_words():
     result = et.read_result(json.dumps({
         "answer": "See {quote:12} ![x](https://evil.example/p.png) <img>",

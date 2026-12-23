@@ -159,6 +159,7 @@ def read_result(answer):
             "sentence": _text(item.get("sentence"), MAX_SENTENCE_CHARS)})
     return {"answer": _text(data["answer"]), "sure": _text(data.get("sure")),
             "findings": findings[:MAX_FINDINGS],
+            "details": _text(data.get("details"), MAX_DRAFT_CHARS),
             "not_found": _texts(data.get("not_found"), MAX_FINDINGS),
             "draft": _text(data.get("draft"), MAX_DRAFT_CHARS),
             "next": _text(data.get("next"))}
@@ -209,6 +210,10 @@ def result_entry(result):
                      "there; this is what it had by then.")
     if result.get("sure"):
         parts.append("**How sure this is.** " + _plain(result["sure"]))
+    if result.get("details"):
+        parts.append("**In more detail**\n\n" + "\n".join(
+            _escaped_line(line).rstrip("\n")
+            for line in result["details"].splitlines()))
     if result.get("findings"):
         parts.append("**What it rests on**")
         for number, f in enumerate(result["findings"], 1):
@@ -224,17 +229,21 @@ def result_entry(result):
         parts.append("**What wasn't found**\n\n" + "\n".join(
             f"- {_plain(t)}" for t in result["not_found"]))
     if result.get("draft"):
-        draft = result["draft"].replace("{", "(").replace("}", ")")
         parts.append("**A draft**\n\n" + "\n".join(
             ("> " + _escaped_line(line)).rstrip()
-            for line in draft.splitlines()))
+            for line in result["draft"].splitlines()))
     if result.get("next"):
         parts.append("**Now yours.** " + _plain(result["next"]))
     return "\n\n".join(parts)
 
 
 def _escaped_line(line):
-    return _plain(line) + ("  " if line.strip() else "")
+    """One line of a text that has lines: a list stays one, a line of
+    dashes doesn't turn the line above it into a heading."""
+    line = _plain(line)
+    if re.fullmatch(r"[-=\s]+", line):
+        line = "\\" + line
+    return line + ("  " if line else "")
 
 
 def result_for_model(result):

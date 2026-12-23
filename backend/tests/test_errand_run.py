@@ -270,7 +270,8 @@ def test_what_was_found_is_written_up_when_the_provider_goes_away(
 @pytest.mark.parametrize("name, value, why", [
     ("ERRAND_MAX_REQUESTS", 1, "number of steps"),
     ("ERRAND_MAX_USD", 0.0001, "What one errand may cost"),
-    ("ERRAND_MAX_SEARCHES", 0, "number of searches"),
+    ("ERRAND_MAX_SEARCHES", 0, "searches and pages"),
+    ("ERRAND_MAX_PAGES", 0, "searches and pages"),
     ("ERRAND_MAX_MINUTES", 0.00001, "The time"),
 ])
 def test_every_limit_ends_the_search_and_says_so(
@@ -288,6 +289,30 @@ def test_every_limit_ends_the_search_and_says_so(
     assert why in said and "Loore stopped searching there" in said
     asked = fake.requests[0 if late else 1]["body"]["messages"][-1]
     assert why in json.dumps(asked)
+
+
+def test_stopping_by_itself_at_the_limit_is_no_early_end(
+        ines, offer, workers, pages, play):  # noqa: F811
+    """One search too many was turned down, then it said that it has what
+    it needs: the person isn't told of a limit."""
+    play(ROUND + [("search", "more", "limit"),
+                  ("say", "I have what I need.")],
+         says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    said = _db.session.get(Node, row(errand).result_node_id).get_content()
+    assert "Loore stopped searching" not in said
+
+
+@pytest.mark.parametrize("usd, calls", [(0.0001, 1), (0.2, 2), (30, 24)])
+def test_the_money_ceiling_as_a_number_of_calls(
+        app, monkeypatch, usd, calls):  # noqa: F811
+    """OpenAI does everything in one request, so the ceiling has to be in
+    what the request may do."""
+    from backend.tasks import errands as tasks
+    monkeypatch.setitem(app.config, "ERRAND_MAX_USD", usd)
+    assert sum(tasks._allowed("gpt-6.3-astra")) == calls
+    assert tasks._allowed("claude-opus-5.6") == (12, 12)
 
 
 def test_a_search_instead_of_the_result_is_cut_off(

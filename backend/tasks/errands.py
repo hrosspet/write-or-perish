@@ -48,12 +48,17 @@ ONE_GO_MINUTES = 50
 TOKENS_PER_CALL = 8000
 
 WHY = {
-    "searches": "The number of searches for this errand is used up.",
+    "searches": "The searches and pages one errand may use are used up.",
     "minutes": "The time for this errand is used up.",
     "money": "What one errand may cost is used up.",
     "requests": "The number of steps for this errand is used up.",
     "broken": "The connection broke off.",
 }
+
+
+# How the one who goes says that it stops by itself (errand_go.txt). Then a
+# page too many before it is no reason to give the person.
+ENOUGH = "I have what I need"
 
 
 class _End(Exception):
@@ -347,12 +352,25 @@ def _allowed(model_id):
     searches, pages = (_config("ERRAND_MAX_SEARCHES"),
                        _config("ERRAND_MAX_PAGES"))
     if _provider(model_id) == "openai":
-        price = _config("SUPPORTED_MODELS")[model_id]["input_price_per_mtok"]
-        each = TOKENS_PER_CALL * price + wr.SEARCH_FEE_MICRODOLLARS
-        calls = max(1, int(_config("ERRAND_MAX_USD") * 1_000_000 / each))
+        model = _config("SUPPORTED_MODELS")[model_id]
+        price = model["input_price_per_mtok"]
+        again = price * model.get("cached_input_multiplier", 1)
+        spent, calls = 0, 0
+        while calls < searches + pages:
+            # What this call brings is written once (into the cache, a
+            # quarter dearer), and all that came before is read again.
+            spent += (TOKENS_PER_CALL * (1.25 * price + calls * again)
+                      + wr.SEARCH_FEE_MICRODOLLARS)
+            if spent > _config("ERRAND_MAX_USD") * 1_000_000 and calls:
+                break
+            calls += 1
         searches = min(searches, calls)
-        pages = min(pages, max(0, calls - searches))
+        pages = min(pages, calls - searches)
     return searches, pages
+
+
+def _said(answer):
+    return wr._said({"blocks": answer.blocks})
 
 
 def _minutes_left(work):
@@ -406,7 +424,8 @@ def _search(errand_id):
 
 def _limit(errand, answer, cost):
     """The limit that ends the search now, or None."""
-    if answer.ended == "limit" or answer.at_limit:
+    enough = answer.ended == "done" and ENOUGH in _said(answer)
+    if answer.ended == "limit" or (answer.at_limit and not enough):
         return "searches"
     if answer.ended == "late":
         return "minutes"
@@ -492,7 +511,7 @@ def _in_one_go(errand, work):
     result = et.read_result(answer.text)
     if result is not None:
         return _keep_result(errand, result, why)
-    said = wr._said({"blocks": answer.blocks})
+    said = _said(answer)
     if not said:
         raise _End("unreadable")
     # It said something else: asked for the data, without tools.
