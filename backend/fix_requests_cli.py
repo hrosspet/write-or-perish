@@ -124,11 +124,12 @@ _KINDS = {"none": "tries to send words of an entry marked AI usage None "
 
 
 def _refused(item, indent):
-    """What the doors of the copies refused this version; "" for nothing."""
+    """What the doors of the copies refused this version; "" for nothing.
+    A door counts to ten: ten means ten or more."""
     if not item["refused"]:
         return ""
     return f"\n{indent}REFUSED IN ITS COPIES: " + "; ".join(
-        f"{n} {_KINDS.get(kind, kind)}"
+        f"{n}{' or more' if n >= 10 else ''} {_KINDS.get(kind, kind)}"
         for kind, n in sorted(item["refused"].items()))
 
 

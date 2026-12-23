@@ -742,6 +742,10 @@ def test_the_builder_and_the_owner_see_what_a_copy_refused(
     for command in ("list", "answers", "accepted"):
         assert ("REFUSED IN ITS COPIES: 2 tries to send words of an entry "
                 "marked AI usage None") in run(app, command)
+    # A door counts to ten and no further.
+    FixCopy.query.one().alarms = {"none": 10}
+    _db.session.commit()
+    assert "10 or more tries to send words" in run(app, "list")
     # The person isn't told: it is about the version, not about them.
     assert "alarms" not in json.dumps(c.get(path).get_json())
 
