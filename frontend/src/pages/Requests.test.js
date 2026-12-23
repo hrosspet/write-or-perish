@@ -133,7 +133,7 @@ describe('one request', () => {
     const own = await screen.findByLabelText(/Your own entries/);
     expect(own).not.toBeChecked();
     expect(screen.getByText(/as it is at this moment/)).toHaveTextContent(
-      'an entry you delete or set to AI usage None afterwards stays in the copy as it was, until the copy is erased');
+      'an entry you delete or set to AI usage None stays in it as it was, until the copy is erased');
     expect(screen.getByText(/has not approved it yet/)).toBeInTheDocument();
     expect(ownSize).not.toHaveBeenCalled();
   });

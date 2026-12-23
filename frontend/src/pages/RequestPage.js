@@ -36,8 +36,8 @@ function Starts({ version, seed, setSeed, size, outside }) {
       name: 'Your own entries',
       text: 'Loore with a copy of what you wrote, as it is at this moment. Your browser '
         + 'hands it to the copy directly. Nothing you do in the copy changes your real '
-        + 'Loore, and the other way round: an entry you delete or set to AI usage None '
-        + 'afterwards stays in the copy as it was, until the copy is erased.',
+        + "Loore. What you change in Loore afterwards doesn't reach the copy: an entry you "
+        + 'delete or set to AI usage None stays in it as it was, until the copy is erased.',
     },
     { key: 'empty', name: 'An empty Loore', text: 'As on the first day, with nothing in it.' },
   ];
