@@ -243,6 +243,7 @@ export function createSession({
       case 'load': player.load(command); break;
       case 'begin': player.begin(command.replyId); break;
       case 'quieter': player.quieter(); break;
+      case 'hold': player.hold(); break;
       case 'louder': player.louder(); break;
       case 'silence': player.silence(); break;
       case 'stop': stopReply(command.replyId, command.heard); break;

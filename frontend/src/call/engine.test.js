@@ -770,11 +770,50 @@ describe('speaking over Loore', () => {
     c.wait(2500);
   };
 
-  test('0.7 s of voice stop it before there is a word', () => {
+  test('0.7 s of voice hold it, and what is said decides: "mhm, sure" lets it go on', () => {
     const c = untilSpeaking();
     c.wait(1000);
     c.send('sound');
     c.wait(600);
+    expect(c.count('hold')).toBe(0);
+    c.wait(100);
+    expect(c.count('hold')).toBe(1);
+    c.wait(400);
+    c.words(2, 'M');
+    c.wait(500);
+    expect(c.count('louder')).toBe(0);
+    c.send('silence');
+    c.wait(RULES.COMMIT_MS + 50);
+    c.words(2, 'M H M, sure.', { final: true });
+    c.wait(50);
+    expect(c.count('louder')).toBe(1);
+    expect(c.count('stop')).toBe(0);
+    expect(c.count('hold')).toBe(1);
+    expect(c.state()).toBe('speaking');
+  });
+
+  test('held, a word that is no agreement stops it, a long cough does not', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(1000);
+    c.words(2, 'No');
+    expect(c.count('stop')).toBe(1);
+    const d = untilSpeaking();
+    d.wait(1000);
+    d.segment = 2;
+    over(d, 900, '');
+    d.wait(50);
+    expect(d.count('hold')).toBe(1);
+    expect(d.count('stop')).toBe(0);
+    expect(d.count('louder')).toBe(1);
+  });
+
+  test('1.6 s of voice stop it before there is a word', () => {
+    const c = untilSpeaking();
+    c.wait(1000);
+    c.send('sound');
+    c.wait(1500);
     expect(c.count('stop')).toBe(0);
     c.wait(100);
     expect(c.last('stop')).toMatchObject({ replyId: 12 });
@@ -790,7 +829,7 @@ describe('speaking over Loore', () => {
     c.send('sound');
     c.wait(550);
     [50, 100, 150].forEach((dip) => { c.pass(50); c.send('tick', { dip }); });
-    expect(c.count('stop')).toBe(0);
+    expect(c.count('hold')).toBe(0);
     c.send('silence', { since: 200 });
     c.wait(500);
     expect(c.count('stop')).toBe(0);
@@ -799,14 +838,16 @@ describe('speaking over Loore', () => {
   test('not while the words so far are its own, nor before the microphone proved not to hear it', () => {
     const c = untilSpeaking();
     c.send('sound'); // 1.5 s after it began to speak
-    c.wait(1000);
+    c.wait(1800);
+    expect(c.count('hold')).toBe(0);
     expect(c.count('stop')).toBe(0);
     const d = untilSpeaking();
     d.wait(1000);
     d.send('sound');
     d.wait(400);
     d.words(2, 'the kitchen got it');
-    d.wait(1000);
+    d.wait(1300);
+    expect(d.count('hold')).toBe(0);
     expect(d.count('stop')).toBe(0);
   });
 
@@ -815,23 +856,24 @@ describe('speaking over Loore', () => {
     c.wait(1000);
     c.segment = 2;
     [20, 30, 40].forEach((id, i) => {
-      over(c, 800, '');
+      over(c, 1700, '');
       expect(c.count('stop')).toBe(i + 1);
       speakAgain(c, id);
     });
-    over(c, 800, '');
+    over(c, 1700, '');
     expect(c.count('stop')).toBe(3);
+    expect(c.count('hold')).toBe(3);
   });
 
   test('nor after its own voice stopped it once', () => {
     const c = untilSpeaking();
     c.wait(1000);
     c.segment = 2;
-    over(c, 800, 'the kitchen got it instead');
+    over(c, 1700, 'the kitchen got it instead');
     expect(c.count('stop')).toBe(1);
     expect(c.view().words).toBe(null);
     speakAgain(c, 20);
-    over(c, 800, '');
+    over(c, 1700, '');
     expect(c.count('stop')).toBe(1);
   });
 
