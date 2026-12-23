@@ -103,7 +103,7 @@ test('says that something is gone, and why', async () => {
   await open(page({
     review: review({ something_gone: true, passages: [passage({ said: null, became: null, whole: false })] }),
   }));
-  expect(screen.getByText(/deleted, changed or closed to AI/)).toBeInTheDocument();
+  expect(screen.getByText(/deleted, changed or set to AI usage None/)).toBeInTheDocument();
   expect(screen.queryByText("That's not how it was")).toBeNull();
 });
 

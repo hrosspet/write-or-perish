@@ -24,7 +24,7 @@ const BECAME = {
 const STEPS = [
   ['reading', 'Reading what you wrote'],
   ['writing', 'Writing'],
-  ['checking', 'Reading it again, next to your entries'],
+  ['checking', 'Checking it against your entries'],
 ];
 
 /** "10 October" for the server's local date "2026-10-10". */
@@ -376,7 +376,7 @@ function Review({ page, review, onChange }) {
       {review.something_gone && (
         <p className="year-lead" role="note">
           Something that stood here is gone, because an entry it quoted was deleted, changed or
-          closed to AI since then.
+          set to AI usage None.
         </p>
       )}
       {PARTS.map(([key, title]) => {

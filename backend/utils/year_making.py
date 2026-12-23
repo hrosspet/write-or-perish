@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import re
+from itertools import zip_longest
 from datetime import datetime
 
 from backend.utils import year_entries as ye
@@ -47,7 +48,7 @@ REQUEST_TYPE = "year_review"
 # ── Heuristics (named here, flagged in docs/YOUR-YEAR.md) ───────────────
 # Tokens of entries (Loore's estimate) the chat model reads itself: this
 # bounds what one making costs, also on the dearest chat model.
-DIRECT_TOKENS = 40_000
+DIRECT_TOKENS = 60_000
 # One window of the small model. Smaller than it could be: in a long one
 # it passes over sentences that stand in the middle of an entry.
 WINDOW_TOKENS = 25_000
@@ -357,26 +358,44 @@ def _about(value):
 
 
 def touching(entries, about):
-    """The numbers of the entries in which a word of an earlier wish
-    stands (*about*: {number of the wish's entry: its words}). The end of
-    a word is left open, for its other forms."""
-    patterns = []
-    for number, words in about.items():
-        stems = [re.escape(w[:-1] if len(w) > 5 else w) for w in words]
-        if stems:
-            patterns.append((number, re.compile(
-                r"(?<!\w)(?:" + "|".join(stems) + ")", re.I)))
-    return [e.number for e in entries if any(
-        e.number > number and p.search(e.text) for number, p in patterns)]
+    """The entries after the first wish in which a word of any wish stands
+    (*about*: {number of a wish's entry: its words}), each cut to the
+    sentences around it, in the order in which to take them: by turns, one
+    for each word, the rare words first, so that a name on every page does
+    not take the room of a place mentioned ten times. A word given for a
+    wish of December also finds what touches one of January. The end of a
+    word is left open, for its other forms."""
+    words = sorted({w.casefold() for ws in about.values() for w in ws})
+    stems = {w: re.escape(w[:-1] if len(w) > 5 else w) for w in words}
+    if not stems:
+        return []
+    anyone = re.compile(
+        r"(?<!\w)(?:" + "|".join(stems.values()) + ")", re.I)
+    later = [e for e in entries
+             if e.number > min(about) and anyone.search(e.text)]
+    found = []
+    for stem in stems.values():
+        one = re.compile(r"(?<!\w)" + stem, re.I)
+        found.append(evenly([e for e in later if one.search(e.text)]))
+    found.sort(key=len)
+    order = {e.number: e for turn in zip_longest(*found)
+             for e in turn if e is not None}
+    return [ye.cut_around(e, anyone) for e in order.values()]
 
 
-def spread(numbers, by_number, room):
-    """As many of *numbers* as fit into *room*, evenly over the year."""
-    size = sum(by_number[n].tokens for n in numbers)
-    if size <= room or not numbers:
-        return numbers
-    count = max(1, len(numbers) * room // size)
-    return [numbers[i * len(numbers) // count] for i in range(count)]
+def evenly(entries):
+    """*entries* in an order of which every beginning is spread over the
+    whole: the middle one, then the middles of the halves, and so on."""
+    out, parts = [], [entries]
+    while parts:
+        half = []
+        for part in parts:
+            if part:
+                m = len(part) // 2
+                out.append(part[m])
+                half += [part[:m], part[m + 1:]]
+        parts = half
+    return out
 
 
 def _wish_text(entry, words):
@@ -444,29 +463,27 @@ def choose(making, entries):
             days.append([n for raw in _list(answer.get("days"))
                          if isinstance(raw, dict)
                          for n in _known([raw.get("entry")], by_number)])
-    # The wishes first; then, up to half of the room, what the small model
-    # picked, by turns, so that every part of the year is there; then what
-    # returns; the rest of the room goes to the entries in which code
+    # The wishes first; then, up to a quarter of the room, what the small
+    # model picked, by turns, so that every part of the year is there; then
+    # what returns; most of the room goes to the sentences in which code
     # finds the words of a wish. The small model overlooks a sentence in
     # the middle of an entry about something else; a search does not.
-    chosen, room = set(), DIRECT_TOKENS
+    chosen, room = {}, DIRECT_TOKENS
 
-    def take(numbers, limit):
+    def take(some, limit):
         nonlocal room
-        for n in numbers:
-            size = by_number[n].tokens
-            if n not in chosen and size <= min(room, limit):
-                chosen.add(n)
-                room -= size
-                limit -= size
-    take([w["number"] for w in wishes], room)
-    take([d[i] for i in range(max(map(len, days), default=0))
-          for d in days if i < len(d)], room // 2)
-    take([n for numbers in returning for n in numbers[:2] + numbers[-2:]],
-         room // 4)
-    take(spread([n for n in touching(entries, about) if n not in chosen],
-                by_number, room), room)
-    return [e for e in entries if e.number in chosen]
+        for e in some:
+            if e.number not in chosen and e.tokens <= min(room, limit):
+                chosen[e.number] = e
+                room -= e.tokens
+                limit -= e.tokens
+    take([by_number[w["number"]] for w in wishes], room)
+    take([by_number[d[i]] for i in range(max(map(len, days), default=0))
+          for d in days if i < len(d)], room // 4)
+    take([by_number[n] for numbers in returning
+          for n in numbers[:2] + numbers[-2:]], room // 8)
+    take(touching(entries, about), room)
+    return [chosen[e.number] for e in entries if e.number in chosen]
 
 
 # ── The writer's answer, as far as code can prove it ────────────────────
@@ -722,7 +739,9 @@ def assemble(new, kept):
 SELECTION_NOTE = (
     "You see a choice of the entries, not all of them: the numbers have "
     "gaps. Never write that something was not mentioned again or never "
-    "happened; write what the last entry you see says.\n\n")
+    "happened; write what the last entry you see says. \"[...]\" stands "
+    "where a part of an entry was left out; it is never part of a quote."
+    "\n\n")
 
 
 def write_year(making, entries, earlier=(), whole_now=None):

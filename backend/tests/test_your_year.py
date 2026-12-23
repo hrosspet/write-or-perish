@@ -3,6 +3,8 @@ keeps of a model's answer, what the page and the session show, and above
 all what happens when an entry is deleted, set to None, set to Chat or
 withheld a moment before. The model is a script; create_app() on sqlite."""
 import json
+import re
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -443,20 +445,44 @@ def test_code_finds_what_the_small_model_overlooks(app, ines, monkeypatch):
     assert DAY in writer and WISH in writer
 
 
+def _entry(number, text):
+    return ye.Entry(number=number, node_id=number, text=text, tokens=10,
+                    when=datetime(2026, 1, 1))
+
+
 def test_touching_and_spread():
-    class E:
-        def __init__(self, number, text):
-            self.number, self.text, self.tokens = number, text, 10
-    entries = [E(1, "The hall."), E(2, "In the halls, late."),
-               E(3, "Shallow water."), E(4, "Kavárna běžela."),
-               E(5, "V kavárně nikdo.")]
-    assert ym.touching(entries, {1: ["hall"]}) == [2]
-    assert ym.touching(entries, {3: ["kavárna"]}) == [4, 5]
-    assert ym.touching(entries, {1: []}) == []
-    by_number = {n: E(n, "") for n in range(100)}
-    some = ym.spread(list(range(100)), by_number, 100)
-    assert len(some) == 10 and some[0] < 10 and some[-1] >= 90
-    assert ym.spread([1, 2], by_number, 100) == [1, 2]
+    entries = [_entry(1, "The hall."), _entry(2, "In the halls, late."),
+               _entry(3, "Shallow water."), _entry(4, "Kavárna běžela."),
+               _entry(5, "V kavárně nikdo.")]
+
+    def found(about):
+        return sorted(e.number for e in ym.touching(entries, about))
+    assert found({1: ["hall"]}) == [2]
+    assert found({3: ["kavárna"]}) == [4, 5]
+    assert found({1: [], 4: ["halls"]}) == [2]
+    assert found({1: []}) == []
+    # By turns, the rare word first: ten names on every page do not take
+    # the place of the one hall.
+    year = [_entry(1, "A wish.")] + [
+        _entry(n, "In the hall." if n == 40 else "Marit rang.")
+        for n in range(2, 80)]
+    assert [e.number for e in ym.touching(
+        year, {1: ["Marit", "hall"]})][0] == 40
+    first = [e.number for e in ym.evenly(year)][:7]
+    assert min(first) < 15 and max(first) > 65 and len(
+        ym.evenly(year)) == len(year)
+
+
+def test_of_a_match_only_the_sentences_around_it_are_carried():
+    text = ("One. Two. Three. Four.\nInto the hall at 3.38 in waders. Six. "
+            "Seven. Eight. Nine.")
+    entry = ye.cut_around(_entry(5, text), re.compile("hall"))
+    shown = entry.render().split("\n", 1)[1]
+    assert "One." not in shown and "Nine." not in shown
+    assert "Four.\nInto the hall at 3.38 in waders. Six." in shown
+    assert shown.startswith("[...] ") and shown.endswith("[...]")
+    # The entry was edited: what is shown is found in the new text.
+    assert "hall" not in replace(entry, text="Nothing here.").render()
 
 
 # ── The key and the licence (finding 1) ─────────────────────────────────

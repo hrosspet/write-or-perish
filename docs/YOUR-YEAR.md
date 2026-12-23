@@ -23,7 +23,7 @@ Somebody whose writing begins in July or later has no year: the page says since 
 
 ## How it is made (`tasks/year.py`, `utils/year_making.py`)
 
-1. Up to `DIRECT_TOKENS` (40,000) of entries go to the person's chat model whole. A longer year is first read twice in windows by the small model of the same provider (`PROFILE_VERSION_MODEL_*`): for the wishes, then, with that list, for the entries that bear on them. The chat model reads the chosen ones.
+1. Up to `DIRECT_TOKENS` (60,000) of entries go to the person's chat model whole. A longer year is first read twice in windows by the small model of the same provider (`PROFILE_VERSION_MODEL_*`): for the wishes and the words by which their place, people and thing are found again, then, with that list, for the entries that bear on them. The small model overlooks a sentence in the middle of an entry about something else (tried on the invented year: it did not name the day that matters in six runs of six), so code also searches the whole year for those words and gives the chat model the sentences around each match. In the invented year that brought the day in when 60 % of the year's text fits, and in one of two runs at 40 %. The longer the year is above 60,000 tokens, the more likely a find is missed; nothing wrong is said because of it.
 2. The chat model writes (`prompts/year_write.txt`).
 3. Code looks up every quote word for word in its entry (only the shape of quotation marks, dashes and white space may differ). A quote that is not there takes along what was said about it. A day must come after its wish. The name of what came back must stand in one of its quotes. A question must name entries that exist.
 4. The same model reads the draft once more as a second reader (`prompts/year_check.txt`): would the person say "yes, that's it, and I had not seen it"? Is every statement carried by the quotes beside it? What it does not answer for does not stay.
@@ -31,7 +31,7 @@ Somebody whose writing begins in July or later has no year: the page says since 
 
 The two requests of steps 2 and 4 begin with the same bytes, so the second one reads the entries from the prompt cache. Never another provider, not as a fallback either; without a key for the person's provider the page says so. Always the chat key, never the training key.
 
-**Cost**: two requests to the chat model, the second mostly read from the prompt cache; for a longer year also up to 60 small ones. The numbers below keep an ordinary year well under a dollar; the estimate is in the pull request. It counts toward the usage limit (`request_type` "year_review").
+**Cost**: two requests to the chat model, the second mostly read from the prompt cache; for a longer year also two small ones for every 25,000 tokens. The numbers below keep an ordinary year well under a dollar; the estimate is in the pull request. It counts toward the usage limit (`request_type` "year_review").
 
 ## What is kept, and when it is gone
 
@@ -44,7 +44,7 @@ The two requests of steps 2 and 4 begin with the same bytes, so the second one r
 
 ## Numbers somebody chose
 
-In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry. In `year_making.py`: 40,000 tokens read directly, windows of 50,000, 1.5 million in all, at most 7 wishes and 3 finds, 3 entries of different months for what came back. Home's line: 26 December to 15 January.
+In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry. In `year_making.py`: 60,000 tokens read directly, windows of 25,000, 1.5 million in all, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. Home's line: 26 December to 15 January.
 
 ## What the phone apps need
 

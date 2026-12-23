@@ -221,11 +221,35 @@ class Entry:
     provenance: str = None
     # The content as stored: another one means the entry was edited.
     stored: str = field(default=None, repr=False)
+    # Of a long year: only the sentences around what this pattern finds.
+    around: object = field(default=None, repr=False)
 
     def render(self):
         w = self.when
+        text = excerpt(self.text, self.around) if self.around else self.text
         return (f"[{self.number}] {w:%A} {w.day} {w:%B %Y, %H:%M}\n"
-                f"{self.text}")
+                f"{text}")
+
+
+_SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?]+|\n+|$)\s*")
+# Sentences kept on each side of one in which a word of a wish stands.
+NEIGHBOURS = 2
+
+
+def excerpt(text, pattern):
+    """The sentences of *text* in which *pattern* is found, each with its
+    neighbours, and "[...]" where something was left out."""
+    parts = [m for m in _SENTENCE.finditer(text) if m.group()]
+    keep = {i + d for i, m in enumerate(parts) if pattern.search(m.group())
+            for d in range(-NEIGHBOURS, NEIGHBOURS + 1)}
+    out, gap = [], False
+    for i, m in enumerate(parts):
+        if i in keep:
+            out.append(m.group())
+        elif not gap:
+            out.append("[...] ")
+        gap = i not in keep
+    return "".join(out).strip()
 
 
 # Rows read (and decryption keys fetched) at once, as the export does.
@@ -261,6 +285,13 @@ def _measured(text):
         text = text[:int(len(text) * MAX_ENTRY_TOKENS / tokens)].rstrip()
         text, tokens = text + CUT, MAX_ENTRY_TOKENS
     return text, tokens + 15
+
+
+def cut_around(entry, pattern):
+    """*entry* as a request carries it with only the sentences around what
+    *pattern* finds, in its text as it stands then."""
+    return replace(entry, around=pattern, tokens=_measured(
+        excerpt(entry.text, pattern))[1])
 
 
 def collect(user, year):
