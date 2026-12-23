@@ -153,7 +153,7 @@ final class NodeFormModel {
     // server's "quotes an entry that isn't public" refusal after a send. One
     // presenter shows whichever is current, so a chain swaps the card in place
     // (two full-screen covers cannot dismiss and present at once).
-    enum Dialog: Equatable { case tts, scope, split, publicReply, quotesNotPublic(QuotesNotPublic) }
+    enum Dialog: Equatable { case tts, scope, split, publicReply, discard, quotesNotPublic(QuotesNotPublic) }
     var dialog: Dialog?
     var showTtsDialog: Bool { dialog == .tts }
     var showScopeDialog: Bool { dialog == .scope }
@@ -518,6 +518,23 @@ final class NodeFormModel {
             hasDraft = true
         }
         if !config.isEdit && uploadedFile != nil { uploadedFile = nil }
+    }
+
+    /// HEURISTIC (A.241): "Discard draft" asks first for a text longer than
+    /// this (web `ASK_BEFORE_DISCARD_CHARS`).
+    static let askBeforeDiscardChars = 200
+
+    func discardPressed() {
+        if content.jsTrimmed.jsLength > Self.askBeforeDiscardChars {
+            dialog = .discard
+        } else {
+            discardDraft()
+        }
+    }
+
+    func answerDiscard() {
+        dialog = nil
+        discardDraft()
     }
 
     func discardDraft() {
