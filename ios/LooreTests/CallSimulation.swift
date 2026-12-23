@@ -17,6 +17,7 @@ final class SimulatedTime: CallTime {
     private var waiting: [Waiting] = [] // the next one last
     private var order = 0
 
+    @discardableResult
     func after(_ ms: Double, _ then: @escaping @MainActor () -> Void) -> CallTimer {
         let next = Waiting(at: now + max(0, ms), order: order, timer: CallTimer(), then: then)
         order += 1
@@ -36,6 +37,9 @@ final class SimulatedTime: CallTime {
         }
         now = until
     }
+
+    /// The phone sleeps: what waits comes only when it is awake again.
+    func sleep(_ ms: Double) { now += ms }
 }
 
 /// A whole call without a phone: the app's side as it is (session, engine,

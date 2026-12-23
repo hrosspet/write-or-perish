@@ -359,6 +359,10 @@ final class CallSession {
 
     func end(_ reason: CallEndReason = .person) { dispatch(.end(reason: reason)) }
 
+    /// The screen is gone, the app is not (the web's `leave`): an ordinary end, whose
+    /// words are tried on. A call that has ended goes on trying as it is.
+    func leave() { dispatch(.end(reason: .leave)) }
+
     /// The app closes: what was said goes out now, and nothing is waited for.
     func closeNow() {
         isClosing = true

@@ -171,6 +171,10 @@ final class PhoneCallSound: CallSound {
     static let restartDelays = [500.0, 1000, 2000]
     static let againEvery = 3000.0
     static let stalledAfter = 2000.0
+    // So many new engines at once without a sound from the microphone between them; then
+    // each has to wait (`againEvery`). One that ran this long was no failure.
+    static let atOnce = 3
+    static let ranLongEnough = 5000.0
     /// Silence is over by then (`CallMixer.fadeSeconds`).
     static let fadeOut = 120.0
 
@@ -188,6 +192,8 @@ final class PhoneCallSound: CallSound {
     private var retry: CallTimer?
     private var watch: CallTimer?
     private var lastFrameAt = 0.0
+    private var startedAt = 0.0
+    private var restarts = 0 // since the last frame
     private var observer: NSObjectProtocol?
 
     init(time: CallTime, recordingLog: RecordingLog = .shared,
@@ -204,6 +210,7 @@ final class PhoneCallSound: CallSound {
     func start(_ mixer: CallMixer) throws {
         self.mixer = mixer
         try startEngine()
+        lastFrameAt = time.now
         watch = time.every(500) { [weak self] in self?.lookForFrames() }
     }
 
@@ -235,7 +242,7 @@ final class PhoneCallSound: CallSound {
         }
         if isMuted { engine.mute(true) }
         mixer.latency = latency()
-        lastFrameAt = time.now
+        startedAt = time.now
         recordingLog.note("call: sound started")
     }
 
@@ -249,10 +256,8 @@ final class PhoneCallSound: CallSound {
     private func take(_ taken: [[Int16]], _ number: Int) {
         guard number == generation, !isStopped, !isHeld else { return }
         lastFrameAt = time.now
-        if isLost {
-            isLost = false
-            onBack?()
-        }
+        restarts = 0
+        back()
         taken.forEach { onFrame?($0) }
     }
 
@@ -266,10 +271,10 @@ final class PhoneCallSound: CallSound {
 
     private func lookForFrames() {
         // Muted, the system may bring nothing at all.
-        guard !isStopped, !isHeld, !isMuted, retry == nil,
-              time.now - lastFrameAt > Self.stalledAfter else { return }
-        recordingLog.note("call: no sound from the microphone")
+        guard !isStopped, !isHeld, !isMuted, time.now - lastFrameAt > Self.stalledAfter else { return }
         lost()
+        guard retry == nil, time.now - startedAt > Self.stalledAfter else { return }
+        recordingLog.note("call: no sound from the microphone")
         restart()
     }
 
@@ -279,14 +284,34 @@ final class PhoneCallSound: CallSound {
         onLost?()
     }
 
-    private func restart(_ attempt: Int = 0) {
-        retry?.cancel()
+    private func back() {
+        guard isLost else { return }
+        isLost = false
+        onBack?()
+    }
+
+    /// A new engine, at once: the route has changed, or the microphone brings nothing.
+    /// An engine whose start changes the route again would go round for ever.
+    private func restart() {
+        guard retry == nil else { return }
+        if time.now - startedAt > Self.ranLongEnough { restarts = 0 }
+        restarts += 1
+        if restarts <= Self.atOnce { return tryAgain() }
+        lost()
+        retry = time.after(Self.againEvery) { [weak self] in self?.tryAgain() }
+    }
+
+    private func tryAgain(_ attempt: Int = 0) {
         retry = nil
         guard !isStopped, !isHeld else { return }
-        if (try? startEngine()) != nil { return }
+        if (try? startEngine()) != nil {
+            // Muted, no frame may come to say so.
+            if isMuted { back() }
+            return
+        }
         if attempt > 0 { lost() }
         retry = time.after(attempt < Self.restartDelays.count ? Self.restartDelays[attempt] : Self.againEvery) {
-            [weak self] in self?.restart(attempt + 1)
+            [weak self] in self?.tryAgain(attempt + 1)
         }
     }
 
@@ -310,6 +335,9 @@ final class PhoneCallSound: CallSound {
         guard !isStopped, isHeld else { return }
         try startEngine()
         isHeld = false
+        lastFrameAt = time.now
+        restarts = 0
+        if isMuted { back() }
     }
 
     func stop(_ then: @escaping @MainActor () -> Void) {

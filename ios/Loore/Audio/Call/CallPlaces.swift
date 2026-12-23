@@ -28,6 +28,9 @@ struct CallPlace: Hashable, Identifiable, Sendable {
         .headphones, .bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .carAudio, .usbAudio, .lineOut, .airPlay, .HDMI,
     ]
 
+    /// iOS calls the two ports of one cable "Headphones" and "Headset Microphone".
+    private static let wiredName = "Headphones"
+
     /// Where the sound goes now.
     static func current(_ route: AudioRoute) -> CallPlace {
         guard let output = route.outputs.first else { return .speaker }
@@ -35,7 +38,8 @@ struct CallPlace: Hashable, Identifiable, Sendable {
             // A headset's microphone and its sound are two ports; the microphone
             // is the one that can be chosen.
             let input = route.input.flatMap { AudioRoute.headsetInputTypes.contains($0.type) ? $0 : nil }
-            return CallPlace(kind: .headset, name: output.name, uid: input?.uid ?? output.uid)
+            return CallPlace(kind: .headset, name: input?.type == .headsetMic ? wiredName : output.name,
+                             uid: input?.uid ?? output.uid)
         }
         return output.type == .builtInReceiver ? .phone : .speaker
     }
@@ -44,17 +48,14 @@ struct CallPlace: Hashable, Identifiable, Sendable {
     /// earpiece away: iOS can't use both.
     static func all(_ route: AudioRoute, available: [AudioRoute.Port]) -> [CallPlace] {
         var headsets = available.filter { AudioRoute.headsetInputTypes.contains($0.type) }
-            .map { CallPlace(kind: .headset, name: $0.name, uid: $0.uid) }
+            .map { CallPlace(kind: .headset, name: $0.type == .headsetMic ? wiredName : $0.name, uid: $0.uid) }
         let now = current(route)
-        if now.kind == .headset, !headsets.contains(where: { $0.uid == now.uid }) { headsets.append(now) }
+        // The one in use stands there as it is called now, so that the menu ticks it.
+        if now.kind == .headset {
+            if let i = headsets.firstIndex(where: { $0.uid == now.uid }) { headsets[i] = now } else { headsets.append(now) }
+        }
         let isWired = route.outputs.contains { $0.type == .headphones || $0.type == .usbAudio }
             || available.contains { $0.type == .headsetMic }
         return headsets + (isWired ? [] : [.phone]) + [.speaker]
-    }
-
-    /// A headset that goes away hands over to the earpiece, never to the
-    /// loudspeaker: Loore would say private things aloud among other people.
-    static func headsetGone(from old: AudioRoute, to new: AudioRoute) -> Bool {
-        current(old).kind == .headset && current(new).kind != .headset
     }
 }

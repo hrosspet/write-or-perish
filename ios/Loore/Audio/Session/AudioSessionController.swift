@@ -129,10 +129,13 @@ final class AudioSessionController {
         do {
             try startCallSession()
         } catch {
-            recordingLog.end("call activation failed: \(Self.describe(error))")
+            recordingLog.note("call activation failed: \(Self.describe(error))")
+            // Its category is set already: the next sound has to set its own again.
+            closeCallSession()
             throw error
         }
-        if currentCallPlace().kind != .headset { apply(.speaker) }
+        // A headset's hands-free link comes up only when it is asked for.
+        if currentCallPlace().kind != .headset { apply(callPlaces().first { $0.kind == .headset } ?? .speaker) }
         recordingLog.note("call session: \(AudioRoute(session.currentRoute).summary)")
     }
 
@@ -182,7 +185,12 @@ final class AudioSessionController {
     /// After the call's last sound: nothing of its settings stays for a recording,
     /// and music that played before goes on.
     func deactivateCall() {
-        guard mode == .call else { return }
+        // `.inactive`: iOS has started its sound services anew during the call.
+        guard mode == .call || mode == .inactive else { return }
+        closeCallSession()
+    }
+
+    private func closeCallSession() {
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         try? session.setPreferredInput(nil)
         try? session.overrideOutputAudioPort(.none)

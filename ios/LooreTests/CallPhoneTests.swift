@@ -33,6 +33,18 @@ final class CallAudioSessionTests: XCTestCase {
         controller.deactivate()
     }
 
+    /// iOS has started its sound services anew, and the call could not go on.
+    func testAfterAResetTheCallsSettingsAreTakenBackToo() throws {
+        let controller = AudioSessionController(recordingLog: log())
+        let session = AVAudioSession.sharedInstance()
+        try controller.activateForCall()
+        XCTAssertTrue(session.prefersNoInterruptionsFromSystemAlerts)
+        NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: session)
+        controller.deactivateCall()
+        XCTAssertFalse(session.prefersNoInterruptionsFromSystemAlerts)
+        XCTAssertNil(session.preferredInput)
+    }
+
     private func log() -> RecordingLog {
         RecordingLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("call-\(UUID().uuidString)"))
     }
@@ -42,7 +54,6 @@ final class CallPlaceTests: XCTestCase {
     private let hfp = AudioRoute.Port(type: .bluetoothHFP, name: "Headphones", uid: "AA:BB:CC:DD:EE:FF-tsco")
     private let builtIn = AudioRoute.Port(type: .builtInMic, name: "iPhone Microphone", uid: "Built-In Microphone")
     private let speaker = AudioRoute.Port(type: .builtInSpeaker, name: "Speaker", uid: "Speaker")
-    private let receiver = AudioRoute.Port(type: .builtInReceiver, name: "Receiver", uid: "Built-In Receiver")
     private let plug = AudioRoute.Port(type: .headphones, name: "Headphones", uid: "Wired Headphones")
     private let wired = AudioRoute.Port(type: .headsetMic, name: "Headset Microphone", uid: "Wired Headset")
 
@@ -56,12 +67,21 @@ final class CallPlaceTests: XCTestCase {
         XCTAssertEqual(CallPlace.current(plugged).uid, wired.uid)
     }
 
-    func testAHeadsetThatGoesAway() {
-        let headset = AudioRoute(inputs: [hfp], outputs: [hfp])
-        XCTAssertTrue(CallPlace.headsetGone(from: headset, to: AudioRoute(inputs: [builtIn], outputs: [speaker])))
-        XCTAssertFalse(CallPlace.headsetGone(from: AudioRoute(inputs: [builtIn], outputs: [receiver]),
-                                             to: AudioRoute(inputs: [builtIn], outputs: [speaker])),
-                       "the person chose the loudspeaker")
+    /// iOS has two names for the two ports of one cable. The menu ticks the entry that is
+    /// the same as the place in use.
+    func testACableHasOneName() {
+        let plugged = AudioRoute(inputs: [wired], outputs: [plug])
+        XCTAssertEqual(CallPlace.all(plugged, available: [builtIn, wired]).map(\.name), ["Headphones", "Speaker"])
+        XCTAssertTrue(CallPlace.all(plugged, available: [builtIn, wired]).contains(.current(plugged)))
+        let aloud = AudioRoute(inputs: [builtIn], outputs: [speaker])
+        XCTAssertEqual(CallPlace.all(aloud, available: [builtIn, wired]).map(\.name), ["Headphones", "Speaker"])
+
+        // A USB headset whose microphone is called something else.
+        let usb = AudioRoute(inputs: [.init(type: .usbAudio, name: "Microphone", uid: "usb-in")],
+                             outputs: [.init(type: .usbAudio, name: "Desk Phone", uid: "usb-out")])
+        let places = CallPlace.all(usb, available: [builtIn] + usb.inputs)
+        XCTAssertEqual(places.map(\.name), ["Desk Phone", "Speaker"])
+        XCTAssertTrue(places.contains(.current(usb)))
     }
 }
 
@@ -140,8 +160,50 @@ final class PhoneCallSoundTests: XCTestCase {
         fails = false
         try sound.goOn()
         XCTAssertTrue(engines[2].isMuted)
+        XCTAssertEqual(said, ["lost", "back"], "muted, no frame may come to say it")
         hear(engines[2])
         XCTAssertEqual(said, ["lost", "back"])
+    }
+
+    /// An engine whose start changes the route, which stops it again, and so on.
+    func testRestartsHaveALimit() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        func change() {
+            let engine = engines.last!
+            engine.isRunning = false
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine.notificationObject)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        for _ in 0..<10 { change() }
+        XCTAssertEqual(engines.count, 1 + PhoneCallSound.atOnce)
+        XCTAssertEqual(said, ["lost"], "the page says so")
+        time.pass(PhoneCallSound.againEvery + 1)
+        XCTAssertEqual(engines.count, 2 + PhoneCallSound.atOnce)
+        for _ in 0..<10 { change() }
+        XCTAssertEqual(engines.count, 2 + PhoneCallSound.atOnce, "from then on each waits")
+
+        // It works at last, and the next change is an ordinary one.
+        time.pass(PhoneCallSound.againEvery + 1)
+        hear(try XCTUnwrap(engines.last))
+        XCTAssertEqual(said, ["lost", "back"])
+        let before = engines.count
+        change()
+        XCTAssertEqual(engines.count, before + 1)
+    }
+
+    /// Engines that start and bring nothing: each new one doesn't count as sound.
+    func testNothingHeardForTwoSecondsIsSaidAlsoWhenTheEngineWasNew() throws {
+        let sound = makeSound()
+        try sound.start(CallMixer())
+        hear(engines[0])
+        time.pass(1500)
+        engines[0].isRunning = false
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engines[0].notificationObject)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        XCTAssertEqual(engines.count, 2)
+        time.pass(1100)
+        XCTAssertEqual(said, ["lost"])
     }
 
     func testAMicrophoneThatBringsNothingIsStartedAgain() throws {
@@ -188,6 +250,35 @@ final class CallLanguageTests: XCTestCase {
     func testThePhonesLanguagesAreTheHint() {
         XCTAssertEqual(LiveCallNetwork.languages(["cs-CZ", "en-GB", "en-US", "de"]), "cs, en;q=0.9, de;q=0.8")
         XCTAssertEqual(LiveCallNetwork.languages(["en_US"]), "en")
+    }
+}
+
+/// The rest of the app beside a call.
+@MainActor
+final class CallBesideTheAppTests: XCTestCase {
+    /// The web's `CallPage`: a link to a call, on an account without live calls.
+    func testALinkToACallOpensVoiceWhereCallsAreOff() {
+        XCTAssertEqual(RouteDestination.shown(.call(nodeId: 7), liveCall: false),
+                       .voice(parentId: 7, resumeLLMId: nil, glean: false))
+        XCTAssertEqual(RouteDestination.shown(.call(nodeId: 7), liveCall: true), .call(nodeId: 7))
+        XCTAssertEqual(RouteDestination.shown(.log, liveCall: false), .log)
+    }
+
+    /// An entry whose sound has loaded meanwhile does not begin in the call.
+    func testNothingBeginsToPlayDuringACall() {
+        let player = ChunkQueuePlayer()
+        var isInCall = true
+        var hasPlayed = false
+        player.mayPlay = { !isInCall }
+        player.willPlay = { hasPlayed = true }
+        player.load(urls: ["file:///nothing.m4a"], title: "An entry", source: nil)
+        XCTAssertTrue(player.isLoaded)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(hasPlayed)
+        isInCall = false
+        player.play()
+        XCTAssertTrue(player.isPlaying)
+        player.close()
     }
 }
 
