@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Whether the person is speaking, from the microphone's sound alone: the
@@ -126,23 +127,14 @@ struct CallToneMeter {
     }
 
     private static func tone(in sound: UnsafeBufferPointer<Double>, _ range: Range) -> Double {
-        var middle = 0.0
-        for x in sound { middle += x }
-        middle /= Double(sound.count)
+        let even = vDSP.add(-vDSP.mean(sound), sound)
         let n = sound.count - range.to
-        var own = 0.0
-        for i in 0..<n { own += (sound[i] - middle) * (sound[i] - middle) }
+        let own = vDSP.sumOfSquares(even[0..<n])
         var best = 0.0
         var isUnlike = false
         for later in 2..<range.to {
-            var both = 0.0
-            var other = 0.0
-            for i in 0..<n {
-                let b = sound[i + later] - middle
-                both += (sound[i] - middle) * b
-                other += b * b
-            }
-            let like = both / (own * other + 1).squareRoot()
+            let moved = even[later..<later + n]
+            let like = vDSP.dot(even[0..<n], moved) / (own * vDSP.sumOfSquares(moved) + 1).squareRoot()
             isUnlike = isUnlike || like < unlike
             if isUnlike, later >= range.from { best = max(best, like) }
         }
