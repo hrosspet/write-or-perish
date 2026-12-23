@@ -60,6 +60,7 @@ class Step:
     line: str = ""
     words: str = ""
     url: str = ""
+    ours: bool = False      # Loore is asked to read a PDF
 
 
 @dataclass
@@ -283,7 +284,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
     client = Anthropic(api_key=api_key)
     with client.messages.stream(**kwargs) as stream:
         for event in stream:
-            watch.look()
+            # Written down before anything can end it: from here it is paid.
             if event.type == "message_start":
                 so_far.started = True
                 so_far.usage["input_tokens"] = (
@@ -292,6 +293,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
                              "cache_creation_input_tokens"):
                     so_far.usage[name] = getattr(
                         event.message.usage, name, 0) or 0
+            watch.look()
             if event.type != "content_block_stop":
                 continue
             block = _plain(event.content_block)
@@ -330,7 +332,8 @@ def _anthropic(kwargs, api_key, watch, so_far):
 def _anthropic_step(block, line):
     given = block.get("input") or {}
     if block.get("name") in ("web_fetch", errand_pdf.TOOL["name"]):
-        return Step("page", line, url=str(given.get("url") or ""))
+        return Step("page", line, url=str(given.get("url") or ""),
+                    ours=block["name"] == errand_pdf.TOOL["name"])
     return Step("search", line, words=str(given.get("query") or ""))
 
 

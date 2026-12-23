@@ -7,8 +7,9 @@ one opens the PDF as Loore opens a quoted page (utils/errand_quotes: public
 hosts only, limits of size and time) and gives the model its text, as much
 of it at once as of any other page.
 
-Only addresses that stood in this errand's search results or on a page it
-has opened are read: the model follows the web, it makes no address up."""
+Only addresses that stand in the approved note, in this errand's search
+results or on a page it has opened are read: the model follows the web, it
+makes no address up."""
 from urllib.parse import urlsplit
 
 from backend.utils import errand_quotes
@@ -18,8 +19,8 @@ TOOL = {
     "description": (
         "Opens a PDF and gives you its text, without the pictures. A long "
         "one comes in parts: ask for the next part only if you need it, it "
-        "counts as another page. The address has to come from your search "
-        "results or from a page you have opened."),
+        "counts as another page. The address has to come from the note, from "
+        "your search results or from a page you have opened."),
     "input_schema": {
         "type": "object",
         "properties": {
@@ -32,8 +33,12 @@ CHARS_PER_TOKEN = 3
 # What Anthropic's opener makes of a long scanned PDF, in tokens.
 SCANNED_TOKENS = 100_000
 
-_NOT_KNOWN = ("This address stands neither in your search results nor on a "
-              "page you have opened, so it isn't opened.")
+# The text of a long PDF is kept with the errand's conversation until the
+# next part is asked for, up to this many characters.
+KEEP_CHARS = 1_000_000
+
+_NOT_KNOWN = ("This address stands neither in the note nor in your search "
+              "results nor on a page you have opened, so it isn't opened.")
 _NO_PDF = "This is no PDF. Open it with web_fetch."
 _UNREAD = "This PDF couldn't be opened or read."
 _SCANNED = "This PDF is scanned: it consists of pictures and has no text."
@@ -46,10 +51,11 @@ _SCANNED_LEAVE = (" It can't be read within the limits of this errand: look "
 def answer(call, work, page_tokens, may_open_scanned):
     """What the model gets for its *call* ({"id", "url", "part"}), as text;
     *work* is the errand's conversation so far."""
-    url = call["url"]
-    if not _seen(url, work):
+    url, kept = call["url"], work.setdefault("pdfs", {})
+    if not known(url, work["sources"], work["turns"]):
         return _NOT_KNOWN
-    text, why = errand_quotes.pdf_text(url)
+    text, why = (kept[url], "") if url in kept else (
+        errand_quotes.pdf_text(url))
     if text is None:
         return {"no_pdf": _NO_PDF, "unread": _UNREAD, "scanned": _SCANNED + (
             _SCANNED_OPEN if may_open_scanned else _SCANNED_LEAVE)}[why]
@@ -59,16 +65,20 @@ def answer(call, work, page_tokens, may_open_scanned):
         return f"This PDF has only {len(parts)} parts."
     if len(parts) == 1:
         return parts[0]
+    if len(text) <= KEEP_CHARS:
+        work["pdfs"] = {url: text}
     here = f"Part {call['part']} of {len(parts)}"
     return f"[{here}]\n\n{parts[call['part'] - 1]}\n\n[{here} ends here.]"
 
 
-def _seen(url, work):
-    if url in work["sources"]:
-        return True
-    return bool(url) and any(
+def known(url, sources, turns):
+    """Whether *url* stands in the note, in *sources* (the search results)
+    or on a page that was opened in the conversation *turns*."""
+    if not url:
+        return False
+    return url in sources or url in turns[0]["text"] or any(
         url in text or _path(url, page) in text
-        for page, text in opened(work["turns"]))
+        for page, text in opened(turns))
 
 
 def _path(url, page):

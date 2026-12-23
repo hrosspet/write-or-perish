@@ -86,10 +86,14 @@ def test_only_what_the_web_named_is_opened(
         [("page", LAW, "31a", "See [the act](/files/act.pdf)."),
          ("pdf", "https://elsewhere.example/a.pdf"), ("pdf", PDF),
          ("pdf", linked)], ENOUGH, says(RESULT), says(MEANING))
-    away(ines, offer, workers)
+    errand = away(ines, offer, workers)
     workers.run()
-    # Neither a result nor on a page: not asked for at all.
+    # Neither a result nor on a page: not asked for at all, and no page.
     assert pdfs["asked"] == [linked]
+    trail = row(errand).read("trail")
+    assert [s["url"] for s in trail if s["kind"] == "page"] == [
+        LAW, linked, LAW]
+    assert row(errand).pages == 3
     first, second, third = results_in(fake.requests[1])
     assert first == second == errand_pdf._NOT_KNOWN
     assert third == errand_pdf._UNREAD
@@ -111,8 +115,27 @@ def test_a_long_one_comes_in_parts(
     assert "Section 1." in one and "Section 6." not in one
     assert two.startswith("[Part 2 of 3]") and "Section 6." in two
     assert none == "This PDF has only 3 parts."
-    # Every part is a page of the errand's.
-    assert row(errand).pages == 4
+    # Every part is a page of the errand's; it is loaded once.
+    assert row(errand).pages == 4 and len(pdfs["asked"]) == 1
+
+
+def test_an_address_in_the_note_is_read(
+        ines, offer, workers, pages, pdfs, play):  # noqa: F811
+    fake = play([("pdf", PDF)], ENOUGH, says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers, f"What do the rules say? {PDF}")
+    workers.run()
+    assert results_in(fake.requests[1]) == [pdfs[PDF][0]]
+    assert row(errand).read("trail")[0]["url"] == PDF
+
+
+def test_asking_in_vain_again_and_again_ends(
+        ines, offer, workers, pages, pdfs, play):  # noqa: F811
+    made_up = [("pdf", "https://elsewhere.example/a.pdf")]
+    play(*[made_up] * 4, says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert row(errand).state == "back" and not pdfs["asked"]
+    assert row(errand).requests == 5 and row(errand).pages == 0
 
 
 @pytest.mark.parametrize("usd, may", [(3, True), (0.5, False)])

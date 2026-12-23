@@ -4,10 +4,11 @@ reads. Only words: nothing here asks a model or the database."""
 import json
 import os
 import re
+import secrets
 import unicodedata
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from backend.utils.errand_quotes import NOT_THERE, THERE, UNREAD
+from backend.utils.errand_quotes import GIVEN, NOT_THERE, THERE, UNREAD
 
 # What the models may return, cut to what is shown. The prompts ask for
 # less; these only keep a runaway answer small.
@@ -35,6 +36,13 @@ def prompt(name, **values):
         text = re.sub(r"\{(" + "|".join(map(re.escape, values)) + r")\}",
                       lambda m: str(values[m.group(1)]), text)
     return text.strip()
+
+
+def mark():
+    """A word made for one request, for the lines between which a text of
+    other people stands: nothing in that text can know it, so nothing in it
+    can end it."""
+    return secrets.token_hex(4)
 
 
 def clock(user):
@@ -311,10 +319,13 @@ ONCE = {
              "would have cost more than one errand may.",
     "capped": "Loore read this answer only once: this month's AI usage is "
               "used up.",
+    "ai_off": "Loore read this answer only once, because AI was switched off "
+              "for this session meanwhile.",
     "broken": "Loore read this answer only once: the second look at its "
               "pages broke off.",
     "unreadable": "Loore read this answer only once: the second look at its "
                   "pages gave nothing it could use.",
+    "stopped": "You stopped before Loore had read this a second time.",
 }
 
 
@@ -322,6 +333,8 @@ ONCE = {
 FOUND_WORDS = {
     THERE: "Loore opened the page: the sentence stands there.",
     UNREAD: "Loore couldn't open the page to check the sentence.",
+    GIVEN: "Loore couldn't open the page. The sentence stands in the text "
+           "that the model's provider read there.",
     NOT_THERE: "Loore opened the page and did not find this sentence there.",
     "": "From the model's own knowledge, without a page.",
 }

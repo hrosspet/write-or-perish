@@ -394,15 +394,33 @@ def send(user, errand, text):
 def stop(errand):
     """"Stop": the worker sends nothing more, and a running request is cut
     off at its next sign of life. What it had looked at stays on the page.
-    A note still being written is dropped."""
+    A note still being written is dropped. A result that is only being read
+    a second time comes back as it is, without Loore's words on it: they
+    would be another request."""
     if errand.state == "writing":
         remove(errand)
         return
+    first = None
+    if errand.step == "rereading":
+        first = {
+            "result": Errand.seal({**errand.read("result"),
+                                   "once": "stopped"}),
+            "trail": Errand.seal([step for step in errand.read("trail")
+                                  if step["kind"] != "reread"])}
     errand = _hold(errand, "away")
-    if errand.step not in ("searching", "writing_up", "rereading"):
+    if errand.step == "rereading" and first is None:
+        db.session.rollback()       # it got there in this moment
+        return stop(errand)
+    if errand.step == "rereading":
+        for name, value in first.items():
+            setattr(errand, name, value)
+        errand.step, errand.work, errand.tries = "checking", None, 0
+        _touch(errand)
+        db.session.commit()
+        return dispatch(errand)
+    if errand.step not in ("searching", "writing_up"):
         raise _wrong_state()
     errand.state, errand.step, errand.work = "stopped", None, None
-    errand.result = None
     errand.finished_at = datetime.utcnow()
     db.session.commit()
 
@@ -533,6 +551,10 @@ def settle(errand_id, log_id, fields):
         db.session.commit()
         return
     user_id, counted = log.user_id, log.cost_microdollars
+    if log.running_microdollars is not None:
+        # As every other row: written when the cost is known. One that ran
+        # over the turn of a month belongs to the new one.
+        log.created_at = datetime.utcnow()
     _book(errand_id, log, fields and {**fields, "running_microdollars": None})
     db.session.commit()
     now = fields["cost_microdollars"] if fields else 0
@@ -634,15 +656,21 @@ def entry_for(errand, text, kind):
     """One of the two entries for the session, encrypted and not yet in the
     database (``place`` puts it there)."""
     from backend.utils.first_reflection import _model_account
-    from backend.utils.privacy import AIUsage, WEB_INPUT
+    from backend.utils.privacy import (
+        AI_ALLOWED, AIUsage, WEB_INPUT, account_allows_ai)
     from backend.utils.tokens import approximate_token_count
+    # Closed to AI since the errand left: so is what it brings back.
+    under = db.session.get(Node, errand.node_id)
+    open_to_ai = under.ai_usage in AI_ALLOWED and account_allows_ai(
+        db.session.get(User, errand.user_id))
     account_id = _model_account(errand.model_id).id
     db.session.commit()     # the model's account, when this made it
     node = Node(
         user_id=account_id, human_owner_id=errand.user_id,
         node_type="llm", llm_model=errand.model_id,
         llm_task_status="completed", llm_task_progress=100,
-        privacy_level="private", ai_usage=AIUsage.CHAT.value,
+        privacy_level="private",
+        ai_usage=(AIUsage.CHAT if open_to_ai else AIUsage.NONE).value,
         # Words from the web: never on the training key (privacy.WEB_INPUT).
         unlicensed_input=WEB_INPUT, provenance=kind,
         token_count=approximate_token_count(text),

@@ -577,3 +577,37 @@ def test_a_model_without_search(ines, offer, workers):  # noqa: F811
     with pytest.raises(errands.Refused) as e:
         errands.write(ines, offer)
     assert e.value.code == "no_search"
+
+
+@pytest.mark.parametrize("copy, words", [
+    (RULE, "The sentence stands in the text"),
+    ("The page as the provider got it has another sentence.",
+     "couldn't open the page to check")])
+def test_a_page_that_turns_loore_away(
+        ines, offer, workers, pages, play, copy, words):  # noqa: F811
+    """The provider's opener read it: then its text is what the sentence is
+    looked up in, and the page says so."""
+    pages[LAW] = None
+    play([ROUND[0], ROUND[1], ("page", LAW + "/#top", "Section 31a", copy),
+          ENOUGH[-1]], says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    said = _db.session.get(Node, row(errand).result_node_id).get_content()
+    assert words in said
+    finding, = errands.view(row(errand))["result"]["findings"]
+    assert finding["found"] == ("given" if copy == RULE else "unread")
+    assert "given" not in finding
+
+
+def test_the_download_leaves_out_what_was_deleted(
+        ines, offer, workers, play):  # noqa: F811
+    """The entry an errand was agreed under is deleted: neither the note nor
+    what was left out of it stands in the download any more."""
+    play(says(NOTE))
+    errand = errands.write(ines, offer)
+    workers.run()
+    assert NOTE["note"]["want"] in "".join(errands.iter_export_part(ines))
+    _db.session.get(Node, row(errand).node_id).deleted_at = (
+        datetime.utcnow())
+    _db.session.commit()
+    assert "".join(errands.iter_export_part(ines)) == ""

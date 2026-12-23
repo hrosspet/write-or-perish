@@ -27,6 +27,9 @@ from backend.utils import news_text as nt
 logger = logging.getLogger(__name__)
 
 THERE, UNREAD, NOT_THERE = "there", "unread", "not_there"
+# Loore couldn't open the page, but the sentence stands in the text the model
+# had been given of it.
+GIVEN = "given"
 
 USER_AGENT = "LooreErrand/0.1 (+https://loore.org)"
 ACCEPT = "text/html, application/xhtml+xml, application/pdf, text/plain;q=0.8"
@@ -269,15 +272,44 @@ def stands_in(sentence, page):
     return False
 
 
+def mark_given(findings, opened):
+    """Each finding with ``given``: its sentence stands in the text the
+    model had of the page. *opened*: (address, text) of the pages."""
+    def name(url):
+        return url.split("#")[0].partition("://")[2].rstrip("/")
+    texts = {}
+    for url, text in opened:
+        texts.setdefault(name(url), []).append(text)
+
+    def given(f):
+        if not (f.get("url") and f.get("sentence")):
+            return False
+        try:
+            return any(stands_in(bare(f["sentence"]), bare(text))
+                       for text in texts.get(name(f["url"]), ()))
+        except TimeoutError:
+            return False
+    return [{**f, "given": given(f)} for f in findings]
+
+
 def look_up(findings, read=page_text):
-    """Each finding with ``found``: "there", "unread", "not_there", or ""
-    for one the model knew without a page. Every page is opened once."""
+    """Each finding with ``found``: "there", "unread", "given", "not_there",
+    or "" for one the model knew without a page. Every page is opened
+    once."""
     urls = {f["url"] for f in findings if f.get("sentence") and f.get("url")}
+    pages = {}
     if urls:
         with ThreadPoolExecutor(PAGES_AT_ONCE,
                                 thread_name_prefix="errand") as pool:
             pages = dict(zip(urls, pool.map(read, urls)))
-    return [{**f, "found": _found(f, pages)} for f in findings]
+    return [{**{k: v for k, v in f.items() if k != "given"},
+             "found": _found(f, pages)} for f in findings]
+
+
+def unchecked(findings):
+    """The same when nothing could be looked up."""
+    return [{**{k: v for k, v in f.items() if k != "given"},
+             "found": UNREAD if f.get("sentence") else ""} for f in findings]
 
 
 def _found(finding, pages):
@@ -286,5 +318,5 @@ def _found(finding, pages):
         return ""
     page = pages.get(finding.get("url"))
     if page is None:        # also an address that is none (errand_text)
-        return UNREAD
+        return GIVEN if finding.get("given") else UNREAD
     return THERE if stands_in(sentence, page) else NOT_THERE

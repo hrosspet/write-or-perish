@@ -9,7 +9,8 @@ import pytest
 from backend.models import APICostLog, Errand, Node, UserPrompt
 from backend.tests.errand_world import (  # noqa: F401
     DIARY, ENOUGH, MEANING, NOTE, REPLY, RESULT, ROUND, User, _db, app,
-    entry, ines, offer, pages, play, real_app, row, says, text_of, workers)
+    entry, ines, offer, pages, play, real_app, row, says, stop_during, text_of,
+    workers)
 from backend.tests.test_errand_run import away
 from backend.utils import errands, spend
 
@@ -285,3 +286,77 @@ def test_without_tools_everything_is_read_again(
     assert not fake.requests[1]["body"].get("tools")
     # What was deleted in between isn't in the second one.
     assert ("MARLENE" in text_of(fake.requests[1])) is (whose == "nobody")
+
+
+# ── A result that is paid for ───────────────────────────────────────────
+
+NO_PAGE = {**RESULT, "findings": [{"claim": "Known without a page."}]}
+
+
+@pytest.mark.parametrize("result", [NO_PAGE, {**RESULT, "findings": []}, {
+    **RESULT, "findings": [{"claim": "C", "url": "https://a.example",
+                            "sentence": ""}]}])
+def test_findings_without_a_page_to_look_in(
+        ines, offer, workers, pages, play, result):  # noqa: F811
+    play(ENOUGH, says(result), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert row(errand).state == "back" and row(errand).meaning_node_id
+
+
+def test_a_failing_look_up_brings_the_result_unchecked(
+        ines, offer, workers, pages, play, monkeypatch):  # noqa: F811
+    def fails(findings):
+        raise MemoryError()
+    monkeypatch.setattr("backend.utils.errand_quotes.look_up", fails)
+    play(ENOUGH, says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    said = _db.session.get(Node, row(errand).result_node_id).get_content()
+    assert RESULT["answer"] in said
+    assert "Loore couldn't open the page to check the sentence." in said
+
+
+def test_a_result_is_not_given_up_after_a_long_break(
+        ines, offer, workers, pages, play):  # noqa: F811
+    play(ENOUGH, says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    while row(errand).step != "checking":
+        workers.step()
+    workers.queue.clear()
+    workers.tasks.pick_up(datetime.utcnow() + timedelta(hours=13))
+    assert row(errand).result_node_id and row(errand).step == "meaning"
+    workers.tasks.pick_up(datetime.utcnow() + timedelta(minutes=3))
+    workers.run()
+    assert row(errand).state == "back"
+
+
+@pytest.mark.parametrize("model", [CLAUDE, GPT])
+def test_stopped_at_the_very_first_event(
+        app, ines, offer, workers, pages, play, monkeypatch,  # noqa: F811
+        model):
+    """The provider has begun to answer, so it is paid."""
+    on(model, ines, offer)
+    fake = play([("say", "Looking"), ("wait", 0.2), ("say", "on")])
+    errand = away(ines, offer, workers)
+    stop_during(monkeypatch, 1)
+    workers.run()
+    assert row(errand).state == "stopped" and len(fake.requests) == 1
+    log, = logs()
+    assert log.cost_microdollars > 0 and log.running_microdollars is None
+
+
+def test_a_request_over_the_turn_of_the_month(
+        app, ines, offer, ceiling):  # noqa: F811
+    ceiling(1)
+    errand = Errand(user_id=ines.id, node_id=offer.id, state="writing",
+                    offer_node_id=offer.id, model_id=CLAUDE)
+    _db.session.add(errand)
+    _db.session.flush()
+    log = errands.cost_row(errand, "errand_note",
+                           {"cost_microdollars": 2_000_000})
+    log.created_at = spend.month_start() - timedelta(minutes=5)
+    _db.session.commit()
+    errands.settle(None, log.id, {"cost_microdollars": 1_100_000})
+    assert spend.get_user_month_spend_microdollars(ines.id) == 1_100_000
+    assert spend.user_is_capped(ines.id)
