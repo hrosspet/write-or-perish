@@ -192,6 +192,7 @@ def test_nothing_while_off(app, client):
     app.config["OWN_HOME_V1"] = False
     for method, path in (("get", "/"), ("post", "/proposals"),
                          ("get", "/proposals/1"), ("post", "/agree"),
+                         ("delete", "/proposals"),
                          ("post", "/show"), ("put", "/memory"),
                          ("get", "/versions"), ("post", "/question")):
         res = getattr(client, method)(f"/api/own-home{path}")
@@ -412,8 +413,8 @@ def test_leave_it_as_it_was(client, model):
     before = keep(client, model)
     model.answers.append(answer(page(css="p {}")))
     made = wish(client, model, "Another")
-    assert client.delete(
-        f"/api/own-home/proposals/{made['id']}").status_code == 204
+    assert made["status"] == "ready"
+    assert client.delete("/api/own-home/proposals").status_code == 204
     assert client.get("/api/own-home/").get_json() == before
 
 
@@ -475,6 +476,8 @@ def test_somebody_elses_page_is_not_found(app, client, model):
     model.answers.append(answer(page()))
     made = wish(client, model, "Another")
     other = client_of(app, "other")
+    assert other.delete("/api/own-home/proposals").status_code == 204
+    assert OwnHomeProposal.query.count() == 1
     assert other.get(f"/api/own-home/versions/{mine}").status_code == 404
     assert other.post(
         f"/api/own-home/versions/{mine}/use").status_code == 404
@@ -548,7 +551,7 @@ def test_stop_while_it_is_written_leaves_the_page_they_looked_at(
     model.answers.append(SENTENCE)
     second = wish(client, model, "The river", start="proposal",
                   id=first["id"])
-    client.delete(f"/api/own-home/proposals/{second['id']}")
+    client.delete("/api/own-home/proposals")
     assert OwnHomeProposal.query.count() == 0
 
 
@@ -568,7 +571,7 @@ def test_a_change_that_does_not_run_leaves_the_page_before_it(
         assert "p {}" in json.dumps(model.requests[-1])
         assert res["before"]["id"] == made[stays]["id"]
     # The first page of all, when it did not run: there is none before it.
-    client.delete(f"/api/own-home/proposals/{res['id']}")
+    client.delete("/api/own-home/proposals")
     model.answers += [answer(page()), "no form", "no form"]
     only = wish(client, model, "Ask me what I heard today.")
     res = wish(client, model, "", start="proposal", repair="hang",

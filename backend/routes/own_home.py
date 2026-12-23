@@ -224,16 +224,22 @@ def get_proposal(proposal_id):
 @own_home_bp.route("/proposals/<int:proposal_id>", methods=["DELETE"])
 @login_required
 def drop_proposal(proposal_id):
-    """"Stop" while it is written: only this one goes, and a page they
-    looked at before it is there again. "Leave it as it was": every page
-    they have not kept is deleted. Nothing else changes."""
+    """"Stop" while it is written: only this one goes. A page they looked
+    at before it is there again."""
     row = _own_proposal_or_none(proposal_id)
     if row is None:
         return _refuse("Not found", "gone", 404)
-    if _state(row)[0] == "writing":
-        db.session.delete(row)
-    else:
-        own_home.drop_proposals(current_user.id)
+    db.session.delete(row)
+    db.session.commit()
+    return "", 204
+
+
+@own_home_bp.route("/proposals", methods=["DELETE"])
+@login_required
+def drop_proposals():
+    """"Leave it as it was": every page they have not kept is deleted.
+    Nothing else changes."""
+    own_home.drop_proposals(current_user.id)
     db.session.commit()
     return "", 204
 

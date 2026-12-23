@@ -1,5 +1,7 @@
 # A Home of one's own (`OWN_HOME_V1`, A.234)
 
+**The switch stays off for real accounts until somebody other than its builder has tested the isolation of the frame ("The frame" and "The proof" below).** The page's code reads a person's diary, and so far only the one who built the frame has tried to get out of it.
+
 A person says what they would rather meet on their Home page. The model that answers them in Loore writes the page. They look at it beside the one they have, and keep it, change it or leave it. The page works with their own things: their intentions, their entries, their to-do list, a recording that starts under a question of theirs. They can go back to any earlier page, and to Loore's own Home, with one press that no page can hide.
 
 Off by default. While it is off, every route answers 404, the signed-in user's data has no `own_home` key, and Home is as it was. Web only: the phone apps show Loore's Home.
@@ -10,13 +12,17 @@ Off by default. While it is off, every route answers 404, the signed-in user's d
 |---|---|
 | "Change this page" stands under Loore's cards, for a person who has at least one entry | `frontend/src/ownHome/OwnHome.js` |
 | The wish, typed or spoken (`/?home=change`) | `Change` |
-| The model writes: `POST /api/own-home/proposals`, job `write_own_home`. One request, and one more when the answer has not the right form | `backend/tasks/own_home.py`, rules in `backend/prompts/own_home.txt` |
+| The model writes: `POST /api/own-home/proposals`, job `write_own_home`. One request, and one more when the answer has not the right form. None after one that was declined or cut off | `backend/tasks/own_home.py`, rules in `backend/prompts/own_home.txt` |
 | What the page reads is said, once per kind of thing, before it runs for the first time | `Agree`, `OwnHome.agreed_reads` |
 | The new page beside the present one (`/?home=new`). It runs with the person's own things. A press says what it would do, and does nothing | `Beside` |
 | "Keep it" makes it a version of the artifact kind `own_home` | `UserArtifact` |
 | Earlier pages (`/?home=earlier`), looked at beside the present one, used again with one press | `Earlier` |
 
 A page has three parts: a line that names what it reads, one style, one script. `backend/utils/own_home.py` (`parse_page`) is the only place that says what a page is. A change of a page comes back as replacements in its text; all are applied or none.
+
+**The note above a new page** says only what the person asked for and doesn't get, and what they can do about it, in at most two sentences. When everything is there, there is none. How a page finds its things or can be changed is not said there: a person who doesn't write programs has nothing from it.
+
+**A page they looked at and didn't keep stays until there is another one.** When they ask for one more thing and the answer is only a sentence, or no answer comes, or they press "Stop", or the changed page doesn't run, the page before it stands there again with the reason above it, and can be kept or changed (`OwnHomeProposal`, `before` in the answers of the routes). Only one page is written at a time per person; a lock keeps two presses at the same moment from starting two.
 
 **What the request holds:** the rules, the wish, the present page's code, and nothing else from Loore. A test marks every text a person can have and finds none of them in the four kinds of request. A sentence the person writes into the wish may stand on the page as they wrote it. It is their page: encrypted, not in any prompt or list, deleted with their content.
 
@@ -48,6 +54,10 @@ The page talks to Loore through a fixed list (`frontend/src/ownHome/bridge.js`).
 - It reads only what its first line names and the person agreed to, and only entries it was given in the list of the last ones.
 - It does something only within five seconds of a real press, one thing per press. A page can't switch the microphone on by itself, and Back or a reload doesn't either.
 - A question is put above a recording only if it stands in the page's code word for word. Otherwise a page could make a question out of an entry marked None, and the question goes to a model.
+- When Loore can't do one of these just now, Loore says so to the person in its own words. It is never counted as a mistake of the page, whether the page waited for the answer or not (`told` in `bridge.js` and `frame.js`).
+- "Their last entries" are what the person said or wrote themselves, in a Voice or Text session too. Loore's replies, an empty session and somebody else's public reply are not among them.
+- What the page keeps is saved one value after the other, so the last one set is the one that stays.
+- An unanswered question is opened again only as it would be asked now: for the same mode, with the account's present AI usage.
 - An intention's text comes without its first sentence when that only repeats the title.
 - What it keeps may not hold six words in a row of what it was given to read. An entry would otherwise live on there after it was deleted.
 - Publishing, sharing, deleting, privacy, AI usage and spending are not on the list. Anything not on the list is refused.
@@ -56,7 +66,9 @@ Entries with AI usage None can be shown to their owner by the page, as in the Lo
 
 ### When a page doesn't run
 
-An error, an endless script, nothing drawn, too much drawn: the frame is taken away and Loore's Home stands there with one line that says why, "Try it again" and "Ask (model) to repair it". A new page that doesn't run is sent back for repair once by itself, with the kind of the failure and the line of the script, never with the error's text, which can quote an entry. After that only when the person asks. A page that took the whole browser tab with it isn't opened again by itself at the next visit.
+An error, an endless script, nothing drawn, too much drawn: the frame is taken away and Loore's Home stands there with one line that says why, "Try it again" and "Ask (model) to repair it". When Loore could not read something the page shows, the page stays, with a line above it and "Try it again". A new page that doesn't run is sent back for repair once by itself, with the kind of the failure and the line of the script, never with the error's text, which can quote an entry. After that only when the person asks. A page that took the whole browser tab with it isn't opened again by itself at the next visit in that tab. Another tab waits 30 seconds before it believes the mark, because the page may still be opening there.
+
+**Only a page on the screen is judged.** Behind another browser tab, or behind the other of the two pages on a phone, a page gets no turns and no height from the browser, and a good page looks like one that hangs or draws nothing. So a page is opened when somebody can see it, its seconds are counted only while somebody can, and whatever stops it in between is not reported: it is opened again when they come back (`OwnHomeFrame.js`). No repair, which costs, can start from a page nobody saw. The one exception is a page that tries to lead the frame elsewhere: it is gone at once, and it isn't sent for repair.
 
 ## The proof
 
@@ -105,6 +117,9 @@ All of them can be changed without touching anything else.
 | "Being written" counts as interrupted after 15 minutes | `utils/own_home.py` | a deploy can stop the job |
 | One drawing: 200,000 characters, 3,000 elements; 200 messages a second; 50 open requests; more than half of each second spent drawing, three seconds in a row | `frame.js` | a page that slows Loore down |
 | 4 seconds without an answer: it hangs. 5 seconds without anything to see: it is empty. 15 seconds without a first sign of life: it couldn't be opened | `frame.js`, `OwnHomeFrame.js` | |
+| A mark of another tab counts after 30 seconds | `marks.js` | longer than a page may take to open |
+| A new page that was on the screen for 5 seconds before it stopped has been looked at, and stays if its repair fails | `OwnHome.js` | |
+| Of the last 6 threads a page opened, one with the same question waits | `utils/own_home.py` | a page has a few questions, in two modes |
 | 5 seconds after a press, one deed | `frame.js` | time to read an entry before opening it |
 | 50 entries at most, 60 reads a minute | `bridge.js` | |
 | Six words in a row, or fifteen signs in writing without spaces | `bridge.js` | the length at which words are the person's sentence and not a phrase |
@@ -116,6 +131,8 @@ All of them can be changed without touching anything else.
 - Very heavy styles can make the page itself jerky. The frame runs in a process of its own in Chrome, and Loore was held up for less than half a second in the worst case tried.
 - Name lookups were checked in Chrome only. In WebKit the listener shows that nothing arrives, but its lookups can't be seen without rights on the whole computer.
 - Firefox was not tried.
+- What was set on a page not kept yet is lost with "Change something", and what was set on an earlier page is lost with "Use this page".
+- After a reload of Voice, "What's on your mind?" stands above the thread that opens with the person's own question.
 
 ## The same for other pages of Loore
 
