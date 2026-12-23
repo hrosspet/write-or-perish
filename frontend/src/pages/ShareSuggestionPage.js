@@ -153,6 +153,7 @@ function Sheet({ suggestion, locked, onSaved, settleRef }) {
           </button>
         )}
         <button type="button" className="share-quiet" onClick={copy}>Copy the text</button>
+        <a href="#stays-here" className="share-quiet share-below">What stays with you</a>
         <span className="share-state" role="status">
           {state === 'saving' ? 'Saving' : state === 'saved' ? 'Saved' : state || copied}
         </span>

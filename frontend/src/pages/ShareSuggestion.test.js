@@ -284,7 +284,7 @@ test('keeping is no publishing: who gets it is a step of its own', async () => {
   };
   await press('Publish to Loore');
   expect(api.post).toHaveBeenLastCalledWith('/share/41/publish', { text: PIECE });
-  expect(screen.getByText(/Everybody can read it since December 30, 2026\./)).toBeInTheDocument();
+  expect(screen.getByText(/Published on December 30, 2026\. Everybody can read it\./)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'What left' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Change the text' })).not.toBeInTheDocument();
 });
@@ -311,7 +311,7 @@ test('people one chooses: named before the press, and taken back after it', asyn
   await press('Share with Saturday helpers');
   expect(api.post).toHaveBeenCalledWith('/share/41/give', { circle_ids: [5], usernames: [], text: PIECE });
   expect(await screen.findByText(
-    /@thomas and @adaeze can read it since December 30, 2026\. Nobody else can\./)).toBeInTheDocument();
+    /Shared on December 30, 2026\. @thomas and @adaeze can read it, and nobody else\./)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
   await press('Take it back');
   expect(posted()).not.toContain('/share/41/revoke');

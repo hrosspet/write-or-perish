@@ -54,9 +54,9 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
       <div className="share-who">
         <p className="share-who-now">
           {share.status === 'published'
-            ? `Everybody can read it since ${since}.`
+            ? `Published on ${since}. Everybody can read it.`
             : share.readers?.length > 0
-              ? `${joinNames(share.readers)} can read it since ${since}. Nobody else can.`
+              ? `Shared on ${since}. ${joinNames(share.readers)} can read it, and nobody else.`
               : 'Nobody is in the circle you gave it to, so nobody else reads it now.'}
           {' '}<Link to={share.permalink || `/node/${share.public_node_id}`}>Open it</Link>
         </p>

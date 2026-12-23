@@ -28,6 +28,10 @@
   .share-columns { grid-template-columns: minmax(0, 1fr); gap: 56px; margin-top: 20px; }
 }
 
+/* Beside each other there is no need to jump. */
+@media (min-width: 861px) { .share-below { display: none; } }
+#stays-here { scroll-margin-top: 80px; }
+
 .share-back, .share-back:link, .share-back:visited {
   font-family: var(--sans);
   font-size: 0.85rem;

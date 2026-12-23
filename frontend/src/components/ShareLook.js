@@ -152,7 +152,7 @@ export default function ShareLook() {
       )}
       {!looking && look?.state === 'done' && (
         <div className="share-result" role="status">
-          {resultSentences(look).map((text) => <p key={text} className="share-note">{text}</p>)}
+          {resultSentences(look, suggestions.length).map((text) => <p key={text} className="share-note">{text}</p>)}
         </div>
       )}
 

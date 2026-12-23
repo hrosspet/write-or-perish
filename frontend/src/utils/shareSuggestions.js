@@ -50,8 +50,9 @@ export function progressSentence(look) {
       ? ` ${first(countWord(look.texts_done))} of ${countWord(look.texts_total)} done.` : '');
 }
 
-// After it: what it found is on the page; these say the rest.
-export function resultSentences(look) {
+// After it: what it found is on the page; these say the rest. When all of
+// it is decided (``waiting`` is 0), how much was read is no news any more.
+export function resultSentences(look, waiting) {
   if (!look || look.state !== 'done') return [];
   const out = [];
   if (look.found === 0) {
@@ -73,9 +74,9 @@ export function resultSentences(look) {
     out.push(`${texts(look.gone)} came from an entry you changed, deleted or set to None meanwhile, so `
       + `${look.gone === 1 ? 'it is' : 'they are'} not here.`);
   }
-  if (!look.node_id) {
+  const unread = look.entries_total - look.entries_read;
+  if (!look.node_id && (waiting > 0 || look.found === 0 || unread > 0)) {
     const since = look.read_from ? ` since ${formatLongDate(look.read_from, { timeZone: 'UTC' })}` : '';
-    const unread = look.entries_total - look.entries_read;
     out.push(`Loore read ${many(look.entries_read, 'entry', 'entries')}${since}.`
       + (unread > 0 ? ` ${unread} could not be read this time.` : '')
       + (look.entries_none > 0

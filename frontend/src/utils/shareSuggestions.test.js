@@ -1,4 +1,4 @@
-import { foldLong, forWhom, namesSentences, scopeSentence } from './shareSuggestions';
+import { foldLong, forWhom, namesSentences, resultSentences, scopeSentence } from './shareSuggestions';
 
 test('one entry is one', () => {
   expect(scopeSentence({ entries: 1, none: 1 }, false)).toBe(
@@ -27,4 +27,12 @@ test('a long stretch is folded between words, and nothing is lost', () => {
   expect(text.startsWith(head)).toBe(true);
   expect(text.endsWith(tail)).toBe(true);
   expect(head.trim().split(' ').length + words + tail.trim().split(' ').length).toBe(400);
+});
+
+test('how much was read is said while something waits, or when nothing was found', () => {
+  const look = { state: 'done', found: 2, withheld: 0, unread: 0, gone: 0, entries_total: 9, entries_read: 9, entries_none: 0 };
+  expect(resultSentences(look, 1)).toEqual(['Loore read 9 entries.']);
+  expect(resultSentences(look, 0)).toEqual([]);
+  expect(resultSentences({ ...look, entries_read: 7 }, 0)).toEqual(['Loore read 7 entries. 2 could not be read this time.']);
+  expect(resultSentences({ ...look, found: 0 }, 0)).toEqual(['Loore found nothing to give this time.', 'Loore read 9 entries.']);
 });
