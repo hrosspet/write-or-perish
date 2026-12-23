@@ -49,6 +49,8 @@ final class CallController {
 
     /// A call begins, is on, or ends.
     var isOn: Bool { [.starting, .live, .ending].contains(phase) }
+    /// The sign-in ended with the call: leaving its screen leads to the sign-in.
+    var isSignedOut: Bool { signOutWaits != nil }
     /// iOS asks whether Loore may use the microphone.
     private(set) var asksForMicrophone = false
     /// The microphone and the loudspeaker are the call's.
@@ -80,7 +82,7 @@ final class CallController {
     @ObservationIgnored private var wasOnline = true
     @ObservationIgnored private var interfaceWas: NWInterface.InterfaceType?
     /// The server refused the sign-in while words of the call were on the screen only.
-    @ObservationIgnored private var signOutWaits: APIEvent?
+    private var signOutWaits: APIEvent?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init(audio: AudioSessionController, api: @escaping () -> APIClient, debugFolder: URL?) {
@@ -413,8 +415,12 @@ final class CallController {
     private func run(_ command: CallActivityCommand) async {
         guard session != nil else { return liveActivity.endLeftovers() }
         switch command {
-        case .mute: mute(!(picture?.muted ?? false))
-        case .continue_: goOn()
+        case .mute:
+            mute(!(picture?.muted ?? false))
+            await liveActivity.isShown()
+        case .continue_:
+            goOn()
+            await liveActivity.isShown()
         case .end:
             end()
             // The app may sleep once this returns: it waits for the last words.

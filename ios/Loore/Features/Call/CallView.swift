@@ -15,6 +15,8 @@ struct CallView: View {
 
     private var call: CallController { app.audio.call }
     private var isLive: Bool { call.phase == .live || call.phase == .ending }
+    /// Words that are not saved get the pulse's room, too.
+    private var hasUnsaved: Bool { call.phase == .over && call.over?.unsaved?.isEmpty == false }
     private var showsEnd: Bool { isLive && call.picture?.words?.isEmpty == false }
 
     var body: some View {
@@ -26,16 +28,16 @@ struct CallView: View {
                 HStack(spacing: 40) {
                     CallAbove(alignment: .center, showsEnd: showsEnd) { above }
                     VStack(spacing: 0) {
-                        sound(soundHeight)
+                        if !hasUnsaved { sound(soundHeight) }
                         below
                     }
                     .frame(maxWidth: .infinity)
                 }
             } else {
                 VStack(spacing: 0) {
-                    CallAbove(alignment: .bottom, showsEnd: showsEnd) { above }
-                    sound(soundHeight)
-                    below.frame(maxHeight: .infinity, alignment: .top)
+                    CallAbove(alignment: hasUnsaved ? .center : .bottom, showsEnd: showsEnd) { above }
+                    if !hasUnsaved { sound(soundHeight) }
+                    below.frame(maxHeight: hasUnsaved ? nil : .infinity, alignment: .top)
                 }
             }
         }
@@ -43,6 +45,13 @@ struct CallView: View {
         .padding(.bottom, 8)
         .loorePageBackground(glow: true)
         .navigationBarBackButtonHidden(isLive)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // Without its back button the bar would go, and everything would move up.
+            ToolbarItem(placement: .principal) {
+                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+            }
+        }
         .toolbar(.hidden, for: .tabBar)
         .onAppear { call.appeared(nodeId: nodeId) }
         .onDisappear { call.closed() }
@@ -97,6 +106,12 @@ private struct CallAbove<Content: View>: View {
             words
             ScrollView { words }
                 .defaultScrollAnchor(showsEnd ? .bottom : .top)
+                // Words end in a haze where more of them follow, not in a cut line.
+                .mask(VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                })
                 .id(showsEnd)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
@@ -440,12 +455,16 @@ private struct CallOverButtons: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let node = call.nodeId {
+            if let node = call.nodeId, !call.isSignedOut {
                 Button("Open the thread") { call.openThread(node) }
                     .buttonStyle(RecoveryButtonStyle(accent: true))
                     .accessibilityIdentifier("call.openThread")
             }
-            if call.over?.trying != true {
+            if call.isSignedOut {
+                Button("Sign in") { call.openThread(nil) }
+                    .buttonStyle(RecoveryButtonStyle(accent: true))
+                    .accessibilityIdentifier("call.signIn")
+            } else if call.over?.trying != true {
                 Group {
                     if call.nodeId == nil {
                         Button("Start again") { call.start() }.buttonStyle(RecoveryButtonStyle(accent: true))

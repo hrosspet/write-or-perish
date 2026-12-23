@@ -254,6 +254,12 @@ final class CallUITests: XCTestCase {
         pass(0.5)
         snapshot("signed-out")
         XCTAssertTrue(element("call.unsaved").exists, "what they said last can be copied")
+        element("call.copy").tap()
+        XCTAssertEqual(element("call.copy").label, "Copied")
+        element("call.signIn").tap()
+        try wait("the sign-in screen") { !self.element("call.why").exists }
+        pass(1.5)
+        snapshot("sign-in")
     }
 
     /// The card on the lock screen, and Mute on it (iOS 18).

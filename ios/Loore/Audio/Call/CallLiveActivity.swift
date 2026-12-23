@@ -12,6 +12,7 @@ final class CallLiveActivity {
     private var activity: Activity<CallActivityAttributes>?
     private var state: State?
     private var refreshing: Task<Void, Never>?
+    private var updating: Task<Void, Never>?
     private let log = Logger(subsystem: "org.loore.app", category: "call-activity")
 
     // INTRODUCED HEURISTICS: an app that iOS has closed can't take its activity away.
@@ -51,8 +52,12 @@ final class CallLiveActivity {
     private func update() {
         guard #available(iOS 18.0, *), let activity, let state else { return }
         let content = content(state)
-        Task { await activity.update(content) }
+        updating = Task { await activity.update(content) }
     }
+
+    /// Until the card shows what was said last: a button's intent waits for it, as
+    /// iOS draws the card again when the intent returns.
+    func isShown() async { await updating?.value }
 
     func end() {
         guard #available(iOS 18.0, *) else { return }

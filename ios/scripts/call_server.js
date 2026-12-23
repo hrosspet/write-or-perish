@@ -7,13 +7,14 @@
  *
  * <folder>/conversation.json:
  *   {"user": "ines", "clips": [{"file": "1.wav", "words": [[0.4, "Hi."], …]}],
- *    "replies": [["a word they said", "What Loore answers."], …],
+ *    "replies": [["a word they said", "What Loore answers."], …], "silent": "Take your time.",
  *    "log": [{"at": "2026-12-27T19:10:00Z", "you": "…", "loore": "…"}]}
  *
  * The clips are the ones the app plays as the microphone (-LooreDebugCallSound).
  * The transcription knows them by their samples: a word is understood when the
  * sound at its second has arrived. The reply is the last one whose word was said,
- * else "[listening]" (Loore waits). Its speech is made by macOS `say` into files
+ * else "[listening]" (Loore waits), and "silent" is what it says when the person
+ * says nothing more. Its speech is made by macOS `say` into files
  * in <folder>/voice, never aloud.
  *
  * GET /test: what has happened. POST /test {"down": true, …} changes `mode`.
@@ -71,6 +72,8 @@ const isAt = (frame, clip, at) => {
 function createEar() {
   let where = null;
   return (frame) => {
+    // The app's own pause between a sound that is sent again and the new one.
+    if (frame.every((x) => x === 0)) return (where = null);
     if (where) where = { ...where, at: where.at + 1 };
     if (loudness(frame) < 120) return where;
     if (where && isAt(frame, where.clip, where.at)) return where;
@@ -190,8 +193,9 @@ const partsOf = (text) => {
   const sentences = text.match(/[^.?!]+[.?!]+\s*/g) || [text];
   return [sentences[0], sentences.slice(1).join('')].filter(Boolean);
 };
-function answer(entry) {
-  const found = conversation.replies.filter(([word]) => entry.content.includes(word)).pop();
+function answer(entry, silent) {
+  const found = conversation.replies.filter(([word]) => entry.content.includes(word)).pop()
+    || (silent && ['', conversation.silent || 'Take your time.']);
   const reply = add(entry.id, 'llm', '');
   reply.status = 'processing';
   if (!found) {
@@ -274,9 +278,9 @@ function route(method, url, body, headers) {
       childrenOf(entry.id).forEach((child) => nodes.delete(child.id));
       entry.content = body.text;
     } else entry = add(body.parent_id ?? null, 'user', body.text);
-    note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text });
+    note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text, silent: !!body.silent });
     if (mode.turn) return [REFUSALS[mode.turn][0], { ...REFUSALS[mode.turn][1], entry_id: entry.id, reply_id: null }];
-    return [200, { entry_id: entry.id, reply_id: answer(entry) }];
+    return [200, { entry_id: entry.id, reply_id: answer(entry, body.silent) }];
   });
   if (at === '/api/call/stop') {
     const [node, reply] = [nodes.get(body.reply_id), replies.get(body.reply_id)];
