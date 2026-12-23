@@ -44,7 +44,7 @@ const COPY = {
 };
 let served;
 const copies = (copy, more = {}) => ({
-  copy, possible: true, room: 2, frame_src: 'http://*.test', provider: 'anthropic', ...more,
+  copy, possible: true, room: 2, frame_src: 'http://*.test', provider: 'anthropic', own_entries: true, ...more,
 });
 
 beforeEach(() => {
@@ -141,6 +141,17 @@ describe('one request', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send “It works”' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(
       '/fix-requests/3/answer', { version_id: 7, answer: 'works', text: '' }));
+  });
+
+  test('own entries are not offered while the server keeps them out, with the reason', async () => {
+    served.copy = copies(null, { own_entries: false });
+    served.request = { ...REQUEST, versions: [{ ...VERSION, suggested_seed: 'own' }] };
+    open('/requests/3');
+    expect(await screen.findByLabelText(/Your own entries/)).toBeDisabled();
+    expect(screen.getByText(/somebody who didn't build it has to test that/)).toBeInTheDocument();
+    expect(screen.queryByText(/passed a second check, but/)).toBeNull();
+    expect(screen.getByLabelText(/A sample person/)).toBeChecked();
+    expect(ownSize).not.toHaveBeenCalled();
   });
 
   test("own entries are not offered in a browser that can't hold them, with the reason", async () => {

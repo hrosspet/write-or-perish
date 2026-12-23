@@ -138,7 +138,7 @@ def app():
     app.config.update(
         SQLALCHEMY_DATABASE_URI="sqlite:///:memory:", TESTING=True,
         SECRET_KEY="test-secret", FIX_REQUESTS_V1=True,
-        FIX_COPIES_FRAME_SRC="http://*.test",
+        FIX_COPIES_FRAME_SRC="http://*.test", FIX_COPIES_OWN_ENTRIES=True,
         GITHUB_WEBHOOK_SECRET="hook",
         DEFAULT_LLM_MODEL="claude-opus-5.5",
         SUPPORTED_MODELS={
@@ -417,7 +417,8 @@ def test_two_rounds(app, github, service, queued, monkeypatch):
     state = c.get(base + "/copy").get_json()
     assert state == {"copy": None, "other": None, "erased_because": None,
                      "possible": True, "room": 2,
-                     "frame_src": "http://*.test", "provider": "anthropic"}
+                     "frame_src": "http://*.test", "provider": "anthropic",
+                     "own_entries": True}
     made = c.post(base + "/copy", json={"version_id": first.id,
                                         "seed": "sample"})
     assert made.status_code == 202
@@ -748,6 +749,30 @@ def test_the_builder_and_the_owner_see_what_a_copy_refused(
     assert "10 or more tries to send words" in run(app, "list")
     # The person isn't told: it is about the version, not about them.
     assert "alarms" not in json.dumps(c.get(path).get_json())
+
+
+def test_own_entries_need_their_own_setting(app, ready, service):
+    """Off until the walls were tested by somebody else: the server refuses
+    them, whatever the page asks for; the other starts work."""
+    from backend.config import Config
+    assert Config.FIX_COPIES_OWN_ENTRIES is False
+    row, version = ready
+    c = client(app)
+    path = f"/api/fix-requests/{row.id}/copy"
+    assert c.get(path).get_json()["own_entries"] is True
+    c.post(path, json={"version_id": version.id, "seed": "own"})
+    app.config["FIX_COPIES_OWN_ENTRIES"] = False
+    # Switched off while a copy waits for the entries.
+    res = c.post(path + "/ticket", json={"for": "bring"})
+    assert res.status_code == 409 and res.get_json()["code"] == "own_off"
+    c.delete(path)
+    assert c.get(path).get_json()["own_entries"] is False
+    made = len(service.copies)
+    res = c.post(path, json={"version_id": version.id, "seed": "own"})
+    assert res.status_code == 409 and res.get_json()["code"] == "own_off"
+    assert len(service.copies) == made
+    res = c.post(path, json={"version_id": version.id, "seed": "sample"})
+    assert res.status_code == 202
 
 
 def test_ten_copies_a_day(app, ready, service):

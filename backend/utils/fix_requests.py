@@ -570,6 +570,17 @@ def copy_elsewhere(user_id, request_id):
     return {"request_id": copy.request_id, "title": copy.request.title}
 
 
+def own_entries_on():
+    """Whether anybody's own entries may go into a copy at all."""
+    return bool(current_app.config.get("FIX_COPIES_OWN_ENTRIES"))
+
+
+def refuse_own_entries():
+    if not own_entries_on():
+        raise Refused("Your own entries can't go into a copy yet. Try it "
+                      "with the sample person.", 409, "own_off")
+
+
 def make_copy(user, row, version_id, seed):
     """Make *user*'s copy of the offered version. One copy a person: an
     earlier one is erased first."""
@@ -582,6 +593,8 @@ def make_copy(user, row, version_id, seed):
                       code="newer")
     if seed not in SEEDS:
         raise Refused("Choose what the copy starts with.", 400, "seed")
+    if seed == "own":
+        refuse_own_entries()
     today = FixCopy.query.filter(
         FixCopy.user_id == user.id, FixCopy.state != "failed",
         FixCopy.created_at > _now() - timedelta(days=1)).count()

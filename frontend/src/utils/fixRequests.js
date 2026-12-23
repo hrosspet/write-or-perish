@@ -54,6 +54,10 @@ export const OWN_NEEDS = 'To use your own entries, open this page in Chrome or E
   + "newer. Other browsers, also Chrome on an iPhone, can't stop a version that isn't approved yet "
   + 'from sending what it shows to somebody else.';
 
+/** While FIX_COPIES_OWN_ENTRIES is off. */
+export const OWN_NOT_YET = "Your own entries can't go into a copy yet. A copy is built so that nothing "
+  + "gets out of it. Before anybody's real entries go in, somebody who didn't build it has to test that.";
+
 /** The server's sentence for a refused request, or *fallback*. */
 export const errorText = (err, fallback) => (
   (err && err.response && err.response.data && err.response.data.error) || fallback);

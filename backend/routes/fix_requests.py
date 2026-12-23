@@ -93,7 +93,8 @@ def get_copy(request_id):
               "possible": True, "room": None,
               "frame_src": current_app.config.get("FIX_COPIES_FRAME_SRC"),
               # The one company the copy can reach.
-              "provider": fix_requests.provider_of(current_user)}
+              "provider": fix_requests.provider_of(current_user),
+              "own_entries": fix_requests.own_entries_on()}
     try:
         if copy is not None:
             answer["copy"] = _copy_payload(row, copy, fix_requests.look(copy))
@@ -147,6 +148,8 @@ def copy_ticket(request_id):
         raise Refused("This copy has been erased.", 410, "gone")
     if purpose == "bring" and copy.seed != "own":
         raise Refused("This copy takes no entries.", 409, "seed")
+    if purpose == "bring":
+        fix_requests.refuse_own_entries()
     try:
         ticket = fix_copies.ticket(copy.service_id, purpose,
                                    copy.version.path)

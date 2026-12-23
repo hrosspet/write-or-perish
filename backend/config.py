@@ -1713,6 +1713,11 @@ class Config:
     # Content-Security-Policy source ("https://*.copies.example").
     FIX_COPIES_FRAME_SRC = (
         os.environ.get("FIX_COPIES_FRAME_SRC") or "").strip()
+    # Whether a person may bring their own entries into a copy. Off until
+    # somebody who didn't build the copies has tested their walls
+    # (docs/FIX-COPIES.md); a sample person and an empty Loore work without.
+    FIX_COPIES_OWN_ENTRIES = os.environ.get(
+        "FIX_COPIES_OWN_ENTRIES", "false").lower() in ("1", "true", "yes")
 
     # GCP Cloud KMS configuration for content encryption at rest
     # Format: projects/{project}/locations/{location}/keyRings/{keyring}/cryptoKeys/{key}

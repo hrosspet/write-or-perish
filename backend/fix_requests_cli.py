@@ -265,6 +265,9 @@ def offer_command(issue, commit, reviewed, changed, look_at, pull, seed, why,
         path=path, needs_microphone=microphone)
     db.session.add(version)
     db.session.commit()
+    if seed == "own" and not fix_requests.own_entries_on():
+        click.echo("Own entries are switched off (FIX_COPIES_OWN_ENTRIES): "
+                   "the page starts with the sample person and says why.")
     click.echo(f"#{issue}, version {version.number}: building the copy")
     try:
         _build(version, click.echo)
