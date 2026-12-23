@@ -70,6 +70,18 @@ test('without the setting Home is as it was and nothing is asked', async () => {
   expect(api.get).not.toHaveBeenCalled();
 });
 
+test('a spoken wish stands after what was typed, without the title a recording gets', async () => {
+  await show('/?home=change');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Large letters. ' } });
+  await act(async () => { mockMic.mock.calls.at(-1)[0].onRecordingStart(); });
+  await act(async () => {
+    mockMic.mock.calls.at(-1)[0].onComplete({
+      sessionId: 's1', content: '# 2027-01-02 20:41:07 Voice note\n\nAsk me what I heard.',
+    });
+  });
+  expect(screen.getByRole('textbox')).toHaveValue('Large letters.\n\nAsk me what I heard.');
+});
+
 test('a wish goes out as it stands, and its page waits for a yes to what it reads', async () => {
   await show();
   await press('Change this page');

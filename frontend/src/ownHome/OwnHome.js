@@ -157,7 +157,11 @@ function Change({ own, onAsked, onBack }) {
   const sessions = useRef([]);
   const from = fresh ? 'nothing' : base;
 
-  const join = (said) => [before.current, said].filter(Boolean).join('\n\n');
+  // A finished recording's text begins with the title an entry would get
+  // ("# <time> Voice note"). A wish has no title.
+  const join = (said) => [
+    before.current, (said || '').replace(/^# [^\n]* Voice note\s+/, ''),
+  ].filter(Boolean).join('\n\n');
   // The recording served only to say the wish: it is not an entry, and no
   // unfinished draft of it may turn up in Voice or Text mode later.
   const forget = () => sessions.current.splice(0).forEach((id) => {
