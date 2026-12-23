@@ -361,8 +361,8 @@ final class FileCallSound: CallSound {
     private var isHeld = false
     private var clock = 0.0 // seconds
     private var quietSince = 0.0
-    private var looreSince: Double?
-    private var hasAnswered = true // the first one waits for nothing
+    /// When Loore was first heard after the person's last sound file.
+    private var looreSince: Double? = 0 // the first file waits for nothing
     private var due = 0.0
     private var heard: [Int16] = []
 
@@ -403,18 +403,12 @@ final class FileCallSound: CallSound {
         let isLoud = loore.contains { abs($0) > CallSoundFile.silentBelow }
         if isLoud {
             quietSince = clock
-            if looreSince == nil { looreSince = clock; hasAnswered = true }
-        } else if clock - quietSince > 1 {
-            looreSince = nil
+            if now == nil, looreSince == nil { looreSince = clock }
         }
-        if now == nil, let clip = clips.first {
-            let isTime = clip.over.map { over in looreSince.map { clock - $0 >= over } ?? false }
-                ?? (hasAnswered && clock - quietSince > Self.pause)
-            if isTime {
-                now = clips.removeFirst()
-                at = 0
-                hasAnswered = false
-            }
+        if now == nil, let looreSince, let clip = clips.first,
+           clip.over.map({ clock - looreSince >= $0 }) ?? (clock - quietSince > Self.pause) {
+            now = clips.removeFirst()
+            at = 0
         }
         var frame = [Int16](repeating: 0, count: CallVoice.frame)
         if let clip = now, !isMuted {
@@ -422,7 +416,7 @@ final class FileCallSound: CallSound {
             frame.replaceSubrange(0..<piece.count, with: piece)
             at += CallVoice.frame
             quietSince = clock
-            if at >= clip.samples.count { now = nil }
+            if at >= clip.samples.count { now = nil; looreSince = nil }
         }
         // A room is never quite silent.
         for i in frame.indices { frame[i] = frame[i] &+ Int16.random(in: -9...9) }

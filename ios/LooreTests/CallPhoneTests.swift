@@ -190,3 +190,34 @@ final class CallLanguageTests: XCTestCase {
         XCTAssertEqual(LiveCallNetwork.languages(["en_US"]), "en")
     }
 }
+
+/// The times of a call's turn, against the shapes of `backend/routes/voice.py`.
+@MainActor
+final class CallTimingReportTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.reset() }
+
+    /// `GET /api/voice/timing/clock` answers `{"t": seconds}`, not a bare number.
+    func testTheTimesOfATurnArriveWithTheServersClock() async throws {
+        StubURLProtocol.install { request in
+            request.httpMethod == "GET"
+                ? .json(200, #"{"t": \#(Date().timeIntervalSince1970 + 60)}"#) : .json(200, "{}")
+        }
+        await LiveCallNetwork.reportTiming(makeStubbedClient(), 7, ["rec_stop": 1000, "playing": 2500])
+
+        XCTAssertEqual(StubURLProtocol.requests.filter { $0.url?.path == "/api/voice/timing/clock" }.count, 3)
+        let sent = try XCTUnwrap(StubURLProtocol.requests.first { $0.httpMethod == "POST" })
+        XCTAssertEqual(sent.url?.path, "/api/voice/timing")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(sent.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["node_id"] as? Int, 7)
+        XCTAssertEqual(body["marks"] as? [String: Double], ["rec_stop": 1000, "playing": 2500])
+        // The server's clock is a minute ahead of the phone's.
+        XCTAssertEqual(try XCTUnwrap(body["offset_ms"] as? Double), 60_000, accuracy: 2_000)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(body["rtt_ms"] as? Double), 0)
+    }
+
+    func testWithoutTheServersClockNothingIsReported() async {
+        StubURLProtocol.install { _ in .json(500, #"{"error":"no"}"#) }
+        await LiveCallNetwork.reportTiming(makeStubbedClient(), 7, ["playing": 1])
+        XCTAssertTrue(StubURLProtocol.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+}

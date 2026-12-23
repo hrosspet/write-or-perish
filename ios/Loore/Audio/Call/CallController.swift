@@ -472,26 +472,9 @@ final class CallController {
         if let interface { interfaceWas = interface }
     }
 
-    /// The times of a turn, with the difference between the two clocks (the web's
-    /// `voiceTiming`).
     private func report(_ replyId: Int, _ marks: [String: Double]) {
         let api = api()
-        Task {
-            var best: (rtt: Double, offset: Double)?
-            for _ in 0..<3 {
-                let asked = Date().timeIntervalSince1970 * 1000
-                guard let server: Double = try? await api.get(APIPath.voiceTimingClock, poll: true) else { return }
-                let answered = Date().timeIntervalSince1970 * 1000
-                if answered - asked < best?.rtt ?? .infinity {
-                    best = (answered - asked, server * 1000 - (asked + answered) / 2)
-                }
-            }
-            guard let best else { return }
-            _ = try? await api.data(for: .json(.post, APIPath.voiceTiming, .object([
-                "node_id": .from(replyId), "marks": .object(marks.mapValues { .number($0) }),
-                "offset_ms": .number(best.offset), "rtt_ms": .number(best.rtt),
-            ])))
-        }
+        Task { await LiveCallNetwork.reportTiming(api, replyId, marks) }
     }
 
     #if DEBUG
