@@ -532,7 +532,7 @@ private fun CallStartButtons(state: CallScreenState, actions: CallActions) {
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         CallStateText(line, isWord = false, tag = "call.starting")
-        CallRing("Start the call", "call.start", actions.start, width = 160.dp, enabled = !isStarting) {
+        CallRing("Start the call", "call.start", actions.start, width = 200.dp, enabled = !isStarting) {
             Box(Modifier.size(16.dp).clip(CircleShape).background(Loore.colors.accent))
         }
     }
@@ -576,7 +576,7 @@ private fun CallButtons(state: CallScreenState, actions: CallActions) {
             CallRing("End", "call.end", actions.end, enabled = !isEnding) {
                 Box(Modifier.size(14.dp).clip(RoundedCornerShape(2.dp)).background(Loore.colors.accent))
             }
-            PlaceMenu(state, actions, enabled = !isEnding)
+            PlaceMenu(state, actions, enabled = !isEnding && state.places.size > 1)
         }
     }
 }
@@ -587,7 +587,7 @@ private fun glyph(place: CallPlace): ImageVector = when (place.kind) {
     CallPlace.Kind.HEADSET -> LooreGlyphs.headphones
 }
 
-/** Where Loore's voice is heard. */
+/** Where Loore's voice is heard. Pale where there is no other place (a tablet without a headset). */
 @Composable
 private fun PlaceMenu(state: CallScreenState, actions: CallActions, enabled: Boolean) {
     val c = Loore.colors

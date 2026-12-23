@@ -167,7 +167,7 @@ class Walk:
         time.sleep(0.3)
         self.picture("listening")
         seen, last = 0, None
-        end = time.time() + 190
+        end = time.time() + 260
         while time.time() < end:
             now = self.state()
             if now != last:
@@ -225,8 +225,13 @@ class Walk:
         self.tap("call.place")
         time.sleep(1)
         self.picture("places")
-        self.tap("Phone")  # the menu is a window of its own, without the app's ids
-        self.until("the sound at the ear", lambda: self.find("Sound: Phone"))
+        if self.find("Phone"):  # the menu is a window of its own, without the app's ids
+            self.tap("Phone")
+            self.until("the sound at the ear", lambda: self.find("Sound: Phone"))
+        else:
+            print("states: this device has only a loudspeaker", flush=True)
+            self.shell("input keyevent KEYCODE_BACK")
+            time.sleep(0.5)
 
         self.adb("emu", "gsm", "call", "5551234")
         time.sleep(3)
@@ -325,7 +330,17 @@ class Walk:
         self.picture("sign-in")
 
     def lock_screen(self):
-        """The screen goes off: the call goes on, and the card works on the locked phone."""
+        """The screen goes off: the call goes on, and the card works on the locked phone (it asks for a PIN)."""
+        self.shell("locksettings set-disabled false; locksettings set-pin 1234; settings put secure lock_screen_lock_after_timeout 0")
+        try:
+            self.locked()
+        finally:
+            self.shell("locksettings clear --old 1234; locksettings set-disabled true", check=False)
+
+    def is_locked(self):
+        return "mDreamingLockscreen=true" in self.shell("dumpsys window") or self.find("lockscreen_clock_view") is not None
+
+    def locked(self):
         self.fresh()
         self.start()
         self.until("words", lambda: self.find("call.words"), 40)
@@ -336,6 +351,7 @@ class Walk:
                    lambda: len(self.happened("understood", self.since)) > before, 60)
         self.shell("input keyevent KEYCODE_WAKEUP")
         time.sleep(2)
+        self.expect("the phone is locked", self.is_locked())
         self.picture("lock-screen")
         self.places = {}
         self.tap("Mute", 15)
@@ -345,7 +361,10 @@ class Walk:
         self.tap("End", 15)
         self.until("the notification goes with the call", lambda: self.card() is None, 30)
         self.picture("lock-screen-after")
+        self.expect("the phone is still locked", self.is_locked())
         self.shell("wm dismiss-keyguard")
+        time.sleep(2)
+        self.shell("input text 1234; input keyevent KEYCODE_ENTER")
         self.until("the thread is open", lambda: self.find("thread.focal"), 20)
 
     def swiped_away(self):

@@ -31,8 +31,9 @@ class FileCallSound(private val folder: File, private val time: CallTime) : Call
     private var isHeld = false
     private var clock = 0.0 // seconds
     private var quietSince = 0.0
-    private var looreSince: Double? = null
-    private var hasAnswered = true // the first one waits for nothing
+
+    /** When Loore was first heard after the person's last file. */
+    private var looreSince: Double? = 0.0 // the first file waits for nothing
     private var due = 0.0
     private val heard = ArrayList<ShortArray>()
 
@@ -67,24 +68,15 @@ class FileCallSound(private val folder: File, private val time: CallTime) : Call
         mixer.render(loore)
         if (loore.any { abs(it) > CallMixer.SILENT_BELOW }) {
             quietSince = clock
-            if (looreSince == null) {
-                looreSince = clock
-                hasAnswered = true
-            }
-        } else if (clock - quietSince > 1) {
-            looreSince = null
+            if (now == null && looreSince == null) looreSince = clock
         }
         val waiting = clips.firstOrNull()
-        if (now == null && waiting != null) {
-            val since = looreSince
-            val isTime = when (val over = waiting.over) {
-                null -> hasAnswered && clock - quietSince > PAUSE_SECONDS
-                else -> since != null && clock - since >= over
-            }
+        val since = looreSince
+        if (now == null && since != null && waiting != null) {
+            val isTime = if (waiting.over != null) clock - since >= waiting.over else clock - quietSince > PAUSE_SECONDS
             if (isTime) {
                 now = clips.removeFirst()
                 at = 0
-                hasAnswered = false
             }
         }
         val frame = ShortArray(CallVoice.FRAME)
@@ -93,7 +85,10 @@ class FileCallSound(private val folder: File, private val time: CallTime) : Call
             clip.samples.copyInto(frame, 0, at, minOf(at + CallVoice.FRAME, clip.samples.size))
             at += CallVoice.FRAME
             quietSince = clock
-            if (at >= clip.samples.size) now = null
+            if (at >= clip.samples.size) {
+                now = null
+                looreSince = null
+            }
         }
         // A room is never quite silent.
         for (i in frame.indices) frame[i] = (frame[i] + Random.nextInt(-9, 10)).coerceIn(-32768, 32767).toShort()
