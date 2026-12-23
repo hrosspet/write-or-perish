@@ -10,8 +10,9 @@ SPOKEN WITH THE REAL SERVICE: what is proven here is what Loore does.
 Covered: what a request carries; that no text can become markup; the
 language given, and by what; one voice for a reply; the name; what is
 billed; which errors are tried once more, which wait and which fail at
-once; the checks of the sound; the ten minutes; None, a deletion and the
-spending limit before every request; a live call; the whole job.
+once; the checks of the sound; the ten minutes; None and a deletion before
+every request, the spending limit at a job's start only; a live call; the
+whole job.
 """
 import logging
 import re
@@ -573,7 +574,6 @@ def test_the_time_grows_with_the_text(what):
 # ── What is decided while a text is read ────────────────────────────────
 
 def _decide(tts, user, node_id, decided):  # noqa: F811
-    """Runs in the server's thread, on the job's in-memory database."""
     user_id, user_class = user.id, type(user)
     month = datetime.utcnow().strftime("%Y-%m")
 
@@ -584,12 +584,12 @@ def _decide(tts, user, node_id, decided):  # noqa: F811
             _set(tts.Node, node_id, deleted_at=datetime.utcnow())
         elif decided == "account None":
             _set(user_class, user_id, default_ai_usage="none")
-        else:
+        elif decided == "spending limit":
             _set(user_class, user_id, spend_blocked_month=month)
     return decide
 
 
-DECIDED = ["entry None", "account None", "deleted", "spending limit"]
+DECIDED = ["entry None", "account None", "deleted"]
 
 
 def _then(monkeypatch, decide):
@@ -649,6 +649,52 @@ def test_nothing_more_of_a_voice_reply_is_sent_after_a_no(
     turn.finish()
     assert len(server.requests) == 1
     assert _db.session.get(tts.Node, node_id).tts_task_status == "failed"
+
+
+@needs_ffmpeg
+def test_a_reading_that_has_begun_is_finished_at_the_spending_limit(
+        app, tts, alice, azure, switched_on, monkeypatch):  # noqa: F811
+    """As with OpenAI's engines: the limit counts when a job starts. No
+    voice stops in the middle of a sentence."""
+    from backend.utils.spend import user_is_capped
+    text = "## The river\n" + EN * 3 + "\n\n## The café\n" + EN * 3
+    node_id, next_id = _node(alice, text).id, _node(alice, EN).id
+    server = azure(429, 0.4, None)      # also what is sent again
+    switched_on(server)
+    _then(monkeypatch, _decide(tts, alice, node_id, "spending limit"))
+    result = tts.generate_tts_audio(MagicMock(), node_id,
+                                    str(app.audio_root), alice.id)
+    _db.session.expire_all()    # the job had a session of its own
+    assert result["status"] == "completed" and user_is_capped(alice.id)
+    assert len(server.requests) == 4
+    # Every part has its cost row, also the reading thrown away.
+    assert [r.request_ref for r in _rows()] == ["speech:rejected", None, None]
+    # The next job is not started.
+    tts.generate_tts_audio(MagicMock(), next_id, str(app.audio_root), alice.id)
+    assert _db.session.get(tts.Node, next_id).tts_task_status == "failed"
+    assert len(server.requests) == 4
+
+
+@needs_ffmpeg
+def test_a_voice_reply_is_spoken_to_its_end_at_the_spending_limit(
+        app, tts, alice, azure, switched_on, monkeypatch, tmp_path):  # noqa: F811,E501
+    from backend.utils.tts_stream import OpenAITTSAudio, VoiceTTSStream
+    monkeypatch.setitem(sys.modules, "backend.tasks.tts", tts)
+    node = _node(alice, EN)
+    node_id = node.id
+    server = azure()
+    switched_on(server)
+    _then(monkeypatch, _decide(tts, alice, node_id, "spending limit"))
+    turn = VoiceTTSStream(app, alice.id, tmp_path, threaded=False,
+                          audio=OpenAITTSAudio("key-1", alice.id))
+    speech = turn.open_node(node)
+    speech.feed((EN + " ") * 12)
+    speech.release()
+    turn.finish()
+    assert len(server.requests) > 1
+    assert "".join(r.text for r in server.requests).count("gauge") == 12
+    assert _db.session.get(tts.Node, node_id).tts_task_status == "completed"
+    assert len(_rows()) == len(server.requests)
 
 
 # ── A live call ─────────────────────────────────────────────────────────

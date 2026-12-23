@@ -78,9 +78,9 @@ The log and the error carry the status, lengths and the request's id, never the 
 
 ## A decision made while a text is being read
 
-Right before every request, also before one that is sent again after a wait: the entry or the account set to AI usage None, a deletion, and the account's spending limit. Any of them ends the reading as one refused at its start. Parts already made stay.
+Right before every request, also before one that is sent again after a wait: the entry or the account set to AI usage None, and a deletion. Either ends the reading as one refused at its start. Parts already made stay.
 
-New with this branch, for ElevenLabs as well: the spending limit. Until now it counted when a job started. With OpenAI's two engines it still does. The limit is checked after every recorded cost, so the reply that reaches it is written to its end, but its voice can stop after the first sentences.
+**The spending limit counts when a job starts, as with the other engines.** A reading that has begun is finished, however many parts it has, and each part has its cost row: a voice that stops in the middle of a sentence would sound broken.
 
 ## Costs
 

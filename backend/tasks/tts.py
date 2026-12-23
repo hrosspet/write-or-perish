@@ -948,17 +948,6 @@ class SpeechNoLongerAllowed(Exception):
     AI usage to None: no further part is sent."""
 
 
-class SpendingLimitReached(SpeechNoLongerAllowed):
-    """While a text was being read aloud, the account that pays for it came
-    to its spending limit: no further part is sent."""
-
-
-def _check_limit(user_id):
-    from backend.utils.spend import user_is_capped
-    if user_is_capped(user_id):
-        raise SpendingLimitReached()
-
-
 # How many entries before a reply are looked at for its language.
 TEXTS_BEFORE = 3
 
@@ -1076,8 +1065,8 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             logger.info(f"TTS generation successful for {label} {entity_id}")
             return {'status': 'completed', 'tts_url': url}
 
-        except SpeechNoLongerAllowed as e:
-            _end_refused(entity_cls, entity_id, f"{label} {entity_id}", e)
+        except SpeechNoLongerAllowed:
+            _end_refused(entity_cls, entity_id, f"{label} {entity_id}")
             return {'status': 'refused'}
 
         except Exception as e:
@@ -1089,13 +1078,11 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             raise
 
 
-def _end_refused(entity_cls, entity_id, entity_label, why):
-    """A job stopped by _check_still_allowed or _check_limit ends as one
-    refused at its start. The row may be gone."""
-    logger.info("%s: %s while it was read aloud; stopped", entity_label,
-                "spending limit reached"
-                if isinstance(why, SpendingLimitReached)
-                else "deleted or AI usage set to none")
+def _end_refused(entity_cls, entity_id, entity_label):
+    """A job stopped by _check_still_allowed ends as one refused at its
+    start. The row may be gone."""
+    logger.info("%s: deleted or AI usage set to none while it was read "
+                "aloud; stopped", entity_label)
     db.session.rollback()
     entity = db.session.get(entity_cls, entity_id)
     if entity is not None:
@@ -1202,7 +1189,6 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     def look_again():
         db.session.commit()     # the rows are read again
         _check_still_allowed(entity, requesting_user_id)
-        _check_limit(cost_user_id)
     if hasattr(engine, "before_request"):
         engine.before_request = look_again
     if hasattr(engine, "about_reply"):
@@ -1413,8 +1399,8 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
                 'tts_url': url
             }
 
-        except SpeechNoLongerAllowed as e:
-            _end_refused(Node, node_id, f"node {node_id}", e)
+        except SpeechNoLongerAllowed:
+            _end_refused(Node, node_id, f"node {node_id}")
             return {'node_id': node_id, 'status': 'refused'}
 
         except Exception as e:

@@ -51,7 +51,7 @@ Every request that was answered has its row in `api_cost_log` (`model_id` the mo
 
 Before each part the job looks whether the text may be sent (`_check_still_allowed`, and the same in `VoiceTTSStream`). An entry deleted or set to AI usage None, or an account set to None, stops the reading at the next part; it ends as a reading refused at the start does. Parts already made stay, as audio made before does.
 
-This engine also looks right before it sends a part once more, after a wait or a broken answer (`Speaker.before_request`). The account's spending limit counts there too (A.238).
+This engine also looks right before it sends a part once more, after a wait or a broken answer (`Speaker.before_request`).
 
 ## What was measured (2026-12-23)
 

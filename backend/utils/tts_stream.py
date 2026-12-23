@@ -43,8 +43,8 @@ class NodeDeleted(Exception):
 
 
 class SpeechNoLongerAllowed(Exception):
-    """While the reply was spoken, AI usage was set to None or the account
-    came to its spending limit: no further part is sent."""
+    """AI usage was set to None while the reply was spoken: no further
+    part is sent."""
 
 
 class OpenAITTSAudio:
@@ -333,8 +333,7 @@ class VoiceTTSStream:
                                    "mid-generation", speech.node_id)
                 elif isinstance(e, SpeechNoLongerAllowed):
                     logger.info("Voice TTS stopped for node %s: AI usage "
-                                "set to none or spending limit reached",
-                                speech.node_id)
+                                "set to none", speech.node_id)
                 else:
                     logger.exception("Voice TTS failed for node %s",
                                      speech.node_id)
@@ -358,13 +357,9 @@ class VoiceTTSStream:
             raise SpeechNoLongerAllowed()
 
     def _look_again(self, node_id):
-        """The same right before a request of an engine that asks, and the
-        spending limit too."""
-        from backend.utils.spend import user_is_capped
+        """The same right before a request of an engine that asks."""
         db.session.commit()     # the rows are read again
         self._check_may_speak(node_id)
-        if user_is_capped(self._user_id):
-            raise SpeechNoLongerAllowed()
 
     def _speak(self, speech, index, chunk):
         from backend.tasks.tts import tts_chunk_digest

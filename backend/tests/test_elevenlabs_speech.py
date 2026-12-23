@@ -687,6 +687,36 @@ def test_a_voice_reply_is_not_sent_again_after_its_owner_said_no(
     assert _db.session.get(tts.Node, node_id).tts_task_status == "failed"
 
 
+@needs_ffmpeg
+def test_a_reading_that_has_begun_is_finished_at_the_spending_limit(
+        app, tts, alice, monkeypatch):  # noqa: F811
+    """As with OpenAI's engines: the limit counts when a job starts. No
+    voice stops in the middle of a sentence."""
+    from datetime import datetime
+    from backend.utils.spend import user_is_capped
+    node_id = _node(alice, f"## One\n{TEXT}\n\n## Two\n{TEXT}").id
+    next_id, user_id = _node(alice, TEXT).id, alice.id
+
+    def decide():
+        _set(type(alice), user_id,
+             spend_blocked_month=datetime.utcnow().strftime("%Y-%m"))
+    app.config.update(TTS_ENGINE="elevenlabs", ELEVENLABS_API_KEY="key-1")
+    server = Meanwhile(decide, refusal(429, "system_busy"), sound(SECONDS))
+    _over_http(monkeypatch, server)
+
+    def sent():
+        return [r for r in server.requests if r.method == "POST"]
+    result = tts.generate_tts_audio(MagicMock(), node_id,
+                                    str(app.audio_root), user_id)
+    _db.session.expire_all()    # the job had a session of its own
+    assert result["status"] == "completed" and user_is_capped(user_id)
+    assert len(sent()) == 3 and len(_rows()) == 2
+    # The next job is not started.
+    tts.generate_tts_audio(MagicMock(), next_id, str(app.audio_root), user_id)
+    assert _db.session.get(tts.Node, next_id).tts_task_status == "failed"
+    assert len(sent()) == 3
+
+
 # ── A live call ─────────────────────────────────────────────────────────
 
 def test_a_part_is_given_up_when_the_person_speaks(engine, alice,  # noqa: F811
