@@ -72,6 +72,10 @@ def glean(app, monkeypatch):  # noqa: F811
     models = dict(app.config["SUPPORTED_MODELS"])
     models["claude-x"] = dict(models["claude-x"], read=True)
     app.config["SUPPORTED_MODELS"] = models
+    # The glean models set on the server (utils/glean).
+    for key in ("GLEAN_MODEL_ANTHROPIC", "GLEAN_MODEL_OPENAI",
+                "GLEAN_MODEL_ANTHROPIC_ONLY", "GLEAN_MODEL_OPENAI_ONLY"):
+        app.config[key] = "claude-x"
     import backend.routes.read as rd
     monkeypatch.setattr(rd, "_resolve_model", lambda node: ("claude-x", None))
     if User.query.filter_by(username="claude-x").first() is None:

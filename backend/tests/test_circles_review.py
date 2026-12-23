@@ -698,7 +698,7 @@ def _encrypted_thread(monkeypatch, owner, length):
     def cold():
         with enc._dek_cache_lock:
             enc._dek_cache.clear()
-            del enc._dek_cache_order[:]
+            enc._dek_cache_by_age.clear()
         _db.session.expire_all()
         kms.on_request_thread = kms.in_pool = 0
     cold()

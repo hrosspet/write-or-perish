@@ -406,6 +406,16 @@ ALLOWED = {
         "cohort_bp.profile_seen", "letter_tracking_bp.letter_events",
         "letter_tracking_bp.reflection_signals", "voice.report_voice_timing",
     },
+    # Circles is off for a review account whatever the server's switch says
+    # (circles.circles_enabled): each of these answers 404.
+    "circles": {
+        "circles_bp.create_circle", "circles_bp.rename_circle",
+        "circles_bp.delete_circle", "circles_bp.preview_member",
+        "circles_bp.add_member", "circles_bp.remove_member",
+        "circles_bp.audience_preview", "circles_bp.add_mute",
+        "circles_bp.leave", "circles_bp.leave_preview",
+        "circles_bp.remove_mute", "nodes_bp.set_node_audience",
+    },
     # Signing in and out, as for anyone.
     "sign-in": {
         "auth_bp.magic_link_send", "auth_bp.magic_link_switch_confirm",
