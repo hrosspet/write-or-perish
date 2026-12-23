@@ -5,25 +5,32 @@ import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.loore.app.call.AndroidCallPhone
 import org.loore.app.call.CallButton
 import org.loore.app.call.CallService
+import org.loore.app.call.MainCallTime
 import org.loore.core.call.CallCard
 import org.loore.core.call.CallPlace
 import org.loore.core.call.CallTaken
+import org.loore.core.state.InMemoryPrefs
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import java.time.Duration
 
-/** A live call's notification and service, and what the phone's names for modes and devices mean. */
+/** A live call's notification and service, the phone's sound, and what its names for modes and devices mean. */
 @RunWith(AndroidJUnit4::class)
 class CallServiceTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -34,6 +41,48 @@ class CallServiceTest {
     fun over() {
         CallService.stop()
         CallService.handler = null
+    }
+
+    /**
+     * The ringing takes the sound, and Android says only later that it rings: the call
+     * waits for a moment, and goes on while it rings, though nobody gets the focus then.
+     */
+    @Test
+    fun aRingingThatIsKnownLate() {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val told = ArrayList<Boolean>()
+        val phone = AndroidCallPhone(
+            context, MainCallTime(), CoroutineScope(Dispatchers.Main), InMemoryPrefs(), notes = {}, beginNotes = {}, debugFolder = null,
+        )
+        phone.onTaken = { told += it }
+        phone.open()
+        val focus = shadowOf(audio).lastAudioFocusRequest.listener
+        focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(listOf(true), told)
+
+        shadowOf(audio).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        audio.mode = AudioManager.MODE_RINGTONE
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(true, false), told)
+        phone.takeBack()
+
+        // Answered: now the phone call has it.
+        audio.mode = AudioManager.MODE_IN_CALL
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(true, false, true), told)
+        assertThrows(IllegalStateException::class.java) { phone.takeBack() }
+
+        // It is over.
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThrows("the focus isn't given yet", IllegalStateException::class.java) { phone.takeBack() }
+        shadowOf(audio).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(listOf(true, false, true, false), told)
+        phone.takeBack()
+        phone.close()
+        assertEquals(AudioManager.MODE_NORMAL, audio.mode)
     }
 
     @Test

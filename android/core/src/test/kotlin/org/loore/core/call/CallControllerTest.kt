@@ -279,6 +279,32 @@ class CallControllerTest {
         assertEquals("Listening", phone.cards.last()?.word)
     }
 
+    /** Android says that the phone call is over a moment before it gives the sound to anybody. */
+    @Test
+    fun theSoundIsFreeAndNotGivenYet() {
+        goLive()
+        phone.isTaken = true
+        phone.onTaken!!(true)
+        phone.onTaken!!(false)
+        assertNotNull(screen.held)
+        time.pass(700.0)
+        assertNotNull(screen.held)
+        phone.isTaken = false
+        time.pass(400.0)
+        assertNull("it goes on by itself", screen.held)
+        assertEquals("on", phone.sound.state)
+
+        // It is taken again meanwhile: then nobody tries.
+        phone.onTaken!!(true)
+        phone.isTaken = true
+        phone.onTaken!!(false)
+        phone.onTaken!!(true)
+        phone.isTaken = false
+        time.pass(20_000.0)
+        assertNotNull(screen.held)
+        assertTrue(call.goOn())
+    }
+
     @Test
     fun aPhoneCallWhileTheCallBegins() {
         call.appeared(null)

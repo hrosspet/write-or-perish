@@ -126,8 +126,17 @@ class AndroidCallPhone(
 
     override fun takeBack() {
         check(isOpen)
-        takeSound()
-        taken.reset()
+        // While it rings Android gives nobody the sound's focus: the call goes on without
+        // it, as it does when the ringing is known at once ([CallTaken]).
+        if (mode(audio.mode) != CallTaken.Mode.RINGING) {
+            try {
+                takeSound()
+            } catch (e: IllegalStateException) {
+                notes.note("call: ${e.message}")
+                throw e
+            }
+            taken.reset()
+        }
         val before = places
         places = readPlaces()
         place = CallPlace.next(place, before, places) ?: place

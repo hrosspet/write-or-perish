@@ -147,12 +147,16 @@ class CallController(
     private var heldSince = 0.0
     private var heldTooLong: CallTimer? = null
 
+    /** The sound is free again, and the next try to have it. */
+    private var goingOn: CallTimer? = null
+
     /** Calls whose last words or recordings are still being sent. */
     private val leaving = ArrayList<Leaving>()
 
     init {
         phone.onTaken = { taken ->
-            if (taken) taken(HELD_TEXT) else if (!isOnlyAloud) goOn()
+            goingOn?.cancel()
+            if (taken) taken(HELD_TEXT) else if (!isOnlyAloud) goOnWhenGiven(FREE_TRIES)
         }
         phone.onPlaces = ::placesChanged
         phone.onNetwork = ::pathChanged
@@ -469,6 +473,14 @@ class CallController(
         now = now.copy(held = null)
         heldTooLong?.cancel()
         heldTooLong = null
+        goingOn?.cancel()
+        goingOn = null
+    }
+
+    /** A phone call is over: Android may need a moment longer until it gives the sound to anybody. */
+    private fun goOnWhenGiven(tries: Int) {
+        if (goOn() || now.held == null || tries <= 1) return
+        goingOn = time.after(FREE_AGAIN_MS) { goOnWhenGiven(tries - 1) }
     }
 
     /** Back in the app: the end of an interruption is not always told. */
@@ -552,6 +564,10 @@ class CallController(
 
         /** A press is for the page it leads to, not for a visit minutes later (the web's). */
         private const val PRESS_LASTS_MS = 5000.0
+
+        // INTRODUCED HEURISTICS: the sound is free again, and Android doesn't give it yet.
+        private const val FREE_AGAIN_MS = 500.0
+        private const val FREE_TRIES = 10
 
         /** INTRODUCED HEURISTIC: so long the last words and recordings keep the app awake. */
         const val LAST_WORDS_FOR_MS = 180_000.0
