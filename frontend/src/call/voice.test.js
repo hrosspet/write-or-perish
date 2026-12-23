@@ -2,6 +2,9 @@ import {
   FRAME, FRAME_MS, RATE, VOICE, createGate, createLevelMeter, createToneMeter,
   createVoiceDetector,
 } from './voice';
+import {
+  deepVoice, inRoom, keys, knock, stop, whisper,
+} from './conformance/sounds';
 
 // A source of numbers that is the same on every run.
 function random(seed = 1) {
@@ -156,12 +159,23 @@ describe('keys, knocks and whispers', () => {
     expect(push(detector, 100, typing, 0.9)[0]).toMatchObject({ voice: true });
   });
 
-  test('a word that begins without a tone counts from its first sound', () => {
+  test('a word that begins without a tone is a voice from its tone on, and sent from its first sound', () => {
     const detector = createVoiceDetector();
     push(detector, 50, -70, 0.2);
     push(detector, 8, -40, 0.1); // "sh"
     const [event] = push(detector, 20, -30, 0.95);
-    expect(event.since).toBeGreaterThanOrEqual(12 * FRAME_MS);
+    expect(event.from).toBeGreaterThanOrEqual(11 * FRAME_MS);
+    expect(event.since).toBe(VOICE.BEGIN_FRAMES * FRAME_MS + FRAME_MS);
+  });
+
+  test('what rings after a knock is no tone, the tone of a voice is its loudest part', () => {
+    // It fades by 4 dB in each frame, as in the room it was recorded in.
+    const knock = (i) => (i % 40 < 12 ? -14 - 4 * (i % 40) : -70);
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    for (let i = 0; i < 200; i += 1) {
+      expect(detector.push(knock(i), i % 40 >= 5 && i % 40 < 12 ? 0.9 : 0.2)).toBe(null);
+    }
   });
 
   test('typing after the last word does not make the voice last', () => {
@@ -173,17 +187,35 @@ describe('keys, knocks and whispers', () => {
     expect(event).toEqual({ voice: false, since: VOICE.TONELESS_MS });
   });
 
-  test('a whisper counts after a second, but not over Loore', () => {
-    const whisper = (i) => -45 + 6 * Math.sin(i / 3);
+  const whisper = (i) => -45 + 6 * Math.sin(i / 3);
+  test('a whisper counts after less than a second, and is sent from its first sound', () => {
     const detector = createVoiceDetector();
     push(detector, 50, -70, 0.2);
-    const events = push(detector, 100, whisper, 0.2);
-    expect(events).toHaveLength(1);
-    expect(events[0].since).toBeGreaterThan(1000);
-    const other = createVoiceDetector();
-    push(other, 50, -70, 0.2);
-    other.loore(true);
-    expect(push(other, 200, whisper, 0.2)).toEqual([]);
+    push(detector, 10, whisper, 0.2); // a word too short to be known
+    push(detector, 60, -70, 0.2);
+    expect(push(detector, 100, whisper, 0.2)).toEqual([
+      { voice: true, since: 840, from: (10 + 60 + 42) * FRAME_MS, sure: true }]);
+  });
+
+  test('over Loore everything that may be a word is sent, and only a voice is sure', () => {
+    const over = () => {
+      const detector = createVoiceDetector();
+      push(detector, 50, -70, 0.2);
+      detector.loore(true);
+      return detector;
+    };
+    expect(push(over(), 100, whisper, 0.2)).toMatchObject([{ voice: true, sure: false }]);
+    // "Stop.": two tones, and a third in its last breath.
+    const stop = [[-52, 0.1], [-50, 0.1], [-45, 0.2], [-30, 0.9], [-30, 0.8], [-31, 0.4], [-34, 0.4], [-52, 0.8]];
+    const detector = over();
+    const events = stop.map(([level, tone]) => detector.push(level, tone)).filter(Boolean);
+    expect(events).toMatchObject([{ voice: true, sure: false }]);
+    expect(detector.sure).toBe(false);
+    // One that is only known to be a voice a moment later is said again.
+    const slow = over();
+    const later = [...push(slow, 2, -30, 0.2), ...push(slow, 20, -30, 0.9)];
+    expect(later).toMatchObject([{ voice: true, sure: false }, { voice: true, sure: true, from: 0 }]);
+    expect(later[1].since).toBe(VOICE.SURE_FRAMES * FRAME_MS);
   });
 });
 
@@ -203,7 +235,7 @@ describe('the tone', () => {
     return 9000 * Math.exp(-at / 40) * Math.sin(at / 6);
   };
   test('a voice has one, high or low', () => {
-    [90, 140, 220, 330].forEach((frequency) => {
+    [60, 90, 140, 220, 330].forEach((frequency) => {
       expect(toneOf(voice(frequency))).toBeGreaterThan(VOICE.TONE);
     });
   });
@@ -267,6 +299,57 @@ describe('what is sent', () => {
     push(gate, 0, 10, false);
     gate.reset();
     expect(push(gate, 10, 11, true)).toEqual([10]);
+  });
+});
+
+describe('from the microphone to what is sent', () => {
+  // The way of the sound in a call (session.js): which frames of it are loud,
+  // and which of these are never sent.
+  const hear = (sound, { loore = false } = {}) => {
+    const level = createLevelMeter();
+    const tone = createToneMeter();
+    const detector = createVoiceDetector();
+    const gate = createGate();
+    detector.loore(loore);
+    const sent = [];
+    const loud = [];
+    const voices = [];
+    let ended = null;
+    for (let i = 0; (i + 1) * FRAME <= sound.length; i += 1) {
+      const samples = sound.slice(i * FRAME, (i + 1) * FRAME);
+      const dB = level(samples);
+      if (dB > -65) loud.push(i);
+      const change = detector.push(dB, tone(samples));
+      if (change && change.voice && change.sure) voices.push('sure');
+      else if (change && change.voice) voices.push('not sure');
+      if (change) ended = change.voice ? null : i - change.since / FRAME_MS;
+      if (ended !== null && (i - ended) * FRAME_MS >= 300) { gate.close(); ended = null; }
+      sent.push(...gate.push(i, detector.voice, change?.from || 0));
+    }
+    expect(new Set(sent).size).toBe(sent.length); // nothing twice
+    return { loud: loud.length, lost: loud.filter((i) => !sent.includes(i)).length, voices };
+  };
+
+  describe.each([[-15], [-30]])('%s dB at its loudest', (peak) => {
+    test.each([
+      ['"Stop."', stop, false], ['a whisper', whisper, false], ['a deep voice', deepVoice, true],
+    ])('%s: all of it is sent, also over Loore', (name, make, isSure) => {
+      const sound = inRoom(make(), { peak });
+      const alone = hear(sound);
+      expect(alone.loud).toBeGreaterThan(12);
+      expect(alone.lost).toBe(0);
+      const together = hear(sound, { loore: true });
+      expect(together.lost).toBe(0);
+      expect(together.voices.length).toBeGreaterThan(0);
+      expect(together.voices.includes('sure')).toBe(isSure);
+    });
+    test('a knock on the desk and keys: not sent, and over Loore no voice that is sure', () => {
+      [knock(), keys()].forEach((made) => {
+        const sound = inRoom(made, { peak });
+        expect(hear(sound).voices).toEqual([]);
+        expect(hear(sound, { loore: true }).voices).not.toContain('sure');
+      });
+    });
   });
 });
 

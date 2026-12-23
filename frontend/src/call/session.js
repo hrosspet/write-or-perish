@@ -74,6 +74,7 @@ export function createSession({
   let microphone = null;
   let microphoneTimer = null;
   let frames = 0;
+  let isDrawn = false; // the person's voice, on the line
   let shown = '';
   let wakeLock = null;
   const following = {};
@@ -257,18 +258,28 @@ export function createSession({
 
   // ── The microphone ─────────────────────────────────────────────────────
 
+  // On the line, too, a key that is pressed while Loore speaks is no voice.
+  const drawVoice = (on, change = null) => {
+    if (on === isDrawn) return;
+    isDrawn = on;
+    wave.voice(on, change ? (change.from || change.since) + 40 : 0);
+  };
+
   const onFrame = (samples) => {
     if (over || deaf) return;
     frames += 1;
     if (!muted) {
-      detector.loore(player.isSounding());
+      const isLoore = player.isSounding();
+      detector.loore(isLoore);
       const change = detector.push(meter(samples), toneOf(samples));
+      drawVoice(detector.voice && (detector.sure || !isLoore), change);
       if (change) {
-        wave.voice(change.voice, change.since + 40);
-        dispatch({ type: change.voice ? 'sound' : 'silence', since: change.since });
+        dispatch(change.voice
+          ? { type: 'sound', since: change.since, sure: change.sure }
+          : { type: 'silence', since: change.since });
       }
       if (over) return;
-      gate.push(samples, detector.voice, change?.voice ? change.since : 0).forEach((frame) => {
+      gate.push(samples, detector.voice, change?.from || 0).forEach((frame) => {
         transcriber.append(frame);
         recordings.append(segment, frame);
       });
@@ -285,7 +296,7 @@ export function createSession({
   const ticking = setInterval(tick, TICK_MS);
 
   const quietMicrophone = () => {
-    if (detector.voice) wave.voice(false);
+    drawVoice(false);
     detector.reset();
     gate.reset();
   };

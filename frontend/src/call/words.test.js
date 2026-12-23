@@ -1,6 +1,6 @@
 import {
-  charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn, onlyHesitation,
-  placesOf, sentenceAt, tailOf, withoutEcho, wordsOf,
+  asSaid, charactersHeard, endsSentence, hasWords, heardAgain, isEcho, letsLooreGoOn,
+  onlyHesitation, placesOf, sentenceAt, tailOf, withoutEcho, wordsOf,
 } from './words';
 
 test('words, whatever the punctuation, case and language', () => {
@@ -10,8 +10,18 @@ test('words, whatever the punctuation, case and language', () => {
   expect(hasWords(null)).toBe(false);
 });
 
+test('"M H M" is how the transcription writes mhm; other letters stay', () => {
+  expect(asSaid('M H M, sure.')).toBe('Mhm, sure.');
+  expect(asSaid('Yes. M H M. And then, M H M')).toBe('Yes. Mhm. And then, mhm');
+  ['M H', 'AM H M', 'M H Miller', 'm h m', '', null].forEach((text) => {
+    expect(asSaid(text)).toBe(text || '');
+  });
+});
+
 test.each([
   ['mhm', true], ['M H M.', true], ['Mm-hmm.', true], ['Mm-hm.', true], ['Mhmm.', true], ['Yeah, yeah.', true], ['OK, I see.', true],
+  ['Přesně tak.', true], ["That's right.", true], ["That's true.", true], ['Mhm, to jo.', true],
+  ['Mhm, I know.', true], ["That's right, but", false], ["That's not it", false], ['No jo', false],
   ['right', true], ['Got it.', true], ['Jasně.', true], ['', true], ['um', true],
   ['no', false], ['stop', false], ['wait', false], ['Yeah, but', false],
   ['okay so', false], ['I see what you mean', false], ['Right side', false],

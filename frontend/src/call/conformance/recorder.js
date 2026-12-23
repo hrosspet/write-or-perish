@@ -100,10 +100,13 @@ export function recordedWords(words) {
 // The voice detector: what it was given, in order, and what it said.
 //   -52.31          the level of a frame that has a tone, and nothing happened
 //   [-52.31, 0.2]   another tone
-//   [-31.2, 0.94, true, 100]   the voice began (false: ended), so many ms ago
+//   [-31.2, 0.94, true, 100, 160, false]   a voice began: *since*, *from*, and
+//                   whether it is *sure*; once more when it becomes sure
+//   [-70.3, 0.1, false, 200]   it ended, so many ms ago
 //   'loore', 'alone', 'less', 'as', 'reset'    the other calls
 //   {dip, room}     asked in between
-// The gate: 'close', 'reset', or [voice, how many frames came out].
+// The gate: 'close', 'reset', or [voice, how many frames came out], with the
+// detector's *from* as a third when it was given one.
 export function recordedVoice(voice) {
   return {
     ...voice,
@@ -122,10 +125,12 @@ export function recordedVoice(voice) {
     createToneMeter() {
       const meter = voice.createToneMeter();
       const frames = [];
-      recording.tones.push(frames);
+      // Not those of whole sounds (voice.test.js), which begin with silence.
+      const isKept = recording.tones.length < 12 || nameNow().startsWith('and more');
+      if (isKept) recording.tones.push(frames);
       return (samples) => {
         const tone = meter(samples);
-        if (frames.length < 4 && recording.tones.length < 20) {
+        if (isKept && frames.length < 4) {
           frames.push([Array.from(samples), rounded(tone, 6)]);
         }
         return tone;
@@ -146,7 +151,9 @@ export function recordedVoice(voice) {
         push(level, tone = 1) {
           const taken = [rounded(level, 2), rounded(tone, 3)];
           const change = detector.push(...taken);
-          if (change) steps.push([...taken, change.voice, change.since]);
+          if (change && change.voice) {
+            steps.push([...taken, true, change.since, change.from, change.sure]);
+          } else if (change) steps.push([...taken, false, change.since]);
           else steps.push(taken[1] === 1 ? taken[0] : taken);
           return change;
         },
@@ -159,6 +166,7 @@ export function recordedVoice(voice) {
         asSensitive: plain('asSensitive', () => 'as'),
         reset: plain('reset', () => 'reset'),
         get voice() { return detector.voice; },
+        get sure() { return detector.sure; },
         get dip() {
           if (detector.dip !== last.dip) steps.push({ dip: detector.dip });
           last.dip = detector.dip;
@@ -175,9 +183,9 @@ export function recordedVoice(voice) {
       const steps = [];
       recording.gates.push({ options: options || {}, steps });
       return {
-        push(frame, on, since = 0) {
-          const out = gate.push(frame, on, since);
-          steps.push(since ? [!!on, out.length, since] : [!!on, out.length]);
+        push(frame, on, from = 0) {
+          const out = gate.push(frame, on, from);
+          steps.push(from ? [!!on, out.length, from] : [!!on, out.length]);
           return out;
         },
         close() { steps.push('close'); gate.close(); },
