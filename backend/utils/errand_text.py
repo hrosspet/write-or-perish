@@ -256,7 +256,8 @@ _LIST_ITEM = re.compile(r"(-|\d+[.)])\s")
 def _escaped_lines(text):
     """A text that has lines, line by line: a list stays one and ends
     where it ends (the next line would run on in its last item), a line of
-    dashes doesn't turn the line above it into a heading."""
+    dashes doesn't turn the line above it into a heading. All three apps
+    show a single line break as one."""
     lines, in_list = [], False
     for raw in text.splitlines():
         line = _plain(raw)
@@ -266,7 +267,7 @@ def _escaped_lines(text):
         if in_list and line and not item and not raw[0].isspace():
             lines.append("")
         in_list = item or (in_list and bool(line) and raw[0].isspace())
-        lines.append(line + ("  " if line else ""))
+        lines.append(line)
     return lines
 
 

@@ -209,7 +209,7 @@ def test_details_stand_before_the_sources_line_by_line():
     assert (entry.index("**How sure this is.**")
             < entry.index("**In more detail**")
             < entry.index("**What it rests on**"))
-    assert "1. Ask the town.  \n2. Read \\[the form\\]" in entry
+    assert "1. Ask the town.\n2. Read \\[the form\\]" in entry
     assert "\n\\---" in entry
     assert "detail" not in et.result_entry(et.read_result(json.dumps(RESULT)))
 
@@ -218,9 +218,9 @@ def test_a_list_ends_where_it_ends():
     lines = "Yours:\n- the gap\n  between the two\nNot yours:\n- the rest"
     entry = et.result_entry(et.read_result(json.dumps({
         "answer": "A.", "details": lines, "draft": lines})))
-    assert ("Yours:  \n- the gap  \nbetween the two  \n\nNot yours:  \n"
+    assert ("Yours:\n- the gap\nbetween the two\n\nNot yours:\n"
             "- the rest") in entry
-    assert "> between the two  \n>\n> Not yours:" in entry
+    assert "> between the two\n>\n> Not yours:" in entry
 
 
 def test_what_was_found_is_said_once():
