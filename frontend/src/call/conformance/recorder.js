@@ -16,7 +16,7 @@ const nameNow = () => {
   try { return expect.getState().currentTestName || ''; } catch (e) { return ''; }
 };
 
-export const recording = { calls: [], words: {}, detectors: [], gates: [], levels: [] };
+export const recording = { calls: [], words: {}, detectors: [], gates: [], levels: [], tones: [] };
 
 // One call: {name, at, keyPrefix, parentId, steps}. A step is
 //   40                             a tick without a dip, 40 ms later, no answer
@@ -98,8 +98,9 @@ export function recordedWords(words) {
 }
 
 // The voice detector: what it was given, in order, and what it said.
-//   -52.31          the level of a frame, and nothing happened
-//   [-31.2, true, 100]   the voice began (false: ended), so many ms ago
+//   -52.31          the level of a frame that has a tone, and nothing happened
+//   [-52.31, 0.2]   another tone
+//   [-31.2, 0.94, true, 100]   the voice began (false: ended), so many ms ago
 //   'loore', 'alone', 'less', 'as', 'reset'    the other calls
 //   {dip, room}     asked in between
 // The gate: 'close', 'reset', or [voice, how many frames came out].
@@ -118,6 +119,18 @@ export function recordedVoice(voice) {
         return level;
       };
     },
+    createToneMeter() {
+      const meter = voice.createToneMeter();
+      const frames = [];
+      recording.tones.push(frames);
+      return (samples) => {
+        const tone = meter(samples);
+        if (frames.length < 4 && recording.tones.length < 20) {
+          frames.push([Array.from(samples), rounded(tone, 6)]);
+        }
+        return tone;
+      };
+    },
     createVoiceDetector() {
       const detector = voice.createVoiceDetector();
       const steps = [];
@@ -130,10 +143,11 @@ export function recordedVoice(voice) {
       };
       let isLoore = false;
       return {
-        push(level) {
-          const taken = rounded(level, 2);
-          const change = detector.push(taken);
-          steps.push(change ? [taken, change.voice, change.since] : taken);
+        push(level, tone = 1) {
+          const taken = [rounded(level, 2), rounded(tone, 3)];
+          const change = detector.push(...taken);
+          if (change) steps.push([...taken, change.voice, change.since]);
+          else steps.push(taken[1] === 1 ? taken[0] : taken);
           return change;
         },
         loore: plain('loore', (on) => {

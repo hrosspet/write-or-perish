@@ -90,6 +90,7 @@ final class CallSession {
     private let detector = CallVoiceDetector()
     private var gate = CallGate<[Int16]>()
     private var meter = CallLevelMeter()
+    private var toneMeter = CallToneMeter()
 
     private var isOver = false
     private var isDeaf = false // the call ends: nothing more is heard
@@ -288,7 +289,7 @@ final class CallSession {
         frames += 1
         if !isMuted {
             detector.loore(player.isSounding)
-            if let change = detector.push(meter.level(samples)) {
+            if let change = detector.push(meter.level(samples), toneMeter.tone(samples)) {
                 wave.voice(change.voice, since: change.since + 40)
                 dispatch(change.voice ? .sound(since: change.since) : .silence(since: change.since))
             }

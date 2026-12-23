@@ -26,6 +26,17 @@ enum CallVoice {
     static let steady = 4.0
     static let windowMs = 3000.0
     static let learnUp = 12.0 // per second
+    /// A voice has a tone, a key, a knock or a step has none: of the last
+    /// toneWithin frames this many must have had one before a voice begins.
+    static let tone = 0.7
+    static let toneFrames = 5
+    static let toneWithin = 12
+    /// Without a tone for this long it has ended, however loud it is.
+    static let tonelessMs = 600.0
+    /// Somebody who whispers has no tone either: loud for this many of the last
+    /// whisperWithin frames, they count all the same, but not over Loore's voice.
+    static let whisperFrames = 54
+    static let whisperWithin = 60
     /// The lowest of a noise lies a little below its middle.
     static let lowest = 2.0
 
@@ -71,6 +82,52 @@ struct CallLevelMeter {
     }
 }
 
+/// How much of a tone the sound has, from 0 to 1: how like itself it is one
+/// period later, for the periods of voices (75 to 400 Hz), over the last 40 ms.
+/// Speech has 0.9 and more in its vowels; keys, knocks, breath and water stay
+/// below 0.6 but for moments. A rumble is like itself a moment later, too: only
+/// what became unlike itself in between has a period.
+struct CallToneMeter {
+    private static let step = 3 // compared at 8 kHz
+    private static let longest = 107
+    private static let shortest = 20
+    private static let unlike = 0.3
+    private static let span = 2 * CallVoice.frame / step
+
+    private var kept = [Double](repeating: 0, count: span)
+
+    mutating func tone(_ samples: [Int16]) -> Double {
+        let added = samples.count / Self.step
+        kept.removeFirst(added)
+        for i in 0..<added {
+            let at = i * Self.step
+            // Kept as the web keeps it, in 32 bits.
+            kept.append(Double(Float((Double(samples[at]) + Double(samples[at + 1]) + Double(samples[at + 2])) / 3)))
+        }
+        let middle = kept.reduce(0, +) / Double(Self.span)
+        let n = Self.span - Self.longest
+        return kept.withUnsafeBufferPointer { kept in
+            var own = 0.0
+            for i in 0..<n { own += (kept[i] - middle) * (kept[i] - middle) }
+            var best = 0.0
+            var isUnlike = false
+            for later in 2..<Self.longest {
+                var both = 0.0
+                var other = 0.0
+                for i in 0..<n {
+                    let b = kept[i + later] - middle
+                    both += (kept[i] - middle) * b
+                    other += b * b
+                }
+                let like = both / (own * other + 1).squareRoot()
+                isUnlike = isUnlike || like < Self.unlike
+                if isUnlike, later >= Self.shortest { best = max(best, like) }
+            }
+            return best
+        }
+    }
+}
+
 final class CallVoiceDetector {
     struct Change: Equatable {
         var voice: Bool
@@ -84,6 +141,10 @@ final class CallVoiceDetector {
     private var raw: [Double] = []
     private var above: [Bool] = []
     private var quiet = 0
+    private var louds: [Bool] = [] // whether each of the last whisperWithin frames was loud
+    private var tones: [Bool] = [] // and had a tone
+    private var toneless = 0 // frames since the last tone
+    private var whispers = false
     private var isLoore = false
     private var extra = 0.0
 
@@ -108,8 +169,23 @@ final class CallVoiceDetector {
         return most - least < CallVoice.steady
     }
 
-    /// One frame's level. Answers nil, or that the voice began or ended.
-    func push(_ level: Double) -> Change? {
+    /// Since the first loud frame before which nothing was for 0.1 s.
+    private var framesSinceFirstLoud: Int {
+        var since = 0
+        var gap = 0
+        while since + gap < louds.count, gap < 5 {
+            if louds[louds.count - 1 - since - gap] {
+                since += gap + 1
+                gap = 0
+            } else {
+                gap += 1
+            }
+        }
+        return since
+    }
+
+    /// One frame's level and tone. Answers nil, or that the voice began or ended.
+    func push(_ level: Double, _ tone: Double = 1) -> Change? {
         raw = Array((raw + [level]).suffix(3))
         let smooth = raw.reduce(0, +) / Double(raw.count)
         recent.append(smooth)
@@ -123,10 +199,20 @@ final class CallVoiceDetector {
             let risen = smooth - least >= CallVoice.rise
             let loud = smooth > room + CallVoice.aboveRoom + more && smooth > CallVoice.faintest
             above = Array((above + [loud && (risen || above.contains(true))]).suffix(5))
-            guard above.filter({ $0 }).count >= CallVoice.beginFrames else { return nil }
+            let isLoud = above.filter { $0 }.count >= CallVoice.beginFrames
+            louds = Array((louds + [loud]).suffix(CallVoice.whisperWithin))
+            let isTone = tone >= CallVoice.tone && smooth > room + CallVoice.stillAbove + more
+            tones = Array((tones + [isTone]).suffix(CallVoice.toneWithin))
+            whispers = !isLoore && louds.filter { $0 }.count >= CallVoice.whisperFrames
+            let hasTone = tones.filter { $0 }.count >= CallVoice.toneFrames
+            guard isLoud, hasTone || whispers else { return nil }
             voice = true
             quiet = 0
-            return Change(voice: true, since: Double(CallVoice.beginFrames + 1) * CallVoice.frameMs)
+            toneless = 0
+            let since = max(CallVoice.beginFrames + 1, framesSinceFirstLoud)
+            louds = []
+            tones = []
+            return Change(voice: true, since: Double(since) * CallVoice.frameMs)
         }
         if isSteady {
             self.room = smooth
@@ -135,10 +221,12 @@ final class CallVoiceDetector {
             return Change(voice: false, since: CallVoice.steadyMs)
         }
         quiet = smooth < room + CallVoice.stillAbove + more ? quiet + 1 : 0
-        guard quiet >= CallVoice.frames(CallVoice.endMs) else { return nil }
+        toneless = tone >= CallVoice.tone || whispers ? 0 : toneless + 1
+        let isOver = quiet >= CallVoice.frames(CallVoice.endMs)
+        guard isOver || toneless >= CallVoice.frames(CallVoice.tonelessMs) else { return nil }
         voice = false
         above = []
-        return Change(voice: false, since: CallVoice.endMs)
+        return Change(voice: false, since: isOver ? CallVoice.endMs : CallVoice.tonelessMs)
     }
 
     /// Loore's voice is heard in the room now.
@@ -153,6 +241,8 @@ final class CallVoiceDetector {
         above = []
         raw = []
         quiet = 0
+        louds = []
+        tones = []
         recent = room.map { [$0 - CallVoice.lowest] } ?? []
     }
 

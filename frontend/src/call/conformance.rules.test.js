@@ -26,6 +26,10 @@ test('the phone apps have a recording of what the rules do', () => {
   });
   keepRecording('words.json', recording.words);
   keepRecording('voice.json', {
-    voice: VOICE, detectors: recording.detectors, gates: recording.gates, levels: recording.levels,
+    voice: VOICE,
+    detectors: recording.detectors,
+    gates: recording.gates,
+    levels: recording.levels,
+    tones: recording.tones,
   });
 });

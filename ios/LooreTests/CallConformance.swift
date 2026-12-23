@@ -240,11 +240,15 @@ enum CallConformance {
             "OVER_LOORE": CallVoice.overLoore, "OVER_LOORE_STEP": CallVoice.overLooreStep,
             "OVER_LOORE_MOST": CallVoice.overLooreMost, "STEADY_MS": CallVoice.steadyMs,
             "STEADY": CallVoice.steady, "WINDOW_MS": CallVoice.windowMs, "LEARN_UP": CallVoice.learnUp,
+            "TONE": CallVoice.tone, "TONE_FRAMES": Double(CallVoice.toneFrames),
+            "TONE_WITHIN": Double(CallVoice.toneWithin), "TONELESS_MS": CallVoice.tonelessMs,
+            "WHISPER_FRAMES": Double(CallVoice.whisperFrames), "WHISPER_WITHIN": Double(CallVoice.whisperWithin),
         ]
         return compare(web["voice"] as? JSON ?? [:], here)
             + detectors(web["detectors"] as? [JSON] ?? [])
             + gates(web["gates"] as? [JSON] ?? [])
             + levels(web["levels"] as? [[[Any]]] ?? [])
+            + tones(web["tones"] as? [[[Any]]] ?? [])
     }
 
     private static func detectors(_ list: [JSON]) -> [String] {
@@ -254,11 +258,11 @@ enum CallConformance {
                 func differs(_ got: Any) -> String { "\(text(item["name"]) ?? "") step \(i): \(step), here \(got)" }
                 if let level = number(step) {
                     if let change = detector.push(level) { return differs(change) }
-                } else if let change = step as? [Any] {
-                    let got = detector.push(number(change[0]) ?? 0)
-                    if got != .init(voice: flag(change[1]), since: number(change[2]) ?? 0) {
-                        return differs(got as Any)
-                    }
+                } else if let given = step as? [Any] {
+                    let got = detector.push(number(given[0]) ?? 0, number(given[1]) ?? 0)
+                    let change = given.count < 4 ? nil
+                        : CallVoiceDetector.Change(voice: flag(given[2]), since: number(given[3]) ?? 0)
+                    if got != change { return differs(got as Any) }
                 } else if let asked = step as? JSON {
                     if let dip = number(asked["dip"]), dip != detector.dip { return differs(detector.dip) }
                     if let room = number(asked["room"]), abs(room - (detector.room ?? 0)) > 1e-4 {
@@ -300,6 +304,17 @@ enum CallConformance {
                 let got = meter.level((frame[0] as? [NSNumber] ?? []).map(\.int16Value))
                 let expected = number(frame[1]) ?? 0
                 return abs(got - expected) > 1e-4 ? "level: the web \(expected), here \(got)" : nil
+            }
+        }
+    }
+
+    private static func tones(_ list: [[[Any]]]) -> [String] {
+        list.flatMap { frames -> [String] in
+            var meter = CallToneMeter()
+            return frames.compactMap { frame in
+                let got = meter.tone((frame[0] as? [NSNumber] ?? []).map(\.int16Value))
+                let expected = number(frame[1]) ?? 0
+                return abs(got - expected) > 1e-4 ? "tone: the web \(expected), here \(got)" : nil
             }
         }
     }
