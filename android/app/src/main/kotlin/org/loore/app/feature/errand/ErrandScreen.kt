@@ -36,10 +36,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -171,7 +171,7 @@ private fun ColumnScope.Questions(model: ErrandModel, s: ErrandModel.State, erra
         LooreTextField(
             s.answers.getOrElse(i) { "" }, { model.answer(i, it.take(Errands.MAX_ANSWER)) }, placeholder = "", singleLine = false, maxLines = 6,
             enabled = !s.busy, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.semantics { contentDescription = question }.testTag("errand.answer.$i"),
+            modifier = Modifier.fieldLabel(question, s.answers.getOrElse(i) { "" }).testTag("errand.answer.$i"),
         )
     }
     ErrandRow(Modifier.padding(top = 24.dp)) {
@@ -187,6 +187,7 @@ private fun ColumnScope.Questions(model: ErrandModel, s: ErrandModel.State, erra
 @Composable
 private fun ColumnScope.Note(model: ErrandModel, s: ErrandModel.State, errand: Errand) {
     val c = Loore.colors
+    val focus = LocalFocusManager.current
     Title("The note")
     if (errand.intention.isNotEmpty()) {
         Text(
@@ -203,7 +204,11 @@ private fun ColumnScope.Note(model: ErrandModel, s: ErrandModel.State, errand: E
         ErrandLink(if (errand.hers.isEmpty()) "Put it back" else "Strike it", "errand.strike", onClick = model::strike)
     }
     ErrandRow(Modifier.padding(top = 22.dp, bottom = 12.dp)) {
-        ErrandButton("Send it", "errand.send", enabled = s.canSend, filled = true, onClick = model::send)
+        ErrandButton("Send it", "errand.send", enabled = s.canSend, filled = true) {
+            // The sheet can't be written on from here on; its keyboard would come back when the sending fails.
+            focus.clearFocus()
+            model.send()
+        }
     }
     ErrandProblem(s.problem)
     Text(Errands.whereItGoes(errand), style = ErrandType.small.copy(fontSize = 14.7.sp), color = c.textSecondary, modifier = Modifier.testTag("errand.where"))
@@ -249,7 +254,7 @@ private fun SheetEditor(model: ErrandModel, s: ErrandModel.State, modifier: Modi
             cursorBrush = SolidColor(c.ink),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp).onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = "The note" }.testTag("errand.sheet"),
+                .fieldLabel("The note", field.text).testTag("errand.sheet"),
         )
     }
     // The line keeps its place, so nothing below the sheet moves when it is saved.

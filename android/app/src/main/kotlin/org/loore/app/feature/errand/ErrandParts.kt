@@ -108,6 +108,13 @@ internal fun WhileSeen(model: Any, appeared: () -> Unit, left: () -> Unit) {
     }
 }
 
+/**
+ * What a field is for, while it is empty. Once something stands in it TalkBack
+ * reads that: a description would be read in its place, and nobody could
+ * hear the note before sending it.
+ */
+internal fun Modifier.fieldLabel(label: String, value: String): Modifier = semantics { if (value.isEmpty()) contentDescription = label }
+
 /** An outlined button (web `errand-button`), [filled] for the one that sends. */
 @Composable
 internal fun ErrandButton(text: String, tag: String, enabled: Boolean = true, filled: Boolean = false, onClick: () -> Unit) {
@@ -284,7 +291,7 @@ internal fun ErrandJudgement(errand: Errand, app: AppState, onChange: (Errand) -
                 LooreTextField(
                     s.missing, { model.setMissing(it.take(Errands.MAX_MISSING)) }, placeholder = "", singleLine = false, maxLines = 8,
                     enabled = !s.busy,
-                    modifier = Modifier.focusRequester(field).semantics { contentDescription = "What is missing?" }.testTag("errand.missing"),
+                    modifier = Modifier.focusRequester(field).fieldLabel("What is missing?", s.missing).testTag("errand.missing"),
                 )
                 ErrandRow(Modifier.padding(top = 10.dp)) {
                     ErrandButton("Add it to the note", "errand.addMissing", enabled = !s.busy) { model.again() }
@@ -326,8 +333,10 @@ fun ErrandUnderResult(errandId: Int, sections: List<Errands.Section>, app: AppSt
     val errand by model.errand.collectAsState()
     val now = errand
     val back = now?.state == ErrandState.BACK
+    // Loore's words, or that they are being written.
+    val words = sections.isNotEmpty() && now != null && (!back || now.meaning.isNotEmpty())
     Column(Modifier.fillMaxWidth()) {
-        if (sections.isNotEmpty() && now != null) {
+        if (words && now != null) {
             if (!back) {
                 ErrandMeaning(Modifier.padding(vertical = 20.dp)) {
                     Text(
@@ -335,14 +344,16 @@ fun ErrandUnderResult(errandId: Int, sections: List<Errands.Section>, app: AppSt
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
-            } else if (now.meaning.isNotEmpty()) {
+            } else {
                 ErrandMeaning(Modifier.padding(vertical = 20.dp)) { MarkdownView(now.meaning, MarkdownStyle.focal, onLink) }
             }
         }
         sections.forEachIndexed { index, section ->
             val folded = section.title.isNotEmpty()
             val afterFold = index > 0 && sections[index - 1].title.isNotEmpty()
-            if (folded || afterFold) HairlineDivider(Modifier.padding(top = if (index > 0 && !afterFold) 14.dp else 0.dp))
+            // The space of a paragraph; between closed parts and under Loore's words there is one already.
+            val space = if (afterFold || (index == 0 && words)) 0.dp else 14.dp
+            if (folded || afterFold) HairlineDivider(Modifier.padding(top = space))
             if (folded) {
                 key(index) {
                     ErrandFold(section.title, "errand.section.$index") {
@@ -350,7 +361,7 @@ fun ErrandUnderResult(errandId: Int, sections: List<Errands.Section>, app: AppSt
                     }
                 }
             } else {
-                MarkdownView(section.text, MarkdownStyle.focal, onLink, Modifier.padding(top = if (afterFold) 14.dp else 0.dp))
+                MarkdownView(section.text, MarkdownStyle.focal, onLink, Modifier.padding(top = if (afterFold) 14.dp else space))
             }
         }
         if (now != null && back) {

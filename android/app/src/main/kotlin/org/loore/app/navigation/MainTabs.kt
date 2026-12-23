@@ -325,7 +325,7 @@ private fun RouteScreen(route: AppRoute, tab: AppTab, index: Int, container: App
         )
         is AppRoute.Errand -> org.loore.app.feature.errand.ErrandScreen(models.errand(route.id), app, onLink = { openLink(app, models, it) })
         is AppRoute.TextMode -> org.loore.app.feature.write.TextModeScreen(app, models, route.glean)
-        is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, container, models)
+        is AppRoute.Voice -> org.loore.app.feature.voice.VoiceRoute(route, models.voiceRoute(tab, index, route), container, models)
         is AppRoute.ImportData -> org.loore.app.feature.importdata.ImportScreen(app, route.anchor)
         is AppRoute.References -> org.loore.app.feature.references.ReferencesScreen(app, route.anchor)
         is AppRoute.Reference -> org.loore.app.feature.references.ReferenceScreen(app, route.id, route.fromNode)

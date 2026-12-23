@@ -13,7 +13,7 @@ An errand is one piece of work Loore does for a person that belongs to one of th
 5. **Back.** It is back when Loore's own words on it are there too, not before. One line under "While you were away", without a word of what it was about; it disappears once the result has been looked at. In the session stand two entries of Loore's: what came back (the answer; how sure it is; details, if the note asked for steps or a comparison; what it rests on, each claim with its page, the sentence in it and whether Loore found it there; what wasn't found; a draft), and below it what this means for the person. **The answer is never shown without these words:** on the web they stand directly under it, in the session and on the errand's page, and the long parts of the result are folded below them. If they can't come (AI switched off meanwhile, the month's usage reached, an error), one sentence stands in their place: "Loore hasn't compared this with your entries."
 6. **The judgement.** Under both entries and on the errand's page: "That's what I needed", or "Send it again with what is missing" (their own town, a sentence from a paper they have): it goes into a new note, read before it is sent like the first.
 
-The phones show the offer's sentence and the two entries as text, one under the other. The note is written and sent on the web.
+The phones have all of this too: Android as described below, the iPhone on its own branch.
 
 ## Two halves
 
@@ -116,6 +116,21 @@ Still to be done first:
 ## The code
 
 `backend/utils/errands.py` (what a person can do in which state, what the page is told), `backend/tasks/errands.py` (one step a task), `backend/utils/web_requests.py` (the two providers' requests and streams), `errand_private.py`, `errand_text.py`, `errand_quotes.py`, `errand_pdf.py`, `errand_reread.py`, `backend/routes/errands.py`, `backend/prompts/errand_*.txt`; `frontend/src/pages/ErrandPage.js`, `components/ErrandOffer.js`, `components/ErrandJudgement.js`, `errand.css`. Tests: `backend/tests/test_errand_*.py` with `fake_web_provider.py`, which plays both providers' streams; `ErrandPage.test.js`, `NodeDetail.errand.test.js`, `VoicePage.errand.test.js`.
+
+## Android
+
+Everything a person can do with an errand on the web, in the same words and the same order. `core/.../feature/Errands.kt` holds the rules and the words, `ErrandModel.kt` the page, the offers, what stands under the answer and the judgement; `app/.../feature/errand/` draws them. What differs from the web:
+
+- **What is sent is what stands on the sheet.** "Send it" posts the sheet's own text, so a change that was not saved goes with it, and a save that failed can't let an older text out. While it is being sent nothing can be written on the sheet, and an answer to an earlier save that comes afterwards is dropped. If the answer to the sending is lost, the page asks the server how the errand stands; it never sends a second time by itself.
+- A change that couldn't be saved ("Your changes are not saved yet.") is tried again when the connection returns, and every three seconds while the page is open. Leaving the page or the app saves at once. The unsaved text stays on the sheet as long as the app runs.
+- The page asks for news every three seconds, only while it is on the screen and the app is open. No push, no notification, nothing in the background: whoever comes back sees how it stands then.
+- The narrow order of the web: the sheet, what Loore left out, what stays theirs, "Send it" and where the text goes. Whether the last change is saved stands directly under the sheet.
+- "Delete" is asked in a dialog, as everywhere in the app. A page that couldn't be read says so and has "Try again".
+- The errand opens over the page it was opened from, and "Back to the session" leads there: to the thread, or to the running conversation in Voice. In Voice the offer stands under the player; "Write the note" doesn't leave the conversation, the note is a link there.
+- The app has no list "Actions taken", so under a reply that heard a yes stands that list's row on its own: "Note for the errand, open it", or "Note for the errand not written".
+- Pages in the trail and in the findings open like every other link in the app.
+
+Tests: `ErrandsTest` (rules, states, what is sent, lost connections, 404), `ErrandScreensTest` (each state, the order of the parts, the offer in a thread and in Voice).
 
 ## Left out on purpose
 

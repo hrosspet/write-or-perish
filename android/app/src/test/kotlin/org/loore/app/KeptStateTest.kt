@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
@@ -28,6 +29,8 @@ import org.loore.core.auth.AuthService
 import org.loore.core.auth.CookieVault
 import org.loore.core.auth.InMemorySecureStore
 import org.loore.core.model.CurrentUser
+import org.loore.core.nav.AppRoute
+import org.loore.core.nav.AppTab
 import org.loore.core.nav.WorkspaceDocument
 import org.loore.core.net.ApiClient
 import org.loore.core.state.AppEnvironment
@@ -88,6 +91,19 @@ class KeptStateTest {
         }
         restore.emulateSavedInstanceStateRestore()
         assertSame(seen.first(), seen.last())
+        models.close()
+    }
+
+    /** While a page lies over Voice its route stays applied; a Voice page opened anew is a new conversation. */
+    @Test
+    fun aVoicePagesRouteIsKeptWhileItIsOnTheStack() {
+        val models = session()
+        val voice = AppRoute.Voice(resumeLLMId = 201)
+        val opened = models.voiceRoute(AppTab.REFLECT, 1, voice)
+        models.prune(mapOf(AppTab.REFLECT to listOf(AppRoute.Log, voice, AppRoute.Errand(7))))
+        assertSame(opened, models.voiceRoute(AppTab.REFLECT, 1, voice))
+        models.prune(mapOf(AppTab.REFLECT to listOf(AppRoute.Log)))
+        assertNotSame(opened, models.voiceRoute(AppTab.REFLECT, 1, voice))
         models.close()
     }
 

@@ -18,6 +18,7 @@ import org.loore.core.nav.AppRoute
 import org.loore.core.nav.AppTab
 import org.loore.core.net.SseClient
 import org.loore.core.state.AppState
+import org.loore.core.voice.VoiceRouteParameters
 
 /**
  * The screens' models for one sign-in session. They outlive configuration
@@ -104,6 +105,15 @@ class SessionModels(
         ThreadModel(route.id, route.awaitLLM, app, prefetch, scope, sse, llmInFlight)
     }
 
+    private val voiceRoutes = mutableMapOf<String, VoiceRouteParameters>()
+
+    /**
+     * What the Voice page at [index] of [tab]'s stack was opened with. Kept while the page is on the
+     * stack: coming back to it from an errand or another tab must not begin the conversation again.
+     */
+    fun voiceRoute(tab: AppTab, index: Int, route: AppRoute.Voice): VoiceRouteParameters =
+        voiceRoutes.getOrPut("${tab.name}/$index/$route") { VoiceRouteParameters(route.parentId, route.resumeLLMId, route.glean) }
+
     private val forms = mutableMapOf<String, NodeFormModel>()
 
     /** A writing form's model, kept under [key] while its screen exists (a rotation keeps the text). */
@@ -135,6 +145,9 @@ class SessionModels(
         val live = paths.flatMap { (tab, path) ->
             path.withIndex().mapNotNull { (i, route) -> (route as? AppRoute.Thread)?.let { "${tab.name}/$i/${it.id}" } }
         }.toSet()
+        voiceRoutes.keys.retainAll(
+            paths.flatMap { (tab, path) -> path.withIndex().filter { it.value is AppRoute.Voice }.map { (i, route) -> "${tab.name}/$i/$route" } }.toSet(),
+        )
         threads.keys.retainAll { key ->
             (key in live).also { kept -> if (!kept) threads[key]?.stop() }
         }

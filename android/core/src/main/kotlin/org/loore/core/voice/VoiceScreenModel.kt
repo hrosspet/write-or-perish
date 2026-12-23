@@ -74,6 +74,8 @@ class VoiceScreenModel(
     val parentId: Int?,
     val resumeLLMId: Int?,
     val glean: Boolean = false,
+    /** Applied once for as long as the page is on the stack: a page over it, or another tab, makes the screen again. */
+    private val route: VoiceRouteParameters = VoiceRouteParameters(parentId, resumeLLMId, glean),
 ) {
     data class ScreenState(
         /** The newest unfinished recording, offered with Continue recording / Discard. */
@@ -90,7 +92,6 @@ class VoiceScreenModel(
     private val _screen = MutableStateFlow(ScreenState())
     val screen: StateFlow<ScreenState> = _screen.asStateFlow()
 
-    private val route = VoiceRouteParameters(parentId, resumeLLMId, glean)
     private var resumeAfterRecovery = false
     private var visible = false
     private var dueWatcher: Job? = null

@@ -317,6 +317,17 @@ the emulator"). The list for the first device run (the iPhone's list in
   keyboard, goes back when the keyboard closes, stays in the form with
   TalkBack on; a dictation started from the pinned row goes on when the
   keyboard closes.
+- Errands (the server's `ERRANDS_V1` on for the account; every errand that is
+  sent costs money): the offer under a reply and in Voice (a spoken yes, then
+  the row under the reply in the thread); the note with a real keyboard
+  (dictating into it, pasting a long text, the cursor kept in view while a
+  line is written at its end), "Send it" at the largest font; the train
+  tunnel: change the note without a connection, close Loore, come back;
+  leave Loore for half an hour while the errand is away and return; "Stop"
+  while the list above it grows; a page of the findings opened in the
+  browser and Back. TalkBack on the whole way: the note's text is read
+  before "Send it", what is being looked for is said when it changes and not
+  more often, "Expanded" and "Collapsed" on the closed parts.
 - Import: pick an archive from the Files app and from Google Drive; a large
   one (over 100 MB) uploads without the app running out of memory; the
   per-batch privacy and AI usage choices. Analyze uploads the picked archive

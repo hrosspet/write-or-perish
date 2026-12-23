@@ -208,6 +208,29 @@ class VoiceScreenModelTest : StubbedAppTest() {
         assertNull("popped: the next Voice screen is a new conversation", voice.threadParentId)
     }
 
+    /** A page over Voice (an errand's note, A.240) makes the screen again on the way back: the conversation goes on. */
+    @Test
+    fun aScreenMadeAgainDoesNotBeginTheConversationAgain() = test {
+        val route = VoiceRouteParameters(12, null)
+        fun screen() = VoiceScreenModel(
+            app, voice, VoiceApprovals(backend.client, voice, scope), checks, player, host, prefetch, scope, 12, null, route = route,
+        )
+        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(12)))
+        val first = screen()
+        first.appear()
+        first.load()
+        assertEquals(12, voice.threadParentId)
+        // Two turns later the conversation has gone on; the note is opened and closed.
+        voice.setThreadParent(40)
+        app.router.push(AppRoute.Errand(7))
+        first.disappear()
+        app.router.pop()
+        val second = screen()
+        second.appear()
+        second.load()
+        assertEquals(40, voice.threadParentId)
+    }
+
     /**
      * The owner's report (2026-12-15): Text Mode right after a reply was heard
      * opened a fresh Text mode. A reply spoken while it is written (#367) has
