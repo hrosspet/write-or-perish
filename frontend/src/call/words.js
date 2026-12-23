@@ -7,7 +7,7 @@
 // have used in Loore so far; anything not on it stops Loore.
 const AGREEING = [
   // "M H M." is how the transcription sometimes writes mhm.
-  'mhm', 'mmhmm', 'mm', 'mmm', 'm h m', 'uhhuh', 'aha', 'ah', 'oh', 'yeah', 'yea', 'yep',
+  'mhm', 'mhmm', 'mmhm', 'mmhmm', 'mmmhmm', 'mm', 'mmm', 'm h m', 'uhhuh', 'aha', 'ah', 'oh', 'yeah', 'yea', 'yep',
   'yup', 'yes', 'right', 'ok', 'okay', 'sure', 'exactly', 'true', 'indeed',
   'i see', 'got it', 'of course', 'makes sense', 'go on',
   'jo', 'jojo', 'jasně', 'přesně', 'dobře', 'ano',

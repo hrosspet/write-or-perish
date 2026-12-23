@@ -11,7 +11,7 @@ test('words, whatever the punctuation, case and language', () => {
 });
 
 test.each([
-  ['mhm', true], ['M H M.', true], ['Mm-hmm.', true], ['Yeah, yeah.', true], ['OK, I see.', true],
+  ['mhm', true], ['M H M.', true], ['Mm-hmm.', true], ['Mm-hm.', true], ['Mhmm.', true], ['Yeah, yeah.', true], ['OK, I see.', true],
   ['right', true], ['Got it.', true], ['Jasně.', true], ['', true], ['um', true],
   ['no', false], ['stop', false], ['wait', false], ['Yeah, but', false],
   ['okay so', false], ['I see what you mean', false], ['Right side', false],
