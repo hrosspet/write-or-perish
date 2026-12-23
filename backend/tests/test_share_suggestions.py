@@ -375,6 +375,49 @@ def test_stop(app, ines, model):
     assert ShareSuggestion.query.count() == 0
 
 
+@pytest.mark.parametrize("step,sent", [
+    ("share_things", ["share_things"]),
+    ("share_text", ["share_things", "share_choice", "share_text"])])
+def test_the_limit_is_asked_before_every_request(
+        app, ines, model, monkeypatch, step, sent):
+    from backend.utils import spend
+    entry(ines)
+    reached = []
+    monkeypatch.setattr(spend, "user_is_capped", lambda *a, **k: bool(reached))
+    model.during = lambda name: reached.append(name) if name == step else None
+    look = run(ines)
+    assert [c["name"] for c in model.calls] == sent
+    assert look.state == "failed"
+    assert look.error == looks.refusal(ines)[1]
+    assert ShareSuggestion.query.count() == 0
+
+
+def test_what_a_request_cost_is_written_before_the_next(app, ines, model):
+    entry(ines)
+    seen = []
+    model.during = lambda name: seen.append(APICostLog.query.count())
+    run(ines)
+    assert seen == [0, 1, 2, 3]
+    assert {row.request_ref for row in APICostLog.query} == {
+        f"share_look:{ShareLook.query.one().id}"}
+
+
+def test_a_cost_that_could_not_be_written_is_written_later(
+        app, ines, model, monkeypatch):
+    entry(ines)
+    real, tried = _db.session.commit, []
+
+    def commit():
+        if any(isinstance(x, APICostLog) for x in _db.session.new):
+            tried.append(1)
+            if len(tried) == 1:
+                raise RuntimeError("no database")
+        return real()
+    monkeypatch.setattr(_db.session, "commit", commit)
+    assert run(ines).state == "done"
+    assert APICostLog.query.count() == len(model.calls) == 4
+
+
 def test_a_text_that_cannot_be_checked_is_not_shown(app, ines, model):
     entry(ines)
     model.answers["share_check"] = "no answer"
@@ -473,13 +516,16 @@ def test_the_page_of_a_suggestion(app, ines, model):
     got = client.get(f"/api/share-suggestions/{card['id']}").get_json()
     assert got["piece"] == f"# How a Saturday starts\n\n{TEXT}"
     assert got["names"] == ["Thomas"]
-    assert got["look_over"] == {"names": [], "contact": False}
+    assert got["look_over"] == {"names": [], "maybe": [], "contact": False,
+                                "marked": False}
     first = got["sources"][0]
     assert first["id"] == node.id and first["used"] is True
     assert "".join(s["text"] for s in first["segments"]) == CAFE
     assert {"text": "Thomas", "kind": "stays", "why": "person"} \
         in first["segments"]
-    assert got["sources"][1]["used"] is False
+    # The other entry too: "used" is looked up in the text, not taken from
+    # the model's list.
+    assert got["sources"][1]["used"] is True
 
 
 def test_the_persons_edit_wins_and_a_name_in_it_is_said(app, ines, model):
@@ -488,9 +534,10 @@ def test_the_persons_edit_wins_and_a_name_in_it_is_said(app, ines, model):
     client, s = _client(app, "ines"), only().id
     got = client.put(f"/api/share-suggestions/{s}/text",
                      json={"text": "# Mine\n\nThomas has a board."})
-    assert got.get_json() == {
-        "title": "Mine", "look_over": {"names": ["Thomas"],
-                                       "contact": False}}
+    got = got.get_json()
+    assert got["title"] == "Mine"
+    assert got["look_over"] == {"names": ["Thomas"], "maybe": [],
+                                "contact": False, "marked": False}
     assert client.put(f"/api/share-suggestions/{s}/text",
                       json={"text": " "}).status_code == 400
     kept = client.post(f"/api/share-suggestions/{s}/keep").get_json()
@@ -499,6 +546,63 @@ def test_the_persons_edit_wins_and_a_name_in_it_is_said(app, ines, model):
     draft = _db.session.get(ShareDraft, kept["share_draft_id"])
     assert draft.get_content() == "# Mine\n\nThomas has a board."
     assert (draft.status, draft.public_node_id) == ("draft", None)
+
+
+def test_the_entries_beside_it_follow_the_persons_change(app, ines, model):
+    """What is underlined, what is said of a marked place, and a name that
+    is also a word."""
+    entry(ines, f"{CAFE} Frank has the key.")
+    model.answers["share_text"] = {
+        **model.share_text(CAFE), "names": ["Thomas", "Frank"],
+        "stays": [{"e": 1, "words": "the queue was long", "why": "anger"}]}
+    run(ines)
+    client, s = _client(app, "ines"), only().id
+
+    def beside(got):
+        cut = got["sources"][0]["segments"]
+        return ([x["text"] for x in cut if x["kind"] == "used"],
+                [x["text"] for x in cut if x.get("in_text")],
+                got["sources"][0]["used"], got["look_over"]["marked"])
+    got = client.get(f"/api/share-suggestions/{s}").get_json()
+    assert beside(got) == (
+        ["One person writes the names on a board,",
+         "nobody sits down before their name is called."], [], True, False)
+    for text, expected in (
+            ("Mine.", ([], [], False, False)),
+            ("At noon the queue was long.",
+             ([], ["the queue was long"], True, True))):
+        got = client.put(f"/api/share-suggestions/{s}/text",
+                         json={"text": text}).get_json()
+        assert beside(got) == expected
+        assert beside(client.get(
+            f"/api/share-suggestions/{s}").get_json()) == expected
+    got = client.put(f"/api/share-suggestions/{s}/text",
+                     json={"text": "Frank can open it."}).get_json()
+    assert got["look_over"]["names"] == []
+    assert got["look_over"]["maybe"] == ["Frank"]
+
+
+def test_what_was_put_away_stays_away_after_many_others(app, ines, model):
+    entry(ines)
+    other = entry(ines, TOOLS, days=300, ai_usage="none")
+    run(ines)
+    looks.move(ines, only().id, "put_away")
+    other.ai_usage = "chat"
+    for n in range(looks.MAX_BEFORE + 5):
+        s = ShareSuggestion(user_id=ines.id, position=1, state="put_away",
+                            sources=json.dumps([other.id]))
+        s.set_content({"title": f"Number {n}.", "piece": "x", "used": [
+            {"id": other.id, "words": "It takes twenty minutes."}]})
+        _db.session.add(s)
+    _db.session.commit()
+    before = ShareSuggestion.query.count()
+    model.calls.clear()
+    assert run(ines).found == 0
+    assert ShareSuggestion.query.count() == before
+    # The request is told the newest ones.
+    asked = model.sent("share_choice")
+    assert asked.count("Number ") == looks.MAX_BEFORE
+    assert f"Number {looks.MAX_BEFORE + 4}." in asked
 
 
 def test_put_away_is_never_proposed_again(app, ines, model):
@@ -734,6 +838,33 @@ def test_published_again_it_allows_no_more_than_its_entries(
         Node, again["public_node_id"]).ai_usage == after
 
 
+def test_what_is_out_follows_its_entries_down_never_up(app, ines, model):
+    draft = kept(app, ines, model, ai_usage="train")
+    ines.public_sharing_enabled, ines.default_ai_usage = True, "train"
+    _db.session.commit()
+    client = _client(app, "ines")
+    source, = only().source_ids()
+    out = client.post(f"/api/share/{draft.id}/publish").get_json()
+    node = _db.session.get(Node, out["public_node_id"])
+    assert (node.ai_usage, out["chat_only"]) == ("train", False)
+
+    def share():
+        return client.get("/api/share").get_json()["shares"][0]
+
+    for usage in ("none", "train"):
+        assert client.put(f"/api/nodes/{source}", json={
+            "content": CAFE, "ai_usage": usage}).status_code == 200
+        _db.session.refresh(node)
+        # At once, not when somebody opens the page; and it stays so.
+        assert (node.ai_usage, share()["chat_only"]) == ("chat", True)
+    # What the person sets on the entry that is out is theirs.
+    client.put(f"/api/nodes/{node.id}", json={
+        "content": node.get_content(), "ai_usage": "train"})
+    looks.tidy(ines.id)
+    _db.session.refresh(node)
+    assert (node.ai_usage, share()["chat_only"]) == ("train", False)
+
+
 def test_a_share_loore_did_not_make_comes_back_as_it_was(app, ines):
     ines.public_sharing_enabled, ines.default_ai_usage = True, "train"
     _db.session.commit()
@@ -815,6 +946,53 @@ def test_given_to_people_and_taken_back(app, ines, model, monkeypatch):
     out = client.post(f"/api/share/{draft.id}/publish").get_json()
     assert out["public_node_id"] != node.id
     assert _db.session.get(Node, node.id).deleted_at is not None
+
+
+def test_who_reads_it_is_asked_of_the_entry_not_of_the_draft(
+        app, ines, model, monkeypatch):
+    from backend.utils import share_audience
+    circles = Circles()
+    monkeypatch.setattr(share_audience, "_circles", lambda: circles)
+    draft = kept(app, ines, model)
+    client = _client(app, "ines")
+
+    def now():
+        got = client.get("/api/share").get_json()["shares"][0]
+        return got["status"], got.get("read_by"), got.get("readers")
+
+    assert now() == ("draft", None, None)
+    client.post(f"/api/share/{draft.id}/give", json={"usernames": "karin"})
+    assert now() == ("circles", "people", ["karin"])
+    # In the entry's own form the person makes it public, then private.
+    node = _db.session.get(Node, draft.public_node_id)
+    for level, read_by in (("public", "everybody"), ("private", "only_you"),
+                           ("circles", "people")):
+        node.privacy_level = level
+        _db.session.commit()
+        assert now()[1:] == (read_by, ["karin"] if level == "circles"
+                             else None)
+    node.deleted_at = datetime.utcnow()
+    _db.session.commit()
+    assert now()[:2] == ("circles", "gone")
+
+
+def test_nothing_is_given_while_it_is_off(app, ines, model, monkeypatch):
+    from backend.utils import share_audience
+    circles = Circles()
+    monkeypatch.setattr(share_audience, "_circles", lambda: circles)
+    draft = kept(app, ines, model)
+    ines.public_sharing_enabled = True
+    _db.session.commit()
+    app.config["SHARE_SUGGEST_V1"] = False
+    client = _client(app, "ines")
+    assert client.post(f"/api/share/{draft.id}/give",
+                       json={"usernames": "karin"}).status_code == 404
+    assert Node.query.filter(Node.privacy_level != "private").count() == 0
+    # What was given before it was switched off can be taken back.
+    app.config["SHARE_SUGGEST_V1"] = True
+    client.post(f"/api/share/{draft.id}/give", json={"usernames": "karin"})
+    app.config["SHARE_SUGGEST_V1"] = False
+    assert client.post(f"/api/share/{draft.id}/revoke").status_code == 200
 
 
 @pytest.mark.parametrize("step", ["give", "publish"])

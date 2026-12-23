@@ -55,7 +55,8 @@ QUEUED_TIMEOUT = timedelta(hours=2)
 # thinks first spends from the same cap, so it gets room for that.
 THINKING_ROOM = 16_000
 SMALL_THINKING_ROOM = 4_000
-# Earlier suggestions a look is told about, newest first.
+# Earlier suggestions that stand in a request, the newest of those put away
+# and of the others. What was put away is compared with all of them.
 MAX_BEFORE = 40
 MAX_PIECE_CHARS = 20_000
 
@@ -302,9 +303,9 @@ def load(user_id, node_id=None, everything=False):
             if not text:
                 continue
             # The stored count can be too low: the text itself is the cap.
-            if entries and len(text) > room:
+            if entries and finding.size(text) > room:
                 return entries[::-1], marks
-            room -= len(text)
+            room -= finding.size(text)
             entries.append({"id": n.id, "text": text,
                             "date": n.created_at.date().isoformat()})
             marks[n.id] = _mark(n.content)
@@ -349,13 +350,14 @@ def _call_model(model_id, messages, api_keys, **options):
 
 class Calls:
     """share_finding's ``complete`` for one look. It runs in worker
-    threads, each with an app context of its own: what a request cost is
-    collected here, and the job's own thread writes it (``log_costs``).
+    threads, each with an app context of its own.
 
     Right before every single request the database is asked: is the look
-    still this job's, does the person's setting still allow it, and may
-    each entry in the request still be read. The first two end the job,
-    the last raises EntriesGone and the request is made without them.
+    still this job's, do the person's setting, subscription and spending
+    limit still allow it, and may each entry in the request still be read.
+    All but the last end the job; that raises EntriesGone and the request
+    is made without them. Right after it, what it cost is written: the
+    limit counts it before the next one.
 
     The key is always the one that does not train. A request that fails,
     is declined or is cut off is an answer that cannot be read."""
@@ -385,7 +387,7 @@ class Calls:
                 raise Gone()
             try:
                 _look_row(self.look_id)
-                _still_allowed(self.user_id, self.model)
+                _refuse(_still_allowed(self.user_id, self.model))
                 gone = not_readable(self.user_id, entries, self.marks)
             except Exception:
                 # Also when the database cannot say.
@@ -420,22 +422,32 @@ class Calls:
             fields = llm_cost_log_fields(model_id, resp)
         with self._lock:
             self._costs.append((model_id, fields))
+        self.log_costs()
         if resp.get("refused") or resp.get("truncated"):
             raise finding.AnswerUnreadable("declined or cut off")
         return resp.get("content")
 
     def log_costs(self):
-        """Write the collected cost rows. Only in the job's own thread;
-        commits."""
-        with self._lock:
-            costs, self._costs = self._costs, []
-        for model_id, fields in costs:
-            db.session.add(APICostLog(
-                user_id=self.user_id, model_id=model_id,
-                request_type=COST_TYPE,
-                request_ref=f"share_look:{self.look_id}", **fields))
-        if costs:
-            db.session.commit()
+        """Write what was not written yet. What the database does not take
+        now is tried again after the next request and at the end."""
+        with self.database, self.app.app_context():
+            with self._lock:
+                costs, self._costs = self._costs, []
+            try:
+                for model_id, fields in costs:
+                    db.session.add(APICostLog(
+                        user_id=self.user_id, model_id=model_id,
+                        request_type=COST_TYPE,
+                        request_ref=f"share_look:{self.look_id}", **fields))
+                if costs:
+                    db.session.commit()
+            except Exception as e:  # noqa: BLE001 - tried again
+                db.session.rollback()
+                with self._lock:
+                    self._costs = costs + self._costs
+                log.warning("Share suggestions for user %s: %s costs not "
+                            "written yet (%s)", self.user_id, len(costs),
+                            type(e).__name__)
 
 
 # ── A look ──────────────────────────────────────────────────────────────
@@ -572,12 +584,15 @@ def stop_look(user, look_id):
 
 
 def before(user_id):
-    """What was proposed before, newest first: (put away, others), each
+    """All that was proposed before, newest first: (put away, others), each
     {"line", "entries", "used"}. One without a line left has only its
     passages."""
+    from backend.utils.encryption import prefetch_deks
     out = ([], [])
-    for s in ShareSuggestion.query.filter_by(user_id=user_id).order_by(
-            ShareSuggestion.id.desc()).limit(MAX_BEFORE):
+    rows = ShareSuggestion.query.filter_by(user_id=user_id).order_by(
+        ShareSuggestion.id.desc()).all()
+    prefetch_deks([s.content for s in rows])
+    for s in rows:
         data = s.get_content()
         out[0 if s.state == "put_away" else 1].append({
             "line": (f"{data['title']}: {data.get('for_whom') or ''}"
@@ -588,11 +603,11 @@ def before(user_id):
 
 def _lines(rows, user_id):
     """Those that may stand in a request: every entry behind them may
-    still be read."""
+    still be read; the newest MAX_BEFORE."""
     rows = [{"line": r["line"], "entries": r["entries"]} for r in rows
             if r["line"] and r["entries"]]
     gone = not_readable(user_id, {i for r in rows for i in r["entries"]})
-    return finding.without(rows, gone)
+    return finding.without(rows, gone)[:MAX_BEFORE]
 
 
 def _marks_of(ids):
@@ -609,10 +624,9 @@ def run_look(look_id):
     calls = None
 
     def progress(**values):
-        """In the job's own thread: the costs so far, then the row, unless
-        it is no longer this job's."""
+        """In the job's own thread: the row, unless it is no longer this
+        job's."""
         with calls.database:
-            calls.log_costs()
             try:
                 row = _look_row(look_id)
             except Gone:
@@ -651,8 +665,8 @@ def run_look(look_id):
         _write_all(calls, progress, picks, entries,
                    lines[0] if node_id else (),
                    [r["used"] for r in [*put_away, *shown]])
+        calls.log_costs()
         with calls.database:
-            calls.log_costs()
             _end(_look_row(look_id), "done")
         return "done"
     except Gone:
@@ -685,8 +699,6 @@ def _read_and_choose(calls, progress, entries, lines):
         progress(entries_read=read[0])
     things, done = finding.read(entries, calls, on_read)
     progress(entries_read=done, state="choosing")
-    # The costly part is ahead: is it still allowed?
-    _refuse(_still_allowed(calls.user_id, calls.model))
     return finding.choose(things, calls, *lines,
                           dates={e["id"]: e["date"] for e in entries})
 
@@ -796,12 +808,37 @@ def _reduced(s, data, live):
 
 def _lower(draft, user_id, ids):
     """Write down, when an entry a draft was made from is gone or is not
-    licensed for training any more, that the draft is Chat at most."""
+    licensed for training any more, that the draft is Chat at most; and so
+    is the entry others read, when it is out. Once: what the person sets on
+    that entry later is theirs."""
     if (draft is not None and draft.max_ai_usage == "train"
             and most_ai_usage(user_id, ids) != "train"):
         draft.max_ai_usage = "chat"
+        out = (db.session.get(Node, draft.public_node_id)
+               if draft.public_node_id else None)
+        if out is not None and out.ai_usage == "train":
+            out.ai_usage = "chat"
         return True
     return False
+
+
+def entries_changed(user_id):
+    """After the AI usage of an entry of theirs was changed: what was made
+    from it follows at once (``tidy``). Never fails the change itself."""
+    try:
+        tidy(user_id)
+    except Exception as e:  # noqa: BLE001 - the nightly cleanup does it
+        db.session.rollback()
+        log.warning("Share suggestions for user %s: not tidied after a "
+                    "change (%s)", user_id, type(e).__name__)
+
+
+def chat_only(share, out, user):
+    """Whether the page says beside who reads it that the entry *out* is
+    Chat because of the entries it was made from: when the person would
+    expect Train."""
+    return (share.max_ai_usage == "chat" and out is not None
+            and out.ai_usage == "chat" and user.default_ai_usage == "train")
 
 
 def tidy(user_id):
@@ -923,6 +960,20 @@ def suggestion_json(user, suggestion_id):
     """One suggestion with the entries it was made from, cut into what is
     in the text, what stays, and what was left out."""
     s, data, piece = _own(user, suggestion_id)
+    sources, names = _beside(user, s, data, piece)
+    return {
+        **card_json(s, data, piece), "piece": piece,
+        # What Loore wrote, when the person changed it.
+        "original": data.get("original"),
+        "why": data.get("why"), "sources": sources,
+        "sources_gone": len(s.source_ids()) - len(sources),
+        "names": names, "look_over": look_over(piece, data),
+    }
+
+
+def _beside(user, s, data, piece):
+    """(The entries *s* was made from beside *piece*, the text as it reads
+    now; the names in them)."""
     ids = s.source_ids()
     live = _live_sources(user.id, ids)
     texts = {n.id: (n.created_at.date().isoformat(), entry_text(n))
@@ -930,24 +981,14 @@ def suggestion_json(user, suggestion_id):
     sources = []
     for i in (i for i in ids if i in texts):
         date, text = texts[i]
-        used = [p for p in data["used"] if p["id"] == i]
-        stays = [p for p in data["stays"] if p["id"] == i]
+        cut = finding.segments(
+            text, piece, [p for p in data["used"] if p["id"] == i],
+            [p for p in data["stays"] if p["id"] == i], data["names"])
         sources.append({
-            "id": i, "date": date,
-            "used": any(finding.find_passage(text, p["words"])
-                        for p in used),
-            "segments": finding.segments(text, used, stays,
-                                         data["names"])})
-    return {
-        **card_json(s, data, piece), "piece": piece,
-        # What Loore wrote, when the person changed it.
-        "original": data.get("original"),
-        "why": data.get("why"), "sources": sources,
-        "sources_gone": len(ids) - len(sources),
-        "names": finding.shown_names(
-            data["names"], [{"text": t} for _, t in texts.values()]),
-        "look_over": look_over(piece, data),
-    }
+            "id": i, "date": date, "segments": cut,
+            "used": any(x["kind"] == "used" or "parts" in x for x in cut)})
+    return sources, finding.shown_names(
+        data["names"], [{"text": t} for _, t in texts.values()])
 
 
 def suggestion_of(user):
@@ -962,11 +1003,18 @@ def suggestion_of(user):
 
 
 def look_over(piece, data):
-    """What the rules find in the text as it reads now, without a model:
-    {"names": [...], "contact": bool}. The page says it; it stops nobody."""
-    got = finding.rule_findings("", piece, data.get("names") or [])
-    return {"names": sorted({n for f in got.values() for n in f["names"]}),
-            "contact": any(not f["names"] for f in got.values())}
+    """What is found in the text as it reads now, without a model: names of
+    the entries, words that may be one of them ("maybe"), a number, address
+    or private link ("contact"), and words of a passage that is marked
+    ("marked"). The page says it; it stops nobody."""
+    names = data.get("names") or []
+    got = finding.rule_findings("", piece, names)
+    found = {n for f in got.values() for n in f["names"]}
+    maybe = {n for x in finding.sentences(finding.split_text("", piece))
+             for n in finding.names_in(x, names)[1]}
+    return {"names": sorted(found), "maybe": sorted(maybe - found),
+            "contact": any(not f["names"] for f in got.values()),
+            "marked": finding.marked_in(piece, data.get("stays") or [])}
 
 
 def save_piece(user, suggestion_id, piece):
@@ -993,7 +1041,8 @@ def save_piece(user, suggestion_id, piece):
         data["piece"] = piece
         s.set_content(data)
     db.session.commit()
-    return {"look_over": look_over(piece, data), "title": title_of(piece)}
+    return {"look_over": look_over(piece, data), "title": title_of(piece),
+            "sources": _beside(user, s, data, piece)[0]}
 
 
 def keep(user, suggestion_id):

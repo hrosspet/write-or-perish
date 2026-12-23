@@ -1153,6 +1153,10 @@ def update_node(node_id):
     except Exception as e:
         db.session.rollback()
         return jsonify({"error": "DB error updating node"}), 500
+    if ai_usage_changed:
+        # A text made from it that others read allows no more than it.
+        from backend.utils.share_looks import entries_changed
+        entries_changed(current_user.id)
 
     # Public pages are cached server-side; an edit (or a privacy flip in
     # either direction) must reach the open web immediately.

@@ -182,16 +182,38 @@ def test_a_name_is_found(sentence):
     ("Tomáš", "Řekla jsem to Tomášovi."), ("Marek", "Dala to Markovi."),
     ("Jana", "Bez Jany to nejde."), ("Marta", "S Martou je to snazší."),
     ("Thomas Brandt", "Ask Mr Brandt."), ("Anna-Lena", "Lena knew."),
-    ("L.-O.", "Then L. came.")])
+    ("L.-O.", "Then L. came."),
+    ("Karel", "Půjčila jsem to Karlovi."), ("Karel", "Bez Karla to nejde."),
+    ("Pavel", "S Pavlem je to snazší."), ("Lenka", "Řekla jsem to Lence."),
+    ("Monika", "Řekla jsem to Monice."), ("Olga", "Dej to Olze."),
+    ("Praha", "Tak to dělají v Praze."), ("Věra", "Řekni to Věře."),
+    ("Jiří", "Bez Jiřího to nejde."), ("Jiří", "Řekni to Jiřímu."),
+    ("Novotný", "Bez Novotného ne."), ("Novotný", "Řekni to Novotnému."),
+    ("Novotný", "S Novotným to jde."), ("Ирина", "Мы сделали это с Ириной."),
+    ("Ирина", "Без Ирины не выйдет."), ("Павел", "Без Павла не выйдет."),
+    ("Γιώργος", "με τον Γιώργο"), ("민수", "열쇠는 민수가 가지고 있다.")])
 def test_a_name_is_found_in_its_other_forms(name, sentence):
     assert f.names_in(sentence, [name])[0]
+
+
+@pytest.mark.parametrize("name,sentence", [
+    ("王伟", "这是王伟教我的。"), ("王 伟", "这是王伟教我的。"),
+    ("田中さん", "それは田中が教えてくれた。"), ("สมชาย", "ถามสมชายก่อน"),
+    ("Thomas", "それはThomasさんです。")])
+def test_a_name_is_found_where_no_space_stands_around_it(name, sentence):
+    entry = [{"id": 1, "date": "2026-03-01", "text": sentence}]
+    assert f.names_in(sentence, [name])[0]
+    assert f.listed_names([name], entry) == [name]
+    # One sign alone is a name and also a word.
+    assert f.names_in("国王来了。", ["王"]) == ([], ["王"])
 
 
 @pytest.mark.parametrize("name,sentence", [
     ("Will", "Will it hold? You will see."), ("Rose", "The price rose."),
     ("Mark", "Mark each lamp."), ("Anna", "An answer."),
     ("Jan", "In January nobody came."), ("Thomas", "That most people know."),
-    ("A.", "A lamp.")])
+    ("A.", "A lamp."), ("Karel", "A carol."), ("Pavel", "The pavement."),
+    ("Иван", "Ива растёт у воды."), ("王伟", "国王来了。")])
 def test_a_word_is_not_taken_for_a_name(name, sentence):
     assert not f.names_in(sentence, [name])[0]
 
@@ -285,7 +307,41 @@ def test_what_the_writer_put_among_what_stays_is_found_in_the_text():
         3: {"why": "person", "instead": "", "names": []}}
 
 
+def test_a_whole_sentence_of_what_stays_is_found_however_short_it_is():
+    stays = [{"id": 11, "words": "He drinks again.", "why": "health"},
+             {"id": 11, "words": "again", "why": "health"}]
+    assert ruled("The hall is cold. He drinks again. Lock it again.", (),
+                 stays) == {3: {"why": "health", "instead": "", "names": []}}
+    assert ruled("The drinks again are cold.", (), stays) == {}
+
+
 # ── The whole way ───────────────────────────────────────────────────────
+
+def test_a_text_without_spaces_between_words_is_long_enough():
+    """Chinese, Japanese and Thai: signs are counted, not spaces."""
+    text = ("让一个人在门口的白板上写名字。叫到名字之前谁也不要坐下。这样桌子旁边就不会"
+            "排队。前一天晚上把工具摆好，只要二十分钟。早上摆就要一个小时，因为大家都来"
+            "问东西在哪里。每一张桌子只放一套工具，用完以后放回原来的位置。")
+    entry = [{"id": 1, "date": "2026-03-01", "text":
+              "今天又排了很长的队。王伟让所有人一次进来。" + text}]
+    answer = written(names=["王伟"], stays=[], title="怎样开始", text=text,
+                     used=[{"e": 1, "words": "叫到名字之前谁也不要坐下"}])
+    total = len(pieces("怎样开始", text))
+    got = f.prepare(entry, model(answer, checked(total, names=["王伟"])))
+    assert got["text"] == text
+    assert f.word_count(text) == 48
+    assert f.word_count("Ten words, and 3 signs: 三个字.") == 6
+    assert f.word_count("ก่อน" * 10) == 10
+    # A sign is about a token: a window holds a quarter of the characters.
+    days = [{"id": n, "date": "2026-03-01", "text": "写" * 30_000}
+            for n in range(4)]
+    assert [len(w) for w in f.windows(days)] == [1, 1, 1, 1]
+    assert [len(w) for w in f.windows(
+        [{**d, "text": "x" * 30_000} for d in days])] == [4]
+    # What is left of it is too little.
+    assert f.prepare(entry, model(
+        {**answer, "text": "谁也不要坐下。"}, checked(2)))["dropped"]
+
 
 def test_a_clean_text_goes_through():
     complete = model(written(), checked(6))
@@ -429,17 +485,77 @@ def test_a_text_that_rests_on_an_entry_that_is_gone_is_not_written():
 
 # ── The page ────────────────────────────────────────────────────────────
 
+def beside(piece, used=(), stays=(), names=(), text=None):
+    return f.segments(text or ENTRIES[0]["text"], piece, used, stays, names)
+
+
+BOARD = {"words": "one person writes the names on a board, and nobody sits "
+                  "down before their name is called"}
+KEY = {"words": "The key hangs behind my door.", "why": "safety"}
+
+
 def test_the_entry_beside_the_text_shows_what_stays():
-    text = ENTRIES[0]["text"]
-    got = f.segments(
-        text, [{"words": "one person writes the names on a board"}],
-        [{"words": "The key hangs behind my door", "why": "safety"}],
-        ["Thomas"])
-    assert "".join(s["text"] for s in got) == text
+    got = beside(TEXT, [BOARD], [KEY], ["Thomas"])
+    assert "".join(s["text"] for s in got) == ENTRIES[0]["text"]
     kinds = {s["text"].strip(): (s["kind"], s["why"]) for s in got}
     assert kinds["Thomas"] == ("stays", "person")
-    assert kinds["The key hangs behind my door"] == ("stays", "safety")
-    assert kinds["one person writes the names on a board"] == ("used", None)
+    assert kinds["The key hangs behind my door."] == ("stays", "safety")
+    # Of the passage it was made of only what stands in the text now.
+    assert [s["text"] for s in got if s["kind"] == "used"] == [
+        "the names on a board,",
+        "nobody sits down before their name is called."]
+    assert not any("in_text" in s for s in got)
+
+
+def test_what_is_underlined_follows_the_text():
+    shorter = TEXT.replace("Nobody sits down before their name is called. ",
+                           "").replace("the names on a board", "the names")
+    assert not [s for s in beside(shorter, [BOARD]) if s["kind"] == "used"]
+    # Something the model never named, in the person's own change.
+    got = beside(f"{shorter} The queue at the door was the trouble.", [BOARD])
+    assert [s["text"] for s in got if s["kind"] == "used"] == [
+        "The queue at the door was the trouble"]
+    # Another number is not the same.
+    assert not beside("It lasts for 14 days now.", text="It lasts for 9 days "
+                      "now.")[0]["kind"] == "used"
+
+
+def test_a_marked_place_that_stands_in_the_text_is_said():
+    part = {"words": "From now on one person writes the names on a board, "
+                     "and nobody sits down before their name is called.",
+            "why": "work"}
+    got, = [s for s in beside(TEXT, [BOARD], [part]) if s["kind"] == "stays"]
+    assert got["in_text"] == "part"
+    assert "".join(p["text"] for p in got["parts"]) == part["words"]
+    assert [p["text"] for p in got["parts"] if p["in_text"]] == [
+        "the names on a board,",
+        "nobody sits down before their name is called."]
+    # The person writes it in, whole, or a short one.
+    got, = [s for s in beside(f"{TEXT} The key hangs behind my door!", (),
+                              [KEY]) if s["kind"] == "stays"]
+    assert got["in_text"] == "all"
+    short = {"words": "at once", "why": "person"}
+    got, = [s for s in beside("Not all at once.", (), [short])
+            if s["kind"] == "stays"]
+    assert got["in_text"] == "all"
+    assert f.marked_in("Not all at once.", [short]) is True
+    assert f.marked_in(TEXT, [KEY, short]) is False
+
+
+def test_a_name_that_stands_in_the_text_is_underlined_in_its_mark():
+    got = [s for s in beside("Thomas's tray.", (), (), ["Thomas"])
+           if s["kind"] == "stays"]
+    assert got == [{"text": "Thomas", "kind": "stays", "why": "person",
+                    "parts": [{"text": "Thomas", "in_text": True}]}]
+
+
+def test_same_words_in_a_text_without_spaces():
+    text = "今天又排了很长的队。叫到名字之前谁也不要坐下。王伟很累。"
+    got = beside("让一个人写名字。叫到名字之前谁也不要坐下，这样就不会排队。", text=text,
+                 names=["王伟"])
+    assert [(s["text"], s["kind"]) for s in got] == [
+        ("今天又排了很长的队。", "left"), ("叫到名字之前谁也不要坐下。", "used"),
+        ("王伟", "stays"), ("很累。", "left")]
 
 
 def test_every_invented_case_can_be_asked(tmp_path):

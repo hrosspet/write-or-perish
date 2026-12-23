@@ -68,6 +68,29 @@ def _permalink(share):
     return permalink_for(Node.query.get(share.public_node_id))
 
 
+# Who reads the entry a draft became, asked of the entry: the person can
+# change that in its own form.
+_READ_BY = {"public": "everybody", "circles": "people"}
+
+
+def _who_reads(share):
+    """For a share that is out: "read_by" (everybody, people, only_you, or
+    gone: the entry is deleted), with the "readers" of a circle, and
+    whether it is Chat because of the entries it was made from."""
+    if share.status not in OUT:
+        return {}
+    from backend.utils.share_audience import readers
+    from backend.utils.share_looks import chat_only
+    node = (db.session.get(Node, share.public_node_id)
+            if share.public_node_id else None)
+    if node is None or node.deleted_at is not None:
+        return {"read_by": "gone"}
+    read_by = _READ_BY.get(node.privacy_level, "only_you")
+    return {"read_by": read_by,
+            "chat_only": chat_only(share, node, current_user),
+            **({"readers": readers(node)} if read_by == "people" else {})}
+
+
 def _serialize(share):
     return {
         "permalink": _permalink(share),
@@ -77,19 +100,12 @@ def _serialize(share):
         "status": share.status,
         "source_node_id": share.source_node_id,
         "public_node_id": share.public_node_id,
-        **({"readers": _readers(share)} if share.status == "circles"
-           else {}),
+        **_who_reads(share),
         "created_at": iso_utc(share.created_at),
         "updated_at": iso_utc(share.updated_at),
         "published_at": iso_utc(share.published_at),
         "revoked_at": iso_utc(share.revoked_at),
     }
-
-
-def _readers(share):
-    from backend.utils.share_audience import readers
-    return readers(db.session.get(Node, share.public_node_id)
-                   if share.public_node_id else None)
 
 
 def _get_own_share_or_404(share_id):
@@ -325,10 +341,10 @@ def publish_share(share_id):
 def give_share(share_id):
     """The second step for people one chooses: ``circle_ids`` and
     ``usernames`` read it from now on, nobody else (Circles)."""
-    if not _drafts_for_me():
-        return jsonify({"error": "Not found"}), 404
     from backend.utils import share_audience
-    from backend.utils.share_looks import ai_usage_for
+    from backend.utils.share_looks import ai_usage_for, suggestions_available
+    if not suggestions_available(current_user):
+        return jsonify({"error": "Not found"}), 404
     # Locked to the commit: of two at the same moment one gives it.
     share = ShareDraft.query.filter_by(
         id=share_id, user_id=current_user.id).populate_existing() \

@@ -79,6 +79,11 @@ MIN_KEPT = 0.5
 # away is the same thing again.
 REFUSED_OVERLAP = 0.5
 MAX_TITLE_CHARS = 140
+# So many words in a row standing in an entry and in the text are "the same
+# words" (``same_places``): five, or four that have this many letters
+# ("the one in front" stands in every other text).
+SAME_WORDS = 5
+SAME_LETTERS = 16
 # No piece of a text is longer than this when it is checked. Longer ones
 # (a list without full stops) are cut into pieces with a number each.
 MAX_PIECE_CHARS = 400
@@ -93,9 +98,9 @@ CHECK_TOKENS = 12_000
 # own: the text says something the entries do not.
 STAYS = ("person", "health", "money", "love", "family", "anger", "work",
          "trouble", "safety", "place", "confidence", "others_words")
-# What of the writer's own a text may be about (the coordinator of the
-# night of 2026-12-23: the person sees every word before it leaves, and
-# these texts can help others most). The page says so in a sentence.
+# What of the writer's own a text may be about: the person sees every word
+# before it leaves, and these texts can help others most. The page says so
+# in a sentence.
 OWN = ("illness", "grief", "love")
 INVENTED = "invented"
 FINE = "fine"
@@ -187,6 +192,31 @@ _INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-"
                         "\u2064\ufeff]")
 
 
+# Scripts that set no space between two words: signs of which about four
+# make a word (Thai, Lao, Burmese, Khmer), and such of which about two do
+# (Chinese, Japanese).
+_FOUR = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+_TWO = ("\u3005-\u3007\u3040-\u30fa\u30fc-\u30ff\u31f0-\u31ff\u3400-\u4dbf"
+        "\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff")
+_SIGN = f"[{_FOUR}{_TWO}]"
+
+
+def word_count(text):
+    """The words of *text*; where no space stands between them, the signs
+    by the number a word has."""
+    four = len(re.findall(f"[{_FOUR}]", text))
+    two = len(re.findall(f"[{_TWO}]", text))
+    spaced = re.sub(f"{_SIGN}+", " ", text).split()
+    return (sum(1 for w in spaced if re.search(r"\w", w))
+            + two // 2 + four // 4)
+
+
+def size(text):
+    """The characters of *text* at four to a token: a sign of a script
+    without spaces is about a token of its own."""
+    return len(text) + 3 * len(re.findall(_SIGN, text))
+
+
 def clean(text):
     return _INVISIBLE.sub("", unicodedata.normalize("NFC", str(text or "")))
 
@@ -239,12 +269,12 @@ def windows(entries):
     """*entries* (oldest first) in windows of WINDOW_CHARS, none cut."""
     out, room = [], 0
     for e in entries:
-        size = len(e["text"]) + 60
-        if not out or size > room:
+        needs = size(e["text"]) + 60
+        if not out or needs > room:
             out.append([])
             room = WINDOW_CHARS
         out[-1].append(e)
-        room -= size
+        room -= needs
     return out
 
 
@@ -389,10 +419,10 @@ def source_entries(entries, ids):
     out, room = [], MAX_SOURCE_CHARS
     for i in ids[:MAX_SOURCE_ENTRIES]:
         e = by_id.get(i)
-        if e is None or (out and len(e["text"]) > room):
+        if e is None or (out and size(e["text"]) > room):
             continue
         out.append(e)
-        room -= len(e["text"])
+        room -= size(e["text"])
     return sorted(out, key=lambda e: (e["date"], e["id"]))
 
 
@@ -717,11 +747,21 @@ _PARTICLES = {"the", "a", "an", "of", "and", "de", "la", "von", "van", "der",
               "den", "am", "im", "st", "mr", "mrs", "ms", "dr", "herr",
               "frau", "pan", "pani", "my", "her", "his", "old", "new", "at",
               "in", "on"}
-_WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|['’](?=[^\W\d_]))*")
+# A word, or a run of signs of a script without spaces.
+_LETTER = rf"(?!{_SIGN})[^\W\d_]"
+_WORD = re.compile(rf"{_SIGN}+|{_LETTER}(?:{_LETTER}|['’](?={_LETTER}))*")
 # What Czech, Slovak, Polish and German put behind a name, accents aside.
 _ENDINGS = ("", "s", "es", "a", "e", "i", "o", "u", "y", "ou", "ovi", "em",
             "om", "im", "ach", "ich", "am", "ami", "ove", "ova", "ovu", "uv",
-            "ovo", "in", "ina", "inu", "iny", "ie", "owi", "iem", "ens")
+            "ovo", "in", "ina", "inu", "iny", "ie", "owi", "iem", "ens",
+            "eho", "emu", "iho", "imu", "ym", "ych", "ymi")
+# Greek and Cyrillic: up to three letters more than the name, whatever they
+# are, after it lost its ending. Korean: whatever stands behind the name.
+_GREEK_CYRILLIC = re.compile("[\u0370-\u03ff\u0400-\u052f]")
+_THEIR_ENDS = "аеиоуыэюяйьαειουωησ"
+_KOREAN = re.compile("[\u1100-\u11ff]")
+# Forms of address behind a name in a script without spaces.
+_ADDRESS = re.compile("(?:さん|さま|様|くん|君|ちゃん|氏|先生|老师|小姐|女士)$")
 _DASHES = r"\u2010-\u2015\u2212\-"
 # Up to three marks may stand between the digits of one number: dots,
 # dashes, brackets, spaces of any kind. A comma or a semicolon before a
@@ -760,8 +800,16 @@ def _fold(text):
                    and c not in "'’").casefold()
 
 
+def _is_run(word):
+    return bool(re.match(_SIGN, word))
+
+
 def _stands_in(name, text):
-    return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+    """Whether *name* stands in *text* as a word, or within a run of signs
+    without spaces."""
+    before = "" if _is_run(name) else rf"(?<!(?!{_SIGN})\w)"
+    after = "" if _is_run(name[-1:]) else rf"(?!(?!{_SIGN})\w)"
+    return bool(re.search(before + re.escape(name) + after, text))
 
 
 def listed_names(names, sources):
@@ -775,8 +823,10 @@ def listed_names(names, sources):
              for m in _WORD.finditer(clean(e["text"]))}
 
     def like(name):
-        return any(k.startswith(_fold(w)[:max(3, len(w) - 2)])
-                   for w in _WORD.findall(name) for k in known)
+        return any(_fold(w) in k if _is_run(w)
+                   else k.startswith(_fold(w)[:max(3, len(w) - 2)])
+                   for w in _WORD.findall(_ADDRESS.sub("", name))
+                   for k in known)
     out = []
     for name in names:
         name = _line(clean(name), 200).strip(",;:!?\"'“”„() ")
@@ -797,7 +847,12 @@ def name_words(names):
     ("J." out of "J.", "L" and "O" out of "L.-O.")."""
     words, initials = {}, set()
     for name in names:
-        found = _WORD.findall(name)
+        found = _WORD.findall(_ADDRESS.sub("", name))
+        if found and all(map(_is_run, found)):
+            # Family and first name with or without a space between them.
+            for w in ["".join(found), *(w for w in found if len(w) > 1)]:
+                words.setdefault(_fold(w), w)
+            continue
         for w in found:
             if len(w) == 1:
                 if w.isupper():
@@ -808,23 +863,47 @@ def name_words(names):
 
 
 def _stems(key):
-    """What endings are put to: Marta, Mart(ou); Marek, Mark(ovi)."""
+    """What endings are put to: Marta, Mart(ou); Marek, Mark(ovi); Karel,
+    Karl(em); and Lenka, Lence; Olga, Olze."""
     out = [key]
     if len(key) > 2 and key[-1] in "aeiouy":
         out.append(key[:-1])
-    if len(key) > 4 and key[-2:] in ("ek", "ec"):
+    if len(key) > 4 and key[-2:] in ("ek", "ec", "el", "ек", "ец", "ел"):
         out.append(key[:-2] + key[-1])
+    for end, other in (("cha", "se"), ("ka", "ce"), ("ga", "ze"),
+                       ("ha", "ze")):
+        if len(key) > 3 and key.endswith(end):
+            out.append(key[:-len(end)] + other)
+            break
     return out
+
+
+def _is_form_of(folded, key):
+    """Whether a word with a capital can be the name *key* with an
+    ending."""
+    if _GREEK_CYRILLIC.match(key):
+        stems = [k[:-1] if k[-1] in _THEIR_ENDS else k for k in _stems(key)]
+        return len(folded) <= len(key) + 3 and any(
+            len(k) > 2 and folded.startswith(k) for k in stems)
+    return len(folded) > 2 and any(
+        folded.startswith(stem) and folded[len(stem):] in _ENDINGS
+        for stem in _stems(key))
 
 
 def names_in(sentence, names):
     """(sure, unsure): which of *names* (their words, also with an ending:
-    "Thomas's", "Tomášovi") stand in *sentence*; unsure where the word is
-    also a word of the language and may be one here."""
+    "Thomas's", "Tomášovi", or in the middle of a run of signs) stand in
+    *sentence*; unsure where the word is also a word of the language and
+    may be one here."""
     words, initials = name_words(names)
     sure, unsure = [], []
     for at, m in enumerate(_WORD.finditer(sentence)):
         raw = m.group()
+        if _is_run(raw):
+            for key, name in words.items():
+                if _is_run(name) and key in _fold(raw):
+                    (sure if len(name) > 1 else unsure).append(name)
+            continue
         word = re.sub(r"['’]s$", "", raw)
         folded, capital = _fold(word), word[:1].isupper()
         if len(word) == 1:
@@ -836,11 +915,11 @@ def names_in(sentence, names):
             if folded == key:
                 doubt = key in _ALSO_WORDS and (at == 0 or not capital)
                 (unsure if doubt else sure).append(name)
-            elif capital and any(
-                    folded.startswith(stem) and folded[len(stem):] in _ENDINGS
-                    and len(folded) > 2 for stem in _stems(key)):
+            elif capital and _is_form_of(folded, key):
                 doubt = at == 0 and len(key) < 4
                 (unsure if doubt else sure).append(name)
+            elif _KOREAN.match(key) and folded.startswith(key):
+                sure.append(name)
     return list(dict.fromkeys(sure)), list(dict.fromkeys(unsure))
 
 
@@ -887,14 +966,81 @@ def link_spans(text):
     return out
 
 
+# ── The same words in two texts ─────────────────────────────────────────
+
+_TOKEN = re.compile(rf"{_SIGN}|(?:(?!{_SIGN})[^\W_]|['’](?=[^\W_]))+")
+_SENTENCE = re.compile(r"[.!?…。！？][\"”’»)\]]*\s*$")
+
+
+def _tokens(text):
+    """[(a word, number or single sign as it is compared, start, end, the
+    part of a word it is)]: case, accents and marks aside."""
+    out = []
+    for m in _TOKEN.finditer(text):
+        t = m.group()
+        part = (0.25 if re.match(f"[{_FOUR}]", t) else
+                0.5 if re.match(f"[{_TWO}]", t) else 1)
+        out.append((_fold(t) or t, *m.span(), part))
+    return out
+
+
+def _stretches(tokens):
+    """[(first, after the last, the words)]: from each token on the
+    shortest stretch that counts as "the same words" when it stands in two
+    texts (SAME_WORDS)."""
+    out = []
+    for i in range(len(tokens)):
+        words, letters = 0, 0
+        for j in range(i, len(tokens)):
+            words += tokens[j][3]
+            letters += len(tokens[j][0])
+            if words >= SAME_WORDS or (words >= SAME_WORDS - 1
+                                       and letters >= SAME_LETTERS):
+                out.append((i, j + 1, tuple(t[0] for t in tokens[i:j + 1])))
+                break
+    return out
+
+
+def _stands_whole(words, tokens):
+    """[(start, end)] where all of *words* stands, one after the other, in
+    the text with these *tokens*."""
+    wanted = [t[0] for t in _tokens(words)]
+    last = len(wanted) - 1
+    return [(tokens[i][1], tokens[i + last][2])
+            for i in range(len(tokens) - last)
+            if tokens[i][0] == wanted[0]
+            and [t[0] for t in tokens[i:i + last + 1]] == wanted
+            ] if wanted else []
+
+
+def same_places(text, piece, passages=()):
+    """[(start, end)] of what in *text* stands in *piece* too, in the same
+    words: every stretch of SAME_WORDS, and of *passages* (places in
+    *text*) also shorter ones that stand there whole."""
+    mine, theirs = _tokens(text), _tokens(piece)
+    there = {words for _, _, words in _stretches(theirs)}
+    out = [(mine[i][1], mine[j - 1][2])
+           for i, j, words in _stretches(mine) if words in there]
+    for p in passages:
+        if _stands_whole(p["words"], theirs):
+            out += _stands_whole(p["words"], mine)
+    return out
+
+
+def marked_in(piece, stays):
+    """Whether something of the passages *stays* stands in *piece*."""
+    return any(same_places(p["words"], piece, [p]) for p in stays)
+
+
 def rule_findings(title, text, names, stays=()):
     """{piece number: {"why", "instead": "", "names": [...]}}: names of
     *names*; numbers, addresses, handles and links that lead to somebody;
     and a passage the writing request itself put among what stays
-    (*stays*, four words or more). Looked for in whole lines, so that the
-    cut between two pieces hides nothing."""
+    (*stays*, four words or more, or a whole sentence). Looked for in whole
+    lines, so that the cut between two pieces hides nothing."""
     found, n = {}, 0
-    whole = [p for p in stays if len(p["words"].split()) >= 4]
+    whole = [p for p in stays if word_count(p["words"]) >= 4
+             or _SENTENCE.search(p["words"]) and len(_tokens(p["words"])) > 1]
     for _, group in split_text(title, text):
         line, starts = "", []
         for piece, gap in group:
@@ -902,6 +1048,7 @@ def rule_findings(title, text, names, stays=()):
             line += piece + gap
         # Characters that look like others (full-width digits and "@") are
         # read as those, one for one, so that the places stay the same.
+        tokens = _tokens(line) if whole else ()
         plain = "".join(
             c if len(k := unicodedata.normalize("NFKC", c)) != 1 else k
             for c in line)
@@ -911,10 +1058,9 @@ def rule_findings(title, text, names, stays=()):
         spans += [(*m.span(), why) for why, pattern in _CONTACT
                   for m in pattern.finditer(plain)]
         for p in whole:
-            span = find_passage(line, p["words"])
-            if span:
-                spans.append((*span, p.get("why") if p.get("why") in STAYS
-                              else "unclear"))
+            spans += [(a, b, p.get("why") if p.get("why") in STAYS
+                       else "unclear")
+                      for a, b in _stands_whole(p["words"], tokens)]
         for piece, _ in group:
             n += 1
             start, end = starts.pop(0)
@@ -988,7 +1134,7 @@ def prepare(sources, complete, what="", who="", on_step=None, trace=None,
                              {n: "" for n in last})
         note(("ruled", title, text))
     after = len(sentences(split_text(title, text))) if text else 0
-    if (not title or len(text.split()) < MIN_WORDS
+    if (not title or word_count(text) < MIN_WORDS
             or after < before * MIN_KEPT):
         note(("dropped", title, text))
         return {"dropped": True}
@@ -1031,49 +1177,89 @@ def same_as_refused(used, refused, texts):
 
 # ── What the page shows beside the text ─────────────────────────────────
 
-def segments(text, used, stays, names=()):
-    """*text* of one entry cut into [{"text", "kind", "why"}]: "used" (in
-    what would leave), "stays" (with why) or "left" (left out). What stays
-    wins over what was used, and a name always stays."""
-    marks = [None] * len(text)
-
-    def paint(words, kind, why=None):
-        at = 0
-        while True:
-            span = find_passage(text[at:], words)
-            if not span or span[0] == span[1]:
-                return
-            for i in range(at + span[0], at + span[1]):
-                marks[i] = (kind, why)
-            at += span[1]
-
-    for p in used:
-        paint(p["words"], "used")
-    for p in stays:
-        paint(p["words"], "stays", p.get("why") or "person")
+def _name_places(text, names):
+    """[(start, end, name)] of *names* in *text*, where it is one for
+    sure."""
+    signs = [n for n in name_words(names)[0].values()
+             if _is_run(n) and len(n) > 1]
+    out = []
     for m in _WORD.finditer(text):
-        word = re.sub(r"['’]s$", "", m.group())
-        mark = marks[m.start()]
-        # A small word before it, so that a name at the start is one.
-        if (mark is None or mark[0] == "used") and word[:1].isupper() \
-                and names_in(f"x {word}", names)[0]:
-            for i in range(m.start(), m.start() + len(word)):
-                marks[i] = ("stays", "person")
-    out, start = [], 0
-    for i in range(1, len(text) + 1):
-        if i == len(text) or marks[i] != marks[start]:
-            kind, why = marks[start] or ("left", None)
-            out.append({"text": text[start:i], "kind": kind, "why": why})
-            start = i
-    # White space between two passages of one kind belongs to them.
-    merged = []
-    for s in out:
-        if (len(merged) > 1 and not merged[-1]["text"].strip()
-                and merged[-1]["kind"] == "left"
-                and (merged[-2]["kind"], merged[-2]["why"])
-                == (s["kind"], s["why"])):
-            gap = merged.pop()
-            merged[-1]["text"] += gap["text"] + s["text"]
+        raw, at = m.group(), m.start()
+        if _is_run(raw):
+            out += [(at + h.start(), at + h.end(), n) for n in signs
+                    for h in re.finditer(re.escape(n), raw)]
+        elif raw[:1].isupper():
+            word = re.sub(r"['’]s$", "", raw)
+            # A small word before it, so that a name at the start is one.
+            out += [(at, at + len(word), n)
+                    for n in names_in(f"x {word}", names)[0]]
+    return out
+
+
+def segments(text, piece, used, stays, names=()):
+    """*text* of one entry beside *piece*, the text as it reads now, cut
+    into [{"text", "kind", "why"}]: "stays" (marked, with why), "used" (it
+    stands in *piece* in the same words) or "left". The model's lists say
+    what is marked. What stands in *piece* is looked up, also inside a
+    mark: such a segment has "parts" [{"text", "in_text"}], and "in_text"
+    ("all" or "part") when more of it stands there than a name. A name of
+    *names* is always marked."""
+    marks, same = [None] * len(text), [False] * len(text)
+    said = [False] * len(text)
+    for p in stays:
+        at, stands = 0, marked_in(piece, [p])
+        while True:
+            span = find_passage(text[at:], p["words"])
+            if not span or span[0] == span[1]:
+                break
+            for i in range(at + span[0], at + span[1]):
+                marks[i] = p.get("why") or "person"
+                said[i] = said[i] or stands
+            at += span[1]
+    for start, end in same_places(text, piece, [*used, *stays]):
+        while text[end:end + 1] and re.match(r"[^\w\s]", text[end]):
+            end += 1    # the mark behind the last word belongs to it
+        same[start:end] = [True] * (end - start)
+    there = {n for x in sentences(split_text("", piece))
+             for n in names_in(x, names)[0]}
+    for start, end, name in _name_places(text, names):
+        for i in range(start, end):
+            marks[i] = marks[i] or "person"
+            same[i] = same[i] or name in there
+    rows = []
+    for start, end, (kind, why) in _stretched(text, [
+            ("stays" if why else "used" if t else "left", why)
+            for why, t in zip(marks, same)]):
+        row = {"text": text[start:end], "kind": kind, "why": why}
+        rows.append(row)
+        if kind != "stays" or not any(same[start:end]):
+            continue
+        row["parts"] = [{"text": row["text"][a:b], "in_text": t}
+                        for a, b, t in _stretched(row["text"],
+                                                  same[start:end])]
+        if any(said[start:end]):
+            row["in_text"] = "part" if any(
+                not p["in_text"] and re.search(r"\w", p["text"])
+                for p in row["parts"]) else "all"
+    return rows
+
+
+def _stretched(text, values):
+    """[(start, end, value)] of the places in *text* beside each other that
+    have one of *values* (one for each character); a gap between two of the
+    same that has no word in it is theirs."""
+    rows = []
+    for i, value in enumerate(values):
+        if rows and rows[-1][2] == value:
+            rows[-1][1] = i + 1
         else:
-            merged.append(dict(s))
-    return merged
+            rows.append([i, i + 1, value])
+    out = []
+    for row in rows:
+        if (len(out) > 1 and out[-2][2] == row[2]
+                and not re.search(r"\w", text[out[-1][0]:out[-1][1]])):
+            out.pop()
+            out[-1][1] = row[1]
+        else:
+            out.append(row)
+    return out
