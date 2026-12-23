@@ -108,6 +108,8 @@ export const TEXT = {
   theyRead: (name) => `What ${name} will read`,
   theyReadContact: (contact) => `If they say yes, they also read how to reach you: ${contact}`,
   write: 'Write to them',
+  // Where the two meet: what the sentence beside "Introduce us" says.
+  threadIfYes: (name) => `If ${name} says yes too, a thread opens in Loore that only the two of you can read. It starts with this text and the one ${name} reads.`,
 
   // Waiting for the other person
   asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
@@ -123,6 +125,9 @@ export const TEXT = {
   bothYes: 'Both of you said yes.',
   reach: (name) => `How to reach ${name}`,
   haveYours: (contact) => `They read how to reach you: ${contact}`,
+  thread: 'There is a thread now that only the two of you can read.',
+  openThread: 'Open the thread',
+  threadGone: "The thread of the two of you isn't open to you any more.",
   // No, or no answer: the same words, always.
   over: 'It did not come about.',
   overFor: (iso) => `You asked to be introduced to somebody on ${formatLongDate(iso)}.`,
@@ -136,6 +141,8 @@ export const TEXT = {
   no: 'No',
   ifNo: (iso) => `If you say no, or don't answer by ${formatLongDate(iso)}, they read only that it did not come about.`,
   ifYes: (contact) => `If you say yes, you read how to reach them, and they read how to reach you: ${contact}`,
+  ifYesThread: (name) => `If you say yes, a thread opens in Loore that only you and ${name} can read. It starts with this text and the one ${name} read.`,
+  theyHaveRead: (name) => `What ${name} read`,
   ifYesNoContact: 'If you say yes, you read how to reach them, and they read how to reach you.',
   saidNo: (name, iso) => `You said no. ${name} isn't told. After ${formatLongDate(iso)} they read that it did not come about, as if you hadn't answered.`,
   changeMind: (iso) => `You can still change this until ${formatLongDate(iso)}.`,
@@ -144,11 +151,15 @@ export const TEXT = {
   // What others read of the person
   card: 'What others read about you',
   cardText: 'In an introduction the other person reads this with your published intention. They read how to reach you only after both of you said yes.',
+  // Where two people meet in a thread, no contact is asked for.
+  cardTextThread: 'In an introduction the other person reads this with your published intention.',
   cardName: "Your name, as they'll read it",
   cardAbout: 'A sentence about you (optional)',
   cardAboutHint: 'For example your age, where you live, what you do',
   cardContact: 'How they can reach you',
   cardContactHint: 'X account, email or phone number',
+  cardContactEarlier: 'The contact you gave earlier',
+  cardContactEarlierText: 'Loore gives it to nobody new: two people who both say yes meet in a thread.',
   cardContactEmptied: 'If you save this empty, Loore takes back your requests that wait for an answer, and nobody gets the contact you gave. You can ask again, until the day a request would have ended.',
   cardAsk: 'Before Loore asks, say what the other person reads about you.',
   cardYes: 'Before Loore introduces you, say what the other person reads about you.',
@@ -157,6 +168,7 @@ export const TEXT = {
   noAbout: 'No sentence about you yet.',
   noContact: "You haven't said yet how somebody can reach you.",
   contactIs: (contact) => `How to reach you, after both said yes: ${contact}`,
+  contactWas: (contact) => `The contact you gave earlier: ${contact}. Loore gives it to nobody new.`,
 
   tryAgain: 'Try again',
 
@@ -281,6 +293,11 @@ export function somethingRuns(data) {
   if (!data) return false;
   return searchRuns(data.search)
     || data.introductions.some((i) => i.message && i.message.state === 'drafting');
+}
+
+/** Whether the person has to fill the card before "Introduce us" or a yes. */
+export function cardFirst(card, inThread) {
+  return inThread ? !card.saved : !card.contact;
 }
 
 /** The name to call a person by: their name, else @handle. */

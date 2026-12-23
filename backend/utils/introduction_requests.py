@@ -288,13 +288,15 @@ def other_side(row, now):
     met = outcome(row) == "met" and row.content is not None
     if not met and (_unsaid_no(row) or not _open(row, now)):
         return None
-    asker = now.account(row.user_id)
+    asker, reader = now.account(row.user_id), now.account(row.other_user_id)
     if asker is None or asker.deleted_at is not None:
         return None
     person = person_json(asker)
+    ours, theirs = _sides(row)
+    in_thread = meet_in_thread(asker, reader)
     return {"id": row.id,
             "state": "met" if met else "no" if row.answer == "no" else "open",
-            **pipeline.named(_sides(row)[1], person["name"]),
+            **pipeline.named(theirs, person["name"]),
             "person": person,
             "intention": intention_json(now, row.user_id, row.own_share_id),
             "own": intention_json(now, row.other_user_id,
@@ -305,8 +307,10 @@ def other_side(row, now):
             "contact": (row.get_text("contact")
                         if met and row.thread_node_id is None else None),
             "thread": _thread_json(row, row.other_user_id) if met else None,
-            "in_thread": meet_in_thread(
-                asker, now.account(row.other_user_id))}
+            "in_thread": in_thread,
+            # What the asker read: it stands in the thread, too.
+            "their_side": (pipeline.named(ours, name_of(reader))
+                           if in_thread and not met else None)}
 
 
 def _asked_of(user):

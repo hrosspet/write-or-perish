@@ -550,6 +550,99 @@ describe('what somebody else asked', () => {
   });
 });
 
+// Both have Circles: Loore opens a thread for the two (docs/INTRODUCTIONS.md).
+describe('meeting in a thread', () => {
+  const NO_CONTACT = { ...CARD, contact: '', suggested_contact: '', contact_used: false };
+  const inThread = (id, rest) => introduction(id, { in_thread: true, ...rest });
+  const asked = { ...ASKED, contact: '' };
+
+  test('where they would meet is said before "Introduce us", which is one press', async () => {
+    await open({ ...DONE, introductions: [inThread(1)], card: NO_CONTACT });
+    expect(one(1)).toHaveTextContent(TEXT.threadIfYes('Person 1'));
+    api.post.mockResolvedValue({ data: inThread(1, { state: 'asked', asked }) });
+    await click(TEXT.introduce);
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
+    expect(screen.getByText(TEXT.asked(ASKED.at), { exact: false })).toHaveFocus();
+    await click(TEXT.theyRead('Person 1'));
+    expect(screen.getByText('Their Why 1')).toBeInTheDocument();
+    expect(screen.queryByText(/how to reach you/)).toBeNull();
+  });
+
+  test('the first time: what the other person reads, without a word about a contact', async () => {
+    await open({ ...DONE, introductions: [inThread(1)], card: { ...NO_CONTACT, name: '', about: '', saved: false } });
+    await click(TEXT.introduce);
+    expect(api.post).not.toHaveBeenCalled();
+    const form = screen.getByRole('form', { name: TEXT.card });
+    expect(within(form).getAllByRole('textbox')).toHaveLength(2);
+    expect(within(form).getByText(TEXT.cardTextThread)).toBeInTheDocument();
+    api.put.mockResolvedValue({ data: { ...NO_CONTACT, name: 'Ines' } });
+    api.post.mockResolvedValue({ data: inThread(1, { state: 'asked', asked }) });
+    type(within(form).getByLabelText(TEXT.cardName), 'Ines');
+    await act(async () => { fireEvent.click(within(form).getByRole('button', { name: TEXT.introduce })); });
+    expect(api.put).toHaveBeenCalledWith('/introductions/card', { name: 'Ines', about: '', contact: '' });
+    expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
+  });
+
+  test('a yes: the thread, at the top', async () => {
+    await open({ ...DONE, introductions: [inThread(1, { state: 'met', asked, thread: { id: 77 } })], card: NO_CONTACT });
+    const met = screen.getAllByRole('status').find((el) => el.textContent.includes(TEXT.saidYes('Person 1')));
+    expect(within(met).getByText(TEXT.thread)).toBeInTheDocument();
+    expect(within(met).getByRole('link', { name: TEXT.openThread })).toHaveAttribute('href', '/node/77');
+    expect(screen.queryByText(TEXT.reach('Person 1'))).toBeNull();
+  });
+
+  test('the other person: where, what the one who asked read, and one press', async () => {
+    await openAt(5, {
+      theirs: request(5, { in_thread: true, their_side: { ...introduction(5).their_side } }), card: NO_CONTACT,
+    });
+    expect(screen.getByText(TEXT.ifYesThread('Person 5'))).toBeInTheDocument();
+    expect(screen.getByText(TEXT.ifNo(ASKED.until))).toBeInTheDocument();
+    await click(TEXT.theyHaveRead('Person 5'));
+    expect(screen.getByText('Their Why 5')).toBeInTheDocument();
+    api.post.mockResolvedValue({
+      data: { theirs: request(5, { state: 'met', in_thread: true, asked, thread: { id: 77 } }) },
+    });
+    await click(TEXT.yes);
+    expect(api.post).toHaveBeenCalledWith('/introductions/5/answer', { kind: 'yes' });
+    expect(screen.getByText(TEXT.bothYes)).toHaveFocus();
+    expect(screen.getByRole('link', { name: TEXT.openThread })).toHaveAttribute('href', '/node/77');
+    expect(screen.queryByRole('button', { name: TEXT.theyHaveRead('Person 5') })).toBeNull();
+  });
+
+  test('a yes the server refuses says why, and can be given again', async () => {
+    await openAt(5, { theirs: request(5, { in_thread: true }), card: NO_CONTACT });
+    api.post.mockRejectedValue(refused(409, 'Loore can\'t open a thread for the two of you right now.', 'no_thread'));
+    await click(TEXT.yes);
+    expect(screen.getByRole('alert')).toHaveTextContent('right now');
+    expect(button(TEXT.yes)).toBeEnabled();
+  });
+
+  test('left: said, without a way back', async () => {
+    await open({
+      ...DONE, card: NO_CONTACT,
+      introductions: [inThread(1, { state: 'met', asked, thread: { id: null } })],
+      requests: [request(5, { state: 'met', in_thread: true, asked, thread: { id: 78 } })],
+    });
+    expect(screen.getByText(TEXT.threadGone)).toBeInTheDocument();
+    const links = screen.getAllByRole('link', { name: TEXT.openThread });
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/node/78']);
+  });
+
+  test('a contact given earlier: said that it goes to nobody new, and it can be deleted', async () => {
+    await open({ card: { ...CARD, contact_used: false } });
+    const part = screen.getByRole('region', { name: TEXT.card });
+    expect(within(part).getByText(TEXT.contactWas(CARD.contact))).toBeInTheDocument();
+    await click(TEXT.cardChange);
+    type(within(part).getByLabelText(TEXT.cardContactEarlier), '');
+    // No request depends on it: nothing to warn of.
+    expect(within(part).queryByText(TEXT.cardContactEmptied)).toBeNull();
+    api.put.mockResolvedValue({ data: NO_CONTACT });
+    await act(async () => { fireEvent.click(within(part).getByRole('button', { name: TEXT.cardSave })); });
+    expect(api.put.mock.calls[0][1].contact).toBe('');
+    expect(within(part).queryByText(/contact|reach you/)).toBeNull();
+  });
+});
+
 describe('writing to them', () => {
   const DRAFT = { state: 'ready', message: 'Dear 1', for_them: 'You would listen.', error: null };
   const PAGE = { url: 'https://loore.test/introduction/abc', made_at: '2026-12-20T10:00:00Z', name: 'marek_o' };

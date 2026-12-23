@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  MAX_NOTE_CHARS, OWN, TEXT, nameOf, thinkPath,
+  MAX_NOTE_CHARS, OWN, TEXT, cardFirst, nameOf, thinkPath,
 } from '../../utils/introductions';
 import { Contact, GrowingText } from './parts';
 import { CardForm } from './Card';
@@ -94,34 +94,55 @@ function AnswerOf({ answer }) {
   );
 }
 
-/** Both said yes. `focus`: it stands where the button was just pressed. */
-export function Met({ sentence, name, contact, yours, focus = false }) {
+/** The way into the thread of the two, while it is open to the person. */
+export function ThreadLink({ thread, main = false }) {
+  if (thread.id == null) return <p className="intro-note">{TEXT.threadGone}</p>;
+  return <Link className={main ? 'intro-btn intro-btn-main' : 'intro-link'} to={`/node/${thread.id}`}>{TEXT.openThread}</Link>;
+}
+
+/**
+ * Both said yes: their thread, or how each reaches the other.
+ * `focus`: it stands where the button was just pressed.
+ */
+export function Met({ sentence, name, thread = null, contact, yours, focus = false }) {
   const ref = useRef(null);
   useEffect(() => { if (focus && ref.current) ref.current.focus(); }, [focus]);
   return (
     <div className="intro-met" role="status">
       <p className="intro-met-yes" ref={ref} tabIndex={-1}>{sentence}</p>
-      <p className="intro-label">{TEXT.reach(name)}</p>
-      <Contact contact={contact} />
-      <p className="intro-note">{TEXT.haveYours(yours)}</p>
+      {thread ? (
+        <>
+          {thread.id != null && <p>{TEXT.thread}</p>}
+          <div className="intro-met-thread"><ThreadLink thread={thread} main /></div>
+        </>
+      ) : (
+        <>
+          <p className="intro-label">{TEXT.reach(name)}</p>
+          <Contact contact={contact} />
+          <p className="intro-note">{TEXT.haveYours(yours)}</p>
+        </>
+      )}
     </div>
   );
 }
 
 /**
- * Word for word what the other person reads if they are asked: the same
- * introduction from their side, and the reader's own card and intention.
+ * Word for word what the other person reads if they are asked, or has
+ * read (`label`): the same introduction from their side, and the reader's
+ * own card and intention.
  */
-function TheirSide({ introduction, card, name, onSaveCard }) {
-  const { id, their_side: texts, own, asked } = introduction;
+export function TheirSide({ introduction, card, name, onSaveCard, label = TEXT.theyRead(name) }) {
+  const {
+    id, their_side: texts, own, asked, in_thread: inThread,
+  } = introduction;
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
   const at = `intro-their-side-${id}`;
-  const contact = asked ? asked.contact : card.contact;
+  const contact = !inThread && (asked ? asked.contact : card.contact);
   return (
     <div className="intro-their-side">
       <button type="button" className="intro-quiet" aria-expanded={open} aria-controls={at} onClick={() => setOpen(!open)}>
-        {TEXT.theyRead(name)}
+        {label}
       </button>
       {open && (
         <div id={at} className="intro-other-page">
@@ -183,7 +204,7 @@ export default function Introduction({
     setPressed(next);
   };
   const introduce = async () => {
-    if (!card.contact) {
+    if (cardFirst(card, introduction.in_thread)) {
       setFilling(true);
       return;
     }
@@ -219,7 +240,8 @@ export default function Introduction({
   const archive = person.kind === 'archive';
   const light = <span className="intro-light" ref={lightRef} data-waiting={waiting} aria-hidden="true" />;
   const met = state === 'met' && (
-    <Met sentence={TEXT.saidYes(name)} name={name} contact={introduction.contact} yours={introduction.asked.contact} />
+    <Met sentence={TEXT.saidYes(name)} name={name} thread={introduction.thread} contact={introduction.contact}
+      yours={introduction.asked.contact} />
   );
   const think = <Link className="intro-btn" to={thinkPath(id)}>{TEXT.think}</Link>;
   return (
@@ -242,7 +264,7 @@ export default function Introduction({
           takeFocus={focusWriting} onWritten={written ? null : () => mark('written')} />
       )}
       {filling && state === 'new' && (
-        <CardForm id={`intro-ask-card-${id}`} card={card} needed lead={TEXT.cardAsk} label={TEXT.introduce}
+        <CardForm id={`intro-ask-card-${id}`} card={card} needed={!introduction.in_thread} lead={TEXT.cardAsk} label={TEXT.introduce}
           onCancel={() => setFilling(false)} onSave={async (next) => {
             await actions.saveCard(next);
             await actions.ask(id);
@@ -286,6 +308,7 @@ export default function Introduction({
         <p className="intro-note intro-under">
           {archive && TEXT.writeYourself(name)}
           {!archive && (introduction.ask_until ? TEXT.askUntil(name, introduction.ask_until) : TEXT.unaware(name))}
+          {!archive && introduction.in_thread && ` ${TEXT.threadIfYes(name)}`}
         </p>
       )}
       {!archive && introduction.their_side && ['new', 'asked'].includes(state) && (

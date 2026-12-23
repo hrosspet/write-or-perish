@@ -173,7 +173,8 @@ export function useIntroductions(only = null) {
       ...was,
       card: got,
       introductions: was.introductions.map((i) => {
-        if (i.state !== 'asked') return i;
+        // Asked to meet in a thread: no contact went with it.
+        if (i.state !== 'asked' || !i.asked.contact) return i;
         return got.contact ? { ...i, asked: { ...i.asked, contact: got.contact } }
           : { ...i, state: 'new', asked: null, ask_until: i.asked.until };
       }),

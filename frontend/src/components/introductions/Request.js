@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  OWN, TEXT, introductionPath, nameOf, thinkPath,
+  OWN, TEXT, cardFirst, introductionPath, nameOf, thinkPath,
 } from '../../utils/introductions';
 import { CardForm } from './Card';
-import { Met } from './Introduction';
+import { Met, TheirSide, ThreadLink } from './Introduction';
 import { Person, Texts } from './Match';
 import { Contact } from './parts';
 import useAct from './useAct';
@@ -15,7 +15,9 @@ import useAct from './useAct';
  * until the time is over, a yes stays.
  */
 export default function Request({ request, card, actions }) {
-  const { id, state, person, asked } = request;
+  const {
+    id, state, person, asked, in_thread: inThread,
+  } = request;
   const { busy, error, act } = useAct();
   const [filling, setFilling] = useState(false);
   const [pressed, setPressed] = useState(null);
@@ -30,11 +32,12 @@ export default function Request({ request, card, actions }) {
     if (await act(() => actions.answer(id, kind), OWN.answerFailed)) setPressed(kind);
   };
   const yes = () => {
-    if (card.contact) return answer('yes');
+    if (!cardFirst(card, inThread)) return answer('yes');
     return setFilling(true);
   };
   const met = state === 'met' && (
-    <Met sentence={TEXT.bothYes} name={name} contact={request.contact} yours={asked.contact} focus={pressed === 'yes'} />
+    <Met sentence={TEXT.bothYes} name={name} thread={request.thread} contact={request.contact} yours={asked.contact}
+      focus={pressed === 'yes'} />
   );
   const acts = !filling && state !== 'met';
   return (
@@ -51,7 +54,7 @@ export default function Request({ request, card, actions }) {
         </p>
       )}
       {filling && state !== 'met' && (
-        <CardForm id={`intro-yes-card-${id}`} card={card} needed lead={TEXT.cardYes} label={TEXT.yes}
+        <CardForm id={`intro-yes-card-${id}`} card={card} needed={!inThread} lead={TEXT.cardYes} label={TEXT.yes}
           onCancel={() => setFilling(false)} onSave={async (next) => {
             await actions.saveCard(next);
             await actions.answer(id, 'yes');
@@ -76,9 +79,16 @@ export default function Request({ request, card, actions }) {
       {error && <p className="intro-error" role="alert">{error}</p>}
       {acts && (
         <div className="intro-under">
-          <p className="intro-note">{card.contact ? TEXT.ifYes(card.contact) : TEXT.ifYesNoContact}</p>
+          <p className="intro-note">
+            {(inThread && TEXT.ifYesThread(name))
+              || (card.contact ? TEXT.ifYes(card.contact) : TEXT.ifYesNoContact)}
+          </p>
           {state === 'open' && <p className="intro-note">{TEXT.ifNo(asked.until)}</p>}
         </div>
+      )}
+      {acts && inThread && request.their_side && (
+        <TheirSide introduction={request} card={card} name={name} onSaveCard={actions.saveCard}
+          label={TEXT.theyHaveRead(name)} />
       )}
     </article>
   );
@@ -97,12 +107,14 @@ export function Requests({ requests }) {
         {all.map((r) => (
           <li key={r.id}>
             <Link className="intro-aside-title intro-request" to={introductionPath(r.id)}>{r.title}</Link>
-            {r.state === 'met' ? (
+            {r.state === 'met' && r.thread && <div><ThreadLink thread={r.thread} /></div>}
+            {r.state === 'met' && !r.thread && (
               <>
                 <p>{TEXT.reach(nameOf(r.person))}</p>
                 <Contact contact={r.contact} />
               </>
-            ) : <p className="intro-note">{TEXT.answerBy(r.asked.until)}</p>}
+            )}
+            {r.state !== 'met' && <p className="intro-note">{TEXT.answerBy(r.asked.until)}</p>}
           </li>
         ))}
       </ul>

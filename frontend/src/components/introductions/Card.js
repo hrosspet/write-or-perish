@@ -5,14 +5,18 @@ import {
 
 /**
  * What others read about the person in an introduction, and how they can be
- * reached once both said yes. `needed`: the contact must be there (Loore
- * asks for nobody who can't be reached). `onSave(card)` rejects when it was
+ * reached once both said yes. Two people who both have Circles meet in a
+ * thread and need no contact: then the field is there only for one given
+ * earlier. `needed`: the contact must be there (Loore asks for nobody who
+ * can't be reached). `onSave(card)` rejects when it was
  * not saved, or when what follows it did not work.
  */
 export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false, onSave, onCancel }) {
   const [name, setName] = useState(card.name || card.username);
   const [about, setAbout] = useState(card.about);
-  const [contact, setContact] = useState(card.contact || card.suggested_contact || '');
+  const [contact, setContact] = useState(
+    card.contact || (needed || card.contact_used ? card.suggested_contact : '') || '',
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const form = useRef(null);
@@ -22,6 +26,8 @@ export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false
     if (form.current) form.current.focus({ preventScroll: true });
     return () => { alive.current = false; };
   }, []);
+
+  const used = needed || card.contact_used;
 
   const save = async (e) => {
     e.preventDefault();
@@ -56,11 +62,13 @@ export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false
       {lead && <p className="intro-text">{lead}</p>}
       {field('name', name, setName, MAX_NAME_CHARS, TEXT.cardName, undefined, { autoComplete: 'name' })}
       {field('about', about, setAbout, MAX_ABOUT_CHARS, TEXT.cardAbout, TEXT.cardAboutHint)}
-      {field('contact', contact, setContact, MAX_CONTACT_CHARS, TEXT.cardContact, TEXT.cardContactHint)}
-      {!!card.contact && !needed && !contact.trim() && (
+      {(used || !!card.contact) && field('contact', contact, setContact, MAX_CONTACT_CHARS,
+        used ? TEXT.cardContact : TEXT.cardContactEarlier, TEXT.cardContactHint)}
+      {!used && !!card.contact && <p className="intro-note">{TEXT.cardContactEarlierText}</p>}
+      {used && !!card.contact && !needed && !contact.trim() && (
         <p className="intro-text" role="status">{TEXT.cardContactEmptied}</p>
       )}
-      <p className="intro-note">{TEXT.cardText}</p>
+      <p className="intro-note">{used ? TEXT.cardText : TEXT.cardTextThread}</p>
       {error && <p className="intro-error" role="alert">{error}</p>}
       <div className="intro-row">
         <button type="submit" className={label === TEXT.cardSave ? 'intro-btn' : 'intro-btn intro-btn-main'} disabled={busy}>
@@ -70,6 +78,14 @@ export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false
       </div>
     </form>
   );
+}
+
+/** How the person can be reached, as far as Loore still has a use for it. */
+function ContactLine({ card }) {
+  if (card.contact_used) {
+    return <p className="intro-text">{card.contact ? TEXT.contactIs(card.contact) : TEXT.noContact}</p>;
+  }
+  return card.contact ? <p className="intro-text">{TEXT.contactWas(card.contact)}</p> : null;
 }
 
 /** The card on the page of Introductions, to read and to change. */
@@ -91,7 +107,7 @@ export default function Card({ card, onSave }) {
         <>
           <p className="intro-card-name">{card.name || card.username}</p>
           <p className="intro-text">{card.about || TEXT.noAbout}</p>
-          <p className="intro-text">{card.contact ? TEXT.contactIs(card.contact) : TEXT.noContact}</p>
+          <ContactLine card={card} />
           <button type="button" ref={change} className="intro-quiet" onClick={() => setOpen(true)}>{TEXT.cardChange}</button>
         </>
       )}

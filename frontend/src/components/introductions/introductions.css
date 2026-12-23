@@ -402,6 +402,8 @@
 .intro-met > .intro-label { margin: 1.1rem 0 0.3rem; }
 .intro-contact { font-size: 1.16rem; color: var(--text-primary); }
 .intro-met > .intro-note { margin-top: 0.9rem; }
+.intro-met-yes + p:not([class]) { margin-top: 0.7rem; }
+.intro-met-thread { margin-top: 1.1rem; }
 
 /* What the other person will read: their page, set into this one. */
 .intro-their-side { margin-top: 1.4rem; }
