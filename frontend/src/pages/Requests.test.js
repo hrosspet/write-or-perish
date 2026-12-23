@@ -286,6 +286,15 @@ describe('trying', () => {
     expect(screen.queryByTitle('Your copy of Loore')).toBeNull();
   });
 
+  test('an open copy stays open when Loore does not answer for a moment', async () => {
+    served.copy = copies(COPY);
+    open('/requests/3/try');
+    await frame();
+    api.get.mockRejectedValue(new Error('Network Error'));
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(screen.getByTitle('Your copy of Loore')).toBeInTheDocument();
+  });
+
   test('a way in refused because of a setting says why', async () => {
     served.copy = copies(COPY);
     api.post.mockRejectedValue({ response: { status: 410, data: { code: 'gone', erased_because: 'ai_off' } } });

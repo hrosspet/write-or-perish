@@ -128,8 +128,23 @@ export default function TryCopyPage() {
   }, [unsent]);
 
   const enter = useCallback(async () => {
-    const res = await api.post(`/fix-requests/${id}/copy/ticket`, { for: 'enter' });
-    setFrame(res.data.url);
+    try {
+      const res = await api.post(`/fix-requests/${id}/copy/ticket`, { for: 'enter' });
+      setFrame(res.data.url);
+      return true;
+    } catch (err) {
+      const why = ERASED_BECAUSE[err.response && err.response.data
+        && err.response.data.erased_because];
+      if (why) setStop({ title: 'Your copy was erased', text: why });
+      else if (errorCode(err) === 'gone') setStop({ title: 'This copy is gone', text: ENDED.erased });
+      else {
+        setStop({
+          title: "The copy can't be opened",
+          text: errorText(err, 'Loore could not reach it. Load this page again.'),
+        });
+      }
+      return false;
+    }
   }, [id]);
 
   const bring = useCallback(async () => {
@@ -142,8 +157,10 @@ export default function TryCopyPage() {
       });
       setLeft(result.left_behind || 0);
     } catch (err) {
-      const why = ERASED_BECAUSE[err.response && err.response.data
-        && err.response.data.erased_because];
+      // Did a setting end the copy meanwhile?
+      const now = await api.get(`/fix-requests/${id}/copy`, { params: { room: 0 } })
+        .catch(() => null);
+      const why = now && ERASED_BECAUSE[now.data.erased_because];
       if (why) {
         setStop({ title: 'Your copy was erased', text: why });
         return false;
@@ -211,24 +228,12 @@ export default function TryCopyPage() {
               return;
             }
             if (now.own === 'waiting' && !(await bring())) return;
-            await enter();
+            if (!(await enter())) return;
           }
         }
       } catch (err) {
-        if (errorCode(err) === 'gone') {
-          const why = ERASED_BECAUSE[err.response.data.erased_because];
-          setStop(why ? { title: 'Your copy was erased', text: why }
-            : { title: 'This copy is gone', text: ENDED.erased });
-          return;
-        }
-        if (opened.current && !gone) {
-          setStop({
-            title: "The copy can't be opened",
-            text: errorText(err, 'Loore could not reach it. Load this page again.'),
-          });
-          return;
-        }
-        wait = LOOK_EVERY_MS * 2;
+        // Loore did not answer for a moment. A copy already open goes on.
+        if (!opened.current) wait = LOOK_EVERY_MS * 2;
       }
       looking = false;
       if (!gone) timer = setTimeout(look, wait);
