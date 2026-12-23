@@ -3,9 +3,9 @@ import { Link, useParams } from 'react-router-dom';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import { accountAiOff } from '../utils/aiUsage';
-import { ownSize } from '../utils/bringToCopy';
+import { browserFits, ownSize } from '../utils/bringToCopy';
 import {
-  COMPANY, ERASED_BECAUSE, errorText, formatEnd, whatComesAlong, whereItStands,
+  COMPANY, ERASED_BECAUSE, OWN_NEEDS, errorText, formatEnd, whatComesAlong, whereItStands,
 } from '../utils/fixRequests';
 import { formatDate } from '../utils/date';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
@@ -24,7 +24,7 @@ const protection = (outside) => 'This version passed a second check, but Peter, 
   + 'and it is erased with everything in it.';
 
 /** The three starts of a copy, the one that suits the fix first. */
-function Starts({ version, seed, setSeed, size, outside }) {
+function Starts({ version, seed, setSeed, size, outside, fits }) {
   const starts = [
     {
       key: 'sample',
@@ -47,18 +47,19 @@ function Starts({ version, seed, setSeed, size, outside }) {
     <fieldset className="asked-starts">
       <legend>What should your copy of Loore start with?</legend>
       {starts.map(({ key, name, text }) => (
-        <label className="asked-start" key={key}>
+        <label className={`asked-start${key === 'own' && !fits ? ' is-out' : ''}`} key={key}>
           <input
             type="radio"
             name="start"
             value={key}
             checked={seed === key}
+            disabled={key === 'own' && !fits}
             onChange={() => setSeed(key)}
           />
           <span className="asked-start-name">{name}</span>
           <div className="asked-start-more">
-            <p>{text}</p>
-            {key === 'own' && <p>{protection(outside)}</p>}
+            <p>{key === 'own' && !fits ? OWN_NEEDS : text}</p>
+            {key === 'own' && fits && <p>{protection(outside)}</p>}
             {key === version.suggested_seed && version.suggested_why && (
               <p>Suits this one: {version.suggested_why}</p>
             )}
@@ -88,7 +89,9 @@ function TryIt({ request, version, offered, onSaid }) {
   const { id } = request;
   const { user } = useUser() || {};
   const [copies, setCopies] = useState(null);
-  const [seed, setSeed] = useState(version.suggested_seed);
+  const fits = browserFits();
+  const [seed, setSeed] = useState(
+    version.suggested_seed === 'own' && !fits ? 'sample' : version.suggested_seed);
   const [size, setSize] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -239,7 +242,7 @@ function TryIt({ request, version, offered, onSaid }) {
           is erased when you make this one.
         </p>
       )}
-      <Starts {...{ version, seed, setSeed, size, outside }} />
+      <Starts {...{ version, seed, setSeed, size, outside, fits }} />
       <p className="asked-small">
         Only you can open the copy. It is erased after two days, or when you press
         Erase it now. This version was checked a second time and is not released yet.

@@ -5,7 +5,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import api from '../api';
-import { bringToCopy, ownSize } from '../utils/bringToCopy';
+import { bringToCopy, browserFits, ownSize } from '../utils/bringToCopy';
 import RequestPage from './RequestPage';
 import RequestsPage from './RequestsPage';
 import TryCopyPage from './TryCopyPage';
@@ -14,7 +14,7 @@ jest.mock('../api', () => ({
   __esModule: true,
   default: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
 }));
-jest.mock('../utils/bringToCopy', () => ({ bringToCopy: jest.fn(), ownSize: jest.fn() }));
+jest.mock('../utils/bringToCopy', () => ({ bringToCopy: jest.fn(), browserFits: jest.fn(), ownSize: jest.fn() }));
 let mockUser = { id: 1, default_ai_usage: 'chat' };
 jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
 let mockMic;
@@ -61,6 +61,7 @@ beforeEach(() => {
   }));
   api.delete.mockReset().mockResolvedValue({ data: { erased: true } });
   ownSize.mockReset().mockResolvedValue({ entries: 412, no_ai: 5, documents: 23, recordings: 38 });
+  browserFits.mockReset().mockReturnValue(true);
   bringToCopy.mockReset().mockResolvedValue({ entries: 412, left_behind: 0, recordings_left: 38 });
   document.querySelectorAll('meta[data-copy-policy]').forEach((m) => m.remove());
   delete window.location;
@@ -140,6 +141,25 @@ describe('one request', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send “It works”' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(
       '/fix-requests/3/answer', { version_id: 7, answer: 'works', text: '' }));
+  });
+
+  test("own entries are not offered in a browser that can't hold them, with the reason", async () => {
+    browserFits.mockReturnValue(false);
+    served.request = { ...REQUEST, versions: [{ ...VERSION, suggested_seed: 'own' }] };
+    open('/requests/3');
+    expect(await screen.findByLabelText(/Your own entries/)).toBeDisabled();
+    expect(screen.getByText(/open this page in Chrome or Edge, version 159 or newer/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/A sample person/)).toBeChecked();
+    expect(ownSize).not.toHaveBeenCalled();
+  });
+
+  test("a copy with own entries is not opened in such a browser", async () => {
+    browserFits.mockReturnValue(false);
+    served.copy = copies({ ...COPY, seed: 'own', own: 'waiting' });
+    open('/requests/3/try');
+    expect(await screen.findByText(/This browser can't open your copy/)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(bringToCopy).not.toHaveBeenCalled();
   });
 
   test('a copy made for another request is named before it is replaced', async () => {

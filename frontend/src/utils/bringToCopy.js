@@ -8,7 +8,8 @@
  *   const { entries, left_behind } = await bringToCopy({ ticketUrl, onProgress, signal });
  *
  * When it throws, the copy holds a part of the entries: erase it and make
- * a new one. `error.code`: ticket | too_big | network | copy | loore.
+ * a new one. `error.code`: ticket | too_big | network | copy | loore |
+ * browser (this one can't hold the walls of a copy; ask browserFits() first).
  */
 import api from '../api';
 
@@ -25,6 +26,15 @@ const problem = (code, cause) => {
 const stopped = (signal) => {
   if (signal && signal.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
 };
+
+/**
+ * Whether this browser can keep one's own entries inside a copy. The copy
+ * refuses the others in any case (deploy/copies/door.py, KEEPS_THE_RULE).
+ */
+export function browserFits(brands = navigator.userAgentData && navigator.userAgentData.brands) {
+  return (brands || []).some(({ brand, version }) => (
+    ['Google Chrome', 'Microsoft Edge'].includes(brand) && Number(version) >= 159));
+}
 
 /** {entries, no_ai, documents, recordings}: what would go, before the yes. */
 export async function ownSize() {
@@ -73,6 +83,7 @@ async function toCopy(url, { pass, body = '', signal } = {}) {
   if (answer.ok) return said;
   if (said.error === 'ticket' || said.error === 'started') throw problem('ticket');
   if (said.error === 'full') throw problem('too_big');
+  if (said.error === 'browser') throw problem('browser');
   throw problem('copy');
 }
 

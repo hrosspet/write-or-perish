@@ -49,6 +49,11 @@ export const ERASED_BECAUSE = {
     + 'You can make a new one; it uses the model you have now.',
 };
 
+/** Where one's own entries can go into a copy (browserFits). */
+export const OWN_NEEDS = 'To use your own entries, open this page in Chrome or Edge, version 159 or '
+  + "newer. Other browsers, also Chrome on an iPhone, can't stop a version that isn't approved yet "
+  + 'from sending what it shows to somebody else.';
+
 /** The server's sentence for a refused request, or *fallback*. */
 export const errorText = (err, fallback) => (
   (err && err.response && err.response.data && err.response.data.error) || fallback);

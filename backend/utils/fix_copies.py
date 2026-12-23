@@ -65,8 +65,12 @@ def version_state(commit):
 
 
 def room(timeout=TIMEOUT):
-    """How many more copies can be made now."""
-    return int(_call("GET", "/copies", timeout=timeout).get("room") or 0)
+    """How many more copies can be made now. The service makes none while
+    the watch over the copies does not run; that is CopiesError too."""
+    said = _call("GET", "/copies", timeout=timeout)
+    if (said.get("watch") or {}).get("ok") is False:
+        raise CopiesError("not_watching")
+    return int(said.get("room") or 0)
 
 
 def make(service_id, version, provider, seed, ai):

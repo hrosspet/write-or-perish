@@ -4,9 +4,9 @@ import React, {
 import { useParams } from 'react-router-dom';
 import api from '../api';
 import AnswerPanel from '../components/fixRequests/AnswerPanel';
-import { bringToCopy } from '../utils/bringToCopy';
+import { bringToCopy, browserFits } from '../utils/bringToCopy';
 import { skipUpdatesOnce } from '../hooks/useSessionUpdates';
-import { ERASED_BECAUSE, errorCode, errorText, formatEnd } from '../utils/fixRequests';
+import { ERASED_BECAUSE, OWN_NEEDS, errorCode, errorText, formatEnd } from '../utils/fixRequests';
 import '../components/fixRequests/requests.css';
 
 /**
@@ -230,6 +230,10 @@ export default function TryCopyPage() {
               });
               return;
             }
+            if (now.seed === 'own' && !browserFits()) {
+              setStop({ title: "This browser can't open your copy", text: OWN_NEEDS });
+              return;
+            }
             if (now.own === 'waiting' && !(await bring())) return;
             if (!(await enter())) return;
           }
@@ -443,4 +447,5 @@ const BROKEN = {
   loore: 'Loore could not read them out.',
   copy: 'The copy did not take them.',
   ticket: 'The way into the copy was no longer open.',
+  browser: OWN_NEEDS,
 };

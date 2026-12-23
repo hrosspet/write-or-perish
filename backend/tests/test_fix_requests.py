@@ -44,7 +44,7 @@ class Service:
 
     def __init__(self):
         self.versions, self.copies, self.calls = {}, {}, []
-        self.full = self.away = self.breaks = False
+        self.full = self.away = self.breaks = self.unwatched = False
 
     def __call__(self, method, path, body=None, timeout=None):
         self.calls.append((method, path, body))
@@ -59,7 +59,8 @@ class Service:
             return {"commit": commit, "state": self.versions[commit],
                     "reason": "npm said no" if self.breaks else None}
         if path == "/copies" and method == "GET":
-            return {"room": 0 if self.full else 2, "copies": []}
+            return {"room": 0 if self.full or self.unwatched else 2,
+                    "copies": [], "watch": {"ok": not self.unwatched}}
         if path == "/copies":
             if self.full:
                 raise fix_copies.CopiesError("full")
@@ -860,6 +861,17 @@ def test_the_menu_shows_it_only_to_who_asked(app, github):
     assert fix_requests.user_fields(user())["has_fix_requests"] is True
     assert fix_requests.user_fields(user("other")) == {
         "fix_requests_enabled": True, "has_fix_requests": False}
+
+
+def test_a_copy_is_not_given_up_for_one_that_cannot_be_made(app, ready,
+                                                            service):
+    c, path = make(app, ready, "sample")
+    c.get(path)
+    service.unwatched = True
+    assert c.get(path).get_json()["possible"] is False
+    res = c.post(path, json={"version_id": ready[1].id, "seed": "sample"})
+    assert (res.status_code, res.get_json()["code"]) == (503, "unreachable")
+    assert c.get(path).get_json()["copy"]["state"] == "ready"
 
 
 def test_a_copy_made_for_another_request_is_named_first(app, ready, service):

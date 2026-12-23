@@ -591,6 +591,9 @@ def make_copy(user, row, version_id, seed):
                       "person. Tomorrow you can make more.", 429, "many")
     try:
         old = copy_of(user.id)
+        if old is not None:
+            # Not erased for a new one that can't be made.
+            fix_copies.room()
         while old is not None:
             if not erase(old):
                 raise CopiesError("unreachable")
