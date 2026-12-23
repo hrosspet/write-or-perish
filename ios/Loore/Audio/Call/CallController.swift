@@ -53,6 +53,10 @@ final class CallController {
     private static let explainedKey = "loore_call_explained"
     /// A press is for the page it leads to, not for a visit minutes later (the web's).
     private static let pressLasts = 5.0
+    // INTRODUCED HEURISTIC (Android's): iOS may say that a phone call is over a moment
+    // before it gives the sound back. So often it is tried, and so far apart (ms).
+    private static let freeTries = 10
+    private static let freeAgain = 500.0
 
     private(set) var phase: Phase = .before
     private(set) var picture: CallPicture?
@@ -106,6 +110,9 @@ final class CallController {
     /// When another app took the sound, and what ends the call after too long.
     @ObservationIgnored private var heldSince: Double?
     @ObservationIgnored private var heldTooLong: CallTimer?
+    /// The next try to take the sound back, and iOS's time for it with the phone locked.
+    @ObservationIgnored private var goingOn: CallTimer?
+    @ObservationIgnored private let timeToGoOn = CallBackgroundTime()
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var wasOnline = true
     @ObservationIgnored private var interfaceWas: NWInterface.InterfaceType?
@@ -306,7 +313,8 @@ final class CallController {
         phase = .live
         UserDefaults.standard.set(true, forKey: Self.explainedKey)
         UIApplication.shared.isIdleTimerDisabled = true
-        if isHeld { session.microphoneLost(blocked: Self.heldText) } // it rang while the call began
+        // It rang while the call began, or the microphone has brought nothing yet.
+        if isHeld || sound.isLost { session.microphoneLost(blocked: isHeld ? Self.heldText : nil) }
         liveActivity.start(activityState())
         watchNetwork()
     }
@@ -406,6 +414,7 @@ final class CallController {
     // MARK: Interruptions and places (from the audio session)
 
     func interruptionBegan() {
+        stopGoingOn() // taken again meanwhile
         guard let sound, !isHeld else { return }
         isHeld = true
         heldSince = time.now
@@ -415,7 +424,19 @@ final class CallController {
     }
 
     func interruptionEnded(shouldResume: Bool) {
-        if shouldResume || UIApplication.shared.applicationState == .active { goOn() }
+        if shouldResume || UIApplication.shared.applicationState == .active { goOnWhenGiven(Self.freeTries) }
+    }
+
+    private func goOnWhenGiven(_ tries: Int) {
+        if goOn() || !isHeld || tries <= 1 { return stopGoingOn() }
+        timeToGoOn.begin()
+        goingOn = time.after(Self.freeAgain) { [weak self] in self?.goOnWhenGiven(tries - 1) }
+    }
+
+    private func stopGoingOn() {
+        goingOn?.cancel()
+        goingOn = nil
+        timeToGoOn.end()
     }
 
     /// Three minutes without a word end a call, also when Loore was in the middle of
@@ -432,6 +453,7 @@ final class CallController {
         heldSince = nil
         heldTooLong?.cancel()
         heldTooLong = nil
+        stopGoingOn()
     }
 
     /// Back in the app: the end of an interruption is not always told, and iOS
@@ -587,7 +609,7 @@ final class CallBackgroundTime {
 
     func begin() {
         guard task == .invalid else { return }
-        task = UIApplication.shared.beginBackgroundTask(withName: "loore.call.last") {
+        task = UIApplication.shared.beginBackgroundTask(withName: "loore.call") {
             MainActor.assumeIsolated { self.end() }
         }
     }
@@ -605,7 +627,7 @@ final class CallBackgroundTime {
         await withCheckedContinuation { waiting.append($0) }
     }
 
-    private func end() {
+    func end() {
         waiting.forEach { $0.resume() }
         waiting = []
         guard task != .invalid else { return }

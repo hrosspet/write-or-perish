@@ -10,6 +10,8 @@ protocol CallSound: AnyObject {
     /// The microphone is gone for the moment, and back.
     var onLost: (() -> Void)? { get set }
     var onBack: (() -> Void)? { get set }
+    /// It is gone now: a call that goes live later than that would not be told.
+    var isLost: Bool { get }
     func start(_ mixer: CallMixer) throws
     func mute(_ on: Bool)
     /// Another app has the sound (a phone call); and it is over.
@@ -187,7 +189,7 @@ final class PhoneCallSound: CallSound {
     private var isMuted = false
     private var isHeld = false
     private var isStopped = false
-    private var isLost = false
+    private(set) var isLost = false
     private var generation = 0 // of the engine: what an old one still sends is ignored
     private var retry: CallTimer?
     private var watch: CallTimer?
@@ -387,6 +389,7 @@ final class FileCallSound: CallSound {
     private var at = 0
     private var isMuted = false
     private var isHeld = false
+    var isLost: Bool { isHeld }
     private var clock = 0.0 // seconds
     private var quietSince = 0.0
     /// When Loore was first heard after the person's last sound file.
