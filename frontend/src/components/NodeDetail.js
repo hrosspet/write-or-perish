@@ -485,12 +485,18 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // back to the top of the focal node (#321).
   const focalId = node?.id;
   const scrolledToIdRef = useRef(null);
+  // A shared entry opened by its reader starts with who can read it.
+  const startsWithReaders = isForeignShared && !node?.ancestors?.length;
   useEffect(() => {
     if (loading || focalId == null || !highlightedNodeRef.current) return;
     if (scrolledToIdRef.current === focalId) return;
     scrolledToIdRef.current = focalId;
+    if (startsWithReaders) {
+      window.scrollTo(0, 0);
+      return;
+    }
     highlightedNodeRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [loading, focalId]);
+  }, [loading, focalId, startsWithReaders]);
 
   // If we arrived with ?awaitLlm=NID (e.g. from WritePage), pick up the
   // pending LLM task and poll it here.

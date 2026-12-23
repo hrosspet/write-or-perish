@@ -50,7 +50,7 @@ def test_both_read_both_texts_and_nobody_else_does(app):
 def test_one_text_when_both_read_the_same(app):
     entry = _open(a="THE SAME", b=" THE SAME ")
     text = _db.session.get(Node, entry).get_content()
-    assert text.count("THE SAME") == 1 and "read" not in text
+    assert text.count("THE SAME") == 1 and "What @" not in text
 
 
 def test_it_stands_under_the_other_persons_name(app):
@@ -61,7 +61,9 @@ def test_it_stands_under_the_other_persons_name(app):
     assert [p["username"] for p in people] == ["ben"]
     by_id = {e["id"]: e for e in people[0]["entries"]}
     assert by_id[entry]["title"] == "@anna and @ben"
-    assert by_id[entry]["preview"].startswith("What @anna read TO-ANNA")
+    assert by_id[entry]["preview"].startswith(
+        "You both said yes to this introduction. This is what each of you "
+        "read before. What @anna read TO-ANNA")
     assert by_id[entry]["by_loore"] is True
     assert [e.get("by_loore") for i, e in by_id.items() if i != entry] == [
         None]
