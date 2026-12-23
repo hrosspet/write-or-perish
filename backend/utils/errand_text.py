@@ -72,7 +72,75 @@ def json_in(text):
 
 
 def _text(value, most=MAX_TEXT_CHARS):
-    return value.strip()[:most] if isinstance(value, str) else ""
+    return seen_text(value)[:most].strip() if isinstance(value, str) else ""
+
+
+# ── What one can see ────────────────────────────────────────────────────
+
+# Characters that show nothing and can carry a text all the same. First the
+# standard's own list (the property Default_Ignorable_Code_Point of Unicode
+# 17: soft hyphen, zero-width and direction marks, fillers, variation
+# selectors, the tag characters from U+E0000), which Python doesn't have.
+# The general categories do the rest in ``_shows``.
+_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    "\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff"
+    "\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+    "\U000e0000-\U000e0fff]")
+_BLANK = "\u2800"        # a Braille sign without a dot
+_NON_JOINER, _JOINER = "\u200c", "\u200d"
+_AS_PICTURE, _KEYCAP = "\ufe0f", "\u20e3"
+
+
+def seen_text(text):
+    """*text* as somebody reads it, with nothing in it that can't be seen:
+    a note goes out word for word, so it may hold no more than the page
+    shows. Left out are the characters above, every control and format
+    character (categories Cc and Cf) and what is no character at all (Cs,
+    Cn); every kind of space becomes a plain one, every kind of line end a
+    line break, and spaces at the end of a line go. The two zero-width
+    joiners stay where the standard says a script needs them (RFC 5892,
+    A.1 and A.2: after a virama, between joining letters), the second also
+    between two pictures (one family of an emoji), and one variation
+    selector after a sign or before a keycap."""
+    kept = []
+    text = re.sub("\r\n?|[\x0b\x0c\x85\u2028\u2029]", "\n", text)
+    for at, char in enumerate(text):
+        if char == "\n" or char == "\t" or _shows(text, at, kept):
+            kept.append(char)
+        elif char == _BLANK or unicodedata.category(char) == "Zs":
+            kept.append(" ")
+    return re.sub(r"[ \t]+$", "", "".join(kept), flags=re.M).strip()
+
+
+def _shows(text, at, kept):
+    char = text[at]
+    if char.isascii():
+        return " " <= char <= "~"
+    following = text[at + 1:at + 2]
+    if char in (_NON_JOINER, _JOINER):
+        return _joins(text, at) or (
+            char == _JOINER and _picture(following)
+            and any(_picture(c) for c in kept[-2:]))
+    if char == _AS_PICTURE:
+        return _picture("".join(kept[-1:])) or following == _KEYCAP
+    return (not _IGNORABLE.match(char) and char != _BLANK
+            and unicodedata.category(char) not in
+            ("Cc", "Cf", "Cs", "Cn", "Zs"))
+
+
+def _joins(text, at):
+    import idna
+    first = max(0, at - 8)      # the marks between two letters are few
+    try:
+        return idna.core.valid_contextj(text[first:at + 9], at - first)
+    except (ValueError, idna.IDNAError):    # beside no known character
+        return False
+
+
+def _picture(char):
+    """An emoji or another sign, or the skin colour behind one."""
+    return bool(char) and unicodedata.category(char) in ("So", "Sm", "Sk")
 
 
 def _texts(value, most):
@@ -98,7 +166,7 @@ def read_note(answer, known_intentions=""):
     note = data.get("note")
     if not isinstance(note, dict):
         return None
-    text = note_text(note)
+    text = seen_text(note_text(note))
     if not text:
         return None
     name = _text(data.get("intention"), 300)
