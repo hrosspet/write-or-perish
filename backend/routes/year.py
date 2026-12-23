@@ -144,8 +144,7 @@ def start(year):
         if yp.under_way(yp.settle(running)):
             db.session.rollback()
             return jsonify(_page(year)), 202
-    row = YearReview(user_id=current_user.id, year=year, state="waiting",
-                     ai_usage=current_user.default_ai_usage)
+    row = YearReview(user_id=current_user.id, year=year, state="waiting")
     db.session.add(row)
     db.session.commit()
     try:
@@ -157,6 +156,18 @@ def start(year):
         row.state, row.error = "failed", "stopped"
     db.session.commit()
     return jsonify(_page(year)), 202
+
+
+@year_bp.route("/<int:year>", methods=["DELETE"])
+@_on
+def delete(year):
+    """Delete this year with all its versions, for good. The entries stay,
+    and a session started from it stays an ordinary session."""
+    for row in YearReview.query.filter_by(user_id=current_user.id,
+                                          year=year).all():
+        db.session.delete(row)
+    db.session.commit()
+    return jsonify(_page(year)), 200
 
 
 @year_bp.route("/reviews/<int:row_id>/passages/<passage_id>",

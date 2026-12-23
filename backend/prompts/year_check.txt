@@ -10,10 +10,10 @@ Do two things.
  - "matters": is it about the thing they wanted itself, and would it change how they see that wish today? A likeness of words, a step they knew they were taking, or something anybody would shrug at is not enough.
  - "keep": true only when already_said is null, true is true and matters is true. When you hesitate, false. A weak find is worse than none.
 
-2. Every "said", in all parts, and the question. Is each statement in it carried by the quotes that stand with it? A statement that is not, or that is wrong when you look at the other entries, goes: give the text again without it, or null when nothing is left. A text that praises, scolds, consoles, advises, explains a feeling, or guesses at somebody's reasons loses that part too. A text that is fine is returned exactly as it is. For "wanted", also say whether "became" is right, and correct it if it is not.
+2. Every "said", in all parts, and the question. Is each statement in it carried by the quotes that stand with it? A statement that is not, or that is wrong when you look at the other entries, goes: give the text again without it, or null when nothing is left. A text that praises, scolds, consoles, advises, explains a feeling, or guesses at somebody's reasons loses that part too. A text that is fine is returned exactly as it is. For "wanted", also say whether "became" is right, and correct it if it is not. For the question, give in "rests_on" the numbers of all the entries it speaks of or draws on.
 
 Answer with one JSON object and nothing else. The ids are those in the draft:
 {
  "unnoticed": [{"id": "n1", "already_said": null, "true": true, "matters": true, "keep": true, "why": "one short sentence"}],
- "texts": [{"id": "w1", "said": "...", "became": "open"}, {"id": "n1", "said": "..."}, {"id": "r1", "said": "..."}, {"id": "q1", "said": "..."}]
+ "texts": [{"id": "w1", "said": "...", "became": "open"}, {"id": "n1", "said": "..."}, {"id": "r1", "said": "..."}, {"id": "q1", "said": "...", "rests_on": [90]}]
 }

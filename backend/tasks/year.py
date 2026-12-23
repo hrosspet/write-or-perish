@@ -43,7 +43,8 @@ def _run(row):
     from backend.utils import year_entries as ye
     from backend.utils import year_making as ym
     from backend.utils import year_page as yp
-    from backend.utils.privacy import X_API_INPUT, X_API_PROVENANCES
+    from backend.utils.privacy import (
+        X_API_INPUT, X_API_PROVENANCES, x_api_account)
     row_id, user_id, year = row.id, row.user_id, row.year
 
     def may_go_on():
@@ -73,14 +74,14 @@ def _run(row):
     earlier = yp.content_of(before)["passages"] if before else []
     data = ym.write_year(
         making, entries, earlier=earlier,
-        is_alive=yp.whole_now(user, ym.corrected(earlier)))
+        whole_now=lambda passages: yp.whole_now(making.user(), passages))
     row = db.session.get(YearReview, row_id, populate_existing=True)
     user = db.session.get(User, user_id, populate_existing=True)
     if row is None or user is None or row.state != "running":
         return "gone"
     row.model_id = making.chat
-    row.ai_usage = user.default_ai_usage
-    if any(e.provenance in X_API_PROVENANCES for e in entries):
+    if x_api_account(user_id) or any(
+            e.provenance in X_API_PROVENANCES for e in entries):
         row.unlicensed_input = X_API_INPUT
     yp.finish(row, user, data, read_at)
     return "done"

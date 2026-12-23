@@ -21,9 +21,9 @@ Then refuse everything of which one of these is true:
 What is left, if anything is left, are at most three; one is common, none is common too. An empty list is a good answer. Never fill it to have something here.
 For each: "wish" (their sentence), "day" (their sentence from that day, the one that carries the fact), and "said": one or two sentences that put the two side by side as facts and stop there. Do not explain why it is important, do not draw a lesson, do not say that they missed it.
 
-PART 3, "returning". One question, person or thing that came back through the year, from its first mention to its last, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": two to five words, as they call it. "times": two to four quotes, from different months, oldest first. "said": one sentence on where it stands at the last mention. null when there is no such thing.
+PART 3, "returning". One question, person or thing that came back again and again through the year, in at least three entries of different months, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": two to five words, as they call it. "times": three or four quotes, from different months, oldest first, the last mention among them. "said": one sentence on where it stands at the last mention. null when there is no such thing: two mentions are not a return.
 
-THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. "rests_on": the numbers of the entries it speaks of, empty if none.
+THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. "rests_on": the numbers of all the entries it speaks of or draws on, at least one.
 
 {selection_note}{corrections}Answer with one JSON object and nothing else:
 {

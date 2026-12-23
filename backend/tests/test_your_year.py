@@ -1,0 +1,708 @@
+"""Your year (YEAR_V1, A.232; docs/YOUR-YEAR.md): what is read, what code
+keeps of a model's answer, what the page and the session show, and above
+all what happens when an entry is deleted, set to None, set to Chat or
+withheld a moment before. The model is a script; create_app() on sqlite."""
+import json
+from datetime import datetime
+
+import pytest
+from flask import g
+
+from backend.tests.test_sign_in_links import (  # noqa: F401
+    real_app, _db, User)
+from backend.models import APICostLog, Node, YearReview
+from backend.utils import year_entries as ye
+from backend.utils import year_making as ym
+from backend.utils import year_page as yp
+
+WISH = "The café gets a second key, and somebody who uses it."
+DAY = "Came late. It was already running."
+LUMP = "They found something in the scan."
+ENTRIES = [
+    ("2026-01-03T21:00", WISH + " I repair the kitchen radio."),
+    ("2026-02-08T20:00", "Three lamps today. The kitchen radio is still "
+                         "on the shelf."),
+    ("2026-04-19T20:00", "Had the kitchen radio on the table."),
+    ("2026-05-20T20:00", LUMP),
+    ("2026-06-02T20:00", "Rain. Six people, two toasters."),
+    ("2026-10-10T21:00", DAY + " Somebody had found the extension cord."),
+    ("2026-12-08T20:00", "Bought a part for the kitchen radio. Wrong "
+                         "value."),
+]
+
+
+def q(entry, words):
+    return {"entry": entry, "words": words}
+
+
+def draft(**changes):
+    """A writer's answer about ENTRIES (the None entry is not numbered:
+    1 wish, 2 February, 3 April, 4 June, 5 October, 6 December)."""
+    return {
+        "wanted": [
+            {"wish": q(1, WISH), "became": "open", "said": "No key yet.",
+             "shown_by": [q(4, "Six people, two toasters.")]},
+            {"wish": q(1, "I repair the kitchen radio."), "became": "open",
+             "said": "In December you bought a part.",
+             "shown_by": [q(6, "Bought a part for the kitchen radio.")]}],
+        "unnoticed": [{"wish": q(1, WISH), "day": q(5, DAY),
+                       "said": "On 10 October it ran before you came."}],
+        "returning": {"name": "The kitchen radio", "times": [
+            q(2, "The kitchen radio is still on the shelf."),
+            q(3, "Had the kitchen radio on the table."),
+            q(6, "Bought a part for the kitchen radio.")],
+            "said": "It has the wrong part."},
+        "question": {"text": "What shall the café be?", "rests_on": [5]},
+        **changes}
+
+
+def verdict(**changes):
+    return {"unnoticed": [{"id": "n1", "already_said": None, "true": True,
+                           "matters": True, "keep": True, "why": "yes"}],
+            "texts": [{"id": "q1", "said": "What shall the café be?",
+                       "rests_on": [5]}], **changes}
+
+
+@pytest.fixture
+def app(real_app, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(real_app.config, "YEAR_V1", True)
+    monkeypatch.setitem(real_app.config, "ANTHROPIC_API_KEY_CHAT", "k-chat")
+    monkeypatch.setitem(real_app.config, "ANTHROPIC_API_KEY_TRAIN",
+                        "k-train")
+    with real_app.app_context():
+        yield real_app
+
+
+@pytest.fixture
+def ines(app):
+    user = User(username="ines", twitter_id="t-ines", approved=True,
+                plan="alpha", timezone="Europe/Berlin",
+                default_ai_usage="train", preferred_model="claude-opus-5.5",
+                accepted_terms_at=datetime.utcnow())
+    _db.session.add(user)
+    _db.session.commit()
+    for at, text in ENTRIES:
+        entry(user, at, text, "none" if text == LUMP else "train")
+    return user
+
+
+def entry(user, at, text, ai_usage="train", **columns):
+    at = datetime.fromisoformat(at)
+    node = Node(user_id=user.id, human_owner_id=user.id, node_type="user",
+                privacy_level="private", ai_usage=ai_usage, created_at=at,
+                updated_at=at, **columns)
+    node.set_content(text)
+    _db.session.add(node)
+    _db.session.commit()
+    return node
+
+
+def node_with(words):
+    return next(n for n in Node.query.all()
+                if words in (n.get_content() or ""))
+
+
+class Script:
+    """Plays the model: *answers* in order, each a dict or a function of
+    the request's text that may also change the database first."""
+
+    def __init__(self, monkeypatch, *answers):
+        self.answers, self.requests, self.keys = list(answers), [], []
+        self.models = []
+        monkeypatch.setattr(ym, "_call_model", self)
+
+    def __call__(self, model_id, messages, api_keys, user_id):
+        text = "\n".join(b["text"] for m in messages for b in m["content"])
+        self.requests.append(text)
+        self.keys.append(api_keys["anthropic"])
+        self.models.append(model_id)
+        answer = self.answers.pop(0)
+        if callable(answer):
+            answer = answer(text)
+        return {"content": answer if isinstance(answer, str)
+                else json.dumps(answer), "input_tokens": 10,
+                "output_tokens": 5}
+
+
+def make(app, user, year=2026):
+    """One making through the task, as the start button queues it."""
+    from backend.tasks import year as task
+    row = YearReview(user_id=user.id, year=year, state="waiting")
+    _db.session.add(row)
+    _db.session.commit()
+    row.state = "running"
+    _db.session.commit()
+    try:
+        task._run(row)
+    except ym.YearFailed as e:
+        task._stop(row.id, e.code)
+    return _db.session.get(YearReview, row.id, populate_existing=True)
+
+
+def made(app, user, monkeypatch, first=None, second=None):
+    Script(monkeypatch, first or draft(), second or verdict())
+    row = make(app, user)
+    assert row.state == "done", row.error
+    return row
+
+
+def parts(page):
+    return [(p["part"], p["id"]) for p in page["passages"]]
+
+
+def everything(page):
+    return json.dumps(page, ensure_ascii=False)
+
+
+# ── The year ────────────────────────────────────────────────────────────
+
+def test_a_year_is_made_of_quotes_that_stand_in_the_entries(
+        app, ines, monkeypatch):
+    model = Script(monkeypatch, draft(), verdict())
+    row = make(app, ines)
+    page = yp.shown(ines, row)
+    assert parts(page) == [("wanted", "w1"), ("wanted", "w2"),
+                           ("unnoticed", "n1"), ("returning", "r1")]
+    pair = page["passages"][2]
+    assert pair["lead"] == {"node_id": node_with(WISH).id, "words": WISH,
+                            "date": "2026-01-03"}
+    assert pair["shown"][0]["date"] == "2026-10-10"
+    assert page["question"] == "What shall the café be?"
+    assert not page["something_gone"]
+    # One provider, its chat key, both requests on the person's model, and
+    # their cost counted.
+    assert model.models == ["claude-opus-5.5"] * 2
+    assert {c.request_type for c in APICostLog.query.all()} == {
+        "year_review"}
+
+
+def test_the_second_request_begins_with_the_bytes_of_the_first(
+        app, ines, monkeypatch):
+    model = Script(monkeypatch, draft(), verdict())
+    make(app, ines)
+    a, b = (r[:r.index("</entries>")] for r in model.requests)
+    assert a == b
+
+
+def test_a_quote_that_is_not_there_goes_with_what_was_said(
+        app, ines, monkeypatch):
+    bad = draft()
+    bad["wanted"][0]["shown_by"] = [q(4, "Ten people, two toasters.")]
+    bad["unnoticed"][0]["day"] = q(5, "It was already running by itself.")
+    bad["returning"]["times"][0] = q(2, "The kitchen radio is broken.")
+    page = yp.shown(ines, made(app, ines, monkeypatch, bad))
+    assert parts(page) == [("wanted", "w1"), ("wanted", "w2")]
+    first = page["passages"][0]
+    assert (first["said"], first["became"], first["shown"]) == (
+        None, None, [])
+
+
+def test_a_day_before_its_wish_is_no_find(app, ines, monkeypatch):
+    bad = draft(unnoticed=[{"wish": q(5, DAY), "day": q(1, WISH),
+                            "said": "No."}])
+    page = yp.shown(ines, made(app, ines, monkeypatch, bad))
+    assert "unnoticed" not in [p["part"] for p in page["passages"]]
+
+
+@pytest.mark.parametrize("judged", [
+    [], [{"id": "n1", "keep": False}],
+    [{"id": "n1", "keep": True, "already_said": 5}],
+    [{"id": "n1", "keep": True, "matters": False}],
+    [{"id": "n1", "keep": "yes"}]])
+def test_a_find_stays_only_when_the_second_reader_keeps_it(
+        app, ines, monkeypatch, judged):
+    row = made(app, ines, monkeypatch, second=verdict(unnoticed=judged))
+    assert "unnoticed" not in [
+        p["part"] for p in yp.shown(ines, row)["passages"]]
+
+
+def test_two_mentions_are_no_return(app, ines, monkeypatch):
+    few = draft()
+    del few["returning"]["times"][0]
+    page = yp.shown(ines, made(app, ines, monkeypatch, few))
+    assert "returning" not in [p["part"] for p in page["passages"]]
+
+
+# ── What is read ────────────────────────────────────────────────────────
+
+def test_an_entry_at_none_is_in_no_request(app, ines, monkeypatch):
+    model = Script(monkeypatch, draft(), verdict())
+    make(app, ines)
+    assert len(model.requests) == 2
+    assert not any(LUMP in r for r in model.requests)
+
+
+def test_quoted_words_are_not_the_persons(app, ines):
+    entry(ines, "2026-07-01T10:00",
+          "> somebody else's sentence\nI agree.\n{quote:12}")
+    text = ye.render_entries(ye.collect(ines, 2026))
+    assert "somebody else" not in text and "{quote" not in text
+    assert "I agree." in text
+
+
+def test_tweets_the_person_said_no_to_are_not_read(
+        app, ines, monkeypatch):
+    """Finding 2: neither read for a new year nor shown from an old one."""
+    tweet = entry(ines, "2026-03-01T10:00", "My tweet about the café.",
+                  origin="twitter", provenance="prefill_ca")
+    assert tweet.id in {e.node_id for e in ye.collect(ines, 2026)}
+    with_tweet = draft(wanted=[{
+        "wish": q(3, "My tweet about the café."), "became": "open",
+        "said": "Nothing after it.", "shown_by": []}],
+        unnoticed=[], returning=None, question=None)
+    row = made(app, ines, monkeypatch, with_tweet)
+    assert "My tweet" in everything(yp.shown(ines, row))
+    ines.prefill_consent = "no"
+    _db.session.commit()
+    assert tweet.id not in {e.node_id for e in ye.collect(ines, 2026)}
+    page = yp.shown(ines, row)
+    assert "My tweet" not in everything(page) and page["something_gone"]
+
+
+# ── A moment before each request (finding 3 and 5) ──────────────────────
+
+def close(words, how):
+    node = node_with(words)
+    if how == "deleted":
+        node.deleted_at = datetime.utcnow()
+    elif how == "none":
+        node.ai_usage = "none"
+    else:
+        node.set_content("I wrote something else here.")
+    _db.session.commit()
+
+
+@pytest.mark.parametrize("how", ["deleted", "none", "edited"])
+def test_an_entry_closed_while_the_writer_wrote_is_not_sent_again(
+        app, ines, monkeypatch, how):
+    def writes(_text):
+        close(DAY, how)
+        return draft()
+    model = Script(monkeypatch, writes, verdict())
+    row = make(app, ines)
+    assert DAY in model.requests[0]
+    assert DAY not in model.requests[1]
+    assert "already running" not in model.requests[1]
+    page = yp.shown(ines, row)
+    assert "unnoticed" not in [p["part"] for p in page["passages"]]
+    assert DAY not in (row.get_content() or "")
+    assert page["question"] == "What do you want in 2027?"
+
+
+def test_an_entry_closed_before_a_repeated_request_is_not_in_it(
+        app, ines, monkeypatch):
+    def no_json(_text):
+        close(DAY, "none")
+        return "I cannot say."
+    model = Script(monkeypatch, no_json, draft(
+        unnoticed=[], question=None), verdict())
+    make(app, ines)
+    assert DAY in model.requests[0] and DAY not in model.requests[1]
+
+
+def test_an_entry_closed_while_the_second_reader_read_is_not_saved(
+        app, ines, monkeypatch):
+    def reads(_text):
+        close(DAY, "none")
+        return verdict()
+    Script(monkeypatch, draft(), reads)
+    row = make(app, ines)
+    assert row.state == "done" and DAY not in row.get_content()
+
+
+def test_a_long_year_looks_again_before_every_request(
+        app, ines, monkeypatch):
+    """Both readings of the small model: a wish closed after the first
+    window is not in the list of the second reading, an entry closed
+    after the first reading is in no window of the second."""
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 60)
+    monkeypatch.setattr(ym, "WINDOW_TOKENS", 70)
+    monkeypatch.setattr(ym, "SMALL_AT_ONCE", 1)
+    asked = {"wishes": 0, "days": 0}
+
+    def play(model_id, messages, api_keys, user_id):
+        text = "\n".join(b["text"] for m in messages for b in m["content"])
+        task = messages[1]["content"][1]["text"]
+        requests.append((model_id, text, task))
+        if '"wishes": [' in task:
+            asked["wishes"] += 1
+            if asked["wishes"] == 1:
+                return reply({"wishes": [
+                    q(1, WISH), q(1, "I repair the kitchen radio.")]})
+            return reply({"wishes": []})
+        if '"days": [' in task:
+            asked["days"] += 1
+            if asked["days"] == 1:
+                close(DAY, "none")
+                close(WISH, "deleted")
+            return reply({"days": [{"entry": n} for n in range(1, 7)]})
+        return reply(draft(wanted=[], unnoticed=[], question=None))
+
+    def reply(answer):
+        return {"content": json.dumps(answer), "input_tokens": 1,
+                "output_tokens": 1}
+    requests = []
+    monkeypatch.setattr(ym, "_call_model", play)
+    make(app, ines)
+    assert asked["wishes"] > 1
+    first_days = next(i for i, r in enumerate(requests)
+                      if '"days": [' in r[2])
+    assert WISH in requests[first_days][2]
+    for _model, text, _task in requests[first_days + 1:]:
+        assert WISH not in text and DAY not in text
+    # Nothing was left to look for once the wishes were gone.
+    assert asked["days"] == 1
+
+
+def test_a_correction_is_told_only_while_its_entries_may_be_read(
+        app, ines, monkeypatch):
+    """Finding 5: looked at when the request is put together, not when
+    the run begins."""
+    row = made(app, ines, monkeypatch)
+    yp.correct(ines, row.id, "n1", own="Wenzel had let them in.")
+    model = Script(monkeypatch, draft(unnoticed=[]), verdict())
+    make(app, ines)
+    assert "Wenzel had let them in." in model.requests[0]
+
+    def no_json(_text):
+        close(DAY, "none")
+        return "no"
+    model = Script(monkeypatch, no_json, draft(
+        unnoticed=[], question=None), verdict())
+    row = make(app, ines)
+    assert "Wenzel had let them in." in model.requests[0]
+    assert "Wenzel had let them in." not in model.requests[1]
+    # Theirs all the same: it stays on the page.
+    own = [p for p in yp.shown(ines, row)["passages"] if p["own"]]
+    assert own[0]["own"] == "Wenzel had let them in."
+    assert own[0]["lead"] is None or own[0]["shown"] == []
+
+
+# ── The key and the licence (finding 1) ─────────────────────────────────
+
+def test_every_request_of_the_making_goes_out_on_the_chat_key(
+        app, ines, monkeypatch):
+    """Also when every entry and the account are at Train."""
+    model = Script(monkeypatch, draft(), verdict())
+    make(app, ines)
+    assert model.keys == ["k-chat", "k-chat"]
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 60)
+    model = Script(monkeypatch, {"wishes": [q(1, WISH)]},
+                   {"days": [q(5, DAY)]}, draft(
+                       wanted=[], unnoticed=[], returning=None,
+                       question=None))
+    make(app, ines)
+    assert model.keys and set(model.keys) == {"k-chat"}
+
+
+def test_the_year_and_its_session_are_never_at_train(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    assert ines.default_ai_usage == "train" and row.ai_usage == "chat"
+    first = yp.make_session(row, ines, "text")
+    assert first.ai_usage == "chat" and first.parent.ai_usage == "chat"
+
+
+# ── The question (finding 4) ────────────────────────────────────────────
+
+@pytest.mark.parametrize("rests_on", [
+    [], None, [99], [5, 99], ["five"], "5"])
+def test_a_question_that_rests_on_nothing_known_is_not_kept(
+        app, ines, monkeypatch, rests_on):
+    row = made(app, ines, monkeypatch, draft(
+        question={"text": "What shall the café be?",
+                  "rests_on": rests_on}))
+    assert yp.content_of(row)["question"] is None
+    assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
+
+
+@pytest.mark.parametrize("rests_on", [[], [99], None])
+def test_a_stored_question_without_its_entries_is_not_shown(
+        app, ines, monkeypatch, rests_on):
+    row = made(app, ines, monkeypatch)
+    data = yp.content_of(row)
+    data["question"]["rests_on"] = rests_on
+    yp._store(row, data)
+    _db.session.commit()
+    assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
+    assert ym.only_from(
+        {"passages": [], "question": {"text": "x", "rests_on": rests_on}},
+        ye.collect(ines, 2026))["question"] is None
+
+
+def test_the_second_reader_adds_what_the_question_rests_on(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch, second=verdict(texts=[
+        {"id": "q1", "said": "What shall the café be?",
+         "rests_on": [1, 5]}]))
+    close(WISH, "none")
+    assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
+
+
+# ── The page, looked at again ───────────────────────────────────────────
+
+@pytest.mark.parametrize("how", ["deleted", "none", "edited"])
+def test_a_quote_goes_with_its_entry(app, ines, monkeypatch, how):
+    row = made(app, ines, monkeypatch)
+    close(DAY, how)
+    page = yp.shown(ines, row)
+    assert page["something_gone"]
+    assert DAY not in everything(page)
+    assert "it ran before you came" not in everything(page)
+    assert page["question"] == "What do you want in 2027?"
+
+
+def test_an_entry_opened_again_brings_its_passage_back(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    node = node_with(DAY)
+    node.ai_usage = "none"
+    _db.session.commit()
+    assert DAY not in everything(yp.shown(ines, row))
+    node.ai_usage = "chat"
+    _db.session.commit()
+    assert DAY in everything(yp.shown(ines, row))
+
+
+def test_a_wish_stays_when_only_what_showed_it_is_gone(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    close("Six people, two toasters.", "none")
+    wish = yp.shown(ines, row)["passages"][0]
+    assert wish["lead"]["words"] == WISH
+    assert (wish["said"], wish["became"], wish["shown"]) == (
+        None, None, [])
+
+
+def test_quotes_of_a_purged_entry_leave_the_stored_year(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    node = node_with(DAY)
+    node.deleted_at = datetime(2026, 11, 1)
+    _db.session.commit()
+    yp.forget_deleted({ines.id})
+    assert DAY in row.get_content()      # still in its days of grace
+    node.content = None
+    _db.session.commit()
+    yp.forget_deleted({ines.id})
+    row = _db.session.get(YearReview, row.id, populate_existing=True)
+    assert DAY not in row.get_content()
+    assert "it ran before you came" not in row.get_content()
+    assert yp.content_of(row)["question"] is None
+    assert WISH in row.get_content()
+
+
+def test_the_daily_cleanup_forgets_the_owners_quotes(monkeypatch):
+    import inspect
+    from backend.tasks import node_cleanup
+    source = inspect.getsource(node_cleanup)
+    assert "forget_deleted(owners)" in source
+
+
+# ── Corrections ─────────────────────────────────────────────────────────
+
+def test_the_persons_version_stays_when_the_year_is_made_again(
+        app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    yp.correct(ines, row.id, "n1", own="Wenzel had let them in.")
+    yp.correct(ines, row.id, "w2", out=True)
+    again = made(app, ines, monkeypatch)
+    page = yp.shown(ines, again)
+    find = [p for p in page["passages"] if p["part"] == "unnoticed"]
+    assert [p["own"] for p in find] == ["Wenzel had let them in."]
+    radio = [p for p in page["passages"] if p["part"] == "wanted"
+             and "radio" in p["lead"]["words"]]
+    assert [p["out"] for p in radio] == [True]
+    with pytest.raises(yp.NotLatest):
+        yp.correct(ines, row.id, "n1", own="x")
+
+
+def test_a_correction_made_while_it_was_written_again_wins(
+        app, ines, monkeypatch):
+    first = made(app, ines, monkeypatch)
+
+    def reads(_text):
+        yp.correct(ines, first.id, "n1", out=True)
+        return verdict()
+    Script(monkeypatch, draft(), reads)
+    page = yp.shown(ines, make(app, ines))
+    assert [p["out"] for p in page["passages"]
+            if p["part"] == "unnoticed"] == [True]
+
+
+# ── When it stops ───────────────────────────────────────────────────────
+
+def test_a_refusal_ends_the_run_and_no_other_model_is_asked(
+        app, ines, monkeypatch):
+    asked = []
+
+    def refuses(model_id, *_a):
+        asked.append(model_id)
+        return {"content": "", "refused": True, "stop_reason": "refusal",
+                "input_tokens": 1, "output_tokens": 0}
+    monkeypatch.setattr(ym, "_call_model", refuses)
+    import backend.llm_providers as providers
+    monkeypatch.setattr(providers, "is_refused", lambda r: bool(
+        r.get("refused")), raising=False)
+    row = make(app, ines)
+    assert (row.state, row.error, row.content) == ("failed", "declined",
+                                                   None)
+    assert set(asked) == {"claude-opus-5.5"}
+
+
+def test_ai_turned_off_while_it_runs_stops_it(app, ines, monkeypatch):
+    def writes(_text):
+        ines.default_ai_usage = "none"
+        _db.session.commit()
+        return draft()
+    model = Script(monkeypatch, writes, verdict())
+    row = make(app, ines)
+    assert (row.state, row.error) == ("failed", "ai_off")
+    assert len(model.requests) == 1
+
+
+# ── Routes, Home, the session ───────────────────────────────────────────
+
+@pytest.fixture
+def client(app, ines, monkeypatch):
+    c = app.test_client()
+    with c.session_transaction() as sess:
+        sess["_user_id"], sess["_fresh"] = str(ines.id), True
+
+    class Asks:
+        def __getattr__(self, verb):
+            def ask(path, **kwargs):
+                g.pop("_login_user", None)
+                return getattr(c, verb)(path, **kwargs)
+            return ask
+    return Asks()
+
+
+@pytest.fixture
+def queue(monkeypatch):
+    import types
+    from backend.tasks import year as task
+    queued = []
+    monkeypatch.setattr(task, "make_year", types.SimpleNamespace(
+        delay=lambda row_id: queued.append(row_id)
+        or types.SimpleNamespace(id="t1")))
+    return queued
+
+
+def test_off_means_404_and_no_field(app, ines, client, monkeypatch):
+    monkeypatch.setitem(app.config, "YEAR_V1", False)
+    for verb, path in (("get", "/api/year"), ("get", "/api/year/2026"),
+                       ("post", "/api/year/2026/start"),
+                       ("delete", "/api/year/2026"),
+                       ("put", "/api/year/line")):
+        assert getattr(client, verb)(path, json={}).status_code == 404
+    assert yp.user_fields(ines) == {}
+
+
+def test_nothing_starts_before_the_press(app, ines, client, queue):
+    page = client.get("/api/year/2026").get_json()
+    assert page["kind"] == "year" and page["review"] is None
+    assert queue == [] and YearReview.query.count() == 0
+    assert client.post("/api/year/2026/start").status_code == 202
+    client.post("/api/year/2026/start")
+    assert len(queue) == 1 and YearReview.query.count() == 1
+
+
+def test_another_accounts_year_is_not_found(
+        app, ines, client, monkeypatch):
+    other = User(username="other", twitter_id="t-o", approved=True,
+                 plan="alpha")
+    _db.session.add(other)
+    _db.session.commit()
+    row = YearReview(user_id=other.id, year=2026, state="done")
+    yp._store(row, {"passages": [], "question": None})
+    _db.session.add(row)
+    _db.session.commit()
+    assert client.get(f"/api/year/2026?version={row.id}"
+                      ).status_code == 404
+    assert client.put(f"/api/year/reviews/{row.id}/passages/w1",
+                      json={"out": True}).status_code == 404
+    assert client.post(f"/api/year/reviews/{row.id}/session",
+                       json={"mode": "text"}).status_code == 404
+    assert client.get("/api/year/2026").get_json()["review"] is None
+
+
+def test_the_session_opens_once_with_words_of_no_entry(
+        app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    first = client.post(f"/api/year/reviews/{row.id}/session",
+                        json={"mode": "text"}).get_json()
+    again = client.post(f"/api/year/reviews/{row.id}/session",
+                        json={"mode": "text"}).get_json()
+    assert first["open"]["text"] == again["open"]["text"]
+    root = _db.session.get(Node, row.session_node_id)
+    assert root.started_from == "year"
+    opening = Node.query.filter_by(parent_id=root.id).one()
+    assert opening.get_content() == (
+        "You have looked back on 2026. What do you want in 2027?")
+
+
+def test_the_note_of_a_turn_follows_the_page(app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    yp.correct(ines, row.id, "w2", out=True)
+    root = yp.make_session(row, ines, "text").parent
+    note = yp.session_note(ines, root)
+    assert DAY in note.text and "What shall the café be?" in note.text
+    assert "wrong part" in note.text
+    assert "In December you bought a part." not in note.text
+    assert node_with(DAY).id in note.node_ids and note.row.id == row.id
+    close(DAY, "none")
+    note = yp.session_note(ines, root)
+    assert DAY not in note.text
+    assert "What shall the café be?" not in note.text
+    assert node_with(DAY).id not in note.node_ids
+
+
+def test_somebody_elses_thread_gets_no_note(app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    root = yp.make_session(row, ines, "text").parent
+    other = User(username="other", twitter_id="t-o", approved=True)
+    _db.session.add(other)
+    _db.session.commit()
+    assert yp.session_note(other, root) is None
+
+
+@pytest.mark.parametrize("now, shows", [
+    (datetime(2026, 12, 25, 12), False), (datetime(2026, 12, 26, 12), True),
+    (datetime(2027, 1, 15, 12), True), (datetime(2027, 1, 16, 12), False)])
+def test_homes_line_has_its_days(app, ines, now, shows):
+    line = yp.user_fields(ines, now)["year_line"]
+    assert line == ({"year": 2026, "made": False} if shows else None)
+
+
+def test_a_closed_line_stays_closed(app, ines, client):
+    client.put("/api/year/line", json={"closed": True})
+    _db.session.refresh(ines)
+    now = datetime(2027, 12, 27, 12)
+    assert yp.user_fields(ines, now)["year_line"] is None
+    client.put("/api/year/line", json={"closed": False})
+    _db.session.refresh(ines)
+    assert ines.year_line_closed_at is None
+
+
+def test_somebody_who_came_in_november_has_no_year(app):
+    user = User(username="new", twitter_id="t-n", approved=True,
+                plan="alpha", default_ai_usage="chat")
+    _db.session.add(user)
+    _db.session.commit()
+    assert ye.span(user, 2026)["kind"] == "nothing"
+    for day in range(1, 7):
+        entry(user, f"2026-11-{day:02d}T10:00", "A day in November.",
+              "chat")
+    assert ye.span(user, 2026)["kind"] == "part"
+    assert yp.user_fields(user, datetime(2026, 12, 28, 12)
+                          )["year_line"] is None
+
+
+def test_the_year_can_be_deleted_and_the_entries_stay(
+        app, ines, client, monkeypatch):
+    made(app, ines, monkeypatch)
+    before = Node.query.count()
+    page = client.delete("/api/year/2026").get_json()
+    assert page["review"] is None and YearReview.query.count() == 0
+    assert Node.query.count() == before

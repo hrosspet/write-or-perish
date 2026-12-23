@@ -4,19 +4,27 @@ utils/year_entries.
 
 ``shown`` is the only way out of the stored text: for the page and for the
 session started from it alike. It looks at every quoted entry as it is at
-that moment. An entry deleted, closed to AI (AI usage None), or in which
-the words no longer stand word for word takes its quote away and
-everything that was said about it; the page then says that a passage is
-gone, and why. The stored text is not changed by this: an entry opened to
-AI again brings its passage back.
+that moment, by the rule the making reads by (year_entries.may_be_read).
+An entry deleted, closed to AI (AI usage None), withheld, or in which the
+words no longer stand word for word takes its quote away and everything
+that was said about it; the page then says that a passage is gone, and
+why. The stored text is not changed by this: an entry opened to AI again
+brings its passage back. When a deleted entry's text is wiped for good,
+its quotes go from the stored text too (``forget_deleted``).
+
+A year and its session are never above AI usage Chat, whatever the entries
+are set to: a year is made of all of them, so one that is not licensed for
+training would be enough, and that can change after the year was made.
 """
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from backend.extensions import db
 from backend.models import Node, YearReview
 from backend.utils import year_entries as ye
+from backend.utils.privacy import AIUsage
 
 logger = logging.getLogger(__name__)
 
@@ -133,14 +141,16 @@ class _Entries:
     """The quoted entries as they are now, each decrypted once."""
 
     def __init__(self, user, node_ids):
-        from backend.utils.encryption import prefetch_deks
-        self.zone = ye.zone_of(user)
-        nodes = Node.query.filter(Node.id.in_(list(node_ids))).all() \
+        from backend.utils.encryption import decrypt_content, prefetch_deks
+        zone = ye.zone_of(user)
+        rows = ye.may_be_read(user).filter(
+            Node.id.in_(sorted(node_ids))).with_entities(
+                Node.id, Node.content, Node.created_at).all() \
             if node_ids else []
-        nodes = [n for n in nodes if ye.may_read(n, user)]
-        prefetch_deks([n.content for n in nodes])
-        self.text = {n.id: ye.readable(n.get_content()) for n in nodes}
-        self.when = {n.id: ye.local(n.created_at, self.zone) for n in nodes}
+        prefetch_deks([r.content for r in rows])
+        self.text = {r.id: ye.readable(decrypt_content(r.content))
+                     for r in rows if r.content}
+        self.when = {r.id: ye.local(r.created_at, zone) for r in rows}
 
     def quote(self, q):
         """The quote with its date, or None when its entry no longer
@@ -152,6 +162,13 @@ class _Entries:
             return None
         return {"node_id": q["node"], "words": words,
                 "date": self.when[q["node"]].date().isoformat()}
+
+    def question(self, stored):
+        """The stored question while everything it rests on may be read
+        and is unchanged; one that rests on nothing we can name is not
+        shown."""
+        from backend.utils.year_making import question_holds
+        return stored["text"] if question_holds(stored, self.text) else None
 
 
 def _entries_of(user, data):
@@ -166,7 +183,8 @@ def _shown_passage(p, entries):
     None in place of the passage when nothing of it is left."""
     lead = entries.quote(p["lead"]) if p.get("lead") else None
     shown = [entries.quote(q) for q in p["shown"]]
-    whole = all(shown) and (lead is not None or not p.get("lead"))
+    whole = (all(shown) and (lead is not None or not p.get("lead"))
+             and not p.get("forgotten"))
     out = {"id": p["id"], "part": p["part"], "lead": lead,
            "shown": shown if whole else [],
            "name": p.get("name") if whole else None,
@@ -178,21 +196,25 @@ def _shown_passage(p, entries):
            "whole": whole}
     if whole:
         return out, False
-    if out["own"]:
-        # The person's own words are theirs: they stay, without the quotes
-        # that are gone.
-        out["became"] = None
-        return out, True
-    if p["part"] == "wanted" and lead is not None:
+    # The person's own words about it are theirs: they stay, without the
+    # quotes that are gone. So does a wish whose entry still says it.
+    if out["own"] or (p["part"] == "wanted" and lead is not None):
         return out, True
     return None, True
+
+
+def general_question(year):
+    return f"What do you want in {year + 1}?"
 
 
 def shown(user, row):
     """The year as it may be shown now: {"passages", "question",
     "something_gone", "left_out"}. Passages taken out are among them,
     marked ``out``."""
-    data = content_of(row)
+    return _shown(user, row, content_of(row))
+
+
+def _shown(user, row, data):
     entries = _entries_of(user, data)
     passages, gone = [], False
     for p in data["passages"]:
@@ -200,14 +222,10 @@ def shown(user, row):
         gone = gone or (lost and not p.get("out"))
         if now is not None:
             passages.append(now)
-    question = data.get("question")
-    if question and any(n not in entries.text
-                        for n in question.get("rests_on") or []):
-        question = None
     return {
         "passages": passages,
-        "question": (question["text"] if question
-                     else f"What do you want in {row.year + 1}?"),
+        "question": (entries.question(data.get("question"))
+                     or general_question(row.year)),
         "something_gone": gone,
         "left_out": bool(data.get("left_out")),
     }
@@ -215,7 +233,8 @@ def shown(user, row):
 
 def whole_now(user, passages):
     """A test for corrections_note: whether every quote of a stored
-    passage may still be read."""
+    passage may be read. The entries are looked at when this is called;
+    the making calls it as it puts a request together."""
     entries = _entries_of(user, {"passages": passages})
     return lambda p: not _shown_passage(p, entries)[1]
 
@@ -276,6 +295,43 @@ def finish(row, user, data, read_at):
     db.session.commit()
 
 
+def forget_deleted(user_ids):
+    """Take the quotes of entries whose text is gone for good out of the
+    stored years of *user_ids*, with what was said about them. The cleanup
+    of deleted entries calls it for the owners it wiped or purged entries
+    of (tasks/node_cleanup); nobody else's year is opened."""
+    for row in YearReview.query.filter(
+            YearReview.user_id.in_(list(user_ids)),
+            YearReview.state == "done").with_for_update().all() \
+            if user_ids else []:
+        data = content_of(row)
+        ids = {q["node"] for p in data["passages"] for q in (
+            [p["lead"]] if p.get("lead") else []) + p["shown"]}
+        ids |= set((data.get("question") or {}).get("rests_on") or [])
+        there = {i for (i,) in Node.query.filter(
+            Node.id.in_(sorted(ids)), Node.content.isnot(None)
+        ).with_entities(Node.id)} if ids else set()
+        if ids <= there:
+            continue
+        kept = []
+        for p in data["passages"]:
+            lead = p["lead"] if p.get("lead") \
+                and p["lead"]["node"] in there else None
+            if (lead or not p.get("lead")) and all(
+                    q["node"] in there for q in p["shown"]):
+                kept.append(p)
+            elif p.get("own") or (p["part"] == "wanted" and lead):
+                kept.append({**p, "lead": lead, "shown": [], "said": None,
+                             "became": None, "name": None,
+                             "forgotten": True})
+        data["passages"] = kept
+        if not set((data.get("question") or {}).get(
+                "rests_on") or []) <= there:
+            data["question"] = None
+        _store(row, data)
+    db.session.commit()
+
+
 # ── The session that goes on from the year ──────────────────────────────
 
 SESSION_ENTRY = "year"
@@ -285,7 +341,7 @@ _BECAME_TEXT = {"happened": "it happened", "changed": "it became something "
 
 SESSION_NOTE = """[Your year: this session goes on from Loore's look back at {year}, which the person has just read on their page. It holds, as the page shows it now:
 {passages}
-{taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Your first message above asked them one question. Listen to the answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one under "# Endorsed", in the words they used, held since today. An intention that is already in their Intentions gets a dated note instead of a second entry, and nothing that is there is removed or reworded. If they want none, that is a complete answer.]"""
+{question}{taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Listen to their answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one under "# Endorsed", in the words they used, held since today. An intention that is already in their Intentions gets a dated note instead of a second entry, and nothing that is there is removed or reworded. If they want none, that is a complete answer.]"""
 
 
 def _date_text(iso):
@@ -293,69 +349,95 @@ def _date_text(iso):
     return f"{d.day} {d:%B}"
 
 
+@dataclass
+class SessionNote:
+    """What a turn is told, and what it is made of: the turn's licence has
+    to hear of both before it chooses the key."""
+    text: str
+    node_ids: list
+    row: YearReview
+
+
 def session_note(user, root):
-    """What a reply in a session started from the year is told, or None:
-    the year as it may be shown now. The person's own versions stand in
-    place of Loore's words; what they took out is not repeated."""
-    if root is None or root.started_from != SESSION_ENTRY or not enabled():
+    """The SessionNote of a reply in a session started from the year, or
+    None: the year as it may be shown now. The person's own versions stand
+    in place of Loore's words; what they took out, and what they wrote
+    about entries that may no longer be read, is not repeated."""
+    if root is None or root.started_from != SESSION_ENTRY \
+            or root.user_id != user.id or not enabled():
         return None
     row = YearReview.query.filter_by(
         user_id=user.id, session_node_id=root.id, state="done").order_by(
             YearReview.id.desc()).first()
     if row is None:
         return None
-    lines, taken_out = [], False
-    for p in shown(user, row)["passages"]:
+    data = content_of(row)
+    entries = _entries_of(user, data)
+    lines, taken_out, node_ids = [], False, set()
+    for stored in data["passages"]:
+        p, _lost = _shown_passage(stored, entries)
+        if p is None or (p["own"] and (
+                not p["whole"] or stored.get("forgotten"))):
+            continue
         if p["out"]:
             taken_out = True
             continue
-        quotes = [f"\"{q['words']}\" ({_date_text(q['date'])})"
-                  for q in ([p["lead"]] if p["lead"] else []) + p["shown"]]
-        if p["own"] and not p["whole"]:
-            # Their words about entries that may no longer be read.
-            continue
+        quotes = ([p["lead"]] if p["lead"] else []) + p["shown"]
+        node_ids |= {q["node_id"] for q in quotes}
         said = (f"In the person's own words: {p['own']}" if p["own"]
                 else p["said"] or "")
         became = _BECAME_TEXT.get(p["became"]) if not p["own"] else None
         head = {"wanted": "They wanted", "unnoticed": "Side by side",
                 "returning": f"Kept coming back ({p['name']})"}[p["part"]]
-        lines.append(f"- {head}: {' / '.join(quotes)}."
-                     + (f" {became[0].upper()}{became[1:]}." if became
-                        else "") + (f" {said}" if said else ""))
-    return SESSION_NOTE.format(
-        year=row.year, next_year=row.year + 1,
-        passages="\n".join(lines) or "- (nothing is left on it)",
-        taken_out=("They took something out of it. Do not ask about "
-                   "that.\n" if taken_out else ""))
+        lines.append(f"- {head}: " + " / ".join(
+            f"\"{q['words']}\" ({_date_text(q['date'])})" for q in quotes)
+            + "." + (f" {became[0].upper()}{became[1:]}." if became else "")
+            + (f" {said}" if said else ""))
+    question = entries.question(data.get("question"))
+    if question:
+        node_ids |= set(data["question"]["rests_on"])
+    values = {
+        "year": row.year, "next_year": row.year + 1,
+        "passages": "\n".join(lines) or "- (nothing is left on it)",
+        "question": (f"Under it stood this question, which they may be "
+                     f"answering: \"{question}\"\n" if question else ""),
+        "taken_out": ("They took something out of it. Do not ask about "
+                      "that.\n" if taken_out else "")}
+    return SessionNote(text=SESSION_NOTE.format(**values),
+                       node_ids=sorted(node_ids), row=row)
+
+
+def opening_text(year):
+    """Loore's first message in the session. The same for everybody: it is
+    kept in the thread like every message, so nothing taken from an entry
+    stands in it."""
+    return (f"You have looked back on {year}. What do you want in "
+            f"{year + 1}?")
 
 
 def make_session(row, user, mode):
     """The session's thread: the prompt node every Voice / Text session
-    starts with, marked as started here, and under it the year's question
-    as Loore's first message. No request is made here: Voice asks for the
-    question's speech when it opens and finds none. Commits."""
+    starts with, marked as started here, and under it Loore's first
+    message. At AI usage Chat, never Train: every turn of it carries the
+    year. No request is made here: Voice asks for the message's speech
+    when it opens and finds none. Commits."""
     from backend.utils import first_reflection as fr
-    from backend.utils.placeholders import make_inert
-    from backend.utils.privacy import chat_at_most, x_api_account
     from backend.utils.session_helpers import create_agentic_root
     from backend.utils.tokens import approximate_token_count
-    ai_usage = user.default_ai_usage
-    if row.unlicensed_input or x_api_account(user.id):
-        ai_usage = chat_at_most(ai_usage)
     root = create_agentic_root(
         user.id, "voice" if mode == "voice" else "textmode", "private",
-        ai_usage)
+        AIUsage.CHAT.value)
     root.started_from = SESSION_ENTRY
     model_id = fr.reply_model(user)
-    text = make_inert(shown(user, row)["question"])
+    text = opening_text(row.year)
     reply = Node(user_id=fr._model_account(model_id).id, parent_id=root.id,
                  human_owner_id=user.id, node_type="llm", llm_model=model_id,
                  llm_task_status="completed", llm_task_progress=100,
-                 privacy_level="private", ai_usage=ai_usage,
-                 unlicensed_input=row.unlicensed_input,
+                 privacy_level="private", ai_usage=AIUsage.CHAT.value,
                  token_count=approximate_token_count(text))
     reply.set_content(text)
     db.session.add(reply)
+    db.session.flush()
     row.session_node_id = root.id
     db.session.commit()
     return reply

@@ -6414,13 +6414,20 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                     # (YEAR_V1): the year as their page shows it now, and
                     # what the session is for. With the turn's notes, made
                     # at every turn, so a quote is gone from here as soon
-                    # as its entry is.
+                    # as its entry is. The licence hears of the entries it
+                    # quotes and of the year itself (with the person's
+                    # corrections and the question) before the key is
+                    # chosen below.
                     from backend.utils.year_page import session_note
                     year_note = session_note(
                         User.query.get(user_id),
                         node_chain[0] if node_chain else None)
                     if year_note:
-                        notes.append(year_note)
+                        licence.note_usage(year_note.row.ai_usage,
+                                           "the year", row=year_note.row)
+                        licence.note_nodes(year_note.node_ids,
+                                           what="entry in the year")
+                        notes.append(year_note.text)
                 if toolless_session and source_mode in TOOLLESS_MODE_NOTES:
                     notes.append(TOOLLESS_MODE_NOTES[source_mode])
                 if toolless_session:

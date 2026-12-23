@@ -2162,7 +2162,7 @@ class UserArtifact(db.Model):
 
 
 class YearReview(db.Model):
-    """One making of a person's year (YEAR_V1, A.232; utils/year_review.py,
+    """One making of a person's year (YEAR_V1, A.232; utils/year_page.py,
     docs/YOUR-YEAR.md): what they wanted, what happened that they may not
     have noticed and what kept coming back, each with their own sentences.
 
@@ -2174,7 +2174,7 @@ class YearReview(db.Model):
     Not an artifact: an artifact's text is read as it is stored, and here
     a quote has to be gone as soon as its entry is deleted, changed or set
     to None. ``content`` holds the entries' ids beside the words, and
-    utils/year_review.shown() checks each against its entry at every
+    utils/year_page.shown() checks each against its entry at every
     display. Encrypted at rest; private always."""
     __tablename__ = "year_review"
 
@@ -2188,12 +2188,14 @@ class YearReview(db.Model):
     state = db.Column(db.String(16), nullable=False, default="waiting")
     # "reading", "writing" or "checking" while it runs: what the page says.
     step = db.Column(db.String(16), nullable=True)
-    # Why a failed run stopped: a code of year_review.FAILURES, never text.
+    # Why a failed run stopped: a code of year_page.FAILURES, never text.
     error = db.Column(db.String(32), nullable=True)
     task_id = db.Column(db.String(64), nullable=True)
     model_id = db.Column(db.String(64), nullable=True)
-    # JSON (utils/year_review), encrypted. NULL until the run is done.
+    # JSON (utils/year_page), encrypted. NULL until the run is done.
     content = db.Column(db.Text, nullable=True)
+    # Always "chat", never "train": a year is made of all entries, and one
+    # not licensed for training is enough.
     ai_usage = db.Column(db.String(16), nullable=False, default="chat")
     # As Node.unlicensed_input (#689): made from posts fetched through the
     # X API, among others.

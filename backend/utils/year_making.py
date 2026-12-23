@@ -25,6 +25,12 @@ The person's model and provider are never switched: no key for it, or no
 chat model of its provider, ends the run with a sentence. The two requests
 of 3 and 5 begin with the same bytes, so the second reads the entries from
 the prompt cache.
+
+What a request carries is put together right before that request, from the
+entries as they are at that moment (``Making.now``): one deleted, set to
+None or withheld a second ago is in no later request, and neither is a
+wish, a passage or a correction that quotes it. Every request goes out on
+the chat key, never on the training key, whatever the entries are set to.
 """
 import json
 import logging
@@ -56,6 +62,8 @@ MAX_WISHES_PER_WINDOW = 12
 MAX_WISHES = 40
 MAX_DAYS_PER_WINDOW = 40
 MAX_WANTED, MAX_UNNOTICED = 7, 3
+# "What kept coming back" needs this many entries of different months.
+MIN_RETURNS = 3
 
 BECAME = ("happened", "changed", "let_go", "open")
 CUT = "\n[the rest of this entry is not shown]"
@@ -156,23 +164,31 @@ class Making:
         self.on_step = on_step or (lambda step: None)
         self.may_go_on = may_go_on or (lambda: None)
 
-    def still(self, entries):
-        """*entries* without those deleted or closed to AI since they were
-        collected: asked before every round of requests, so an entry set
-        to None while the run goes on is in no later one."""
-        from backend.models import Node, User
+    def user(self):
+        """The account, in the session of the thread that asks."""
         from backend.extensions import db
-        user = db.session.get(User, self.user_id)
-        alive = {r.id for r in ye.own_entries(user, self.year)
-                 .with_entities(Node.id)}
-        return [e for e in entries if e.node_id in alive]
+        from backend.models import User
+        return db.session.get(User, self.user_id)
 
-    def ask(self, model_id, messages):
-        """The JSON object *model_id* answers, asked a second time when
-        the first answer is none."""
+    def now(self, entries):
+        """*entries* as they are at this moment
+        (year_entries.as_they_are_now)."""
+        return ye.as_they_are_now(self.user(), entries)
+
+    def period(self):
+        return ye.period_text(self.user(), self.year)
+
+    def ask(self, model_id, build):
+        """The JSON object *model_id* answers to the messages *build*
+        gives, asked a second time when the first answer is none. *build*
+        is called right before each request and reads the entries as they
+        are then; None from it: nothing is left to ask about."""
         from backend.llm_providers import is_refused
         for _attempt in range(2):
             self.may_go_on()
+            messages = build()
+            if messages is None:
+                return None
             resp = self._request(model_id, messages)
             if is_refused(resp):
                 raise YearFailed("declined")
@@ -186,6 +202,8 @@ class Making:
         from backend.utils import soft_limit
         from backend.utils.api_keys import get_api_keys_for_usage
         from backend.utils.error_privacy import describe_exception
+        # Always the chat key: the training key is for text licensed for
+        # training, and this carries a whole year.
         keys = get_api_keys_for_usage(self.app.config, "chat")
         try:
             resp = _call_model(model_id, messages, keys, self.user_id)
@@ -208,23 +226,21 @@ class Making:
             **llm_cost_log_fields(model_id, resp)))
         db.session.commit()
 
-    def ask_small(self, tasks):
-        """The small model's answers to *tasks* (lists of messages), a few
-        at a time, in order."""
+    def ask_small(self, builds):
+        """The small model's answers to what *builds* give (``ask``), a
+        few at a time, in order; {} where nothing was left to ask."""
         from concurrent.futures import ThreadPoolExecutor
         from backend.extensions import db
 
-        def one(messages):
+        def one(build):
             with self.app.app_context():
                 try:
-                    return self.ask(self.small, messages)
+                    return self.ask(self.small, build) or {}
                 finally:
                     db.session.remove()
-        if len(tasks) == 1:
-            return [self.ask(self.small, tasks[0])]
         with ThreadPoolExecutor(SMALL_AT_ONCE,
                                 thread_name_prefix="year") as pool:
-            return list(pool.map(one, tasks))
+            return list(pool.map(one, builds))
 
 
 # ── What is read ────────────────────────────────────────────────────────
@@ -286,7 +302,9 @@ def _list(value):
     return value if isinstance(value, list) else []
 
 
-def _numbers(value, by_number):
+def _known(value, by_number):
+    """The entry numbers of a model's list that exist: a choice of what to
+    read next."""
     out = []
     for n in _list(value):
         try:
@@ -297,40 +315,91 @@ def _numbers(value, by_number):
     return out
 
 
-def choose(making, entries, period):
+def _rests_on(value, by_number):
+    """The node ids of the entries a text says it rests on, or None when
+    it names none, or one that is not there: then nobody can say what it
+    rests on, and it is not kept."""
+    numbers = _list(value)
+    known = _known(numbers, by_number)
+    if not numbers or len(known) != len(numbers):
+        return None
+    return sorted({by_number[n].node_id for n in known})
+
+
+def _question(text, node_ids, entries):
+    """A question with the entries it rests on, each as it was read: a
+    question has no quotes to look for, so an edit of any of them is
+    enough for it to go."""
+    return {"text": text, "rests_on": sorted(set(node_ids)), "read": {
+        str(e.node_id): ye.fingerprint(e.text) for e in entries
+        if e.node_id in node_ids}}
+
+
+def question_holds(question, texts):
+    """Whether *question* rests on entries we can name and all of them
+    still say what it was written from (*texts*: {node id: text now})."""
+    rests_on = (question or {}).get("rests_on")
+    read = (question or {}).get("read") or {}
+    return bool(rests_on) and all(
+        n in texts and read.get(str(n)) == ye.fingerprint(texts[n])
+        for n in rests_on)
+
+
+def _still_quoted(q, by_node):
+    entry = by_node.get(q["node"])
+    return entry is not None and ye.locate(
+        q["words"], entry.text) is not None
+
+
+def choose(making, entries):
     """The entries the chat model reads out of a year over DIRECT_TOKENS:
     chosen by the small model in two readings (year_find_wishes, then
     year_find_days with the wishes of the whole year)."""
     by_number = {e.number: e for e in entries}
+    parts = windows(entries)
 
-    def tasks(name, **values):
-        parts = [p for p in map(making.still, windows(entries)) if p]
-        return [messages_for(part, period, prompt_text(
-            name, part=i + 1, parts=len(parts), **values),
-            making.provider) for i, part in enumerate(parts)]
+    def build(name, i, **values):
+        """What reads window *i*, put together when it is asked for."""
+        def messages():
+            part = making.now(parts[i])
+            filled = {k: v() if callable(v) else v
+                      for k, v in values.items()}
+            if not part or None in filled.values():
+                return None
+            return messages_for(part, making.period(), prompt_text(
+                name, part=i + 1, parts=len(parts), **filled),
+                making.provider)
+        return messages
     wishes, returning = [], []
-    for answer in making.ask_small(tasks(
-            "year_find_wishes", max_wishes=MAX_WISHES_PER_WINDOW)):
+    for answer in making.ask_small([
+            build("year_find_wishes", i, max_wishes=MAX_WISHES_PER_WINDOW)
+            for i in range(len(parts))]):
         for raw in _list(answer.get("wishes")):
             q = quote_of(raw, by_number)
             if q and all(q["words"] != w["words"] for w in wishes):
                 wishes.append(q)
         for raw in _list(answer.get("returning")):
             if isinstance(raw, dict):
-                returning.append(_numbers(raw.get("entries"), by_number))
+                returning.append(_known(raw.get("entries"), by_number))
     wishes = sorted(wishes, key=lambda q: q["number"])[:MAX_WISHES]
+
+    def listed():
+        """The wishes whose entries still say them, or None."""
+        by_node = {e.node_id: e for e in making.now(
+            [by_number[n] for n in sorted({w["number"] for w in wishes})])}
+        lines = [f"\"{w['words']}\" ({by_node[w['node']].when:%B %Y})"
+                 for w in wishes if _still_quoted(w, by_node)]
+        return "\n".join(f"{i + 1}. {line}"
+                         for i, line in enumerate(lines)) or None
     days = []
     if wishes:
-        listed = "\n".join(
-            f"{i + 1}. \"{w['words']}\" "
-            f"({by_number[w['number']].when:%B %Y})"
-            for i, w in enumerate(wishes))
-        for answer in making.ask_small(tasks(
-                "year_find_days", wishes=listed,
-                max_days=MAX_DAYS_PER_WINDOW)):
+        for answer in making.ask_small([
+                build("year_find_days", i, wishes=listed,
+                      max_days=MAX_DAYS_PER_WINDOW)
+                for i in range(len(parts))]):
             days.append([n for raw in _list(answer.get("days"))
                          if isinstance(raw, dict)
-                         for n in _numbers([raw.get("entry")], by_number)])
+                         for n in _known([raw.get("entry")], by_number)])
     # By turns, so that every part of the year is there when it gets
     # tight: the wishes, each window's most telling day, what returns.
     order = [w["number"] for w in wishes]
@@ -343,7 +412,7 @@ def choose(making, entries, period):
         if n not in chosen and by_number[n].tokens <= room:
             chosen.add(n)
             room -= by_number[n].tokens
-    return making.still([e for e in entries if e.number in chosen])
+    return [e for e in entries if e.number in chosen]
 
 
 # ── The writer's answer, as far as code can prove it ────────────────────
@@ -392,29 +461,33 @@ def draft_from(answer, entries):
     if isinstance(raw, dict):
         times = [quote_of(q, by_number) for q in _list(raw.get("times"))[:4]]
         name = _said(raw.get("name"))
-        if name and len(times) >= 2 and all(times) \
-                and len({q["number"] for q in times}) == len(times):
+        months = {by_number[q["number"]].when.month for q in times if q}
+        if name and all(times) and len(months) >= MIN_RETURNS:
             passages.append({
                 "id": "r1", "part": "returning", "name": name[:80],
                 "lead": None, "said": _said(raw.get("said")),
                 "shown": sorted(times, key=lambda q: q["number"])})
     question, raw = None, answer.get("question")
     if isinstance(raw, dict) and _said(raw.get("text")):
-        question = {"text": _said(raw.get("text")), "rests_on": [
-            by_number[n].node_id
-            for n in _numbers(raw.get("rests_on"), by_number)]}
+        rests_on = _rests_on(raw.get("rests_on"), by_number)
+        if rests_on:
+            question = _question(_said(raw["text"]), rests_on, entries)
     return {"passages": passages, "question": question}
 
 
 def only_from(draft, entries):
-    """*draft* without the passages that quote an entry not in
-    *entries*."""
-    ids = {e.node_id for e in entries}
+    """*draft* without the passages of which a quote no longer stands in
+    *entries*, and without a question that rests on another entry, or on
+    none."""
+    by_node = {e.node_id: e for e in entries}
     question = draft["question"]
-    if question and not set(question["rests_on"]) <= ids:
+    if not question_holds(question, {
+            n: e.text for n, e in by_node.items()}):
         question = None
-    return {"passages": [p for p in draft["passages"] if _nodes(p) <= ids],
-            "question": question}
+    return {"passages": [
+        p for p in draft["passages"]
+        if all(_still_quoted(q, by_node) for q in _quotes(p))],
+        "question": question}
 
 
 def draft_for_reader(draft, entries):
@@ -446,7 +519,7 @@ def draft_for_reader(draft, entries):
     return json.dumps(out, ensure_ascii=False, indent=1)
 
 
-def after_second_reader(draft, verdict):
+def after_second_reader(draft, verdict, entries):
     """*draft* with what the second reader took out taken out. A day it
     says nothing about, or does not clearly keep, goes. A sentence it
     changed can only get shorter or stay (it is told to cut, not to
@@ -473,10 +546,15 @@ def after_second_reader(draft, verdict):
         if p["part"] == "wanted" and not p["said"]:
             p["became"], p["shown"] = None, []
         kept.append(p)
-    question = draft["question"]
-    if question and "q1" in texts:
-        text = _shorter(question["text"], texts["q1"].get("said"))
-        question = {**question, "text": text} if text else None
+    question, new = draft["question"], texts.get("q1") or {}
+    if question:
+        # The second reader says once more which entries it speaks of; a
+        # question it says nothing about does not stay.
+        text = _shorter(question["text"], new.get("said"))
+        rests_on = _rests_on(new.get("rests_on"),
+                             {e.number: e for e in entries})
+        question = _question(text, {*question["rests_on"], *rests_on},
+                             entries) if text and rests_on else None
     return {"passages": kept, "question": question}
 
 
@@ -493,9 +571,12 @@ def _shorter(before, after):
 
 # ── The person's corrections go on ──────────────────────────────────────
 
+def _quotes(p):
+    return ([p["lead"]] if p.get("lead") else []) + p["shown"]
+
+
 def _nodes(p):
-    return {q["node"] for q in ([p["lead"]] if p.get("lead") else [])
-            + p["shown"]}
+    return {q["node"] for q in _quotes(p)}
 
 
 def same_passage(a, b):
@@ -504,6 +585,11 @@ def same_passage(a, b):
     or two shared entries of what returns."""
     if a["part"] != b["part"]:
         return False
+    if a.get("forgotten") or b.get("forgotten"):
+        # Of a passage whose entry is gone for good only the wish can be
+        # told apart, if that is left.
+        if a["part"] != "wanted" or not (a["lead"] and b["lead"]):
+            return False
     if a["part"] == "wanted":
         x, y = a["lead"], b["lead"]
         return x["node"] == y["node"] and (
@@ -552,8 +638,8 @@ def assemble(new, kept):
     order."""
     passages = [p for p in new if not any(same_passage(p, k) for k in kept)]
     passages = passages + [dict(k) for k in kept]
-    passages.sort(key=lambda p: (PARTS.index(p["part"]), (
-        p["lead"] or p["shown"][0]).get("number") or 0))
+    passages.sort(key=lambda p: (PARTS.index(p["part"]), next(
+        (q.get("number") or 0 for q in _quotes(p)), 0)))
     letter, count = {"wanted": "w", "unnoticed": "n", "returning": "r"}, {}
     for p in passages:
         k = letter[p["part"]]
@@ -570,35 +656,47 @@ SELECTION_NOTE = (
     "happened; write what the last entry you see says.\n\n")
 
 
-def write_year(making, entries, earlier=(), is_alive=lambda p: True):
+def write_year(making, entries, earlier=(), whole_now=None):
     """The year of *entries* as {"passages", "question", "left_out"}, with
-    the corrections of *earlier* (the passages of the version before)."""
+    the corrections of *earlier* (the passages of the version before).
+    *whole_now* gives, for stored passages, the test whether all their
+    quotes may be read at the moment it is called (year_page.whole_now)."""
     entries, left_out = within_limits(entries)
-    period = ye.period_text(entries, making.year)
     making.on_step("reading")
-    chosen, note = making.still(entries), ""
+    chosen, note = entries, ""
     if sum(e.tokens for e in entries) > DIRECT_TOKENS:
-        chosen, note = choose(making, entries, period), SELECTION_NOTE
-        if len(chosen) < 2:
-            raise YearFailed("nothing_found")
+        chosen, note = choose(making, entries), SELECTION_NOTE
     kept = corrected(earlier)
+    sent = []
+
+    def ask(task):
+        """The chat model's answer about the chosen entries as they are
+        now; ``sent`` holds what the request carried."""
+        def build():
+            sent[:] = making.now(chosen)
+            text = task() if len(sent) > 1 else None
+            return None if text is None else messages_for(
+                sent, making.period(), text, making.provider)
+        return making.ask(making.chat, build)
     making.on_step("writing")
-    answer = making.ask(making.chat, messages_for(
-        chosen, period, prompt_text(
-            "year_write", next_year=making.year + 1, selection_note=note,
-            corrections=corrections_note(kept, is_alive)),
-        making.provider))
-    draft = draft_from(answer, chosen)
+    answer = ask(lambda: prompt_text(
+        "year_write", next_year=making.year + 1, selection_note=note,
+        corrections=corrections_note(kept, whole_now(kept)) if kept else ""))
+    if answer is None:
+        raise YearFailed("nothing_found")
+    draft = draft_from(answer, sent)
     if not draft["passages"] and not kept:
         raise YearFailed("nothing_found")
     if draft["passages"]:
         making.on_step("checking")
-        chosen = making.still(chosen)
-        draft = only_from(draft, chosen)
-        draft = after_second_reader(draft, making.ask(
-            making.chat, messages_for(chosen, period, prompt_text(
-                "year_check", draft=draft_for_reader(draft, chosen)),
-                making.provider)))
+
+        def check():
+            draft.update(only_from(draft, sent))
+            return prompt_text("year_check", draft=draft_for_reader(
+                draft, sent)) if draft["passages"] else None
+        verdict = ask(check)
+        draft = after_second_reader(draft, verdict or {}, sent)
+        draft = only_from(draft, making.now(chosen))
     return {"v": 1, "passages": assemble(draft["passages"], kept),
             "question": draft["question"], "left_out": left_out,
             "made_at": datetime.utcnow().isoformat()}

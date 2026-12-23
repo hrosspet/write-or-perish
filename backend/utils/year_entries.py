@@ -6,7 +6,8 @@ Read: entries typed or spoken in Loore, their own posts from X, their side
 of imported chats, their imported notes; AI usage Chat or Train.
 
 Not read: anything at AI usage None, Loore's replies, the prompts sessions
-start with, deleted entries, texts Loore drafted for sharing (the public
+start with, deleted entries, tweets a pre-fill brought in after the person
+said no to them, texts Loore drafted for sharing (the public
 node of a share), uploaded Word and PDF documents (often somebody else's,
 and dated by the file), and inside an entry the text it quotes: lines
 beginning with ">" and the {quote:..} / {quote_ext:..} markers.
@@ -15,8 +16,9 @@ beginning with ">" and the {quote:..} / {quote_ext:..} markers.
 it, and a quote counts only when it stands in it (``locate``), so nobody
 else's words can come back as the person's.
 """
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from sqlalchemy import exists, extract, func, or_, select
@@ -85,9 +87,13 @@ def bounds(user, year):
     return utc(year), utc(year + 1)
 
 
-def own_entries(user, year):
-    """Query of the entries that may be read, unordered."""
-    start, end = bounds(user, year)
+def may_be_read(user):
+    """Query of *user*'s entries that may be read for a year, of any time:
+    the one rule, for what a request reads and for what a stored quote
+    rests on. Whatever does not meet every line of it counts as closed.
+    Read from the database at each call: an entry deleted, set to None, or
+    withheld a moment ago is not in it."""
+    from backend.utils.privacy import withheld_prefill_clauses
     is_prompt = exists().where(
         NodeContextArtifact.node_id == Node.id,
         NodeContextArtifact.artifact_type == "prompt")
@@ -100,21 +106,19 @@ def own_entries(user, year):
         Node.deleted_at.is_(None),
         Node.prompt_key.is_(None),
         Node.ai_usage.in_(AI_ALLOWED),
-        Node.created_at >= start, Node.created_at < end,
         or_(Node.origin.is_(None), Node.origin.notin_(NOT_READ_ORIGINS)),
         ~is_prompt,
         ~Node.id.in_(shared),
+        # The tweets a pre-fill brought in, after the person said no.
+        *withheld_prefill_clauses(user.id),
     )
 
 
-def may_read(node, user):
-    """Whether *node*, looked at again later, is still one of *user*'s
-    entries that may be read: what a stored quote rests on."""
-    return (node is not None
-            and node.user_id == user.id
-            and node.node_type == "user"
-            and node.deleted_at is None
-            and node.ai_usage in AI_ALLOWED)
+def own_entries(user, year):
+    """Query of the year's entries that may be read, unordered."""
+    start, end = bounds(user, year)
+    return may_be_read(user).filter(
+        Node.created_at >= start, Node.created_at < end)
 
 
 def span(user, year):
@@ -194,6 +198,12 @@ def locate(words, text):
     return None
 
 
+def fingerprint(text):
+    """Tells whether an entry's text is still the one a question was
+    written from (kept in the encrypted year, beside its quotes)."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
 # ── The entries as a model reads them ───────────────────────────────────
 
 @dataclass
@@ -205,6 +215,8 @@ class Entry:
     origin: str = None
     tokens: int = 0
     provenance: str = None
+    # The content as stored: another one means the entry was edited.
+    stored: str = field(default=None, repr=False)
 
     def render(self):
         w = self.when
@@ -212,48 +224,89 @@ class Entry:
                 f"{self.text}")
 
 
-# Decryption keys fetched at once (as the export does).
-_KEYS_AT_ONCE = 200
+# Rows read (and decryption keys fetched) at once, as the export does.
+_ROWS_AT_ONCE = 200
+
+
+def _rows_now(query, ids):
+    """{id: row} of the entries *query* still gives, as columns: a year of
+    entries does not stay in the session."""
+    from backend.utils.encryption import prefetch_deks
+    rows = {}
+    for i in range(0, len(ids), _ROWS_AT_ONCE):
+        for r in query.filter(Node.id.in_(
+                ids[i:i + _ROWS_AT_ONCE])).with_entities(
+                    Node.id, Node.content, Node.created_at, Node.origin,
+                    Node.provenance):
+            rows[r.id] = r
+    return rows, prefetch_deks
+
+
+def _text_of(row):
+    from backend.utils.encryption import decrypt_content
+    text = readable(decrypt_content(row.content)) if row.content else ""
+    return text if text.replace(QUOTED, "").strip() else ""
 
 
 def collect(user, year):
     """The entries, oldest first, numbered from 1. Decrypts them."""
-    from backend.utils.encryption import decrypt_content, prefetch_deks
     from backend.utils.tokens import approximate_token_count
     zone = zone_of(user)
     out = []
     ids = [row.id for row in own_entries(user, year).with_entities(
         Node.id).order_by(Node.created_at, Node.id)]
-    for i in range(0, len(ids), _KEYS_AT_ONCE):
-        # Columns, not rows: a year of entries does not stay in the
-        # session. The filter again: one closed to AI or deleted since the
-        # ids were listed is not read.
-        rows = {r.id: r for r in own_entries(user, year).filter(
-            Node.id.in_(ids[i:i + _KEYS_AT_ONCE])).with_entities(
-                Node.id, Node.content, Node.created_at, Node.origin,
-                Node.provenance)}
-        prefetch_deks([r.content for r in rows.values()])
-        for node_id in ids[i:i + _KEYS_AT_ONCE]:
+    for i in range(0, len(ids), _ROWS_AT_ONCE):
+        some = ids[i:i + _ROWS_AT_ONCE]
+        rows, prefetch = _rows_now(own_entries(user, year), some)
+        prefetch([r.content for r in rows.values()])
+        for node_id in some:
             row = rows.get(node_id)
-            text = readable(decrypt_content(row.content)) \
-                if row is not None and row.content else ""
-            if not text.replace(QUOTED, "").strip():
+            text = _text_of(row) if row is not None else ""
+            if not text:
                 continue
             out.append(Entry(
                 number=len(out) + 1, node_id=row.id,
                 when=local(row.created_at, zone), text=text,
                 origin=row.origin, provenance=row.provenance,
+                stored=row.content,
                 tokens=approximate_token_count(text) + 15))
     return out
+
+
+def as_they_are_now(user, entries):
+    """*entries* without those that may no longer be read, and with the
+    text as it stands now where it was edited since: asked right before
+    every request that carries them."""
+    from backend.utils.tokens import approximate_token_count
+    rows, prefetch = _rows_now(may_be_read(user),
+                               [e.node_id for e in entries])
+    changed = [e for e in entries if e.node_id in rows
+               and rows[e.node_id].content != e.stored]
+    prefetch([rows[e.node_id].content for e in changed])
+    now = {}
+    for e in changed:
+        row = rows[e.node_id]
+        text = _text_of(row)
+        now[e.node_id] = replace(
+            e, text=text, stored=row.content,
+            tokens=approximate_token_count(text) + 15)
+    return [e for e in (now.get(e.node_id, e) for e in entries
+                        if e.node_id in rows) if e.text]
 
 
 def render_entries(entries):
     return "\n\n".join(e.render() for e in entries)
 
 
-def period_text(entries, year):
-    """"the year 2026", or the dates the entries run from and to."""
-    first, last = entries[0].when, entries[-1].when
+def period_text(user, year):
+    """"the year 2026", or the dates the readable entries run from and
+    to."""
+    first, last = own_entries(user, year).with_entities(
+        func.min(Node.created_at), func.max(Node.created_at)).one()
+    if first is None:
+        return f"the year {year}"
+    zone = zone_of(user)
+    first, last = local(first, zone), local(last, zone)
     if first.month < YEAR_FIRST_ENTRY_BEFORE_MONTH:
         return f"the year {year}"
     return (f"{first.day} {first:%B} to {last.day} {last:%B %Y}")
@@ -271,7 +324,7 @@ def line_window(user, now=None):
 
 
 __all__ = [
-    "Entry", "bounds", "collect", "current_year", "line_window", "local",
-    "locate", "may_read", "own_entries", "period_text", "readable",
+    "Entry", "as_they_are_now", "bounds", "collect", "current_year", "fingerprint", "line_window", "local",
+    "locate", "may_be_read", "own_entries", "period_text", "readable",
     "render_entries", "span", "zone_of",
 ]
