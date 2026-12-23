@@ -43,6 +43,8 @@ class AppRouteTest {
         assertEquals(AppRoute.Reference(9), AppRoute.parse("/references/9", env))
         assertEquals(AppRoute.Prompt("voice"), AppRoute.parse("/prompts/voice", env))
         assertEquals(AppRoute.Voice(5, 6), AppRoute.parse("/voice?parent=5&resume=6", env))
+        assertEquals(AppRoute.Call(5), AppRoute.parse("/call?node=5", env))
+        assertEquals(AppRoute.Call(), AppRoute.parse("/call", env))
         assertEquals(AppRoute.ConfirmEmail("abc"), AppRoute.parse("/confirm-email?token=abc", env))
         assertEquals(AppRoute.WebPage("/@seowriter"), AppRoute.parse("/@seowriter", env))
         assertEquals(AppRoute.WebPage("/@seowriter/a-slug"), AppRoute.parse("/@seowriter/a-slug", env))

@@ -348,8 +348,8 @@ object FreePeriodNotice {
         return if (freePeriod.state == "ended") "$token:ended" else token
     }
 
-    /** The web's `isConversationPage`: Voice and a thread. */
-    fun isConversation(route: AppRoute?): Boolean = route is AppRoute.Voice || route is AppRoute.Thread
+    /** The web's `isConversationPage`: Voice and a thread; and a call. */
+    fun isConversation(route: AppRoute?): Boolean = route is AppRoute.Voice || route is AppRoute.Call || route is AppRoute.Thread
 }
 
 /**

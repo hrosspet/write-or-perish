@@ -9,7 +9,7 @@ import org.loore.core.state.AppEnvironment
  * tab, each tab's stack as web paths, the Artifacts document, and the account
  * they belong to (another account, or none, gets Home).
  *
- * Not kept: Voice (opening it would start listening), Glean screens (opening
+ * Not kept: Voice and a call (opening them would start listening), Glean screens (opening
  * one starts a request that costs money), the confirm pages (their tokens stay
  * out of saved state and are not posted a second time), and web pages, which
  * are not screens of a stack.
@@ -52,7 +52,7 @@ data class RouterSnapshot(
 
         /** The path a screen is saved as, or null when it is not brought back. */
         fun restorablePath(route: AppRoute): String? = when (route) {
-            is AppRoute.Voice, is AppRoute.ConfirmEmail, is AppRoute.ConfirmAccountDeletion,
+            is AppRoute.Voice, is AppRoute.Call, is AppRoute.ConfirmEmail, is AppRoute.ConfirmAccountDeletion,
             is AppRoute.WebPage, is AppRoute.External, AppRoute.Admin, AppRoute.Waitlist, AppRoute.Home -> null
             is AppRoute.TextMode -> if (route.glean) null else "/textmode"
             is AppRoute.Thread -> "/node/${route.id}" + (route.awaitLLM?.let { "?awaitLlm=$it" } ?: "")
