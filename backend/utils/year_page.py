@@ -18,8 +18,13 @@ training would be enough, and that can change after the year was made.
 """
 import json
 import logging
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+from sqlalchemy import text as sql
+from sqlalchemy.exc import OperationalError
 
 from backend.extensions import db
 from backend.models import Node, YearReview
@@ -33,12 +38,23 @@ logger = logging.getLogger(__name__)
 # word, is over after this long: the page offers to start again.
 WAITING_FOR = timedelta(hours=2)
 RUNNING_FOR = timedelta(minutes=70)   # above Celery's hard time limit
+# A run still waiting after this long is given to the worker again: its
+# message may have gone with a worker that was killed.
+SENT_AGAIN_AFTER = timedelta(minutes=10)
 # The longest version of a passage the person may write.
 MAX_OWN_CHARS = 2_000
+# How long a request waits for another change of the same person's years
+# (each takes milliseconds), and for how long it prepares its own again
+# when another one came first. A finished run tries longer: nobody waits
+# for its answer, and what it saves cost many requests.
+LOCK_WAIT_SECONDS = 5
+TRY_FOR_SECONDS = 10
+FINISH_TRY_FOR_SECONDS = 5 * 60
 
 RUN_KEY = "loore:year:run:{user_id}"
 RUN_TTL = 5 * 60
 RUN_BEAT_EVERY = 60
+SENT_KEY = "loore:year:sent:{row_id}"
 
 # Why a run stopped: the sentence the page shows.
 FAILURES = {
@@ -68,9 +84,81 @@ FAILURES = {
 }
 
 
+BUSY = ("Your year is busy saving another change, so this one was not "
+        "saved. Try again in a moment.")
+
+
 def enabled():
     from flask import current_app
     return bool(current_app.config.get("YEAR_V1", False))
+
+
+# ── One change at a time ────────────────────────────────────────────────
+
+# The first key of the two-key advisory lock: a fixed number naming "a
+# person's years", distinct from those of utils/todo_lock (477001),
+# utils/recording_limits (694001) and utils/llm_nodes (731001).
+_LOCK_NAMESPACE = 974001
+# PostgreSQL's SQLSTATE for "lock_timeout reached" (lock_not_available).
+_LOCK_NOT_AVAILABLE = "55P03"
+
+
+class YearBusy(Exception):
+    """A change was not saved: another one of the same person's years did
+    not make room in time. The session was rolled back."""
+
+
+@contextmanager
+def changing(user_id):
+    """One change of a person's years at a time: the lock of utils/
+    todo_lock, for years, with the commit that gives it back at the end of
+    the block. The rule of recording_device.lock_writer_key holds in the
+    block: rows are looked at and written, nothing else. What takes longer
+    (the key service, Redis, sending a task) comes before it or after it;
+    ``_change`` does that for the stored text.
+
+    Every wait in the block, for the lock or for a row, ends after
+    LOCK_WAIT_SECONDS with YearBusy. Other databases (SQLite in the tests)
+    take no lock."""
+    try:
+        if db.session.get_bind().dialect.name == "postgresql":
+            db.session.execute(
+                sql("SELECT set_config('lock_timeout', :value, true)"),
+                {"value": f"{int(LOCK_WAIT_SECONDS * 1000)}ms"})
+            db.session.execute(
+                sql("SELECT pg_advisory_xact_lock(:namespace, :user_id)"),
+                {"namespace": _LOCK_NAMESPACE, "user_id": int(user_id)})
+        yield
+        db.session.commit()
+    except OperationalError as e:
+        db.session.rollback()
+        if getattr(e.orig, "pgcode", None) != _LOCK_NOT_AVAILABLE:
+            raise
+        raise YearBusy() from e
+    except BaseException:
+        db.session.rollback()
+        raise
+
+
+def _change(user_id, prepare, finishing=False):
+    """Write what *prepare* makes. It reads, opens and seals the stored
+    text without a lock and returns the function that writes; that one runs
+    in ``changing`` and answers False when what was read is no longer what
+    is stored. Then it is prepared again. YearBusy when the time is over;
+    in a request also when the lock was not free in time."""
+    end = time.monotonic() + (
+        FINISH_TRY_FOR_SECONDS if finishing else TRY_FOR_SECONDS)
+    while True:
+        write = prepare()
+        try:
+            with changing(user_id):
+                if write() is not False:
+                    return
+        except YearBusy:
+            if not finishing:
+                raise
+        if time.monotonic() > end:
+            raise YearBusy()
 
 
 # ── Rows ────────────────────────────────────────────────────────────────
@@ -79,9 +167,13 @@ def _rows(user_id, year):
     return YearReview.query.filter_by(user_id=user_id, year=year)
 
 
-def latest_done(user_id, year):
+def _newest_done(user_id, year):
     return _rows(user_id, year).filter_by(state="done").order_by(
-        YearReview.id.desc()).first()
+        YearReview.id.desc())
+
+
+def latest_done(user_id, year):
+    return _newest_done(user_id, year).first()
 
 
 def newest(user_id, year):
@@ -116,16 +208,46 @@ def settle(row, now=None):
             holder == "unknown"
             and now - (row.started_at or row.created_at) > RUNNING_FOR)
     if over:
-        changed = YearReview.query.filter(
-            YearReview.id == row.id, YearReview.state == row.state).update(
-                {"state": "failed", "error": "stopped"},
-                synchronize_session=False)
-        db.session.commit()
+        row_id, user_id, state = row.id, row.user_id, row.state
+        try:
+            with changing(user_id):
+                changed = YearReview.query.filter_by(
+                    id=row_id, state=state).update(
+                        {"state": "failed", "error": "stopped"},
+                        synchronize_session=False)
+        except YearBusy:
+            return row      # the next request looks again
         db.session.refresh(row)
         if changed:
             logger.warning("Year %s of user %s: the run was over without "
-                           "an end; marked stopped", row.id, row.user_id)
+                           "an end; marked stopped", row_id, user_id)
+    elif row.state == "waiting" and now - row.created_at > SENT_AGAIN_AFTER:
+        _send_again(row.id)
     return row
+
+
+def send(row_id):
+    """Give a run to the background worker. Returns the task's id. Sent
+    twice it is still made once: the second message finds the row past
+    "waiting" (tasks/year.make)."""
+    from backend.tasks.year import make_year
+    return str(make_year.delay(row_id).id)[:64]
+
+
+def _send_again(row_id):
+    """At most once in SENT_AGAIN_AFTER, however often the page asks."""
+    from backend.utils import run_locks
+    from backend.utils.error_privacy import describe_exception
+    turn = run_locks.RunLock(SENT_KEY.format(row_id=row_id), "sent",
+                             SENT_AGAIN_AFTER.total_seconds())
+    if not turn.acquire() or not turn.locked:
+        return
+    try:
+        send(row_id)
+        logger.info("Year %s still waits; sent again", row_id)
+    except Exception as e:  # noqa: BLE001 - the next turn tries again
+        logger.warning("Year %s not sent again: %s", row_id,
+                       describe_exception(e))
 
 
 def content_of(row):
@@ -134,9 +256,33 @@ def content_of(row):
     return data
 
 
+def _sealed(data):
+    """The columns that hold *data*. Asks the key service: never in
+    ``changing``."""
+    from backend.utils.encryption import encrypt_content
+    return {"content": encrypt_content(json.dumps(data, ensure_ascii=False)),
+            "quoted_nodes": json.dumps(sorted(_rests_on(data)))}
+
+
 def _store(row, data):
-    row.set_content(json.dumps(data, ensure_ascii=False))
-    row.quoted_nodes = json.dumps(sorted(_rests_on(data)))
+    for name, value in _sealed(data).items():
+        setattr(row, name, value)
+
+
+def _as_stored(query):
+    """The first row of *query* as the database holds it now."""
+    return query.populate_existing().first()
+
+
+def _still(row_id, content):
+    """Whether *content* is what is stored in the row now."""
+    return db.session.query(YearReview.id).filter_by(
+        id=row_id, content=content).first() is not None
+
+
+def _write(row_id, columns):
+    YearReview.query.filter_by(id=row_id).update(
+        columns, synchronize_session=False)
 
 
 def _rests_on(data):
@@ -259,30 +405,45 @@ def correct(user, row_id, passage_id, own=..., out=...):
     to have Loore's words back) or take it out / put it back (``out``).
     One written under a version while a newer one was being made is
     carried over into the newest too. Returns the row, or None when there
-    is no such passage of theirs."""
+    is no such passage of theirs. YearBusy: it was not saved."""
     from backend.utils import year_making as ym
-    row = YearReview.query.filter_by(
-        id=row_id, user_id=user.id, state="done").with_for_update().first()
-    if row is None:
+    mine = YearReview.query.filter_by(
+        id=row_id, user_id=user.id, state="done")
+    user_id, at = user.id, datetime.utcnow().isoformat()
+
+    def prepare():
+        row = _as_stored(mine)
+        if row is None:
+            raise LookupError
+        year, was, data = row.year, row.content, content_of(row)
+        p = next((p for p in data["passages"] if p["id"] == passage_id),
+                 None)
+        if p is None:
+            raise LookupError
+        if own is not ...:
+            p["own"] = {"text": own, "at": at} if own else None
+        if out is not ...:
+            p["out"] = at if out else None
+        changes = [(row_id, was, _sealed(data))]
+        newest = _as_stored(_newest_done(user_id, year))
+        newest_id = newest.id
+        if newest_id != row_id:
+            was, data = newest.content, content_of(newest)
+            data["passages"] = ym.carried_over(data["passages"], p)
+            changes.append((newest_id, was, _sealed(data)))
+
+        def write():
+            if latest_done(user_id, year).id != newest_id or not all(
+                    _still(n, was) for n, was, _now in changes):
+                return False
+            for n, _was, now in changes:
+                _write(n, now)
+        return write
+    try:
+        _change(user_id, prepare)
+    except LookupError:
         return None
-    data = content_of(row)
-    p = next((p for p in data["passages"] if p["id"] == passage_id), None)
-    if p is None:
-        return None
-    now = datetime.utcnow().isoformat()
-    if own is not ...:
-        p["own"] = {"text": own, "at": now} if own else None
-    if out is not ...:
-        p["out"] = now if out else None
-    _store(row, data)
-    newest = _rows(user.id, row.year).filter_by(state="done").order_by(
-        YearReview.id.desc()).with_for_update().first()
-    if newest.id != row.id:
-        data = content_of(newest)
-        data["passages"] = ym.carried_over(data["passages"], p)
-        _store(newest, data)
-    db.session.commit()
-    return row
+    return mine.first()
 
 
 # ── Saving a run ────────────────────────────────────────────────────────
@@ -294,27 +455,40 @@ def finish(row_id, user, data, read_at, **columns):
     from backend.utils import year_making as ym
     from backend.utils.hidden_rows import corpus_changed
     from backend.utils.privacy import account_allows_ai
-    row = YearReview.query.filter_by(id=row_id).populate_existing(
-        ).with_for_update().first()
-    if row is None or row.state != "running":
+    user_id = user.id
+    row = db.session.get(YearReview, row_id)
+    if row is None:
         raise ym.YearFailed("stopped")
-    if corpus_changed(user.id, read_at):
-        raise ym.YearFailed("changed")
-    if not account_allows_ai(user):
-        raise ym.YearFailed("ai_off")
-    before = _rows(user.id, row.year).filter_by(state="done").order_by(
-        YearReview.id.desc()).with_for_update().first()
-    if before is not None:
-        data["passages"] = ym.assemble(
-            [p for p in data["passages"]
-             if not (p.get("own") or p.get("out"))],
-            ym.corrected(content_of(before)["passages"]))
-    _store(row, data)
-    for name, value in columns.items():
-        setattr(row, name, value)
-    row.state, row.step, row.error = "done", None, None
-    row.finished_at = datetime.utcnow()
-    db.session.commit()
+    year = row.year
+    made = [p for p in data["passages"] if not (p.get("own") or p.get("out"))]
+
+    def prepare():
+        before = _as_stored(_newest_done(user_id, year))
+        before_id, was, now = before and before.id, None, data
+        if before is not None:
+            was = before.content
+            now = {**data, "passages": ym.assemble(
+                [dict(p) for p in made],
+                ym.corrected(content_of(before)["passages"]))}
+        now = _sealed(now)
+
+        def write():
+            row = _as_stored(YearReview.query.filter_by(id=row_id))
+            if row is None or row.state != "running":
+                raise ym.YearFailed("stopped")
+            if corpus_changed(user_id, read_at):
+                raise ym.YearFailed("changed")
+            if not account_allows_ai(user):
+                raise ym.YearFailed("ai_off")
+            last = latest_done(user_id, year)
+            if (last and last.id) != before_id or (
+                    before_id and not _still(before_id, was)):
+                return False
+            _write(row_id, {
+                **now, **columns, "state": "done", "step": None,
+                "error": None, "finished_at": datetime.utcnow()})
+        return write
+    _change(user_id, prepare, finishing=True)
 
 
 # ── Entries whose text is gone for good ─────────────────────────────────
@@ -339,19 +513,16 @@ def forget_deleted():
     hold up the others. Returns (changed, failed)."""
     from backend.utils.error_privacy import describe_exception
     changed = failed = 0
-    rows = db.session.query(YearReview.id, YearReview.quoted_nodes).filter(
-        YearReview.content.isnot(None)).order_by(YearReview.id).all()
-    for row_id, quoted in rows:
+    rows = db.session.query(
+        YearReview.id, YearReview.user_id, YearReview.quoted_nodes).filter(
+            YearReview.content.isnot(None)).order_by(YearReview.id).all()
+    for row_id, user_id, quoted in rows:
         try:
             ids = set(json.loads(quoted)) if quoted else None
             if ids is not None and ids <= _text_there(ids):
                 continue
-            row = YearReview.query.filter_by(id=row_id).populate_existing(
-                ).with_for_update().first()
-            if row is not None:
-                _forget_in(row)
-                changed += 1
-            db.session.commit()
+            _change(user_id, lambda: _forgetting(row_id))
+            changed += 1
         except Exception as e:  # noqa: BLE001 - the next row, the next day
             db.session.rollback()
             failed += 1
@@ -360,8 +531,18 @@ def forget_deleted():
     return changed, failed
 
 
-def _forget_in(row):
-    data = content_of(row)
+def _forgetting(row_id):
+    """``_change``'s first half for ``forget_deleted``."""
+    row = _as_stored(YearReview.query.filter_by(id=row_id))
+    if row is None:     # deleted meanwhile
+        return lambda: None
+    was = row.content
+    now = _sealed(_forgotten(content_of(row)))
+    return lambda: _write(row_id, now) if _still(row_id, was) else False
+
+
+def _forgotten(data):
+    """*data* without the quotes of entries whose text is gone."""
     there = _text_there(_rests_on(data))
     kept = []
     for p in data["passages"]:
@@ -376,7 +557,7 @@ def _forget_in(row):
     data["passages"] = kept
     if not set((data.get("question") or {}).get("rests_on") or []) <= there:
         data["question"] = None
-    _store(row, data)
+    return data
 
 
 # ── The session that goes on from the year ──────────────────────────────
@@ -461,26 +642,40 @@ def make_session(row, user, mode):
     is why it may tell nothing an entry alone could have told
     (year_making.fit_to_stay). At AI usage Chat, never Train: every turn
     of the session carries the year. No request is made here: Voice asks
-    for the message's speech when it opens and finds none. Commits."""
+    for the message's speech when it opens and finds none.
+
+    Of two presses at one moment one makes the session. Returns the first
+    message, or None when the year has a session by then."""
     from backend.utils import first_reflection as fr
+    from backend.utils.prompts import get_user_prompt_record
     from backend.utils.session_helpers import create_agentic_root
     from backend.utils.tokens import approximate_token_count
-    root = create_agentic_root(
-        user.id, "voice" if mode == "voice" else "textmode", "private",
-        AIUsage.CHAT.value)
-    root.started_from = SESSION_ENTRY
+    row_id, user_id, seen = row.id, user.id, row.session_node_id
+    key = "voice" if mode == "voice" else "textmode"
+    # The prompt, the question and its sealed text first.
+    prompt = get_user_prompt_record(user_id, key)
+    db.session.commit()
+    prompt_text = prompt.get_content() or ""
     model_id = fr.reply_model(user)
     text = shown(user, row)["question"]
-    reply = Node(user_id=fr._model_account(model_id).id, parent_id=root.id,
-                 human_owner_id=user.id, node_type="llm", llm_model=model_id,
+    reply = Node(human_owner_id=user_id, node_type="llm", llm_model=model_id,
                  llm_task_status="completed", llm_task_progress=100,
                  privacy_level="private", ai_usage=AIUsage.CHAT.value,
                  token_count=approximate_token_count(text))
     reply.set_content(text)
-    db.session.add(reply)
-    db.session.flush()
-    row.session_node_id = root.id
-    db.session.commit()
+    with changing(user_id):
+        now = _as_stored(YearReview.query.filter_by(
+            id=row_id, user_id=user_id, state="done"))
+        if now is None or now.session_node_id != seen:
+            return None
+        root = create_agentic_root(user_id, key, "private",
+                                   AIUsage.CHAT.value,
+                                   prompt=(prompt, prompt_text))
+        root.started_from = SESSION_ENTRY
+        reply.user_id = fr._model_account(model_id).id
+        reply.parent_id = root.id
+        db.session.add(reply)
+        now.session_node_id = root.id
     return reply
 
 

@@ -17,6 +17,10 @@ Every passage has "That's not how it was", also a wish that stands without a wor
 
 One making at a time for each person: pressing for another year meanwhile answers with a sentence that names the one being made. A year deleted while it is made holds its lock until its last request returns; a new making waits for that (`tasks/year.py`). The message of a making that failed has "Close" and is gone for good then.
 
+**Two presses at the same moment.** Every change of a person's years goes through `year_page.changing` (the lock of `utils/todo_lock`, for years): inside it rows are looked at and written, nothing else. Encrypting, decrypting, Redis and sending the task come before or after it. A change of the stored text (`year_page._change`: a correction, the end of a making, the daily cleanup) is prepared first, and prepared again when another one was saved meanwhile, so both stay. Of two presses of "Look back" one making starts, of two presses for a session one opens. When there is no room for a change in time, the answer is 503 `year_busy` with a sentence, and nothing was saved. On the page a pressed button is off until its answer is there; when none comes, the page says so. The test `test_nothing_else_is_waited_for_while_a_row_is_held` goes through every route and a whole making: a new route belongs in it.
+
+**A making that waits long** is given to the worker again when the page is read (`year_page.settle`). Sent twice, it is still made once.
+
 Somebody whose writing begins in July or later has no year: the page says since when they have been writing and offers the time since then. With fewer than five entries it offers nothing.
 
 ## What is read
@@ -48,7 +52,7 @@ The two requests of steps 2 and 4 begin with the same bytes, so the second one r
 
 ## Numbers somebody chose
 
-In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. Home's line: 26 December to 15 January.
+In `year_entries.py`: a year begins before July and has entries in at least 4 months; at least 5 entries; quotes of 8 to 600 characters; 20,000 tokens of one entry; 5 imported files of one day. In `year_making.py`: 120,000 tokens of the chat model read directly, windows of 25,000 and 1.5 million in all (both by Loore's own estimate, characters divided by four), at most 40 wishes taken into the second reading by the small model, the first ten from the start of the year and the rest spread over it, an answer for at least half of the passages, of a longer year a quarter of the room for what the small model picked and two sentences on each side of a found word, at most 7 wishes and 3 finds, 3 entries of different months for what came back. In `tasks/year.py`: a making that finds another one's lock asks again every 20 seconds, for at most two hours. In `year_page.py`: a request waits at most 5 seconds for another change of the same person's years, prepares its own again for at most 10 seconds and a finished making for at most 5 minutes; a making that still waits after 10 minutes is sent again, at most once in 10 minutes. Home's line: 26 December to 15 January.
 
 ## What the phone apps need
 
@@ -61,4 +65,5 @@ Not built. Both apps read the same routes:
 - While a year is being made: ask again every 4 seconds while the page is open, and once when the app comes to the front. No notification when it is done.
 - While a field is open in which the person corrects a passage, keep the version on the screen and save to its id.
 - Ask for the page again whenever the app comes to the front, so that a quote whose entry was closed elsewhere is not left standing. Do not keep the page on the device.
+- Every button is off until its answer is there. 503 `year_busy` comes with a sentence to show.
 - No price anywhere; "counts toward your usage" is all that is said.

@@ -9,7 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user, login_required
 
 from backend.extensions import db
-from backend.models import Node, User, YearReview
+from backend.models import Node, YearReview
 from backend.utils import year_entries as ye
 from backend.utils import year_page as yp
 from backend.utils.timefmt import iso_utc
@@ -20,6 +20,11 @@ year_bp = Blueprint("year", __name__)
 
 OTHER_YEAR = ("Loore is making your look back on {year} right now, and makes "
               "one at a time. Start this one when that one is done.")
+
+
+@year_bp.errorhandler(yp.YearBusy)
+def busy(_error):
+    return jsonify({"error": yp.BUSY, "code": "year_busy"}), 503
 
 
 def _on(view):
@@ -141,31 +146,45 @@ def start(year):
         models_for(current_user)
     except YearFailed as e:
         return jsonify({"error": yp.FAILURES[e.code], "code": e.code}), 409
-    # Two presses at once: the second waits here and finds the first's run.
-    db.session.query(User.id).filter_by(
-        id=current_user.id).with_for_update().one()
-    for running in YearReview.query.filter(
-            YearReview.user_id == current_user.id,
-            YearReview.state.in_(("waiting", "running"))).all():
-        if yp.under_way(yp.settle(running)):
-            other = running.year
-            db.session.rollback()
-            if other != year:
-                return jsonify({"error": OTHER_YEAR.format(year=other),
-                                "code": "other_year"}), 409
-            return jsonify(_page(year)), 202
-    row = YearReview(user_id=current_user.id, year=year, state="waiting")
-    db.session.add(row)
-    db.session.commit()
+    user_id = current_user.id
+    under_way = YearReview.query.filter(
+        YearReview.user_id == user_id,
+        YearReview.state.in_(("waiting", "running")))
+    # A run whose worker died makes room first. Then, of two presses at
+    # one moment, the second finds the first one's run.
+    for running in under_way.all():
+        yp.settle(running)
+    with yp.changing(user_id):
+        running = under_way.order_by(YearReview.id).first()
+        other = running and running.year
+        if running is None:
+            row = YearReview(user_id=user_id, year=year, state="waiting")
+            db.session.add(row)
+            db.session.flush()
+            row_id = row.id
+    if other is not None and other != year:
+        return jsonify({"error": OTHER_YEAR.format(year=other),
+                        "code": "other_year"}), 409
+    if other is None:
+        _send(user_id, row_id)
+    return jsonify(_page(year)), 202
+
+
+def _send(user_id, row_id):
+    """Give the run to the worker, after the row is saved."""
     try:
-        from backend.tasks.year import make_year
-        row.task_id = str(make_year.delay(row.id).id)[:64]
+        changes = {"task_id": yp.send(row_id)}
     except Exception as e:  # noqa: BLE001 - said on the page
         from backend.utils.error_privacy import describe_exception
-        logger.error("Year %s not queued: %s", row.id, describe_exception(e))
-        row.state, row.error = "failed", "stopped"
-    db.session.commit()
-    return jsonify(_page(year)), 202
+        logger.error("Year %s not queued: %s", row_id, describe_exception(e))
+        changes = {"state": "failed", "error": "stopped"}
+    try:
+        with yp.changing(user_id):
+            YearReview.query.filter_by(id=row_id).update(
+                changes, synchronize_session=False)
+    except yp.YearBusy:
+        # The run is saved and waits: year_page.settle sends it again.
+        logger.warning("Year %s: %s not noted", row_id, sorted(changes))
 
 
 @year_bp.route("/<int:year>", methods=["DELETE"])
@@ -173,10 +192,9 @@ def start(year):
 def delete(year):
     """Delete this year with all its versions, for good. The entries stay,
     and a session started from it stays an ordinary session."""
-    for row in YearReview.query.filter_by(user_id=current_user.id,
-                                          year=year).all():
-        db.session.delete(row)
-    db.session.commit()
+    with yp.changing(current_user.id):
+        YearReview.query.filter_by(
+            user_id=current_user.id, year=year).delete()
     return jsonify(_page(year)), 200
 
 
@@ -184,9 +202,9 @@ def delete(year):
 @_on
 def close_message(year):
     """The person has read why a making stopped: the message goes."""
-    YearReview.query.filter_by(user_id=current_user.id, year=year,
-                               state="failed").delete()
-    db.session.commit()
+    with yp.changing(current_user.id):
+        YearReview.query.filter_by(user_id=current_user.id, year=year,
+                                   state="failed").delete()
     return jsonify(_page(year)), 200
 
 
@@ -213,7 +231,6 @@ def correct(row_id, passage_id):
         return jsonify({"error": "Nothing to change"}), 400
     row = yp.correct(current_user, row_id, passage_id, **changes)
     if row is None:
-        db.session.rollback()
         return jsonify({"error": "Not found"}), 404
     latest = yp.latest_done(current_user.id, row.year).id == row.id
     return jsonify({"review": _review_json(row, latest)}), 200
@@ -238,16 +255,18 @@ def start_session(row_id):
         return jsonify({"error": "Voice mode is not available on this "
                         "account. Choose text.",
                         "code": "voice_unavailable"}), 403
-    row = YearReview.query.filter_by(
-        id=row_id, user_id=current_user.id,
-        state="done").with_for_update().first()
+    mine = YearReview.query.filter_by(
+        id=row_id, user_id=current_user.id, state="done")
+    row = mine.first()
+    session = row and _session_json(row)
+    if row is not None and session is None:
+        yp.make_session(row, current_user, mode)
+        row = mine.first()
+        session = row and _session_json(row)
     if row is None:
         return jsonify({"error": "Not found"}), 404
-    session = _session_json(row)
     if session is None:
-        yp.make_session(row, current_user, mode)
-        session = _session_json(row)
-    db.session.commit()
+        raise yp.YearBusy()
     return jsonify({"mode": mode, **session}), 200
 
 
@@ -258,6 +277,7 @@ def line():
     brings it back."""
     from datetime import datetime
     closed = (request.get_json(silent=True) or {}).get("closed") is True
-    current_user.year_line_closed_at = datetime.utcnow() if closed else None
-    db.session.commit()
+    with yp.changing(current_user.id):
+        current_user.year_line_closed_at = (
+            datetime.utcnow() if closed else None)
     return jsonify(yp.user_fields(current_user)), 200

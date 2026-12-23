@@ -116,10 +116,14 @@ def make(row_id):
         return None
     try:
         with run_locks.heartbeat(lock, yp.RUN_BEAT_EVERY):
-            row.state, row.step = "running", "reading"
-            row.started_at = datetime.utcnow()
+            # A run can be sent twice (year_page.settle): the one that
+            # finds it waiting makes it.
+            mine = YearReview.query.filter_by(
+                id=row_id, state="waiting").update({
+                    "state": "running", "step": "reading",
+                    "started_at": datetime.utcnow()})
             db.session.commit()
-            return _run(row)
+            return _run(row) if mine else "nothing to do"
     except YearFailed as e:
         _stop(row_id, e.code)
         logger.info("Year %s stopped: %s", row_id, e.code)

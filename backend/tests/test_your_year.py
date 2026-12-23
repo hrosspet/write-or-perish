@@ -1317,3 +1317,224 @@ def test_a_correction_goes_on_into_a_newer_version(
     client.put(f"/api/year/reviews/{old.id}/passages/n1", json={"out": True})
     assert [p["out"] for p in yp.shown(ines, fresh(new))["passages"]
             if p["part"] == "unnoticed"] == [True]
+
+
+# ── Presses at the same moment ──────────────────────────────────────────
+
+@pytest.fixture
+def nothing_waits(app, monkeypatch, queue):
+    """Fails when the key service, Redis or the queue is asked while the
+    transaction holds a row: between a write, or a read for update, and
+    the commit. Returns what was asked at other moments."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    from backend import models
+    from backend.tasks import year as task
+    from backend.utils import encryption, run_locks
+    holds, asked = [], []
+
+    def read(state):
+        if getattr(state.statement, "_for_update_arg", None) is not None:
+            holds.append("a read for update")
+
+    def wrote(_conn, _cursor, statement, *_):
+        if statement.split(None, 1)[0] in ("INSERT", "UPDATE", "DELETE"):
+            holds.append(statement[:60])
+
+    def over(*_):
+        holds.clear()
+
+    def watched(name, call):
+        def ask(*args, **kwargs):
+            assert not holds, f"{name} is asked during: {holds}"
+            asked.append(name)
+            return call(*args, **kwargs)
+        return ask
+    listeners = [(Session, "do_orm_execute", read),
+                 (_db.engine, "before_cursor_execute", wrote),
+                 (Session, "after_commit", over),
+                 (Session, "after_rollback", over)]
+    for target, name, call in listeners:
+        event.listen(target, name, call)
+    for module in (models, encryption):
+        for name in ("encrypt_content", "decrypt_content"):
+            monkeypatch.setattr(module, name, watched(
+                name, getattr(module, name)))
+    monkeypatch.setattr(run_locks, "_client", watched(
+        "Redis", run_locks._client))
+    monkeypatch.setattr(task.make_year, "delay", watched(
+        "the queue", task.make_year.delay))
+    yield asked
+    for target, name, call in listeners:
+        event.remove(target, name, call)
+
+
+def test_nothing_else_is_waited_for_while_a_row_is_held(
+        app, ines, client, redis, monkeypatch, nothing_waits):
+    """Every route and the whole making."""
+    from backend.tasks import year as task
+
+    def ask(verb, path, status=200, **body):
+        answer = getattr(client, verb)(f"/api/year/{path}", json=body)
+        assert answer.status_code == status, answer.get_json()
+        _db.session.rollback()
+        return answer.get_json()
+    ask("post", "2026/start", 202)
+    first = YearReview.query.one()
+    Script(monkeypatch, draft(), verdict())
+    assert task.make(first.id) == "done"
+    ask("put", f"reviews/{first.id}/passages/n1", own="Wenzel let them in.")
+    ask("post", "2026/start", 202)
+    second = yp.newest(ines.id, 2026)
+    Script(monkeypatch, draft(), verdict())
+    assert task.make(second.id) == "done"
+    ask("put", f"reviews/{first.id}/passages/w2", out=True)
+    ask("post", f"reviews/{second.id}/session", mode="text")
+    ask("put", "line", closed=True)
+    run_of(ines, state="running", started_at=datetime.utcnow())
+    assert ask("get", "2026")["run"]["state"] == "failed"
+    run_of(ines, state="running", started_at=datetime.utcnow())
+    ask("post", "2026/start", 202)
+    run_of(ines, state="failed", error="stopped")
+    ask("delete", "2026/failed")
+    purge(DAY)
+    assert yp.forget_deleted() == (2, 0)
+    ask("delete", "2026")
+    assert {"encrypt_content", "decrypt_content", "Redis",
+            "the queue"} == set(nothing_waits)
+
+
+def in_between(monkeypatch, name, press):
+    """*press* happens once, right after the first call of yp.*name*."""
+    whole, pressed = getattr(yp, name), []
+
+    def call(*args, **kwargs):
+        result = whole(*args, **kwargs)
+        if not pressed:
+            pressed.append(True)
+            press()
+        return result
+    monkeypatch.setattr(yp, name, call)
+
+
+def test_two_presses_after_a_run_that_died_start_one(
+        app, ines, client, queue, redis, monkeypatch):
+    run_of(ines, state="running", started_at=datetime.utcnow())
+
+    def press():
+        answer = client.post("/api/year/2026/start")
+        assert answer.status_code == 202
+        assert answer.get_json()["run"]["state"] == "waiting"
+    in_between(monkeypatch, "settle", press)
+    press()
+    assert len(queue) == 1
+    assert [r.state for r in YearReview.query.order_by(YearReview.id)] == [
+        "failed", "waiting"]
+
+
+def test_two_corrections_at_the_same_moment_are_both_saved(
+        app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+
+    def put(passage, **body):
+        answer = client.put(
+            f"/api/year/reviews/{row.id}/passages/{passage}", json=body)
+        assert answer.status_code == 200
+    in_between(monkeypatch, "_sealed", lambda: put("w2", out=True))
+    put("n1", own="Wenzel had let them in.")
+    said = {p["id"]: (p["own"], p["out"])
+            for p in yp.shown(ines, fresh(row))["passages"]}
+    assert said["n1"] == ("Wenzel had let them in.", False)
+    assert said["w2"] == (None, True)
+
+
+def test_a_correction_made_while_the_new_version_is_saved_is_in_it(
+        app, ines, monkeypatch):
+    first = made(app, ines, monkeypatch)
+    in_between(monkeypatch, "_sealed", lambda: yp.correct(
+        ines, first.id, "n1", out=True))
+    again = made(app, ines, monkeypatch)
+    assert [p["out"] for p in yp.shown(ines, again)["passages"]
+            if p["part"] == "unnoticed"] == [True]
+
+
+def test_two_presses_open_one_session(app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    opened = []
+
+    def press():
+        opened.append(client.post(f"/api/year/reviews/{row.id}/session",
+                                  json={"mode": "text"}).get_json()["open"])
+    in_between(monkeypatch, "shown", press)
+    press()
+    assert opened[0] == opened[1]
+    assert Node.query.filter_by(started_from=yp.SESSION_ENTRY).count() == 1
+
+
+def test_a_change_that_finds_no_room_is_refused_with_a_sentence(
+        app, ines, client, redis, monkeypatch):
+    from contextlib import contextmanager
+    row = made(app, ines, monkeypatch)
+    run_of(ines, state="running", started_at=datetime.utcnow())
+
+    @contextmanager
+    def full(_user_id):
+        raise yp.YearBusy()
+        yield
+    monkeypatch.setattr(yp, "changing", full)
+    for verb, path, body in (
+            ("put", f"reviews/{row.id}/passages/n1", {"out": True}),
+            ("post", f"reviews/{row.id}/session", {"mode": "text"}),
+            ("post", "2026/start", {}), ("delete", "2026", {})):
+        answer = getattr(client, verb)(f"/api/year/{path}", json=body)
+        assert answer.status_code == 503
+        assert answer.get_json() == {"error": yp.BUSY, "code": "year_busy"}
+    # Reading the page needs no room.
+    assert client.get("/api/year/2026").get_json()["review"]["id"] == row.id
+
+
+def test_only_a_wait_that_ran_out_is_called_busy(app, ines):
+    from sqlalchemy.exc import OperationalError
+
+    def trouble(code):
+        cause = Exception("x")
+        cause.pgcode = code
+        return OperationalError("SELECT 1", {}, cause)
+    with pytest.raises(yp.YearBusy):
+        with yp.changing(ines.id):
+            raise trouble("55P03")
+    with pytest.raises(OperationalError):
+        with yp.changing(ines.id):
+            raise trouble("57P01")
+
+
+def test_a_run_that_waits_long_is_given_to_the_worker_again(
+        app, ines, client, queue, redis, monkeypatch):
+    now = datetime.utcnow()
+    row = run_of(ines, state="waiting", created_at=now)
+
+    def look():
+        page = client.get("/api/year/2026").get_json()
+        assert page["run"]["state"] == "waiting"
+        return len(queue)
+    assert look() == 0
+    row.created_at = now - yp.SENT_AGAIN_AFTER - timedelta(seconds=5)
+    _db.session.commit()
+    assert look() == 1 and queue == [row.id]
+    assert look() == 1
+    redis.advance(yp.SENT_AGAIN_AFTER.total_seconds() + 1)
+    assert look() == 2
+    # Sent twice, made once: whoever comes second finds it taken.
+    from backend.tasks import year as task
+    from backend.utils import run_locks
+    whole = run_locks.RunLock.acquire
+
+    def taken(lock):
+        run_locks.RunLock.acquire = whole
+        YearReview.query.filter_by(id=row.id).update({"state": "running"})
+        _db.session.commit()
+        return whole(lock)
+    monkeypatch.setattr(run_locks.RunLock, "acquire", taken)
+    model = Script(monkeypatch)
+    assert task.make(row.id) == "nothing to do"
+    assert model.requests == [] and fresh(row).state == "running"
