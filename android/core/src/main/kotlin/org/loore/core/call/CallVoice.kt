@@ -292,17 +292,21 @@ class CallVoiceDetector {
 }
 
 /**
- * Which frames are sent: from 0.4 s before the voice until 0.5 s after it, or
- * until the segment is closed. No silence is sent, and no frame twice.
+ * Which frames are sent: from 0.4 s before the voice began until 0.5 s after it,
+ * or until the segment is closed. No silence is sent, and no frame twice. A voice
+ * is known only a while after it began (a whisper more than a second), so that
+ * much more is kept.
  * [after] counts from the detector's "ended", 200 ms after the voice.
  */
 class CallGate<Frame>(private val before: Double = 400.0, private val after: Double = 300.0) {
     private val kept = ArrayDeque<Frame>()
     private var left = 0
+    private val longest = CallVoice.frames(before) + CallVoice.WHISPER_WITHIN
 
-    fun push(frame: Frame, voice: Boolean): List<Frame> {
+    /** [since]: how long ago the voice began, with the frame that made it known. */
+    fun push(frame: Frame, voice: Boolean, since: Double = 0.0): List<Frame> {
         if (voice) {
-            val all = kept.toList() + frame
+            val all = kept.takeLast(CallVoice.frames(before) + CallVoice.frames(since)) + frame
             kept.clear()
             left = CallVoice.frames(after)
             return all
@@ -312,7 +316,7 @@ class CallGate<Frame>(private val before: Double = 400.0, private val after: Dou
             return listOf(frame)
         }
         kept.addLast(frame)
-        if (kept.size > CallVoice.frames(before)) kept.removeFirst()
+        if (kept.size > longest) kept.removeFirst()
         return emptyList()
     }
 

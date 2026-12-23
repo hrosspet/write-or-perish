@@ -294,7 +294,7 @@ class CallConformanceTest {
         val gate = CallGate<Int>(options.double("before") ?: 400.0, options.double("after") ?: 300.0)
         item.getValue("steps").jsonArray.forEachIndexed { i, step ->
             if (step is JsonArray) {
-                val out = gate.push(i, step[0].jsonPrimitive.booleanOrNull == true).size
+                val out = gate.push(i, step[0].jsonPrimitive.booleanOrNull == true, step.getOrNull(2)?.jsonPrimitive?.double ?: 0.0).size
                 if (out != step[1].jsonPrimitive.int) return "gate step $i: $step, here $out"
             } else if (step.jsonPrimitive.content == "close") {
                 gate.close()
