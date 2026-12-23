@@ -1,0 +1,306 @@
+import Foundation
+#if canImport(Loore)
+@testable import Loore
+#endif
+
+/// Replays what the web's rules of a live call did (recorded by
+/// `frontend/src/call/conformance/recorder.js`, where the format is explained)
+/// against the app's port of them. Each function answers with what is
+/// different; nothing is different when the port is right.
+enum CallConformance {
+    typealias JSON = [String: Any]
+
+    static func json(_ data: Data) throws -> JSON {
+        try JSONSerialization.jsonObject(with: data) as? JSON ?? [:]
+    }
+
+    private static func isNull(_ value: Any?) -> Bool { value == nil || value is NSNull }
+    private static func text(_ value: Any?) -> String? { value as? String }
+    private static func int(_ value: Any?) -> Int? { (value as? NSNumber)?.intValue }
+    private static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+    private static func flag(_ value: Any?) -> Bool { (value as? NSNumber)?.boolValue ?? false }
+
+    // MARK: The engine
+
+    static func event(_ json: JSON) -> CallEvent? {
+        let reply = int(json["replyId"]) ?? -1
+        let key = text(json["key"]) ?? ""
+        switch text(json["type"]) {
+        case "sound": return .sound(since: number(json["since"]) ?? 0)
+        case "silence": return .silence(since: number(json["since"]) ?? 0)
+        case "words":
+            return .words(segment: int(json["segment"]) ?? -1, text: text(json["text"]) ?? "",
+                          final: flag(json["final"]), lost: flag(json["lost"]))
+        case "offline": return .offline
+        case "online": return .online
+        case "microphone": return .microphone(ok: flag(json["ok"]), blocked: text(json["blocked"]))
+        case "mute": return .mute
+        case "unmute": return .unmute
+        case "answered":
+            return .answered(key: key, entryId: int(json["entryId"]) ?? -1, replyId: int(json["replyId"]),
+                             text: text(json["text"]))
+        case "trouble": return .trouble(key: key)
+        case "taken": return .taken(key: key)
+        case "refused":
+            return .refused(key: key, message: text(json["message"]), ends: flag(json["ends"]),
+                            entryId: int(json["entryId"]))
+        case "text": return .text(replyId: reply, text: text(json["text"]) ?? "")
+        case "part":
+            return .part(replyId: reply, index: int(json["index"]) ?? -1, url: text(json["url"]) ?? "",
+                         seconds: number(json["seconds"]), text: text(json["text"]) ?? "")
+        case "listening": return .listening(replyId: reply)
+        case "done":
+            return .done(replyId: reply, text: text(json["text"]),
+                         speech: isNull(json["speech"]) || flag(json["speech"]))
+        case "failed": return .failed(replyId: reply, error: text(json["error"]))
+        case "sounding": return .sounding(replyId: reply)
+        case "heard": return .heard(replyId: reply, index: int(json["index"]) ?? -1)
+        case "end":
+            return .end(reason: text(json["reason"]).flatMap(CallEndReason.init) ?? .person,
+                        message: text(json["message"]))
+        case "leave": return .leave
+        case "tick": return .tick(dip: number(json["dip"]) ?? 0)
+        default: return nil
+        }
+    }
+
+    private static func plain(_ value: Any?) -> Any { value ?? NSNull() }
+
+    static func plain(_ command: CallCommand) -> JSON {
+        switch command {
+        case .again(let segment, let segments, let seconds):
+            return ["type": "again", "segment": segment, "segments": segments, "seconds": plain(seconds)]
+        case .commit(let segment): return ["type": "commit", "segment": segment]
+        case .turn(let t):
+            return ["type": "turn", "key": t.key, "text": t.text, "parentId": plain(t.parentId),
+                    "replaces": plain(t.replaces), "silent": t.silent, "segments": t.segments,
+                    "missing": t.missing, "pausedAt": t.pausedAt]
+        case .follow(let id): return ["type": "follow", "replyId": id]
+        case .unfollow(let id): return ["type": "unfollow", "replyId": id]
+        case .load(let id, let index, let url, let seconds):
+            return ["type": "load", "replyId": id, "index": index, "url": url, "seconds": plain(seconds)]
+        case .begin(let id): return ["type": "begin", "replyId": id]
+        case .quieter: return ["type": "quieter"]
+        case .louder: return ["type": "louder"]
+        case .silence: return ["type": "silence"]
+        case .stop(let id, let heard): return ["type": "stop", "replyId": id, "heard": heard]
+        case .recording(let id, let segments):
+            return ["type": "recording", "entryId": id, "segments": segments]
+        case .lessSensitive: return ["type": "lessSensitive"]
+        case .asSensitive: return ["type": "asSensitive"]
+        case .finish(let f):
+            return ["type": "finish", "reason": f.reason.rawValue, "message": plain(f.message),
+                    "text": plain(f.text), "parentId": plain(f.parentId), "segments": f.segments,
+                    "missing": f.missing, "after": plain(f.after), "unsaved": plain(f.unsaved)]
+        }
+    }
+
+    static func plain(_ view: CallPicture) -> JSON {
+        ["state": view.state.rawValue, "muted": view.muted, "blocked": plain(view.blocked),
+         "words": plain(view.words), "loore": plain(view.loore), "note": plain(view.note),
+         "over": view.over.map { ["reason": $0.reason.rawValue, "message": plain($0.message)] as Any } ?? NSNull(),
+         "node": plain(view.node)]
+    }
+
+    private static func isSame(_ a: Any, _ b: Any) -> Bool { (a as? NSObject)?.isEqual(b) ?? false }
+
+    /// The first difference in each call.
+    static func engine(_ calls: [JSON]) -> [String] {
+        calls.compactMap { call -> String? in
+            var time = number(call["at"]) ?? 0
+            var place: CallPosition?
+            let engine = CallEngine(clock: { time }, position: { place },
+                                    keyPrefix: text(call["keyPrefix"]) ?? "", parentId: int(call["parentId"]))
+            for (i, step) in (call["steps"] as? [Any] ?? []).enumerated() {
+                func differs(_ expected: Any, _ got: Any) -> String {
+                    "\(text(call["name"]) ?? "")\n  step \(i), at \(time): \(step)\n  the web: \(expected)\n  here: \(got)"
+                }
+                if let ms = number(step) {
+                    time += ms
+                    let commands = engine.handle(.tick()).map(plain)
+                    if !commands.isEmpty { return differs("nothing", commands) }
+                    continue
+                }
+                let parts = step as? [Any] ?? []
+                if parts.first as? String == "unheard" {
+                    if engine.hasUnheard != flag(parts[1]) { return differs(parts[1], engine.hasUnheard) }
+                    continue
+                }
+                place = (parts[parts.first is String ? 1 : 2] as? JSON).map {
+                    CallPosition(part: int($0["part"]) ?? 0, share: number($0["share"]) ?? 0)
+                }
+                if parts.first as? String == "view" {
+                    let view = plain(engine.view())
+                    if !isSame(view, parts[2]) { return differs(parts[2], view) }
+                    continue
+                }
+                time += number(parts[0]) ?? 0
+                guard let event = event(parts[1] as? JSON ?? [:]) else { continue }
+                let commands = engine.handle(event).map(plain)
+                let expected = parts.count > 3 ? parts[3] : [JSON]()
+                if !isSame(commands, expected) { return differs(expected, commands) }
+            }
+            return nil
+        }
+    }
+
+    static func rules(_ web: JSON) -> [String] {
+        let here: [String: Double] = [
+            "PAUSE_MS": CallRules.pause, "LONG_PAUSE_MS": CallRules.longPause,
+            "MAX_DROPPED": Double(CallRules.maxDropped), "SILENT_MS": CallRules.silent,
+            "NOBODY_SPOKE_MS": CallRules.nobodySpoke, "SENTENCE_PAUSE_MS": CallRules.sentencePause,
+            "COMMIT_MS": CallRules.commit, "LAST_WORD_MS": CallRules.lastWord,
+            "SENTENCE_END_MS": CallRules.sentenceEnd, "AGAIN_MS": CallRules.again,
+            "AROUND_MS": CallRules.around, "AGAIN_FOR_NOTHING": Double(CallRules.againForNothing),
+            "LAST_WORDS_MS": CallRules.lastWords, "OFFLINE_MS": CallRules.offline,
+            "NO_WORD_MS": CallRules.noWord, "NOISE_MS": CallRules.noise,
+            "HESITATION_MS": CallRules.hesitation, "SAME_MOMENT_MS": CallRules.sameMoment,
+            "ANSWER_MS": CallRules.answer, "KEEP_MS": CallRules.keep,
+            "UNHEARD_SPEECH_MS": CallRules.unheardSpeech, "STOPPED_BY_VOICE_MS": CallRules.stoppedByVoice,
+            "WRONG_STOPS": Double(CallRules.wrongStops), "NO_ECHO_MS": CallRules.noEcho,
+            "ENDING_MS": CallRules.ending, "WORDLESS": Double(CallRules.wordless),
+            "SENSITIVE_AGAIN_MS": CallRules.sensitiveAgain, "UNHEARD_SOUND_MS": CallRules.unheardSound,
+            "ECHO_BEGINS_MS": CallRules.echoBegins, "ECHO_LASTS_MS": CallRules.echoLasts,
+            "BACK_MS": CallRules.back, "RECONNECTING_AFTER_MS": CallRules.reconnectingAfter,
+            "SAID_BEFORE": Double(CallRules.saidBefore), "SAID_AFTER": Double(CallRules.saidAfter),
+        ]
+        return compare(web, here)
+    }
+
+    private static func compare(_ web: JSON, _ here: [String: Double]) -> [String] {
+        Set(web.keys).union(here.keys).sorted().compactMap { name in
+            let (theirs, ours) = (number(web[name]), here[name])
+            return theirs == ours ? nil
+                : "\(name): the web \(theirs.map { "\($0)" } ?? "none"), here \(ours.map { "\($0)" } ?? "none")"
+        }
+    }
+
+    // MARK: The words
+
+    /// How many answers were compared, and which are different.
+    static func words(_ functions: JSON) -> (compared: Int, different: [String]) {
+        var compared = 0
+        var different: [String] = []
+        for (name, list) in functions {
+            for item in list as? [[Any]] ?? [] {
+                let args = item[0] as? [Any] ?? []
+                func string(_ i: Int) -> String { i < args.count ? text(args[i]) ?? "" : "" }
+                let final = args.count > 1 && !isNull(args[args.count - 1]) ? flag(args[args.count - 1]) : true
+                let got: Any
+                switch name {
+                case "wordsOf": got = CallWords.words(string(0))
+                case "hasWords": got = CallWords.hasWords(string(0))
+                case "onlyHesitation": got = CallWords.onlyHesitation(string(0))
+                case "endsSentence": got = CallWords.endsSentence(string(0))
+                case "letsLooreGoOn": got = CallWords.letsLooreGoOn(string(0), final: final)
+                case "isEcho":
+                    got = CallWords.isEcho(string(0), string(1), final: args.count > 2 ? flag(args[2]) : true)
+                case "withoutEcho": got = CallWords.withoutEcho(string(0), string(1))
+                case "heardAgain":
+                    let options = args.count > 2 ? args[2] as? JSON ?? [:] : [:]
+                    got = CallWords.heardAgain(
+                        args[0] as? [String] ?? [], string(1),
+                        final: isNull(options["final"]) || flag(options["final"]),
+                        skip: number(options["skip"]) ?? 0,
+                        inside: isNull(options["inside"]) ? nil : flag(options["inside"]))
+                case "sentenceAt": got = CallWords.sentence(of: string(0), at: int(args[1]) ?? 0)
+                case "tailOf": got = CallWords.tail(of: string(0), length: int(args[1]) ?? 0)
+                case "placesOf":
+                    got = CallWords.places(of: parts(args[1]).compactMap { $0 }, in: string(0))
+                        .map { ["start": $0.start, "end": $0.end] }
+                case "charactersHeard":
+                    let at = args.count > 2 ? args[2] as? JSON : nil
+                    got = CallWords.charactersHeard(string(0), parts(args[1]), at.map {
+                        CallPosition(part: int($0["part"]) ?? 0, share: number($0["share"]) ?? 0)
+                    })
+                default:
+                    different.append("\(name) is not ported")
+                    continue
+                }
+                compared += 1
+                if !isSame(got, item[1]) {
+                    different.append("\(name)(\(args))\n  the web: \(item[1])\n  here: \(got)")
+                }
+            }
+        }
+        return (compared, different)
+    }
+
+    private static func parts(_ value: Any) -> [String?] {
+        (value as? [Any] ?? []).map { ($0 as? JSON).map { text($0["text"]) ?? "" } }
+    }
+
+    // MARK: The voice
+
+    static func voice(_ web: JSON) -> [String] {
+        let here: [String: Double] = [
+            "ABOVE_ROOM": CallVoice.aboveRoom, "STILL_ABOVE": CallVoice.stillAbove, "RISE": CallVoice.rise,
+            "RISE_MS": CallVoice.riseMs, "FAINTEST": CallVoice.faintest,
+            "BEGIN_FRAMES": Double(CallVoice.beginFrames), "END_MS": CallVoice.endMs,
+            "OVER_LOORE": CallVoice.overLoore, "OVER_LOORE_STEP": CallVoice.overLooreStep,
+            "OVER_LOORE_MOST": CallVoice.overLooreMost, "STEADY_MS": CallVoice.steadyMs,
+            "STEADY": CallVoice.steady, "WINDOW_MS": CallVoice.windowMs, "LEARN_UP": CallVoice.learnUp,
+        ]
+        return compare(web["voice"] as? JSON ?? [:], here)
+            + detectors(web["detectors"] as? [JSON] ?? [])
+            + gates(web["gates"] as? [JSON] ?? [])
+            + levels(web["levels"] as? [[[Any]]] ?? [])
+    }
+
+    private static func detectors(_ list: [JSON]) -> [String] {
+        list.compactMap { item in
+            let detector = CallVoiceDetector()
+            for (i, step) in (item["steps"] as? [Any] ?? []).enumerated() {
+                func differs(_ got: Any) -> String { "\(text(item["name"]) ?? "") step \(i): \(step), here \(got)" }
+                if let level = number(step) {
+                    if let change = detector.push(level) { return differs(change) }
+                } else if let change = step as? [Any] {
+                    let got = detector.push(number(change[0]) ?? 0)
+                    if got != .init(voice: flag(change[1]), since: number(change[2]) ?? 0) {
+                        return differs(got as Any)
+                    }
+                } else if let asked = step as? JSON {
+                    if let dip = number(asked["dip"]), dip != detector.dip { return differs(detector.dip) }
+                    if let room = number(asked["room"]), abs(room - (detector.room ?? 0)) > 1e-4 {
+                        return differs(detector.room as Any)
+                    }
+                } else {
+                    switch step as? String {
+                    case "loore": detector.loore(true)
+                    case "alone": detector.loore(false)
+                    case "less": detector.lessSensitive()
+                    case "as": detector.asSensitive()
+                    case "reset": detector.reset()
+                    default: return differs("unknown")
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func gates(_ list: [JSON]) -> [String] {
+        list.compactMap { item in
+            let options = item["options"] as? JSON ?? [:]
+            var gate = CallGate<Int>(before: number(options["before"]) ?? 400, after: number(options["after"]) ?? 300)
+            for (i, step) in (item["steps"] as? [Any] ?? []).enumerated() {
+                if let pushed = step as? [Any] {
+                    let out = gate.push(i, flag(pushed[0])).count
+                    if out != int(pushed[1]) { return "gate step \(i): \(step), here \(out)" }
+                } else if step as? String == "close" { gate.close() } else { gate.reset() }
+            }
+            return nil
+        }
+    }
+
+    private static func levels(_ list: [[[Any]]]) -> [String] {
+        list.flatMap { frames -> [String] in
+            var meter = CallLevelMeter()
+            return frames.compactMap { frame in
+                let got = meter.level((frame[0] as? [NSNumber] ?? []).map(\.int16Value))
+                let expected = number(frame[1]) ?? 0
+                return abs(got - expected) > 1e-4 ? "level: the web \(expected), here \(got)" : nil
+            }
+        }
+    }
+}

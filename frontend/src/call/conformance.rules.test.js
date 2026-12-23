@@ -18,6 +18,7 @@ jest.mock('./voice', () => (
 describe('the rules', () => { require('./engine.test'); });
 describe('the words', () => { require('./words.test'); });
 describe('the voice', () => { require('./voice.test'); });
+describe('and more', () => { require('./conformance/more'); });
 
 test('the phone apps have a recording of what the rules do', () => {
   keepRecording('rules.json', {

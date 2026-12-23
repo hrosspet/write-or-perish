@@ -22,7 +22,16 @@
 [["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}],{"part":0,"share":1}],17],
 [["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}],{"part":1,"share":0.5}],35],
 [["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}],{"part":1,"share":1}],57],
-[["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}],{"part":5,"share":0}],57]
+[["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}],{"part":5,"share":0}],57],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],null],0],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0}],0],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.1}],6],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.2}],23],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.35}],46],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.5}],63],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.65}],85],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":0.8}],106],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}],{"part":0,"share":1}],133]
 ],
 "endsSentence": [
 [["I had a free evening."],true],
@@ -88,7 +97,10 @@
 [["I see"],false],
 [["and then..."],false],
 [["and then…"],false],
-[["well,"],false]
+[["well,"],false],
+[["I had a free"],false],
+[["I cleaned the kitchen instead of writing."],true],
+[["I had a free evening and cleaned"],false]
 ],
 "hasWords": [
 [["I had a free"],true],
@@ -204,7 +216,10 @@
 [["And I"],true],
 [["That"],true],
 [[" … "],false],
-[[null],false]
+[[null],false],
+[["I cleaned the kitchen instead of writing."],true],
+[["Kitchens are good for that. A letter never"],true],
+[["I had a free evening and cleaned"],true]
 ],
 "heardAgain": [
 [[[""],"I had a free evening."],["","I had a free evening."]],
@@ -500,7 +515,8 @@
 [["my brother is ill","A free evening, and the kitchen got it instead of your brother.",true],false],
 [["it was not the kitchen at all","A free evening, and the kitchen got it instead of your brother.",true],false],
 [["","A free evening, and the kitchen got it instead of your brother.",true],false],
-[["hello",""],false]
+[["hello",""],false],
+[["Kitchens are good for that. A letter never","A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",true],true]
 ],
 "letsLooreGoOn": [
 [["The water was so low. Wait a moment.",true],false],
@@ -622,7 +638,9 @@
 [["And I"],false],
 [["Um, hmm."],true],
 [["Um, mhm."],false],
-[["Um, so"],false]
+[["Um, so"],false],
+[["I cleaned the kitchen instead of writing."],false],
+[["I had a free evening and cleaned"],false]
 ],
 "placesOf": [
 [["You meant to write.",[{"url":"/p0","seconds":3,"text":"You meant to write."}]],[{"start":0,"end":19}]],
@@ -634,7 +652,8 @@
 [["Do you want to call him, or to write to him?",[{"url":"/p0","seconds":3,"text":"Do you want to call him, or to write to him?"}]],[{"start":0,"end":44}]],
 [["",[{"url":"/p0","seconds":1,"text":"One."},{"url":"/p1","seconds":1,"text":"Two."}]],[{"start":0,"end":4},{"start":4,"end":8}]],
 [["**A free evening.** The kitchen got it. And your brother?",[{"text":"A free evening."},{"text":"The kitchen got it. And your brother?"}]],[{"start":2,"end":17},{"start":20,"end":57}]],
-[["One. Then *really* go to the [shop](https://x.y) today. End.",[{"text":"One."},{"text":"Then really go to the shop today."},{"text":"End."}]],[{"start":0,"end":4},{"start":5,"end":38},{"start":56,"end":60}]]
+[["One. Then *really* go to the [shop](https://x.y) today. End.",[{"text":"One."},{"text":"Then really go to the shop today."},{"text":"End."}]],[{"start":0,"end":4},{"start":5,"end":38},{"start":56,"end":60}]],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",[{"url":"/p0","seconds":9,"text":"A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."}]],[{"start":0,"end":133}]]
 ],
 "sentenceAt": [
 [["You meant to write.",0],"You meant to write."],
@@ -656,7 +675,12 @@
 [["It took 3.5 hours. Really? \"Yes.\"\n\nThen we left",28],"\"Yes.\""],
 [["It took 3.5 hours. Really? \"Yes.\"\n\nThen we left",40],"Then we left"],
 [["It took 3.5 hours. Really? \"Yes.\"\n\nThen we left",4000],"Then we left"],
-[["Done.",5],"Done."]
+[["Done.",5],"Done."],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",6],"A free evening, and the kitchen got it instead of your brother."],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",23],"A free evening, and the kitchen got it instead of your brother."],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",46],"A free evening, and the kitchen got it instead of your brother."],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",85],"Kitchens are good for that."],
+[["A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done.",106],"A letter never tells you when it is done."]
 ],
 "tailOf": [
 [["one two",20],"one two"],
@@ -712,7 +736,9 @@
 [["The kitchen got it. No, listen: I wrote!","A free evening, and the kitchen got it instead of your brother."],"No, listen: I wrote!"],
 [["Your brother","A free evening, and the kitchen got it instead of your brother."],""],
 [["The letter is done","A free evening, and the kitchen got it instead of your brother."],"The letter is done"],
-[["No, the kitchen got it","A free evening, and the kitchen got it instead of your brother."],"No, the kitchen got it"]
+[["No, the kitchen got it","A free evening, and the kitchen got it instead of your brother."],"No, the kitchen got it"],
+[["","A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."],""],
+[["Kitchens are good for that. A letter never","A free evening, and the kitchen got it instead of your brother. Kitchens are good for that. A letter never tells you when it is done."],""]
 ],
 "wordsOf": [
 [[""],[]],
@@ -852,6 +878,8 @@
 [["Jasně, přesně"],["jasně","přesně"]],
 [["水很低 OK"],["水","很","低","ok"]],
 [["Uh-huh, d'accord"],["uhhuh","daccord"]],
-[["हिन्दी में"],["हिन्दी","में"]]
+[["हिन्दी में"],["हिन्दी","में"]],
+[["I cleaned the kitchen instead of writing."],["i","cleaned","the","kitchen","instead","of","writing"]],
+[["I had a free evening and cleaned"],["i","had","a","free","evening","and","cleaned"]]
 ]
 }

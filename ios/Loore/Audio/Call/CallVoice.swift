@@ -1,0 +1,195 @@
+import Foundation
+
+/// Whether the person is speaking, from the microphone's sound alone: the
+/// web's `call/voice.js`. The level of each 20 ms frame (in the band of a
+/// voice) is compared with the room's own level, which is learned all the time.
+enum CallVoice {
+    static let rate = 24000
+    static let frameMs = 20.0
+    static let frame = rate * 20 / 1000
+
+    // INTRODUCED HEURISTICS (the web's; levels in dB).
+    static let aboveRoom = 9.0 // a voice begins this far above the room
+    static let stillAbove = 5.0 // and lasts while it is this far above it
+    static let rise = 6.0 // it rises this much within riseMs; a car coming near doesn't
+    static let riseMs = 300.0
+    static let faintest = -62.0 // below this nothing counts
+    static let beginFrames = 4 // of the last five
+    static let endMs = 200.0 // quiet this long: it has ended
+    /// Loore's own voice reaches the microphone in spite of the echo
+    /// cancellation: while it speaks the person has to be louder.
+    static let overLoore = 6.0
+    static let overLooreStep = 5.0 // more, each time its voice was taken for theirs
+    static let overLooreMost = 21.0
+    /// A level that stays the same is a machine, not a voice.
+    static let steadyMs = 1200.0
+    static let steady = 4.0
+    static let windowMs = 3000.0
+    static let learnUp = 12.0 // per second
+    /// The lowest of a noise lies a little below its middle.
+    static let lowest = 2.0
+
+    static func frames(_ ms: Double) -> Int { Int((ms / frameMs).rounded()) }
+}
+
+/// The level of a frame of 16-bit samples between 200 and 3800 Hz, in dB of
+/// full scale (0 = as loud as it gets, silence about -90).
+struct CallLevelMeter {
+    /// A second-order filter (RBJ's formulas), Q 0.707.
+    private struct Filter {
+        let edge: Double, middle: Double, twoCos: Double, back: Double, a0: Double
+        var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+
+        init(above: Bool, frequency: Double) {
+            let w = 2 * Double.pi * frequency / Double(CallVoice.rate)
+            let alpha = sin(w) / (2 * 0.5.squareRoot())
+            let c = cos(w)
+            a0 = 1 + alpha
+            edge = above ? (1 + c) / 2 : (1 - c) / 2
+            middle = above ? -(1 + c) : 1 - c
+            twoCos = 2 * c
+            back = 1 - alpha
+        }
+
+        mutating func next(_ x: Double) -> Double {
+            let y = (edge * x + middle * x1 + edge * x2 + twoCos * y1 - back * y2) / a0
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            return y
+        }
+    }
+
+    private var above = Filter(above: true, frequency: 200)
+    private var below = Filter(above: false, frequency: 3800)
+
+    mutating func level(_ samples: [Int16]) -> Double {
+        var sum = 0.0
+        for sample in samples {
+            let y = below.next(above.next(Double(sample) / 32768))
+            sum += y * y
+        }
+        return 10 * log10(sum / Double(max(1, samples.count)) + 1e-9)
+    }
+}
+
+final class CallVoiceDetector {
+    struct Change: Equatable {
+        var voice: Bool
+        /// How long ago it began or ended, in ms.
+        var since: Double
+    }
+
+    private(set) var room: Double?
+    private(set) var voice = false
+    private var recent: [Double] = [] // the levels of the last windowMs, smoothed
+    private var raw: [Double] = []
+    private var above: [Bool] = []
+    private var quiet = 0
+    private var isLoore = false
+    private var extra = 0.0
+
+    private func learn(_ level: Double) {
+        guard let room else {
+            room = min(-45, max(-75, level))
+            return
+        }
+        let goal = (recent.min() ?? level) + CallVoice.lowest
+        if goal < room {
+            self.room = room + (goal - room) * 0.2
+        } else {
+            self.room = room + min(goal - room, CallVoice.learnUp * CallVoice.frameMs / 1000)
+        }
+    }
+
+    /// The same level for more than a second, well above the room.
+    private var isSteady: Bool {
+        let count = CallVoice.frames(CallVoice.steadyMs)
+        let levels = recent.suffix(count)
+        guard levels.count == count, let most = levels.max(), let least = levels.min() else { return false }
+        return most - least < CallVoice.steady
+    }
+
+    /// One frame's level. Answers nil, or that the voice began or ended.
+    func push(_ level: Double) -> Change? {
+        raw = Array((raw + [level]).suffix(3))
+        let smooth = raw.reduce(0, +) / Double(raw.count)
+        recent.append(smooth)
+        if recent.count > CallVoice.frames(CallVoice.windowMs) { recent.removeFirst() }
+        learn(smooth)
+        let room = room ?? smooth
+        let more = isLoore ? CallVoice.overLoore + extra : 0
+
+        if !voice {
+            let least = recent.suffix(CallVoice.frames(CallVoice.riseMs)).min() ?? smooth
+            let risen = smooth - least >= CallVoice.rise
+            let loud = smooth > room + CallVoice.aboveRoom + more && smooth > CallVoice.faintest
+            above = Array((above + [loud && (risen || above.contains(true))]).suffix(5))
+            guard above.filter({ $0 }).count >= CallVoice.beginFrames else { return nil }
+            voice = true
+            quiet = 0
+            return Change(voice: true, since: Double(CallVoice.beginFrames + 1) * CallVoice.frameMs)
+        }
+        if isSteady {
+            self.room = smooth
+            voice = false
+            above = []
+            return Change(voice: false, since: CallVoice.steadyMs)
+        }
+        quiet = smooth < room + CallVoice.stillAbove + more ? quiet + 1 : 0
+        guard quiet >= CallVoice.frames(CallVoice.endMs) else { return nil }
+        voice = false
+        above = []
+        return Change(voice: false, since: CallVoice.endMs)
+    }
+
+    /// Loore's voice is heard in the room now.
+    func loore(_ on: Bool) { isLoore = on }
+    func lessSensitive() { extra = min(CallVoice.overLooreMost, extra + CallVoice.overLooreStep) }
+    func asSensitive() { extra = 0 }
+
+    /// Muted: what comes after has nothing to do with what was before. The room
+    /// stays as it was learned, and it counts as quiet until now.
+    func reset() {
+        voice = false
+        above = []
+        raw = []
+        quiet = 0
+        recent = room.map { [$0 - CallVoice.lowest] } ?? []
+    }
+
+    /// For how long (ms) it has been quiet though the voice has not ended yet.
+    var dip: Double { voice ? Double(quiet) * CallVoice.frameMs : 0 }
+}
+
+/// Which frames are sent: from 0.4 s before the voice until 0.5 s after it, or
+/// until the segment is closed. No silence is sent, and no frame twice.
+struct CallGate<Frame> {
+    let before: Double
+    /// Counts from the detector's "ended", 200 ms after the voice.
+    let after: Double
+    private var kept: [Frame] = []
+    private var left = 0
+
+    init(before: Double = 400, after: Double = 300) {
+        self.before = before
+        self.after = after
+    }
+
+    mutating func push(_ frame: Frame, _ voice: Bool) -> [Frame] {
+        if voice {
+            let all = kept + [frame]
+            kept = []
+            left = CallVoice.frames(after)
+            return all
+        }
+        if left > 0 {
+            left -= 1
+            return [frame]
+        }
+        kept.append(frame)
+        if kept.count > CallVoice.frames(before) { kept.removeFirst() }
+        return []
+    }
+
+    mutating func close() { left = 0 }
+    mutating func reset() { left = 0; kept = [] }
+}
