@@ -492,7 +492,10 @@ def test_a_full_rebuild_merges_the_users_version_at_its_date(app, monkeypatch):
     import backend.tasks.exports as exports
     user = _user("archive", profile_needs_full_regen=True)
     _tip, integration = _finished_chain(user)
-    edit = _edit(user, integration, "### SURFACE MAP\nMY CORRECTION")
+    # Not "now": the rebuilt versions are, and the base is the newest one, so
+    # a clock set back between the two would make the edit the newest.
+    edit = _edit(user, integration, "### SURFACE MAP\nMY CORRECTION",
+                 created_at=MAY + timedelta(days=1))
     _writing(user)
     monkeypatch.setattr(exports, "should_continue_chain",
                         lambda user, profile: True)
