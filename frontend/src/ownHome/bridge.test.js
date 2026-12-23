@@ -6,7 +6,8 @@ jest.mock('../api', () => ({ __esModule: true, default: { get: jest.fn() } }));
 
 const ENTRY = 'The weir hums at night when the gate is down, and nobody but me has written that anywhere.';
 const card = (id, day, more = {}) => ({
-  id, created_at: `2027-01-0${day}T10:00:00Z`, preview: `Entry ${id}`, node_type: 'user', ...more,
+  id, thread_root_id: id, created_at: `2027-01-0${day}T10:00:00Z`, preview: `Entry ${id}`, node_type: 'user',
+  username: 'ines', ...more,
 });
 const deeds = () => Object.fromEntries(
   ['record', 'write', 'open', 'play', 'go'].map((name) => [name, jest.fn(async () => {})]));
@@ -15,7 +16,7 @@ const bridge = (more = {}) => {
   const does = deeds();
   const saveMemory = jest.fn(async () => {});
   const answer = createBridge({
-    reads: ['intentions', 'entries', 'texts', 'todo'], memory: null, saveMemory, deeds: does, ...more,
+    me: 'ines', reads: ['intentions', 'entries', 'texts', 'todo'], memory: null, saveMemory, deeds: does, ...more,
   });
   return { answer, does, saveMemory };
 };
@@ -42,6 +43,24 @@ test('the newest entries come first, without what Loore said', async () => {
   const said = await answer('entries', { count: 2 });
   expect(said.ok).toBe(true);
   expect(said.value.map((e) => [e.id, e.voice])).toEqual([[3, true], [2, false]]);
+});
+
+test('what was said in Voice or Text mode is among the last entries, an empty session is not', async () => {
+  // The Log's card of a session carries the prompt's key also when it shows the entry under it.
+  api.get.mockResolvedValue({ data: { nodes: [
+    card(12, 5, { prompt_key: 'voice', thread_root_id: 11 }),
+    card(13, 6, { prompt_key: 'textmode', thread_root_id: 13 }),
+  ], next_cursor: null } });
+  const { answer } = bridge();
+  expect((await answer('entries', {})).value.map((e) => e.id)).toEqual([12]);
+});
+
+test("somebody else's reply under a deleted entry is not among the person's own", async () => {
+  api.get.mockResolvedValue({ data: { nodes: [
+    card(21, 6, { username: 'emil', thread_root_id: 20 }), card(22, 5),
+  ], next_cursor: null } });
+  const { answer } = bridge();
+  expect((await answer('entries', {})).value.map((e) => e.id)).toEqual([22]);
 });
 
 test.each([
@@ -92,7 +111,9 @@ test('what the page was given to read is not kept; what the person typed is', as
   const { answer, saveMemory } = bridge({ onNotKept });
   await answer('entries', {});
   await answer('entry', { id: 3 });
-  expect((await answer('remember', { value: JSON.stringify({ a: { b: `x ${ENTRY.toUpperCase()}` } }) })).ok).toBe(false);
+  const not = await answer('remember', { value: JSON.stringify({ a: { b: `x ${ENTRY.toUpperCase()}` } }) });
+  // Loore says it in its own words: no error of the page's (frame.js).
+  expect(not).toMatchObject({ ok: false, told: true });
   expect(onNotKept).toHaveBeenCalledTimes(1);
   expect(saveMemory).not.toHaveBeenCalled();
   expect((await answer('remember', { value: JSON.stringify({ line: ENTRY }) }, [ENTRY])).ok).toBe(true);
@@ -117,12 +138,33 @@ test('a page that reads without end is answered 60 times a minute', async () => 
   expect((await answer('intentions')).ok).toBe(true);
 });
 
-test("the server's own error never reaches the page", async () => {
-  api.get.mockRejectedValue(new Error('at https://loore.example/api: secret'));
-  const onReadFailed = jest.fn();
-  const { answer } = bridge({ onReadFailed });
-  expect(await answer('entries', {})).toEqual({ ok: false, why: 'Loore could not read this just now.' });
-  expect(onReadFailed).toHaveBeenCalledWith('entries');
+test("a request that fails is told by Loore, and the server's own error never reaches the page", async () => {
+  const onFailed = jest.fn();
+  const no = jest.fn(async () => { throw new Error('at https://loore.example/api: secret'); });
+  const { answer } = bridge({ onFailed, saveMemory: no, deeds: { ...deeds(), play: no } });
+  await answer('entries', {});
+  api.get.mockImplementation(no);
+  expect(await answer('todo', {})).toEqual({ ok: false, why: 'Loore could not do this just now.', told: true });
+  expect(await answer('play', { id: 3 })).toEqual({ ok: false, why: 'Loore could not do this just now.', told: true });
+  expect(await answer('remember', { value: '{"a":1}' })).toEqual({ ok: false, why: 'Loore could not do this just now.', told: true });
+  expect(onFailed.mock.calls).toEqual([['todo'], ['play'], ['remember']]);
+  // A wrong request is the page's own mistake, and Loore says nothing.
+  expect((await answer('open', { id: 99 })).told).toBeUndefined();
+  expect(onFailed).toHaveBeenCalledTimes(3);
+});
+
+test('values set one after the other are saved in that order, and the last one stays', async () => {
+  const saved = [];
+  const waiting = [];
+  const { answer } = bridge({ saveMemory: (value) => new Promise((yes) => { waiting.push(() => { saved.push(value.r); yes(); }); }) });
+  const all = [50, 51, 52].map((r) => answer('remember', { value: JSON.stringify({ r }) }));
+  await Promise.resolve();
+  expect(waiting).toHaveLength(1); // one at a time
+  // What the page set is there for it at once.
+  expect((await answer('recall')).value).toEqual({ r: 52 });
+  while (saved.length < 2) { waiting.splice(0).forEach((yes) => yes()); await new Promise((yes) => { setTimeout(yes, 0); }); } // eslint-disable-line no-await-in-loop
+  expect(saved).toEqual([50, 52]);
+  expect((await Promise.all(all)).every((said) => said.ok)).toBe(true);
 });
 
 test('intentions and the to-do list in the words of a page', () => {

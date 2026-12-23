@@ -8,42 +8,69 @@ import {
 const OPENING_MS = 15000;
 const MAX_HEIGHT = 40000;
 
+// Somebody can see it: the browser tab is in front, and Loore doesn't hide
+// it (on a narrow screen one of two pages is shown).
+const onScreen = (box) => !document.hidden && !!box && box.getClientRects().length > 0;
+
 /**
  * The frame a person's Home page runs in (docs/OWN-HOME.md, "The frame").
  *
  * *page*: {css, js}. *answer*: the bridge (bridge.js): (name, args, typed)
  * => {ok, value|why}. *onStopped(kind, line)*: the page no longer runs;
- * the caller takes the frame away. *onSeen*: it has drawn something.
+ * the caller takes the frame away. *onOpen*: it begins to open. *onSeen*: it
+ * has drawn something.
  * *onSlip(line)*: something the person pressed ended in an error, the page
  * still stands.
+ *
+ * A page is opened when it is on the screen. What happens to it while
+ * nobody sees it (another browser tab, the other of two pages on a phone)
+ * decides nothing and is not reported: it is opened again when somebody
+ * comes back to it. Otherwise a good page could be called broken, and sent
+ * for a repair that costs, behind the person's back.
  */
 export default function OwnHomeFrame({
-  page, answer, onStopped, onSeen = () => {}, onSlip = () => {}, title,
+  page, answer, onStopped, onOpen = () => {}, onSeen = () => {},
+  onSlip = () => {}, title,
 }) {
   const { theme } = useTheme();
+  const boxRef = useRef(null);
   const frameRef = useRef(null);
   const portRef = useRef(null);
   const loadsRef = useRef(0);
   const [doc, setDoc] = useState(null);
   const [height, setHeight] = useState(0);
   const latest = useRef({});
-  latest.current = { answer, onStopped, onSeen, onSlip, theme, page };
+  latest.current = {
+    answer, onStopped, onOpen, onSeen, onSlip, theme, page,
+  };
   const overRef = useRef(false);
+  const waitsRef = useRef(false); // until it is on the screen
+  const [opening, setOpening] = useState(0);
 
   const stop = (kind, line = 0) => {
     if (overRef.current) return;
     overRef.current = true;
     portRef.current?.close();
     setDoc(null);
+    // A page that tried to lead the frame elsewhere is not opened again.
+    if (kind !== 'left' && !onScreen(boxRef.current)) {
+      waitsRef.current = true;
+      return;
+    }
     latest.current.onStopped(kind, line);
   };
   const stopRef = useRef(stop);
   stopRef.current = stop;
 
   useEffect(() => {
+    if (!onScreen(boxRef.current)) {
+      waitsRef.current = true;
+      return undefined;
+    }
     let here = true;
     overRef.current = false;
     loadsRef.current = 0;
+    latest.current.onOpen();
     const timer = setTimeout(() => {
       if (here && !portRef.current?.ready) stopRef.current('load');
     }, OPENING_MS);
@@ -56,6 +83,21 @@ export default function OwnHomeFrame({
       clearTimeout(timer);
       portRef.current?.close();
       portRef.current = null;
+    };
+  }, [opening]);
+
+  useEffect(() => {
+    const look = () => {
+      if (!waitsRef.current || !onScreen(boxRef.current)) return;
+      waitsRef.current = false;
+      setOpening((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', look);
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(look);
+    sizes?.observe(boxRef.current);
+    return () => {
+      document.removeEventListener('visibilitychange', look);
+      sizes?.disconnect();
     };
   }, []);
 
@@ -114,18 +156,21 @@ export default function OwnHomeFrame({
     frameRef.current.contentWindow.postMessage('port', '*', [channel.port2]);
   };
 
-  if (!doc) return null;
   return (
-    <iframe
-      ref={frameRef}
-      title={title}
-      className="own-home-frame"
-      sandbox={SANDBOX}
-      srcDoc={doc}
-      referrerPolicy="no-referrer"
-      scrolling="no"
-      onLoad={loaded}
-      style={{ height: `${height}px` }}
-    />
+    <div ref={boxRef}>
+      {doc && (
+        <iframe
+          ref={frameRef}
+          title={title}
+          className="own-home-frame"
+          sandbox={SANDBOX}
+          srcDoc={doc}
+          referrerPolicy="no-referrer"
+          scrolling="no"
+          onLoad={loaded}
+          style={{ height: `${height}px` }}
+        />
+      )}
+    </div>
   );
 }

@@ -15,13 +15,17 @@ import {
 import OwnHomeFrame from './OwnHomeFrame';
 import { playRecording } from './play';
 import {
-  doesNotRunLine, failureLine, NOT_KEPT, QUESTION_NOT_PASSED, readsLine,
-  REPAIRABLE, SLIP, stoppedLine, wouldLine,
+  couldNotLine, doesNotRunLine, failureLine, NOT_KEPT, QUESTION_NOT_PASSED,
+  READS_OF, readsLine, REPAIRABLE, REPAIRED, SLIP, STILL, stoppedLine,
+  wouldLine,
 } from './words';
 import './ownHome.css';
 
 const MAX_WISH = 6000;
 const ASK_EVERY_MS = 2500;
+// Heuristic: a new page that was on the screen this long before it stopped
+// has been looked at. If its repair fails, it is still there.
+const STOOD_MS = 5000;
 
 // Views of Home, in the address (?home=...), so that Back works.
 const CHANGE = 'change';
@@ -97,42 +101,75 @@ function useDeeds() {
 
 // ── Home with the person's page ─────────────────────────────────────────
 
-function LivePage({ own, onStopped, onMemory, onLine, onSlip }) {
-  const deeds = useDeeds();
-  const { page } = own;
-  const failedRead = useRef(false);
-  const memoryRef = useRef(own.memory);
+// The bridge of one page on the screen. *couldNot(name)*: Loore could not do
+// what the page asked for just now, and the caller says so. *whyStopped*
+// tells a page that ended because of that from one that made a mistake.
+function usePage({ couldNot, ...given }) {
+  const { user } = useUser();
+  const unread = useRef(false);
+  const latest = useRef(null);
+  latest.current = { couldNot, ...given };
+  const { page, agreed } = given;
   const answer = useMemo(() => createBridge({
-    reads: page.reads.filter((r) => own.agreed_reads.includes(r)),
+    me: user?.username,
+    reads: page.reads.filter((r) => agreed.includes(r)),
+    memory: latest.current.memory,
+    saveMemory: (memory) => latest.current.saveMemory(memory),
+    deeds: Object.fromEntries(Object.keys(latest.current.deeds)
+      .map((name) => [name, (...args) => latest.current.deeds[name](...args)])),
+    onFailed: (name) => {
+      if (READS_OF.includes(name)) unread.current = true;
+      latest.current.couldNot(name);
+    },
+    onNotKept: () => latest.current.onNotKept(),
+  }), [page, agreed, user?.username]);
+  const whyStopped = (kind) => (unread.current && ['error', 'empty'].includes(kind) ? 'read' : kind);
+  return { answer, whyStopped, readAgain: () => { unread.current = false; } };
+}
+
+function LivePage({ own, onStopped, onMemory, onLine, onUnread, onSlip }) {
+  const deeds = useDeeds();
+  const { addToast } = useToast();
+  const { page } = own;
+  const memoryRef = useRef(own.memory);
+  const { answer, whyStopped } = usePage({
+    page,
+    agreed: own.agreed_reads,
     memory: memoryRef.current,
     saveMemory: async (memory) => {
       await api.put('/own-home/memory', { memory });
+      memoryRef.current = memory;
       onMemory(memory);
     },
     deeds,
-    onReadFailed: () => { failedRead.current = true; },
+    couldNot: (name) => (READS_OF.includes(name) ? onUnread()
+      : addToast(couldNotLine(name), 8000)),
     onNotKept: () => onLine(NOT_KEPT),
-  }), [page, own.agreed_reads, deeds, onMemory, onLine]);
+  });
 
   useEffect(() => {
-    markStarting(page.id);
+    // In a tab behind another one a page gets no time to open.
+    const left = () => { if (document.hidden) clearStarting(); };
+    document.addEventListener('visibilitychange', left);
     window.addEventListener('pagehide', clearStarting);
     return () => {
+      document.removeEventListener('visibilitychange', left);
       window.removeEventListener('pagehide', clearStarting);
       clearStarting();
     };
-  }, [page.id]);
+  }, []);
 
   return (
     <OwnHomeFrame
       title="Your page"
       page={page}
       answer={answer}
+      onOpen={() => markStarting(page.id)}
       onSeen={clearStarting}
       onSlip={onSlip}
       onStopped={(kind, line) => {
         clearStarting();
-        onStopped(kind === 'error' && failedRead.current ? 'read' : kind, line);
+        onStopped(whyStopped(kind), line);
       }}
     />
   );
@@ -143,12 +180,13 @@ function LivePage({ own, onStopped, onMemory, onLine, onSlip }) {
 function Change({ own, onAsked, onBack }) {
   const { proposal, page, writer } = own;
   const [params] = useSearchParams();
-  // After a page they have looked at: a change of that one. Otherwise a
-  // change of the page they have, if any.
-  const fromNew = params.get('of') === 'new' && !!proposal;
-  const again = fromNew && !proposal.code;
-  const base = fromNew && proposal.code ? 'proposal' : (page ? 'page' : 'nothing');
-  const [wish, setWish] = useState(again ? proposal.wish : '');
+  // of: a page they have looked at and not kept; the change is one of that
+  // page, and otherwise one of the page they have, if any. again: what they
+  // asked for last stands in the field, because they got no page for it.
+  const looked = [proposal, proposal?.before]
+    .find((p) => p?.code && p.id === Number(params.get('of')));
+  const base = looked ? 'proposal' : (page ? 'page' : 'nothing');
+  const [wish, setWish] = useState((params.get('again') && proposal?.wish) || '');
   const [fresh, setFresh] = useState(false);
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState(null);
@@ -174,7 +212,8 @@ function Change({ own, onAsked, onBack }) {
     before.current, (said || '').replace(/^# [^\n]* Voice note\s+/, ''),
   ].filter(Boolean).join('\n\n');
   // The recording served only to say the wish: it is not an entry, and no
-  // unfinished draft of it may turn up in Voice or Text mode later.
+  // unfinished draft of it may turn up in Voice or Text mode later, also
+  // when they go back to Home in the middle of it.
   const forget = () => sessions.current.splice(0).forEach((id) => {
     api.delete(`/drafts/streaming/${id}/discard`).catch(() => {});
   });
@@ -185,7 +224,7 @@ function Change({ own, onAsked, onBack }) {
     setError(null);
     try {
       const { data } = await api.post('/own-home/proposals', {
-        wish: wish.trim(), from,
+        wish: wish.trim(), from, ...(from === 'proposal' ? { id: looked.id } : {}),
       });
       forget();
       onAsked(data.proposal);
@@ -236,9 +275,9 @@ function Change({ own, onAsked, onBack }) {
       <StreamingMicButton
         aiUsage="chat"
         onRecordingStart={() => { before.current = wish.trim(); setRecording(true); }}
+        onSession={(id) => sessions.current.push(id)}
         onTranscriptUpdate={(said) => setWish(join(said).slice(0, MAX_WISH))}
         onComplete={(done) => {
-          if (done.sessionId) sessions.current.push(done.sessionId);
           setRecording(false);
           setWish(join(done.content).slice(0, MAX_WISH));
         }}
@@ -301,34 +340,50 @@ function Small({ children }) {
   );
 }
 
-function Beside({ own, page, LooreHome, newTitle, onStopped, memoryRef, children }) {
+const nothing = async () => {};
+const NO_DEEDS = {
+  record: nothing, write: nothing, open: nothing, play: nothing, go: nothing,
+};
+
+// The page they have now, beside another one. When it does not run, Loore's
+// Home stands there, as it would on Home.
+function Now({ own, page, LooreHome }) {
+  const [stopped, setStopped] = useState(false);
+  const { answer } = usePage({
+    page, agreed: own.agreed_reads, memory: own.memory, saveMemory: nothing,
+    deeds: NO_DEEDS, couldNot: () => {}, onNotKept: () => {},
+  });
+  return stopped ? <LooreHome still /> : (
+    <OwnHomeFrame
+      title="Your page now" page={page} answer={answer}
+      onStopped={() => setStopped(true)}
+    />
+  );
+}
+
+function Beside({
+  own, page, LooreHome, newTitle, onStopped, onSeen, memoryRef, children,
+}) {
   const [tab, setTab] = useState('new');
   const [line, setLine] = useState(null);
-  const say = useCallback((text) => setLine(text), []);
-  const answer = useMemo(() => {
-    const would = (name) => async (...args) => say(wouldLine(name,
-      name === 'go' ? { place: args[0] } : { question: args[0] }));
-    return createBridge({
-      reads: page.reads.filter((r) => own.agreed_reads.includes(r)),
-      memory: memoryRef.current,
-      saveMemory: async (memory) => { memoryRef.current = memory; },
-      deeds: {
-        record: would('record'), write: would('write'), open: would('open'),
-        play: would('play'), go: would('go'),
-      },
-      onNotKept: () => say(NOT_KEPT),
-    });
-  }, [page, own.agreed_reads, memoryRef, say]);
+  const [unread, setUnread] = useState(false);
+  const [tries, setTries] = useState(0);
+  const deeds = useMemo(() => Object.fromEntries(
+    ['record', 'write', 'open', 'play', 'go'].map((name) => [name,
+      async (...args) => setLine(wouldLine(name,
+        name === 'go' ? { place: args[0] } : { question: args[0] }))])), []);
+  const { answer, whyStopped, readAgain } = usePage({
+    page,
+    agreed: own.agreed_reads,
+    memory: memoryRef.current,
+    saveMemory: async (memory) => { memoryRef.current = memory; },
+    deeds,
+    couldNot: (name) => (READS_OF.includes(name) ? setUnread(true) : setLine(couldNotLine(name))),
+    onNotKept: () => setLine(NOT_KEPT),
+  });
   // Only to look at. Its own copy of the memory, so that nothing it does
   // on its own is kept.
   const now = own.active && own.page;
-  const nowAnswer = useMemo(() => (now ? createBridge({
-    reads: now.reads.filter((r) => own.agreed_reads.includes(r)),
-    memory: own.memory,
-    saveMemory: async () => {},
-    deeds: {},
-  }) : null), [now, own.agreed_reads, own.memory]);
-  const [nowStopped, setNowStopped] = useState(false);
 
   return (
     <>
@@ -347,20 +402,23 @@ function Beside({ own, page, LooreHome, newTitle, onStopped, memoryRef, children
         <section className="own-home-now" aria-label="What you have now">
           <h2>What you have now</h2>
           <Small>
-            {now && !nowStopped ? (
-              <OwnHomeFrame
-                key={now.id} title="Your page now" page={now}
-                answer={nowAnswer} onStopped={() => setNowStopped(true)}
-              />
-            ) : <LooreHome still />}
+            {now ? <Now own={own} page={now} LooreHome={LooreHome} /> : <LooreHome still />}
           </Small>
         </section>
         <section className="own-home-new" aria-label={newTitle}>
           <h2>{newTitle}</h2>
-          <p className="own-home-would" role="status">{line}</p>
+          <p className="own-home-would" role="status">
+            {unread ? couldNotLine('entries').replace('your page', 'the page') : line}{' '}
+            {unread && (
+              <Quiet onClick={() => { readAgain(); setUnread(false); setTries((n) => n + 1); }}>
+                Try it again
+              </Quiet>
+            )}
+          </p>
           <OwnHomeFrame
-            title={newTitle} page={page} answer={answer} onStopped={onStopped}
-            onSlip={() => say(SLIP.replace('your page', 'the page'))}
+            key={tries} title={newTitle} page={page} answer={answer} onSeen={onSeen}
+            onStopped={(kind, at) => onStopped(whyStopped(kind), at)}
+            onSlip={() => setLine(SLIP.replace('your page', 'the page'))}
           />
         </section>
       </div>
@@ -406,14 +464,21 @@ function Agree({ page, agreed, onAgreed, onLeave, leave }) {
 
 function NewPage({ own, setOwn, LooreHome, onKept, onChange, onLeave }) {
   const { proposal, writer } = own;
-  const [stopped, setStopped] = useState(null);
+  // The pages that did not run, by their proposal's id: {kind, line}.
+  const [stops, setStops] = useState({});
   const [error, setError] = useState(null);
   const memoryRef = useRef(own.memory);
+  const seenAt = useRef({});
   const id = proposal?.id;
   const writing = proposal?.status === 'writing';
+  const before = proposal?.before;
+  const runs = (p) => !!p?.code && !stops[p.id];
+  // The new page. When there is none, or it doesn't run, the one they
+  // looked at before it: it changed nothing on that one.
+  const shown = [proposal, before].find(runs) || null;
+  const stopped = proposal && stops[id];
 
   const setProposal = useCallback((next) => {
-    setStopped(null);
     setOwn((prev) => ({ ...prev, proposal: next }));
   }, [setOwn]);
 
@@ -433,31 +498,36 @@ function NewPage({ own, setOwn, LooreHome, onKept, onChange, onLeave }) {
     return () => { here = false; clearInterval(timer); };
   }, [writing, id, setProposal]);
 
-  const repair = async (kind, line) => {
+  const setStop = (which, stop) => setStops((prev) => ({ ...prev, [which]: stop }));
+  const repair = async (which, { kind, line }) => {
+    setError(null);
     try {
       const { data } = await api.post('/own-home/proposals', {
-        from: 'proposal', repair: line ? `${kind}:${line}` : kind,
+        from: 'proposal', id: which, repair: line ? `${kind}:${line}` : kind,
+        stood: Date.now() - (seenAt.current[which] ?? Infinity) >= STOOD_MS,
       });
       setProposal(data.proposal);
     } catch (e) {
-      setStopped({ kind, line });
+      setStop(which, { kind, line });
       setError(messageOf(e, "Loore couldn't be reached. Try it again."));
     }
   };
   const leave = async () => {
     try {
-      if (id) await api.delete(`/own-home/proposals/${id}`);
+      if (id) await api.delete(`/own-home/proposals${writing ? `/${id}` : ''}`);
     } catch (e) {
       if (e?.response?.status !== 404) {
         setError("Loore couldn't be reached. Try it again.");
         return;
       }
     }
-    onLeave();
+    // "Stop" ends only the writing.
+    if (writing && before) setProposal(before);
+    else onLeave();
   };
   const keep = async () => {
     try {
-      const { data } = await api.post(`/own-home/proposals/${id}/keep`, {
+      const { data } = await api.post(`/own-home/proposals/${shown.id}/keep`, {
         memory: memoryRef.current,
       });
       onKept(data);
@@ -493,66 +563,67 @@ function NewPage({ own, setOwn, LooreHome, onKept, onChange, onLeave }) {
       </section>
     );
   }
-  if (proposal.status === 'failed' || !proposal.code) {
+  // Why they don't see the page they asked for last.
+  let why = null;
+  if (proposal.status === 'failed') why = failureLine(proposal, writer.model, !!shown);
+  else if (!proposal.code) why = proposal.says;
+  else if (stopped) why = doesNotRunLine(stopped.kind);
+  const change = () => onChange({
+    ...(shown ? { of: shown.id } : {}), ...(shown === proposal ? {} : { again: 1 }),
+  });
+  const First = shown ? Other : Main;
+  const runAgain = stopped && (REPAIRABLE.includes(stopped.kind) ? (
+    <First onClick={() => repair(id, stopped)}>Ask {writer.model} to repair it</First>
+  ) : <First onClick={() => setStop(id, null)}>Try it again</First>);
+  const wrong = error && <p role="alert" className="own-home-error">{error}</p>;
+
+  if (!shown) {
+    let title = why;
+    if (proposal.status === 'failed') title = 'There is no new page.';
+    else if (!proposal.code) title = 'Loore can\u2019t put this on a page.';
+    const Next = stopped ? Other : Main;
     return (
       <section className="own-home-ask">
-        <h1>{proposal.status === 'failed' ? 'There is no new page.' : 'Loore can\u2019t put this on a page.'}</h1>
-        <p role="status">
-          {proposal.status === 'failed'
-            ? failureLine(proposal, writer.model) : proposal.says}
-        </p>
-        {error && <p role="alert" className="own-home-error">{error}</p>}
+        <h1>{title}</h1>
+        <p role="status">{stopped ? 'Your Home is as it was.' : why}</p>
+        {wrong}
         <div className="own-home-actions">
-          <Main onClick={onChange}>Change what I asked for</Main>
+          {runAgain}
+          <Next onClick={change}>Change what I asked for</Next>
           <Other onClick={leave}>{LEAVE}</Other>
         </div>
       </section>
     );
   }
-  const missing = proposal.reads.some((r) => !own.agreed_reads.includes(r));
+  const missing = shown.reads.some((r) => !own.agreed_reads.includes(r));
   if (missing) {
     return (
       <Agree
-        page={proposal} agreed={own.agreed_reads} onLeave={leave} leave={LEAVE}
+        page={shown} agreed={own.agreed_reads} onLeave={leave} leave={LEAVE}
         onAgreed={(reads) => setOwn((prev) => ({ ...prev, agreed_reads: reads }))}
       />
     );
   }
-  if (stopped) {
-    return (
-      <section className="own-home-ask">
-        <h1>{doesNotRunLine(stopped.kind)}</h1>
-        <p>Your Home is as it was.</p>
-        {error && <p role="alert" className="own-home-error">{error}</p>}
-        <div className="own-home-actions">
-          {REPAIRABLE.includes(stopped.kind) ? (
-            <Main onClick={() => repair(stopped.kind, stopped.line)}>
-              Ask {writer.model} to repair it
-            </Main>
-          ) : <Main onClick={() => setStopped(null)}>Try it again</Main>}
-          <Other onClick={onChange}>Change what I asked for</Other>
-          <Other onClick={leave}>{LEAVE}</Other>
-        </div>
-      </section>
-    );
-  }
+  const note = shown.says || (shown.repair ? REPAIRED : null);
   return (
     <Beside
-      key={id} own={own} page={proposal} LooreHome={LooreHome}
+      key={shown.id} own={own} page={shown} LooreHome={LooreHome}
       newTitle="The new page" memoryRef={memoryRef}
+      onSeen={() => { seenAt.current[shown.id] ??= Date.now(); }}
       onStopped={(kind, line) => {
         // Once, by itself: nobody should have to look at a page that does
         // not run. After that only when they ask.
-        if (REPAIRABLE.includes(kind) && !proposal.repair) repair(kind, line);
-        else setStopped({ kind, line });
+        if (shown === proposal && REPAIRABLE.includes(kind) && !shown.repair) repair(id, { kind, line });
+        else setStop(shown.id, { kind, line });
       }}
     >
       <header className="own-home-says">
-        <p>{proposal.says}</p>
-        {error && <p role="alert" className="own-home-error">{error}</p>}
+        {why ? <><p role="status">{why}</p><p>{STILL}</p></> : note && <p>{note}</p>}
+        {wrong}
         <div className="own-home-actions">
           <Main onClick={keep}>Keep it</Main>
-          <Other onClick={onChange}>Change something</Other>
+          <Other onClick={change}>Change something</Other>
+          {runAgain}
           <Other onClick={leave}>{LEAVE}</Other>
         </div>
       </header>
@@ -636,7 +707,7 @@ function Earlier({ own, setOwn, LooreHome, onLook, onUsed, onLoores, onBack }) {
         memoryRef={memoryRef} onStopped={(kind) => setStopped({ kind })}
       >
         <header className="own-home-says">
-          <p>
+          <p className="own-home-asked">
             {looked.wish ? `You asked for: ${looked.wish}` : `Your page of ${day(looked.created_at)}.`}
           </p>
           {error && <p role="alert" className="own-home-error">{error}</p>}
@@ -697,6 +768,7 @@ export default function OwnHome({ LooreHome }) {
   const [stopped, setStopped] = useState(null);
   const [line, setLine] = useState(null);
   const [slip, setSlip] = useState(null);
+  const [unread, setUnread] = useState(false);
   const [tries, setTries] = useState(0);
   const top = useRef(null);
 
@@ -713,7 +785,6 @@ export default function OwnHome({ LooreHome }) {
       if (!here) return;
       // Only the first time: after "Try it again" the mark is of this visit.
       if (!tries && data.active && wasStarting(data.page.id)) {
-        clearStarting();
         markStopped(data.page.id, 'froze', 0);
       }
       setStopped(data.page ? stoppedBefore(data.page.id) : null);
@@ -725,6 +796,7 @@ export default function OwnHome({ LooreHome }) {
   const go = useCallback((next, more = {}) => {
     setLine(null);
     setSlip(null);
+    setUnread(false);
     setParams(next ? { home: next, ...more } : {});
     window.scrollTo(0, 0);
   }, [setParams]);
@@ -742,7 +814,12 @@ export default function OwnHome({ LooreHome }) {
   const setMemory = useCallback((memory) => {
     setOwn((prev) => (prev ? { ...prev, memory } : prev));
   }, []);
-  const again = () => { clearStopped(); setStopped(null); setTries((n) => n + 1); };
+  const again = () => {
+    clearStopped();
+    setStopped(null);
+    setUnread(false);
+    setTries((n) => n + 1);
+  };
   const askRepair = async (kind, at) => {
     try {
       const { data } = await api.post('/own-home/proposals', {
@@ -771,7 +848,7 @@ export default function OwnHome({ LooreHome }) {
     return (
       <NewPage
         own={own} setOwn={setOwn} LooreHome={LooreHome}
-        onChange={() => go(CHANGE, { of: 'new' })}
+        onChange={(more) => go(CHANGE, more)}
         onLeave={() => { setOwn((prev) => ({ ...prev, proposal: null })); go(null); }}
         onKept={(data) => { clearStopped(); setStopped(null); take(data); go(null); }}
       />
@@ -808,21 +885,24 @@ export default function OwnHome({ LooreHome }) {
   if (own?.active && !stopped) {
     return (
       <div className="own-home" ref={top}>
-        <Row line={line || (slip && SLIP)}>
+        <Row line={line || (slip && SLIP) || (unread && couldNotLine('entries'))}>
           {waiting}
           {slip && !line && (
             <Quiet onClick={() => askRepair('error', slip.at)}>Ask {own.writer.model} to repair it</Quiet>
           )}
+          {unread && <Quiet onClick={again}>Try it again</Quiet>}
           <Quiet onClick={() => showOwn(false)}>Loore&apos;s Home</Quiet>
           {earlier}
           {change}
         </Row>
         <LivePage
           key={`${own.page.id}:${tries}`} own={own} onMemory={setMemory} onLine={setLine}
+          onUnread={() => setUnread(true)}
           onSlip={(at) => { setLine(null); setSlip({ at }); }}
           onStopped={(kind, at) => {
             setLine(null);
             setSlip(null);
+            setUnread(false);
             // What passes by itself is tried again at the next visit.
             if (!['read', 'load'].includes(kind)) markStopped(own.page.id, kind, at);
             setStopped({ kind, line: at });

@@ -62,6 +62,10 @@
     delete URL.createObjectURL;
 
     var waiting = {}, last = 0, handlers = {}, shift = 0, theme = 'dark';
+    // What Loore could not do just now (no connection, a recording that
+    // can't be loaded). Loore tells the person that itself; it is no
+    // mistake of the page's, also when the page didn't wait for the answer.
+    var loores = new WeakSet();
     var codeUrl = '';
 
     function lineOf(error) {
@@ -117,6 +121,7 @@
 
     G.addEventListener('unhandledrejection', function (e) {
       e.preventDefault();
+      if (loores.has(e.reason)) return;
       post({ t: 'broke', line: lineOf(e.reason) });
     });
     G.addEventListener('message', function (e) {
@@ -126,11 +131,17 @@
       } else if (d.t === 'answer') {
         var who = waiting[d.id];
         delete waiting[d.id];
-        if (who) { if (d.ok) who[0](d.value); else who[1](new Error(d.why)); }
+        if (!who) return;
+        if (d.ok) { who[0](d.value); return; }
+        var why = new Error(d.why);
+        if (d.told) loores.add(why);
+        who[1](why);
       } else if (d.t === 'do') {
         var fn = handlers['$' + d.name];
         if (typeof fn !== 'function') return;
-        var slip = function (error) { post({ t: 'slip', line: lineOf(error) }); };
+        var slip = function (error) {
+          if (!loores.has(error)) post({ t: 'slip', line: lineOf(error) });
+        };
         try {
           Promise.resolve(fn(d.event)).catch(slip);
         } catch (error) { slip(error); }
@@ -183,13 +194,16 @@
   }
 
   // What a page asks of Loore's page while it waits for the answer.
-  var asked = 0, messages = 0, lastPress = -PRESS_MS;
+  var asked = 0, messages = 0, since = 0, lastPress = -PRESS_MS;
 
   function refuse(id, why) {
     worker.postMessage({ t: 'answer', id: id, ok: false, why: why });
   }
 
   function heard(d) {
+    // By the clock, not by the ticks below: a browser gives a tab behind
+    // another one a tick a minute, and the page goes on.
+    if (performance.now() - since > 1000) { since = performance.now(); messages = 0; }
     if (++messages > MAX_MESSAGES) { stop('busy'); return; }
     if (!d || typeof d !== 'object') return;
     if (d.t === 'pong') {
@@ -250,12 +264,19 @@
       || root.querySelector('svg, input, textarea, select'));
   }
 
+  // The browser tab is in front, and the frame has a size: on a narrow
+  // screen Loore hides it while the other of two pages is shown.
+  function onScreen() { return !document.hidden && window.innerWidth > 0; }
+
   function tick() {
     if (stopped) return;
-    messages = 0;
-    // A page nobody looks at gets no turns from the browser: seconds are
-    // counted only while it is on the screen.
-    if (document.hidden) { silent = 0; waitingForPong = false; return; }
+    // A page nobody sees gets no turns from the browser and no height:
+    // seconds are counted only while it is on the screen.
+    if (!onScreen()) {
+      silent = empty = drawMs = slow = 0;
+      waitingForPong = false;
+      return;
+    }
     if (waitingForPong) {
       silent += 1;
       if (silent >= SILENT_TICKS) { stop('hang'); return; }
@@ -518,6 +539,9 @@
       value: 'value' in el ? String(el.value) : '',
       checked: !!el.checked, data: data } });
   }
+  // A slider and a search field say each value while it is chosen, and so
+  // not a second time when the person is done.
+  function atOnce(el) { return /^(range|search)$/.test(el.type); }
   function isField(el) { return /^(input|textarea|select)$/.test(el.localName); }
   function named(e) {
     return e.isTrusted && !stopped && e.target.closest
@@ -532,12 +556,16 @@
     if (el && el === e.target && isField(el)) {
       if (el.drawn) el.drawn.finished = true;
       if (el.localName !== 'select') typed = typed.concat(el.value).slice(-20);
+      if (atOnce(el) && el.drawn && el.drawn.said === el.value) return;
       pressed(e, el);
     }
   });
   root.addEventListener('input', function (e) {
     var el = named(e);
-    if (el && el === e.target && /^(range|search)$/.test(el.type)) pressed(e, el);
+    if (el && el === e.target && atOnce(el)) {
+      if (el.drawn) el.drawn.said = el.value;
+      pressed(e, el);
+    }
   });
   root.addEventListener('keydown', function (e) {
     var el = named(e);

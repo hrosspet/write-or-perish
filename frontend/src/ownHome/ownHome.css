@@ -167,6 +167,8 @@
   line-height: 1.42;
   color: var(--text-primary);
 }
+/* A long wish of an earlier page, whole and without pushing the page away. */
+.own-home-says .own-home-asked { max-height: 8.6em; overflow-y: auto; }
 .own-home-beside {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);

@@ -39,14 +39,18 @@ const LOG_PAGES = 3;
 const WORDS_IN_A_ROW = 6;
 const SIGNS_IN_A_ROW = 15;
 
+// What the page asked wrongly: its own mistake.
 class Refused extends Error {}
+// What the person is told by Loore itself, in its own words: no mistake of
+// the page's, and no reason to stop or repair it.
+class Told extends Error {}
 
 // ── The person's words in what a page keeps ─────────────────────────────
 
 const UNSPACED = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]/gu;
 
 // Every six words in a row, and every fifteen characters in a row of
-// writing without spaces (the server's own_home._runs).
+// writing without spaces.
 export function runsOf(text) {
   const flat = String(text || '').normalize('NFKC').replace(/\p{Cf}/gu, '')
     .replace(/(\p{L})['\u2019\u02bc](?=\p{L})/gu, '$1').toLowerCase();
@@ -114,18 +118,21 @@ export function todoFrom(markdown) {
   return list;
 }
 
-// The Log's own cards, without a session nobody has said anything in yet
-// (its card is Loore's prompt or question).
-const isTheirs = (card) => card.node_type !== 'llm' && !card.prompt_key;
+// The Log's cards that show something the person said or wrote. A session
+// nobody has said anything in yet shows Loore's prompt, which is the
+// thread's root, or its question; a deleted entry with somebody else's
+// public reply under it shows the reply.
+const isTheirs = (card, me) => card.node_type !== 'llm' && card.username === me
+  && !(card.prompt_key && card.id === card.thread_root_id);
 
-async function lastEntries(count) {
+async function lastEntries(count, me) {
   const found = [];
   let cursor = null;
   for (let i = 0; i < LOG_PAGES; i += 1) {
     const { data } = await api.get('/log', {
       params: { per_page: LOG_PAGE, ...(cursor ? { cursor } : {}) },
     });
-    found.push(...(data.nodes || []).filter(isTheirs));
+    found.push(...(data.nodes || []).filter((card) => isTheirs(card, me)));
     cursor = data.next_cursor;
     // Pinned threads stand first in the Log whatever their age, so the
     // first page is read whole before the newest are taken.
@@ -142,7 +149,33 @@ async function lastEntries(count) {
     }));
 }
 
+// Saves one value after the other. Of those that come while one is on its
+// way only the newest is sent: each holds everything the page keeps.
+function inOrder(save) {
+  let next = null;
+  let busy = false;
+  const run = async () => {
+    busy = true;
+    while (next) {
+      const { value, who } = next;
+      next = null;
+      try {
+        await save(value); // eslint-disable-line no-await-in-loop
+        who.forEach(([yes]) => yes());
+      } catch (error) {
+        who.forEach(([, no]) => no(error));
+      }
+    }
+    busy = false;
+  };
+  return (value) => new Promise((yes, no) => {
+    next = { value, who: [...(next ? next.who : []), [yes, no]] };
+    if (!busy) run();
+  });
+}
+
 /**
+ * @param {string} me          the person's name in Loore
  * @param {string[]} reads     what the page may read: named in its first
  *                             line and agreed to by the person
  * @param {object} memory      what the page kept last
@@ -150,15 +183,17 @@ async function lastEntries(count) {
  * @param {object} deeds       record, write, open, play, go: what Loore's
  *                             page does (Home), or says it would do (the
  *                             look at a page not kept yet)
- * @param {Function} onReadFailed called when Loore could not read something
+ * @param {Function} onFailed  (name) called when Loore could not do this one
+ *                             just now; the caller says it to the person
  * @param {Function} onNotKept  called when words of the person's writing
  *                             were in what the page wanted to keep
  */
 export function createBridge({
-  reads, memory, saveMemory, deeds, onReadFailed = () => {},
+  me, reads, memory, saveMemory, deeds, onFailed = () => {},
   onNotKept = () => {}, clock = () => Date.now(),
 }) {
   let kept = memory || {};
+  const save = inOrder(saveMemory);
   const known = new Set(); // entries this page has been given
   const given = []; // every text it has been given
   let times = [];
@@ -172,13 +207,7 @@ export function createBridge({
       throw new Refused('Too many requests in one minute.');
     }
     times.push(clock());
-    let value;
-    try {
-      value = await get();
-    } catch (error) {
-      onReadFailed(name);
-      throw new Refused('Loore could not read this just now.');
-    }
+    const value = await get();
     given.push(...textsIn(value));
     return value;
   }
@@ -204,7 +233,7 @@ export function createBridge({
     }),
     entries: (args) => read('entries', async () => {
       const wanted = Math.floor(Number(args.count)) || 10;
-      const list = await lastEntries(Math.min(MAX_ENTRIES, Math.max(1, wanted)));
+      const list = await lastEntries(Math.min(MAX_ENTRIES, Math.max(1, wanted)), me);
       list.forEach((entry) => known.add(entry.id));
       return list;
     }),
@@ -245,10 +274,11 @@ export function createBridge({
         return false;
       })) {
         onNotKept();
-        throw new Refused("Not kept: words of the person's own writing.");
+        throw new Told("Not kept: words of the person's own writing.");
       }
-      await saveMemory(next);
+      // At once, so that a page which asks before it is saved gets it.
       kept = next;
+      await save(next);
       return null;
     },
     record: async (args) => deeds.record(question(args)),
@@ -264,7 +294,8 @@ export function createBridge({
   };
 
   // {ok, value} or {ok: false, why}: *why* is Loore's own sentence, never
-  // an error of the server's.
+  // an error of the server's. *told*: the person hears of it from Loore, and
+  // the page has made no mistake (frame.js).
   return async function answer(name, args = {}, typed = []) {
     if (!Object.prototype.hasOwnProperty.call(answers, name)) {
       return { ok: false, why: 'Loore does not know this.' };
@@ -272,10 +303,10 @@ export function createBridge({
     try {
       return { ok: true, value: (await answers[name](args || {}, typed)) ?? null };
     } catch (error) {
-      return {
-        ok: false,
-        why: error instanceof Refused ? error.message : 'This did not work.',
-      };
+      if (error instanceof Refused) return { ok: false, why: error.message };
+      if (error instanceof Told) return { ok: false, why: error.message, told: true };
+      onFailed(name);
+      return { ok: false, why: 'Loore could not do this just now.', told: true };
     }
   };
 }

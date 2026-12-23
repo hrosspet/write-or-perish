@@ -37,10 +37,25 @@ export function doesNotRunLine(kind) {
   return stoppedLine(kind)
     .replace("Your page didn't finish opening the last time", "The page doesn't finish opening")
     .replace(/^Your page/, 'The page')
+    .replace('what your page needs', 'what the page needs')
     .replace(/, so this is Loore's own Home\.$/, '.');
 }
 
 export const SLIP = 'Something you pressed on your page ended in an error. The page itself still runs.';
+
+// Loore itself could not do what the page asked for (bridge.js). The page
+// has made no mistake.
+export const READS_OF = ['intentions', 'entries', 'entry', 'todo'];
+export function couldNotLine(name) {
+  if (READS_OF.includes(name)) {
+    return "Loore couldn't read everything your page shows just now.";
+  }
+  switch (name) {
+    case 'play': return "Loore couldn't play this recording just now.";
+    case 'remember': return "Loore couldn't keep what you set just now.";
+    default: return "Loore couldn't do this just now.";
+  }
+}
 
 export const NOT_KEPT = 'Your page wanted to keep words from one of your entries. '
   + "Loore didn't keep them, because they would stay there after you delete the entry.";
@@ -48,20 +63,28 @@ export const NOT_KEPT = 'Your page wanted to keep words from one of your entries
 // The page can be repaired by its writer; the rest has other causes.
 export const REPAIRABLE = ['error', 'hang', 'empty', 'busy', 'big'];
 
-export function failureLine({ failure }, model) {
+// Why there is no page, for a person who sees Home as it was or, with
+// *still*, the page they looked at before.
+export function failureLine({ failure }, model, still = false) {
+  const asItWas = still ? '' : ' Your Home is as it was.';
   switch (failure) {
     case 'too_long':
       return 'The page became longer than a page can be. Ask for less on it.';
     case 'provider':
-      return `${model} didn't answer. Your Home is as it was.`;
+      return `${model} didn't answer.${asItWas}`;
+    case 'declined':
+      return `${model} declined to write this page.${asItWas}`;
     case 'interrupted':
-      return 'The writing was interrupted. Your Home is as it was.';
+      return `The writing was interrupted.${asItWas}`;
     case 'usage':
       return "Your account can't use a model right now, so no page was written.";
     default:
-      return `${model} didn't answer with a page that Loore can show. Your Home is as it was.`;
+      return `${model} didn't answer with a page that Loore can show.${asItWas}`;
   }
 }
+
+export const STILL = 'This is the page as it was before.';
+export const REPAIRED = 'The page is repaired.';
 
 // What a press would do, said on a page not kept yet.
 export function wouldLine(name, { question, place }) {

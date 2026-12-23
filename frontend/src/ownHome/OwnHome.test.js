@@ -3,7 +3,10 @@
 let mockUserCtx;
 let mockFrames = [];
 jest.mock('../contexts/AudioContext', () => ({ useAudio: () => ({}) }));
-jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
+const mockToast = jest.fn();
+jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: mockToast }) }));
+const mockPlay = jest.fn();
+jest.mock('./play', () => ({ playRecording: (...args) => mockPlay(...args) }));
 jest.mock('../contexts/UserContext', () => ({ useUser: () => mockUserCtx }));
 const mockMic = jest.fn(() => null);
 jest.mock('../components/StreamingMicButton', () => (props) => mockMic(props));
@@ -20,6 +23,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import api from '../api';
 import HomePage from '../pages/HomePage';
+import { markStarting } from './marks';
 
 const WRITER = { model: 'Opus 5.5', ai_off: false };
 const page = (id, more = {}) => ({
@@ -28,7 +32,7 @@ const page = (id, more = {}) => ({
 });
 const proposal = (more = {}) => ({
   id: 5, status: 'ready', wish: 'Ask me what I heard', says: 'The river level is not on it.', code: 'c', css: '',
-  js: 'new page', reads: ['intentions'], failure: null, repair: false, ...more,
+  js: 'new page', reads: ['intentions'], failure: null, repair: false, before: null, ...more,
 });
 const HOME = { active: false, page: null, agreed_reads: [], memory: null, proposal: null, writer: WRITER };
 let home;
@@ -50,6 +54,8 @@ beforeAll(() => {
 beforeEach(() => {
   mockFrames = [];
   mockMic.mockReset();
+  mockToast.mockReset();
+  mockPlay.mockReset();
   mockMic.mockReturnValue(null);
   home = { ...HOME };
   localStorage.clear();
@@ -80,6 +86,16 @@ test('a spoken wish stands after what was typed, without the title a recording g
     });
   });
   expect(screen.getByRole('textbox')).toHaveValue('Large letters.\n\nAsk me what I heard.');
+});
+
+test('leaving in the middle of a recording discards it, so that it does not turn up in Voice', async () => {
+  await show('/?home=change');
+  await act(async () => {
+    mockMic.mock.calls.at(-1)[0].onRecordingStart();
+    mockMic.mock.calls.at(-1)[0].onSession('s2');
+  });
+  await press('Back to Home');
+  expect(api.delete).toHaveBeenCalledWith('/drafts/streaming/s2/discard');
 });
 
 test('a wish goes out as it stands, and its page waits for a yes to what it reads', async () => {
@@ -115,7 +131,7 @@ test('"Leave it as it was" drops the new page', async () => {
   home = { ...HOME, proposal: proposal(), agreed_reads: ['intentions'] };
   await show('/?home=new');
   await press('Leave it as it was');
-  expect(api.delete).toHaveBeenCalledWith('/own-home/proposals/5');
+  expect(api.delete).toHaveBeenCalledWith('/own-home/proposals');
   expect(screen.getByText('Change this page')).toBeInTheDocument();
 });
 
@@ -131,13 +147,136 @@ test('a new page that does not run is repaired once by itself, then only when as
   await show('/?home=new');
   api.post.mockResolvedValueOnce({ data: { proposal: proposal({ id: 6, repair: true, js: 'repaired' }) } });
   await act(async () => { mockFrames[0].onStopped('error', 12); });
-  expect(api.post).toHaveBeenLastCalledWith('/own-home/proposals', { from: 'proposal', repair: 'error:12' });
+  expect(api.post).toHaveBeenLastCalledWith('/own-home/proposals', {
+    from: 'proposal', id: 5, repair: 'error:12', stood: false,
+  });
   expect(screen.getByTestId('frame')).toHaveTextContent('repaired');
   const last = mockFrames[mockFrames.length - 1];
   await act(async () => { last.onStopped('hang', 0); });
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('heading', { name: 'The page stopped answering.' })).toBeInTheDocument();
   expect(screen.getByText('Your Home is as it was.')).toBeInTheDocument();
+});
+
+// They like a page they have not kept (4), ask for one more thing, and get no page for it.
+const LIKED = proposal({ id: 4, js: 'the liked page', says: 'The river level is not on it.' });
+const DECLINES = [
+  [{ code: null, js: null, says: "A page can't reach a website." }, "A page can't reach a website."],
+  [{ status: 'failed', failure: 'provider', code: null, js: null }, "Opus 5.5 didn't answer."],
+];
+test.each(DECLINES)('an answer without a page changes nothing on the page they looked at', async (answer, line) => {
+  home = { ...HOME, agreed_reads: ['intentions'], proposal: proposal({ wish: "Add the river's level", ...answer, before: LIKED }) };
+  await show('/?home=new');
+  expect(screen.getByTestId('frame')).toHaveTextContent('the liked page');
+  expect(screen.getByText(line)).toBeInTheDocument();
+  expect(screen.getByText('This is the page as it was before.')).toBeInTheDocument();
+  // What they asked for stands in the field again, for a change of the page they see.
+  await press('Change something');
+  expect(screen.getByRole('textbox')).toHaveValue("Add the river's level");
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Larger' } });
+  api.post.mockResolvedValueOnce({ data: { proposal: proposal({ id: 6, status: 'writing', code: null, before: LIKED }) } });
+  await press('Write the page');
+  expect(api.post).toHaveBeenLastCalledWith('/own-home/proposals', { wish: 'Larger', from: 'proposal', id: 4 });
+  // "Stop" takes them back to it.
+  await press('Stop');
+  expect(api.delete).toHaveBeenCalledWith('/own-home/proposals/6');
+  expect(screen.getByTestId('frame')).toHaveTextContent('the liked page');
+  api.post.mockResolvedValueOnce({ data: { ...home, active: true, proposal: null, page: page(7) } });
+  await press('Keep it');
+  expect(api.post.mock.calls.at(-1)[0]).toBe('/own-home/proposals/4/keep');
+});
+
+test('a first page that does not run: what they asked for stands in the field again', async () => {
+  home = { ...HOME, agreed_reads: ['intentions'], proposal: proposal({ repair: true }) };
+  await show('/?home=new');
+  await act(async () => { mockFrames.at(-1).onStopped('hang', 0); });
+  await press('Change what I asked for');
+  expect(screen.getByRole('textbox')).toHaveValue('Ask me what I heard');
+  api.post.mockResolvedValueOnce({ data: { proposal: proposal({ id: 6, status: 'writing', code: null }) } });
+  await press('Write the page');
+  expect(api.post.mock.calls.at(-1)[1]).toEqual({ wish: 'Ask me what I heard', from: 'nothing' });
+});
+
+test('a changed page that does not run, repaired or not, leaves the page before it', async () => {
+  home = { ...HOME, agreed_reads: ['intentions'], proposal: proposal({ repair: true, before: LIKED }) };
+  await show('/?home=new');
+  await act(async () => { mockFrames.at(-1).onStopped('hang', 0); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId('frame')).toHaveTextContent('the liked page');
+  expect(screen.getByText('The page stopped answering.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Ask Opus 5.5 to repair it' })).toBeInTheDocument();
+});
+
+test('a repair says whether the page had been on the screen for a while', async () => {
+  home = { ...HOME, proposal: proposal(), agreed_reads: ['intentions'] };
+  const now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  await show('/?home=new');
+  await act(async () => { mockFrames.at(-1).onSeen(); });
+  clock.mockReturnValue(now + 20000);
+  api.post.mockResolvedValueOnce({ data: { proposal: proposal({ id: 6, repair: true }) } });
+  await act(async () => { mockFrames.at(-1).onStopped('error', 2); });
+  expect(api.post.mock.calls.at(-1)[1]).toMatchObject({ id: 5, stood: true });
+  clock.mockRestore();
+});
+
+test('a page with everything on it comes without a note, a repaired one with four words', async () => {
+  home = { ...HOME, proposal: proposal({ says: '' }), agreed_reads: ['intentions'] };
+  await show('/?home=new');
+  expect(document.querySelectorAll('.own-home-says p')).toHaveLength(0);
+  await act(async () => {
+    api.post.mockResolvedValueOnce({ data: { proposal: proposal({ id: 6, repair: true, says: '' }) } });
+    mockFrames.at(-1).onStopped('error', 2);
+  });
+  expect(screen.getByText('The page is repaired.')).toBeInTheDocument();
+});
+
+test("a request that fails is told, and neither ends nor blames the page", async () => {
+  home = { ...HOME, active: true, page: page(7, { reads: ['entries'] }), agreed_reads: ['entries'] };
+  const ok = api.get.getMockImplementation();
+  api.get.mockImplementation(async (url) => (url === '/log' ? { data: { nodes: [
+    { id: 3, thread_root_id: 3, node_type: 'user', username: 'ana', created_at: '2027-01-03T10:00:00Z', preview: 'x' },
+  ] } } : ok(url)));
+  await show();
+  const { answer } = mockFrames[0];
+  await act(async () => { await answer('entries', {}); });
+  mockPlay.mockRejectedValue(new Error('offline'));
+  await act(async () => { await answer('play', { id: 3 }); });
+  expect(mockToast.mock.calls.at(-1)[0]).toBe("Loore couldn't play this recording just now.");
+  api.put.mockRejectedValue(new Error('offline'));
+  await act(async () => { await answer('remember', { value: '{"a":1}' }); });
+  expect(mockToast.mock.calls.at(-1)[0]).toBe("Loore couldn't keep what you set just now.");
+  api.get.mockImplementation(async (url) => { if (url === '/log') throw new Error('offline'); return ok(url); });
+  await act(async () => { await answer('entries', {}); });
+  expect(screen.getByText("Loore couldn't read everything your page shows just now.")).toBeInTheDocument();
+  expect(screen.getByTestId('frame')).toBeInTheDocument();
+  await press('Try it again');
+  expect(screen.queryByText(/couldn't read everything/)).toBeNull();
+  expect(screen.getByTestId('frame')).toBeInTheDocument();
+});
+
+test('a new page that has nothing to show because Loore could not read is not sent for repair', async () => {
+  home = { ...HOME, proposal: proposal(), agreed_reads: ['intentions'] };
+  await show('/?home=new');
+  await act(async () => { await mockFrames.at(-1).answer('intentions', {}); }); // not expected by api.get: it fails
+  await act(async () => { mockFrames.at(-1).onStopped('empty', 0); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByRole('heading', { name: "Loore couldn't read what the page needs just now." })).toBeInTheDocument();
+  await press('Try it again');
+  expect(screen.getByTestId('frame')).toHaveTextContent('new page');
+});
+
+test("why something was not kept stays readable", async () => {
+  const line = 'The weir hums at night when the gate is down and nobody writes that';
+  home = { ...HOME, active: true, page: page(7), agreed_reads: ['intentions'] };
+  api.get.mockImplementation(async (url) => (url === '/own-home/' ? { data: home }
+    : { status: 200, data: { artifact: { content: `## Open\n${line}.\n` } } }));
+  await show();
+  await act(async () => { await mockFrames[0].answer('intentions', {}); });
+  let said;
+  await act(async () => { said = await mockFrames[0].answer('remember', { value: JSON.stringify({ line }) }); });
+  expect(said.told).toBe(true); // so the frame reports no error of the page's (frame.test.js)
+  expect(screen.getByText(/wanted to keep words from one of your entries/)).toBeInTheDocument();
 });
 
 test("a kept page that stops: Loore's own Home, one line, and no second run of it in this visit", async () => {
@@ -165,9 +304,22 @@ test('a button that ends in an error is said, and can be repaired from there', a
   expect(screen.getByRole('heading', { name: 'Opus 5.5 is repairing the page.' })).toBeInTheDocument();
 });
 
+test('a page is marked as opening while it opens in front, not in a tab behind', async () => {
+  home = { ...HOME, active: true, page: page(7), agreed_reads: ['intentions'] };
+  await show();
+  const mark = () => localStorage.getItem('loore.ownHome.starting');
+  expect(mark()).toBeNull();
+  await act(async () => { mockFrames[0].onOpen(); });
+  expect(mark()).not.toBeNull();
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(mark()).toBeNull();
+  delete document.hidden;
+});
+
 test("a page that took the browser tab with it is not opened again by itself", async () => {
   home = { ...HOME, active: true, page: page(7), agreed_reads: ['intentions'] };
-  localStorage.setItem('loore.ownHome.starting', '7');
+  markStarting(7);
   await show();
   expect(screen.queryByTestId('frame')).toBeNull();
   expect(screen.getByText(/didn't finish opening the last time/)).toBeInTheDocument();
