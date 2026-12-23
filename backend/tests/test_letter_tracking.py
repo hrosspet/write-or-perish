@@ -664,6 +664,9 @@ def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
     _claim(tapp, "mara", code)
     m = _client(tapp, "mara")
     started = _reflect(tapp)
+    # The press, not read from the clock: it stands in the record with its
+    # seconds, and at some moments they were the ones looked for below.
+    _inv(code).reflection_started_at = datetime(2026, 12, 7, 10, 4, 3)
     opening = _db.session.get(Node, started["opening_node_id"])
     opening.llm_task_status = "completed"
     opening.created_at = datetime(2026, 12, 7, 10, 5, 42, 123456)
@@ -683,9 +686,9 @@ def test_signals_go_with_their_turn_and_times_are_to_the_minute(tapp):
     ]
     assert r["next_turn"] == {"n": 2, "signals": ["draft_started"]}
     assert "signals" not in r
+    # Nor anywhere else in the record: every time in it is one set above.
+    assert r["started_at"] == "2026-12-07T10:04:03Z"
     text = json.dumps(r)
-    # The seconds of the two turns, not ":42" alone: the record also holds
-    # times read from the clock, whose minute can be 42 or 17.
     assert "05:42" not in text and "09:17" not in text
     assert "123456" not in text and "500000" not in text
     assert all(e.at is None for e in _events(code)
