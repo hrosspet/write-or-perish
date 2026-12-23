@@ -1,0 +1,58 @@
+# A session as a newcomer sees it (A.242)
+
+Invented people lived in the app for two weeks (December 2026) and said what
+they did not understand. Three of the things they named stood on the page of an
+ordinary session. This file says how each is drawn now and why. All of it is for
+somebody **without craft mode**; with craft mode the pages are as they were.
+
+## 1. Loore's instructions are one line
+
+The first entry of a Text or Voice session is Loore's own instruction text. It is
+a real entry, kept under the person's account, and stood as a card above their
+first words, under their name.
+
+- Without craft mode the thread shows one quiet line in its place: "Loore's
+  instructions for this session". It is a link to the entry, so nothing is hidden:
+  the page has the whole text, Edit ("Edit prompt for this thread only?") and
+  Delete. That page names Loore as the author until the person changes the text.
+- Which entries: `utils/sessionInstructions` (`SESSION_KEYS`: textmode, voice,
+  reflect, orient). Glean's entries stay cards (a gleaning is asked for again
+  there, with its model picker), and so does the first reflection's.
+- The tree, the counts of replies, links, quotes and the Log are unchanged. A
+  public thread shows other people no private instruction entry, as before.
+- Deleting the last entry of a session takes unchanged instructions along without
+  a second question, and the toast says so. Changed ones are asked about as
+  "Loore's instructions". After a delete the page goes to the Log (Commons in a
+  public thread), not to the instructions.
+
+## 2. The line that says who can read it
+
+Without craft mode the privacy and AI usage controls are hidden. One quiet line at
+the field says what the entry will be (`utils/whoReads`,
+`components/WhoReadsLine`): Text sessions, replies, Write new entry, and under the
+record button of Voice.
+
+- "This entry will be private. No other user can read it." / "This entry will be
+  public." and the same with "reply". In Voice, which always saves private: "This
+  recording will be private. No other user can hear or read it."
+- "No other user", never "only you": the server decrypts entries to show them and
+  to send them to AI, and the operator could (`legal/privacy.json`).
+- With AI usage None or Train a second sentence says that. With Chat nothing is
+  said about Loore (Peter, 2026-12-14).
+- The line is made from the values that are sent. A reply says nothing before the
+  settings of the entry above it are known. It stands every time, also when "This
+  reply will be public" was switched off with "Don't show this again".
+- Circles have no sentence yet.
+- `GET /api/voice/availability` names the AI usage of the next Voice turn, so that
+  a continued thread says its own and not the account's.
+
+## 3. "Public" on an entry that exists (#990)
+
+One's own public entry says "Public" in its footer after the date, in the thread
+and in the Log (`utils/sharedThread` `saysPublic`). A private one says nothing,
+nor does somebody else's. `GET /api/log` names `privacy_level` for the user's own
+entries only: a deleted entry may be shown there by somebody else's reply.
+
+## Phones
+
+Not built. The places are listed in the pull request.
