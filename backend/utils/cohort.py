@@ -1178,6 +1178,9 @@ ACCOUNT_COLUMNS = {
     "reference_action.user_id": OWN,
     "referral.inviter_id": OWN,
     "share_draft.user_id": OWN,
+    # Share suggestions (SHARE_SUGGEST_V1): only the person asks for them.
+    "share_look.user_id": OWN,
+    "share_suggestion.user_id": OWN,
     "trial_card.user_id": OWN,
     "user_feedback.user_id": OWN,
     "user_todo.user_id": OWN,

@@ -87,7 +87,8 @@ from backend.models import (
     NodeTranscriptChunk,
     NodeVersion, PollDraftBatchJob, PollResponse, PrefillBundleLoad,
     PrefillBundleNodeMap, PrefillOffer, ProfileBatchJob,
-    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, TTSChunk, Thread,
+    ProfileBlockedRange, RecentContextBatchJob, ReferenceAction, ShareDraft, ShareLook,
+    ShareSuggestion, TTSChunk, Thread,
     User, UserArtifact, UserDataPurge, UserDataPurgeHidden, UserFeedback,
     UserNotification, UserProfile, UserPrompt, UserRecentContext, UserTodo,
 )
@@ -1154,6 +1155,10 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # Share suggestions: the looks through the account's writing (numbers
+    # and states). What they found goes first of all, before the drafts
+    # some of it became (_purge_round).
+    (ShareLook, "share_look"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1225,6 +1230,8 @@ def _count_user_data(user_id, plan, scope):
             ReferenceAction.item_id.in_(item_ids))),
         "draft": _count(Draft, scope.rows(Draft)),
         "share_draft": _count(ShareDraft, scope.rows(ShareDraft)),
+        "share_suggestion": _count(ShareSuggestion,
+                                   scope.rows(ShareSuggestion)),
         "external_item": _count(ExternalItem, scope.rows(ExternalItem)),
         "external_item_embedding": _count(ExternalItemEmbedding, or_(
             ExternalItemEmbedding.item_id.in_(item_ids),
@@ -1444,6 +1451,9 @@ def _purge_round(user, plan, counts, heartbeat):
         counts["external_account"] += _delete(ExternalAccount,
                                               ExternalAccount.user_id == U)
     counts["draft"] += _delete(Draft, scope.rows(Draft))
+    # Suggestions first: they name the draft they became.
+    counts["share_suggestion"] += _delete(ShareSuggestion,
+                                          scope.rows(ShareSuggestion))
     counts["share_draft"] += _delete(ShareDraft, scope.rows(ShareDraft))
     counts["feed_pick"] += _delete(FeedPick, scope.rows(FeedPick))
     counts["reference_action"] += _delete(ReferenceAction,

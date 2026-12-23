@@ -2199,6 +2199,8 @@ class ShareDraft(db.Model):
     # need / offering / insight / exploration / intention / other.
     share_type = db.Column(db.String(16), nullable=False, default="other")
     # draft -> published -> revoked; dismissed = user discarded the draft.
+    # "circles": given to people the author chose (utils/share_audience);
+    # public_node_id is then the entry only they read.
     status = db.Column(db.String(16), nullable=False, default="draft",
                        index=True)
     # The LLM node whose proposal this draft came from (null for drafts the
@@ -2215,6 +2217,10 @@ class ShareDraft(db.Model):
                            onupdate=datetime.utcnow)
     published_at = db.Column(db.DateTime, nullable=True)
     revoked_at = db.Column(db.DateTime, nullable=True)
+    # A text Loore made from entries (utils/share_looks.py): the AI usage
+    # it may have at most when it leaves, "chat" as soon as one of them is
+    # not licensed for training. Null: not made so.
+    max_ai_usage = db.Column(db.String(16), nullable=True)
 
     user = db.relationship("User", backref="share_drafts")
 
@@ -2226,6 +2232,94 @@ class ShareDraft(db.Model):
 
     def get_content(self):
         return decrypt_content(self.content)
+
+
+class ShareLook(db.Model):
+    """One look through a person's writing for something to give
+    (SHARE_SUGGEST_V1, utils/share_looks.py): asked for on the Share page,
+    or in the menu of one entry (``node_id``). Holds its state and
+    numbers. What Loore says when it found nothing in one entry comes from
+    that entry, so ``note`` is encrypted."""
+    __tablename__ = "share_look"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    # The one entry it reads, or null: the person's private writing. No
+    # foreign key: the entry may be deleted.
+    node_id = db.Column(db.Integer, nullable=True)
+    # All of the writing, not only the last twelve months.
+    everything = db.Column(db.Boolean, nullable=False, default=False)
+    # queued, reading, choosing, writing; done, failed, stopped.
+    state = db.Column(db.String(16), nullable=False, default="queued",
+                      index=True)
+    entries_total = db.Column(db.Integer, nullable=False, default=0)
+    entries_read = db.Column(db.Integer, nullable=False, default=0)
+    # Left alone because their AI usage is None.
+    entries_none = db.Column(db.Integer, nullable=False, default=0)
+    # The day of the oldest entry it read.
+    read_from = db.Column(db.Date, nullable=True)
+    texts_total = db.Column(db.Integer, nullable=False, default=0)
+    texts_done = db.Column(db.Integer, nullable=False, default=0)
+    found = db.Column(db.Integer, nullable=False, default=0)
+    # Texts not shown: too little was left without what has to stay; it
+    # could not be written or checked; an entry behind it is gone.
+    withheld = db.Column(db.Integer, nullable=False, default=0)
+    unread = db.Column(db.Integer, nullable=False, default=0)
+    gone = db.Column(db.Integer, nullable=False, default=0)
+    note = db.Column(db.Text, nullable=True)
+    error = db.Column(db.String(500), nullable=True)
+    started_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    heartbeat_at = db.Column(db.DateTime, nullable=False,
+                             default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+    def set_note(self, plaintext):
+        self.note = encrypt_content(plaintext) if plaintext else None
+
+    def get_note(self):
+        return decrypt_content(self.note) if self.note else None
+
+
+class ShareSuggestion(db.Model):
+    """Something Loore found in a person's writing that they could give
+    (SHARE_SUGGEST_V1). Only its owner reads it. ``content`` is encrypted
+    JSON: "piece" (Markdown, exactly what would leave), "title",
+    "for_whom", "why", "own", and what the page shows beside it: "names",
+    "used" and "stays", passages of the entries it was made from. When one
+    of those is deleted or set to AI usage None, it goes too
+    (share_looks.tidy)."""
+    __tablename__ = "share_suggestion"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
+                        nullable=False, index=True)
+    look_id = db.Column(db.Integer, db.ForeignKey("share_look.id"),
+                        nullable=True, index=True)
+    position = db.Column(db.Integer, nullable=False, default=1)
+    # new; kept: it is the draft share_draft_id; put_away: refused, never
+    # to be proposed again, nor anything close to it.
+    state = db.Column(db.String(16), nullable=False, default="new",
+                      index=True)
+    share_draft_id = db.Column(db.Integer, db.ForeignKey("share_draft.id"),
+                               nullable=True, index=True)
+    content = db.Column(db.Text, nullable=False)
+    # JSON list of the ids of the entries it was made from.
+    sources = db.Column(db.Text, nullable=False, default="[]")
+    created_at = db.Column(db.DateTime, nullable=False,
+                           default=datetime.utcnow)
+    acted_at = db.Column(db.DateTime, nullable=True)
+
+    def source_ids(self):
+        import json
+        return json.loads(self.sources or "[]")
+
+    def set_content(self, data):
+        import json
+        self.content = encrypt_content(json.dumps(data, ensure_ascii=False))
+
+    def get_content(self):
+        import json
+        return json.loads(decrypt_content(self.content))
 
 
 class UserPrompt(db.Model):
@@ -4387,7 +4481,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, ShareLook, ShareSuggestion,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

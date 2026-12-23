@@ -8,6 +8,9 @@ Consent model, structurally enforced:
   deliberate action — and is revocable at any time.
 - The public endpoint serves ONLY published items, and only while the flag
   is on. Nothing else about the user is exposed.
+- Private drafts also exist for whoever has share suggestions
+  (SHARE_SUGGEST_V1) without public sharing: they can keep, edit and delete
+  a draft and give it to people they choose (Circles), never publish it.
 """
 from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
@@ -29,6 +32,11 @@ from datetime import datetime
 
 share_bp = Blueprint("share", __name__)
 
+# With people: published for everybody, or given to people one chose.
+OUT = ("published", "circles")
+TAKE_BACK_FIRST = ("This is with people already. Take it back first, then "
+                   "choose again who gets it.")
+
 
 def _share_enabled():
     return bool(current_app.config.get("SHARE_V1", False))
@@ -38,6 +46,12 @@ def _share_enabled_for_me():
     """Member surfaces need the env flag AND the user's own opt-in."""
     return _share_enabled() and bool(
         getattr(current_user, "public_sharing_enabled", False))
+
+
+def _drafts_for_me():
+    """The private side: whoever shares publicly, or has suggestions."""
+    from backend.utils.share_looks import suggestions_available
+    return _share_enabled_for_me() or suggestions_available(current_user)
 
 
 def _permalink(share):
@@ -60,11 +74,19 @@ def _serialize(share):
         "status": share.status,
         "source_node_id": share.source_node_id,
         "public_node_id": share.public_node_id,
+        **({"readers": _readers(share)} if share.status == "circles"
+           else {}),
         "created_at": iso_utc(share.created_at),
         "updated_at": iso_utc(share.updated_at),
         "published_at": iso_utc(share.published_at),
         "revoked_at": iso_utc(share.revoked_at),
     }
+
+
+def _readers(share):
+    from backend.utils.share_audience import readers
+    return readers(db.session.get(Node, share.public_node_id)
+                   if share.public_node_id else None)
 
 
 def _get_own_share_or_404(share_id):
@@ -78,11 +100,15 @@ def _get_own_share_or_404(share_id):
 @login_required
 def list_shares():
     """List the current user's share drafts + published items."""
-    if not _share_enabled_for_me():
+    if not _drafts_for_me():
         return jsonify({"error": "Not found"}), 404
     shares = ShareDraft.query.filter_by(user_id=current_user.id).order_by(
         ShareDraft.created_at.desc()).all()
-    return jsonify({"shares": [_serialize(s) for s in shares]}), 200
+    from backend.utils.share_audience import people_ready
+    return jsonify({"shares": [_serialize(s) for s in shares],
+                    # What "Who gets it?" can offer.
+                    "can_give_to_people": people_ready(current_user),
+                    "can_publish": _share_enabled_for_me()}), 200
 
 
 @share_bp.route("", methods=["POST"])
@@ -113,14 +139,14 @@ def create_share():
 def update_share(share_id):
     """Edit a draft's content/type. Published items must be revoked first —
     what is public is always exactly what the user last approved."""
-    if not _share_enabled_for_me():
+    if not _drafts_for_me():
         return jsonify({"error": "Not found"}), 404
     share = _get_own_share_or_404(share_id)
     if not share:
         return jsonify({"error": "Not found"}), 404
-    if share.status == "published":
+    if share.status in OUT:
         return jsonify({
-            "error": "Revoke before editing a published share"}), 409
+            "error": "Take it back before you change it."}), 409
     data = request.get_json() or {}
     content = data.get("content")
     if content is not None:
@@ -142,7 +168,7 @@ def update_share(share_id):
 def delete_share(share_id):
     """Delete a share draft (any status — deleting a published item also
     removes it from the public page)."""
-    if not _share_enabled_for_me():
+    if not _drafts_for_me():
         return jsonify({"error": "Not found"}), 404
     share = _get_own_share_or_404(share_id)
     if not share:
@@ -153,6 +179,8 @@ def delete_share(share_id):
         from backend.utils.node_deletion import soft_delete_node
         soft_delete_node(share.public_node_id, current_user.id,
                          with_descendants=False)
+    from backend.utils.share_looks import forget_draft
+    forget_draft(share.id)
     db.session.delete(share)
     db.session.commit()
     if public_node is not None:
@@ -180,6 +208,9 @@ def publish_share(share_id):
         return jsonify({"error": "Not found"}), 404
     if share.status == "published":
         return jsonify(_serialize(share)), 200
+    if share.status == "circles":
+        db.session.rollback()
+        return jsonify({"error": TAKE_BACK_FIRST}), 409
 
     content = share.get_content()
     # A public node quotes only public nodes (Peter, 2026-11-12): the
@@ -193,7 +224,7 @@ def publish_share(share_id):
     # UPDATE in this transaction, so of two publishes only one makes a
     # public node (also where the row lock above is not taken).
     claimed = ShareDraft.query.filter(
-        ShareDraft.id == share.id, ShareDraft.status != "published",
+        ShareDraft.id == share.id, ShareDraft.status.notin_(OUT),
     ).update({ShareDraft.status: "published"}, synchronize_session=False)
     if not claimed:
         db.session.rollback()
@@ -211,6 +242,7 @@ def publish_share(share_id):
     if share.public_node_id:
         prior = Node.query.get(share.public_node_id)
         if (prior is not None and prior.deleted_at is not None
+                and prior.privacy_level == PrivacyLevel.PUBLIC.value
                 and (prior.get_content() or "") == content):
             prior.deleted_at = None
             public_node = prior
@@ -225,6 +257,9 @@ def publish_share(share_id):
         if ai_usage not in (AIUsage.CHAT.value, AIUsage.TRAIN.value,
                             AIUsage.NONE.value):
             ai_usage = AIUsage.CHAT.value
+        # Made of entries by Loore: no more than those allow.
+        from backend.utils.share_looks import ai_usage_for
+        ai_usage = ai_usage_for(share, ai_usage)
         from backend.utils.tokens import approximate_token_count
         from backend.utils.slugs import generate_unique_public_slug
         public_node = Node(
@@ -258,16 +293,53 @@ def publish_share(share_id):
     return jsonify(_serialize(share)), 200
 
 
+@share_bp.route("/<int:share_id>/give", methods=["POST"])
+@login_required
+def give_share(share_id):
+    """The second step for people one chooses: ``circle_ids`` and
+    ``usernames`` read it from now on, nobody else (Circles)."""
+    if not _drafts_for_me():
+        return jsonify({"error": "Not found"}), 404
+    from backend.utils import share_audience
+    from backend.utils.share_looks import ai_usage_for
+    # Locked to the commit: of two at the same moment one gives it.
+    share = ShareDraft.query.filter_by(
+        id=share_id, user_id=current_user.id).populate_existing() \
+        .with_for_update().first()
+    if share is None:
+        return jsonify({"error": "Not found"}), 404
+    if share.status in OUT:
+        db.session.rollback()
+        return jsonify({"error": TAKE_BACK_FIRST}), 409
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    try:
+        node = share_audience.give(
+            current_user, share.get_content(),
+            ai_usage_for(share, current_user.default_ai_usage),
+            data.get("circle_ids"), data.get("usernames"))
+    except share_audience.GiveRefused as e:
+        db.session.rollback()
+        return jsonify({"error": e.message, "code": e.code,
+                        "unknown": e.unknown}), e.status
+    share.public_node_id = node.id
+    share.status, share.revoked_at = "circles", None
+    share.published_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify(_serialize(share)), 200
+
+
 @share_bp.route("/<int:share_id>/revoke", methods=["POST"])
 @login_required
 def revoke_share(share_id):
-    """Take a published share back off the public page."""
-    if not _share_enabled_for_me():
+    """Take a published share back off the public page, or back from the
+    people it was given to."""
+    if not _drafts_for_me():
         return jsonify({"error": "Not found"}), 404
     share = _get_own_share_or_404(share_id)
     if not share:
         return jsonify({"error": "Not found"}), 404
-    if share.status != "published":
+    if share.status not in OUT:
         return jsonify({"error": "Only published shares can be revoked"}), 409
     if share.public_node_id:
         from backend.utils.node_deletion import soft_delete_node

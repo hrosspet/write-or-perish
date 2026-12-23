@@ -4145,8 +4145,8 @@ def delete_node(node_id):
         from backend.models import ShareDraft
         from datetime import datetime as _dt
         stale = ShareDraft.query.filter_by(
-            public_node_id=node_id, user_id=current_user.id,
-            status="published").all()
+            public_node_id=node_id, user_id=current_user.id).filter(
+            ShareDraft.status.in_(("published", "circles"))).all()
         for share in stale:
             share.status = "revoked"
             share.revoked_at = _dt.utcnow()

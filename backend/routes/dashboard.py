@@ -14,6 +14,7 @@ from backend.utils.magic_link import (
     email_change_expiry_seconds, generate_email_change_token,
     verify_email_change_token, hash_token,
 )
+from backend.utils.share_looks import user_fields as share_suggest_fields
 from backend.utils.timefmt import iso_utc, is_valid_timezone
 from backend.utils.privacy import (
     VALID_PRIVACY_LEVELS, VALID_AI_USAGE, shown_ai_usage,
@@ -166,6 +167,9 @@ def _serialize_current_user():
             current_app.config.get("SHARE_V1", False)),
         "public_sharing_enabled": bool(
             current_user.public_sharing_enabled),
+        # Share suggestions (SHARE_SUGGEST_V1): whether the account has
+        # them; no key while the switch is off.
+        **share_suggest_fields(current_user),
         # Saved external references (#208/#329): available = the env
         # killswitch is on (decides whether Account shows the toggle);
         # enabled = the user's own opt-in. Own-archive search is on for

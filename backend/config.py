@@ -736,6 +736,24 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Share suggestions (docs/SHARE-SUGGESTIONS.md) ---
+    # Loore looks through a person's private writing, when they ask, for
+    # something that would help others, and shows exactly what would leave
+    # (utils/share_looks.py). Dark, default off. Off: its routes answer
+    # 404, its task does nothing and no payload names it. On, it is for
+    # admins, for the user ids in SHARE_SUGGEST_USER_IDS (comma-separated)
+    # and, with SHARE_SUGGEST_FOR_ALL, for everyone. Needs SHARE_V1.
+    SHARE_SUGGEST_V1 = os.environ.get(
+        "SHARE_SUGGEST_V1", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_FOR_ALL = os.environ.get(
+        "SHARE_SUGGEST_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    SHARE_SUGGEST_USER_IDS = {
+        int(x) for x in
+        os.environ.get("SHARE_SUGGEST_USER_IDS", "").replace(
+            " ", "").split(",")
+        if x
+    }
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment

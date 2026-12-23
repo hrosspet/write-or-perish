@@ -77,6 +77,11 @@ services:
       - CHAT_MODEL_ANTHROPIC=${CHAT_MODEL_ANTHROPIC:-}
       - CHAT_MODEL_OPENAI=${CHAT_MODEL_OPENAI:-}
       - SHARE_V1=${SHARE_V1:-false}
+      # Share suggestions (docs/SHARE-SUGGESTIONS.md): off by default; on,
+      # for admins, the listed user ids, or everyone.
+      - SHARE_SUGGEST_V1=${SHARE_SUGGEST_V1:-false}
+      - SHARE_SUGGEST_USER_IDS=${SHARE_SUGGEST_USER_IDS:-}
+      - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.
@@ -171,6 +176,11 @@ services:
       - CHAT_MODEL_ANTHROPIC=${CHAT_MODEL_ANTHROPIC:-}
       - CHAT_MODEL_OPENAI=${CHAT_MODEL_OPENAI:-}
       - SHARE_V1=${SHARE_V1:-false}
+      # Share suggestions (docs/SHARE-SUGGESTIONS.md): off by default; on,
+      # for admins, the listed user ids, or everyone.
+      - SHARE_SUGGEST_V1=${SHARE_SUGGEST_V1:-false}
+      - SHARE_SUGGEST_USER_IDS=${SHARE_SUGGEST_USER_IDS:-}
+      - SHARE_SUGGEST_FOR_ALL=${SHARE_SUGGEST_FOR_ALL:-false}
       # The news glean (experimental): off by default.
       - NEWS_GLEAN_V1=${NEWS_GLEAN_V1:-false}
       # Who gleans News and World risks: off = admins only.

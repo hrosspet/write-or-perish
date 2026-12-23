@@ -839,6 +839,11 @@ def create_app():
     from backend.routes.share import share_bp
     app.register_blueprint(share_bp, url_prefix="/api/share")
 
+    # Share suggestions (dark behind SHARE_SUGGEST_V1; 404 while off).
+    from backend.routes.share_suggestions import share_suggestions_bp
+    app.register_blueprint(share_suggestions_bp,
+                           url_prefix="/api/share-suggestions")
+
     # The Commons — public forum (#228, same dark flag as the Share family).
     from backend.routes.commons import commons_bp
     app.register_blueprint(commons_bp, url_prefix="/api/commons")

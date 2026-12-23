@@ -374,6 +374,59 @@ def test_what_is_chosen(change, ends):
     assert f.choose(things, model({"picks": [pick]})) == []
 
 
+# ── Entries that are gone while a request is made ───────────────────────
+
+class Entries:
+    """A ``complete`` that refuses the entries of *gone*, once for each
+    request, as the job does; *answer* gives the rest."""
+
+    def __init__(self, gone, answer):
+        self.gone, self.answer, self.sent = set(gone), answer, []
+
+    def __call__(self, messages, schema, name, max_tokens, small, entries):
+        if self.gone & set(entries):
+            raise f.EntriesGone(self.gone & set(entries))
+        self.sent.append((name, messages[1]["content"], entries))
+        return json.dumps(self.answer)
+
+
+def test_reading_goes_on_without_an_entry_that_is_gone():
+    thing = {"what": "w", "who": "h", "entries": [1], "known_from": "done",
+             "use": 5}
+    complete = Entries([11], {"things": [thing]})
+    things, done = f.read(ENTRIES, complete)
+    assert done == 1 and things[0]["entries"] == [12]
+    assert "Thomas" not in complete.sent[0][1]
+
+
+def test_choosing_leaves_out_what_rests_on_an_entry_that_is_gone():
+    def thing(what, *ids):
+        return {"what": what, "who": "h", "entries": list(ids), "use": 5,
+                "known_from": "done"}
+    complete = Entries([11], {"picks": []})
+    f.choose([thing("the board", 11, 12), thing("the tools", 12)], complete,
+             [{"line": "The key", "entries": [11]}],
+             [{"line": "The lamp", "entries": [12]}])
+    name, sent, entries = complete.sent[0]
+    assert "the tools" in sent and "The lamp" in sent
+    assert "the board" not in sent and "The key" not in sent
+    assert entries == [12]
+    assert f.choose([thing("the board", 11)], complete) == []
+
+
+def test_a_text_that_rests_on_an_entry_that_is_gone_is_not_written():
+    complete = Entries([12], written(nothing="Nothing."))
+    with pytest.raises(f.EntriesGone):
+        f.prepare(ENTRIES, complete)
+    assert complete.sent == []
+    # What was put away and is gone only leaves its line out.
+    f.prepare(ENTRIES[:1], complete, put_away=[
+        {"line": "The tools", "entries": [12]},
+        {"line": "The board", "entries": [11]}])
+    assert "The board" in complete.sent[0][1]
+    assert "The tools" not in complete.sent[0][1]
+
+
 # ── The page ────────────────────────────────────────────────────────────
 
 def test_the_entry_beside_the_text_shows_what_stays():

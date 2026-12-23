@@ -53,7 +53,7 @@ def file_complete(case_id, folder):
     """``complete`` over files: the answer when it is there, else the
     request is written and Waiting raised. A request is known by its text,
     so a changed prompt asks again."""
-    def complete(messages, schema, name, max_tokens, small):
+    def complete(messages, schema, name, max_tokens, small, entries):
         text = "\n\n".join(m["content"] for m in messages)
         key = hashlib.sha256(text.encode()).hexdigest()[:8]
         step = f"{case_id}.{name.replace('share_', '')}.{key}"
@@ -78,7 +78,7 @@ def model_complete(model_id):
     from backend.utils.api_keys import get_api_keys_for_usage
     app = create_app()
 
-    def complete(messages, schema, name, max_tokens, small):
+    def complete(messages, schema, name, max_tokens, small, entries):
         with app.app_context():
             resp = LLMProvider.get_completion(
                 model_id, messages, get_api_keys_for_usage(
@@ -92,8 +92,6 @@ def run(cases, folder, complete=None):
     waiting = done = 0
     (folder / "out").mkdir(parents=True, exist_ok=True)
     (folder / "ans").mkdir(parents=True, exist_ok=True)
-    for old in (folder / "req").glob("*.md"):
-        old.unlink()
     for case in cases:
         trace = []
         try:

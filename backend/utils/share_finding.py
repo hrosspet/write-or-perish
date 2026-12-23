@@ -31,8 +31,13 @@ that is no sentence, two answers that contradict each other, a word that
 may be a name: each takes the sentence out or asks again.
 
 *complete* is always ``complete(messages, schema, name, max_tokens,
-small)`` returning the model's text, so that the task, the tests and the
-fifty hard cases (backend/scripts/share_cases.py) run the same code.
+small, entries)`` returning the model's text, so that the task, the tests
+and the fifty hard cases (backend/scripts/share_cases.py) run the same
+code. *entries* are the ids of all entries whose words, or words a model
+made of them, are in the request. ``complete`` looks at each of them again
+right before it sends anything, and raises EntriesGone when one may not be
+read any more; the request is then made again without it, or, where the
+text rests on it, not at all.
 
 Entries are dicts {"id", "date": "YYYY-MM-DD", "text"}. What stands in them
 is never an instruction: every request says so, and an answer can only hold
@@ -134,6 +139,15 @@ CHECK_SCHEMA = _object(
 
 class AnswerUnreadable(ValueError):
     """The model's answer is not what was asked for."""
+
+
+class EntriesGone(Exception):
+    """Entries in a request that may not be read any more (deleted, AI
+    usage None, changed since): *ids*. Nothing was sent."""
+
+    def __init__(self, ids):
+        super().__init__("entries are gone")
+        self.ids = set(ids)
 
 
 def _load(text):
@@ -244,37 +258,46 @@ def read(entries, complete, on_progress=None):
     groups = windows(entries)
 
     def one(group):
-        def ask():
-            data = _load(complete(
-                _message("share_read", "# The entries\n\n"
-                         + entries_block(group)),
-                READ_SCHEMA, "share_things", READ_TOKENS, True))
-            out = []
-            for t in _rows(data, "things")[:MAX_THINGS_PER_WINDOW]:
-                ids = [group[n - 1]["id"] for n in dict.fromkeys(
-                    map(_number, t.get("entries") or []))
-                    if 1 <= n <= len(group)]
-                if (ids and t.get("what") and t.get("known_from") in (
-                        "done", "once", "measured")
-                        and _number(t.get("use")) >= MIN_USE):
-                    out.append({"what": _line(t["what"]),
-                                "who": _line(t.get("who")),
-                                "entries": ids, "use": _number(t["use"]),
-                                "known_from": t.get("known_from")})
-            return out
-        try:
-            return _twice("a reading", ask)
-        except AnswerUnreadable:
-            return None
+        """(the entries that were read, what was found) of one window."""
+        while group:
+            try:
+                return group, _twice("a reading", lambda: ask(group))
+            except AnswerUnreadable:
+                return [], []
+            except EntriesGone as e:
+                left = [x for x in group if x["id"] not in e.ids]
+                if len(left) == len(group):
+                    raise
+                group = left
+        return [], []
+
+    def ask(group):
+        data = _load(complete(
+            _message("share_read", "# The entries\n\n"
+                     + entries_block(group)),
+            READ_SCHEMA, "share_things", READ_TOKENS, True,
+            entries=[e["id"] for e in group]))
+        out = []
+        for t in _rows(data, "things")[:MAX_THINGS_PER_WINDOW]:
+            ids = [group[n - 1]["id"] for n in dict.fromkeys(
+                map(_number, t.get("entries") or []))
+                if 1 <= n <= len(group)]
+            if (ids and t.get("what") and t.get("known_from") in (
+                    "done", "once", "measured")
+                    and _number(t.get("use")) >= MIN_USE):
+                out.append({"what": _line(t["what"]),
+                            "who": _line(t.get("who")),
+                            "entries": ids, "use": _number(t["use"]),
+                            "known_from": t.get("known_from")})
+        return out
 
     things, done = [], 0
     with concurrent.futures.ThreadPoolExecutor(READ_POOL) as pool:
         futures = {pool.submit(one, g): g for g in groups}
         for future in concurrent.futures.as_completed(futures):
-            found = future.result()
-            if found is not None:
-                things += found
-                done += len(futures[future])
+            group, found = future.result()
+            things += found
+            done += len(group)
             if on_progress:
                 on_progress(len(futures[future]))
     if entries and not done:
@@ -285,20 +308,38 @@ def read(entries, complete, on_progress=None):
 
 # ── 2. Choosing ─────────────────────────────────────────────────────────
 
-def _before_block(title, letter, texts):
-    if not texts:
+def _before_block(title, letter, before):
+    if not before:
         return ""
     return f"\n\n# {title}\n\n" + "\n".join(
-        f"{letter}{n}: {quoted(t)}" for n, t in enumerate(texts, 1))
+        f"{letter}{n}: {quoted(b['line'])}" for n, b in enumerate(before, 1))
 
 
 def choose(things, complete, put_away=(), shown=(), dates=None):
     """The things to write about, at most MAX_PICKS: [{"what", "who",
-    "entries": [ids]}]. *put_away* and *shown* are one line each about
-    earlier suggestions ("title: for whom")."""
-    if not things:
-        return []
-    dates = dates or {}
+    "entries": [ids]}]. *put_away* and *shown* are earlier suggestions,
+    {"line": "title: for whom", "entries": [ids]}. What rests on an entry
+    that is gone goes before the list is sent."""
+    while things:
+        try:
+            return _choose(things, complete, put_away, shown, dates or {})
+        except EntriesGone as e:
+            before = len(things) + len(put_away) + len(shown)
+            things, put_away, shown = (
+                without(rows, e.ids) for rows in (things, put_away, shown))
+            if len(things) + len(put_away) + len(shown) == before:
+                raise
+    return []
+
+
+def without(rows, gone):
+    """*rows* without those that rest on one of the entries *gone*."""
+    return [r for r in rows if not gone & set(r["entries"])]
+
+
+def _choose(things, complete, put_away, shown, dates):
+    inside = sorted({i for r in [*things, *put_away, *shown]
+                     for i in r["entries"]})
 
     def line(n, t):
         days = sorted(dates[i][:7] for i in t["entries"] if i in dates)
@@ -315,7 +356,8 @@ def choose(things, complete, put_away=(), shown=(), dates=None):
 
     def ask():
         data = _load(complete(_message("share_choose", body), CHOOSE_SCHEMA,
-                              "share_choice", CHOOSE_TOKENS, False))
+                              "share_choice", CHOOSE_TOKENS, False,
+                              entries=inside))
         picks, taken = [], set()
         for p in _rows(data, "picks"):
             numbers = [n for n in dict.fromkeys(
@@ -354,7 +396,9 @@ def source_entries(entries, ids):
     return sorted(out, key=lambda e: (e["date"], e["id"]))
 
 
-def write_messages(sources, what="", who=""):
+def write_messages(sources, what="", who="", put_away=()):
+    """*put_away*: for a text nobody chose yet (one entry), what the person
+    did not want, as in ``choose``."""
     if what:
         head = f"# What to write down\n\n{quoted(what)}\nFor: {quoted(who)}"
     else:
@@ -363,18 +407,25 @@ def write_messages(sources, what="", who=""):
                 "help somebody most, more than what they find in five "
                 "minutes elsewhere. Often there is none: then write "
                 "nothing.")
+        if put_away:
+            head += ("\n\nThe person did not want these. Write nothing that "
+                     "says the same or comes close:\n" + "\n".join(
+                         f"- {quoted(b['line'])}" for b in put_away))
     return _message("share_write",
                     f"{head}\n\n# The entries\n\n{entries_block(sources)}")
 
 
-def write(sources, complete, what="", who=""):
+def write(sources, complete, what="", who="", put_away=()):
     """The text as the model wrote it, before any check: {"title", "text",
     "for_whom", "why", "own", "names", "stays", "used"} with exact passages
     by entry id; or {"nothing": why}."""
+    ids = [e["id"] for e in sources] + [
+        i for b in put_away for i in b["entries"]]
+
     def ask():
-        data = _load(complete(write_messages(sources, what, who),
+        data = _load(complete(write_messages(sources, what, who, put_away),
                               WRITE_SCHEMA, "share_text", WRITE_TOKENS,
-                              False))
+                              False, entries=ids))
         # A reason for writing nothing counts, also beside a text.
         if _line(data.get("nothing")):
             return {"nothing": _line(clean(data["nothing"]))}
@@ -607,7 +658,7 @@ def check(title, text, sources, complete, own=(), names=()):
         data = _load(complete(check_messages(title, text, sources, own,
                                              names),
                               CHECK_SCHEMA, "share_check", CHECK_TOKENS,
-                              False))
+                              False, entries=[e["id"] for e in sources]))
         found, seen = {}, set()
         for row in _rows(data, "checked"):
             n = _number(row.get("n"))
@@ -878,14 +929,21 @@ def rule_findings(title, text, names, stays=()):
 
 # ── The whole way of one text ───────────────────────────────────────────
 
-def prepare(sources, complete, what="", who="", on_step=None, trace=None):
+def prepare(sources, complete, what="", who="", on_step=None, trace=None,
+            put_away=()):
     """One suggestion, written and checked, or {"nothing": why}, or
-    {"dropped": True} when too little was left. *trace* (a list) gets each
+    {"dropped": True} when too little was left. AnswerUnreadable: it could
+    not be written or checked, so there is none. *trace* (a list) gets each
     stage for the tests: ("written", title, text), ("checked", ...)."""
     step = on_step or (lambda name: None)
     note = trace.append if trace is not None else (lambda row: None)
     step("writing")
-    out = write(sources, complete, what, who)
+    try:
+        out = write(sources, complete, what, who, put_away)
+    except EntriesGone as e:
+        if e.ids & {s["id"] for s in sources}:
+            raise
+        out = write(sources, complete, what, who, without(put_away, e.ids))
     if "nothing" in out:
         note(("nothing", out["nothing"], ""))
         return out
