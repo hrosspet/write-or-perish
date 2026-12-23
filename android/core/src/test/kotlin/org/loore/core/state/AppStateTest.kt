@@ -249,6 +249,20 @@ class AppStateTest {
         assertTrue(openedRoutes.isEmpty())
     }
 
+    /** The web's `CallPage`: a link to a call, on an account without live calls. */
+    @Test
+    fun aLinkToACallOpensVoiceWhereCallsAreOff() = runBlocking {
+        signInCookie()
+        serve(mapOf("/api/dashboard/" to { backend.json(200, user(extra = ""","voice_mode_enabled":true""")) }))
+        app.signInCompleted("/call?node=7")
+        assertEquals(listOf<AppRoute>(AppRoute.Voice(7)), openedRoutes)
+
+        app.router.reset()
+        serve(mapOf("/api/dashboard/" to { backend.json(200, user(extra = ""","voice_mode_enabled":true,"live_call":true""")) }))
+        app.signInCompleted("/call?node=7")
+        assertEquals(listOf<AppRoute>(AppRoute.Call(7)), openedRoutes)
+    }
+
     @Test
     fun aPermalinkLandingOpensItsThread() = runBlocking {
         signInCookie()

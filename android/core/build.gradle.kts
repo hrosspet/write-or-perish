@@ -35,9 +35,14 @@ dependencies {
 // The iPhone app's captured JSON payloads are the shared fixtures of both apps
 // (docs/ANDROID-APP.md §7): read in place, not copied.
 val sharedFixtures = rootProject.layout.projectDirectory.dir("../ios/LooreTests/Fixtures")
+// What the web's rules of a live call did (docs/LIVE-CALL.md, "Android"),
+// replayed against the port of them here: a change there without one here fails.
+val callCases = rootProject.layout.projectDirectory.dir("../frontend/src/call/conformance")
 tasks.withType<Test>().configureEach {
     systemProperty("loore.fixtures", sharedFixtures.asFile.absolutePath)
     inputs.dir(sharedFixtures).withPropertyName("sharedFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("loore.callCases", callCases.asFile.absolutePath)
+    inputs.dir(callCases).withPropertyName("callCases").withPathSensitivity(PathSensitivity.RELATIVE)
     // A test that waits forever fails the run in minutes, and the log names it.
     timeout.set(Duration.ofMinutes(8))
     testLogging {

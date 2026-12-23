@@ -97,6 +97,45 @@ object LooreGlyphs {
         "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z",
     )
 
+    // A live call's buttons: line and fill in one drawing.
+
+    private fun drawn(name: String, filled: List<String>, lines: List<String>, width: Float = 1.7f): ImageVector {
+        val b = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        for (d in filled) b.addPath(pathData = addPathNodes(d), fill = SolidColor(Color.Black))
+        for (d in lines) {
+            b.addPath(
+                pathData = addPathNodes(d), stroke = SolidColor(Color.Black), strokeLineWidth = width,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+        return b.build()
+    }
+
+    private const val CAPSULE = "M12 2.8a3.2 3.2 0 0 1 3.2 3.2v5.2a3.2 3.2 0 0 1-6.4 0v-5.2a3.2 3.2 0 0 1 3.2-3.2z"
+    private const val STAND = "M6 11.2a6 6 0 0 0 12 0M12 17.2v3.8M9 21h6"
+
+    val microphone: ImageVector = drawn("microphone", listOf(CAPSULE), listOf(STAND))
+
+    /** Muted: empty, with a line through it. */
+    val microphoneOff: ImageVector = drawn("microphoneOff", emptyList(), listOf(CAPSULE, STAND, "M4.2 3.4l15.6 17.2"))
+    val speaker: ImageVector = drawn(
+        "speaker", listOf("M3.5 9.2h3.6l5-4.2v14l-5-4.2h-3.6z"), listOf("M15.2 9.2a4 4 0 0 1 0 5.6", "M17.9 6.6a7.6 7.6 0 0 1 0 10.8"),
+    )
+
+    /** The phone at the ear. */
+    val phone: ImageVector = outline(
+        "phone", "M8 2.8h8a1.6 1.6 0 0 1 1.6 1.6v15.2a1.6 1.6 0 0 1-1.6 1.6h-8a1.6 1.6 0 0 1-1.6-1.6v-15.2a1.6 1.6 0 0 1 1.6-1.6z",
+        "M10.6 5.2h2.8", width = 1.7f,
+    )
+    val headphones: ImageVector = drawn(
+        "headphones",
+        listOf(
+            "M3.6 13.6h3a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1h-1.2a1.8 1.8 0 0 1-1.8-1.8z",
+            "M20.4 13.6h-3a1 1 0 0 0-1 1v4.6a1 1 0 0 0 1 1h1.2a1.8 1.8 0 0 0 1.8-1.8z",
+        ),
+        listOf("M4.4 14v-2.2a7.6 7.6 0 0 1 15.2 0v2.2"),
+    )
+
     /** An envelope (Sign in with Email). */
     val envelope: ImageVector = filled(
         "envelope",

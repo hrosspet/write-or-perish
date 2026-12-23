@@ -29,6 +29,7 @@ data class CurrentUser(
     val isAdmin: Boolean = false,
     val plan: Plan = Plan.FREE,
     val voiceModeEnabled: Boolean = false,
+    val liveCall: Boolean = false,
     val craftMode: Boolean? = null,
     val preferredModel: String? = null,
     val profileGenerationTaskId: String? = null,
@@ -155,6 +156,7 @@ data class CurrentUser(
             isAdmin = o.bool("is_admin", false),
             plan = o.string("plan")?.let(::Plan) ?: Plan.FREE,
             voiceModeEnabled = o.bool("voice_mode_enabled", false),
+            liveCall = o.bool("live_call", false),
             craftMode = o.bool("craft_mode"),
             preferredModel = o.string("preferred_model"),
             profileGenerationTaskId = o.string("profile_generation_task_id"),
@@ -233,6 +235,8 @@ data class UserCapabilities(
     val isAdmin: Boolean = false,
     val plan: Plan = Plan.FREE,
     val voiceModeEnabled: Boolean = false,
+    /** A live call beside the recording turns (`docs/LIVE-CALL.md`). */
+    val liveCall: Boolean = false,
     val craftMode: Boolean = false,
     /** Share, Commons, "My public page" (env flag and user opt-in). */
     val shareEnabled: Boolean = false,
@@ -261,6 +265,7 @@ data class UserCapabilities(
                 isAdmin = user.isAdmin,
                 plan = user.plan,
                 voiceModeEnabled = user.voiceModeEnabled,
+                liveCall = user.voiceModeEnabled && user.liveCall,
                 craftMode = user.craftMode ?: craftModeFallback,
                 shareEnabled = user.shareV1Enabled,
                 shareAvailable = user.shareV1Available,

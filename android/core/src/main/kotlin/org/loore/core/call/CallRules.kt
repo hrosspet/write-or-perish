@@ -1,0 +1,200 @@
+package org.loore.core.call
+
+/**
+ * The numbers of a live call's rules, as in the web's `call/engine.js`, where
+ * each is explained: the same names, so that the tests compare them one by one
+ * (`CallConformanceTest`). Milliseconds, unless said otherwise.
+ */
+object CallRules {
+    // From the specification (docs/LIVE-CALL.md).
+    const val PAUSE_MS = 600.0
+    const val LONG_PAUSE_MS = 2500.0
+    const val MAX_DROPPED = 3
+    const val SILENT_MS = 8000.0
+    const val NOBODY_SPOKE_MS = 180_000.0
+
+    // INTRODUCED HEURISTICS (the web's).
+    const val SENTENCE_PAUSE_MS = 350.0
+    const val COMMIT_MS = 300.0
+    const val LAST_WORD_MS = 500.0
+    const val SENTENCE_END_MS = 100.0
+    const val AGAIN_MS = 4000.0
+    const val AROUND_MS = 700.0
+    const val AGAIN_FOR_NOTHING = 3
+
+    /** The screen says "Thinking" when a sentence was closed and nothing followed for this long. */
+    const val TURN_OVER_MS = 1000.0
+    const val LAST_WORDS_MS = 2500.0
+    const val OFFLINE_MS = 8000.0
+    const val NO_WORD_MS = 1500.0
+    const val NOISE_MS = 3000.0
+    const val HESITATION_MS = 2000.0
+    const val SAME_MOMENT_MS = 400.0
+
+    /** "Yes" said when no more than this was left of what Loore says is an answer. */
+    const val ANSWER_MS = 1500.0
+    const val KEEP_MS = 2500.0
+    const val UNHEARD_SPEECH_MS = 1200.0
+
+    /** The voice went on this long: Loore waits until it knows more. */
+    const val HOLD_MS = 700.0
+    const val WRONG_STOPS = 3
+    const val NO_ECHO_MS = 2000.0
+    const val ENDING_MS = 2000.0
+    const val WORDLESS = 2
+    const val SENSITIVE_AGAIN_MS = 60_000.0
+    const val UNHEARD_SOUND_MS = 400.0
+    const val ECHO_BEGINS_MS = 100.0
+    const val ECHO_LASTS_MS = 400.0
+    const val BACK_MS = 4000.0
+    const val RECONNECTING_AFTER_MS = 1500.0
+
+    /** Characters of the reply around the place its voice has reached. */
+    const val SAID_BEFORE = 90
+    const val SAID_AFTER = 60
+
+    const val SILENT_REPLY_TEXT = "Loore's voice is missing for now. " +
+        "You can read the answer here, and go on speaking."
+}
+
+/** What happens in a call (engine.js, "Events"). Times are in ms. */
+sealed interface CallEvent {
+    /**
+     * The person's voice began `since` ms ago. Over Loore's voice it may not be
+     * `sure` that it is one (a key, a whisper): then only its words count. Comes
+     * once more when it becomes sure.
+     */
+    data class Sound(val since: Double = 0.0, val sure: Boolean = true) : CallEvent
+
+    /** It ended. */
+    data class Silence(val since: Double = 0.0) : CallEvent
+
+    /** A segment's words so far; lost: the transcription gave up on it. */
+    data class Words(val segment: Int, val text: String, val final: Boolean = false, val lost: Boolean = false) :
+        CallEvent
+
+    /** The transcription's connection. */
+    data object Offline : CallEvent
+    data object Online : CallEvent
+
+    /** The microphone was lost / is back; blocked: what the person can do. */
+    data class Microphone(val ok: Boolean, val blocked: String? = null) : CallEvent
+    data object Mute : CallEvent
+    data object Unmute : CallEvent
+
+    /** The server made the entry; text: its words from the recording. */
+    data class Answered(val key: String, val entryId: Int, val replyId: Int?, val text: String? = null) : CallEvent
+
+    /** A try to send the turn failed; it is tried again. */
+    data class Trouble(val key: String) : CallEvent
+
+    /** The server has the entry; its words are still to come. */
+    data class Taken(val key: String) : CallEvent
+
+    /** There is no reply; entryId: what was said is in the thread. */
+    data class Refused(val key: String, val message: String?, val ends: Boolean, val entryId: Int? = null) : CallEvent
+
+    // The reply's stream.
+    data class Text(val replyId: Int, val text: String) : CallEvent
+    data class Part(val replyId: Int, val index: Int, val url: String, val seconds: Double?, val text: String) :
+        CallEvent
+    data class Listening(val replyId: Int) : CallEvent
+    data class Done(val replyId: Int, val text: String? = null, val speech: Boolean = true) : CallEvent
+    data class Failed(val replyId: Int, val error: String?) : CallEvent
+
+    /** Its first sound left the player / that part was played to its end. */
+    data class Sounding(val replyId: Int) : CallEvent
+    data class Heard(val replyId: Int, val index: Int) : CallEvent
+    data class End(val reason: CallEndReason = CallEndReason.PERSON, val message: String? = null) : CallEvent
+
+    /** The app closes. */
+    data object Leave : CallEvent
+
+    /**
+     * Time passed (about ten a second); dip: for how long the voice has been
+     * quiet though it doesn't count as ended yet.
+     */
+    data class Tick(val dip: Double = 0.0) : CallEvent
+}
+
+enum class CallEndReason(val raw: String) {
+    PERSON("person"), QUIET("quiet"), REFUSED("refused"), LEAVE("leave");
+
+    companion object {
+        fun of(raw: String?): CallEndReason? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+/** What has to be done (engine.js, "Commands"). */
+sealed interface CallCommand {
+    /** Before this segment's own sound: once more the sound of these, or the last `seconds` of it. */
+    data class Again(val segment: Int, val segments: List<Int>, val seconds: Double?) : CallCommand
+    data class Commit(val segment: Int) : CallCommand
+    data class Turn(val turn: CallTurn) : CallCommand
+    data class Follow(val replyId: Int) : CallCommand
+    data class Unfollow(val replyId: Int) : CallCommand
+    data class Load(val replyId: Int, val index: Int, val url: String, val seconds: Double?) : CallCommand
+    data class Begin(val replyId: Int) : CallCommand
+    data object Quieter : CallCommand
+
+    /** Its voice waits where it is, and [Louder] lets it go on. */
+    data object Hold : CallCommand
+    data object Louder : CallCommand
+    data object Silence : CallCommand
+
+    /** Tell the server; heard in characters. */
+    data class Stop(val replyId: Int, val heard: Int) : CallCommand
+
+    /** The entry is complete. */
+    data class Recording(val entryId: Int, val segments: List<Int>) : CallCommand
+    data object LessSensitive : CallCommand
+    data object AsSensitive : CallCommand
+    data class Finish(val finish: CallFinish) : CallCommand
+}
+
+data class CallTurn(
+    val key: String,
+    val text: String,
+    val parentId: Int?,
+    val replaces: Int?,
+    val silent: Boolean,
+    val segments: List<Int>,
+    val missing: Boolean,
+    val pausedAt: Double,
+)
+
+data class CallFinish(
+    val reason: CallEndReason,
+    val message: String?,
+    val text: String?,
+    val parentId: Int?,
+    val segments: List<Int>,
+    val missing: Boolean,
+    /** The turn still on its way, under which the text belongs. */
+    val after: String?,
+    /** The text with that turn's words. */
+    val unsaved: String?,
+)
+
+/** What the screen shows. */
+data class CallPicture(
+    val state: State,
+    val muted: Boolean,
+    val blocked: String?,
+    val words: String?,
+    val loore: String?,
+    val note: String?,
+    val over: Over?,
+    /** Where the thread opens: the newest node this call made. */
+    val node: Int?,
+) {
+    enum class State(val raw: String) {
+        LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"), MUTED("muted"),
+        RECONNECTING("reconnecting"), NO_MICROPHONE("no-microphone"), ENDING("ending"), ENDED("ended"),
+    }
+
+    data class Over(val reason: CallEndReason, val message: String?)
+}
+
+/** How far Loore's voice has come: which part of the speech, and the share of it that was heard. */
+data class CallPosition(val part: Int, val share: Double)

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -93,6 +94,7 @@ data class VoiceScreenState(
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
     val atEnd: Boolean = false,
+    val offersCall: Boolean = false,
 )
 
 /** The reply's proposal card under the player (the thread page's card, which the app passes in). */
@@ -141,6 +143,7 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
+        offersCall = user.let { model.offersCall },
     )
     VoiceScreenContent(state, model, level, proposal)
 
@@ -264,6 +267,9 @@ private fun RecordControl(state: VoiceScreenState, model: VoiceScreenModel) {
             ) { RecordGlyph(enabled = state.online && !turn.approvalWaiting) }
             ApprovalLine(state, model)
             GleanButton(state, model)
+            if (state.offersCall) {
+                StartCallLink(state.online && !turn.isGleaning && !turn.approvalWaiting, model::startCall)
+            }
         }
         turn.isPaused && !turn.isStopping -> {
             VoiceRoundButton("Resume recording", "voice.resume", onClick = model.voice::resumeRecording) {
@@ -559,6 +565,27 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
     }
 }
 
+/** A live call instead of recording turns (`docs/LIVE-CALL.md`). Off where Record is. */
+@Composable
+private fun StartCallLink(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .padding(top = 20.dp)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp)
+            .testTag("voice.startCall"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "Start a call",
+            style = LooreType.sans(14.4f, FontWeight.Light).copy(textDecoration = TextDecoration.Underline),
+            color = Loore.colors.textSecondary,
+        )
+    }
+}
+
 @Composable
 private fun RecoveryBanner(draft: InterruptedDraft, model: VoiceScreenModel) {
     val c = Loore.colors
@@ -623,7 +650,7 @@ private fun AIBlockButtons(block: VoiceAIBlock, model: VoiceScreenModel) {
 }
 
 @Composable
-private fun RecoveryButton(text: String, accent: Boolean, tag: String, onClick: () -> Unit) {
+internal fun RecoveryButton(text: String, accent: Boolean, tag: String, onClick: () -> Unit) {
     val c = Loore.colors
     Text(
         text,
