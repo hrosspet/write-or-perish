@@ -164,11 +164,12 @@
 /* Loore's own words, set apart from what the web said. */
 .errand-meaning { margin: 1.4rem 0 1.8rem; padding-left: 1.4rem; border-left: 2px solid var(--accent); max-width: 40em; }
 .errand-meaning h2 { margin-bottom: 0.3rem; }
-.errand-meaning p { font-family: var(--sans); font-weight: 300; line-height: 1.65; color: var(--text-primary); }
+.errand-meaning p { color: var(--text-primary); }
 .errand-meaning p:last-child { margin-bottom: 0; }
 /* The long parts of what came back, in the session. */
 .errand-section { border-top: 1px solid var(--border); }
 .errand-section summary { cursor: pointer; padding: 0.6rem 0; font-family: var(--sans); font-weight: 300; line-height: 1.6; color: var(--text-secondary); }
+:not(.errand-section) + .errand-section { margin-top: 0.9rem; }
 .errand-section + :not(.errand-section) { border-top: 1px solid var(--border); padding-top: 1rem; }
 .errand-looked { margin-top: 3rem; }
 .errand-looked .errand-trail { margin-top: 0; }
