@@ -153,6 +153,31 @@ test('it is back: the answer, the way to the session, and "Send it again" asks w
   await waitFor(() => expect(api.get).toHaveBeenLastCalledWith('/errands/8'));
 });
 
+test('a new note changed in another tab is not written over: the page leads to it', async () => {
+  await open(back);
+  const error = 'You have changed the new note already, so Loore left it as it is.';
+  api.post.mockRejectedValue({ response: { status: 409, data: { error, code: 'newer', errand_id: 9 } } });
+  fireEvent.click(button('Send it again with what is missing'));
+  fireEvent.click(button('Add it to the note'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(error);
+  expect(screen.getByRole('link', { name: 'Open the new note' })).toHaveAttribute('href', '/errands/9');
+});
+
+test('what it did at once stands under the one line it said before', async () => {
+  const page = (host) => ({ kind: 'page', line: '', words: '', url: `https://${host}/a`, host });
+  await open({ ...back, trail: [
+    page('zero.example'), ...away.trail, page('two.example'), { kind: 'search', line: '', words: 'hall fee', url: '', host: '' },
+    { kind: 'reread', line: 'Read its answer again against the pages', words: '', url: '', host: '' },
+  ] });
+  const lines = [...document.querySelectorAll('.errand-trail li')].map((li) => [...li.children].map((el) => el.textContent));
+  expect(lines).toEqual([
+    ['zero.example'],
+    ['Looking for what the lender of a hall may ask', 'searched for “liability hall Germany”',
+      'www.gesetze-im-internet.de', 'two.example', 'searched for “hall fee”'],
+    ['Read its answer again against the pages'],
+  ]);
+});
+
 test("\"That's what I needed\" is kept", async () => {
   await open(back);
   api.post.mockResolvedValue({ data: { ...back, fine: true } });

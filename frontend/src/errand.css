@@ -24,7 +24,8 @@
   color: var(--text-primary);
   margin: 0 0 1rem;
 }
-.errand-page h2 {
+.errand-page h2,
+.errand-meaning h2 {
   font-family: var(--serif);
   font-weight: 400;
   font-size: 1.35rem;
@@ -139,7 +140,7 @@
 .errand-trail { list-style: none; margin: 2rem 0 0; padding: 0; max-width: 40em; }
 .errand-trail li { padding: 0.55rem 0; overflow-wrap: anywhere; }
 .errand-trail li > * { display: block; }
-.errand-trail li > span:first-child { color: var(--text-primary); }
+.errand-trail .errand-said { color: var(--text-primary); }
 .errand-trail :is(a, .errand-words) { font-size: 0.88rem; color: var(--text-muted); }
 .errand-trail a { text-decoration: none; }
 .errand-trail a:hover { text-decoration: underline; }
@@ -161,7 +162,14 @@
 .errand-links { display: flex; flex-wrap: wrap; gap: 0.5rem 1.8rem; }
 .errand-copied { font-family: var(--sans); font-weight: 300; font-size: 0.88rem; color: var(--text-muted); margin-left: 0.7rem; }
 /* Loore's own words, set apart from what the web said. */
-.errand-meaning { margin: 2.6rem 0 2.4rem; padding-left: 1.4rem; border-left: 2px solid var(--accent); max-width: 40em; }
+.errand-meaning { margin: 1.4rem 0 1.8rem; padding-left: 1.4rem; border-left: 2px solid var(--accent); max-width: 40em; }
+.errand-meaning h2 { margin-bottom: 0.3rem; }
+.errand-meaning p { font-family: var(--sans); font-weight: 300; line-height: 1.65; color: var(--text-primary); }
+.errand-meaning p:last-child { margin-bottom: 0; }
+/* The long parts of what came back, in the session. */
+.errand-section { border-top: 1px solid var(--border); }
+.errand-section summary { cursor: pointer; padding: 0.6rem 0; font-family: var(--sans); font-weight: 300; line-height: 1.6; color: var(--text-secondary); }
+.errand-section + :not(.errand-section) { border-top: 1px solid var(--border); padding-top: 1rem; }
 .errand-looked { margin-top: 3rem; }
 .errand-looked .errand-trail { margin-top: 0; }
 .errand-sent { margin-top: 2.6rem; max-width: 40em; }

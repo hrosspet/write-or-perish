@@ -272,6 +272,10 @@ def test_what_was_found_is_said_once():
     mixed = entry(eq.THERE, eq.NOT_THERE, eq.THERE)
     assert "except where it says otherwise" in mixed
     assert mixed.count(et.FOUND_WORDS[eq.NOT_THERE]) == 1
+    # And above all headings, where nothing is folded away.
+    assert mixed.split("\n\n**")[0] == (
+        "### What came back\n\nA.\n\nLoore did not find 1 of the quoted "
+        "sentences on its page.")
     assert et.FOUND_WORDS[eq.THERE] not in mixed
     alone = entry(eq.THERE, eq.UNREAD)
     assert et.FOUND_WORDS[eq.THERE] in alone
@@ -448,4 +452,4 @@ def test_nothing_in_an_entry_becomes_a_card_for_sharing():
     for text in (entry, said):
         assert "Publish me." in text and "\\:::share" in text
         assert not re.search(r"^[>\s]*:::", text, re.M)
-        assert not parse_share(text)
+        assert not parse_share(text)["shares"]

@@ -37,11 +37,13 @@ const REPLY = `You put it back again.\n\n### Errand\n${LINE}`;
 let shown;
 
 beforeAll(() => { Element.prototype.scrollIntoView = () => {}; });
+let mockErrand;
 beforeEach(() => {
   mockGet.mockReset();
   mockPost.mockReset();
   mockUserId = 1;
   localStorage.clear();
+  mockErrand = { id: 7, state: 'back', fine: false, next_id: null, meaning: '' };
 });
 
 const open = async (content, meta) => {
@@ -54,7 +56,7 @@ const open = async (content, meta) => {
   mockGet.mockImplementation((url) => {
     if (url === '/nodes/41') return Promise.resolve({ data: shown });
     if (url === '/errands/7') {
-      return Promise.resolve({ data: { id: 7, state: 'back', fine: false, next_id: null } });
+      return mockErrand ? Promise.resolve({ data: mockErrand }) : Promise.reject(new Error('404'));
     }
     return new Promise(() => {});
   });
@@ -119,4 +121,63 @@ test('under what came back the person says whether it is enough', async () => {
 test('under what it means for them too: that is where they see what is missing', async () => {
   await open('You put it back again.', [{ name: '_errand', status: 'success', errand_id: 7, part: 'meaning' }]);
   expect(await screen.findByRole('button', { name: 'Send it again with what is missing' })).toBeInTheDocument();
+});
+
+const CAME_BACK = `### What came back
+
+You would be liable.
+
+**How sure this is.** Quite sure.
+
+**In more detail**
+
+- Whoever signs pays.
+
+**What it rests on**
+
+Loore opened these pages: every quoted sentence stands there.
+
+1. Volunteers are free up to a limit.
+
+   “Liable only for intent.”
+
+   [Section 31a](https://law.example/31a)
+
+2. A second one.
+
+**A draft**
+
+> Dear \\[name\\],
+
+**Now yours.** Whether you sign.`;
+const RESULT_META = [{ name: '_errand', status: 'success', errand_id: 7, part: 'result' }];
+
+test("under the answer stand Loore's words, then the rest, its long parts folded", async () => {
+  mockErrand = { id: 7, state: 'back', fine: false, next_id: null, meaning: 'On 2 December you signed\\.' };
+  await open(CAME_BACK, RESULT_META);
+  expect(await screen.findByText('What this means for you')).toBeInTheDocument();
+  const text = document.body.textContent;
+  const order = ['You would be liable.', 'On 2 December you signed.', 'Quite sure.', 'In more detail',
+    '2 findings with their sources', 'A draft', 'Whether you sign.', "That's what I needed"];
+  expect(order.map((words) => text.indexOf(words))).toEqual(
+    order.map((words) => text.indexOf(words)).sort((a, b) => a - b));
+  expect(text).not.toMatch(/What it rests on/);
+  const folded = [...document.querySelectorAll('details.errand-section')];
+  expect(folded.map((el) => [el.open, el.querySelector('summary').textContent])).toEqual([
+    [false, 'In more detail'], [false, '2 findings with their sources'], [false, 'A draft']]);
+  expect(folded[1].querySelector('a')).toHaveAttribute('href', 'https://law.example/31a');
+});
+
+test('while Loore still writes it, the place under the answer says so', async () => {
+  mockErrand = { id: 7, state: 'away', step: 'meaning' };
+  await open(CAME_BACK, RESULT_META);
+  expect(await screen.findByText('Loore is writing it.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: "That's what I needed" })).toBeNull();
+});
+
+test('when the errand was deleted, all of the entry is still there', async () => {
+  mockErrand = null;
+  await open(CAME_BACK, RESULT_META);
+  expect(screen.getByText('2 findings with their sources')).toBeInTheDocument();
+  expect(screen.queryByText('What this means for you')).toBeNull();
 });

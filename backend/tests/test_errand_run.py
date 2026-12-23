@@ -12,8 +12,9 @@ from backend.models import (
     APICostLog, Errand, Node, UserNotification)
 from backend.tests.errand_world import (  # noqa: F401
     DIARY, ENOUGH, LAW, MEANING, NOTE, OFFER, QUESTIONS, RESULT, ROUND, RULE,
-    SENT, _db, app, entry, ines, offer, pages, play, real_app, row, says,
-    text_of, workers)
+    SENT, _db, alone, app, entry, ines, offer, pages, play, real_app, row,
+    says, text_of, workers)
+from backend.utils import errand_text as et
 from backend.utils import errands
 
 
@@ -474,8 +475,10 @@ def test_loores_words_may_fail_without_the_result(
     finally:
         time.sleep = kept
     errand = row(errand)
-    assert errand.state == "back" and errand.meaning_node_id is None
-    assert errands.view(errand)["result"]["answer"] == RESULT["answer"]
+    assert alone(errand)
+    shown = errands.view(errand)
+    assert shown["result"]["answer"] == RESULT["answer"]
+    assert shown["meaning"] == et.ALONE
     assert UserNotification.query.one().title == "Your errand is back"
 
 
@@ -611,3 +614,32 @@ def test_the_download_leaves_out_what_was_deleted(
         datetime.utcnow())
     _db.session.commit()
     assert "".join(errands.iter_export_part(ines)) == ""
+
+
+def test_it_is_back_only_with_loores_words(
+        ines, offer, workers, pages, play):  # noqa: F811
+    """The answer alone misleads: until the words about it are there the
+    errand is on its way and nothing calls the person."""
+    play(ENOUGH, says(RESULT), says(
+        "On 2 December you wrote that nobody is paid. Is it signed?"))
+    errand = away(ines, offer, workers)
+    while row(errand).step != "meaning":
+        workers.step()
+    assert row(errand).state == "away" and row(errand).result_node_id
+    assert not UserNotification.query.count()
+    workers.run()
+    assert row(errand).state == "back"
+    # One question is allowed in them.
+    assert errands.view(row(errand))["meaning"].endswith("Is it signed?")
+    assert UserNotification.query.one().title == "Your errand is back"
+
+
+def test_words_that_never_come(
+        ines, offer, workers, pages, play):  # noqa: F811
+    play(ENOUGH, says(RESULT))
+    errand = away(ines, offer, workers)
+    while row(errand).step != "meaning":
+        workers.step()
+    workers.queue.clear()
+    workers.tasks.pick_up(datetime.utcnow() + timedelta(hours=13))
+    assert alone(errand) and UserNotification.query.one()

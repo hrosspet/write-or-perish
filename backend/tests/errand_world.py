@@ -12,6 +12,7 @@ from backend.tests.fake_web_provider import FakeProvider
 from backend.tests.test_sign_in_links import (  # noqa: F401
     real_app, _db, User)
 from backend.models import Draft, Errand, Node, UserArtifact
+from backend.utils import errand_text as et
 
 LAW = "https://law.example/31a"
 RULE = "Who works without pay is liable only for intent and gross negligence."
@@ -203,6 +204,15 @@ def stop_during(monkeypatch, look):
 def row(errand):
     return _db.session.get(Errand, getattr(errand, "id", errand),
                            populate_existing=True)
+
+
+def alone(errand):
+    """It is back, and in the place of Loore's words stands one sentence."""
+    errand = row(errand)
+    said = _db.session.get(Node, errand.meaning_node_id or 0)
+    return errand.state == "back" and said is not None and (
+        said.parent_id == errand.result_node_id
+        and said.get_content() == et.ALONE)
 
 
 def text_of(request):

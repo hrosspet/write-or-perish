@@ -330,6 +330,8 @@ ONCE = {
 
 
 # What the page and the entry say about a quoted sentence.
+# In the place of Loore's own words, when they can't come.
+ALONE = "Loore hasn't compared this with your entries."
 FOUND_WORDS = {
     THERE: "Loore opened the page: the sentence stands there.",
     UNREAD: "Loore couldn't open the page to check the sentence.",
@@ -371,15 +373,24 @@ def host(url):
 
 def result_entry(result):
     """The first entry in the thread: the result as Markdown that reads
-    well aloud and in every app."""
+    well aloud and in every app. What comes before the first heading in bold
+    is the answer; on the web Loore's own words stand under it, then the
+    rest, its long parts folded (frontend/src/utils/errands.js)."""
     parts = ["### What came back", _plain(result["answer"])]
     if result.get("why"):
         parts.append(f"{_plain(result['why'])} Loore stopped searching "
                      "there; this is what it had by then.")
-    if result.get("sure"):
-        parts.append("**How sure this is.** " + _plain(result["sure"]))
     if result.get("once"):
         parts.append(ONCE[result["once"]])
+    missing = sum(f.get("found") == NOT_THERE
+                  for f in result.get("findings") or ())
+    if missing:
+        # Before anything that a page folds away.
+        parts.append(
+            f"Loore did not find {missing} of the quoted sentences on "
+            f"{'its page' if missing == 1 else 'their pages'}.")
+    if result.get("sure"):
+        parts.append("**How sure this is.** " + _plain(result["sure"]))
     if result.get("details"):
         parts.append("**In more detail**\n\n" + "\n".join(
             _escaped_lines(result["details"])))

@@ -9,8 +9,8 @@ import pytest
 
 from backend.models import APICostLog, Node, UserNotification
 from backend.tests.errand_world import (  # noqa: F401
-    ENOUGH, LAW, MEANING, RESULT, ROUND, RULE, _db, app, entry, ines, offer,
-    pages, play, real_app, row, says, stop_during, text_of, workers)
+    ENOUGH, LAW, MEANING, RESULT, ROUND, RULE, _db, alone, app, entry, ines,
+    offer, pages, play, real_app, row, says, stop_during, text_of, workers)
 from backend.tests.test_errand_run import away
 from backend.utils import errand_quotes, errand_reread, errands
 from backend.utils import errand_text as et
@@ -241,7 +241,7 @@ def test_the_account_reaches_its_ceiling_before_it(
     monkeypatch.setattr("backend.utils.spend.user_is_capped", lambda i: True)
     workers.run()
     assert len(fake.requests) == 2 and stands(errand, "capped")
-    assert row(errand).meaning_node_id is None
+    assert alone(errand)
 
 
 # ── Stopped, closed, a worker that dies ─────────────────────────────────
@@ -267,7 +267,7 @@ def test_stopped_while_it_reads_again(
         result_node(errand))
     errand = row(errand)
     assert len(fake.requests) == (3 if during else 2)
-    assert errand.meaning_node_id is None
+    assert alone(errand)
     assert errands.view(errand)["result"]["answer"] == RESULT["answer"]
     # It wasn't read again, so no line says so.
     assert "reread" not in [s["kind"] for s in errand.read("trail")]
@@ -312,9 +312,10 @@ def test_closed_to_ai_when_the_result_is_there(
     if step == "rereading":
         assert stands(errand, "ai_off")
     errand = row(errand)
-    assert errand.state == "back" and errand.meaning_node_id is None
     node = _db.session.get(Node, errand.result_node_id)
     assert node.ai_usage == "none" and RESULT["answer"] in node.get_content()
+    assert alone(errand)
+    assert _db.session.get(Node, errand.meaning_node_id).ai_usage == "none"
 
 
 def test_a_deleted_session_gets_nothing(

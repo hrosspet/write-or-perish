@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../api';
+import MarkdownBody from './MarkdownBody';
 import usePress from '../hooks/usePress';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import '../errand.css';
@@ -33,12 +34,20 @@ export function ErrandJudgement({ errand, onChange }) {
   const { busy, problem, press } = usePress();
   const [open, setOpen] = useState(false);
   const [missing, setMissing] = useState('');
+  const [waiting, setWaiting] = useState(null);
   const field = useRef(null);
   const id = errand.id;
 
   const write = () => press(async () => {
-    const { data } = await api.post(`/errands/${id}/again`, { missing });
-    navigate(`/errands/${data.id}`);
+    try {
+      const { data } = await api.post(`/errands/${id}/again`, { missing });
+      navigate(`/errands/${data.id}`);
+    } catch (err) {
+      // A new note is there already, changed in another tab: not written over.
+      const there = err.response && err.response.data;
+      setWaiting((there && there.code === 'newer' && there.errand_id) || null);
+      throw err;
+    }
   });
   useSubmitShortcut(field, write, open && !busy);
   useEffect(() => { if (open && field.current) field.current.focus(); }, [open]);
@@ -59,6 +68,7 @@ export function ErrandJudgement({ errand, onChange }) {
           <button type="button" className="errand-link" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
         </div>
         {problem && <p className="errand-problem" role="alert">{problem}</p>}
+        {problem && waiting && <Link className="errand-link" to={`/errands/${waiting}`}>Open the new note</Link>}
       </div>
     );
   }
@@ -85,25 +95,62 @@ export function ErrandJudgement({ errand, onChange }) {
   );
 }
 
-/** The same under the entry in the session. Nothing when the errand is
- * gone or errands are off. */
-export default function ErrandUnderResult({ errandId }) {
+/** Loore's own words, directly under the answer: read alone, an answer
+ * that doesn't know the person misleads more often than not. */
+export function ErrandMeaning({ children }) {
+  return (
+    <section className="errand-meaning">
+      <h2>What this means for you</h2>
+      {children}
+    </section>
+  );
+}
+
+const POLL_MS = 3000;
+
+/** What stands under the answer in the session: Loore's words, the rest of
+ * the entry (*sections*, from errandResultParts), the person's word on it.
+ * When the errand is gone or errands are off, only the rest. */
+export default function ErrandUnderResult({ errandId, sections = [] }) {
   const [errand, setErrand] = useState(null);
   useEffect(() => {
     let current = true;
+    let timer = null;
     setErrand(null);
-    api.get(`/errands/${errandId}`)
-      .then((res) => { if (current) setErrand(res.data); })
+    const load = () => api.get(`/errands/${errandId}`)
+      .then((res) => {
+        if (!current) return;
+        setErrand(res.data);
+        if (res.data.state === 'away') timer = setTimeout(load, POLL_MS);
+      })
       .catch(() => { /* deleted, or errands are off */ });
-    return () => { current = false; };
+    load();
+    return () => { current = false; clearTimeout(timer); };
   }, [errandId]);
-  if (!errand || errand.state !== 'back') return null;
+  const back = !!errand && errand.state === 'back';
+  return (
+    <>
+      {sections.length > 0 && errand && (back
+        ? errand.meaning && <ErrandMeaning><MarkdownBody>{errand.meaning}</MarkdownBody></ErrandMeaning>
+        : <ErrandMeaning><p role="status">Loore is writing it.</p></ErrandMeaning>)}
+      {sections.map(({ title, text }) => (title ? (
+        <details className="errand-section" key={title}>
+          <summary>{title}</summary>
+          <MarkdownBody>{text}</MarkdownBody>
+        </details>
+      ) : <MarkdownBody key={text}>{text}</MarkdownBody>))}
+      {back && <UnderResult errand={errand} onChange={setErrand} />}
+    </>
+  );
+}
+
+function UnderResult({ errand, onChange }) {
   return (
     <div className="errand-under">
-      <ErrandJudgement errand={errand} onChange={setErrand} />
+      <ErrandJudgement errand={errand} onChange={onChange} />
       <div className="errand-links">
         <CopyDraft draft={errand.result && errand.result.draft} />
-        <Link className="errand-link" to={`/errands/${errandId}`}>The note, and what it looked at</Link>
+        <Link className="errand-link" to={`/errands/${errand.id}`}>The note, and what it looked at</Link>
       </div>
     </div>
   );

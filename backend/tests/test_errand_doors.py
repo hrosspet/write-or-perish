@@ -10,8 +10,8 @@ import pytest
 
 from backend.models import Node, User, UserArtifact
 from backend.tests.errand_world import (  # noqa: F401
-    ENOUGH, MEANING, NOTE, QUESTIONS, RESULT, ROUND, RULE, SENT, _db, app,
-    ines, offer, pages, play, real_app, row, says, text_of, workers)
+    ENOUGH, MEANING, NOTE, QUESTIONS, RESULT, ROUND, RULE, SENT, _db, alone,
+    app, ines, offer, pages, play, real_app, row, says, text_of, workers)
 from backend.tests.test_errand_run import away
 from backend.utils import errand_text as et
 from backend.utils import errands
@@ -97,7 +97,7 @@ def test_a_result_closed_to_ai_is_not_shown_to_the_model_again(
     workers.run()
     errand = row(errand)
     # What came back is there; only Loore's own words about it are missing.
-    assert errand.state == "back" and errand.meaning_node_id is None
+    assert alone(errand)
     assert len(fake.requests) == 2
 
 

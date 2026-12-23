@@ -283,23 +283,15 @@ def _step(errand_id):
                 "capped": "capped", "ai_off": "ai_off",
                 "entry_off": "ai_off"}.get(e.code, "broken"))
         errand = errands.locked(errand_id)
-        if errand is None:
+        if e.code == "gone":
+            _gone(errand)
+        elif errand is None:
             db.session.rollback()
-        elif e.code == "gone":
-            # The person deleted the entry, the account, or what had come
-            # back already: no word about it.
-            back = errand.result_node_id is not None
-            errand.state = "back" if back else "stopped"
-            errand.error = None if back else "gone"
-            errand.step, errand.work = None, None
-            if not back:
-                errand.result = None
-            errand.finished_at = datetime.utcnow()
-            db.session.commit()
         elif errand.result_node_id is not None:
             # The result is in the session already; only Loore's own words
             # are missing.
-            errands.finish(errand, "back")
+            db.session.rollback()
+            _say(errand_id, "")
         else:
             errands.finish(errand, "failed", e.code)
     except Exception as e:  # noqa: BLE001 - the result is there already
@@ -309,6 +301,21 @@ def _step(errand_id):
         logger.error("errand %s: the second reading failed: %s", errand_id,
                      describe_exception(e))
         _first_stands(errand_id, "broken")
+
+
+def _gone(errand):
+    """The person deleted the entry, the account, or what had come back
+    already: no word about it. *errand* is locked, or None."""
+    if errand is None:
+        return db.session.rollback()
+    back = errand.result_node_id is not None
+    errand.state = "back" if back else "stopped"
+    errand.error = None if back else "gone"
+    errand.step, errand.work = None, None
+    if not back:
+        errand.result = None
+    errand.finished_at = datetime.utcnow()
+    db.session.commit()
 
 
 def _config(name):
@@ -823,9 +830,7 @@ def _look_up(errand_id, look=True):
           tries=0)
     if result.get("once") == "stopped":
         # "Stop": no model is asked for anything any more.
-        errand = errands.locked(errand_id)
-        if errand is not None:
-            errands.finish(errand, "back")
+        _say(errand_id, "")
 
 
 def _add_meaning(errand_id):
@@ -857,17 +862,23 @@ def _add_meaning(errand_id):
         if e.code == "provider":
             return      # once more, then the result stays alone
         raise _End(e.code) from None
-    words = et.loores_words(answer)
+    _say(errand_id, et.loores_words(answer))
+
+
+def _say(errand_id, words):
+    """The last step: *words* under the result, or the sentence that there
+    are none, and only then the errand is back."""
     errand = errands._query(errand_id).populate_existing().one_or_none()
-    if errand is not None and words and errand.meaning_node_id is None:
-        node = errands.entry_for(errand, words, errands.MEANING_ENTRY)
+    if errand is not None and errand.meaning_node_id is None:
+        node = errands.entry_for(errand, words or et.ALONE,
+                                 errands.MEANING_ENTRY)
         errand = errands.place(errand_id, node, errands.MEANING_ENTRY)
         if errand is not None:
             errand.meaning_node_id = node.id
     else:
         errand = errands.locked(errand_id)
     if errand is None:
-        raise _End("gone")
+        return _gone(errands.locked(errand_id))
     errands.finish(errand, "back")
 
 
@@ -915,12 +926,16 @@ def _give_up(errand_id, state):
         errand.state, errand.error = "failed", "interrupted"
         db.session.commit()
     elif errand.result_node_id is not None:
-        errands.finish(errand, "back")
+        db.session.rollback()
+        _say(errand_id, "")
     elif errand.step == "rereading":
         db.session.rollback()       # the first result is still good
         _first_stands(errand_id, "broken")
     elif errand.step == "checking":
         db.session.rollback()
-        _look_up(errand_id, look=False)
+        try:
+            _look_up(errand_id, look=False)
+        except _End:                # its entry was deleted
+            _gone(errands.locked(errand_id))
     else:
         errands.finish(errand, "failed", "interrupted")

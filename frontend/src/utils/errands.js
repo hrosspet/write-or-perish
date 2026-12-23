@@ -29,6 +29,32 @@ export const errandOfResult = (meta) => {
   return (entry && entry.errand_id) || null;
 };
 
+/** What came back, for the page that shows its entry: {lead, sections}, or
+ * null for any other entry. The lead is the answer. A section with its
+ * heading on a line of its own ("**A draft**") is long and gets a *title*
+ * to fold it under; one that begins with it ("**How sure this is.** ...")
+ * is a sentence or two. In the server's text only Loore's own headings
+ * begin a paragraph with "**": what the web said is escaped. */
+export function errandResultParts(meta, content) {
+  const entry = entryOf(meta, '_errand');
+  if (!entry || entry.part !== 'result' || !content) return null;
+  const [lead, ...rest] = content.split(/\n\n(?=\*\*)/);
+  return {
+    lead,
+    sections: rest.map((text) => {
+      const heading = text.match(/^\*\*([^*]+)\*\*\n\n/);
+      if (!heading) return { title: '', text };
+      const body = text.slice(heading[0].length);
+      const count = (body.match(/^\d+\. /gm) || []).length;
+      let title = heading[1];
+      if (title === 'What it rests on' && count) {
+        title = count === 1 ? '1 finding with its source' : `${count} findings with their sources`;
+      }
+      return { title, text: body };
+    }),
+  };
+}
+
 export function errandProblem(err) {
   if (!err || !err.response) return 'Loore did not answer. Try again in a moment.';
   const data = err.response.data;

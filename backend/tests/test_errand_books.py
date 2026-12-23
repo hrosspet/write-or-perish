@@ -8,9 +8,9 @@ import pytest
 
 from backend.models import APICostLog, Errand, Node, UserPrompt
 from backend.tests.errand_world import (  # noqa: F401
-    DIARY, ENOUGH, MEANING, NOTE, REPLY, RESULT, ROUND, User, _db, app,
-    entry, ines, offer, pages, play, real_app, row, says, stop_during, text_of,
-    workers)
+    DIARY, ENOUGH, MEANING, NOTE, REPLY, RESULT, ROUND, User, _db, alone,
+    app, entry, ines, offer, pages, play, real_app, row, says, stop_during,
+    text_of, workers)
 from backend.tests.test_errand_run import away
 from backend.utils import errands, spend
 
@@ -232,7 +232,8 @@ def test_broken_words_on_a_result_that_is_closed_meanwhile(
     errand = away(ines, offer, workers)
     workers.run()
     assert len(fake.requests) == 3 == len(logs())
-    assert row(errand).state == "back" and not row(errand).meaning_node_id
+    assert row(errand).state == "back" and (
+        alone(errand) or not row(errand).meaning_node_id)
 
 
 # ── A provider that takes no withdrawn tools ────────────────────────────

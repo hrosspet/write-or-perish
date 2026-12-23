@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import api from '../api';
-import { CopyDraft, ErrandJudgement } from '../components/ErrandJudgement';
+import { CopyDraft, ErrandJudgement, ErrandMeaning } from '../components/ErrandJudgement';
 import MarkdownBody from '../components/MarkdownBody';
 import usePress from '../hooks/usePress';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
@@ -189,18 +189,25 @@ function Note({ errand, act, busy, onSaved, onDelete }) {
   );
 }
 
-/** What it said it was looking for, with the words or the page. */
+/** What it did at once stands under the one line it said before. */
+const together = (steps) => steps.reduce((groups, step) => {
+  if (step.line || !groups.length) groups.push({ line: step.line, steps: [] });
+  if (step.url || step.words) groups[groups.length - 1].steps.push(step);
+  return groups;
+}, []);
+
+/** What it said it was looking for, with the words or the pages. */
 function Trail({ steps, now }) {
   if (!steps.length && !now) return null;
+  /* eslint-disable react/no-array-index-key */
   return (
     <ol className="errand-trail">
-      {steps.map((step, i) => (
-        // eslint-disable-next-line react/no-array-index-key
+      {together(steps).map((group, i) => (
         <li key={i}>
-          {step.line && <span>{step.line}</span>}
-          {step.url
-            ? <a href={step.url} target="_blank" rel="noopener noreferrer">{step.host}</a>
-            : step.words && <span className="errand-words">searched for “{step.words}”</span>}
+          {group.line && <span className="errand-said">{group.line}</span>}
+          {group.steps.map((step, j) => (step.url
+            ? <a key={j} href={step.url} target="_blank" rel="noopener noreferrer">{step.host}</a>
+            : <span key={j} className="errand-words">searched for “{step.words}”</span>))}
         </li>
       ))}
       {now && <li className="errand-now" role="status"><span>{now}</span> <Pulse /></li>}
@@ -256,17 +263,12 @@ function Ended({ errand, act, busy, onChange, onDelete }) {
     <>
       <h1>{title}</h1>
       <p className="errand-lead">{said}</p>
+      {errand.meaning && <ErrandMeaning><MarkdownBody>{errand.meaning}</MarkdownBody></ErrandMeaning>}
       {state === 'back' && result && (
         <div className="errand-links">
           <Session errand={errand}>Read all of it in your session</Session>
           <CopyDraft draft={result.draft} />
         </div>
-      )}
-      {errand.meaning && (
-        <section className="errand-meaning">
-          <h2>What this means for you</h2>
-          <MarkdownBody>{errand.meaning}</MarkdownBody>
-        </section>
       )}
       {neverSent ? (
         <div className="errand-buttons">

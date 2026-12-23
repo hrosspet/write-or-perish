@@ -773,9 +773,10 @@ class Config:
     # Minutes from the press of "Send it": the page says "some minutes, up
     # to half an hour".
     ERRAND_MAX_MINUTES = positive_float_from_env("ERRAND_MAX_MINUTES", 25)
-    # The most one errand may cost, search fees included, in USD. Checked
-    # before every request against what was spent plus what the last request
-    # cost, so it can be passed by one request (docs/ERRANDS.md, "Limits").
+    # The most one errand may cost, search fees and the second reading
+    # included, in USD. Checked before every request against what was spent
+    # plus an estimate of what follows, so only a request with unusually long
+    # pages can pass it (docs/ERRANDS.md, "How the ceiling is held").
     ERRAND_MAX_USD = positive_float_from_env("ERRAND_MAX_USD", 3.0)
     # Whether the model reads its result once more against the pages before
     # it comes back (docs/ERRANDS.md, "The second reading"). Its cost is

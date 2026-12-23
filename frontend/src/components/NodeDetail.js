@@ -8,7 +8,7 @@ import ModelSelector from "./ModelSelector";
 import NodeForm from "./NodeForm";
 import ErrandOffer from "./ErrandOffer";
 import ErrandUnderResult from "./ErrandJudgement";
-import { errandOffer, errandOfResult, splitErrandOffer } from "../utils/errands";
+import { errandOffer, errandOfResult, errandResultParts, splitErrandOffer } from "../utils/errands";
 import ProposalInline, { hasProposalSections, hasShareBlocks, splitProposalText } from "./ProposalInline";
 import { useUser } from "../contexts/UserContext";
 import { useToast } from "../contexts/ToastContext";
@@ -1475,8 +1475,12 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // An offer of an errand (A.240) stands under the reply, not in its text.
   const hasErrandOffer = isLlmNode && !isLlmPending && !!errandOffer(node.tool_calls_meta)
     && !!splitErrandOffer(node.content).line;
-  const replyText = hasErrandOffer ? splitErrandOffer(node.content).rest : node.content;
   const errandResult = isOwner ? errandOfResult(node.tool_calls_meta) : null;
+  // Of what an errand brought back the answer stands here; Loore's words on
+  // it and the rest follow in ErrandUnderResult.
+  const errandParts = errandResult ? errandResultParts(node.tool_calls_meta, node.content) : null;
+  const replyText = hasErrandOffer ? splitErrandOffer(node.content).rest
+    : (errandParts ? errandParts.lead : node.content);
   const showProposal = !!node.content && !isLlmPending && (
     (isLlmNode && hasProposalSections(node.content))
     // User-authored nodes: the owner can write/paste fenced :::share
@@ -1499,7 +1503,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // with its text over the whole entry (also those below the card and in
   // the card's blocks). The text above the card is the entry's first lines,
   // trimmed, so it is found in the entry where its first non-blank starts.
-  const displayOffset = (showProposal || hasErrandOffer) && displayContent
+  const displayOffset = (showProposal || hasErrandOffer || errandParts) && displayContent
     ? node.content.indexOf(displayContent) : -1;
   const displayChecklist = displayOffset >= 0
     ? { checklistText: node.content, checklistOffset: displayOffset }
@@ -2022,7 +2026,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         {hasErrandOffer && (
           <ErrandOffer nodeId={node.id} content={node.content} toolCallsMeta={node.tool_calls_meta} />
         )}
-        {errandResult && <ErrandUnderResult errandId={errandResult} />}
+        {errandResult && <ErrandUnderResult errandId={errandResult} sections={errandParts?.sections} />}
         {isReadReply && node.llm_task_status === 'cancelled' && (
           // The server sends the reason to the reply's owner only. A
           // failed gleaning says its reason in its own block above
