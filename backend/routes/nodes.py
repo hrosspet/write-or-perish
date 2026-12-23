@@ -1525,6 +1525,8 @@ def get_node(node_id):
     while current:
         ancestor_nodes.append(current)
         current = current.parent
+    from backend.utils.year_page import settle_session
+    settle_session(ancestor_nodes[-1] if ancestor_nodes else node)
     prefetch_children([node])
     render_set = list(ancestor_nodes)
     stack = [node]

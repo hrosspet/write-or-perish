@@ -336,6 +336,26 @@ def _question(text, node_ids, entries):
         if e.node_id in node_ids}}
 
 
+# The question is the first message of a session and stays in its thread
+# (year_page.make_session), so nothing copied from an entry may stand in it:
+# no quotation marks, and no more than four words in a row from an entry.
+_MARKED = re.compile(r"[\"“”„‟«»‹›]|(?<!\w)['‘‚][^'’‘]+['’‘](?!\w)")
+WORDS_IN_A_ROW = 5
+
+
+def _quotes_an_entry(text, entries):
+    if _MARKED.search(text):
+        return True
+
+    def words(t):
+        return re.findall(r"\w+", t.casefold())
+    own = words(text)
+    runs = {" " + " ".join(own[i:i + WORDS_IN_A_ROW]) + " "
+            for i in range(len(own) - WORDS_IN_A_ROW + 1)}
+    return any(run in f" {' '.join(words(e.text))} "
+               for e in entries for run in runs)
+
+
 def question_holds(question, texts):
     """Whether *question* rests on entries we can name and all of them
     still say what it was written from (*texts*: {node id: text now})."""
@@ -634,9 +654,14 @@ def after_second_reader(draft, verdict, entries):
         kept.append(p)
     question, new = draft["question"], texts.get("q1") or {}
     if question:
-        # The second reader says once more which entries it speaks of; a
-        # question it says nothing about does not stay.
-        text = _shorter(question["text"], new.get("said"))
+        # The second reader says once more which entries it speaks of, and
+        # that it holds no quote and no name; a question of which it does
+        # not say all of this does not stay.
+        text = _shorter(question["text"], new.get("said")) \
+            if new.get("quotes") is False and new.get("names") is False \
+            else None
+        if text and _quotes_an_entry(text, entries):
+            text = None
         rests_on = _rests_on(new.get("rests_on"),
                              {e.number: e for e in entries})
         question = _question(text, {*question["rests_on"], *rests_on},

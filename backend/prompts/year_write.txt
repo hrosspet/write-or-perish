@@ -27,7 +27,7 @@ For each: "wish" (their sentence), "day" (their sentence from that day, the one 
 
 PART 3, "returning". One question, person or thing that came back again and again through the year, in at least three entries of different months, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": one to five words copied from one of the quotes, as they call it, nothing added. "times": three or four quotes, from different months, oldest first, the last mention among them. "said": where it stands at the last mention. null when there is no such thing: two mentions are not a return.
 
-THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. "rests_on": the numbers of all the entries it speaks of or draws on, at least one.
+THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. It becomes the first message of that conversation and stays there, also when the person deletes the entry it speaks of. So it quotes nothing and names nobody: say what it is about in words of your own, "your sister" and not her name. "rests_on": the numbers of all the entries it speaks of or draws on, at least one.
 
 {selection_note}{corrections}Answer with one JSON object and nothing else:
 {

@@ -1056,6 +1056,11 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
             db.session.commit()
             return
 
+        # The question a session opened with goes when an entry it rests on
+        # does (YEAR_V1): then the general one is spoken.
+        from backend.utils.year_page import settle_session
+        settle_session(message_id=node_id)
+
         # Checked when the job runs: the node's ai_usage or an account's
         # setting may have changed since it was queued, and not every
         # caller goes through the route.

@@ -165,6 +165,7 @@ def delete(year):
     and a session started from it stays an ordinary session."""
     for row in YearReview.query.filter_by(user_id=current_user.id,
                                           year=year).all():
+        yp.forget_opening(row)
         db.session.delete(row)
     db.session.commit()
     return jsonify(_page(year)), 200
@@ -225,6 +226,7 @@ def start_session(row_id):
         state="done").with_for_update().first()
     if row is None:
         return jsonify({"error": "Not found"}), 404
+    yp.settle_opening(row)
     session = _session_json(row)
     if session is None:
         yp.make_session(row, current_user, mode)

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from backend.extensions import db
-from backend.models import Node, YearReview
+from backend.models import Node, NodeVersion, User, YearReview
 from backend.utils import year_entries as ye
 from backend.utils.privacy import AIUsage
 
@@ -209,6 +209,8 @@ def _shown_passage(p, entries):
 
 
 def general_question(year):
+    """The question for everybody: where there is none made from the
+    person's entries, or no longer."""
     return f"What do you want in {year + 1}?"
 
 
@@ -323,25 +325,32 @@ def _text_there(ids):
 
 def forget_deleted():
     """Take the quotes of entries whose text is gone for good out of the
-    stored years, with what was said about them. Runs every day (tasks/
+    stored years, with what was said about them, and the question out of
+    a session that opened with it (settle_opening). Runs every day (tasks/
     node_cleanup) and finds its work in what is stored, so a day it failed
     is made up for on the next. Only a year that needs it is opened. Each
     has its own commit; one that fails is logged by its id and does not
     hold up the others. Returns (changed, failed)."""
     from backend.utils.error_privacy import describe_exception
     changed = failed = 0
-    rows = db.session.query(YearReview.id, YearReview.quoted_nodes).filter(
+    rows = db.session.query(
+        YearReview.id, YearReview.quoted_nodes, YearReview.opening_node_id,
+        YearReview.user_id, YearReview.created_at).filter(
         YearReview.content.isnot(None)).order_by(YearReview.id).all()
-    for row_id, quoted in rows:
+    for row_id, quoted, opening, user_id, since in rows:
         try:
             ids = set(json.loads(quoted)) if quoted else None
-            if ids is not None and ids <= _text_there(ids):
+            lost = ids is None or not ids <= _text_there(ids)
+            if not lost and (opening is None
+                             or _untouched(user_id, ids, since)):
                 continue
             row = YearReview.query.filter_by(id=row_id).populate_existing(
                 ).with_for_update().first()
             if row is not None:
-                _forget_in(row)
-                changed += 1
+                settled = settle_opening(row)
+                if lost:
+                    _forget_in(row)
+                changed += lost or settled
             db.session.commit()
         except Exception as e:  # noqa: BLE001 - the next row, the next day
             db.session.rollback()
@@ -349,6 +358,14 @@ def forget_deleted():
             logger.error("Year %s: quotes of deleted entries not taken "
                          "out: %s", row_id, describe_exception(e))
     return changed, failed
+
+
+def _untouched(user_id, ids, since):
+    """Whether all of the entries may be read and none was edited after
+    *since*, by their columns alone: nothing is decrypted for it."""
+    user = db.session.get(User, user_id)
+    return ye.may_be_read(user).filter(
+        Node.id.in_(ids), Node.updated_at <= since).count() == len(ids)
 
 
 def _forget_in(row):
@@ -379,7 +396,8 @@ _BECAME_TEXT = {"happened": "it happened", "changed": "it became something "
 
 SESSION_NOTE = """[Your year: this session goes on from Loore's look back at {year}, which the person has just read on their page. It holds, as the page shows it now:
 {passages}
-{question}{taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Listen to their answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one an entry of its own under "# Endorsed", named with the words they used, held since today, also when a wider intention it belongs to is there already. Only one that stands there in nearly the same words gets a dated note instead. Nothing that is there is removed or reworded. If they want none, that is a complete answer. What their AI preferences say about how you answer comes before all of this.]"""
+Your first message here is the question that stood under it.
+{taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Listen to their answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one an entry of its own under "# Endorsed", named with the words they used, held since today, also when a wider intention it belongs to is there already. Only one that stands there in nearly the same words gets a dated note instead. Nothing that is there is removed or reworded. If they want none, that is a complete answer. What their AI preferences say about how you answer comes before all of this.]"""
 
 
 def _date_text(iso):
@@ -431,34 +449,73 @@ def session_note(user, root):
             f"\"{q['words']}\" ({_date_text(q['date'])})" for q in quotes)
             + "." + (f" {became[0].upper()}{became[1:]}." if became else "")
             + (f" {said}" if said else ""))
-    question = entries.question(data.get("question"))
-    if question:
-        node_ids |= set(data["question"]["rests_on"])
     values = {
         "year": row.year, "next_year": row.year + 1,
         "passages": "\n".join(lines) or "- (nothing is left on it)",
-        "question": (f"Under it stood this question, which they may be "
-                     f"answering: \"{question}\"\n" if question else ""),
         "taken_out": ("They took something out of it. Do not ask about "
                       "that.\n" if taken_out else "")}
     return SessionNote(text=SESSION_NOTE.format(**values),
                        node_ids=sorted(node_ids), row=row)
 
 
-def opening_text(year):
-    """Loore's first message in the session. The same for everybody: it is
-    kept in the thread like every message, so nothing taken from an entry
-    stands in it."""
-    return (f"You have looked back on {year}. What do you want in "
-            f"{year + 1}?")
+def settle_opening(row):
+    """Put the general question in the place of the one the session of
+    *row* opened with, once an entry it rests on was deleted, edited or
+    closed to AI. The speech made of it goes too, and no earlier version is
+    kept. A first message the person edited is theirs and stays. Called
+    every day, and before the session is shown, spoken or sent to a model.
+    Returns whether the question is gone; the caller commits."""
+    if row.opening_node_id is None:
+        return False
+    question = content_of(row).get("question")
+    if question and _entries_of(db.session.get(User, row.user_id), {
+            "passages": [], "question": question}).question(question):
+        return False
+    forget_opening(row)
+    return True
+
+
+def forget_opening(row):
+    """The second half of settle_opening, whatever became of the entries:
+    also for a year that is deleted, after which nobody could tell what
+    its question rested on."""
+    from backend.utils.audio_storage import clear_tts_artifacts
+    from backend.utils.tokens import approximate_token_count
+    node_id, row.opening_node_id = row.opening_node_id, None
+    node = Node.query.filter_by(id=node_id).with_for_update().first() \
+        if node_id is not None else None
+    if node is None or node.content is None or NodeVersion.query.filter_by(
+            node_id=node.id).first() is not None:
+        return
+    text = general_question(row.year)
+    node.set_content(text)
+    node.token_count = approximate_token_count(text)
+    clear_tts_artifacts(node)
+
+
+def settle_session(root=None, message_id=None):
+    """settle_opening for whoever is about to show, speak or send a
+    thread: by its *root*, or by the id of one message. Commits when the
+    question is gone."""
+    if message_id is not None:
+        rows = YearReview.query.filter_by(opening_node_id=message_id)
+    elif root is not None and root.started_from == SESSION_ENTRY:
+        rows = YearReview.query.filter(
+            YearReview.session_node_id == root.id,
+            YearReview.opening_node_id.isnot(None))
+    else:
+        return
+    if any([settle_opening(row) for row in rows.all()]):
+        db.session.commit()
 
 
 def make_session(row, user, mode):
     """The session's thread: the prompt node every Voice / Text session
-    starts with, marked as started here, and under it Loore's first
-    message. At AI usage Chat, never Train: every turn of it carries the
-    year. No request is made here: Voice asks for the message's speech
-    when it opens and finds none. Commits."""
+    starts with, marked as started here, and under it, as Loore's first
+    message, the question the page shows now, word for word. At AI usage
+    Chat, never Train: every turn of it carries the year. No request is
+    made here: Voice asks for the message's speech when it opens and finds
+    none. Commits."""
     from backend.utils import first_reflection as fr
     from backend.utils.session_helpers import create_agentic_root
     from backend.utils.tokens import approximate_token_count
@@ -467,7 +524,7 @@ def make_session(row, user, mode):
         AIUsage.CHAT.value)
     root.started_from = SESSION_ENTRY
     model_id = fr.reply_model(user)
-    text = opening_text(row.year)
+    text = shown(user, row)["question"]
     reply = Node(user_id=fr._model_account(model_id).id, parent_id=root.id,
                  human_owner_id=user.id, node_type="llm", llm_model=model_id,
                  llm_task_status="completed", llm_task_progress=100,
@@ -477,6 +534,8 @@ def make_session(row, user, mode):
     db.session.add(reply)
     db.session.flush()
     row.session_node_id = root.id
+    row.opening_node_id = \
+        reply.id if text != general_question(row.year) else None
     db.session.commit()
     return reply
 

@@ -67,7 +67,7 @@ def texts(question=(5,), **changes):
     said = {**SAID, **changes}
     return [{"id": k, "said": v} for k, v in said.items()] + [
         {"id": "q1", "said": "What shall the café be?",
-         "rests_on": list(question)}]
+         "rests_on": list(question), "quotes": False, "names": False}]
 
 
 def verdict(**changes):
@@ -547,6 +547,100 @@ def test_the_second_reader_adds_what_the_question_rests_on(
     assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
 
 
+@pytest.mark.parametrize("says", [
+    {"quotes": True}, {"names": True}, {"names": None}, {"quotes": "no"}])
+def test_a_question_with_a_quote_or_a_name_is_dropped(
+        app, ines, monkeypatch, says):
+    judged = verdict()
+    judged["texts"][-1].update(says)
+    row = made(app, ines, monkeypatch, second=judged)
+    assert yp.content_of(row)["question"] is None
+
+
+@pytest.mark.parametrize("text, quotes", [
+    ("What shall the café be?", False),
+    ("On 10 October it was running without you. What's next?", False),
+    ('You "came late". What is next?', True),
+    ("You wrote ‘came late’. What is next?", True),
+    ("Your sister's 'what for' stays open. What do you say?", True),
+    ("The hall: somebody had found the extension cord. What now?", True)])
+def test_code_looks_for_quotes_in_the_question(app, ines, text, quotes):
+    assert ym._quotes_an_entry(text, ye.collect(ines, 2026)) is quotes
+
+
+# ── The session opens with the question ─────────────────────────────────
+
+GENERAL = "What do you want in 2027?"
+
+
+def opened(app, ines, monkeypatch):
+    """A year whose session has begun: (the row, its first message)."""
+    row = made(app, ines, monkeypatch)
+    first = yp.make_session(row, ines, "text")
+    assert first.get_content() == "What shall the café be?"
+    assert first.get_content() == yp.shown(ines, row)["question"]
+    return row, first
+
+
+def now_says(node):
+    return _db.session.get(Node, node.id, populate_existing=True
+                           ).get_content()
+
+
+@pytest.mark.parametrize("how", ["deleted", "none", "edited"])
+@pytest.mark.parametrize("who", ["daily", "thread", "session", "speech"])
+def test_the_first_message_goes_with_its_entry(
+        app, ines, client, monkeypatch, how, who):
+    row, first = opened(app, ines, monkeypatch)
+    first.audio_tts_url = "/media/speech.mp3"
+    _db.session.commit()
+
+    def look():
+        if who == "daily":
+            assert yp.forget_deleted()[1] == 0
+        elif who == "thread":
+            shown = client.get(f"/api/nodes/{first.id}").get_json()
+            assert shown["content"] == now_says(first)
+        elif who == "session":
+            client.post(f"/api/year/reviews/{row.id}/session",
+                        json={"mode": "text"})
+        else:
+            yp.settle_session(message_id=first.id)
+    look()
+    assert now_says(first) == "What shall the café be?"
+    close(DAY, how)
+    look()
+    assert now_says(first) == GENERAL
+    assert first.audio_tts_url is None
+    assert fresh(row).opening_node_id is None
+    from backend.models import NodeVersion
+    assert NodeVersion.query.filter_by(node_id=first.id).count() == 0
+
+
+def test_a_first_message_the_person_edited_stays(
+        app, ines, client, monkeypatch):
+    row, first = opened(app, ines, monkeypatch)
+    assert client.put(f"/api/nodes/{first.id}", json={
+        "content": "What shall the café be without me?"}).status_code == 200
+    close(DAY, "none")
+    assert yp.forget_deleted()[1] == 0
+    assert now_says(first) == "What shall the café be without me?"
+
+
+def test_the_first_message_is_general_once_the_year_is_deleted(
+        app, ines, client, monkeypatch):
+    _row, first = opened(app, ines, monkeypatch)
+    assert client.delete("/api/year/2026").status_code == 200
+    assert now_says(first) == GENERAL
+
+
+def test_the_daily_look_opens_no_year_that_nothing_happened_to(
+        app, ines, monkeypatch):
+    opened(app, ines, monkeypatch)
+    monkeypatch.setattr(yp, "content_of", None)
+    assert yp.forget_deleted() == (0, 0)
+
+
 # ── The page, looked at again ───────────────────────────────────────────
 
 @pytest.mark.parametrize("how", ["deleted", "none", "edited"])
@@ -832,7 +926,7 @@ def test_another_accounts_year_is_not_found(
     assert client.get("/api/year/2026").get_json()["review"] is None
 
 
-def test_the_session_opens_once_with_words_of_no_entry(
+def test_the_session_opens_once_with_the_question(
         app, ines, client, monkeypatch):
     row = made(app, ines, monkeypatch)
     first = client.post(f"/api/year/reviews/{row.id}/session",
@@ -843,8 +937,7 @@ def test_the_session_opens_once_with_words_of_no_entry(
     root = _db.session.get(Node, row.session_node_id)
     assert root.started_from == "year"
     opening = Node.query.filter_by(parent_id=root.id).one()
-    assert opening.get_content() == (
-        "You have looked back on 2026. What do you want in 2027?")
+    assert opening.get_content() == "What shall the café be?"
 
 
 def test_the_note_of_a_turn_follows_the_page(app, ines, monkeypatch):
@@ -852,14 +945,13 @@ def test_the_note_of_a_turn_follows_the_page(app, ines, monkeypatch):
     yp.correct(ines, row.id, "w2", out=True)
     root = yp.make_session(row, ines, "text").parent
     note = yp.session_note(ines, root)
-    assert DAY in note.text and "What shall the café be?" in note.text
+    assert DAY in note.text
     assert "wrong part" in note.text
     assert "In December you bought a part." not in note.text
     assert node_with(DAY).id in note.node_ids and note.row.id == row.id
     close(DAY, "none")
     note = yp.session_note(ines, root)
     assert DAY not in note.text
-    assert "What shall the café be?" not in note.text
     assert node_with(DAY).id not in note.node_ids
 
 

@@ -52,7 +52,7 @@ def test_a_turn_with_a_chat_entry_goes_out_on_the_chat_key(turn):
     entry.ai_usage = "chat"
     _db.session.commit()
     payload, used = run()
-    assert WORDS in payload and "ASKED" in payload
+    assert WORDS in payload
     assert used == ["sk-chat"]
 
 
@@ -79,8 +79,26 @@ def test_an_entry_set_to_none_is_not_in_the_next_turn(turn):
     _db.session.commit()
     payload, used = run()
     assert WORDS not in payload and "SAID" not in payload
-    assert "ASKED" not in payload
     assert used == ["sk-chat"]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_first_message_is_looked_at_before_a_turn(turn, closed):
+    run, entry, row = turn
+    root = _db.session.get(Node, row.session_node_id)
+    message = Node.query.filter_by(parent_id=root.id).one()
+    first = Node(user_id=message.user_id, human_owner_id=row.user_id,
+                 parent_id=root.id, node_type="llm", llm_model="gpt-5",
+                 privacy_level="private", ai_usage="chat")
+    first.set_content("ASKED")
+    _db.session.add(first)
+    _db.session.flush()
+    message.parent_id, row.opening_node_id = first.id, first.id
+    entry.ai_usage = "none" if closed else "train"
+    _db.session.commit()
+    payload, _used = run()
+    assert ("ASKED" in payload) is not closed
+    assert ("What do you want in 2027?" in payload) is closed
 
 
 def test_without_a_year_the_thread_is_as_before(turn, app, monkeypatch):  # noqa: F811
