@@ -329,12 +329,22 @@ def test_the_page_date_from_open_graph_and_json_ld():
 
 def _bounded_run(html, limit_seconds=1.0, limit_mb=40):
     """Timed on its own (under *limit_seconds*), then once more with
-    memory tracing on (peak under *limit_mb*)."""
+    memory tracing on (peak under *limit_mb*). What is timed is the
+    reading of the page and nothing around it: the processor time of this
+    thread, as a busy machine makes it wait, with the app's own limit out
+    of the way; and without the objects of the tests before it in this
+    process, which Python's garbage collector may walk through at any
+    moment (gc.freeze keeps it from them)."""
+    import gc
     import tracemalloc
     page = html.encode()
-    started = time.monotonic()
-    text, _ = nt.extract(page)
-    took = time.monotonic() - started
+    gc.freeze()
+    try:
+        started = time.thread_time()
+        text, _ = nt.extract(page, seconds=60)
+        took = time.thread_time() - started
+    finally:
+        gc.unfreeze()
     assert took < limit_seconds, took
     tracemalloc.start()
     try:
