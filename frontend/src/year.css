@@ -227,8 +227,10 @@
   .year-steps li[aria-current="step"]::after { animation: none; }
 }
 
-/* Home's line. */
+/* Home's line. It comes after the cards above it, not before them. */
+@keyframes year-line-in { from { opacity: 0; } }
 .year-line {
+  animation: year-line-in 0.8s ease 0.8s backwards;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -259,3 +261,6 @@
 }
 .year-line .year-line-close { color: var(--text-muted); }
 .year-line .year-line-close:hover { color: var(--text-primary); }
+@media (prefers-reduced-motion: reduce) {
+  .year-line { animation: none; }
+}
