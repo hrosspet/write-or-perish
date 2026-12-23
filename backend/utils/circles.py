@@ -62,7 +62,7 @@ SHARE_NOTES_WINDOW_HOURS = 24
 
 NO_SUCH_NAME = "No one on Loore has that name"
 LOOKUP_LIMIT = "Too many names that nobody has. Try again in an hour."
-NO_READERS = ("Nobody could read this entry yet. Choose a circle with "
+NO_READERS = ("No other user could read this entry yet. Choose a circle with "
               "people in it, or name a person.")
 REPLY_AUDIENCE = ("Replies in a shared thread are read by the people the "
                   "entry is shared with.")

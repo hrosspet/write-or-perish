@@ -98,7 +98,7 @@ test.each(['none', 'chat', 'train'])(
     await openMarkdown();
     expect(aiSelect().value).toBe(setting);
     expect(screen.getByDisplayValue(AI_LABELS[setting])).toBeTruthy();
-    expect(screen.queryByDisplayValue(/Private · Only I can see this/)).toBeNull();
+    expect(screen.queryByDisplayValue(/Private · No other user can see this/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));
     await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));

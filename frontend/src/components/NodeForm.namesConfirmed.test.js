@@ -65,7 +65,7 @@ const renderNew = async () => {
   fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'An entry.' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Circles' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Close friends' }));
-  await screen.findByText('@ben can read this entry and reply to it. Nobody else can.');
+  await screen.findByText('@ben can read this entry and reply to it. No other user can.');
   return ref;
 };
 
@@ -75,14 +75,14 @@ test('Enter in the names field looks them up and shares nothing', async () => {
   await renderNew();
   fireEvent.change(names(), { target: { value: '@ben, @dana' } });
   // The sentence still names ben only: "@dana" is not finished.
-  expect(screen.getByText('@ben can read this entry and reply to it. Nobody else can.'))
+  expect(screen.getByText('@ben can read this entry and reply to it. No other user can.'))
     .toBeInTheDocument();
   await act(async () => {
     fireEvent.keyDown(names(), { key: 'Enter', code: 'Enter' });
     fireEvent.submit(names().closest('form'));
   });
   expect(await screen.findByText(
-    '@ben and @dana can read this entry and reply to it. Nobody else can.',
+    '@ben and @dana can read this entry and reply to it. No other user can.',
   )).toBeInTheDocument();
   // Submitting the form from the field before the sentence named dana
   // shared nothing.
@@ -96,7 +96,7 @@ test('a save whose readers the sentence did not name is stopped, then goes out o
   expect(await screen.findByText(CHANGED)).toBeInTheDocument();
   expect(created()).toHaveLength(0);
   expect(await screen.findByText(
-    '@ben and @dana can read this entry and reply to it. Nobody else can.',
+    '@ben and @dana can read this entry and reply to it. No other user can.',
   )).toBeInTheDocument();
   // The sentence reached the form (a press of the button comes later).
   expect(await screen.findByRole('button', { name: 'Share with 2 people' }))

@@ -1416,8 +1416,8 @@ def _circle_thread_note(llm_node, node_chain, user_id, model_id,
                  f"\"{circle_reply_label(model_id, name)}\"")
     note += "."
     if llm_node.privacy_level == "private":
-        note += (f" Only @{name} reads it until they share it with the "
-                 f"others.")
+        note += (f" No user but @{name} reads it until they share it "
+                 f"with the others.")
     note += (f" Write it to @{name}: you can write about the others, but "
              f"do not address them.")
     if with_profile:

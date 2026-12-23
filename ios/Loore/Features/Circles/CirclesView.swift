@@ -115,7 +115,7 @@ struct CirclesView: View {
     @State private var newName = ""
     @State private var createError: String?
 
-    static let intro = "A circle is a list of people you choose. Only you see your circles and who is in them. The people in a circle see the entries you share with it, with your name."
+    static let intro = "A circle is a list of people you choose. No other user sees your circles or who is in them. The people in a circle see the entries you share with it, with your name."
     static let empty = "You have no circles yet. Make one, add people by their Loore name, and choose it under \"Who can read this\" when you edit an entry."
 
     var body: some View {

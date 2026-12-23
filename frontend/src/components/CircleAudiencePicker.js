@@ -215,7 +215,7 @@ function CircleAudiencePicker({
       }}>
         {loadError || error
           || (nothingChosen
-            ? 'Choose a circle or name a person. Until then nobody but you can read this entry.'
+            ? 'Choose a circle or name a person. Until then no other user can read this entry.'
             : readers.length > 0
               ? readersSentence(readers)
               : pending
@@ -289,7 +289,7 @@ function CircleAudiencePicker({
         fontSize: '0.8rem', lineHeight: 1.5, color: 'var(--text-secondary)',
         fontFamily: 'var(--sans)', fontWeight: 300,
       }}>
-        You can change this later, or take the entry back to only you.
+        You can change this later, or take the entry back to Only me.
       </div>
     </div>
   );

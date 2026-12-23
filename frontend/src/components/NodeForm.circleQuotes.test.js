@@ -79,7 +79,7 @@ const renderNew = async (text) => {
   fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: text } });
   fireEvent.click(await screen.findByRole('button', { name: 'Circles' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Close friends' }));
-  await screen.findByText('@ben can read this entry and reply to it. Nobody else can.');
+  await screen.findByText('@ben can read this entry and reply to it. No other user can.');
   // The sentence has reached the form (its button names the circle).
   await screen.findByRole('button', { name: 'Share with Close friends' });
   return ref;

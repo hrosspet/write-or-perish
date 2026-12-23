@@ -201,7 +201,7 @@ describe('a new entry under the user\'s own node', () => {
     fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'A new entry.' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Circles' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Close friends' }));
-    await screen.findByText('@ben can read this entry and reply to it. Nobody else can.');
+    await screen.findByText('@ben can read this entry and reply to it. No other user can.');
   };
 
   const createdBody = async (ref) => {
@@ -259,7 +259,7 @@ describe('a new entry under the user\'s own node', () => {
     };
     renderReply();
     await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/nodes/40'));
-    expect(await screen.findByText(/will see it, with your name\. Nobody else can\./))
+    expect(await screen.findByText(/will see it, with your name\. No other user can\./))
       .toBeInTheDocument();
     expect(screen.queryByLabelText(BOX)).toBeNull();
   });

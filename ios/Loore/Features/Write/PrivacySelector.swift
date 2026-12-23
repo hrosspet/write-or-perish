@@ -64,7 +64,7 @@ struct PrivacySelectorView: View {
         return list
     }
 
-    static let onlyMeNote = "Only you. You are replying under a node only you can read, "
+    static let onlyMeNote = "No other user. The node you are replying under is Only me, "
         + "in a thread someone else shared."
 
     /// What an AI reply was written with: only while others are to read it.
@@ -76,7 +76,7 @@ struct PrivacySelectorView: View {
     static func threadNote(_ names: [String]) -> String {
         let who = CirclesWording.joinNames(names)
         return who.isEmpty ? "The people this thread is shared with."
-            : "\(who) will see it, with your name. Nobody else can."
+            : "\(who) will see it, with your name. No other user can."
     }
     /// An entry Loore fetched through the X API (`train_refused`, #689): Train
     /// is not offered, and the note under the select says why.
@@ -116,7 +116,7 @@ struct PrivacySelectorView: View {
     static let unselectablePrivacy: Set<PrivacyLevel> = [.circles]
 
     static let privacyOptions: [(PrivacyLevel, String)] = [
-        (.private, "🔒 Private · Only I can see this"),
+        (.private, "🔒 Private · No other user can see this"),
         (.circles, "👥 Circles · Shared with specific groups (coming soon)"),
         (.public, "🌐 Public · Anyone can see this"),
     ]
@@ -128,8 +128,8 @@ struct PrivacySelectorView: View {
 
     static func privacyDescription(_ p: PrivacyLevel) -> String {
         switch p {
-        case .private: return "This note is private and only visible to you."
-        case .circles: return "Circles is coming soon. Until then this note is only visible to you."
+        case .private: return "This note is private. No other user can see it."
+        case .circles: return "Circles is coming soon. Until then no other user can see this note."
         case .public: return "This note will be visible to all users."
         case .unknown: return ""
         }
@@ -225,12 +225,12 @@ extension PrivacySelectorView {
         switch privacy {
         case .circles where allowCircles:
             if let threadAudience {
-                FieldDescription(text: "\(CirclesWording.joinNames(threadAudience)) can read this reply. Nobody else can.")
+                FieldDescription(text: "\(CirclesWording.joinNames(threadAudience)) can read this reply. No other user can.")
             } else if let audience {
                 CircleAudiencePicker(state: audience, disabled: disabled, onEditCircles: onEditCircles)
             }
         case .private:
-            FieldDescription(text: "Only you can read this.")
+            FieldDescription(text: "No other user can read this.")
         case .public:
             FieldDescription(text: "Anyone can read this, also people who are not signed in.")
         default:

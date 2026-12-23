@@ -106,7 +106,7 @@ describe('the dialog before a reply in a shared thread', () => {
     );
     expect(screen.getByRole('heading', { name: 'Generate an AI reply?' })).toBeInTheDocument();
     expect(screen.getByText(
-      'Only you will see it. Your AI reads your profile, memory and to-do list '
+      'No other user will see it. Your AI reads your profile, memory and to-do list '
       + 'for this reply, as the prompt shared in this thread asks.',
     )).toBeInTheDocument();
     expect(screen.queryByText(/@anna/)).toBeNull();
@@ -123,7 +123,7 @@ describe('the dialog before a reply in a shared thread', () => {
       <CircleReplyDialog open ai names={['anna']} aiReads={[]}
         onClose={() => {}} onConfirm={() => {}} />,
     );
-    expect(screen.getByText('Only you will see it.')).toBeInTheDocument();
+    expect(screen.getByText('No other user will see it.')).toBeInTheDocument();
     expect(screen.queryByText(/Your AI reads/)).toBeNull();
   });
 

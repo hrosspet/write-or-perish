@@ -222,7 +222,7 @@ object SharedThread {
     const val AUTO_GENERATE_OFF_HINT = "Auto-generate is off in public and shared threads."
     const val AUTO_GENERATE_LOCKED_FORM_TEXT = AUTO_GENERATE_OFF_HINT +
         " You can tap LLM Response on the created node; the reply stays private until you change it."
-    const val PRIVATE_REPLY_NOTE = "Only you see this reply"
+    const val PRIVATE_REPLY_NOTE = "No other user sees this reply"
 
     /** A private AI reply of its owner's answering a node others can read. */
     fun showsPrivateReplyNote(

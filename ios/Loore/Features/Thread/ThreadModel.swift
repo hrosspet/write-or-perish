@@ -169,7 +169,7 @@ final class ThreadModel {
 
     var isLLMNode: Bool { node.map { $0.nodeType == .llm || $0.llmModel != nil } ?? false }
 
-    // MARK: "Only you see this reply" (2026-11-12)
+    // MARK: "No other user sees this reply" (2026-11-12)
 
     /// A private AI reply of the viewer's under a node others can read. In a
     /// circle-shared thread the reply under another person's node is the
@@ -302,7 +302,7 @@ final class ThreadModel {
     /// Before an AI reply is generated in a shared thread whose prompt,
     /// written by someone else, reads the requester's data or turns tools on
     /// (a non-empty `ai_reads_key`), the dialog says what the reply reads
-    /// ("Generate an AI reply?", "Only you will see it."). Not asked without
+    /// ("Generate an AI reply?", "No other user will see it."). Not asked without
     /// a key, or when "Don't ask again in this thread" holds
     /// (`aiReplyStanding`). `force` asks whatever is stored (the server said
     /// the list changed). nil when the user cancels.

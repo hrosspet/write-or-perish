@@ -42,7 +42,7 @@ enum SharedThread {
         + " You can tap LLM Response on the created node; the reply stays private until you change it."
 
     /// The owner's sign on a private AI reply under a node others can read.
-    static let privateReplyNote = "Only you see this reply"
+    static let privateReplyNote = "No other user sees this reply"
 
     /// An AI reply only its owner can read, answering a node other people can
     /// read (public or circles): its owner sees `privateReplyNote` on it.

@@ -67,7 +67,7 @@ const renderReply = () => {
 
 test('only Only me is offered, and the reply is sent as private', async () => {
   const ref = renderReply();
-  expect(await screen.findByText(/Only you\. You are replying under a node only you can read/))
+  expect(await screen.findByText(/No other user\. The node you are replying under is Only me/))
     .toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Circles' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Everyone' })).toBeNull();
