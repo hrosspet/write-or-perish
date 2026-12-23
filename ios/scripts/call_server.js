@@ -54,12 +54,17 @@ function samplesOf(file) {
   return new Int16Array(data.buffer.slice(data.byteOffset + at + 8, data.byteOffset + at + 8 + size));
 }
 
-const clips = conversation.clips.map(({ file, words }) => ({
-  samples: samplesOf(path.join(folder, file)),
-  words: words.map(([second, text]) => ({ frame: Math.round(second * 50), text })),
-}));
-
 const loudness = (frame) => frame.reduce((sum, x) => sum + Math.abs(x), 0) / frame.length;
+const QUIET = 120;
+const clips = conversation.clips.map(({ file, words }) => {
+  const samples = samplesOf(path.join(folder, file));
+  // A word is where its sound begins: no silence before it reaches the transcription.
+  const loudFrom = (frame) => {
+    const from = frame * FRAME;
+    return from >= samples.length || loudness(samples.slice(from, from + FRAME)) >= QUIET ? frame : loudFrom(frame + 1);
+  };
+  return { samples, words: words.map(([second, text]) => ({ frame: loudFrom(Math.round(second * 50)), text })) };
+});
 const isAt = (frame, clip, at) => {
   const from = at * FRAME;
   if (from + FRAME > clip.samples.length) return false;
@@ -68,19 +73,32 @@ const isAt = (frame, clip, at) => {
   return off / (FRAME / 4) < 12;
 };
 
-// Follows the sound frame by frame: which clip, and where in it.
+// Follows the sound frame by frame: which clip, and where in it. A quiet frame
+// can't be placed; the next loud one says where those before it were (`from`).
 function createEar() {
   let where = null;
+  let unplaced = 0;
   return (frame) => {
     // The app's own pause between a sound that is sent again and the new one.
-    if (frame.every((x) => x === 0)) return (where = null);
-    if (where) where = { ...where, at: where.at + 1 };
-    if (loudness(frame) < 120) return where;
+    if (frame.every((x) => x === 0)) {
+      unplaced = 0;
+      return (where = null);
+    }
+    if (where) where = { clip: where.clip, at: where.at + 1, from: where.at + 1 };
+    else unplaced += 1;
+    if (where && where.at * FRAME >= where.clip.samples.length) {
+      where = null;
+      unplaced = 1;
+    }
+    if (loudness(frame) < QUIET) return where;
     if (where && isAt(frame, where.clip, where.at)) return where;
+    if (where) unplaced = 1;
     where = null;
     for (const clip of clips) {
       const count = Math.floor(clip.samples.length / FRAME);
-      for (let at = 0; at < count; at += 1) if (isAt(frame, clip, at)) return (where = { clip, at });
+      for (let at = 0; at < count; at += 1) {
+        if (isAt(frame, clip, at)) return (where = { clip, at, from: at - unplaced + 1 });
+      }
     }
     return null;
   };
@@ -108,12 +126,12 @@ function transcribe(socket) {
       while (mine.rest.length >= FRAME) {
         const place = mine.ear(mine.rest.splice(0, FRAME));
         mine.seconds += 0.02;
-        const word = place && place.clip.words.find((w) => w.frame === place.at);
-        if (word) {
+        const heard = place ? place.clip.words.filter((w) => w.frame >= place.from && w.frame <= place.at) : [];
+        heard.forEach((word) => {
           mine.words.push(word.text);
           setTimeout(() => say('conversation.item.input_audio_transcription.delta',
             { item_id: mine.id, delta: `${word.text} ` }), 350);
-        }
+        });
       }
     } else if (message.type === 'input_audio_buffer.commit') {
       const done = segment;

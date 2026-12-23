@@ -71,7 +71,7 @@ final class CallUITests: XCTestCase {
                                 "-LooreSkipUpdates", "YES", "-LooreTheme", value("LOORE_THEME") ?? "dark",
                                 "-LooreRoute", route, "-LooreDebugCallSound", folder,
                                 "-loore.debug.localBackendURL", value("LOORE_CALL_SERVER") ?? ""]
-        if explained { app.launchArguments += ["-loore_call_explained", "YES"] }
+        app.launchArguments += ["-loore_call_explained", explained ? "YES" : "NO"]
         if let size = value("LOORE_TEXT_SIZE") {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
         }
@@ -279,10 +279,11 @@ final class CallUITests: XCTestCase {
         let mute = springboard.buttons["Mute"].firstMatch
         XCTAssertTrue(mute.waitForExistence(timeout: 5), "Mute on the lock screen")
         mute.tap()
-        pass(2)
+        pass(4)
         snapshot("lock-screen-muted")
         XCTAssertTrue(springboard.buttons["Unmute"].firstMatch.exists)
         app.activate()
+        pass(1.5) // the page comes up from the lock screen
         try wait("the page says so, too") { self.element("call.mute").exists && self.element("call.mute").label == "Unmute" }
         element("call.end").tap()
         XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 20), "the thread opens")
