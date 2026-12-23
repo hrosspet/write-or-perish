@@ -1961,3 +1961,19 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## Errands (2026-12-23, A.240)
+
+The whole errand in the app; what it is and what a phone needed beyond the web: `docs/ERRANDS.md`, "iPhone".
+
+- `Core/Models/Errands.swift`: the errand as the server tells it, and the words that depend on it (`ErrandText`, a port
+  of `frontend/src/utils/errands.js`: the offer's line, the parts of what came back, the trail, how it ended).
+- `Features/Errands/ErrandModel.swift`: `ErrandModel` (one errand's page: reading, saving, sending), `ErrandDesk` (in
+  `AppState`: words that could not be saved yet, errands deleted here; emptied at sign-out), `ErrandPress` (a press and
+  its answer). `ErrandView.swift`: the page. `SheetText.swift`: the note's text view. `ErrandParts.swift`: the offer,
+  what stands under the answer, the judgement.
+- Elsewhere: `AppRoute.errand(id:)`; `ThreadView`'s focal card (the offer under a reply; under what came back Loore's
+  words, then the rest); `VoiceView` (`VoiceErrandSlot`); cards leave out the heading over an offer; "what an errand
+  brought back" among the reasons why a write waits for approval; the server's sentence why replies stay at Chat.
+- The focal card is now an accessibility container (`.contain`): before, its identifier replaced those of its parts.
+- Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandUITests` (README, "UI tests").

@@ -123,15 +123,21 @@ final class ErrandUITests: XCTestCase {
         reach(id, file: file, line: line).tap()
     }
 
+    /// What stands where: the same after a drag means the page's end was reached.
+    private var layout: String {
+        app.debugDescription.replacingOccurrences(of: #"0x[0-9a-f]+|elementID: [0-9.]+|Vertical scroll bar.*|value: \d+%"#, with: "",
+                                                  options: .regularExpression)
+    }
+
     /// The whole page, picture by picture.
     private func pictures(_ name: String, most: Int = 6) {
         snapshot("\(name)-1")
-        var before = XCUIScreen.main.screenshot().pngRepresentation
+        var before = layout
         for number in 2..<max(3, most + 1) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
                 .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.2)))
             usleep(900_000)
-            let now = XCUIScreen.main.screenshot().pngRepresentation
+            let now = layout
             if now == before { break }
             before = now
             snapshot("\(name)-\(number)")
@@ -283,18 +289,18 @@ final class ErrandUITests: XCTestCase {
         snapshot("not-now")
     }
 
-    /// Errands are off for the person: the reply is plain text, the address leads nowhere.
+    /// Errands were switched off: the address leads nowhere. An offer from before still
+    /// has its buttons (the reply's record says so, on the web too); the press says it.
     func testOff() throws {
         flag("off", true)
-        try launch(try XCTUnwrap(setting("LOORE_ERRAND_OFFER")))
-        XCTAssertTrue(element("thread.focal").waitForExistence(timeout: 20))
-        sleep(2)
-        XCTAssertFalse(element("errand.offer").exists)
-        XCTAssertFalse(element("errand.write").exists)
-        snapshot("off-reply")
         try launch("/errands/1")
         page("This errand is not there")
         snapshot("off-errand")
+        try launch(try XCTUnwrap(setting("LOORE_ERRAND_OFFER")))
+        press("errand.write")
+        XCTAssertTrue(element("errand.problem").waitForExistence(timeout: 8))
+        XCTAssertFalse(element("errand.open").exists)
+        snapshot("off-offer")
     }
 
     /// On its way: "Stop", then the errand is sent again with what is missing, and deleted.

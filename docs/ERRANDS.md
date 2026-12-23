@@ -10,10 +10,10 @@ An errand is one piece of work Loore does for a person that belongs to one of th
 2. **The questions,** none, one or two. An empty answer is allowed.
 3. **The note,** on its own page `/errands/<id>`. The sheet holds the whole text that goes out; it is changed freely and saved by itself. Beside it: what Loore left out, for the person's eyes only. Below it: what stays theirs (a line they can strike), "Send it", and one sentence that says where the text goes.
 4. **On its way.** The page says in plain words what is being looked for, with every search and every page, and has "Stop". Several searches and pages opened at once stand under the one sentence said before them. Nothing calls the person back: no push, no email, no number of open errands.
-5. **Back.** It is back when Loore's own words on it are there too, not before. One line under "While you were away", without a word of what it was about; it disappears once the result has been looked at. In the session stand two entries of Loore's: what came back (the answer; how sure it is; details, if the note asked for steps or a comparison; what it rests on, each claim with its page, the sentence in it and whether Loore found it there; what wasn't found; a draft), and below it what this means for the person. **The answer is never shown without these words:** on the web they stand directly under it, in the session and on the errand's page, and the long parts of the result are folded below them. If they can't come (AI switched off meanwhile, the month's usage reached, an error), one sentence stands in their place: "Loore hasn't compared this with your entries."
+5. **Back.** It is back when Loore's own words on it are there too, not before. One line under "While you were away", without a word of what it was about; it disappears once the result has been looked at. In the session stand two entries of Loore's: what came back (the answer; how sure it is; details, if the note asked for steps or a comparison; what it rests on, each claim with its page, the sentence in it and whether Loore found it there; what wasn't found; a draft), and below it what this means for the person. **The answer is never shown without these words:** on the web and the iPhone they stand directly under it, in the session and on the errand's page, and the long parts of the result are folded below them. If they can't come (AI switched off meanwhile, the month's usage reached, an error), one sentence stands in their place: "Loore hasn't compared this with your entries."
 6. **The judgement.** Under both entries and on the errand's page: "That's what I needed", or "Send it again with what is missing" (their own town, a sentence from a paper they have): it goes into a new note, read before it is sent like the first.
 
-The phones show the offer's sentence and the two entries as text, one under the other. The note is written and sent on the web.
+On the iPhone all of this can be done as on the web (see "iPhone"). Android shows the offer's sentence and the two entries as text, one under the other.
 
 ## Two halves
 
@@ -55,6 +55,20 @@ Two things in `GET /api/errands/<id>` are ready sentences or names, shown as pla
 
 - `result.remarks`: a list of sentences, mostly empty, that stand directly under the answer and above Loore's own words, each as a paragraph of its own, in this order: the search was ended early (and why), the answer was read only once (and why), quoted sentences weren't found on their pages. The session's entry has the same ones in the same place.
 - `trail[].host`: the page's host, and for a part of a long PDF the part behind it ("law.example, part 1 of 3").
+
+## iPhone
+
+Everything above can be done in the app, with the web's words, states and order (`ios/Loore/Features/Errands/`, `Core/Models/Errands.swift`). What a phone needed beyond that:
+
+- **The sheet** is as tall as its text and doesn't scroll inside itself: whoever reads down to "Send it" has passed every line that goes out.
+- **"Send it" sends what stood on the sheet when it was pressed.** The text is in the request itself. A change that wasn't saved goes too, and what the keyboard corrects while it closes doesn't. While the answer is awaited the sheet can't be changed; when the press didn't work, the text stays.
+- **A save that failed** is tried again every five seconds, and once more when the page is left or the app goes to the background. Until then the page says "Your changes are not saved yet.", and the words are kept in memory: they stand there again when the page is opened again, if the note on the server is still the one they began from. They are gone when iOS or the person closes the app.
+- **Voice:** under the player stands the offer of the last reply. After a spoken yes the way to the note stands there ("Open the errand"); nothing is sent from there.
+- **On its way** is read every three seconds while the page is open, and at once when the app comes back.
+- **Off for the person:** every request is answered with 404. A reply without an offer in its record is plain text, the address says "This errand is not there", and Home has no line. An offer made before errands were switched off keeps its buttons, as on the web: its record is still there, and the press says that it didn't work.
+- The page's delete question is the app's own dialog.
+
+Tests: `ios/LooreTests/ErrandTests.swift`; `ios/LooreUITests/ErrandUITests.swift` walks the whole errand against a server whose providers are played (not in CI).
 
 ## The rules in the code
 

@@ -246,8 +246,11 @@ private struct Sheet<Content: View>: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Self.paper, in: RoundedRectangle(cornerRadius: 2))
-            .shadow(color: LooreColor.shadow.opacity(0.22), radius: 14, y: 10)
+            // The paper's shadow, not the letters': a text view would cast its own on it.
+            .background {
+                RoundedRectangle(cornerRadius: 2).fill(Self.paper)
+                    .shadow(color: LooreColor.shadow.opacity(0.22), radius: 14, y: 10)
+            }
     }
 }
 
