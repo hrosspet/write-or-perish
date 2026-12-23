@@ -427,6 +427,15 @@ struct NodeDetail: Decodable, Identifiable, Sendable {
 
     var isLLM: Bool { nodeType == .llm }
     var authorUsername: String { user?.username ?? "" }
+
+    /// The entries the thread's page draws: the ones above, this one and every
+    /// one below. A deleted entry has no text to show.
+    var shownIds: [Int] {
+        func below(_ nodes: [TreeNode]) -> [Int] {
+            nodes.flatMap { ($0.deleted || $0.inaccessible ? [] : [$0.id]) + below($0.children) }
+        }
+        return ancestors.filter { !$0.deleted }.map(\.id) + [id] + below(children)
+    }
 }
 
 /// Shape B: an element of `ancestors`. Alive ancestors carry content; soft-deleted

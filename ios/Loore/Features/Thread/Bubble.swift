@@ -33,12 +33,18 @@ enum BubblePreview {
 
     /// The two lines under a card's title are plain text: without the marks of
     /// headings, quotes and bold, also of a bold that the preview cuts off (web
-    /// `withoutMarks`).
+    /// `withoutMarks`). Code stays as it is written: a # or ** there is no mark.
     static func withoutMarks(_ text: String) -> String {
-        var s = JSRegex.replaceAll(text, #"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)+"#, "", options: .anchorsMatchLines)
-        s = JSRegex.replaceAll(s, #"\*\*(\S(?:[^*]*\S)?)\*\*"#, "$1")
-        return JSRegex.replaceAll(s, #"(^|\s)\*\*(?=\S)"#, "$1")
+        var s = JSRegex.replaceAll(text, code + #"|^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?)+"#, "$1", options: .anchorsMatchLines)
+        s = JSRegex.replaceAll(s, code + #"|\*\*(\S(?:[^*]*\S)?)\*\*"#, "$1$3", options: .anchorsMatchLines)
+        return JSRegex.replaceAll(s, code + #"|(^|\s)\*\*(?=\S)"#, "$1$3", options: .anchorsMatchLines)
     }
+
+    /// A fenced block or a piece in backticks, closed or cut off by the end of
+    /// the text; the same as the web's `CODE`.
+    private static let code = #"(^[ \t]*(?:>[ \t]?)*(```|~~~)[^`\n]*(?:\n[\s\S]*?)?"#
+        + #"(?:\n[ \t]*(?:>[ \t]?)*\2[^\n]*|(?![\s\S]))"#
+        + #"|`+[^`\n]*(?:`+|(?![\s\S])))"#
 
     /// A reply's quote markers (`{quote:12}`, `{quote_ext:34}`) become cards on
     /// the node's own page; in a card they would read as raw markup, so they are
