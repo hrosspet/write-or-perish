@@ -46,6 +46,27 @@ SAID = [
     ("th-TH", "วันนี้ฉันเดินเล่นริมแม่น้ำ"),
     ("ar-EG", "اليوم مشيت بجانب النهر وشعرت أن كل شيء هادئ."),
     ("hi-IN", "आज मैं नदी के किनारे टहलने गया और अच्छा लगा।"),
+    # Every word in it is Czech, Polish or Italian too.
+    ("en-US", "I was in a car."),
+    ("en-US", "I burnt a hole in my sleeve."),
+    ("cs-CZ", "Mam se dobre, jen jsem unavena."),
+    # Close to another language, and not to be taken for it.
+    ("gl-ES", "Hoxe camiñei pola beira do río e pensei en moitas cousas. "
+              "Agora síntome mellor ca onte."),
+    ("ms-MY", "Hari ini saya berjalan di tepi sungai dan berfikir tentang "
+              "banyak perkara, kerana saya rasa penat."),
+    ("id-ID", "Hari ini saya berjalan di tepi sungai karena saya ingin "
+              "sendiri. Aku merasa lebih baik."),
+    ("af-ZA", "Ek het vandag langs die rivier geloop en ek voel nou beter."),
+    ("ga-IE", "Shiúil mé cois na habhann inniu agus bhí mé ag smaoineamh ar "
+              "go leor rudaí. Tá mé níos fearr anois."),
+    ("fil-PH", "Ngayong umaga naglakad ako sa tabi ng ilog. Hindi ako "
+               "nakatulog nang maayos dahil iniisip ko ang sinabi niya."),
+    ("cy-GB", "Es i am dro ar hyd yr afon heddiw ac rwy'n teimlo'n well."),
+    ("mn-MN", "Өнөөдөр би голын эрэг дээр алхаж, маш их зүйл бодсон. Одоо "
+              "сэтгэл минь тайван байна."),
+    ("kk-KZ", "Бүгін мен өзен жағасында жүріп, көп нәрсе туралы ойландым. "
+              "Қазір өзімді жақсы сезінемін."),
     # A text in one language may hold words in another script.
     ("ja-JP", "Looreで書いたnoteを、もう一度ゆっくり読み返してみました。"),
     ("cs-CZ", "Učím se psát 川 a 山, ale pořád se mi to plete."),
@@ -65,15 +86,42 @@ def test_a_sentence_shows_its_language(locale, text):
     "Gaur ibaian zehar ibili naiz eta hobeto sentitzen naiz orain.",
     "Hodiaŭ mi promenis apud la rivero kaj mi sentas min pli bone.",
     "आज मी नदीकाठी चाललो आणि मला बरे वाटले, पण ते सोपे नाही आहे.",
+    "Sot në mëngjes eca pranë lumit. Nuk fjeta mirë mbrëmë sepse mendoja "
+    "për atë që më tha motra ime. Mendoj se ajo ka të drejtë, por është e "
+    "vështirë ta pranoj. Nesër do ta marr në telefon.",
+    "Сёння я гуляла каля ракі і шмат думала пра тое, што адбылося. Мне "
+    "стала лягчэй, але я яшчэ не ведаю, што рабіць.",
+    "Бүгүн мен дарыянын жээгинде басып, көп нерселерди ойлондум. Көңүлүм "
+    "тынчыды.",
+    "Bu gün çayın kənarında gəzdim və çox şey haqqında düşündüm. İndi özümü "
+    "daha yaxşı hiss edirəm.",
+    "Í dag gekk ég meðfram ánni og hugsaði um margt. Mér líður betur núna "
+    "en í gær.",
+    "Leo nilitembea kando ya mto na nikafikiria mambo mengi. Sasa najisikia "
+    "vizuri zaidi.",
+    "Bugun men daryo bo'yida yurdim va ko'p narsalar haqida o'yladim. Hozir "
+    "o'zimni yaxshi his qilyapman.",
+    # Two languages' words in equal number.
+    "Mam to.",
 ])
 def test_a_text_that_does_not_say_it_gets_no_answer(text):
     assert tl.language_of(text) is None
 
 
+@pytest.mark.parametrize("text", [
+    "Sobre a casa e o jardim", "Saiba mais sobre o rio",   # Portuguese
+    "Todo esto es para ti, sobre todo antes de dormir",    # Spanish
+    "Dat was toe nou goed",                                # Dutch
+    "Sebelum tidur, tak perlu lagi"])                      # Indonesian
+def test_a_smaller_neighbour_does_not_win_with_shared_words(text):
+    assert tl.language_of(text) not in ("gl-ES", "af-ZA", "ms-MY")
+
+
 def test_names_do_not_change_the_language():
     names = "Vlasta Šimková and Jiří Dvořák at the café in Ústí"
-    # Nearly nothing but names: no answer, then the reply's language counts.
-    assert tl.language_of(f"I met {names}.") is None
+    assert tl.language_of(f"I met {names}.") == "en-US"
+    # Nothing but names: no answer, then the reply's language counts.
+    assert tl.language_of("Björn, Åsa, Jörg, José") is None
     assert tl.language_of(
         f"I met {names}, and we talked about what the summer was like for "
         "them.") == "en-US"

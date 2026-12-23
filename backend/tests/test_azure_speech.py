@@ -480,6 +480,15 @@ def test_a_slow_answer_is_cancelled(speaker):
     assert len(asked) == 2 and clock.now == 60
 
 
+def test_an_answer_that_says_it_is_no_sound_is_not_played(speaker):
+    """Even when it is as long as sound would be."""
+    def answer(request):
+        return httpx.Response(200, content=sound(4.0),
+                              headers={"Content-Type": "application/json"})
+    with pytest.raises(az.AzureSpeechFailed, match="no_audio"):
+        speaker(None, transport=httpx.MockTransport(answer)).speak(EN)
+
+
 def test_a_line_of_signs_does_not_make_a_reading_too_short(azure, speaker):
     server = azure(1.2)
     assert speaker(server).speak("Well " + "-" * 200 + " okay then.")
@@ -800,6 +809,32 @@ def test_the_setting_picks_the_engine_and_its_voices(app, tts):  # noqa: F811
     assert speech_rates().gen_chars_per_sec == 106.0
 
 
+def test_the_engine_does_what_the_settings_say(
+        app, tts, monkeypatch):  # noqa: F811
+    """None of them at its default. The texts must go to the region that
+    was chosen, and to no other."""
+    app.config.update(
+        TTS_ENGINE="azure", AZURE_SPEECH_KEY="key-2",
+        AZURE_SPEECH_REGION="swedencentral",
+        TTS_AZURE_VOICE="en-US-AndrewMultilingualNeural",
+        TTS_AZURE_VOICES=f"cs={ANTONIN}")
+    monkeypatch.setattr(tts, "TTS_SLOW_CHECK_SECS", 7.0)
+    monkeypatch.setattr(tts, "TTS_SLOW_MIN_REALTIME", 1.7)
+    monkeypatch.setattr(tts, "TTS_CUTOFF_SECS", 77.0)
+    engine = tts.open_speech_engine("sk-openai")
+    speaker = engine.speaker
+    engine.close()
+    assert speaker._http.base_url.host == (
+        "swedencentral.tts.speech.microsoft.com")
+    assert speaker._http.base_url.scheme == "https"
+    assert speaker._http.headers["Ocp-Apim-Subscription-Key"] == "key-2"
+    assert (speaker.voice, speaker.voices) == (
+        "en-US-AndrewMultilingualNeural", {"cs": ANTONIN})
+    limits = speaker._timeouts
+    assert (limits.idle, limits.slow_check, limits.slow_min_realtime,
+            limits.cutoff) == (7.0, 7.0, 1.7, 77.0)
+
+
 @needs_ffmpeg
 def test_an_entry_is_read_from_its_chapters_to_the_joined_file(
         app, tts, alice, azure, switched_on):  # noqa: F811
@@ -843,6 +878,7 @@ def test_a_short_voice_reply_takes_the_language_of_what_the_person_wrote(
     wrote.ai_usage = "none"
     assert list(tts.texts_before(reply)) == []
     wrote.ai_usage = "chat"
+    _db.session.commit()
     turn = VoiceTTSStream(app, alice.id, tmp_path, threaded=False,
                           audio=OpenAITTSAudio("key-1", alice.id))
     speech = turn.open_node(reply)
@@ -850,6 +886,72 @@ def test_a_short_voice_reply_takes_the_language_of_what_the_person_wrote(
     speech.release()
     turn.finish()
     assert [(r.text, r.lang) for r in server.requests] == [("Ano.", "cs-CZ")]
+
+
+def test_an_earlier_entry_that_cannot_be_decrypted_says_nothing(
+        app, tts, alice, monkeypatch):  # noqa: F811
+    first, broken = _node(alice, CS), _node(alice, SK)
+    reply = _node(alice, "Ano.")
+    broken.parent_id, reply.parent_id = first.id, broken.id
+    _db.session.commit()
+    real = tts.Node.get_content
+
+    def get_content(self):
+        if self.id == broken.id:
+            raise ValueError("Private words from the entry")
+        return real(self)
+    monkeypatch.setattr(tts.Node, "get_content", get_content)
+    log = MagicMock()
+    monkeypatch.setattr(tts, "logger", log)
+    assert list(tts.texts_before(reply)) == [CS]
+    (told,) = log.mock_calls
+    assert "ValueError" in str(told) and "Private" not in str(told)
+
+
+@needs_ffmpeg
+def test_for_an_engine_that_does_not_ask_nothing_is_read(
+        app, tts, alice, monkeypatch, tmp_path):  # noqa: F811
+    """With the setting off a spoken reply is made as before: no reading of
+    its entry for a language, and no transaction open during a request."""
+    from backend.utils import tts_stream
+    monkeypatch.setitem(sys.modules, "backend.tasks.tts", tts)
+    open_transactions, read = [], []
+    monkeypatch.setattr(tts, "texts_before", read.append)
+    monkeypatch.setattr(tts_stream.NodeSpeech, "written",
+                        lambda self: read.append(self))
+
+    class Today:
+        def synthesize(self, text, path, section_end=False, mark=None):
+            open_transactions.append(_db.session().in_transaction())
+            sound = RealAudioSegment.silent(500)
+            sound.export(str(path), format="mp3")
+            return sound
+
+        def close(self):
+            pass
+    monkeypatch.setattr(tts, "open_speech_engine", lambda *a, **k: Today())
+    node = _node(alice, EN)
+    turn = tts_stream.VoiceTTSStream(
+        app, alice.id, tmp_path, threaded=False,
+        audio=tts_stream.OpenAITTSAudio("key-1", alice.id))
+    speech = turn.open_node(node)
+    speech.feed((EN + " ") * 12)
+    speech.release()
+    turn.finish()
+    # Before the first part the row's number is read for its address.
+    assert len(open_transactions) > 1 and not any(open_transactions[1:])
+    assert read == []
+
+
+def test_a_reply_that_starts_over_forgets_what_was_written(
+        app, tts, alice, monkeypatch, tmp_path):  # noqa: F811
+    from backend.utils.tts_stream import VoiceTTSStream
+    turn = VoiceTTSStream(app, alice.id, tmp_path, threaded=False,
+                          audio=MagicMock())
+    speech = turn.open_node(_node(alice, EN))
+    speech.feed("Řeka")
+    assert speech.written() == "Řeka"
+    assert speech.restart() and speech.written() == ""
 
 
 def test_an_announcement_is_read_with_this_engine_too(

@@ -35,16 +35,26 @@ The multilingual voice garbled the beginning of a short Czech text when it had t
 
 **One reply, one voice.** The multilingual voices say 91 locales, so by default the voice never changes. With `TTS_AZURE_VOICES`, the reply's language chooses the voice once; a part gets another voice only when the chosen one can't say its language.
 
-**How well the language is found** (2026-12-23, 70,395 paragraphs of macOS's own translated texts in 41 languages and variants; formal texts, not diary entries):
+**No language rather than a wrong one.** A wrong language makes the whole text unintelligible, no answer goes on to the next step above. So the best language must be ahead of the next one, and a least share of the words must be its frequent words (`LEAST_SHARE`: 15 of 100 for English, French, Spanish, Portuguese, Catalan and Galician, 4 to 12 for others, none for languages with letters of their own).
+
+**How well the language is found** (2026-12-23, 35,117 paragraphs of macOS's own translated texts in 41 languages and variants; formal texts, not diary entries). The lists and shares were chosen on the other half of the paragraphs; this half was looked at once in between, for words that Portuguese shares with Galician and Indonesian with Malay.
 
 | Length of the text | Right | No answer | Wrong |
 |---|---|---|---|
-| 21 to 50 characters | 46.4 % | 53.4 % | 0.26 % |
-| 50 to 100 | 90.3 % | 9.4 % | 0.34 % |
-| 100 to 200 | 97.4 % | 2.5 % | 0.12 % |
-| over 200 | 99.6 % | 0.4 % | 0.02 % |
+| 21 to 50 characters | 43.8 % | 55.9 % | 0.29 % |
+| 50 to 100 | 87.7 % | 12.2 % | 0.12 % |
+| 100 to 200 | 94.3 % | 5.5 % | 0.14 % |
+| over 200 | 97.8 % | 2.1 % | 0.12 % |
 
-"No answer" goes on to the next step above. Known gaps: Danish and Norwegian are often left without an answer; Afrikaans is taken for Dutch; Welsh, Irish, Basque and other languages without a word list get none.
+Short messages of two programs, in more languages, are harder: of those with 100 to 200 characters 90.0 % right, 8.9 % without an answer, 1.1 % wrong.
+
+Known gaps:
+
+- Often no answer: Danish and Norwegian, Indonesian and Malay, Galician; Portuguese somewhat more often than other large languages.
+- Malay is told as Indonesian in about one of ten program messages, Galician now and then as Portuguese.
+- No answer in most cases, because they aren't listed: Albanian, Basque, Belarusian, Icelandic, Swahili, Uzbek, Azerbaijani, Marathi.
+- **Still told as a wrong language:** one that isn't listed and is close to one that is. Asturian and Aragonese as Spanish, Occitan as Catalan, Frisian as Dutch, Corsican as Italian, Assamese as Bengali, Kashmiri as Urdu, Yiddish as Hebrew. Of the longer messages in languages without a list 45 of 100 get a wrong answer, nearly all in these.
+- A text that mixes two languages gets one of them.
 
 ## The name
 
@@ -96,8 +106,8 @@ Ava, MP3, no `<lang>`, from a laptop: first sound after 0.55 to 0.86 s; a whole 
 
 ## Before it is switched on
 
-1. Run the first real requests: five short texts and one long one, 3,000 characters at most. Listen to the files.
-2. Hear above all: the beginning of the Czech and the Slovak text; the name in all five; the pauses after headings; the numbers.
+1. Run the first real requests: six short texts and one long one, 3,000 characters at most. Listen to the files.
+2. Hear above all: the beginning of the Czech and the Slovak text; the name in all six; the pauses after headings; the numbers.
 3. Look whether the raw sound comes as fast as the MP3 did; whether the connection opened ahead is used for the first part; which header carries the request's id (`_request_id` guesses two names); how the service answers a wrong request.
 4. Then one long entry, one Voice conversation and one saved reference on staging.
 

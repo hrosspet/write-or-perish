@@ -56,8 +56,9 @@ class OpenAITTSAudio:
 
     ``before_request`` is for an engine that looks again right before it
     sends a text once more (tasks/tts.ElevenLabsSpeechEngine).
-    ``about_reply(reply_text, node)`` is for one that has to know the
-    language (tasks/tts.AzureSpeechEngine); without a use for others."""
+    ``about_reply(reply_text, read_node)`` is for one that has to know the
+    language (tasks/tts.AzureSpeechEngine): two functions, called only
+    when that engine asks. For the others nothing is read."""
 
     before_request = None
 
@@ -65,9 +66,9 @@ class OpenAITTSAudio:
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
 
-    def about_reply(self, reply_text, node):
+    def about_reply(self, reply_text, read_node):
         if hasattr(self._engine, "about_reply"):
-            self._engine.about_reply(reply_text, node)
+            self._engine.about_reply(reply_text, read_node)
 
     def synthesize(self, text, path, section_end, mark=None):
         if hasattr(self._engine, "before_request"):
@@ -391,7 +392,8 @@ class VoiceTTSStream:
             self._look_again, speech.node_id)
         if hasattr(self._audio, "about_reply"):
             self._audio.about_reply(
-                speech.written, db.session.get(Node, speech.node_id))
+                speech.written,
+                functools.partial(db.session.get, Node, speech.node_id))
         # The chunk is billed as it is made, whatever then happens to the
         # node or the turn (deleted, failed, a crashed worker): the
         # engine commits each cost row before it returns, so nothing

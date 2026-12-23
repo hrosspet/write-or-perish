@@ -755,12 +755,13 @@ class AzureSpeechEngine(_StreamedSpeechEngine):
         return calculate_azure_speech_cost_microdollars(
             self.model, reading.chars)
 
-    def about_reply(self, reply_text, entity=None):
+    def about_reply(self, reply_text, read_entity):
         """*reply_text*(): the whole text the next parts belong to, or as
-        much of it as is written. *entity*: the row it is, for what stands
-        before it in its thread. Both are read for their language only."""
+        much of it as is written. *read_entity*(): the row it is, for what
+        stands before it in its thread. Both are called only when a part
+        doesn't show its language, and read for their language only."""
         self.speaker.reply_text = reply_text
-        self.speaker.earlier_texts = lambda: texts_before(entity)
+        self.speaker.earlier_texts = lambda: texts_before(read_entity())
 
 
 def open_speech_engine(api_key, cost_user_id=None, request_type="tts",
@@ -957,7 +958,8 @@ def texts_before(entity):
     language of a reply that is too short to show its own ("Okay."). Read
     one at a time, only as far as needed. Not a session's instructions:
     their language is Loore's, not the person's. Not an entry whose AI
-    usage is None: nothing about it is told to anybody."""
+    usage is None: nothing about it is told to anybody. One that can't be
+    decrypted says nothing: a hint must not end a reading."""
     node = entity if isinstance(entity, Node) else None
     for _ in range(TEXTS_BEFORE):
         node = node.parent if node is not None else None
@@ -965,7 +967,13 @@ def texts_before(entity):
             return
         if (node.deleted_at is None and node.ai_usage != "none"
                 and not node.is_system_prompt):
-            yield node.get_content() or ""
+            try:
+                text = node.get_content()
+            except Exception as e:  # noqa: BLE001 - see above
+                logger.warning("An earlier entry could not be read for its "
+                               "language (%s)", type(e).__name__)
+                continue
+            yield text or ""
 
 
 def _check_still_allowed(entity, requesting_user_id):
@@ -1192,7 +1200,7 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     if hasattr(engine, "before_request"):
         engine.before_request = look_again
     if hasattr(engine, "about_reply"):
-        engine.about_reply(lambda: text, entity)
+        engine.about_reply(lambda: text, lambda: entity)
     try:
         if single and keep:
             logger.info(f"TTS audio for {entity_label} was already made")
