@@ -219,8 +219,9 @@ function Start({ page, onStart, busy }) {
       </p>
       <p className="year-lead year-small">
         {page.model ? `${page.model}, the model you chose, does it.` : 'The model you chose does it.'}{' '}
-        It takes a few minutes and counts toward your usage. What it writes is private, and you can
-        correct it or take it out.
+        Through a long year a smaller model of the same provider goes first. It takes a few minutes
+        and counts toward your usage. What it writes is private, and you can correct it or take it
+        out.
       </p>
       <div className="year-start">
         <button type="button" className="year-button" disabled={busy} onClick={onStart}>
@@ -310,6 +311,12 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
         Loore wrote this on {formatDateTime(review.made_at)} from your entries. Each quote is looked
         up in its entry whenever you open this page. Only you can see it.
       </p>
+      {review.in_part && (
+        <p className="year-small">
+          Your year is long. A smaller model went through all of it, and the model you chose read
+          only what touches what you wanted, so something can be missing here.
+        </p>
+      )}
       {review.left_out && (
         <p className="year-small">
           The year is longer than Loore can read for this. The longest texts were not read, or not

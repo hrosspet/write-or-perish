@@ -24,7 +24,7 @@ const passage = (over) => ({
 const FIND = passage({ id: 'n1', part: 'unnoticed', shown: [DAY], said: 'On 10 October it ran.', became: null });
 const review = (over) => ({
   id: 7, made_at: '2026-12-29T09:20:00Z', latest: true, session: null, passages: [passage(), FIND],
-  question: 'What shall it be?', something_gone: false, left_out: false, ...over,
+  question: 'What shall it be?', something_gone: false, left_out: false, in_part: false, ...over,
 });
 const page = (over) => ({
   year: 2026, kind: 'year', since: '2026-01-01', ai_off: false, model: 'Claude Opus 5.5',
@@ -131,6 +131,11 @@ test('a passage is taken out and can be put back', async () => {
   await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
   expect(api.put).toHaveBeenLastCalledWith('/year/reviews/7/passages/n1', { out: false });
   expect(screen.getByText('It was already running.')).toBeInTheDocument();
+});
+
+test('of a long year it says that something can be missing', async () => {
+  await open(page({ review: review({ in_part: true }) }));
+  expect(screen.getByText(/something can be missing here/)).toBeInTheDocument();
 });
 
 test('an earlier version is only read', async () => {

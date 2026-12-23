@@ -787,4 +787,5 @@ def write_year(making, entries, earlier=(), whole_now=None):
         draft = only_from(draft, making.now(chosen))
     return {"v": 1, "passages": assemble(draft["passages"], kept),
             "question": draft["question"], "left_out": left_out,
+            "in_part": bool(note),
             "made_at": datetime.utcnow().isoformat()}

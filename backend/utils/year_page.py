@@ -214,7 +214,7 @@ def general_question(year):
 
 def shown(user, row):
     """The year as it may be shown now: {"passages", "question",
-    "something_gone", "left_out"}. Passages taken out are among them,
+    "something_gone", "left_out", "in_part"}. Passages taken out are among them,
     marked ``out``."""
     return _shown(user, row, content_of(row))
 
@@ -233,6 +233,7 @@ def _shown(user, row, data):
                      or general_question(row.year)),
         "something_gone": gone,
         "left_out": bool(data.get("left_out")),
+        "in_part": bool(data.get("in_part")),
     }
 
 

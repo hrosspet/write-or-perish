@@ -440,7 +440,8 @@ def test_code_finds_what_the_small_model_overlooks(app, ines, monkeypatch):
     model = Script(monkeypatch, {"wishes": [
         {"entry": 1, "sentences": [WISH], "about": [word, "x", 3]}]},
         {"days": []}, draft(), verdict())
-    make(app, ines)
+    row = make(app, ines)
+    assert yp.shown(ines, row)["in_part"] is True
     writer = model.requests[2]
     assert DAY in writer and WISH in writer
 
