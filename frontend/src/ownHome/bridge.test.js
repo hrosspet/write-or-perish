@@ -128,6 +128,10 @@ test("the server's own error never reaches the page", async () => {
 test('intentions and the to-do list in the words of a page', () => {
   expect(intentionsFrom('# Now\n\n## Open without me\nOne Saturday.\n')[0])
     .toMatchObject({ title: 'Open without me', text: 'One Saturday.' });
+  // The text begins with its title: the title isn't said twice.
+  expect(intentionsFrom('## Open without me\n*held since 2027-01-02 — active*\nOpen without me. I need somebody.\n')[0])
+    .toMatchObject({ title: 'Open without me', text: 'I need somebody.' });
+  expect(intentionsFrom('## Open\nOpening is hard.\n')[0]).toMatchObject({ text: 'Opening is hard.' });
   expect(todoFrom('## Café\n- [ ] Call Ida\n- [x] Solder\n')).toEqual([
     { text: 'Call Ida', done: false, section: 'Café' },
     { text: 'Solder', done: true, section: 'Café' },

@@ -102,7 +102,7 @@ export function currentLook(theme) {
   VARIABLES.forEach((name) => {
     vars[name] = computed.getPropertyValue(name).trim();
   });
-  vars['--page-height'] = `${Math.max(320, window.innerHeight - 120)}px`;
+  vars['--page-height'] = `${Math.max(320, window.innerHeight - 132)}px`;
   return { theme, vars };
 }
 

@@ -215,8 +215,10 @@ function Change({ own, onAsked, onBack }) {
         readOnly={recording}
         onChange={(e) => setWish(e.target.value)}
       />
+      {/* 'chat': the server turns no recording set to None into text. The
+          recording is no entry and is removed once the wish is sent. */}
       <StreamingMicButton
-        aiUsage="none"
+        aiUsage="chat"
         onRecordingStart={() => { before.current = wish.trim(); setRecording(true); }}
         onTranscriptUpdate={(said) => setWish(join(said).slice(0, MAX_WISH))}
         onComplete={(done) => {

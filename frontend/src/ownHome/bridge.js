@@ -81,12 +81,20 @@ const runsIn = (value) => {
 
 // ── What the ordinary API holds, in the page's words ────────────────────
 
+// Loore often begins an intention's text with its title; a page that shows
+// both would say the same sentence twice.
+const withoutTitle = (text, title) => {
+  const rest = text.slice(title.length);
+  return text.startsWith(title) && /^\s*([.!?:]|$)/.test(rest)
+    ? rest.replace(/^\s*[.!?:]*\s*/, '') : text;
+};
+
 export function intentionsFrom(markdown) {
   return parseIntentions(markdown).flatMap((section) => section.entries
     .map((entry) => ({
       title: entry.name,
       status: entry.status,
-      text: entry.body.join('\n'),
+      text: withoutTitle(entry.body.join('\n'), entry.name),
       notes: entry.notes,
       section: section.title,
     })));

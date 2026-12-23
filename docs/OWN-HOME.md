@@ -31,7 +31,7 @@ The page's code was written by a model from somebody's words, and it reads that 
 - **The frame** has `sandbox="allow-scripts"` and the policy `default-src 'none'`: scripts only with a number made for this one frame, pictures only when written out in full, no form, no base address (`frontend/src/ownHome/frameDoc.js`).
 - **Loore's page** lets frames load only the video player of the Commons (`frame-src` in `frontend/public/index.html`). A frame that loads a second time is removed.
 
-The rule for any change here: every way out is closed by two of these, not by one.
+The rule for any change here: every way out is closed by two of these, not by one. One exception is known: the lookups of a `link` element are stopped by the list alone, because no policy does it. So `link` must never come onto the list, and the script must never get a document.
 
 ### What a page can ask
 
@@ -84,7 +84,7 @@ The last two rows are the reason for the list of elements and for the worker: a 
 | `eval`, `new Function`, a timer with text | policy | nothing they could reach |
 | Fonts, `canvas` with an address | no `FontFace` | policy |
 | `document`, `window.name`, `parent`, `location`, storage, notifications, position | a worker has none | sandbox without an origin |
-| `img`, `video`, `audio`, `iframe`, `object`, `embed`, `link` of every kind, `meta`, `base`, `script`, `style`, `template`, `math`, broken-up HTML | not on the list of elements | policy, except `dns-prefetch`, `preconnect`, `prerender` and `meta refresh`, which only the list and the worker stop |
+| `img`, `video`, `audio`, `iframe`, `object`, `embed`, `link` of every kind, `meta`, `base`, `script`, `style`, `template`, `math`, broken-up HTML | not on the list of elements | policy; for `meta refresh`, `frame-src`. For `link` with `dns-prefetch`, `preconnect` or `prerender` there is no second lock: no policy stops them |
 | Links and forms, really pressed; `ping`, `download`, `javascript:`, a new window | not on the list; no address on any element | sandbox (no popups, no forms, no top navigation) and `frame-src` |
 | `onerror`, `onload`, `onfocus` and the like | not on the list of attributes | policy |
 | 37 kinds of addresses in styles: backgrounds, masks, cursors, fonts, `@import`, variables, escaped spellings | the check of the styles | policy |

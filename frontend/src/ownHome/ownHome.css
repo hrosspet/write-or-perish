@@ -1,6 +1,6 @@
 /* A person's own Home page (OWN_HOME_V1). What stands around the page is
    Loore's: quiet, small, above the frame and never over it. */
-.own-home { padding: 0 24px 64px; }
+.own-home { padding: 0 24px; }
 .own-home-opening { min-height: calc(100vh - 120px); }
 
 .own-home-frame {
@@ -61,6 +61,7 @@
   transition: color 0.2s ease, text-decoration-color 0.2s ease;
 }
 .own-home-quiet:hover, .own-home-quiet:focus-visible {
+  background: none;
   color: var(--accent);
   text-decoration-color: var(--accent-glow);
 }
@@ -150,7 +151,7 @@
 .own-home-main:hover:not(:disabled) { background: var(--accent-subtle); }
 .own-home-main:disabled { opacity: 0.4; cursor: default; }
 .own-home-other { padding: 0; border: 0; background: none; font-weight: 300; color: var(--text-secondary); }
-.own-home-other:hover { color: var(--accent); }
+.own-home-other:hover { background: none; color: var(--accent); }
 
 /* Two pages beside each other. */
 .own-home-says {
@@ -184,7 +185,7 @@
   color: var(--text-secondary);
 }
 .own-home-new h2 { color: var(--accent); border-color: var(--accent); }
-.own-home-small-page { opacity: 0.75; pointer-events: none; }
+.own-home-small-page { pointer-events: none; }
 .own-home-would {
   min-height: 2.6rem;
   margin: 0;
@@ -215,7 +216,7 @@
   .own-home-beside h2 { display: none; }
   .own-home-beside[data-tab='new'] .own-home-now,
   .own-home-beside[data-tab='now'] .own-home-new { display: none; }
-  .own-home { padding: 0 16px 48px; }
+  .own-home { padding: 0 16px; }
   .own-home-row, .own-home-row-buttons { justify-content: flex-start; }
 }
 
@@ -232,6 +233,7 @@
   text-align: left;
   cursor: pointer;
 }
+.own-home-list button:hover { background: none; }
 .own-home-list button:disabled { cursor: default; }
 .own-home-when { display: block; font-family: var(--sans); font-weight: 300; font-size: 0.86rem; color: var(--text-secondary); }
 .own-home-wished {

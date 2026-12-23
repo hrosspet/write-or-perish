@@ -5,7 +5,8 @@ let mockFrames = [];
 jest.mock('../contexts/AudioContext', () => ({ useAudio: () => ({}) }));
 jest.mock('../contexts/ToastContext', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
 jest.mock('../contexts/UserContext', () => ({ useUser: () => mockUserCtx }));
-jest.mock('../components/StreamingMicButton', () => () => null);
+const mockMic = jest.fn(() => null);
+jest.mock('../components/StreamingMicButton', () => (props) => mockMic(props));
 jest.mock('../api', () => ({
   __esModule: true, default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
 }));
@@ -48,6 +49,8 @@ beforeAll(() => {
 });
 beforeEach(() => {
   mockFrames = [];
+  mockMic.mockReset();
+  mockMic.mockReturnValue(null);
   home = { ...HOME };
   localStorage.clear();
   sessionStorage.clear();
@@ -71,6 +74,8 @@ test('a wish goes out as it stands, and its page waits for a yes to what it read
   await show();
   await press('Change this page');
   expect(screen.getByText(/gets none of your entries/)).toBeInTheDocument();
+  // A recording set to None isn't turned into text (recording_ai_usage).
+  expect(mockMic.mock.calls[0][0].aiUsage).toBe('chat');
   fireEvent.change(screen.getByRole('textbox'), { target: { value: ' Ask me what I heard ' } });
   api.post.mockResolvedValueOnce({ data: { proposal: proposal() } });
   await press('Write the page');
