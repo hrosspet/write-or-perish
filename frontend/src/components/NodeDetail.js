@@ -49,9 +49,10 @@ import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import { SharedMark } from "./CircleReaders";
 import { CircleReplyDialog } from "./CircleDialogs";
 import { LeaveThreadButton } from "./CircleLeave";
+import ThreadTellsSwitch from "./ThreadTellsSwitch";
 import {
   aiReplyAckKey, aiReplyOffReason,
-  sharedBannerText,
+  sharedBannerText, hasTellsSwitch,
 } from "../utils/circles";
 import NotSharedNotice from "./NotSharedNotice";
 import { letterPath } from "../utils/cohort";
@@ -2474,6 +2475,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             lineHeight: 1.55, color: 'var(--text-primary)',
           }}>
             {sharedBannerText(audience)}
+            {hasTellsSwitch(audience) && (
+              <ThreadTellsSwitch key={audience.entry_id} audience={audience} />
+            )}
           </div>
           {/* The thread closes to the reader once they leave. */}
           <LeaveThreadButton

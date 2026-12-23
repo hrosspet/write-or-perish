@@ -226,6 +226,31 @@ export function leaveNote(name) {
 
 // The two leave requests. A person is named in the body, never in the
 // address (as removeMemberRequest).
+// A thread of two: the line on Home when the other person wrote there,
+// and its switch in the thread's banner.
+export function wroteToYou(username) {
+  return `${atName(username)} wrote to you.`;
+}
+
+export function hasTellsSwitch(audience) {
+  return !!audience?.by_loore && typeof audience.tells === 'boolean'
+    && !!audience.other && (audience.readers || []).length > 1;
+}
+
+export function tellsText(other, on) {
+  return on
+    ? `Home has a line when ${atName(other)} writes.`
+    : `Home has no line when ${atName(other)} writes.`;
+}
+
+export function lineOnHomeRequest(client) {
+  return client.get('/circles/line-on-home');
+}
+
+export function tellsRequest(client, entryId, on) {
+  return client.put(`/circles/threads/${entryId}/tells`, { on });
+}
+
 export function leavePreviewRequest(client, target) {
   return client.post('/circles/leave/preview', target);
 }
