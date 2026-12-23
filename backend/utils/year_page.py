@@ -398,6 +398,76 @@ def whole_now(user, passages):
     return lambda p: not _shown_passage(p, entries)[1]
 
 
+# ── In the download of the person's data ────────────────────────────────
+
+EXPORT_INTRO = (
+    "Loore's look back at a year, as its page shows it now: sentences from "
+    "your own entries with their days, what Loore said about them, and where "
+    "you corrected it, your words instead.")
+# As YearPage.js says them.
+EXPORT_PARTS = (("wanted", "What you wanted"),
+                ("unnoticed", "What you may not have noticed"),
+                ("returning", "What kept coming back"))
+EXPORT_BECAME = {"happened": "It happened",
+                 "changed": "It became something else",
+                 "let_go": "You let it go", "open": "Still open"}
+
+
+def iter_export_part(user):
+    """The data download's part: every finished version of every year of
+    *user*'s, oldest first, with what ``shown`` lets the page show at this
+    moment; nothing when there is none. The setting makes no difference:
+    what is stored is theirs. A making that failed or still runs has shown
+    them nothing and is left out. The download only, never
+    {user_export}."""
+    rows = YearReview.query.filter_by(user_id=user.id, state="done").order_by(
+        YearReview.year, YearReview.id).all()
+    newest = {row.year: row.id for row in rows}
+    for i, row in enumerate(rows):
+        if i == 0:
+            yield f"# Your year\n\n{EXPORT_INTRO}\n\n"
+        yield _export_version(user, row, row.id == newest[row.year])
+
+
+def _export_version(user, row, is_newest):
+    page = shown(user, row)
+    made = row.finished_at or row.created_at
+    blocks = [f"## {row.year}" + ("" if is_newest else ", an earlier version")
+              + f"\n**Written:** {made:%Y-%m-%d %H:%M:%S UTC}"]
+    if page["something_gone"]:
+        blocks.append("Something that stood here is gone, because an entry "
+                      "it quoted was deleted, changed or set to AI usage "
+                      "None.")
+    for part, title in EXPORT_PARTS:
+        passages = [p for p in page["passages"]
+                    if p["part"] == part and not p["out"]]
+        if passages:
+            blocks += [f"### {title}"] + [_export_passage(p)
+                                          for p in passages]
+    out = [p for p in page["passages"] if p["out"]]
+    if out:
+        blocks.append("### What you took out")
+        blocks.append("\n".join("- " + (
+            p["name"] or (p["lead"] or {}).get("words") or p["own"]
+            or "A passage whose entry is gone") for p in out))
+    if is_newest:
+        blocks.append(f"### The question\n\n{page['question']}")
+    return "\n\n".join(blocks) + "\n\n---\n\n"
+
+
+def _export_passage(p):
+    lines = [f"**{p['name']}**"] if p["name"] else []
+    lines += [f"- {q['date']}: \"{q['words']}\"" for q in (
+        [p["lead"]] if p["lead"] else []) + p["shown"]]
+    if p["own"]:
+        lines.append(f"In your words: {p['own']}")
+    elif p["said"]:
+        became = EXPORT_BECAME.get(p["became"])
+        lines.append("Loore: " + (f"{became}. " if became else "")
+                     + p["said"])
+    return "\n".join(lines)
+
+
 # ── The person's corrections ────────────────────────────────────────────
 
 def correct(user, row_id, passage_id, own=..., out=...):

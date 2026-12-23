@@ -1585,3 +1585,109 @@ def test_a_run_that_waits_long_is_given_to_the_worker_again(
     model = Script(monkeypatch)
     assert task.make(row.id) == "nothing to do"
     assert model.requests == [] and fresh(row).state == "running"
+
+
+# ── In the download of their data ───────────────────────────────────────
+
+def download(client):
+    answer = client.get("/api/export/threads")
+    assert answer.status_code == 200
+    text = answer.get_data(as_text=True)
+    assert text.endswith("*End of Export*") or \
+        text.startswith("No threads found")
+    head, _, years = text.partition("# Your year\n")
+    return head, years
+
+
+def test_the_download_has_every_version_as_its_page_shows_it(
+        app, ines, client, monkeypatch):
+    from backend.routes.export_data import build_user_export_content
+    made(app, ines, monkeypatch)
+    second = made(app, ines, monkeypatch)
+    assert download(client)[1].count("## 2026") == 2
+    client.put(f"/api/year/reviews/{second.id}/passages/n1",
+               json={"own": "Wenzel had let them in."})
+    client.put(f"/api/year/reviews/{second.id}/passages/w2",
+               json={"out": True})
+    # The setting off: what is stored is still theirs.
+    monkeypatch.setitem(app.config, "YEAR_V1", False)
+    _head, years = download(client)
+    old, new = years.split("## 2026")[1:]
+    assert old.startswith(", an earlier version")
+    assert SAID["n1"] in old
+    assert f'- 2026-01-03: "{WISH}"' in new
+    assert f"Loore: Still open. {SAID['w1']}" in new
+    assert "**The kitchen radio**" in new and SAID["r1"] in new
+    # Their own words in the place of Loore's.
+    assert "In your words: Wenzel had let them in." in new
+    assert SAID["n1"] not in new
+    # What they took out is named as on the page, without what was said.
+    assert "### What you took out\n\n- I repair the kitchen radio." in new
+    assert SAID["w2"] not in new
+    assert "What shall the café be?" in new and "What shall" not in old
+    # It goes to the person, never to a model.
+    assert "# Your year" not in build_user_export_content(
+        ines, filter_ai_usage=False)
+
+
+@pytest.mark.parametrize("how", ["none", "deleted", "edited"])
+def test_a_quote_whose_entry_is_closed_is_not_in_the_download(
+        app, ines, client, monkeypatch, how):
+    row = made(app, ines, monkeypatch)
+    client.put(f"/api/year/reviews/{row.id}/passages/w1",
+               json={"own": "I have the key since May."})
+    close(DAY, how)
+    close("Rain. Six people", how)
+    _head, years = download(client)
+    assert "it was already running" not in years.lower()
+    assert "Six people" not in years and SAID["n1"] not in years
+    assert "Something that stood here is gone" in years
+    assert "What shall the café be?" not in years
+    # Their own words stay, as on the page.
+    assert "In your words: I have the key since May." in years
+
+
+def test_what_is_not_finished_or_was_deleted_is_not_in_the_download(
+        app, ines, client, monkeypatch):
+    from backend.utils import user_purge
+    made(app, ines, monkeypatch)
+    secret = {"passages": [{
+        "id": "w1", "part": "wanted", "lead": None, "shown": [],
+        "said": None, "became": None, "name": None,
+        "own": {"text": "HALF WRITTEN"}, "out": None}], "question": None}
+    for state in ("waiting", "running", "failed"):
+        row = run_of(ines, state=state)
+        yp._store(row, secret)
+    other = User(username="other", twitter_id="t-o", approved=True)
+    _db.session.add(other)
+    _db.session.commit()
+    row = run_of(other, state="done")
+    yp._store(row, secret)
+    _db.session.commit()
+    assert WISH in download(client)[1]
+    assert "HALF WRITTEN" not in "".join(download(client))
+    # "Delete all my content": hidden at once, before it is purged.
+    user_purge.schedule_purge(ines, requested_by_id=ines.id, source="self")
+    _db.session.expire_all()
+    assert "".join(yp.iter_export_part(ines)) == ""
+    user_purge.cancel_purge(ines.id, ines.id)
+    _db.session.expire_all()
+    assert WISH in "".join(yp.iter_export_part(ines))
+    # The year alone: gone at once.
+    assert client.delete("/api/year/2026").status_code == 200
+    assert YearReview.query.filter_by(user_id=ines.id).count() == 0
+    assert download(client)[1] == ""
+
+
+def test_without_a_thread_left_the_download_still_has_the_year(
+        app, ines, client, monkeypatch):
+    row = made(app, ines, monkeypatch)
+    client.put(f"/api/year/reviews/{row.id}/passages/n1",
+               json={"own": "Wenzel had let them in."})
+    for node in Node.query.filter_by(user_id=ines.id):
+        node.deleted_at = datetime(2026, 12, 20)
+    _db.session.commit()
+    head, years = download(client)
+    assert head.startswith("No threads found")
+    assert "In your words: Wenzel had let them in." in years
+    assert WISH not in years
