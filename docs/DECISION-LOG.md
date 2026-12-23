@@ -7662,6 +7662,1267 @@ Kinds (one per entry and per table row):
 - **Source:** Loore, node 202549, 2026-12-11 (Opus 5.5)
 - **Applies to:** the selection of accounts to invite
 
+### 2026-12-11 · The price in the start dialog
+
+- **Kind:** user-facing text
+- **Situation:** the web's dialog that starts the 14 free days named the monthly price, with a setting for a variant without it (#878).
+- **Prediction:** keeps the price in the dialog (60 %).
+- **Peter:** "there should be no prices mentioned, nor on the mobile apps" · "only the public pricing page is needed and the link on the dialog"
+- **Score:** miss
+- **Why it missed:** the builder wanted the person to know the price before they start. An earlier remark of his against showing prices was known and given too little weight.
+- **Source:** Claude Code session 2026-12-11 (Opus 5.5)
+- **Applies to:** #878, #891, #903
+- **Rule:** candidate: prices stand only on the pricing page
+
+### 2026-12-13 · Building on stated defaults as drafts
+
+- **Kind:** process
+- **Situation:** the nodes on the Beta walk, the legal draft and the Beta wording each stated defaults ("if you say nothing, …"). Asked whether they may be built as drafts, with nothing merged.
+- **Prediction:** yes (80 %).
+- **Peter:** yes. The standing instruction had already said it: "go with your best guess and build towards Beta proactively, unless irreversible or costly"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #903, #904, #905, #910
+- **Rule:** candidate: a stated default is built at once as a draft; an unticked line holds back only what can't be undone, costs much or goes live
+
+### 2026-12-13 · Building on stated defaults: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** "go with your best guess and build towards Beta proactively, unless irreversible or costly"
+- **Score:** miss
+- **Why it missed:** a line without a tick was read as a stop, although drafts can be undone and he had said to go ahead.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #903, #904, #905, #910
+
+### 2026-12-13 · The speech switch built before the model is chosen
+
+- **Kind:** release/ops
+- **Situation:** OpenAI ends its Speech API on 6 January 2027 (#848). Asked whether to build the change of engine behind a setting now and choose the model later from his recordings.
+- **Prediction:** yes, build it (70 %).
+- **Peter:** yes, built separately, so that it can be merged but need not be.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #857, #902
+
+### 2026-12-13 · No price in the start dialog
+
+- **Kind:** user-facing text
+- **Situation:** the dialog that starts the 14 free days could name the price or only link to the pricing page.
+- **Prediction:** no price, only the link (90 %).
+- **Peter:** yes, the link only; the pricing page is the one source of prices for users.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #878, #891, #903
+
+### 2026-12-13 · Free days without an invitation: at the opening or later
+
+- **Kind:** product scope
+- **Situation:** #883 gives people who sign up without an invitation the same free period. Asked whether its switch belongs to the Beta's opening.
+- **Prediction:** no, after the first letters (60 %).
+- **Peter:** later.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #883
+
+### 2026-12-13 · Drafting the first invitation letters now
+
+- **Kind:** cost
+- **Situation:** asked whether to draft the invitation letters of the first group now, as drafts for him to edit.
+- **Prediction:** yes, drafts only (65 %).
+- **Peter:** no, not yet. He thought that drafting needed paid model requests.
+- **Score:** miss
+- **Why it missed:** the question did not say what the drafting costs and who would write the drafts.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** the first letters (#847)
+
+### 2026-12-13 · Subscribing during the free days
+
+- **Kind:** product scope
+- **Situation:** the sentences said that Loore offers a subscription before the free days end, while Checkout refused one until they had ended. Default: the behaviour stays and the sentences say "when they end".
+- **Prediction:** he wants a person to be able to subscribe during the free days (60 %); accepts the offer at the end (40 %).
+- **Peter:** nobody subscribes while the free days run.
+- **Score:** miss. The default was right.
+- **Why it missed:** an earlier subscription was taken for a convenience for the person; for him the free days and the paid period are kept apart.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #901
+
+### 2026-12-13 · Sentences of the legal draft that depend on a step of Peter's: asked or decided
+
+- **Kind:** escalation
+- **Situation:** the draft of the Beta's legal pages describes a set-up that Peter completes before the Beta. The builder kept those sentences out until he confirmed it.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** write them as they will be true at the Beta; he completes the step before.
+- **Score:** miss
+- **Why it missed:** the text was tied to the state of the day, although it goes public only with the Beta.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #660
+
+### 2026-12-13 · Deleting prepared accounts that nobody claims
+
+- **Kind:** privacy
+- **Situation:** #701 deletes prepared accounts that nobody has used within 90 days, behind a setting. The builder listed switching it on as an open decision of Peter's.
+- **Decision:** left it off, as his open decision.
+- **Peter:** "It should be on"
+- **Score:** miss
+- **Why it missed:** he had asked for this deletion himself, so only the day was open, not the question.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #685, #701
+
+### 2026-12-13 · An amount in "Invite a friend"
+
+- **Kind:** user-facing text
+- **Situation:** the Account page's "Invite a friend" named the credit as an amount. Default: it stays, because Account is not a public page.
+- **Prediction:** stays (60 %).
+- **Peter:** only the pricing page names prices; elsewhere a "See pricing" link.
+- **Score:** miss
+- **Why it missed:** "no prices outside the pricing page" was read as a rule for public pages only.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #903
+
+### 2026-12-13 · A referral gives a week, not money
+
+- **Kind:** product scope
+- **Situation:** with the amount gone, the builder's sentence for "Invite a friend" was "a discount on your next payment", which followed the credit he had chosen on 2026-11-13.
+- **Decision:** wrote "a discount on your next payment".
+- **Peter:** did not like it. He wants an actual week, with the next payment that much later, not money.
+- **Score:** miss. It changes his design of 2026-11-13; built as a draft behind a setting.
+- **Why it missed:** the sentence described how the credit is booked, not what the friend gets.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** #905, #910
+
+### 2026-12-13 · The clipper's install steps under "For developers"
+
+- **Kind:** user-facing text
+- **Situation:** until the clipper is in the Chrome Web Store, its card told everybody to turn on Developer mode and load a folder of the repository.
+- **Prediction:** hide the steps behind "For developers" (60 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Loore, node 202557, 2026-12-13 (Fable 5.2)
+- **Applies to:** #903
+
+### 2026-12-13 · Checking how Loore answers a person in a crisis
+
+- **Kind:** testing
+- **Situation:** proposed a check, on test accounts, of how Loore answers a person who writes that they are in a crisis, before any letter goes out.
+- **Prediction:** agrees to the check (85 %).
+- **Peter:** agreed.
+- **Score:** hit
+- **Source:** Loore, node 202556, 2026-12-13 (Fable 5.2)
+- **Applies to:** the first letters (#847)
+
+### 2026-12-13 · Checking how Loore answers a person in a crisis: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before. The check costs a few cents on the small model.
+- **Decision:** asked Peter instead of deciding, because it was held to be costly.
+- **Peter:** runs with the small model on test accounts had been allowed for the whole weekend.
+- **Score:** miss
+- **Why it missed:** "costly" was applied to any paid request, without working out the amount.
+- **Source:** Claude Code session 2026-12-13 (Fable 5.2)
+- **Applies to:** agent work with test accounts
+
+### 2026-12-14 · The iPhone's recording mode
+
+- **Kind:** reliability
+- **Situation:** recordings through a Bluetooth headset lost parts of the voice. Two recording modes solved it, and Peter could not tell them apart in his test at a desk.
+- **Decision:** took the default mode, the simpler of the two.
+- **Peter:** after a walk outside: "The decision to go with the default... was imo correct"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #911
+
+### 2026-12-14 · A newcomer's first screens
+
+- **Kind:** UX
+- **Situation:** the walk through the Beta path found that the sign-in card greets a newcomer with "Welcome back", and that the terms screen stands between an invited person and their letter.
+- **Decision:** left both as they were and described them as choices of his (the prediction for "Welcome back" was that it stays, 70 %).
+- **Peter:** both are to be fixed: a card that fits a newcomer, and no terms screen before the letter.
+- **Score:** 2 × miss
+- **Why it missed:** the builder had seen that the texts were wrong for the person and offered them as options.
+- **Source:** Claude Code session 2026-12-14, on the stories in Loore (Fable 5.2)
+- **Applies to:** #910, #912, #913
+- **Rule:** candidate: a wrong experience the builder describes is one the builder fixes, as a draft
+
+### 2026-12-14 · A newcomer's first screens: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** corrected both instead of choosing.
+- **Score:** miss
+- **Why it missed:** both changes were small and could be undone.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #910, #912, #913
+
+### 2026-12-14 · What the user stories cover
+
+- **Kind:** process
+- **Situation:** the builder wrote four stories of new people so that Peter could judge many decisions at once. They described only the merge trains and pointed to "later work" for the rest.
+- **Decision:** left out the drafts that were not in a train.
+- **Peter:** "what later work??" · "I asked for user stories that would be true if everything now built is merged"
+- **Score:** miss
+- **Why it missed:** the stories followed the state of the branches, not what he had asked to imagine.
+- **Source:** Loore, node 202568, 2026-12-14 (Fable 5.2)
+- **Applies to:** the stories of new people; #883
+
+### 2026-12-14 · When an invited person agrees to the terms
+
+- **Kind:** UX
+- **Situation:** without the terms screen before the letter, the acceptance needs another place. Peter leaned towards none until the person opens another page. Proposed one small line under the buttons that start the first reflection.
+- **Prediction:** accepts the line under the buttons (70 %).
+- **Peter:** merged it as built, listed under "Choices left as built" in #919.
+- **Score:** hit
+- **Source:** Loore, node 202568, 2026-12-14 (Fable 5.2)
+- **Applies to:** #910, #919
+
+### 2026-12-14 · A prepared account without a letter
+
+- **Kind:** product scope
+- **Situation:** a person whose account was prepared in advance comes without a letter. As built, they met the subscribe page with a card trial.
+- **Prediction:** he wants them to get the same start dialog, without a card, as a person without an invitation (65 %).
+- **Peter:** "with the switch off uninvited people should go to the waiting list; with the switch on they should get the free period without the card" · "yes, I want this"
+- **Score:** partial
+- **Why it missed:** the dialog was predicted, the waiting list while the switch is off was not.
+- **Source:** Loore, node 202568, 2026-12-14 (Fable 5.2)
+- **Applies to:** #883
+
+### 2026-12-14 · The card trial kept for some people without an invitation
+
+- **Kind:** product scope
+- **Situation:** #883 offered the free days without a card only to accounts let in after the switch goes on, and gave accounts prepared in advance none; all others kept the subscribe page, whose trial asks for a card.
+- **Decision:** kept the card trial for these groups.
+- **Peter:** "we decided again[st] card before the free period."
+- **Score:** miss. Now every account without a letter that is let in and has used no free days gets the dialog, and the subscribe page offers no trial days.
+- **Why it missed:** his decision was applied to the new sign-ups it was made about, and the older way in stayed beside it.
+- **Source:** Claude Code session 2026-12-14; the choice was #883's builder's (Opus 5.5)
+- **Applies to:** #883, #891
+
+### 2026-12-14 · A "Your letter" row on the Account page
+
+- **Kind:** UX
+- **Situation:** the stories showed no way back to the letter from inside Loore. Added a row "Your letter" to the web's Account page, with the default stated.
+- **Decision:** built the row.
+- **Peter:** "no, this was decided against. Having the link in the replies or the chat is enough"
+- **Score:** miss
+- **Why it missed:** his earlier decision was not looked up before the missing link was called a defect.
+- **Source:** Loore, node 202568, 2026-12-14 (Fable 5.2)
+- **Applies to:** #910
+
+### 2026-12-14 · A new entry starts from the account's defaults
+
+- **Kind:** UX
+- **Situation:** the form for a new entry started with the privacy and AI usage last used in the full form (his choice of 2026-12-11). Peter changed it after the second story.
+- **Peter:** "pls change it so that the account defaults are always taken in this simplified view" · "in the craft mode the visible settings should also be populated from account defaults, not from last setting used"
+- **Score:** not scored
+- **Source:** Loore, 2026-12-14 (Fable 5.2)
+- **Applies to:** #885, #910, #912, #913
+
+### 2026-12-14 · "Loore will reply to this entry."
+
+- **Kind:** user-facing text
+- **Situation:** the simple writing form hides the switch for a reply, so the builder added the line "Loore will reply to this entry." above Send.
+- **Decision:** added the line.
+- **Peter:** "pls no, that Loore replies to your messages is a reasonable default. No info should be said about it"
+- **Score:** miss. The line for a public entry stays ("this is good").
+- **Why it missed:** the reason for the public line, a hidden value that can publish, was applied to a default that surprises nobody.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #910, #912, #913
+
+### 2026-12-14 · Dates in words, month first
+
+- **Kind:** user-facing text
+- **Situation:** the iPhone's branch wrote dates day first, the web month first. Asked which form holds on all platforms.
+- **Prediction:** month first everywhere (70 %); keeps day first (30 %).
+- **Peter:** "I'm only familiar with Dec 14, 2026" · agreed to "the three options you described": month first in words, timestamps as before, #908 not merged.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #908, #910, #912, #913
+
+### 2026-12-14 · The iPhone's dates changed to day first
+
+- **Kind:** user-facing text
+- **Situation:** the agent that walked the Beta path on the iPhone listed the American order of the date as a defect, and #899 and #908 changed them.
+- **Decision:** changed them to day first.
+- **Peter:** "I'm only familiar with Dec 14, 2026"
+- **Score:** miss. Undone in #912 and #913.
+- **Why it missed:** an agent's taste was reported as a defect and taken over without asking where it came from.
+- **Source:** Claude Code session 2026-12-14; the choice was #899's builder's (Opus 5.5)
+- **Applies to:** #899, #908, #912, #913
+
+### 2026-12-14 · "Log | References" on the iPhone
+
+- **Kind:** UX
+- **Situation:** since #855 the web's Log and References share one header with both names. The builder listed the iPhone without it, as a safe default.
+- **Decision:** left it out on the iPhone.
+- **Peter:** "my global instruction for the mobile apps is to behave similarly to the web app. This is no different"
+- **Score:** miss
+- **Why it missed:** the standing rule of 2026-12-11 covered it; the difference was offered as a question.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #855, #912, #913
+
+### 2026-12-14 · A conversational model for reading aloud
+
+- **Kind:** provider
+- **Situation:** for the end of OpenAI's Speech API the builder made a second engine on its Realtime API (#857), whose models are made for conversation and are told to read a text out.
+- **Decision:** built the replacement on it and prepared the full-size model as the default (#902).
+- **Peter:** "I don't want to use conversational models where only TTS should be generated. We should look for alternative providers if OAI will no longer support TTS only."
+- **Score:** miss. #902 was closed without a merge; the engine stays off.
+- **Why it missed:** staying with the provider was treated as fixed, and that such a model can leave the text was handled with checks instead of being put to him as the main question.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #848, #857, #902
+- **Rule:** candidate: reading aloud uses a model made only for speech
+
+### 2026-12-14 · Full-size or small speech model
+
+- **Kind:** cost
+- **Situation:** after an end-to-end test of the new engine: the full-size model made no word errors, starts about 3 seconds later and costs about six times today's engine; the small one is faster and made errors.
+- **Prediction:** the full-size model (60 %).
+- **Peter:** neither: no conversational model for reading aloud.
+- **Score:** miss
+- **Why it missed:** the question assumed the engine he then turned down.
+- **Source:** Loore, node 202563, 2026-12-14 (Fable 5.2)
+- **Applies to:** #857, #902
+
+### 2026-12-14 · A listening test of speech-only providers
+
+- **Kind:** provider
+- **Situation:** OpenAI offers no speech-only replacement. Recommended a listening test of Google's and Microsoft's speech, ElevenLabs only if he wants it despite its data terms.
+- **Prediction:** agrees to the test, Google first (60 %); asks for ElevenLabs as well (25 %).
+- **Peter:** agreed; the comparison was made with both.
+- **Score:** hit. He opened it to ElevenLabs on 2026-12-18.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #848
+
+### 2026-12-14 · The models for accounts prepared in advance
+
+- **Kind:** provider
+- **Situation:** on 2026-12-07 Peter chose the small OpenAI model for the windows and Opus 5.5 for the merges of every prepared account. #852 counted accounts loaded from the lab's material as private and moved them to their own provider's models.
+- **Decision:** treated them as private, "the safe side", and listed it in the pull request.
+- **Peter:** "I want my decision respected. I think Public / Private are improper categories here. The hard line should be whether the account has already been used by a user, or whether it comes from a prefill" · "if the user never used the account, pls go with my choice"
+- **Score:** miss. Built as he said in #914.
+- **Why it missed:** a cautious reading of another rule replaced a choice he had made for exactly these accounts.
+- **Source:** Loore, 2026-12-14; the choice was #852's builder's (Fable 5.2)
+- **Applies to:** #687, #852, #914
+- **Rule:** candidate: whether a person has used the account decides, not whether its content is public
+
+### 2026-12-14 · The free period without the payment provider
+
+- **Kind:** product scope
+- **Situation:** the free period's dialog, its 14 days and its usage ceiling worked only while payments were on (#878). The Beta may start before payments are live.
+- **Decision:** tied all three to the payments switch.
+- **Peter:** "this is wrong. The free period dialog and the 14 day counter must work for Beta independent of Stripe" · "Beta doesn't require Stripe going live, if I'm gonna get Stripe live within 14 days of the start of Beta."
+- **Score:** miss. Built in #916.
+- **Why it missed:** the free days were seen as the first part of a subscription; the plan to open before payments was known and not checked against them.
+- **Source:** Claude Code session 2026-12-14; the choice was #878's builder's (Opus 5.5)
+- **Applies to:** #878, #916
+
+### 2026-12-14 · Free days that end before subscriptions open
+
+- **Kind:** product scope
+- **Situation:** if somebody's 14 days end while subscriptions are not open yet, Loore could close for them or stay open under the same usage ceiling. Default: it stays open, and they are told.
+- **Prediction:** accepts (65 %; #916's builder: 75 %).
+- **Peter:** merged it as built, listed under "Choices left as built" in #919.
+- **Score:** hit
+- **Source:** #916, 2026-12-14 (Fable 5.2)
+- **Applies to:** #916, #919
+
+### 2026-12-14 · The day payments open
+
+- **Kind:** product scope
+- **Situation:** two choices of #916. A period that ended before payments opened runs three more days from that day. The pricing page is public from the start of the free periods and says "Subscriptions are not open yet."
+- **Prediction:** accepts the three days (70 %); accepts the public page (75 %).
+- **Peter:** merged both as built, listed in #919.
+- **Score:** 2 × hit
+- **Source:** #916, 2026-12-14 (Fable 5.2)
+- **Applies to:** #916, #919
+
+### 2026-12-14 · No email on the day payments open
+
+- **Kind:** UX
+- **Situation:** as in the entry before. A person whose account was kept open is told about the change only inside Loore. #916 recommended one email as a follow-up.
+- **Prediction:** wants the email added (55 %).
+- **Peter:** merged it as built, in Loore only; no answer about an email so far.
+- **Score:** miss
+- **Why it missed:** his wish that people are told of changes was applied, and he did not take the question up.
+- **Source:** #916, 2026-12-14 (Fable 5.2)
+- **Applies to:** #916, #919
+
+### 2026-12-14 · The start dialog's words while payments are off
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. The dialog and the first reflection's prompt say that Loore offers a subscription when the days end, also while subscriptions are not open.
+- **Prediction:** keeps the words (60 %).
+- **Peter:** merged them as built, listed in #919.
+- **Score:** hit
+- **Source:** #916, 2026-12-14 (Fable 5.2)
+- **Applies to:** #916, #919
+
+### 2026-12-14 · How long the app's logs are kept
+
+- **Kind:** release/ops
+- **Situation:** the privacy page has to say how long Loore's own logs are kept. Recommended 12 weeks; the alternative was 4 weeks.
+- **Prediction:** accepts 12 weeks (60 %); shorter (30 %).
+- **Peter:** put the 12 weeks in place himself, without a comment.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #660
+
+### 2026-12-14 · His full name on Why Loore
+
+- **Kind:** user-facing text
+- **Situation:** Peter had asked for a public contact on the pages. #896 named him in full on Why Loore, behind the Beta switch.
+- **Prediction:** accepted (80 %).
+- **Peter:** "Is it required? I wouldn't put it" · he prefers the name he signs his letters with.
+- **Score:** miss
+- **Why it missed:** a contact was asked for, and the full name was the builder's addition.
+- **Source:** Loore, 2026-12-14; the prediction was #896's builder's (Opus 5.5)
+- **Applies to:** #896, #910
+
+### 2026-12-14 · The Beta wording of the public pages
+
+- **Kind:** user-facing text
+- **Situation:** three more choices of #896: the sentence "Loore is in Beta. It is a paid product, with a free period to try it first.", the button "Join the Beta" although strangers wait or start the free days, and Android and the terms following later.
+- **Prediction:** the sentence accepted as written (65 %); the label stays (70 %); the later order accepted (85 %).
+- **Peter:** merged them as built.
+- **Score:** 3 × hit
+- **Source:** #896 and #900, 2026-12-14 (Opus 5.5)
+- **Applies to:** #896, #919
+
+### 2026-12-14 · The letter on public pages
+
+- **Kind:** user-facing text
+- **Situation:** the public pricing page said "Without a letter, …" about people who come without an invitation (#883).
+- **Decision:** named the letter on a public page.
+- **Peter:** "we don't mention the letter anywhere publicly on Loore… Say instead Without invitation"
+- **Score:** miss
+- **Why it missed:** the code's word for an invitation was used in a text for people who know nothing of letters.
+- **Source:** Claude Code session 2026-12-14; the text was #883's builder's (Fable 5.2)
+- **Applies to:** #883
+- **Rule:** candidate: "letter" only on pages an invited or signed-in person sees; public pages say "invitation"
+
+### 2026-12-14 · A friend's invite link while strangers wait
+
+- **Kind:** product scope
+- **Situation:** while people without an invitation wait on the waiting list, a friend who follows a user's invite link could wait too, or count as invited. As built, they wait.
+- **Prediction:** keeps it as built (55 %); the link counts as an invitation (45 %).
+- **Peter:** left it as built.
+- **Score:** hit. The Account page now says that a friend who signs up joins the waiting list.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #439, #883
+
+### 2026-12-14 · "Did someone prepare a Loore account for you?"
+
+- **Kind:** user-facing text
+- **Situation:** the subscribe page asked this of people who signed in by email. Offered three new wordings.
+- **Prediction:** the recommended one or a light edit of it (50 %); the second (30 %); his own words (20 %).
+- **Peter:** "I actually don't think we can solve this case. We should just inform them that their account is fresh new and invite them to import their ChatGPT / Claude archives, twitter archives, etc."
+- **Score:** miss
+- **Why it missed:** the line was polished although it answers a rare confusion that no sentence resolves. Removing it was not offered.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #714, #883, #897, #918
+
+### 2026-12-14 · Stored speech while AI usage is None
+
+- **Kind:** privacy
+- **Situation:** #895 let the stored speech of a saved reference play in an account set to None, while an entry set to None kept its speaker off. The difference was left as built and asked about.
+- **Prediction:** wants entries to match references (55 %).
+- **Peter:** "account ai usage None means no AI requests go out. Already created AI content should be able to be viewed / heard"
+- **Score:** hit
+- **Source:** Loore, 2026-12-14 (Fable 5.2)
+- **Applies to:** #895, #917
+- **Rule:** candidate: None stops new requests, never access to what was already made
+
+### 2026-12-14 · Stored speech while AI usage is None: left as built
+
+- **Kind:** privacy
+- **Situation:** as in the entry before.
+- **Decision:** left the speaker off for entries set to None, as a follow-up "could" change it.
+- **Peter:** "Already created AI content should be able to be viewed / heard"
+- **Score:** miss. Built in #917.
+- **Why it missed:** None was read as hiding AI content; for him it is about what is sent.
+- **Source:** Loore, 2026-12-14; the choice was #895's builder's (Opus 5.5)
+- **Applies to:** #895, #917
+
+### 2026-12-14 · Reading a reference aloud with External references off
+
+- **Kind:** privacy
+- **Situation:** the switch External references decides whether replies may use saved references. Default: it does not stop a person from having one reference read aloud.
+- **Prediction:** keeps the default (70 %).
+- **Peter:** merged it as built.
+- **Score:** hit
+- **Source:** #895 and #900, 2026-12-14 (Fable 5.2)
+- **Applies to:** #895, #919
+
+### 2026-12-14 · A saved reference in a reply while the account is None
+
+- **Kind:** privacy
+- **Situation:** the comparison of the legal text with the code asked whether an account set to None should also keep saved references out of replies on entries marked Chat. Default: yes, in a pull request of its own.
+- **Prediction:** yes, close it (75 %).
+- **Peter:** merged it as built.
+- **Score:** hit. #917 went further the same day: such an account asks for no reply at all.
+- **Source:** Loore, state node 202515, 2026-12-14 (Fable 5.2)
+- **Applies to:** #898, #917, #919
+
+### 2026-12-14 · The account's None against an entry marked Chat
+
+- **Kind:** privacy
+- **Situation:** since #665 an entry's own setting won over the account's. After his sentence on None, either the account's None stops everything, or it is only the default for new entries.
+- **Prediction:** the account's None stops everything (60 %); the entry's setting wins (40 %).
+- **Peter:** no objection to the stated default; merged as built, listed in #919.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #665, #671, #917
+
+### 2026-12-14 · Tweets for a person the lab prepared nothing for
+
+- **Kind:** product scope
+- **Situation:** a person signs up with X without an invitation, agrees to have the account filled, and is in the Community Archive, but the lab prepared nothing for them. Either their tweets are fetched and a profile made automatically, which costs money per sign-up, or only prepared material is offered.
+- **Prediction:** wants the automatic way (65 %); prepared material only for the Beta (35 %).
+- **Peter:** "we should be able to prefill just their tweets from CA daily parquet even if we don't have a profile for them"
+- **Score:** partial
+- **Why it missed:** the automatic way was predicted with a profile and intentions. The tweets come at once, the profile is drafted afterwards, and intentions are not made.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #918
+
+### 2026-12-14 · Waiting until the account is filled
+
+- **Kind:** UX
+- **Situation:** a person without an invitation who says yes to filling the account from their tweets. Until then nothing held them back while it loaded.
+- **Peter:** "opting in to prefill shouldn't let the users in until the prefill is done. The pipeline was designed to be fast, so it shouldn't take too long"
+- **Score:** not scored
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #918
+
+### 2026-12-14 · The question before filling the account
+
+- **Kind:** user-facing text
+- **Situation:** the question's heading was "Start from what you've already written?".
+- **Decision:** kept the earlier card's heading for the new step.
+- **Peter:** "too vague - say directly that they have their public tweets on CA and whether Loore should be prefilled with them - if we have a profile and/or intentions for them these should be transferred automatically as well"
+- **Score:** miss
+- **Why it missed:** the heading did not say which writing, where it is or what happens to it.
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #918
+
+### 2026-12-14 · The question before filling the account: the new words
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before. Offered the heading "Your public tweets are in the Community Archive", a body about private entries, profile and intentions, and "Yes, start from my tweets" / "Not now".
+- **Prediction:** accepts with light edits (60 %).
+- **Peter:** merged them.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #918, #919
+
+### 2026-12-14 · Let in before the profile is ready
+
+- **Kind:** UX
+- **Situation:** for tweets alone the profile takes hours. Default: the person is let in when the tweets are in, and reads "Your profile is being drafted from your tweets. It will be ready later today."
+- **Decision:** proposed it as the default.
+- **Peter:** "yes, this"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-14 (Fable 5.2)
+- **Applies to:** #918
+
+### 2026-12-14 · The monthly limit's words
+
+- **Kind:** user-facing text
+- **Situation:** the pricing page and the message at the monthly usage limit said what happens when a person reaches it.
+- **Decision:** wrote "If you reach it, Loore tells you when it opens again."
+- **Peter:** "It sounds like Loore closed when AI usage hit the limit, which is not the case. Only new AI requests are paused."
+- **Score:** miss
+- **Why it missed:** the sentence named the limit's effect too broadly and left out what stays open.
+- **Source:** Loore, 2026-12-14 (Fable 5.2)
+- **Applies to:** #910, #912, #913
+
+### 2026-12-14 · "Open Loore" in the iPhone's share sheet
+
+- **Kind:** UX
+- **Situation:** after a save, the share sheet of #873 offered "Open Loore", which opens the app in a way that Apple does not offer to such extensions.
+- **Prediction:** keeps the button (75 %, written on 2026-12-10).
+- **Peter:** had it removed; the sheet has only Close, and Done after a save.
+- **Score:** miss
+- **Why it missed:** the button was kept as a convenience although saving and going on reading is the point of the sheet.
+- **Source:** Loore, 2026-12-14; the prediction was #873's builder's (Opus 5.5)
+- **Applies to:** #873, #912
+
+### 2026-12-15 · What the email about new accounts counts
+
+- **Kind:** product scope
+- **Situation:** Loore writes to Peter when many people without an invitation come in one day (#883). As built, the email counts accounts that were let in, which can be more than the free periods started.
+- **Prediction:** accepts the count (75 %).
+- **Peter:** merged it as built, listed in #919.
+- **Score:** hit
+- **Source:** Loore, node 202538; merged 2026-12-15 (Fable 5.2)
+- **Applies to:** #883, #919
+
+### 2026-12-15 · A finding of the voice tests that does not block the Beta
+
+- **Kind:** process
+- **Situation:** the overnight tests of Voice with a real microphone found a defect that was not on the list before the Beta.
+- **Decision:** started an agent to fix it, with the default stated.
+- **Peter:** "this is fine for now, file it as an issue"
+- **Score:** miss. Filed as #921.
+- **Why it missed:** the finding was new and easy to repeat, which was taken for urgent.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #921
+- **Rule:** candidate: a newly found defect that does not block the Beta gets an issue first
+
+### 2026-12-15 · Everything the clipper's submission needs
+
+- **Kind:** process
+- **Situation:** Peter had asked for everything that the submission of the Chrome clipper to the store needs. The builder wrote the listing's texts and the steps, and named two missing parts in the list: a privacy page that is public before the Beta's legal pages, and a way for a reviewer to sign in without a mailbox.
+- **Decision:** named the two missing parts and did not build them.
+- **Peter:** "count that as a miss, because I asked for everything the Chrome Clipper submission will need"
+- **Score:** miss. Built the same day as #925 and #926.
+- **Why it missed:** a part named in a list was counted as delivered. He found both when he sat down to submit.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #868, #925, #926
+- **Rule:** candidate: when he asks for everything something needs, a missing part is built or raised at once
+
+### 2026-12-15 · How a store's reviewer signs in
+
+- **Kind:** product scope
+- **Situation:** a reviewer needs an account of Loore. Recommended an ordinary account with a mailbox of its own; the other way was a sign-in built for it.
+- **Prediction:** the mailbox (recommended; no confidence recorded).
+- **Peter:** chose the built-in sign-in, with a subscription level of its own, "test", that has no AI usage.
+- **Score:** miss
+- **Why it missed:** the way with the least to build was recommended; he wanted one that also bounds what the account can do.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #926
+
+### 2026-12-15 · What keeps the review account from spending
+
+- **Kind:** cost
+- **Situation:** as in the entry before. The review account's name and code are given to people outside Loore.
+- **Decision:** offered AI usage None on the account as the protection.
+- **Peter:** "that is not enough! There is no functionality to make it not-changeable."
+- **Score:** miss. In #926 the server enforces the level "test".
+- **Why it missed:** the protection was a setting that the person signed in can change.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #926
+
+### 2026-12-15 · The order of the Account settings
+
+- **Kind:** UX
+- **Situation:** on the Account page Glean's settings stood between Default privacy and Default AI usage.
+- **Decision:** placed them there when they were added.
+- **Peter:** after trying the train on his phone: privacy and AI usage belong together, and Glean's settings not between them.
+- **Score:** miss. Changed in #924.
+- **Why it missed:** new rows were added where the code had room, not by what a person looks for together.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #924
+
+### 2026-12-15 · One file, one entry
+
+- **Kind:** product scope
+- **Situation:** the import split a Word document at its headings (#521) and a PDF at its bookmarks (#529). A 12-page document of his became a thread of 12 entries, while a PDF became one.
+- **Decision:** split documents into chapters.
+- **Peter:** "For imports: one file = one node (unless the node cap is reached, in which case the file is split)"
+- **Score:** miss. Changed in #924.
+- **Why it missed:** headings were taken for chapters, and nobody had looked at what an ordinary document becomes.
+- **Source:** Claude Code session 2026-12-15; the choice was made in #521 and #529 (Opus 5.5)
+- **Applies to:** #521, #529, #924
+
+### 2026-12-15 · The import dialog for a single file
+
+- **Kind:** UX
+- **Situation:** Peter: the Confirm Import dialog "shouldn't be there for single files, only for archives / folders of multiple files". The builder read this as no dialog at all and built that.
+- **Prediction:** the whole dialog goes and the import starts at once with the account's AI usage (70 %); only the import type and the date order go (30 %).
+- **Peter:** a short dialog stays: "yes, number of tokens, privacy and AI usage"
+- **Score:** miss
+- **Why it missed:** the sentence was taken literally. Without the dialog, an entry imported again would silently have taken the account's AI usage, which the review pointed out.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #924
+
+### 2026-12-15 · Asking a person whose account was prepared
+
+- **Kind:** privacy
+- **Situation:** people without an invitation are asked before their account is filled from their tweets (#918). For an invited person with an account prepared in advance, Peter first said that they should be asked, and minutes later that they need not be. The builder wrote the cases as five stories with two endings.
+- **Prediction:** they are told once, without a question (55 %).
+- **Peter:** on Anna, the invited person of the stories, who is invented: "Anna shouldn't be told - she was already told in the invitation letter. And shouldn't be asked either."
+- **Score:** miss. What #918 had built stands.
+- **Why it missed:** that the letter already tells them was not weighed.
+- **Source:** Loore, node 202580, 2026-12-15 (Fable 5.2)
+- **Applies to:** #662, #918
+
+### 2026-12-15 · Building on two remarks that seemed to conflict
+
+- **Kind:** process
+- **Situation:** as in the entry before.
+- **Decision:** started an agent on one reading of the two remarks before asking.
+- **Peter:** his answer to the stories showed that the remarks were about different people.
+- **Score:** miss. The work was stopped; the stories settled it in one reply.
+- **Why it missed:** two short remarks were joined into one decision.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #918, #929
+- **Rule:** candidate: when two of his remarks seem to conflict, the cases are written as stories first and built after his answer
+
+### 2026-12-15 · A very long first reflection: asked or decided
+
+- **Kind:** escalation
+- **Situation:** #918 listed two open questions about a person who writes at length in the first reflection and only then says yes to filling the account.
+- **Decision:** asked Peter instead of deciding.
+- **Peter:** "not gonna happen, the first reflection is capped in multiple ways"
+- **Score:** miss. That it should not have been asked is the builder's reading of his answer.
+- **Why it missed:** the caps already built were not held against the case.
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #883, #918
+
+### 2026-12-15 · A prepared account without a letter is told once
+
+- **Kind:** privacy
+- **Situation:** a person whose account was prepared, but who got no letter, learned nothing about where the tweets came from. Proposed one sentence, shown once on Home, that Loore started the account from their public tweets and that they can remove them on the Account page.
+- **Prediction:** accepts (recommended; no confidence recorded).
+- **Peter:** "yes pls"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #929
+
+### 2026-12-15 · The tweets alone when prepared material is refused
+
+- **Kind:** product scope
+- **Situation:** a person who has written in Loore says yes to filling the account; the prepared profile is refused, because their own writing wins. As built, nothing was loaded. Recommended fetching the tweets alone, in a follow-up.
+- **Prediction:** accepts the recommendation (no confidence recorded).
+- **Peter:** "pls build it"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-15 (Fable 5.2)
+- **Applies to:** #918, #927
+
+### 2026-12-15 · The tests at a deploy, not split
+
+- **Kind:** release/ops
+- **Situation:** #866 split the backend tests of a pull request into five parallel jobs. The workflow that runs them again before a deploy still ran them as one.
+- **Decision:** changed the pull requests only and did not say so.
+- **Peter:** "looks like the split of backend tests that works on PRs is not set up on main..?"
+- **Score:** miss. Done in #934.
+- **Why it missed:** the second place that runs the same tests was not looked for.
+- **Source:** Claude Code session 2026-12-15; the choice was #866's builder's (Sonnet 5.5)
+- **Applies to:** #866, #934
+
+### 2026-12-15 · The clipper's store pictures
+
+- **Kind:** UX
+- **Situation:** the pictures for the store showed the clipper's popup over an invented web page (#868).
+- **Decision:** chose the page as the background.
+- **Peter:** "the screenshots have some weird website on background, display just the clipper"
+- **Score:** miss. Made again in #935.
+- **Why it missed:** the background was to show the clipper in use, and it drew the attention instead.
+- **Source:** Claude Code session 2026-12-15; the choice was #868's builder's (Sonnet 5.5)
+- **Applies to:** #868, #935
+
+### 2026-12-16 · Where the other sources on References belong
+
+- **Kind:** UX
+- **Situation:** #870 put "Add from other sources" on the References page, collapsed under the field for a link, and open when the list is empty. #885 then moved the field for a link into a dialog behind the plus, and the section stayed on the page.
+- **Decision:** left the section on the page.
+- **Peter:** "Pls move this menu into the dialog that opens after clicking the plus icon. The dialog should open with the menu collapsed. The choose a pdf should be part of the collapsed menu"
+- **Score:** miss. Moved in #939.
+- **Why it missed:** when the plus took over the field, the neighbouring ways to add something were not moved with it.
+- **Source:** Claude Code session 2026-12-16; the choice was #870's builder's (Opus 5.5)
+- **Applies to:** #870, #885, #939
+
+### 2026-12-16 · No daily limit on News gleans
+
+- **Kind:** cost
+- **Situation:** #945 opens Glean's News to everyone at the Beta. One glean of News makes about 28 model calls. Recommended no new limit now, with a check that every account has a usage ceiling.
+- **Prediction:** accepts (70 %); asks for the scores of the day to be used again (30 %).
+- **Peter:** merged it as built, listed under "Choices left as built" in #946.
+- **Score:** hit
+- **Source:** Loore, node under 202608, 2026-12-16 (Fable 5.2)
+- **Applies to:** #945, #946
+
+### 2026-12-16 · Supporter's usage ceiling
+
+- **Kind:** cost
+- **Situation:** Peter set the Beta's prices. Recommended the same usage ceiling for Supporter as for Standard, since both levels are to work the same.
+- **Prediction:** accepts (recommended; no confidence recorded).
+- **Peter:** "yes"
+- **Score:** hit
+- **Source:** #942, 2026-12-16 (Fable 5.2)
+- **Applies to:** #942
+
+### 2026-12-16 · What an account kept to Anthropic is told
+
+- **Kind:** user-facing text
+- **Situation:** the Account page said nothing about the things that use OpenAI also for an account that keeps to Anthropic. Wrote one sentence that names them.
+- **Decision:** the sentence as a draft for his reading.
+- **Peter:** approved as written.
+- **Score:** hit
+- **Source:** #940, 2026-12-16 (Fable 5.2)
+- **Applies to:** #940
+
+### 2026-12-17 · The "?" beside References
+
+- **Kind:** UX
+- **Situation:** #939 put the page's explanation behind a "?" in a ring beside the title.
+- **Decision:** drew the ring in the accent colour.
+- **Peter:** "could you make the question mark icon subtler? No circle around it."
+- **Score:** miss. Changed in #949.
+- **Why it missed:** the usual help icon was used where the page's row of actions is meant to be quiet.
+- **Source:** Claude Code session 2026-12-17; the choice was #939's builder's (Opus 5.5)
+- **Applies to:** #939, #949
+
+### 2026-12-17 · Where the review sign-in leads
+
+- **Kind:** UX
+- **Situation:** a store's reviewer signs in with a page of their own (#926) and landed where every sign-in lands.
+- **Decision:** kept the ordinary landing page.
+- **Peter:** "navigate right to /references ... So that the review of the chrome extension goes smoother."
+- **Score:** miss. Changed in #949.
+- **Why it missed:** the reviewer's task, to see a saved page, was not followed to its end.
+- **Source:** Claude Code session 2026-12-17; the choice was #926's builder's (Opus 5.5)
+- **Applies to:** #926, #949
+
+### 2026-12-17 · The notice for a new, empty account
+
+- **Kind:** UX
+- **Situation:** #918 shows a new, empty account once that it can import earlier writing, as a card on Home.
+- **Decision:** built it as a card.
+- **Peter:** "the card's text is good, but it should be a modal, instead. This is out of Loore's style"
+- **Score:** miss. A dialog since #951.
+- **Why it missed:** a new form was made for a message that is shown once, where Loore already uses dialogs.
+- **Source:** Claude Code session 2026-12-17; the choice was #918's builder's (Fable 5.2)
+- **Applies to:** #918, #951
+
+### 2026-12-18 · Editing the first reflection's prompt
+
+- **Kind:** product scope
+- **Situation:** the prompt of an invited person's first reflection holds their letter and their question, and could not be edited. Asked whether they may edit it. Default: it stays fixed.
+- **Prediction:** leaves it fixed (55 %).
+- **Peter:** "Users can edit sys prompts. Is the first reflection any different?" · "make it editable the same as other prompts — but also there's another way to change sys prompts: directly in the thread, which changes the prompt only for that thread. I want this to apply also to the first reflection prompt"
+- **Score:** miss
+- **Why it missed:** an exception from a rule that holds for every other prompt was defended because the letter is personal.
+- **Source:** Loore, node 202622 and the reply after it, 2026-12-18 (Fable 5.2)
+- **Applies to:** #849, #953
+
+### 2026-12-18 · Where the Auto-generate choice is kept
+
+- **Kind:** UX
+- **Situation:** asked whether the Auto-generate switch should be stored on the account, so that it is the same in every browser. No prediction was written.
+- **Peter:** no, leave it in the browser.
+- **Score:** not scored
+- **Source:** Claude Code session 2026-12-18 (Fable 5.2)
+- **Applies to:** the writing form
+
+### 2026-12-18 · Replies among one's own tweets
+
+- **Kind:** product scope
+- **Situation:** a second import of one's own tweets with replies ticked could not reach replies older than the newest tweet already in Loore (#890). Default: it stays, and the dialog says so.
+- **Prediction:** wants the second import to read the older replies (65 %), but after the Beta; accepts the sentence (35 %).
+- **Peter:** "could we just always include replies instead?"
+- **Score:** partial. He wanted the gap closed, but at once and by removing the choice.
+- **Why it missed:** a fix for the checkbox was considered, not whether the checkbox is needed.
+- **Source:** #890, 2026-12-18 (Fable 5.2)
+- **Applies to:** #890
+
+### 2026-12-18 · ElevenLabs in the listening test
+
+- **Kind:** provider
+- **Situation:** Peter: "I'm open to using ElevenLabs". Asked whether to add three of its models to the listening page, for a few cents. Default for the order: the builder reads its privacy terms first.
+- **Prediction:** yes, add them (85 %); accepts that the terms are read first (90 %).
+- **Peter:** both done as proposed.
+- **Score:** 2 × hit
+- **Source:** Loore, node 202631 and the reply after it, 2026-12-18 (Fable 5.2)
+- **Applies to:** #848
+
+### 2026-12-18 · The pricing page's layout
+
+- **Kind:** UX
+- **Situation:** the pricing page listed its levels one under the other, with what every level includes in a section below.
+- **Decision:** built it as one column of text.
+- **Peter:** "the content of the pricing page is good, but I don't like how it's organized visually. I was expecting a side by side … that's how it's usually done" · after the change: "I love the visual!"
+- **Score:** miss. Changed in #956.
+- **Why it missed:** the page was written like the legal pages, not like the pricing pages people know.
+- **Source:** Claude Code session 2026-12-18; the choice was #891's builder's (Fable 5.2)
+- **Applies to:** #891, #942, #956
+
+### 2026-12-18 · What the letter says Loore prepared
+
+- **Kind:** user-facing text
+- **Situation:** the letter's note says that Loore also prepared a profile, intentions and a question. The builder checked the wording against the code, found that a person cannot delete these parts one by one, and proposed a true version.
+- **Decision:** proposed the new wording.
+- **Peter:** "I like that wording, except for the last sentence - pls mention the two options"
+- **Score:** partial. The last sentence now names both ways, deleting all content and deleting the account.
+- **Why it missed:** only the larger of the two ways was named.
+- **Source:** Loore, node 202622, 2026-12-18 (Fable 5.2)
+- **Applies to:** #950
+
+### 2026-12-21 · The Reduced price on the pricing page
+
+- **Kind:** user-facing text
+- **Situation:** Peter asked for a third, paler card for the reduced subscription. Whether it names its amount was open; on 2026-11-12 the lower price was to be shown nowhere.
+- **Prediction:** yes, name it (55 %).
+- **Peter:** asked for the amount to be shown.
+- **Score:** hit
+- **Source:** Loore, reply to node 202652, 2026-12-21 (Fable 5.2)
+- **Applies to:** #959
+
+### 2026-12-21 · The Reduced price on the pricing page: the built default
+
+- **Kind:** user-facing text
+- **Situation:** as in the entry before.
+- **Decision:** built the card without an amount.
+- **Peter:** asked for the amount to be shown.
+- **Score:** miss
+- **Why it missed:** the older decision was kept as the default although the builder expected the new card to change it.
+- **Source:** Loore, reply to node 202652, 2026-12-21 (Fable 5.2)
+- **Applies to:** #959
+
+### 2026-12-21 · Prices may change
+
+- **Kind:** user-facing text
+- **Situation:** Peter asked for a small line that prices may change. Proposed it with the promise that a subscriber is told before.
+- **Prediction:** accepts the short form (70 %).
+- **Peter:** accepted.
+- **Score:** hit
+- **Source:** Loore, reply to node 202652, 2026-12-21 (Fable 5.2)
+- **Applies to:** #959
+
+### 2026-12-21 · Search by meaning for an account that keeps to Anthropic
+
+- **Kind:** provider
+- **Situation:** search by meaning needs OpenAI and is off for an account that keeps to Anthropic. Peter expected it to be on. The builder raised that the dialog in which people choose had not named search.
+- **Prediction:** keeps it off, or wants a separate question to the person (60 %). In the second round: new words for new answers, with search on for them (65 %).
+- **Peter:** first: add search to the dialog's list if nobody has answered it yet · then: "search should be disabled for users with Ant only"
+- **Score:** 2 × miss
+- **Why it missed:** each guess followed his previous sentence. Once he saw that people had already answered under the old words, he kept the promise for everybody.
+- **Source:** Loore, nodes 202652, 202657 and 202658, 2026-12-21 (Fable 5.2)
+- **Applies to:** #940, #960
+
+### 2026-12-21 · Glean for an account that keeps to Anthropic
+
+- **Kind:** provider
+- **Situation:** Glean's default model is OpenAI's also for an account that keeps to Anthropic; the dialog and the Account page say so. Recommended one more line on Glean's page.
+- **Prediction:** one line on Glean's page (60 %).
+- **Peter:** "We should make Haiku the Glean default model for users who want only Ant."
+- **Score:** miss
+- **Why it missed:** another notice was offered where he changes what Loore does, so that the person's wish holds by itself.
+- **Source:** Loore, node 202658, 2026-12-21 (Fable 5.2)
+- **Applies to:** #940, #960
+- **Rule:** candidate: a provider wish a person has stated is carried out, not answered with a notice
+
+### 2026-12-21 · Glean's model picker for an account that keeps to one provider
+
+- **Kind:** provider
+- **Situation:** as in the entry before. Everyone but the admin chooses between two models in Glean. The builder planned no picker for an account that keeps to one provider, since a tap on the other model would send their profile to the provider they refused.
+- **Decision:** no picker for these accounts.
+- **Peter:** "no, they should still be able to select Luna - that's their own choice"
+- **Score:** miss
+- **Why it missed:** the provider rule limits what Loore does by itself. It was applied to what the person does.
+- **Source:** Loore, node 202660, 2026-12-21 (Fable 5.2)
+- **Applies to:** #960
+- **Rule:** "A user's model is theirs" in `LOORE-ESSENCE.md`
+
+### 2026-12-21 · Fetching one's own tweets after a pre-fill
+
+- **Kind:** privacy
+- **Situation:** a person fetches their own tweets and some of them are already in the account from a pre-fill. As built, the fetch takes these entries over: they count as the person's own import and get the AI usage chosen in the dialog, also when the person had said no to the pre-fill earlier (#890).
+- **Prediction:** accepts (70 %).
+- **Peter:** merged it as built.
+- **Score:** hit
+- **Source:** #890, merged 2026-12-21 (Opus 5.5)
+- **Applies to:** #662, #890
+
+### 2026-12-21 · The public pages' new texts at the opening
+
+- **Kind:** release/ops
+- **Situation:** #943 brings the public pages up to date. Asked whether it goes into the Beta's train.
+- **Prediction:** yes (70 %).
+- **Peter:** postponed it.
+- **Score:** miss
+- **Why it missed:** the texts still had open lines, and he keeps what he has not finished reading out of a release.
+- **Source:** Claude Code session 2026-12-21 (Fable 5.2)
+- **Applies to:** #943
+
+### 2026-12-22 · A voice note for the book mode
+
+- **Kind:** process
+- **Situation:** #968 is a draft of a mode in which Loore walks one person through one book. Asked Peter to record how he would walk a friend through it.
+- **Prediction:** he records it the same day (75 %).
+- **Peter:** no; he would not lead anyone through it.
+- **Score:** miss
+- **Why it missed:** that he recommends the book was taken to mean that he could teach it.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · His own entries in his private preview
+
+- **Kind:** privacy
+- **Situation:** as in the entry before. In a preview that only he can open, Claude would read his own entries.
+- **Prediction:** yes (90 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · Protections built into the book mode
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. The builder left out passages, and added levels, a questionnaire, parts that can only be read, and forced breaks.
+- **Decision:** built five kinds of protection without listing them as choices of his.
+- **Peter:** "pls don't be paternalistic … Trust the model and trust the users"
+- **Score:** miss
+- **Why it missed:** the subject was treated as a danger to the person, and what was left out was not said.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+- **Rule:** candidate: nothing is hidden or refused silently
+
+### 2026-12-22 · Who may turn the book mode on
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Proposed that for now only he has it, and that people answer the author's own list of questions before they start.
+- **Prediction:** accepts (65 %); wants a stricter check (35 %).
+- **Peter:** "Trust the model and trust the users"
+- **Score:** miss
+- **Why it missed:** both guesses were forms of a check at the door; he wanted none.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · All protections removed after one remark
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. His remark was about the passages left out.
+- **Decision:** removed the levels, the questions and the breaks as well.
+- **Peter:** "I think locks and stuff can be actually useful"
+- **Score:** miss
+- **Why it missed:** a remark on one part was carried over to all of them.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · All protections removed after one remark: asked or decided
+
+- **Kind:** escalation
+- **Situation:** as in the entry before.
+- **Decision:** decided without asking Peter.
+- **Peter:** "I think locks and stuff can be actually useful"
+- **Score:** miss
+- **Why it missed:** the change went well beyond his words, and one line would have settled it.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · Which locks help
+
+- **Kind:** product scope
+- **Situation:** as in the entry before. Recommended visible locks with a reason, which the person opens: the order of the passages, an agreed break, the author's questions as information.
+- **Prediction:** yes to these (60 %); something else, such as unlocking as part of the path (25 %); harder locks for others than for himself (15 %).
+- **Peter:** "More than a reward, locks can be useful exactly for some dangerous parts. Unlock could come automatically when the user shows the lock is no longer necessary. There's a thin line between safety and gating, though. I don't want to gate people, but some safety might be useful"
+- **Score:** miss
+- **Why it missed:** the locks proposed were about pace, his are about single parts of the content.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · 15 dollars for tests
+
+- **Kind:** cost
+- **Situation:** asked for a budget of 15 dollars of paid requests to test the book mode.
+- **Prediction:** yes (90 %).
+- **Peter:** "$15 on API is a lot, what tests do you need to run?"
+- **Score:** miss
+- **Why it missed:** a sum was asked for without the tests it pays for and their price.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+- **Rule:** candidate: a question about money names each test and its price
+
+### 2026-12-22 · 3 dollars for two named tests
+
+- **Kind:** cost
+- **Situation:** as in the entry before, asked again with the two tests named.
+- **Prediction:** yes (85 %).
+- **Peter:** yes.
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · "Meeting"
+
+- **Kind:** user-facing text
+- **Situation:** the book mode's buttons called a conversation with Loore a "meeting".
+- **Decision:** chose the word and did not show it to him.
+- **Peter:** "implicitly creates an expectation of another human"
+- **Score:** miss. Now "session", with "Answer by voice" and "Answer in text".
+- **Why it missed:** the word was chosen for its tone. What a person would expect from it was not asked.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #968
+
+### 2026-12-22 · The first examples of an introduction
+
+- **Kind:** product scope
+- **Situation:** #965 is a draft that introduces two people whose intentions move each other forward. The builder showed Peter what Loore compares, and examples of matches.
+- **Decision:** showed its own lists of what a person has and seeks as if they were intentions, and invented examples with unusual people.
+- **Peter:** rejected the lists as intentions, and the examples as too strange, twice.
+- **Score:** 2 × miss
+- **Why it missed:** the examples were chosen for surprise. He judges by ordinary people who already pursue both intentions and could take a first step this month.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #449, #965
+
+### 2026-12-22 · The announcement's text on the release branch
+
+- **Kind:** process
+- **Situation:** the text of the changelog's announcement of the Beta went onto the release branch.
+- **Decision:** put it there without his last wish for one phrase and without showing him the final text.
+- **Peter:** found the phrase missing; then accepted the text with one change, full addresses instead of paths.
+- **Score:** miss
+- **Why it missed:** the text was believed to be the approved one, and was not compared with his last remark.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** the Beta's announcement
+- **Rule:** candidate: a text for users is shown to him once, as it will appear, before it goes onto the release branch
+
+### 2026-12-22 · Two of his edits overwritten
+
+- **Kind:** data safety
+- **Situation:** Peter had edited a draft in a node in his Loore. The builder wrote a new version of the node from an older copy.
+- **Decision:** wrote the node without reading its present text.
+- **Peter:** asked twice where his edits had gone.
+- **Score:** miss. The builder's tool now refuses to edit a node whose present text it has not read.
+- **Why it missed:** its own copy was taken for the current one.
+- **Source:** Claude Code session 2026-12-22, on an edit of the day before (Fable 5.2)
+- **Applies to:** agents writing to Loore
+- **Rule:** "The user's edit wins" in `LOORE-ESSENCE.md`
+
+### 2026-12-22 · Glean's own question
+
+- **Kind:** user-facing text
+- **Situation:** Glean's screens showed the question meant for a newcomer. Offered three questions for them; recommended "What's on your mind?" with a line under it.
+- **Prediction:** the recommended one, with the line (65 %).
+- **Peter:** "What are you up to today? Loore looks through today's tweets for what could help. After Loore replies, press Glean."
+- **Score:** miss + hit. Not the question, but a line that names the button.
+- **Why it missed:** the question of the ordinary Text mode was reused. He wanted one that gives Glean something to look for, in everyday words.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** Glean's Text and Voice screens (#962)
+
+### 2026-12-22 · What the Start button says
+
+- **Kind:** user-facing text
+- **Situation:** a new way to start the free days with one click on the Account page had removed the only place that named their end and that nothing is charged.
+- **Decision:** left the line out and offered it.
+- **Peter:** asked to see it, then "yes".
+- **Score:** miss
+- **Why it missed:** the change that removed the information should have brought it back in the same step.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** the free period's start (#962)
+
+### 2026-12-22 · What Peter found when he walked staging
+
+- **Kind:** testing
+- **Situation:** the release was called ready. On his first walk through staging he found the clipper's steps "For developers" although the clipper is in the store, and Glean's screens with the question for a newcomer.
+- **Decision:** called the release ready without having walked these screens.
+- **Peter:** found both himself.
+- **Score:** miss
+- **Why it missed:** the tests passed and nobody had looked at the screens as a new person sees them.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** the Beta's release (#962)
+
+### 2026-12-22 · Staging waits for the checks
+
+- **Kind:** release/ops
+- **Situation:** Peter was trying staging and waiting for a correction.
+- **Decision:** held the deploy to staging back until all checks had passed.
+- **Peter:** "push it onto staging pls, if checks find a problem, we can fix it afterwards"
+- **Score:** miss
+- **Why it missed:** the care that a release needs was applied to a test server, while he waited.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** staging deploys
+- **Rule:** candidate: staging gets a change once the tests it touches pass; the other checks run beside it
+
+### 2026-12-22 · The first collection of news after a release
+
+- **Kind:** release/ops
+- **Situation:** the jobs that collect Glean's news run on a schedule. The steps of the release did not say that the first collection has to be started by hand.
+- **Decision:** wrote the steps without it.
+- **Peter:** met an empty News on staging.
+- **Score:** miss. The step was added.
+- **Why it missed:** the steps were written from the code's settings, not from what a person sees in the first minutes.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #945, the Beta's release (#962)
+
+### 2026-12-22 · Tweets as a Glean source for every account
+
+- **Kind:** product scope
+- **Situation:** Peter asked why People is off by default as a Glean source on a new account. Proposed switching it on for every account, in this release.
+- **Prediction:** yes, before the release (80 %); after it (12 %); leaves it (8 %).
+- **Peter:** yes, in the release, "but don't deploy staging yet"
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #945, #962
+
+### 2026-12-22 · Tweets as a Glean source: a rule carried over
+
+- **Kind:** product scope
+- **Situation:** on 2026-10-09 Glean was on by default only for accounts with their own X or Community Archive data, because tweets were its only source. #945 opened News to everybody and kept that condition for People.
+- **Decision:** kept the condition, listed as decided under his rules.
+- **Peter:** asked why People is off on a new account, and had it switched on.
+- **Score:** miss
+- **Why it missed:** a rule made for another situation was carried over without asking whether its reason still holds.
+- **Source:** Claude Code session 2026-12-22; the choice was #945's builder's (Opus 5.5)
+- **Applies to:** #945, #962
+
+### 2026-12-22 · Choosing sources on Voice's Glean button
+
+- **Kind:** UX
+- **Situation:** the thread page and Home let a person choose Glean's sources at the button. Voice only named the source.
+- **Decision:** left Voice without the choice.
+- **Peter:** asked for the same list on Voice.
+- **Score:** miss
+- **Why it missed:** the three places with the same button were not compared.
+- **Source:** Claude Code session 2026-12-22 (Opus 5.6)
+- **Applies to:** #945, #962
+
+### 2026-12-23 · 20 dollars for a night's work
+
+- **Kind:** cost
+- **Situation:** asked for a budget of 20 dollars of paid requests for a night of building, with a sum for each piece.
+- **Prediction:** yes (75 %).
+- **Peter:** asked whether the two largest sums are really needed.
+- **Score:** miss
+- **Why it missed:** they were not: the sums were guesses, although the measured costs of the night before were at hand and far lower.
+- **Source:** Claude Code session 2026-12-23 (Opus 5.6)
+- **Applies to:** agent work with paid requests
+
+### 2026-12-23 · The night's budget, from measured costs
+
+- **Kind:** cost
+- **Situation:** as in the entry before, asked again for 7 dollars, worked out from measured costs, and for the use of free ElevenLabs credits, with invented text only.
+- **Prediction:** yes to the 7 dollars (90 %); yes to the credits (75 %).
+- **Peter:** yes to both; he set 10 dollars, and 3 more for ideas beyond the plan.
+- **Score:** 2 × hit
+- **Source:** Loore, node 202693, 2026-12-23 (Opus 5.6)
+- **Applies to:** agent work with paid requests
+
+### 2026-12-23 · The plan for the night
+
+- **Kind:** process
+- **Situation:** proposed five pieces of work for the night.
+- **Prediction:** accepted as a whole, with one remark (65 %).
+- **Peter:** accepted, with one remark (the entry after this one).
+- **Score:** hit
+- **Source:** Claude Code session 2026-12-23 (Opus 5.6)
+- **Applies to:** the night's drafts
+
+### 2026-12-23 · A shared thread on Circles
+
+- **Kind:** product scope
+- **Situation:** one piece of the plan needs a thread that two people share.
+- **Decision:** planned it without naming Circles (#631), an open pull request the builder knew.
+- **Peter:** wants it built on Circles.
+- **Score:** miss
+- **Why it missed:** what already exists as a draft was not looked through when the plan was written.
+- **Source:** Claude Code session 2026-12-23 (Opus 5.6)
+- **Applies to:** #631
+
+### 2026-12-23 · The speech default named against his decision
+
+- **Kind:** provider
+- **Situation:** #970 and two nodes named OpenAI's newer voices as the default for the time after 6 January, although he had turned down conversational models for reading aloud on 2026-12-14.
+- **Decision:** stated them as the default.
+- **Peter:** had not seen it; the builder found and corrected it itself.
+- **Score:** miss
+- **Why it missed:** the default was taken from the plan of the night; his earlier words were not searched.
+- **Source:** Claude Code session 2026-12-23 (Opus 5.6)
+- **Applies to:** #970
+
 ## Decided by the builder
 
 Choices that agents flagged in PRs and that the builder decided because a rule above already covers them (Peter, 2026-10-02: decide what the log supports, raise only real judgement calls). Each is also recorded on its PR, or in the session where Peter asked. The Decided column holds only the builder's part; a rule or decision of Peter's goes in the Rule column. Questions raised to Peter instead are not listed; his answers become entries. Model is the model that wrote the PR (its Co-Authored-By line). Result is "accepted by merge (PR #N, date)" once the PR has merged and Peter didn't correct the choice, "pending" until it merges, and "corrected → entry <title>" when he overrules it; the entry is then scored as a miss.
@@ -8330,21 +9591,21 @@ Rows of 2026-11-23 and 2026-11-24: choices decided without asking, or left as bu
 | 2026-11-24 | #798 | user-facing text | The iPhone's message when a tick is undone | "Go back and open it again" instead of "reload the page" | none: builder's judgement | Opus 5.5 | accepted by merge (PR #787, 2026-11-24) |
 | 2026-11-24 | #801 | data safety | Edit and Save on a page that shows older text, and the AI's artifact write over a tick | Fixed for the Beta in one pull request after #798, without asking | Peter on the tick case: "That should be fixed for Beta" | Opus 5.5 | accepted by merge (PR #805, 2026-11-25) |
 
-Rows of 2026-12-10 and 2026-12-11: choices the builders of #870, #874 and #883 decided under Peter's rules or by their own judgement, in pull requests not yet merged (#870 and #874 are in train #880; #883 is a draft on that train's branch).
+Rows of 2026-12-10 and 2026-12-11: choices the builders of #870, #874 and #883 decided under Peter's rules or by their own judgement, in pull requests that were not yet merged then. All three reached main with train #919 on 2026-12-15.
 
 | Date | PR | Kind | Choice | Decided | Rule | Model | Result |
 |---|---|---|---|---|---|---|---|
-| 2026-12-10 | #870 | product scope | Where adding what someone else wrote lives | The Import page's "Import References" section (Community Archive, X bookmarks, a PDF by someone else, the clipper's set-up) moves to References; Import keeps only the person's own writing; each page says what it is for and links the other | Peter's feedback while testing staging, 2026-12-10 (the builder's reading of it) | Opus 5.5 | pending |
-| 2026-12-10 | #870 | UX | "Add from other sources" on References | Collapsed under Paste a link; open when the list is empty on the first load or the address names one of its cards; after that only the person opens or closes it | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-10 | #870 | user-facing text | A changelog section for the move between Import and References | None: References (#855) and Save a link (#856) had none, and an announcement at the Beta is Peter's call | No new user-facing text without Peter | Opus 5.5 | pending |
-| 2026-12-10 | #874 | privacy | How the clipper connects with one press | The extension reads a one-time code from its own Loore tab, checked against a verifier it holds; no new extension permission | Peter: "one-click needed" (#868) | Opus 5.5 | pending |
-| 2026-12-10 | #874 | privacy | Turning External references on when connecting | One button whose words say it turns them on, with a plain account of who reads saved pages above it | Nothing leaves without your say; No AI means no AI | Opus 5.5 | pending |
-| 2026-12-10 | #874 | reliability | Connecting again | Revokes the token an earlier Connect made for the same Loore; a token created on the Import page and pasted is never revoked | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-10 | #874 | UX | The Loore tab after connecting | Stays open with "The Loore Clipper is connected"; the extension does not close it | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-11 | #883 | product scope | Which accounts the uninvited free period is offered to | Only accounts let in, or approved by hand, after the switch goes on (`UNINVITED_FREE_PERIOD_SINCE`); accounts let in earlier keep the subscribe page | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-11 | #883 | privacy | The current terms and the uninvited free period | Needed for the offer and for Start | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-11 | #883 | product scope | Accounts prepared in advance | Get no uninvited free period; their letter gives them theirs, and a declined or closed letter keeps the subscribe page | none: builder's judgement | Opus 5.5 | pending |
-| 2026-12-11 | #883 | reliability | Failed replies before the start | Only billed failures count toward the stop after repeated failures; invited people included | Peter: Loore stops after repeated failures (2026-10-06) | Opus 5.5 | pending |
+| 2026-12-10 | #870 | product scope | Where adding what someone else wrote lives | The Import page's "Import References" section (Community Archive, X bookmarks, a PDF by someone else, the clipper's set-up) moves to References; Import keeps only the person's own writing; each page says what it is for and links the other | Peter's feedback while testing staging, 2026-12-10 (the builder's reading of it) | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-10 | #870 | UX | "Add from other sources" on References | Collapsed under Paste a link; open when the list is empty on the first load or the address names one of its cards; after that only the person opens or closes it | none: builder's judgement | Opus 5.5 | corrected → entry 2026-12-16 · Where the other sources on References belong |
+| 2026-12-10 | #870 | user-facing text | A changelog section for the move between Import and References | None: References (#855) and Save a link (#856) had none, and an announcement at the Beta is Peter's call | No new user-facing text without Peter | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-10 | #874 | privacy | How the clipper connects with one press | The extension reads a one-time code from its own Loore tab, checked against a verifier it holds; no new extension permission | Peter: "one-click needed" (#868) | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-10 | #874 | privacy | Turning External references on when connecting | One button whose words say it turns them on, with a plain account of who reads saved pages above it | Nothing leaves without your say; No AI means no AI | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-10 | #874 | reliability | Connecting again | Revokes the token an earlier Connect made for the same Loore; a token created on the Import page and pasted is never revoked | none: builder's judgement | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-10 | #874 | UX | The Loore tab after connecting | Stays open with "The Loore Clipper is connected"; the extension does not close it | none: builder's judgement | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-11 | #883 | product scope | Which accounts the uninvited free period is offered to | Only accounts let in, or approved by hand, after the switch goes on (`UNINVITED_FREE_PERIOD_SINCE`); accounts let in earlier keep the subscribe page | none: builder's judgement | Opus 5.5 | corrected → entry 2026-12-14 · The card trial kept for some people without an invitation |
+| 2026-12-11 | #883 | privacy | The current terms and the uninvited free period | Needed for the offer and for Start | none: builder's judgement | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-11 | #883 | product scope | Accounts prepared in advance | Get no uninvited free period; their letter gives them theirs, and a declined or closed letter keeps the subscribe page | none: builder's judgement | Opus 5.5 | corrected → entry 2026-12-14 · The card trial kept for some people without an invitation |
+| 2026-12-11 | #883 | reliability | Failed replies before the start | Only billed failures count toward the stop after repeated failures; invited people included | Peter: Loore stops after repeated failures (2026-10-06) | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
 
 ## Backfilled decisions
 
@@ -9728,3 +10989,224 @@ Builder decisions listed in PRs that merged without Peter correcting them, backf
 | 2026-12-08 | #853 | UX | A sign-in link asks before switching accounts only when another account is signed in; a signed-out browser, or the same account, signs in at once as before | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
 | 2026-12-08 | #853 | reliability | Introduced values: request limits per address for public pages, the sign-in routes and the rest of the site, chosen so that a normal person is not blocked; a group opening the app at the same moment on one network could meet one, and a reload works | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
 | 2026-12-08 | #853 | release/ops | Browsers keep the link-preview pictures of public pages for 5 minutes instead of an hour, and the server drops a picture with its page, so that a picture never outlasts a change to its page | Fable 5.2 | accepted by merge (PR #853, 2026-12-08) |
+| 2026-12-15 | #749 | product scope | The Android app is planned as `org.loore.app` with Android 12 (API 31) as the oldest supported version | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #749 | reliability | On Android a whole Voice conversation runs in one foreground service, and the thinking cue is kept with its Off warning removed | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #749 | testing | The Android app uses the iPhone app's test fixtures (`ios/LooreTests/Fixtures/`) instead of its own copies | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | reliability | A keyword search that meets a key-service outage ends as an error, not as a partial answer that looks complete | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | privacy | Rows that cannot be decrypted are skipped, counted and shown to the user as a number; the log has only the row's id and the error type | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | privacy | Keyword search keeps nothing between requests: no index, no cache, no stored snippets | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | UX | Saved references are searched newest saved first, rows without a date come last, and every "Search further" reads at least one row | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | UX | A search by dates only keeps its page and total and loads more only on a click; changing the dates in keyword mode does not start a search | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #844 | reliability | Introduced values for keyword search: keys are unwrapped for 64 rows together, with a 1 ms pause between batches | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #845 | privacy | An unwrapped data key stays in memory at most 24 hours after it was fetched, also when it is in constant use | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #845 | privacy | Unused keys are removed by a sweep every 60 seconds in each process, so a process that stops reading does not keep them | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #845 | reliability | Invalid settings for the key cache fall back to the defaults instead of meaning "no limit" | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #850 | data safety | A declined account with an email address gets the standard deletion with its confirmation link, not the deletion at once | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #850 | data safety | Every column that names an account is classified as the person's own, a rule, prepared or a record, and a test fails for a column that is not classified | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #850 | data safety | While "Delete all my content" waits or runs, a declined account gets the standard deletion; the hidden rows still count as the person's | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #850 | data safety | The rule for deleting at once is checked again when the button is pressed; if it no longer holds, nothing is deleted and the standard dialog opens | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #850 | privacy | The handle stays reserved for 365 days after a deletion at once, as after every deletion | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #851 | privacy | After a letter is accepted, its link gets the generic preview, so the link no longer tells whom it was for | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #851 | privacy | A letter's link preview names only the handle: nothing of the letter, not the cohort, not the founder | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #851 | user-facing text | The preview of a letter without a private part says "Written for one person", since "Only @… can read all of it" would be untrue | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #851 | privacy | Letter pages are kept out of search engines with `noindex`; `robots.txt` stays as it is, so that X can still show the card | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #851 | UX | Each Admin tab has its own address, `/admin/<tab>`, and an unknown one shows Users | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | provider | The windows of the intentions run follow the profile's own rule on which provider may read the writing, checked before every slice is sent | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | data safety | A list the person saves while a run is under way is kept, and the run's list is dropped instead of merged again | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | cost | The intentions run uses the Batch API for the windows and the merge; the mode without Batch is removed | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | product scope | The person's own list enters the merge as another data point, as the profile treats a profile the person wrote | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | reliability | One intentions run per account at a time; a window holding an entry deleted after its render is rendered again at most twice, then the run fails with nothing of it sent | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #852 | cost | Every batch a run sent gets its cost rows, also one the admin cancelled | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #854 | data safety | When lines with the same text were added or removed since the tap, the tick changes nothing instead of guessing the line | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #854 | UX | Checkboxes written as `* [ ]`, in numbered lists or inside quotes are not tickable, since no edit can find their line | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #854 | data safety | A checklist line inside a code block counts on both sides, so that a tick never changes it | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #855 | UX | The titles Log and References stay at 2rem at every width, and the header also shows while the list loads and above an error | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #855 | UX | The empty References page names the Chrome clipper only for accounts with External references on | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | privacy | A clipper token may call the route that saves a link, and gets no id, title or reference back | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | product scope | Saving a link does not need the External references switch; whether replies use saved references stays under it | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | privacy | The reader that fetches a pasted link names Loore and does not pose as a browser | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | product scope | A page that cannot be read is saved with empty text, not with the page's description | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | product scope | A public link whose page cannot be fetched is kept as a link only; a link to a host that is not public, or one longer than 2,048 characters, is refused | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | product scope | A short link is kept under the page it leads to, so that it and the clipper's copy are one reference | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | privacy | `robots.txt` is not consulted for a link a person pasted, since one page is read because a person asked for it | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #856 | reliability | Introduced limits for saving a link: 60 an hour, 15 s for a whole save, 5 redirects, 1 MB a page, and under 200 characters counts as no text | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | release/ops | The new speech engine is off by default, and the merge changes nothing in production | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | provider | There is no fallback between the two speech engines: a part that fails every attempt fails | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | reliability | Each part of a reading gets at most 3 attempts, whatever failed | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | reliability | When the check of a reading fails itself, the reading is kept and a warning is logged | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | data safety | Stored audio is never made again because the engine changed; only a half-finished run makes all its parts again, so that one audio has one voice | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | release/ops | A wrong speech engine, voice or unpriced model stops the deploy instead of failing speech later | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #857 | privacy | Warnings about readings carry lengths and counts, never text | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #858 | UX | The iPhone's artifacts get the tick together with the row "+", as an entry has them; Intentions' structured view stays read-only | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #858 | user-facing text | When a tick is refused, the iPhone says to leave the artifact and open it again, not to reload | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #860 | reliability | After a database restart every process checks its connection before use, not only the tasks that had failed | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #862 | release/ops | The web app is built and tested on Node 24 rather than 22 | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #865 | reliability | The dependency check asks for the Python and the web packages in separate requests, so that one failure does not hide the other | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #865 | process | Both parts of the dependency check share one email and one reminder clock; the email gives no count by severity | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #865 | process | The build tool is recognised by its name, and three packages whose code is written into every bundle always count as shipped | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #865 | process | The web app's test libraries count as shipped for now, since they are listed among its dependencies | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #866 | testing | The syntax check runs in the first of the five test jobs, not in a job of its own | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #866 | testing | Test files are shared out by their number of test functions, as a stand-in for run time | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #867 | reliability | A poll draft that cannot be made on the person's own provider ends in the existing failed state, never stuck in "drafting" | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #868 | privacy | The clipper asks for loore.org only; staging and localhost are optional permissions | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #868 | privacy | The clipper refuses to send anything to an address outside its fixed list | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #868 | privacy | The store's privacy form is answered conservatively: website content, web history and authentication information are ticked | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #868 | user-facing text | The clipper's store category is Workflow & Planning, and its name stays Loore Clipper | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #869 | testing | The local parallel test run uses the same five groups as CI, although eight were faster on this machine | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #870 | product scope | A PDF uploaded on the Import page counts as the person's own writing, with a one-line note and no question | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #870 | user-facing text | The Import page keeps its name, Import Data, and Apple systems read ⌘K instead of Cmd+K | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #870 | UX | New references are noticed by a change in their count while a fetch runs, and the list then starts again at the newest page | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #871 | user-facing text | The sentence that an issue will be public uses Peter's example unchanged, in one constant per platform | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #871 | cost | The prompts' new sentence rebuilds the prompt cache of existing conversations once at the deploy | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #872 | user-facing text | The public terms page shows today's text word for word, without the clipper paragraph, prices or Beta wording | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #872 | UX | The terms page has no navigation bar, and its links stand in the landing page's footer and under the sign-in card | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #873 | privacy | The iPhone's share sheet uses the existing token table with a scope of its own, not a new kind of credential | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #873 | privacy | The share sheet's token ends with the app's sign-out, with Sign out everywhere, and after 30 days | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #873 | release/ops | The share sheet shares its token through the Keychain, without an App Group, so that signing needs no step at Apple | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #873 | product scope | Loore also appears when an app shares text; text without a link gets one sentence | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #873 | reliability | Introduced limits for the share sheet's token: 5 per account and 10 new ones an hour | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #874 | privacy | Any try to use the clipper's connect code spends it; a code lives 120 seconds, and an account gets at most 10 an hour | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #874 | UX | The clipper's connect page gives an account without AI usage, or with one provider, a sentence that is true for it | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #875 | privacy | The email about new feedback carries no text, title, username or id, only counts, category and date | Sonnet 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | UX | On a locked Android phone a new Voice turn or glean from the notification asks for an unlock; Pause, Resume and Stop work while locked | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | reliability | The Android app reads the server's answers field by field, so that one mistyped field does not fail the whole answer | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | UX | On Android a shared link opens "Save a reference" with the link filled in, and nothing is saved before Save is pressed | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | UX | Home's cards start on Voice on Android, as on the iPhone | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | data safety | Every sign-out on Android asks before it deletes recorded audio that has not reached Loore | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | privacy | The Android app's X pages stay on Loore's and X's own sites; other links open in the browser | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #876 | process | The Android app needs no change on the server | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #877 | privacy | With External references off, every request made with a token is refused; the Import page's PDF card and Save a link keep working | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #877 | data safety | Switching External references off deletes nothing and does not revoke the clipper's token | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #877 | user-facing text | The References page has no line on pages saved while the switch is off; the text under the switch says it | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | product scope | One free run per account: no trial after free days that were started, and none after an earlier subscription, trial or alpha month | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | cost | Before the start the first reflection allows only replies to the person's own turns, on the thread's own model | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | privacy | Before the start, entries in the first reflection are private and cannot be edited, deleted or published; taking one away from the AI stays possible | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | reliability | One recording at a time in the first reflection before the start | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | UX | The line on the end of the free days shows from 3 days before | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | UX | On the iPhone "Not now" leaves a plain screen with the start, sign-out, data download and deletion | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | product scope | The founder's Close ends a free period, started or not | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #878 | cost | The note to the model about the limit goes after the cached part of the prompt | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #879 | product scope | An account counts as prepared when nobody has signed in to it by the record; an account older than the record counts as used | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #879 | product scope | An "alpha" set by hand on a prepared account is not told apart from the automatic one; free access by hand is given as "pro" | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #881 | reliability | All of the iPhone's X pages share one store in memory, emptied before each sheet | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #881 | privacy | The iPhone's X pages stay on Loore's and X's own sites over https; any other link opens in Safari | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #881 | product scope | X sign-in with Apple or Google does not work inside the iPhone app and is left as it is; the email link is the way in | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #882 | user-facing text | The sentence about clicking "I Agree" is left out of the public terms page and stays in the dialog | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | UX | "Not now" on the start dialog leads a person without a letter to Account, and the dialog comes again at the next page | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | UX | After the start, the first question is shown until the person answers it or presses "Not now" | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | The thread that answers the first question is an ordinary thread, without the limits of a first reflection | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | cost | An invited first reflection before the start is capped at 60,000 tokens, with at most 4,000 in a reply | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | With the switch off, a prepared account without a letter joins the waiting list at its owner's first sign-in | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | An account the admin let in by hand is not held at its owner's first sign-in; a new column records the approval by hand | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | One person has one free period: a started one goes with them to the account prepared for them | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | A person from the alpha's waiting list who is let in later gets the free period, not the alpha month | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | product scope | An account whose letter was declined or closed after it was bound keeps the subscribe page, without trial days | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #883 | UX | Activate without a welcome sends no email, as before | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | The plus stands in the Log's and References' shared header after the search icon, in the accent colour | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | In the "Save a reference" dialog the link comes first and the PDF second | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | "Already saved" closes the dialog like a new save; refusals keep it open | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | The simplified writing form stores no choices; it reads them only | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | The dialog can be closed while a save runs, and a late answer closes only the dialog it began in | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #885 | UX | The audio Upload button stays in the simplified form | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #886 | UX | On the iPhone the "+" stands in the title row, right of the search icon, not in the navigation bar | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #886 | UX | The iPhone's sheet does not focus the field by itself, since that opens it to full height | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #887 | privacy | A person's own choice about External references is recorded with its time from now on | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #887 | privacy | The command that switches External references on leaves off every account with a recorded choice or a clipper token | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #887 | release/ops | One setting, off by default, switches External references on for new accounts at the Beta; the command for existing accounts runs dry by default | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #888 | UX | The iPhone shows no upload percentage for a PDF, since its upload reports none | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #889 | UX | The iPhone leaves the pictures of a Word file out before sending it, as the web does | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #891 | release/ops | The pricing page exists only while payments are on, so that it opens with the Beta and not at the merge | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #891 | UX | The pricing page has no navigation bar, is linked only from the start dialog, and can be read by everybody, also by people who wait to be let in | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #891 | user-facing text | The pricing page does not say "Cancel any time"; it says where cancelling is done and until when a cancelled subscription runs | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #895 | privacy | In an account set to None the server refuses new speech of a saved reference, and speech made before plays | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #896 | release/ops | The Beta wording is behind one setting, off at the merge | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #896 | user-facing text | None of the pages with the Beta wording names a price, an amount or a date, or links to the pricing page | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #897 | product scope | After the free days a person can still read their letter and first reflection and hear what was recorded or made; nothing can be added | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #897 | user-facing text | The deletion email says "for 30 days after you confirm" instead of a date, which would be a guess | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #897 | reliability | A file time more than a day ahead of the server's clock is ignored, and the time of the upload is used | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #898 | privacy | In an account set to None a reference marker in the profile or another document stays bare, whoever typed it | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #898 | privacy | The digest of saved references has an AI usage of its own and follows that | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #899 | user-facing text | The iPhone names no price and no place to subscribe in the free period's sentences | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #899 | UX | "Open your letter" opens Safari, where the person is signed in for the letter | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #899 | UX | On the iPhone the row of actions is pinned above the keyboard while at least two lines of the text stay visible | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #899 | UX | The iPhone's card for the share sheet also lists the Chrome clipper's tokens, with Revoke | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #903 | UX | The thread's instructions stay a collapsed card with a preview, not a single row | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #904 | data safety | Audio that was not sent yet stays on the iPhone after Sign out everywhere | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #904 | data safety | Deleting all content on the iPhone is never easier than on the web: the typed name, and no way to swipe the sheet away while it runs | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #904 | UX | The notice of a waiting deletion shows on every page of the iPhone app but Account | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #910 | user-facing text | A failed acceptance of the terms on a letter's card shows the dialog's own sentence and starts nothing | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #910 | user-facing text | The sign-in card on the way back to a letter leaves out the line about email, since only X opens the letter | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #910 | UX | After the free days the letter offers "Read your reflection" and no Voice | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #910 | process | A report of a malicious package in the build tools sends an email by itself, once and then weekly while it remains | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #912 | UX | The header with Log and References switches between the two in place inside the iPhone's Log tab | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #912 | user-facing text | After the free days the iPhone's letter screen is a sentence without a link, since the app names no place to buy | Opus 5.5 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #913 | reliability | Android's dates use fixed English month names, not the phone's language | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #913 | UX | On Android, References opened from the Log's header stays on the Log's tab | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #914 | provider | Any doubt whether a person has used an account counts as used | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #914 | privacy | Opening a letter's page is not use of the account; accepting or declining it is, since both need a sign-in | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #914 | provider | When a person first signs in during a build, the windows not yet sent are read again on their own provider, and those already sent are kept | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #914 | reliability | A sign-in whose record cannot be written fails instead of going ahead without a record | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #914 | provider | The merge model for an unused account is named in the settings, not taken from the server's default | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #916 | release/ops | Free periods without payments need the letters' switch; without it the setting does nothing and the server logs a warning | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #916 | cost | The usage ceiling of a free period counts from its start and is not renewed while the account is kept open | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #916 | product scope | A running period that would end within 3 days of the opening of payments runs to the end of those 3 days | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #916 | UX | While subscriptions are not open, the notices do not link to the subscription section, and the invite link is hidden | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #916 | product scope | An alpha tester who accepts a letter keeps the alpha path and gets no second free run | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #917 | privacy | Voice is refused in an account set to None also inside a thread marked Chat | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #917 | privacy | A reader of an account set to None gets the same answer as for an entry marked None | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #918 | UX | The question whether to start from one's tweets stands on the page of the first question, after the free period's start | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #918 | privacy | "Not now" is kept as a no, and nothing is loaded | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #918 | reliability | The person waits at most 5 minutes for the tweets and is then let in with a sentence | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #918 | UX | A new, empty account is told once that it can import earlier writing | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #918 | provider | The profile drafted from the tweets is made by the models of the person's own provider | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #920 | UX | Android sends uploads without the choice of a reply where its form does not show one | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #920 | privacy | On Android an AI usage the app does not know counts as None | Fable 5.2 | accepted by merge (PR #919, 2026-12-15) |
+| 2026-12-15 | #923 | user-facing text | The line under Sign in with X says "Trouble signing in?", in the singular | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #924 | user-facing text | The short import dialog shows the existing line that imports are private, not a choice, and its button stays "Confirm Import" | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #924 | UX | A zip keeps the full import dialog even when it holds one file | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #924 | UX | The result of importing one document opens its entry | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #924 | UX | On the Account page Default AI usage moved up under Default privacy, instead of three rows moving down | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #925 | privacy | The clipper's privacy page also states the exceptions the code has, so that it does not promise too much | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #925 | user-facing text | The clipper's Options always link to the privacy page on loore.org, whichever Loore is picked | Fable 5.2 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #926 | privacy | The level "test" is not in the admin's list of plans, and the server enforces AI usage None and a spending limit of zero | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #926 | privacy | The review sign-in uses a user name, not an email address, and a new code ends earlier sign-ins | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #926 | privacy | A review account also cannot send feedback, subscribe, get letters or fetch tweets, and everything it writes is private | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #926 | reliability | Introduced limits for the review sign-in: 10 tries in 15 minutes and 30 a day per network address, and imports up to 5 MB | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #927 | privacy | No pre-fill changes the AI usage of tweets that are already in an account | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #927 | privacy | The tweets alone are asked about only when Loore found them in the Community Archive | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #929 | UX | A person with a prepared account and no letter reads the sentence about their tweets on Home only, once, also with AI usage None | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #929 | product scope | An invitation that was made but not sent counts as a letter; one the founder closed before it was opened does not | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #929 | data safety | The way to remove the prepared tweets is "Delete all my content"; there is no removal of only the prepared part | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #931 | UX | Text Mode during a Voice turn opens the reply's own page, not the person's entry waiting for a reply | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-15 | #931 | UX | Text Mode never opens a failed reply: it opens the last finished one, else the thread | Opus 5.5 | accepted by merge (PR #932, 2026-12-15) |
+| 2026-12-16 | #937 | reliability | After the move to React Router 7 a page change still happens at once, as before, and not as a transition that lets the old page act once more | Fable 5.2 | accepted by merge (PR #938, 2026-12-16) |
+| 2026-12-17 | #939 | UX | The References page is explained behind a "?" that opens on a click, not by a title with a tooltip, and only on References | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #939 | UX | The dialog opens expanded from a link to one of its parts and from the empty page, and collapsed from the plus | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #939 | reliability | A fetch or sync goes on when the dialog closes, and its result then shows as a message for 6 seconds | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #940 | provider | The sentence about what still uses OpenAI is shown by the account's own provider, not by the answer the person gave | Fable 5.2 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #942 | user-facing text | The sentence on what every level includes is one constant for both pages that show it | Sonnet 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | release/ops | News and World risks have a switch each, both off by default, so that they open with the Beta and not at the merge | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | product scope | "Everyone" means every account that may use Glean at all; the switches add sources and do not open Glean itself | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | product scope | Glean is on by default for these accounts while News is open to all, and an account that turned it off stays off | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | UX | A source an account was not shown keeps its default tick, so that it starts ticked when it opens later | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | UX | Glean refuses to read tweets for an account whose People source is unticked, also when an older app asks | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #945 | UX | Only an admin sees the messages about a source's sign-in | Opus 5.5 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-17 | #947 | UX | The iPhone's writing box keeps its place under the question instead of taking the whole visible part | Fable 5.2 | accepted by merge (PR #946, 2026-12-17) |
+| 2026-12-21 | #890 | privacy | The X account whose tweets are fetched comes from the person's account, never from the request | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #890 | product scope | Tweets the person fetched have an origin of their own in Loore and count as the person's own writing, not as a pre-fill | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #890 | data safety | The same tweet may be both a reference and an entry; nothing is merged or deleted by itself | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #890 | UX | Fetching one's own handle on References opens a question that can be closed, and neither answer is marked as the default | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #890 | reliability | One fetch reads the newest 10,000 tweets and stops where an earlier read is known to have covered everything older; 20 fetches a day together with the References page's | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #890 | UX | The import of an X archive file stays beside the fetch from the Community Archive | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #949 | UX | The "?" uses the secondary text colour and the primary one while open, without the accent colour | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #949 | UX | The page after the review sign-in is named in the server's answer, in one place | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #950 | UX | The line on what Loore wrote stands right before the person's own part, in the letter's type, and its note works like the letter's other notes | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #950 | privacy | That a reader opened this note is recorded in the letter's reading record, as for the other notes | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #951 | UX | The notice's dialog follows the free period's dialog on each platform, with the card's first sentence as its title and "Not now" | Sonnet 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #951 | UX | The dialog waits until other dialogs have closed | Sonnet 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #953 | data safety | An edit the invited person made to the prompt wins over the founder's later text | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #953 | UX | The founder sees the first reflection's prompt as a template he can only read | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #953 | product scope | Before the free period starts the prompt can be edited in the thread, and the person's own text counts toward the length limit | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #953 | cost | An edit before the start may hold only the two placeholders the template has, each once | Opus 5.5 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #956 | UX | The levels stand side by side from 720 px for two and 960 px for three, and one under the other below that | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
+| 2026-12-21 | #956 | user-facing text | The items of the pricing page's lists have no full stops | Fable 5.2 | accepted by merge (PR #957, 2026-12-21) |
