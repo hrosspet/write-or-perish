@@ -83,8 +83,9 @@ final class ErrandUITests: XCTestCase {
 
     /// Scrolls until the element can be pressed.
     @discardableResult
-    private func reach(_ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    private func reach(_ id: String, orNot: Bool = false, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let it = element(id)
+        if orNot, !it.exists { return it }
         XCTAssertTrue(it.waitForExistence(timeout: 15), "\(id) isn't there", file: file, line: line)
         for _ in 0..<25 {
             let frame = it.frame
@@ -270,12 +271,37 @@ final class ErrandUITests: XCTestCase {
                 return true
             }
         }
-        if setting("LOORE_OPEN") != nil {
-            for fold in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'errand.fold.'")).allElementsBoundByIndex.reversed() {
-                reach(fold.identifier).tap()
-            }
-        }
+        if setting("LOORE_OPEN") != nil { openFolds() }
         pictures("show", most: 12)
+    }
+
+    /// Reading a long entry to its end (`LOORE_ERRAND_ROUTE`, its folds opened): each
+    /// drag moves it up, and it never jumps back.
+    func testReadingToTheEnd() throws {
+        try launch(try XCTUnwrap(setting("LOORE_ERRAND_ROUTE")))
+        let entry = element("thread.focal")
+        XCTAssertTrue(entry.waitForExistence(timeout: 20))
+        sleep(3)
+        openFolds()
+        reach("errand.meaning", orNot: true)
+        var tops = [entry.frame.minY]
+        for _ in 0..<20 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
+                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.3)))
+            usleep(1_000_000)
+            tops.append(entry.frame.minY)
+            if tops.last == tops.dropLast().last || tops.last?.isFinite != true { break }
+        }
+        print("AUDIT tops \(tops.map { $0.isFinite ? String(Int($0)) : "gone" }.joined(separator: " "))")
+        for (before, after) in zip(tops, tops.dropFirst()) where after.isFinite {
+            XCTAssertLessThanOrEqual(after, before + 2, "it jumped back")
+        }
+    }
+
+    private func openFolds() {
+        for fold in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'errand.fold.'")).allElementsBoundByIndex.reversed() {
+            reach(fold.identifier).tap()
+        }
     }
 
     // MARK: Other ways

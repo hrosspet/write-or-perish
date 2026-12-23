@@ -44,6 +44,31 @@ struct ThreadView: View {
     }
 }
 
+/// The entries above, or the replies below, the entry a thread is open at.
+///
+/// A lazy stack guesses the height of the rows it has not drawn from those it has. While
+/// the whole thread was one lazy stack, an entry of many screens made the guess several
+/// times too large (42,000 points for a page of 11,000), and at the entry's end, when the
+/// rows below were drawn and the page shrank, the page jumped back to the entry's
+/// beginning (found 2026-12-23 while reading an errand's result, and in an ordinary long
+/// entry). So the open entry is outside any lazy stack, and only many rows are lazy.
+private struct ThreadRows<Rows: View>: View {
+    /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
+    /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
+    static var mostDrawnAtOnce: Int { 30 }
+
+    let count: Int
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        if count > Self.mostDrawnAtOnce {
+            LazyVStack(alignment: .leading, spacing: 0) { rows() }
+        } else {
+            VStack(alignment: .leading, spacing: 0) { rows() }
+        }
+    }
+}
+
 private struct ThreadContent: View {
     @Bindable var model: ThreadModel
     @Binding var autoGenerate: Bool
@@ -67,17 +92,21 @@ private struct ThreadContent: View {
         } else if let error = model.pageError {
             ScrollView { ErrorLine(text: error).padding(.horizontal, LooreSpacing.gutter) }
         } else if let node = model.node {
+            let children = ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // Not lazy as a whole: see `ThreadRows`.
+                    VStack(alignment: .leading, spacing: 0) {
                         header(node)
-                        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
-                            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
-                                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
-                                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
-                                openNode(ancestor.id)
+                        ThreadRows(count: node.ancestors.count) {
+                            ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
+                                BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
+                                           userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
+                                           deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
+                                    openNode(ancestor.id)
+                                }
+                                .padding(.vertical, 8)
                             }
-                            .padding(.vertical, 8)
                         }
                         HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
                             .id("focal")
@@ -86,15 +115,17 @@ private struct ThreadContent: View {
                             .padding(.top, 8)
                         focalSection(node)
                         HairlineDivider().padding(.vertical, 8)
-                        ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
-                            ChildRowView(row: row) { child in
-                                AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
-                                                   actions: actions(model.target(child), userId: child.userId,
-                                                                    parentUserId: child.parentUserId, nodeType: child.nodeType,
-                                                                    deleted: child.deleted,
-                                                                    isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
-                                    openNode(child.id)
-                                })
+                        ThreadRows(count: children.count) {
+                            ForEach(children) { row in
+                                ChildRowView(row: row) { child in
+                                    AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
+                                                       actions: actions(model.target(child), userId: child.userId,
+                                                                        parentUserId: child.parentUserId, nodeType: child.nodeType,
+                                                                        deleted: child.deleted,
+                                                                        isSystemPrompt: child.systemPrompt.isSystemPrompt)) {
+                                        openNode(child.id)
+                                    })
+                                }
                             }
                         }
                     }

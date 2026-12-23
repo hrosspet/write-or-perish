@@ -1976,4 +1976,8 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
   words, then the rest); `VoiceView` (`VoiceErrandSlot`); cards leave out the heading over an offer; "what an errand
   brought back" among the reasons why a write waits for approval; the server's sentence why replies stay at Chat.
 - The focal card is now an accessibility container (`.contain`): before, its identifier replaced those of its parts.
+- A thread is no longer one lazy stack (`ThreadRows` in `ThreadView.swift`): with an entry of many screens the lazy
+  stack's guess of the page's height was several times too large, and at the entry's end the page jumped back to its
+  beginning. Ordinary long entries had this too. The rows above and the rows below are lazy only when there are more
+  than 30 of them (heuristic). Test: `ErrandUITests/testReadingToTheEnd`.
 - Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandUITests` (README, "UI tests").
