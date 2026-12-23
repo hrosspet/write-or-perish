@@ -5,8 +5,13 @@
 //
 // With AI usage Chat nothing is said about Loore: that it reads and answers
 // is what a person expects (Peter, 2026-12-14). None and Train are said.
-export const ONLY_YOU = 'Only you can read this.';
-export const ONLY_YOU_VOICE = 'Only you can read or hear what you record.';
+//
+// "No other user", not "only you": the server decrypts entries to show them
+// and to send them to AI, and the operator could (legal/privacy.json).
+export const ENTRY_WILL_BE_PRIVATE = 'This entry will be private. No other user can read it.';
+export const REPLY_WILL_BE_PRIVATE = 'This reply will be private. No other user can read it.';
+export const RECORDING_WILL_BE_PRIVATE =
+  'This recording will be private. No other user can hear or read it.';
 export const ENTRY_WILL_BE_PUBLIC = 'This entry will be public.';
 export const REPLY_WILL_BE_PUBLIC = 'This reply will be public.';
 export const AI_NONE = "AI usage is None, so Loore doesn't read it and doesn't answer.";
@@ -16,7 +21,10 @@ export const AI_TRAIN =
   'AI usage is Train, so AI providers and Loore may also use it to train models.';
 
 const audience = (privacy, { reply, voice }) => {
-  if (privacy === 'private') return voice ? ONLY_YOU_VOICE : ONLY_YOU;
+  if (privacy === 'private') {
+    if (voice) return RECORDING_WILL_BE_PRIVATE;
+    return reply ? REPLY_WILL_BE_PRIVATE : ENTRY_WILL_BE_PRIVATE;
+  }
   if (privacy === 'public') return reply ? REPLY_WILL_BE_PUBLIC : ENTRY_WILL_BE_PUBLIC;
   // Circles name their readers elsewhere; not known: nothing.
   return null;

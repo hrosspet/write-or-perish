@@ -31,7 +31,7 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import VoicePage from './VoicePage';
-import { AI_TRAIN, ONLY_YOU_VOICE } from '../utils/whoReads';
+import { AI_TRAIN, RECORDING_WILL_BE_PRIVATE } from '../utils/whoReads';
 
 const renderAt = async (path, user, availability) => {
   mockUserCtx = {
@@ -52,23 +52,23 @@ beforeEach(() => { mockPhase = 'ready'; });
 
 test('a new session: only you, also where new entries start public', async () => {
   await renderAt('/voice', { default_privacy_level: 'public' });
-  expect(line().textContent).toBe(ONLY_YOU_VOICE);
-  expect(ONLY_YOU_VOICE).toBe('Only you can read or hear what you record.');
+  expect(line().textContent).toBe(RECORDING_WILL_BE_PRIVATE);
+  expect(RECORDING_WILL_BE_PRIVATE).toBe('This recording will be private. No other user can hear or read it.');
 });
 
 test("the account's Train is said for a new session", async () => {
   await renderAt('/voice', { default_ai_usage: 'train' });
-  expect(line().textContent).toBe(`${ONLY_YOU_VOICE} ${AI_TRAIN}`);
+  expect(line().textContent).toBe(`${RECORDING_WILL_BE_PRIVATE} ${AI_TRAIN}`);
 });
 
 test("in a continued thread the thread's setting counts, not the account's", async () => {
   await renderAt('/voice?parent=42', {}, { allowed: true, ai_usage: 'train' });
-  expect(line().textContent).toBe(`${ONLY_YOU_VOICE} ${AI_TRAIN}`);
+  expect(line().textContent).toBe(`${RECORDING_WILL_BE_PRIVATE} ${AI_TRAIN}`);
 });
 
 test('a server that does not say it: nothing about AI usage', async () => {
   await renderAt('/voice?parent=42', { default_ai_usage: 'train' }, { allowed: true });
-  expect(line().textContent).toBe(ONLY_YOU_VOICE);
+  expect(line().textContent).toBe(RECORDING_WILL_BE_PRIVATE);
 });
 
 test('not while recording', async () => {

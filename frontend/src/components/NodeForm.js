@@ -87,6 +87,8 @@ const NodeForm = forwardRef(
     // Circles (Peter, 2026-11-24: "they should adhere to the form's
     // selection"); under someone else's it is public (#228).
     const [parentOwnerId, setParentOwnerId] = useState(undefined);
+    // The form's request for the parent failed: it sends what it holds.
+    const [parentFailed, setParentFailed] = useState(false);
     const parentOwned = parentOwnerId !== undefined
       ? !!user && parentOwnerId === user.id
       : !!parentOwnedByViewer;
@@ -257,6 +259,7 @@ const NodeForm = forwardRef(
           .catch((err) => {
             console.error("Error fetching parent node:", err);
             // If we can't fetch parent, keep the defaults
+            setParentFailed(true);
           });
       }
     }, [parentId, editMode, initialPrivacyLevel, initialAiUsage]);
@@ -298,11 +301,11 @@ const NodeForm = forwardRef(
     // The line in place of the hidden controls. A reply says nothing about
     // its privacy until the parent's is known (from the page or the form's
     // request) and nothing about AI usage before that request answered; if
-    // it fails, it claims nothing.
+    // it failed, what the form then sends.
     const readers = hidePowerFeatures && !editMode ? {
       reply: !!parentId,
-      privacy: !parentId || parentPrivacy ? sentPrivacy : null,
-      aiUsage: !parentId || parentOwnerId !== undefined ? aiUsage : null,
+      privacy: !parentId || parentPrivacy || parentFailed ? sentPrivacy : null,
+      aiUsage: !parentId || parentOwnerId !== undefined || parentFailed ? aiUsage : null,
       accountOff,
     } : null;
     const readersId = useId();
