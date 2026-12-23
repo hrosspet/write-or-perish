@@ -42,6 +42,7 @@
 }
 .errand-page p { max-width: 38em; }
 .errand-page .errand-lead { color: var(--text-primary); font-size: 1.08rem; margin-bottom: 0.9rem; }
+.errand-page .errand-remark { margin-bottom: 0.9rem; }
 .errand-page .errand-for {
   font-family: var(--serif);
   font-size: 1.35rem;
