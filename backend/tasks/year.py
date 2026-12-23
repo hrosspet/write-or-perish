@@ -3,7 +3,11 @@ background (utils/year_making; docs/YOUR-YEAR.md).
 
 Only the person starts it (routes/year.py). It ends as a saved year, or as
 a row that says why it stopped, and is never started again by itself: a
-message delivered twice finds the row past "waiting" and does nothing."""
+message delivered twice finds the row past "waiting" and does nothing.
+
+One run for each person at a time. A year deleted while it was made still
+holds the lock until its last request returns; a new one started meanwhile
+waits for that."""
 import logging
 from datetime import datetime
 
@@ -12,6 +16,11 @@ from backend.extensions import db
 from backend.models import User, YearReview
 
 logger = logging.getLogger(__name__)
+
+# How long a run waits before it asks for the lock again. It gives up when
+# the row is no longer "waiting" (year_page.WAITING_FOR), or here.
+LOCK_RETRY_SECONDS = 20
+LOCK_RETRIES = 360      # two hours
 
 
 def _stop(row_id, code):
@@ -91,35 +100,47 @@ def _run(row):
     return "done"
 
 
-@celery.task(name="backend.tasks.year.make_year")
-def make_year(row_id):
+def make(row_id):
+    """The run, or None while another run of this person's holds the
+    lock."""
     from backend.utils import run_locks, soft_limit
     from backend.utils import year_page as yp
     from backend.utils.year_making import YearFailed
+    row = db.session.get(YearReview, row_id)
+    if row is None or row.state != "waiting":
+        return "nothing to do"
+    lock = run_locks.RunLock(
+        yp.RUN_KEY.format(user_id=row.user_id), f"year-{row_id}",
+        yp.RUN_TTL)
+    if not lock.acquire():
+        return None
+    try:
+        with run_locks.heartbeat(lock, yp.RUN_BEAT_EVERY):
+            row.state, row.step = "running", "reading"
+            row.started_at = datetime.utcnow()
+            db.session.commit()
+            return _run(row)
+    except YearFailed as e:
+        _stop(row_id, e.code)
+        logger.info("Year %s stopped: %s", row_id, e.code)
+        return e.code
+    except Exception as e:  # noqa: BLE001 - the page says it stopped
+        from backend.utils.error_privacy import describe_exception
+        _stop(row_id, "stopped")
+        soft_limit.reraise(e)
+        logger.error("Year %s failed: %s", row_id, describe_exception(e))
+        raise
+    finally:
+        lock.release()
+
+
+@celery.task(bind=True, name="backend.tasks.year.make_year",
+             max_retries=LOCK_RETRIES)
+def make_year(self, row_id):
     with flask_app.app_context():
-        row = db.session.get(YearReview, row_id)
-        if row is None or row.state != "waiting":
-            return "nothing to do"
-        lock = run_locks.RunLock(
-            yp.RUN_KEY.format(user_id=row.user_id), f"year-{row_id}",
-            yp.RUN_TTL)
-        if not lock.acquire():
+        done = make(row_id)
+        if done is None and self.request.retries < LOCK_RETRIES:
+            raise self.retry(countdown=LOCK_RETRY_SECONDS)
+        if done is None:
             _stop(row_id, "stopped")
-            return "running elsewhere"
-        try:
-            with run_locks.heartbeat(lock, yp.RUN_BEAT_EVERY):
-                row.state, row.step = "running", "reading"
-                db.session.commit()
-                return _run(row)
-        except YearFailed as e:
-            _stop(row_id, e.code)
-            logger.info("Year %s stopped: %s", row_id, e.code)
-            return e.code
-        except Exception as e:  # noqa: BLE001 - the page says it stopped
-            from backend.utils.error_privacy import describe_exception
-            _stop(row_id, "stopped")
-            soft_limit.reraise(e)
-            logger.error("Year %s failed: %s", row_id, describe_exception(e))
-            raise
-        finally:
-            lock.release()
+        return done or "running elsewhere"

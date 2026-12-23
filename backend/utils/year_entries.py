@@ -3,14 +3,16 @@ A.232; docs/YOUR-YEAR.md): their own entries of one calendar year in their
 own time zone, and only their own words in them.
 
 Read: entries typed or spoken in Loore, their own posts from X, their side
-of imported chats, their imported notes; AI usage Chat or Train.
+of imported chats, their imported notes and Word and PDF documents (what
+comes in through Import is the person's own writing, A.172; other people's
+goes to References); AI usage Chat or Train.
 
 Not read: anything at AI usage None, Loore's replies, the prompts sessions
 start with, deleted entries, tweets a pre-fill brought in after the person
 said no to them, texts Loore drafted for sharing (the public
-node of a share), uploaded Word and PDF documents (often somebody else's,
-and dated by the file), and inside an entry the text it quotes: lines
-beginning with ">" and the {quote:..} / {quote_ext:..} markers.
+node of a share), imported files of which many carry the same day
+(``_export_days``), and inside an entry the text it quotes: lines beginning with
+">" and the {quote:..} / {quote_ext:..} markers.
 
 ``readable`` is the one rendering of an entry's text here. The model reads
 it, and a quote counts only when it stands in it (``locate``), so nobody
@@ -18,18 +20,23 @@ else's words can come back as the person's.
 """
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, extract, func, or_, select
+from sqlalchemy import and_, exists, extract, func, or_, select
 
 from backend.models import Node, NodeContextArtifact, ShareDraft
 from backend.utils.privacy import AI_ALLOWED
 
 # ── Heuristics (named here, flagged in docs/YOUR-YEAR.md) ───────────────
-# Imports whose text is often not the person's own, and whose date is the
-# file's or the upload's.
-NOT_READ_ORIGINS = ("pdf", "docx")
+# Imported files carry the day the file was saved. When this many of them
+# carry the same local day, that day is taken for the day of an export or
+# of a copy, not of the writing, and all files of that day are left out;
+# the page says how many. (Which import a file came with is not stored, so
+# the files of a day are counted across imports.)
+FILE_ORIGINS = ("markdown", "docx", "pdf")
+MANY_FILES_A_DAY = 5
 # A year to look back at: writing from before July, in at least four
 # different months. Less is "part": the page says since when, and offers
 # what there is.
@@ -110,7 +117,6 @@ def may_be_read(user):
         Node.deleted_at.is_(None),
         Node.prompt_key.is_(None),
         Node.ai_usage.in_(AI_ALLOWED),
-        or_(Node.origin.is_(None), Node.origin.notin_(NOT_READ_ORIGINS)),
         ~is_prompt,
         ~Node.id.in_(shared),
         # The tweets a pre-fill brought in, after the person said no.
@@ -118,11 +124,55 @@ def may_be_read(user):
     )
 
 
+def _of_year(query, user, year):
+    start, end = bounds(user, year)
+    return query.filter(Node.created_at >= start, Node.created_at < end)
+
+
+def _export_days(user, year):
+    """The local days of *year* that MANY_FILES_A_DAY imported files or
+    more carry, whatever their AI usage: they tell when files were saved
+    together, not when they were written. A file is counted by its last
+    entry, the one with the source key."""
+    zone = zone_of(user)
+    files = Counter(local(at, zone).date() for (at,) in _of_year(
+        Node.query.filter(
+            Node.user_id == user.id, Node.node_type == "user",
+            Node.deleted_at.is_(None), Node.origin.in_(FILE_ORIGINS),
+            Node.source_key.isnot(None)),
+        user, year).with_entities(Node.created_at))
+    return sorted(d for d, n in files.items() if n >= MANY_FILES_A_DAY)
+
+
+def _on_export_days(user, year):
+    """The clause for the entries of files dated on such a day, or None."""
+    zone = zone_of(user)
+
+    def start_of(day):
+        return datetime(day.year, day.month, day.day, tzinfo=zone
+                        ).astimezone(timezone.utc).replace(tzinfo=None)
+    days = [and_(Node.created_at >= start_of(d),
+                 Node.created_at < start_of(d + timedelta(days=1)))
+            for d in _export_days(user, year)]
+    return and_(Node.origin.in_(FILE_ORIGINS), or_(*days)) if days else None
+
+
 def own_entries(user, year):
     """Query of the year's entries that may be read, unordered."""
-    start, end = bounds(user, year)
-    return may_be_read(user).filter(
-        Node.created_at >= start, Node.created_at < end)
+    query = _of_year(may_be_read(user), user, year)
+    undated = _on_export_days(user, year)
+    return query if undated is None else query.filter(or_(
+        Node.origin.is_(None), ~undated))
+
+
+def files_left_out(user, year):
+    """How many imported files that may be read are left out because of
+    their day."""
+    undated = _on_export_days(user, year)
+    if undated is None:
+        return 0
+    return _of_year(may_be_read(user), user, year).filter(
+        undated, Node.source_key.isnot(None)).count()
 
 
 def span(user, year):
@@ -203,8 +253,9 @@ def locate(words, text):
 
 
 def fingerprint(text):
-    """Tells whether an entry's text is still the one a question was
-    written from (kept in the encrypted year, beside its quotes)."""
+    """Tells whether an entry's text (the whole of it, as ``readable``
+    gives it) is still the one a question was written from (kept in the
+    encrypted year, beside its quotes)."""
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
@@ -221,6 +272,8 @@ class Entry:
     provenance: str = None
     # The content as stored: another one means the entry was edited.
     stored: str = field(default=None, repr=False)
+    # Of the whole text, also when ``text`` is cut (fingerprint).
+    whole: str = field(default=None, repr=False)
     # Of a long year: only the sentences around what this pattern finds.
     around: object = field(default=None, repr=False)
 
@@ -306,15 +359,16 @@ def collect(user, year):
         prefetch([r.content for r in rows.values()])
         for node_id in some:
             row = rows.get(node_id)
-            text = _text_of(row) if row is not None else ""
-            if not text:
+            whole = _text_of(row) if row is not None else ""
+            if not whole:
                 continue
-            text, tokens = _measured(text)
+            text, tokens = _measured(whole)
             out.append(Entry(
                 number=len(out) + 1, node_id=row.id,
                 when=local(row.created_at, zone), text=text,
                 origin=row.origin, provenance=row.provenance,
-                stored=row.content, tokens=tokens))
+                stored=row.content, tokens=tokens,
+                whole=fingerprint(whole)))
     return out
 
 
@@ -331,9 +385,10 @@ def as_they_are_now(user, entries):
     now = {}
     for e in changed:
         row = rows[e.node_id]
-        text, tokens = _measured(_text_of(row))
-        now[e.node_id] = replace(
-            e, text=text, stored=row.content, tokens=tokens)
+        whole = _text_of(row)
+        text, tokens = _measured(whole)
+        now[e.node_id] = replace(e, text=text, stored=row.content,
+                                 tokens=tokens, whole=fingerprint(whole))
     return [e for e in (now.get(e.node_id, e) for e in entries
                         if e.node_id in rows) if e.text]
 
@@ -368,7 +423,7 @@ def line_window(user, now=None):
 
 
 __all__ = [
-    "Entry", "as_they_are_now", "bounds", "collect", "current_year", "fingerprint", "line_window", "local",
-    "locate", "may_be_read", "own_entries", "period_text", "readable",
+    "Entry", "as_they_are_now", "bounds", "collect", "current_year",
+    "files_left_out", "fingerprint", "line_window", "local", "locate", "may_be_read", "own_entries", "period_text", "readable",
     "render_entries", "span", "zone_of",
 ]

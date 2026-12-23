@@ -5,7 +5,7 @@ withheld a moment before. The model is a script; create_app() on sqlite."""
 import json
 import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from flask import g
@@ -232,13 +232,15 @@ def test_a_find_stays_only_when_the_second_reader_keeps_it(
 def test_what_the_second_reader_does_not_answer_for_does_not_stay(
         app, ines, monkeypatch):
     """It checks that a passage says only what stands in its quotes."""
-    row = made(app, ines, monkeypatch, second=verdict(texts=[]))
+    some = [t for t in texts() if t["id"] in ("w2", "n1")]
+    row = made(app, ines, monkeypatch, second=verdict(texts=some))
     page = yp.shown(ines, row)
-    assert parts(page) == [("wanted", "w1"), ("wanted", "w2")]
-    for wish in page["passages"]:
-        assert wish["lead"]["words"]
-        assert (wish["said"], wish["became"], wish["shown"]) == (
-            None, None, [])
+    assert parts(page) == [("wanted", "w1"), ("wanted", "w2"),
+                           ("unnoticed", "n1")]
+    wish = page["passages"][0]
+    assert wish["lead"]["words"] == WISH
+    assert (wish["said"], wish["became"], wish["shown"]) == (
+        None, None, [])
     assert page["question"] == "What do you want in 2027?"
     assert not page["something_gone"]
 
@@ -366,7 +368,7 @@ def test_a_long_year_looks_again_before_every_request(
     """Both readings of the small model: a wish closed after the first
     window is not in the list of the second reading, an entry closed
     after the first reading is in no window of the second."""
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 60)
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 132)
     monkeypatch.setattr(ym, "WINDOW_TOKENS", 70)
     monkeypatch.setattr(ym, "SMALL_AT_ONCE", 1)
     asked = {"wishes": 0, "days": 0}
@@ -434,7 +436,7 @@ def test_code_finds_what_the_small_model_overlooks(app, ines, monkeypatch):
     """A day whose sentence stands in the middle of an entry about
     something else reaches the writer although the small model named
     nothing: the words of the wish stand in it."""
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 100)
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 220)
     entries = ye.collect(ines, 2026)
     day = next(e for e in entries if DAY in e.text)
     word = next(w for w in day.text.split() if len(w) > 5).strip(".,")
@@ -495,7 +497,7 @@ def test_every_request_of_the_making_goes_out_on_the_chat_key(
     model = Script(monkeypatch, draft(), verdict())
     make(app, ines)
     assert model.keys == ["k-chat", "k-chat"]
-    monkeypatch.setattr(ym, "DIRECT_TOKENS", 60)
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 132)
     model = Script(monkeypatch, {"wishes": [
         {"entry": 1, "sentences": [WISH], "about": []}]},
                    {"days": [q(5, DAY)]}, draft(
@@ -720,8 +722,6 @@ def test_the_persons_version_stays_when_the_year_is_made_again(
     radio = [p for p in page["passages"] if p["part"] == "wanted"
              and "radio" in p["lead"]["words"]]
     assert [p["out"] for p in radio] == [True]
-    with pytest.raises(yp.NotLatest):
-        yp.correct(ines, row.id, "n1", own="x")
 
 
 def test_a_correction_made_while_it_was_written_again_wins(
@@ -966,3 +966,354 @@ def test_the_year_can_be_deleted_and_the_entries_stay(
     page = client.delete("/api/year/2026").get_json()
     assert page["review"] is None and YearReview.query.count() == 0
     assert Node.query.count() == before
+
+
+# ── What the review of 23 December found ────────────────────────────────
+
+def only_wish(**about):
+    """A writer's answer with one wish and nothing else."""
+    return draft(unnoticed=[], returning=None, question=None, wanted=[{
+        "wish": q(1, WISH), "became": "open", "shown_by": [],
+        "said": "No later entry mentions it.", **about}])
+
+
+def of_wish(**says):
+    return {"unnoticed": [], "texts": [{"id": "w1", **says}]}
+
+
+def bare(p):
+    return (p["said"], p["became"], p["shown"]) == (None, None, [])
+
+
+@pytest.mark.parametrize("became", ["happened", "changed", "let_go"])
+def test_an_outcome_needs_an_entry_that_shows_it(
+        app, ines, monkeypatch, became):
+    """2: from the writer, and from the second reader."""
+    said = "The key was made in March."
+    row = made(app, ines, monkeypatch, only_wish(became=became, said=said),
+               of_wish(said=said, became=became))
+    assert bare(yp.shown(ines, row)["passages"][0])
+    row = made(app, ines, monkeypatch, only_wish(), of_wish(
+        said="It was made.", became=became))
+    assert bare(yp.shown(ines, row)["passages"][0])
+
+
+def test_open_needs_none(app, ines, monkeypatch):
+    row = made(app, ines, monkeypatch, only_wish(), of_wish(
+        said="No later entry mentions it.", became="open"))
+    p = yp.shown(ines, row)["passages"][0]
+    assert (p["said"], p["became"]) == ("No later entry mentions it.",
+                                        "open")
+
+
+@pytest.mark.parametrize("said, fits", [
+    ("In December you bought a part.", True),
+    ("On 8 December you bought a part.", True),
+    ("On December 8th you bought a part.", True),
+    ("You bought a part, on the 3rd of January you wanted it.", True),
+    ("On 9 December you bought a part.", False),
+    ("In March you bought a part.", False),
+    ("Since May it lies there.", False),
+    ("You may march on.", True),
+    ("V prosinci jsi koupila d\u00edl.", True)])
+def test_a_date_that_is_said_is_the_date_of_a_quote(
+        app, ines, monkeypatch, said, fits):
+    row = made(app, ines, monkeypatch, only_wish(
+        said=said, shown_by=[q(6, "Bought a part for the kitchen radio.")]),
+        of_wish(said=said, became="open"))
+    assert bare(yp.shown(ines, row)["passages"][0]) is not fits
+
+
+@pytest.fixture
+def redis(monkeypatch):
+    from backend.tests import fake_redis
+    return fake_redis.install(monkeypatch)
+
+
+def run_of(user, year=2026, **columns):
+    row = YearReview(user_id=user.id, year=year, **columns)
+    _db.session.add(row)
+    _db.session.commit()
+    return row
+
+
+def hold(redis, user, token):
+    from backend.utils import run_locks
+    lock = run_locks.RunLock(
+        yp.RUN_KEY.format(user_id=user.id), token, yp.RUN_TTL)
+    assert lock.acquire()
+    return lock
+
+
+def test_a_run_that_waited_long_goes_on(app, ines, client, redis):
+    """3: its age counts from the work, and its lock says it lives."""
+    pressed = datetime.utcnow() - timedelta(minutes=100)
+    row = run_of(ines, state="running", step="reading", created_at=pressed,
+                 started_at=datetime.utcnow())
+    hold(redis, ines, f"year-{row.id}")
+    page = client.get("/api/year/2026").get_json()
+    assert page["run"]["state"] == "running"
+    redis.advance(yp.RUN_TTL + 1)      # the worker died: no beat
+    page = client.get("/api/year/2026").get_json()
+    assert page["run"]["state"] == "failed"
+
+
+def test_without_redis_the_age_counts_from_the_start(app, ines, client):
+    now = datetime.utcnow()
+    row = run_of(ines, state="running", started_at=now,
+                 created_at=now - timedelta(minutes=100))
+    assert client.get("/api/year/2026").get_json()["run"][
+        "state"] == "running"
+    row.started_at = now - timedelta(minutes=100)
+    _db.session.commit()
+    assert client.get("/api/year/2026").get_json()["run"][
+        "state"] == "failed"
+
+
+def test_an_older_session_gets_the_newest_year(app, ines, monkeypatch):
+    """4: with what the person corrected and took out in it."""
+    root = yp.make_session(made(app, ines, monkeypatch), ines,
+                           "text").parent
+    second = made(app, ines, monkeypatch)
+    yp.correct(ines, second.id, "n1", out=True)
+    yp.correct(ines, second.id, "w1", own="I have the key since May.")
+    note = yp.session_note(ines, root)
+    assert DAY not in note.text and "it ran before you came" not in note.text
+    assert "I have the key since May." in note.text
+    assert "No key yet." not in note.text
+    assert note.row.id == second.id
+
+
+def test_what_was_taken_out_stays_out_of_the_other_parts(
+        app, ines, monkeypatch):
+    """5: the same quote as what showed a wish, or as a time."""
+    row = made(app, ines, monkeypatch)
+    yp.correct(ines, row.id, "n1", out=True)
+    said = "On 10 October it ran before you came."
+    again = made(app, ines, monkeypatch, only_wish(
+        became="happened", said=said, shown_by=[q(5, DAY)]),
+        of_wish(said=said, became="happened"))
+    page = yp.shown(ines, again)
+    wish = page["passages"][0]
+    assert wish["lead"]["words"] == WISH and bare(wish)
+    assert [p["id"] for p in page["passages"] if not p["out"]] == ["w1"]
+
+
+def test_an_empty_second_reading_saves_nothing(app, ines, monkeypatch):
+    """6a: the only find is refused: the good version before stays."""
+    good = made(app, ines, monkeypatch)
+    Script(monkeypatch, draft(wanted=[], returning=None),
+           verdict(unnoticed=[{"id": "n1", "keep": False}]))
+    row = make(app, ines)
+    assert (row.state, row.error) == ("failed", "nothing_found")
+    assert yp.latest_done(ines.id, 2026).id == good.id
+
+
+@pytest.mark.parametrize("unread", [
+    {"result": "ok"}, {"texts": []}, {"texts": {"a": 1}},
+    {"texts": [{"id": "w1", "said": "No key yet."}]},
+    {"texts": [{"id": ["w1"]}, {"id": {}}]}])
+def test_an_unread_second_reading_is_asked_for_again(
+        app, ines, monkeypatch, unread):
+    """6b: once; then the run ends and nothing is saved."""
+    good = made(app, ines, monkeypatch)
+    model = Script(monkeypatch, draft(), unread, verdict())
+    assert make(app, ines).state == "done"
+    assert len(model.requests) == 3
+    newest = yp.latest_done(ines.id, 2026).id
+    assert newest != good.id
+    Script(monkeypatch, draft(), unread, unread)
+    row = make(app, ines)
+    assert (row.state, row.error) == ("failed", "no_answer")
+    assert yp.latest_done(ines.id, 2026).id == newest
+
+
+def test_a_writers_answer_of_another_shape_is_asked_for_again(
+        app, ines, monkeypatch):
+    model = Script(monkeypatch, {"result": "ok"}, draft(), verdict())
+    assert make(app, ines).state == "done" and len(model.requests) == 3
+
+
+def test_a_new_run_waits_for_the_one_before(app, ines, redis, monkeypatch):
+    """7a: a year deleted while it is made still holds the lock."""
+    from backend.tasks import year as task
+    old = hold(redis, ines, "year-999")
+    row = run_of(ines, state="waiting")
+    assert task.make(row.id) is None        # asked again in a while
+    assert fresh(row).state == "waiting"
+    old.release()
+    Script(monkeypatch, draft(), verdict())
+    assert task.make(row.id) == "done"
+    assert fresh(row).state == "done" and fresh(row).started_at
+    assert task.make(row.id) == "nothing to do"
+
+
+def test_another_year_that_is_being_made_is_named(
+        app, ines, client, queue):
+    """7b."""
+    for month in range(1, 8):
+        entry(ines, f"2025-0{month}-03T10:00", "A day of that year.")
+    assert client.post("/api/year/2025/start").status_code == 202
+    answer = client.post("/api/year/2026/start")
+    assert answer.status_code == 409 and len(queue) == 1
+    assert "2025" in answer.get_json()["error"]
+
+
+def files(user, days, origin="markdown"):
+    out = []
+    for i, day in enumerate(days):
+        out.append(entry(user, f"{day}T10:{i:02d}", f"# Note {i}\n\nI want "
+                         f"to learn to weld, number {i}.", origin=origin,
+                         source_key=f"{origin}-{day}-{i}",
+                         provenance="archive_upload"))
+    return out
+
+
+@pytest.mark.parametrize("origin", ["markdown", "docx", "pdf"])
+def test_imported_documents_are_read(app, ines, client, origin):
+    """8: what comes in through Import is the person's own."""
+    nodes = files(ines, [f"2026-0{m}-11" for m in range(1, 9)], origin)
+    assert {n.id for n in nodes} <= {
+        e.node_id for e in ye.collect(ines, 2026)}
+    assert client.get("/api/year/2026").get_json()["files_left_out"] == 0
+
+
+def test_the_day_of_an_export_is_not_a_day_of_writing(app, ines, client):
+    """8: many files with one day are left out, and the page says so."""
+    nodes = files(ines, ["2026-12-20"] * 9)
+    nodes[0].ai_usage = "none"
+    typed = entry(ines, "2026-12-20T18:00", "Written that evening, here.")
+    few = files(ines, ["2026-11-02"] * (ye.MANY_FILES_A_DAY - 1), "docx")
+    # A document of many chapters is one file.
+    chapters = [entry(ines, f"2026-09-14T10:00:{i:02d}", f"Chapter {i}.",
+                      origin="docx", split_item="one",
+                      source_key="d" if i == 11 else None)
+                for i in range(12)]
+    read = {e.node_id for e in ye.collect(ines, 2026)}
+    assert not read & {n.id for n in nodes}
+    assert read >= {n.id for n in [typed, *few, *chapters]}
+    page = client.get("/api/year/2026").get_json()
+    assert page["files_left_out"] == 8      # one is at None and not named
+    assert ye.span(ines, 2026)["since"].month == 1
+
+
+def test_nothing_but_an_export_is_no_year(app, client, ines):
+    Node.query.delete()
+    _db.session.commit()
+    files(ines, ["2026-12-20"] * 12)
+    page = client.get("/api/year/2026").get_json()
+    assert (page["kind"], page["files_left_out"]) == ("nothing", 12)
+
+
+def test_what_is_read_whole_is_counted_as_the_model_counts(
+        app, ines, monkeypatch):
+    """9: by the tokenizer of the chat model, tweets heavier."""
+    from backend.utils.tokens import TOKENS_PER_UNIT_PRIOR as prior
+    making = ym.Making(ines, 2026)
+    e = _entry(1, "x")
+    e.tokens = 1000
+    assert making.size(e) == int(1000 * prior["threads"]["claude_new"])
+    assert making.size(replace(e, origin="twitter")) == int(
+        1000 * prior["tweets"]["claude_new"])
+    making.chat = "gpt-6.2-astra"
+    assert making.size(e) == int(1000 * prior["threads"]["o200k"])
+    # A year over the line by that count, under it by Loore's estimate.
+    units = sum(e.tokens for e in ye.collect(ines, 2026))
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", units + 1)
+    model = Script(monkeypatch, {"wishes": []}, draft(), verdict())
+    make(app, ines)
+    assert model.models[0] == "claude-haiku-5.5"
+
+
+@pytest.mark.parametrize("model_id", ["claude-opus-5.5"])
+def test_the_longest_year_read_whole_stays_within_its_cost(app, model_id):
+    """9: the writer and the second reader, 7,000 tokens written each."""
+    m = app.config["SUPPORTED_MODELS"][model_id]
+    read = ym.DIRECT_TOKENS * m["input_price_per_mtok"] * (
+        1.25 + m["cache_read_multiplier"])
+    assert (read + 14_000 * m["output_price_per_mtok"]) / 1e6 < 1
+
+
+def test_a_question_about_a_very_long_entry_is_shown(
+        app, ines, monkeypatch):
+    monkeypatch.setattr(ye, "MAX_ENTRY_TOKENS", 200)
+    node_with(DAY).set_content(DAY + " word" * 2000)
+    _db.session.commit()
+    row = made(app, ines, monkeypatch)
+    assert yp.shown(ines, row)["question"] == "What shall the caf\u00e9 be?"
+    # Also a change behind the part that was read is a change.
+    node_with(DAY).set_content(DAY + " word" * 2000 + " no")
+    _db.session.commit()
+    assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
+
+
+def test_a_long_dash_becomes_a_comma():
+    assert ym._said("It ran \u2014 without you.") == "It ran, without you."
+    assert ym._said("It ran\u2014alone \u2013 once.") == "It ran, alone, once."
+
+
+def test_the_model_is_called_chosen_only_when_it_was(app, ines, client):
+    assert client.get("/api/year/2026").get_json()["model_chosen"] is True
+    ines.preferred_model = None
+    _db.session.commit()
+    page = client.get("/api/year/2026").get_json()
+    assert page["model"] and page["model_chosen"] is False
+
+
+def test_the_message_of_a_failed_making_can_be_closed(
+        app, ines, client, monkeypatch):
+    good = made(app, ines, monkeypatch)
+    run_of(ines, state="failed", error="capped")
+    assert client.get("/api/year/2026").get_json()["run"]["message"]
+    page = client.delete("/api/year/2026/failed").get_json()
+    assert page["run"] is None and page["review"]["id"] == good.id
+    assert client.get("/api/year/2026").get_json()["run"] is None
+
+
+def test_wishes_of_the_whole_year_go_into_the_second_reading(
+        app, ines, monkeypatch):
+    monkeypatch.setattr(ym, "DIRECT_TOKENS", 220)
+    monkeypatch.setattr(ym, "MAX_WISHES", 8)
+    many = [entry(ines, f"2026-{m:02d}-{d:02d}T10:00",
+                  f"I want thing{m:02d}x{d:02d} this year.")
+            for m in range(1, 13) for d in (11, 21)]
+    numbers = {e.node_id: e.number for e in ye.collect(ines, 2026)}
+    model = Script(monkeypatch, {"wishes": [
+        {"entry": numbers[n.id], "sentences": [n.get_content()],
+         "about": []} for n in many]}, {"days": []}, draft(), verdict())
+    make(app, ines)
+    named = {int(m) for m in re.findall(
+        r"thing(\d+)x", model.requests[1].split("</entries>")[1])}
+    assert 1 in named and max(named) >= 10
+
+
+def test_a_correction_goes_on_into_a_newer_version(
+        app, ines, client, monkeypatch):
+    """1: written under a version while the next one was being made."""
+    old = made(app, ines, monkeypatch)
+    new = made(app, ines, monkeypatch, draft(wanted=[
+        {"wish": q(1, "I repair the kitchen radio."), "became": "open",
+         "said": "In December you bought a part.",
+         "shown_by": [q(6, "Bought a part for the kitchen radio.")]},
+        {"wish": q(1, WISH), "became": "open", "said": "No key yet.",
+         "shown_by": []}]), verdict(texts=texts(
+             w1=SAID["w2"], w2=SAID["w1"])))
+
+    def newest():
+        return {p["lead"]["words"]: p for p in yp.shown(
+            ines, fresh(new))["passages"] if p["part"] == "wanted"}
+    ids = {p["id"]: w for w, p in newest().items()}
+    answer = client.put(f"/api/year/reviews/{old.id}/passages/w1",
+                        json={"own": "I have the key since May."})
+    assert answer.status_code == 200
+    review = answer.get_json()["review"]
+    assert (review["id"], review["latest"]) == (old.id, False)
+    now = newest()
+    assert now[WISH]["own"] == "I have the key since May."
+    assert now["I repair the kitchen radio."]["own"] is None
+    assert {p["id"]: w for w, p in now.items()} == ids
+    client.put(f"/api/year/reviews/{old.id}/passages/w1", json={"own": ""})
+    assert newest()[WISH]["own"] is None
+    client.put(f"/api/year/reviews/{old.id}/passages/n1", json={"out": True})
+    assert [p["out"] for p in yp.shown(ines, fresh(new))["passages"]
+            if p["part"] == "unnoticed"] == [True]

@@ -2205,7 +2205,8 @@ class YearReview(db.Model):
     # X API, among others.
     unlicensed_input = db.Column(db.String(16), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
-                           nullable=False)
+                           nullable=False)     # the press
+    started_at = db.Column(db.DateTime, nullable=True)    # the work
     finished_at = db.Column(db.DateTime, nullable=True)
     # The root of the session started from this year, or NULL. No foreign
     # key: the thread can be deleted without the year.

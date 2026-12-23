@@ -55,19 +55,27 @@ const Quote = ({ quote, wish = false }) => (
 );
 
 /** "That's not how it was": the person writes how it was, or takes the
- * passage out. */
-function Answer({ passage, onChange }) {
+ * passage out. While a field is open the page keeps the version it stands
+ * in (*edit.onWriting*), so what they write stays under what it is about. */
+function Answer({ passage, edit }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const field = useRef(null);
 
+  const { onWriting } = edit;
+  useEffect(() => {
+    if (!open) return undefined;
+    onWriting(1);
+    return () => onWriting(-1);
+  }, [open, onWriting]);
+
   const change = async (body) => {
     setBusy(true);
     setProblem('');
     try {
-      await onChange(passage.id, body);
+      await edit.onChange(passage.id, body);
       setOpen(false);
     } catch (err) {
       setProblem(errorText(err));
@@ -106,6 +114,11 @@ function Answer({ passage, onChange }) {
         </button>
         <button type="button" className="year-link" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
       </div>
+      {edit.newer && (
+        <p className="year-small" role="status">
+          A new version of your year is there. It is shown once you have saved this or closed it.
+        </p>
+      )}
       {problem && <p role="alert">{problem}</p>}
     </div>
   );
@@ -129,9 +142,9 @@ function Said({ passage }) {
   );
 }
 
-function Passage({ passage, onChange }) {
-  const answer = onChange && (passage.said || passage.own)
-    ? <Answer passage={passage} onChange={onChange} /> : null;
+function Passage({ passage, edit }) {
+  const answer = edit && (passage.said || passage.own || passage.lead)
+    ? <Answer passage={passage} edit={edit} /> : null;
   if (passage.part === 'unnoticed') {
     return (
       <article className="year-passage">
@@ -187,12 +200,17 @@ function Running({ run }) {
   );
 }
 
+/** Imported files that are not read, and why; '' when there are none. */
+const filesLeftOut = ({ files_left_out: files }) => (files
+  ? `Loore does not read ${files} of your imported files: too many carry the same day, so it is the day of the export and not the day you wrote them.`
+  : '');
+
 function Start({ page, onStart, busy }) {
   if (page.kind === 'nothing') {
     return (
       <p className="year-lead">
-        There is not enough of your writing from {page.year} here to look back on. Once there is
-        more, this page can do it.
+        There is not enough of your writing from {page.year} here to look back
+        on. {filesLeftOut(page)} Once there is more, this page can do it.
       </p>
     );
   }
@@ -213,12 +231,15 @@ function Start({ page, onStart, busy }) {
         </p>
       )}
       <p className="year-lead">
-        Loore reads what you wrote and said in {page.year}, your imported posts and notes among it,
-        and shows you in your own words what you wanted, what came of it and what kept coming back.
-        It does not read entries whose AI usage is None, or what others wrote.
+        Loore reads what you wrote and said in {page.year}, your imported posts, notes and
+        documents among it, and shows you in your own words what you wanted, what came of it and
+        what kept coming back. It does not read entries whose AI usage is None, or what others
+        wrote. {filesLeftOut(page)}
       </p>
       <p className="year-lead year-small">
-        {page.model ? `${page.model}, the model you chose, does it.` : 'The model you chose does it.'}{' '}
+        {page.model
+          ? `${page.model}, the model ${page.model_chosen ? 'you chose' : 'Loore answers you with'}, does it.`
+          : 'The model Loore answers you with does it.'}{' '}
         Through a long year a smaller model of the same provider goes first. It takes a few minutes
         and counts toward your usage. What it writes is private, and you can correct it or take it
         out.
@@ -313,8 +334,8 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
       </p>
       {review.in_part && (
         <p className="year-small">
-          Your year is long. A smaller model went through all of it, and the model you chose read
-          only what touches what you wanted, so something can be missing here.
+          Your year is long. A smaller model went through all of it, and the model Loore answers you
+          with read only what touches what you wanted, so something can be missing here.
         </p>
       )}
       {review.left_out && (
@@ -328,7 +349,8 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
           <summary>Look back again</summary>
           <p className="year-small">
             Loore reads the year once more and writes a new version. What you corrected stays as you
-            wrote it, and what you took out stays out. It counts toward your usage again.
+            wrote it, and what you took out stays out. It counts toward your usage
+            again. {filesLeftOut(page)}
           </p>
           <div className="year-buttons">
             <button type="button" className="year-button" disabled={busy} onClick={onStart}>Look back again</button>
@@ -368,8 +390,8 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
   );
 }
 
-function Review({ page, review, onChange }) {
-  const change = review.latest ? onChange : null;
+function Review({ page, review, edit }) {
+  const change = review.latest ? edit : null;
   const stays = review.passages.filter((p) => !p.out);
   const out = review.passages.filter((p) => p.out);
   return (
@@ -392,7 +414,7 @@ function Review({ page, review, onChange }) {
         return (
           <section className="year-part" key={key}>
             <h2>{title}</h2>
-            {passages.map((p) => <Passage key={p.id} passage={p} onChange={change} />)}
+            {passages.map((p) => <Passage key={`${review.id} ${p.id}`} passage={p} edit={change} />)}
           </section>
         );
       })}
@@ -403,7 +425,7 @@ function Review({ page, review, onChange }) {
             {out.map((p) => (
               <li key={p.id}>
                 {p.name || (p.lead && p.lead.words) || p.own || 'A passage whose entry is gone'}{' '}
-                <button type="button" className="year-link" onClick={() => change(p.id, { out: false }).catch(() => {})}>
+                <button type="button" className="year-link" onClick={() => change.onChange(p.id, { out: false }).catch(() => {})}>
                   Put it back
                 </button>
               </li>
@@ -442,12 +464,22 @@ export default function YearPage() {
   // Only the newest request's answer is shown: one asked for before a
   // press may arrive after it.
   const asked = useRef(0);
+  // How many fields are open in which they write how it was. Until the
+  // last is closed the version they belong to stays, and ``newer`` says
+  // that another one is there.
+  const [writing, setWriting] = useState(0);
+  const open = useRef(0);
+  const onWriting = useCallback((n) => {
+    open.current += n;
+    setWriting(open.current);
+  }, []);
 
   const load = useCallback(() => {
     const mine = ++asked.current;
     return api.get(`/year/${year}`, version ? { params: { version } } : undefined).then((res) => {
       if (mine !== asked.current) return;
-      setPage(res.data);
+      setPage((p) => (open.current && p && p.review && res.data.review && p.review.id !== res.data.review.id
+        ? { ...res.data, review: p.review, newer: true } : res.data));
       setOffline(false);
     }).catch((err) => {
       if (mine !== asked.current) return;
@@ -474,6 +506,8 @@ export default function YearPage() {
     const timer = setInterval(load, POLL_MS);
     return () => clearInterval(timer);
   }, [running, offline, load]);
+  const newer = !!page && !!page.newer;
+  useEffect(() => { if (newer && !writing) load(); }, [newer, writing, load]);
   // An entry may have been deleted or closed in another tab meanwhile.
   useEffect(() => {
     const again = () => { if (document.visibilityState === 'visible') load(); };
@@ -501,8 +535,11 @@ export default function YearPage() {
     `/year/reviews/${page.review.id}/passages/${id}`, body,
   ).then((res) => {
     asked.current += 1;
-    setPage((p) => ({ ...p, review: res.data.review }));
+    // Saved in the version it was written under, and carried into a newer.
+    const { latest, ...review } = res.data.review;
+    setPage((p) => ({ ...p, review: { ...review, latest: true }, newer: !latest }));
   });
+  const onClose = () => act(() => api.delete(`/year/${year}/failed`));
 
   if (missing || !/^\d{4}$/.test(year) || (user && !user.year_v1_enabled)) {
     return <Navigate to="/" replace />;
@@ -519,11 +556,16 @@ export default function YearPage() {
       {page && (
         <>
           {running && <Running run={run} />}
-          {run && run.state === 'failed' && <p className="year-failed" role="alert">{run.message}</p>}
+          {run && run.state === 'failed' && (
+            <p className="year-failed" role="alert">
+              {run.message}{' '}
+              <button type="button" className="year-link" disabled={busy} onClick={onClose}>Close</button>
+            </p>
+          )}
           {!review && !running && <Start page={page} onStart={onStart} busy={busy} />}
           {review && (
             <>
-              <Review page={page} review={review} onChange={onChange} />
+              <Review page={page} review={review} edit={{ onChange, onWriting, newer }} />
               {review.latest && <Question review={review} canVoice={page.can_voice} aiOff={page.ai_off} />}
               {review.latest && review.passages.length > 0 && (
                 <section className="year-after"><OneSentence review={review} year={page.year} /></section>

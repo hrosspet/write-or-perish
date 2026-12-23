@@ -18,19 +18,48 @@ const COLOURS = {
   light: { ground: "#f5efe4", words: "#1f1c17", year: "#a87547" },
 };
 
-/** *text* in lines no wider than *width* by *measure*. */
-export function linesOf(text, width, measure) {
+// Chinese and Japanese stand without spaces and break between any two
+// signs, but no line begins with a closing mark.
+const SIGN = "[\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef\\u{20000}-\\u{3ffff}]";
+const CLOSING = "[\\u3001\\u3002\\u300d\\u300f\\u3011\\u30fc\\uff01\\uff09\\uff0c\\uff0e\\uff1a\\uff1b\\uff1f]";
+const PIECE = new RegExp(`${SIGN}${CLOSING}*|[^]`, "gu");
+const WITH_SIGNS = new RegExp(SIGN, "u");
+
+/** A word in the pieces between which a line may break. */
+function piecesOf(word) {
+  if (!WITH_SIGNS.test(word)) return [word];
+  const pieces = [];
+  let plain = "";
+  (word.match(PIECE) || []).forEach((piece) => {
+    if (WITH_SIGNS.test(piece)) {
+      if (plain) pieces.push(plain);
+      plain = "";
+      pieces.push(piece);
+    } else {
+      plain += piece;
+    }
+  });
+  return plain ? [...pieces, plain] : pieces;
+}
+
+/** *text* in lines no wider than *width* by *measure*. *anywhere*: a word
+ * that is wider than a line by itself is broken inside. */
+export function linesOf(text, width, measure, anywhere = false) {
   const lines = [];
   text.trim().split(/\n+/).forEach((paragraph) => {
     let line = "";
-    paragraph.split(/\s+/).forEach((word) => {
-      const longer = line ? `${line} ${word}` : word;
+    const add = (piece, space) => {
+      const longer = line && space ? `${line} ${piece}` : line + piece;
       if (line && measure(longer) > width) {
         lines.push(line);
-        line = word;
+        line = piece;
       } else {
         line = longer;
       }
+    };
+    paragraph.split(/\s+/).forEach((word) => {
+      const broken = anywhere && measure(word) > width;
+      (broken ? Array.from(word) : piecesOf(word)).forEach((piece, i) => add(piece, i === 0));
     });
     if (line) lines.push(line);
   });
@@ -49,6 +78,7 @@ function fit(ctx, text) {
     if (lines.length * size * LINE <= HEIGHT - 4 * MARGIN
         && Math.max(...lines.map(measure)) <= width) break;
   }
+  if (size < 40) lines = linesOf(text, width, measure, true);
   return { size: Math.max(size, 40), lines };
 }
 

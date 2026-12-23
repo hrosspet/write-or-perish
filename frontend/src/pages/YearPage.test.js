@@ -104,7 +104,68 @@ test('says that something is gone, and why', async () => {
     review: review({ something_gone: true, passages: [passage({ said: null, became: null, whole: false })] }),
   }));
   expect(screen.getByText(/deleted, changed or set to AI usage None/)).toBeInTheDocument();
-  expect(screen.queryByText("That's not how it was")).toBeNull();
+});
+
+test('a wish that stands alone can be corrected and taken out too', async () => {
+  await open(page({ review: review({ passages: [passage({ said: null, became: null })] }) }));
+  fireEvent.click(screen.getByText("That's not how it was"));
+  expect(screen.getByText('Take this out')).toBeEnabled();
+});
+
+test('what is being written stays under its passage when a new version arrives', async () => {
+  jest.useFakeTimers();
+  try {
+    const other = passage({ lead: { ...WISH, words: 'I call my mother on Sundays.' } });
+    await open(page({ run: { state: 'running', step: 'checking' }, review: review({ passages: [passage()] }) }));
+    fireEvent.click(screen.getByText("That's not how it was"));
+    fireEvent.change(screen.getByLabelText('How was it?'), { target: { value: 'I have it since May.' } });
+    // The next version: its w1 is about something else.
+    const newest = review({ id: 8, passages: [other, passage({ id: 'w2' })] });
+    api.get.mockResolvedValue({ data: page({ review: newest }) });
+    await act(async () => { jest.advanceTimersByTime(4100); });
+    expect(screen.getByLabelText('How was it?')).toHaveValue('I have it since May.');
+    expect(screen.getByText(WISH.words)).toBeInTheDocument();
+    expect(screen.queryByText('I call my mother on Sundays.')).toBeNull();
+    expect(screen.getByText(/A new version of your year is there/)).toBeInTheDocument();
+    // Saved where it was written; then the new version is shown.
+    api.put.mockResolvedValue({ data: { review: review({ latest: false, passages: [passage({ own: 'I have it since May.' })] }) } });
+    api.get.mockResolvedValue({ data: page({ review: { ...newest, passages: [other, passage({ id: 'w2', own: 'I have it since May.' })] } }) });
+    await act(async () => { fireEvent.click(screen.getByText('Save')); });
+    expect(api.put).toHaveBeenCalledWith('/year/reviews/7/passages/w1', { own: 'I have it since May.' });
+    expect(screen.getByText('I call my mother on Sundays.')).toBeInTheDocument();
+    expect(screen.getByText('I have it since May.')).toBeInTheDocument();
+    expect(screen.queryByText(/This is an earlier version/)).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('says how many imported files are left out, before the start and when it is not enough', async () => {
+  await open(page({ files_left_out: 12 }));
+  expect(screen.getByText(/does not read 12 of your imported files: too many carry the same day/)).toBeInTheDocument();
+});
+
+test('with nothing but an export the page says why it is not enough', async () => {
+  await open(page({ kind: 'nothing', since: null, files_left_out: 12 }));
+  expect(screen.getByText(/not enough of your writing.*does not read 12 of your imported files.*Once there is more/)).toBeInTheDocument();
+});
+
+test('only a model the person chose is called chosen', async () => {
+  await open(page({ model_chosen: true }));
+  expect(screen.getByText(/Claude Opus 5.5, the model you chose, does it/)).toBeInTheDocument();
+});
+
+test('a model they never chose is not', async () => {
+  await open(page({ model_chosen: false }));
+  expect(screen.getByText(/Claude Opus 5.5, the model Loore answers you with, does it/)).toBeInTheDocument();
+});
+
+test('the message of a failed making goes when it is closed', async () => {
+  await open(page({ run: { state: 'failed', message: 'The model did not answer.' }, review: review() }));
+  api.delete.mockResolvedValue({ data: page({ review: review() }) });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close' })); });
+  expect(api.delete).toHaveBeenCalledWith('/year/2026/failed');
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('the person writes how it was, and their words stand there', async () => {
@@ -191,6 +252,18 @@ test('a sentence is set in lines that fit', () => {
   expect(linesOf('one two three four', 9, measure)).toEqual(['one two', 'three', 'four']);
   expect(linesOf('one\ntwo', 9, measure)).toEqual(['one', 'two']);
   expect(dayOf('2026-10-10')).toBe('10 October');
+});
+
+test('a sentence without spaces is set in lines too', () => {
+  const measure = (s) => Array.from(s).length;
+  const words = '今年は毎週日曜日に母に電話して、庭の仕事も手伝いたいと思っている。';
+  const lines = linesOf(words, 9, measure);
+  expect(lines.join('')).toBe(words);
+  expect(Math.max(...lines.map(measure))).toBeLessThanOrEqual(9);
+  expect(lines.some((line) => /^[、。]/.test(line))).toBe(false);
+  expect(linesOf('2026年 is 今年', 6, measure)).toEqual(['2026年', 'is 今年']);
+  expect(linesOf('a veryverylong word', 6, measure)).toEqual(['a', 'veryverylong', 'word']);
+  expect(linesOf('a veryverylong word', 6, measure, true)).toEqual(['a very', 'verylo', 'ng', 'word']);
 });
 
 test('a sentence is chosen, changed, and another one chosen', () => {

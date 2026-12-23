@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 
 year_bp = Blueprint("year", __name__)
 
-OLDER_VERSION = ("This is not the newest version of your year. Open the "
-                 "newest one to change it.")
+OTHER_YEAR = ("Loore is making your look back on {year} right now, and makes "
+              "one at a time. Start this one when that one is done.")
 
 
 def _on(view):
@@ -75,18 +75,23 @@ def _page(year, version=None):
         if row is None:
             return None
     span = ye.span(current_user, year)
-    model = None
+    model, chosen = None, False
     try:
+        model_id = models_for(current_user)[0]
         model = current_app.config["SUPPORTED_MODELS"][
-            models_for(current_user)[0]].get("display_name")
+            model_id].get("display_name")
+        chosen = current_user.preferred_model == model_id
     except YearFailed:
         pass
     return {
         "year": year,
         "kind": span["kind"],
         "since": span["since"].isoformat() if span["since"] else None,
+        # Imported files not read because many carry the same day.
+        "files_left_out": ye.files_left_out(current_user, year),
         "ai_off": not account_allows_ai(current_user),
         "model": model,
+        "model_chosen": chosen,
         "can_voice": bool(current_user.has_voice_mode),
         "run": _run_json(run),
         "review": _review_json(row, row is done[-1]) if row else None,
@@ -115,7 +120,8 @@ def get_year(year):
 @_on
 def start(year):
     """Make the year (again). One run at a time: a second press answers
-    with the run that goes on."""
+    with the run that goes on, a press for another year with a sentence
+    that says which one is being made."""
     from backend.utils.privacy import account_allows_ai
     from backend.utils.spend import spend_cap_response, user_is_capped
     from backend.utils.subscriptions import refuse_billed_call
@@ -142,7 +148,11 @@ def start(year):
             YearReview.user_id == current_user.id,
             YearReview.state.in_(("waiting", "running"))).all():
         if yp.under_way(yp.settle(running)):
+            other = running.year
             db.session.rollback()
+            if other != year:
+                return jsonify({"error": OTHER_YEAR.format(year=other),
+                                "code": "other_year"}), 409
             return jsonify(_page(year)), 202
     row = YearReview(user_id=current_user.id, year=year, state="waiting")
     db.session.add(row)
@@ -170,12 +180,23 @@ def delete(year):
     return jsonify(_page(year)), 200
 
 
+@year_bp.route("/<int:year>/failed", methods=["DELETE"])
+@_on
+def close_message(year):
+    """The person has read why a making stopped: the message goes."""
+    YearReview.query.filter_by(user_id=current_user.id, year=year,
+                               state="failed").delete()
+    db.session.commit()
+    return jsonify(_page(year)), 200
+
+
 @year_bp.route("/reviews/<int:row_id>/passages/<passage_id>",
                methods=["PUT"])
 @_on
 def correct(row_id, passage_id):
     """Body: {"own": the person's version, "" for Loore's words back} or
-    {"out": true | false}."""
+    {"out": true | false}. The answer is the version it was written under;
+    a newer one has the correction too (year_page.correct)."""
     data = request.get_json(silent=True) or {}
     changes = {}
     if "own" in data:
@@ -190,15 +211,12 @@ def correct(row_id, passage_id):
         changes["out"] = data["out"] is True
     if not changes:
         return jsonify({"error": "Nothing to change"}), 400
-    try:
-        row = yp.correct(current_user, row_id, passage_id, **changes)
-    except yp.NotLatest:
-        db.session.rollback()
-        return jsonify({"error": OLDER_VERSION, "code": "older"}), 409
+    row = yp.correct(current_user, row_id, passage_id, **changes)
     if row is None:
         db.session.rollback()
         return jsonify({"error": "Not found"}), 404
-    return jsonify({"review": _review_json(row, True)}), 200
+    latest = yp.latest_done(current_user.id, row.year).id == row.id
+    return jsonify({"review": _review_json(row, latest)}), 200
 
 
 @year_bp.route("/reviews/<int:row_id>/session", methods=["POST"])

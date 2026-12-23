@@ -48,7 +48,7 @@ FAILURES = {
               "Nothing was saved.",
     "no_access": "Loore's replies are paused for your account, so it did "
                  "not read your year.",
-    "no_model": "The model you chose for Loore is not available right now. "
+    "no_model": "The model Loore answers you with is not available right now. "
                 "Loore does not take another one in its place. Try again "
                 "later, or choose a model in Account.",
     "model": "The model did not answer. Nothing was saved. Try again in a "
@@ -99,22 +99,25 @@ def under_way(row):
 
 
 def settle(row, now=None):
-    """Mark a run that is over without having said so as stopped. Its
-    lock in Redis says whether it lives; without Redis, its age."""
+    """Mark a run that is over without having said so as stopped. While it
+    waits, its age since the press says so. Once it runs, its lock in
+    Redis does (it holds it from its first moment, and beats); without
+    Redis, its age since it began, which may be long after the press."""
     from backend.utils import run_locks
     if not under_way(row):
         return row
-    age = (now or datetime.utcnow()) - row.created_at
-    over = age > (RUNNING_FOR if row.state == "running" else WAITING_FOR)
-    if row.state == "running" and not over and age > timedelta(
-            seconds=2 * RUN_BEAT_EVERY):
+    now = now or datetime.utcnow()
+    if row.state == "waiting":
+        over = now - row.created_at > WAITING_FOR
+    else:
         holder = run_locks.holder(RUN_KEY.format(user_id=row.user_id),
                                   unreachable="unknown")
-        over = holder is None
+        over = holder is None or (
+            holder == "unknown"
+            and now - (row.started_at or row.created_at) > RUNNING_FOR)
     if over:
         changed = YearReview.query.filter(
-            YearReview.id == row.id,
-            YearReview.state.in_(("waiting", "running"))).update(
+            YearReview.id == row.id, YearReview.state == row.state).update(
                 {"state": "failed", "error": "stopped"},
                 synchronize_session=False)
         db.session.commit()
@@ -158,6 +161,7 @@ class _Entries:
         prefetch_deks([r.content for r in rows])
         self.text = {r.id: ye.readable(decrypt_content(r.content))
                      for r in rows if r.content}
+        self.whole = {n: ye.fingerprint(t) for n, t in self.text.items()}
         self.when = {r.id: ye.local(r.created_at, zone) for r in rows}
 
     def quote(self, q):
@@ -176,7 +180,8 @@ class _Entries:
         and is unchanged; one that rests on nothing we can name is not
         shown."""
         from backend.utils.year_making import question_holds
-        return stored["text"] if question_holds(stored, self.text) else None
+        return stored["text"] if question_holds(stored, self.whole) \
+            else None
 
 
 def _entries_of(user, data):
@@ -249,33 +254,35 @@ def whole_now(user, passages):
 
 # ── The person's corrections ────────────────────────────────────────────
 
-class NotLatest(Exception):
-    """A correction to a version that is not the newest one."""
-
-
 def correct(user, row_id, passage_id, own=..., out=...):
     """Write the person's version of a passage (``own``: a text, or None
     to have Loore's words back) or take it out / put it back (``out``).
-    Returns the row, or None when there is no such passage of theirs."""
+    One written under a version while a newer one was being made is
+    carried over into the newest too. Returns the row, or None when there
+    is no such passage of theirs."""
+    from backend.utils import year_making as ym
     row = YearReview.query.filter_by(
         id=row_id, user_id=user.id, state="done").with_for_update().first()
     if row is None:
         return None
-    if latest_done(user.id, row.year).id != row.id:
-        raise NotLatest()
     data = content_of(row)
-    for p in data["passages"]:
-        if p["id"] != passage_id:
-            continue
-        now = datetime.utcnow().isoformat()
-        if own is not ...:
-            p["own"] = {"text": own, "at": now} if own else None
-        if out is not ...:
-            p["out"] = now if out else None
-        _store(row, data)
-        db.session.commit()
-        return row
-    return None
+    p = next((p for p in data["passages"] if p["id"] == passage_id), None)
+    if p is None:
+        return None
+    now = datetime.utcnow().isoformat()
+    if own is not ...:
+        p["own"] = {"text": own, "at": now} if own else None
+    if out is not ...:
+        p["out"] = now if out else None
+    _store(row, data)
+    newest = _rows(user.id, row.year).filter_by(state="done").order_by(
+        YearReview.id.desc()).with_for_update().first()
+    if newest.id != row.id:
+        data = content_of(newest)
+        data["passages"] = ym.carried_over(data["passages"], p)
+        _store(newest, data)
+    db.session.commit()
+    return row
 
 
 # ── Saving a run ────────────────────────────────────────────────────────
@@ -381,7 +388,7 @@ _BECAME_TEXT = {"happened": "it happened", "changed": "it became something "
 
 SESSION_NOTE = """[Your year: this session goes on from Loore's look back at {year}, which the person has just read on their page. It holds, as the page shows it now:
 {passages}
-Your first message here is the question that stood under it.
+Your first message here is the question that stood under it when this session began.
 {taken_out}What this session is for: the person finds out, in their own words, what they want in {next_year}. Listen to their answer first; ask one short question at a time, only while it helps them say it more plainly. Do not repeat the year to them, do not propose wishes of your own and do not improve theirs: a wish may stay small, practical or unfinished. When they have said what they want, read it back in their words, one line each, and ask whether you should put these into their Intentions. Only after they say yes, call update_artifact for "intentions": each one an entry of its own under "# Endorsed", named with the words they used, held since today, also when a wider intention it belongs to is there already. Only one that stands there in nearly the same words gets a dated note instead. Nothing that is there is removed or reworded. If they want none, that is a complete answer. What their AI preferences say about how you answer comes before all of this.]"""
 
 
@@ -401,17 +408,19 @@ class SessionNote:
 
 def session_note(user, root):
     """The SessionNote of a reply in a session started from the year, or
-    None: the year as it may be shown now. The person's own versions stand
-    in place of Loore's words; what they took out, and what they wrote
-    about entries that may no longer be read, is not repeated."""
+    None: the newest finished version of that year as it may be shown now,
+    also when the session began from an earlier one. The person's own
+    versions stand in place of Loore's words; what they took out, and what
+    they wrote about entries that may no longer be read, is not
+    repeated."""
     if root is None or root.started_from != SESSION_ENTRY \
             or root.user_id != user.id or not enabled():
         return None
-    row = YearReview.query.filter_by(
-        user_id=user.id, session_node_id=root.id, state="done").order_by(
-            YearReview.id.desc()).first()
-    if row is None:
+    began = YearReview.query.filter_by(
+        user_id=user.id, session_node_id=root.id, state="done").first()
+    if began is None:
         return None
+    row = latest_done(user.id, began.year)
     data = content_of(row)
     entries = _entries_of(user, data)
     lines, taken_out, node_ids = [], False, set()
