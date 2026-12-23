@@ -485,7 +485,8 @@ def test_the_listings_and_feeds_leave_them_out(app, thread):
     _assert_no_secret(feed.get_data(as_text=True))
     item = next(i for i in feed.get_json()["items"]
                 if i["id"] == thread["entry"].id)
-    assert item["reply_count"] == 2
+    # Ben's public Glean; her own reply is not counted to her (A.241).
+    assert item["reply_count"] == 1
 
     listing = _client(app).get("/api/share/public/ben")
     assert listing.status_code == 200

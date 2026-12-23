@@ -33,7 +33,7 @@ _mock_llm_task_module.generate_llm_response.delay.return_value = (
 # (module_stubs.stub_module).
 
 import pytest  # noqa: E402
-from flask import Flask  # noqa: E402
+from flask import Flask, g  # noqa: E402
 
 for _mod in ["flask_login", "backend.models", "backend.extensions"]:
     if _mod in sys.modules and isinstance(sys.modules[_mod], MagicMock):
@@ -513,11 +513,37 @@ def test_feed_lists_public_roots_only(app):
     assert r.status_code == 200
     items = r.get_json()["items"]
     assert [i["id"] for i in items] == [pub.id]
-    assert items[0]["reply_count"] == 1
+    # The reply is the viewer's own, so it is not counted (A.241).
+    assert items[0]["reply_count"] == 0
     assert reply.id not in [i["id"] for i in items]
 
 
 # ── Public thread endpoint (the funnel) ──────────────────────────────────
+
+def test_feed_count_leaves_out_the_viewers_own_replies(app):
+    """A.241: your own reply under somebody's card is no response to you,
+    nor is a model's reply you asked for and published."""
+    root = _mk_node("author", "a card")
+    _mk_node("visitor", "my reply", parent=root)
+    mine_by_model = _mk_node("visitor", "a reply I asked for",
+                             parent=root, node_type="llm")
+    model = User(username="gpt-5")
+    _db.session.add(model)
+    _db.session.commit()
+    mine_by_model.user_id = model.id
+    old = _mk_node("visitor", "stored before owners were", parent=root)
+    old.human_owner_id = None
+    _db.session.commit()
+
+    def count(username):
+        # The test's app context spans requests: forget who was signed in.
+        g.pop("_login_user", None)
+        feed = _client_for(app, username).get("/api/commons/feed")
+        return feed.get_json()["items"][0]["reply_count"]
+
+    assert count("visitor") == 0
+    assert count("author") == 3
+
 
 def test_public_thread_serves_public_subtree_anonymously(app):
     pub = _mk_node("author", "root piece")
