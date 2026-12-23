@@ -6,13 +6,13 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from backend.models import APICostLog, Errand, Node
+from backend.models import APICostLog, Node
 from backend.tests.errand_world import (  # noqa: F401
     ENOUGH, LAW, MEANING, RESULT, ROUND, RULE, _db, app, entry, ines, offer,
-    pages, play, real_app, row, says, text_of, workers)
+    pages, play, real_app, row, says, stop_during, text_of, workers)
 from backend.tests.test_errand_run import away
+from backend.utils import errand_quotes, errand_reread, errands
 from backend.utils import errand_text as et
-from backend.utils import errands
 from backend.utils import web_requests as wr
 
 FINE = {"objections": [], "change": {}, "drop_findings": [],
@@ -216,11 +216,11 @@ def test_no_money_is_left_for_it(
 
 def test_the_search_ends_earlier_to_leave_room_for_it(
         app, ines, offer, workers, pages, play, monkeypatch):  # noqa: F811
-    """With 2.2 dollars there is room for ten more steps or for the second
-    reading, not for both."""
+    """There is money for ten more steps or for the second reading, not
+    for both."""
     for again, why in ((True, True), (False, False)):
         monkeypatch.setitem(app.config, "ERRAND_READ_AGAIN", again)
-        monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 1.2)
+        monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 0.6)
         fake = play(ROUND + [("pause",)], *(
             [says(RESULT), says(FINE)] if again
             else [ENOUGH, says(RESULT)]), says(MEANING))
@@ -249,20 +249,15 @@ def test_the_account_reaches_its_ceiling_before_it(
 def test_stopped_while_it_reads_again(
         app, ines, offer, workers, pages, play, monkeypatch,  # noqa: F811
         during):
-    monkeypatch.setattr(wr, "STOP_CHECK_SECONDS", 0.0)
-
-    def reading(request):
-        yield "say", '{"objections"'
-        with app.app_context():
-            Errand.query.update({"state": "stopped", "result": None})
-            _db.session.commit()
-        yield "wait", 0.2
-        yield "say", ": []}"
-    fake = play(ENOUGH, says(RESULT), reading, says(MEANING))
+    fake = play(ENOUGH, says(RESULT), [
+        ("say", '{"objections"'), ("wait", 0.2), ("say", ": ["),
+        ("wait", 0.2), ("say", "]}")], says(MEANING))
     errand = away(ines, offer, workers)
     while row(errand).step != "rereading":
         workers.step()
-    if not during:
+    if during:
+        stop_during(monkeypatch, 1, result=None)
+    else:
         errands.stop(row(errand))
     workers.run()
     errand = row(errand)
@@ -329,15 +324,137 @@ def test_after_a_long_break_the_first_result_still_comes(
     assert stands(errand, "broken")
 
 
-def test_openai_does_it_in_no_second_request(
-        ines, offer, workers, pages, play):  # noqa: F811
+# ── OpenAI: a request that brings the pages along ───────────────────────
+
+@pytest.fixture
+def astra(ines, offer, monkeypatch):  # noqa: F811
     offer.llm_model = ines.preferred_model = "gpt-6.3-astra"
     _db.session.commit()
-    fake = play(ROUND + says(RESULT), says(MEANING))
+    shown = {LAW: "The law on helpers.\n" + RULE}
+    monkeypatch.setattr("backend.utils.errand_quotes.shown_text", shown.get)
+    return shown
+
+
+def test_openai_gets_the_pages_with_it(
+        ines, offer, workers, pages, play, astra):  # noqa: F811
+    pages[TOWN] = CLAUSE
+    fake = play(ROUND + says(RESULT),
+                [("search", "hall rules", [(TOWN, "Hall")]),
+                 ("page", TOWN, "Hall", CLAUSE)] + says(CHANGES),
+                says(MEANING))
     errand = away(ines, offer, workers)
     workers.run()
-    assert row(errand).state == "back" and len(fake.requests) == 2
+    first, again, meaning = (r["body"] for r in fake.requests)
+    assert "pay for the hall" in result_node(errand)
     assert "only once" not in result_node(errand)
+    # The note, its own result, the pages with what to do. Nothing else,
+    # and nothing is stored there.
+    note, result, asked = again["input"]
+    assert note == first["input"][0] and result["role"] == "assistant"
+    assert json.loads(result["content"])["answer"] == RESULT["answer"]
+    assert asked["content"].endswith(et.prompt("reread"))
+    assert f"<page>\n{LAW}\n\nThe law on helpers.\n{RULE}\n</page>" in (
+        asked["content"])
+    assert again["store"] is False and again["max_tool_calls"] == 4
+    assert row(errand).searches == 2 and row(errand).pages == 2
+
+
+@pytest.mark.parametrize("steps, why", [
+    ([("say", "{"), ("break",)], "broken"),
+    ([("fail", "tool_error")], "broken"),
+    (says("Looks good."), "unreadable")])
+def test_openai_is_asked_only_once(
+        ines, offer, workers, pages, play, astra, steps, why):  # noqa: F811
+    fake = play(ROUND + says(RESULT), steps, says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    assert len(fake.requests) == 3 and stands(errand, why)
+
+
+def test_openai_after_a_killed_worker(
+        ines, offer, workers, pages, play, astra, monkeypatch):  # noqa: F811
+    fake = play(ROUND + says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.step()
+
+    def dead(*a, **k):
+        raise KeyboardInterrupt()
+    with monkeypatch.context() as m:
+        m.setattr(wr, "ask", dead)
+        with pytest.raises(KeyboardInterrupt):
+            workers.run()
+    _db.session.rollback()
+    workers.tasks.pick_up(datetime.utcnow() + timedelta(minutes=3))
+    workers.run()
+    # Everything would be paid a second time.
+    assert len(fake.requests) == 2 and stands(errand, "broken")
+
+
+def test_openai_without_the_money_for_it(
+        app, ines, offer, workers, pages, play, astra,  # noqa: F811
+        monkeypatch):
+    fake = play(ROUND + says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.step()
+    monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 0.4)
+    workers.run()
+    assert len(fake.requests) == 2 and stands(errand, "money")
+
+
+# ── The pages it brings along ───────────────────────────────────────────
+
+def found_on(*urls, sentence=RULE):
+    return [{"claim": "C", "url": u, "sentence": sentence} for u in urls]
+
+
+def test_the_pages_short_ones_whole():
+    texts = {"https://a.example": "Short. " + RULE,
+             "https://b.example": None,
+             "https://c.example": "filler words " * 20_000 + RULE
+             + " And after it." + " more words" * 20_000}
+    told = errand_reread.pages(
+        found_on(*texts, "https://a.example") + [{"claim": "Known"}],
+        read=texts.get)
+    assert told.startswith(errand_reread.INTRO)
+    assert told.count("<page>") == told.count("</page>") == 3
+    assert "Short. " + RULE in told
+    assert "https://b.example\n\n" + errand_reread.UNREAD in told
+    # Of the long one what stands around the sentence, up to the limit.
+    assert RULE + " And after it." in told
+    assert (0.95 * errand_reread.MAX_CHARS < len(told)
+            < 1.02 * errand_reread.MAX_CHARS)
+    assert not errand_reread.pages([{"claim": "Known", "url": ""}])
+
+
+def test_around_several_sentences_of_a_long_page():
+    first, last = "The first rule holds.", "The last rule holds too."
+    text = ("x " * 30_000 + first + " y" * 30_000 + last + " z" * 30_000)
+    cut = errand_reread.around(text, [last, first, "Not there", None], 8000)
+    assert first in cut and last in cut and len(cut) < 8100
+    assert cut.count(errand_reread.CUT) == 3
+    # Two that stand together come once.
+    cut = errand_reread.around("a " * 9000 + first + last + " b" * 9000,
+                               [first, last], 6000)
+    assert cut.count(first) == cut.count(last) == 1
+    # One that isn't there: the page's beginning.
+    assert errand_reread.around("Begin. " + text, ["No"], 5000).startswith(
+        "Begin. x")
+
+
+def test_a_page_as_it_is_read():
+    class Response:
+        status_code, encoding = 200, None
+        headers = {"Content-Type": "text/html"}
+
+        def iter_content(self, chunk_size):
+            yield ("<h1>Rules</h1>\n\n<p>One  <b>two</b></p>"
+                   + "<p>three</p>" * 60).encode()
+
+        def close(self):
+            pass
+    text = errand_quotes.shown_text(
+        TOWN, get=lambda *a: Response(), check=lambda url: url)
+    assert text.startswith("Rules\nOne two three three")
 
 
 # ── The changes as data ─────────────────────────────────────────────────

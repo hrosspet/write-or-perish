@@ -184,6 +184,23 @@ def play(monkeypatch):
         fake.stop()
 
 
+def stop_during(monkeypatch, look, **columns):
+    """The person presses "Stop" while a request runs: at the worker's
+    *look*-th look, in its own thread (both share one connection here)."""
+    from backend.utils import errands, web_requests
+    monkeypatch.setattr(web_requests, "STOP_CHECK_SECONDS", 0.0)
+    looks, refusal = [], errands.refusal
+
+    def looked(errand, user, cap=True):
+        if not cap:
+            looks.append(1)
+            if len(looks) == look:
+                Errand.query.update({"state": "stopped", **columns})
+                _db.session.commit()
+        return refusal(errand, user, cap)
+    monkeypatch.setattr(errands, "refusal", looked)
+
+
 def row(errand):
     return _db.session.get(Errand, getattr(errand, "id", errand),
                            populate_existing=True)

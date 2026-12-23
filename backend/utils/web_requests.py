@@ -545,11 +545,13 @@ def cost_fields(model_id, answer):
     return _fields(model_id, answer.usage, answer.searches)
 
 
-def expected_fields(model_id, answer, ahead, writes):
+def expected_fields(model_id, answer, ahead, writes, brings=None):
     """The same for a request without numbers, by the steps it has taken
-    and *ahead* more. *writes*: the result comes in it too."""
+    and *ahead* more. *writes*: the result comes in it too. *brings*: how
+    many tokens a step brings, where that is known better."""
     provider = current_app.config["SUPPORTED_MODELS"][model_id]["provider"]
-    calls, brings = sum(answer.called.values()) + ahead, CALL_TOKENS[provider]
+    calls = sum(answer.called.values()) + ahead
+    brings = brings or CALL_TOKENS[provider]
     begun = answer.usage
     sent = answer.sent + (0 if provider == "anthropic" else SEARCH_TOKENS)
     read = begun.get("cache_read_input_tokens") or 0

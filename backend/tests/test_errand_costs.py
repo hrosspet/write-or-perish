@@ -12,10 +12,9 @@ from sqlalchemy import event
 from backend.models import APICostLog, Errand, Node
 from backend.tests.errand_world import (  # noqa: F401
     ENOUGH, LAW, MEANING, NOTE, QUESTIONS, RESULT, ROUND, RULE, SENT, _db,
-    app, ines, offer, pages, play, real_app, row, says, workers)
+    app, ines, offer, pages, play, real_app, row, says, stop_during, workers)
 from backend.tests.test_errand_run import away
 from backend.utils import errands
-from backend.utils import web_requests as wr
 
 CLAUDE, GPT = "claude-opus-5.6", "gpt-6.3-astra"
 
@@ -71,18 +70,14 @@ def test_the_cost_row_is_there_before_the_request(
     assert went[0] >= 5000 * price["input_price_per_mtok"]
 
 
-def cut_off(monkeypatch, how, errand_id):
+def cut_off(monkeypatch, how):
     """What ends an OpenAI request after ten searches and ten pages."""
     if how == "break":
         return [("break",)]
     if how == "error":
         return [("fail", "tool_error")]
-    monkeypatch.setattr(wr, "STOP_CHECK_SECONDS", 0.0)
-
-    def stop():
-        Errand.query.filter_by(id=errand_id).update({"state": "stopped"})
-        _db.session.commit()
-    return [("call", stop), ("wait", 0.2), ("say", "more")]
+    stop_during(monkeypatch, 20)
+    return [("say", "more"), ("wait", 0.2)] * 5
 
 
 @pytest.mark.parametrize("how, state, error", [
@@ -93,16 +88,8 @@ def test_a_request_without_numbers_keeps_a_careful_estimate(
         how, state, error):
     on(GPT, ines, offer)
     errand = away(ines, offer, workers)
-    steps = ROUND * 10 + cut_off(monkeypatch, how, errand.id)
-
-    def answer(request):
-        for step in steps:
-            if step[0] == "call":
-                with app.app_context():
-                    step[1]()
-            else:
-                yield step
-    fake = play(answer, answer)
+    steps = ROUND * 10 + cut_off(monkeypatch, how)
+    fake = play(steps, steps)
     workers.run()
     # Nobody begins it again: that would be paid a second time.
     workers.tasks.pick_up(datetime.utcnow() + timedelta(minutes=3))

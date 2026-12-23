@@ -7,6 +7,7 @@ row says after every step where it stands, so a deploy or a killed worker
 costs at most the request that was running: ``poll_errands`` finds what
 nobody works on and sends it again. Before every request the permission and
 the limits are asked anew."""
+import json
 import logging
 import time
 from datetime import datetime, timedelta
@@ -17,7 +18,7 @@ from backend.extensions import db
 from backend.models import Errand, User
 from backend.utils import errand_private, errand_quotes, errands, run_locks
 from backend.utils import errand_text as et
-from backend.utils import errand_pdf
+from backend.utils import errand_pdf, errand_reread
 from backend.utils import web_requests as wr
 from backend.utils.privacy import AI_ALLOWED
 
@@ -51,6 +52,9 @@ AHEAD = 3
 PROMPT_TOKENS = 1_500
 # About how many searches and pages Anthropic runs before it pauses.
 A_ROUND = 10
+# A search or page is counted with at least this many tokens (measured: 4,400
+# to 5,600 on average).
+A_CALL = 5_000
 
 WHY = {
     "searches": "The searches and pages one errand may use are used up.",
@@ -354,7 +358,8 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
     errand = errands._query(errand_id).one()
     model_id, user_id = errand.model_id, errand.user_id
     anthropic = _provider(model_id) == "anthropic"
-    searches, pages = _allowed(model_id)
+    searches, pages = _allowed(model_id) if (
+        anthropic or since is None) else (REREAD_CALLS, REREAD_CALLS)
     # The steps the conversation holds: those of a request that is lost (a
     # killed worker) went with it.
     trail = list(work["trail"])
@@ -374,7 +379,7 @@ def _request(errand_id, work, turns, system, *, minutes, writing=False,
         db.session.commit()
         # While it writes up, a search is one too many. OpenAI counts the
         # searches and pages itself, together.
-        if since is not None:
+        if since is not None and anthropic:
             return max(_used(trail[since:])) > REREAD_CALLS
         return writing or (anthropic and (
             used[0] > searches or used[1] > pages))
@@ -521,19 +526,17 @@ def _pdfs(errand_id, work, calls):
     return results
 
 
-def _reading_again(model_id, work, calls):
-    """About what the second reading costs at most: the conversation read
-    once more, *calls* searches and pages, and the answer."""
-    if not _config("ERRAND_READ_AGAIN"):
-        return 0
-    return wr.expected_fields(model_id, _so_far(work), calls, True)[
-        "cost_microdollars"]
-
-
-def _so_far(work):
-    """The conversation as the next request reads it, from the cache."""
-    return wr.Answer(
-        ended="", usage={"cache_read_input_tokens": work["size"]})
+def _next_costs(model_id, work, calls, writes):
+    """What the next request may cost: the conversation read from the
+    cache once more, and *calls* searches and pages of the length they had
+    in this errand, and a quarter more."""
+    used = sum(_used(work["trail"]))
+    brings = 1.25 * (work["size"] - PROMPT_TOKENS) / used if used else 0
+    return wr.expected_fields(
+        model_id, wr.Answer(ended="", usage={
+            "cache_read_input_tokens": work["size"]}), calls, writes,
+        brings=min(wr.CALL_TOKENS["anthropic"], max(
+            A_CALL, round(brings))) if used else None)["cost_microdollars"]
 
 
 def _limit(errand_id, work, answer):
@@ -551,16 +554,14 @@ def _limit(errand_id, work, answer):
     most = _config("ERRAND_MAX_USD") * 1_000_000
     if errand.cost_microdollars >= most:
         return "money"
-    # The next request reads everything again and may look at as much more.
     # What the second reading may cost is kept from the beginning: rather
     # the search ends earlier.
     used, allowed = _used(work["trail"]), _allowed(errand.model_id)
-    further = wr.expected_fields(
-        errand.model_id, _so_far(work),
-        min(A_ROUND, max(0, sum(allowed) - sum(used))), False)
-    if (errand.cost_microdollars + further["cost_microdollars"]
-            + _reading_again(errand.model_id, work, 2 * REREAD_CALLS)
-            > most):
+    further = _next_costs(errand.model_id, work, min(
+        A_ROUND, max(0, sum(allowed) - sum(used))), False)
+    if _config("ERRAND_READ_AGAIN"):
+        further += _next_costs(errand.model_id, work, 2 * REREAD_CALLS, True)
+    if errand.cost_microdollars + further > most:
         return "too_dear"
     # A request that only had PDFs read is none of these: the number of
     # pages holds them.
@@ -638,25 +639,31 @@ def _in_one_go(errand, work):
         raise _End("late")
     why = "searches" if (
         answer.searches + answer.pages >= sum(allowed)) else ""
+    _kept(work, answer, answer.blocks)
     result = et.read_result(answer.text)
     if result is not None:
-        return _keep_result(errand_id, result, WHY.get(why, ""))
+        return _keep_result(errand_id, result, WHY.get(why, ""), work)
     if not _said(answer):
         raise _End("unreadable")
     # It said something else: asked for the data, without tools.
-    _kept(work, answer, answer.blocks)
     work["no_tools"], work["size"] = True, 0
     _writing(errand_id, work, why)
 
 
-def _keep_result(errand_id, result, why, work=None):
-    """The result stands. With *work* the model reads it once more in the
-    same conversation; that is deleted afterwards, or at once."""
-    again = work is not None and _config("ERRAND_READ_AGAIN") and (
-        _provider(errands._query(errand_id).one().model_id) == "anthropic")
-    _save(errand_id, result=Errand.seal({**result, "why": why}),
-          step="rereading" if again else "checking",
-          work=Errand.seal(work) if again else None, tries=0)
+def _keep_result(errand_id, result, why, work):
+    """The result stands. The model reads it once more in the same
+    conversation; that is deleted afterwards."""
+    if not _config("ERRAND_READ_AGAIN"):
+        step, work = "checking", None
+    else:
+        step = "rereading"
+        if _provider(errands._query(errand_id).one().model_id) == "openai":
+            # What it read can't be sent back: the note and the result.
+            work = {**work, "size": 0, "turns": [work["turns"][0], {
+                "by": "model", "blocks": [{"type": "text", "text": json.dumps(
+                    result, ensure_ascii=False)}]}]}
+    _save(errand_id, result=Errand.seal({**result, "why": why}), step=step,
+          work=Errand.seal(work), tries=0)
 
 
 # ── The second reading ──────────────────────────────────────────────────
@@ -668,26 +675,40 @@ def _read_again(errand_id):
     them was right. Whatever happens here, the first result isn't lost."""
     errand = errands._query(errand_id).one()
     work, model_id = _work(errand), errand.model_id
-    if errand.tries >= TRIES:
+    spent, tries = errand.cost_microdollars, errand.tries
+    # OpenAI reads everything anew, so it is asked once and no more.
+    again = _provider(model_id) == "anthropic"
+    if tries >= (TRIES if again else 1):
         return _first_stands(errand_id, "broken")
-    begun = "reread" in work
+    begun, ask = "reread" in work, et.prompt("reread")
     calls = 0 if begun and work["told"] else 2 * REREAD_CALLS - (
         sum(_used(work["trail"][work["reread"]:])) if begun else 0)
-    if (errand.cost_microdollars
-            + _reading_again(model_id, work, max(0, calls))
-            > _config("ERRAND_MAX_USD") * 1_000_000):
+    if again:
+        costs = _next_costs(model_id, work, max(0, calls), True)
+    else:
+        findings = errand.read("result")["findings"]
+        db.session.rollback()   # no transaction while pages are opened
+        ask = "\n\n".join(filter(None, (
+            errand_reread.pages(findings), ask)))
+        costs = wr.expected_fields(model_id, wr.Answer(
+            ended="", sent=wr.tokens_of([
+                work["system"], work["turns"], ask])), calls, True)[
+            "cost_microdollars"]
+    if spent + costs > _config("ERRAND_MAX_USD") * 1_000_000:
         return _first_stands(errand_id, "money")
+    asked = {"by": "us", "text": ask}
     if not begun:
         work["trail"].append({"kind": "reread", "line": REREAD_LINE,
                               "words": "", "url": ""})
         work["reread"], work["told"] = len(work["trail"]), False
-        work["turns"].append({"by": "us", "text": et.prompt("reread")})
+        if again:
+            work["turns"].append(asked)
         _save(errand_id, work=Errand.seal(work),
               trail=Errand.seal(work["trail"]))
     answer = _request(
-        errand_id, work, work["turns"], work["system"],
-        minutes=WRITING_MINUTES, since=work["reread"])
-    if answer.ended == "broken":
+        errand_id, work, work["turns"] + ([] if again else [asked]),
+        work["system"], minutes=WRITING_MINUTES, since=work["reread"])
+    if answer.ended == "broken" and again:
         return      # once more
     if answer.ended in ("paused", "called"):
         _kept(work, answer, answer.blocks)
@@ -700,9 +721,9 @@ def _read_again(errand_id):
         first = errands._query(errand_id).one().read("result")
         return _save(errand_id, result=Errand.seal(et.merged(first, changes)),
                      step="checking", work=None, tries=0)
-    if work["told"] or answer.ended == "late":
+    if work["told"] or not again or answer.ended == "late":
         return _first_stands(errand_id, (
-            "broken" if answer.ended == "late" else "unreadable"))
+            "broken" if answer.ended in ("late", "broken") else "unreadable"))
     # One search or page too many, or no JSON: asked for it once more. The
     # tools stay as they were, or everything would be read anew.
     _kept(work, answer, wr.without_loose_end(answer.blocks))

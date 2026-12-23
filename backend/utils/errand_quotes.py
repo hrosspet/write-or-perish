@@ -162,6 +162,21 @@ def page_text(url, get=None, check=None):
     return None
 
 
+def shown_text(url, get=None, check=None):
+    """The whole text of the page at *url* to be read, or None when it
+    couldn't be read whole."""
+    try:
+        text = _loaded(url, get, check, _body_text) or ""
+        lines = (" ".join(line.replace("\u200b", " ").split())
+                 for line in text.splitlines())
+        text = "\n".join(line for line in lines if line)
+        return text if len(text) >= MIN_CHARS else None
+    except Exception as e:  # noqa: BLE001 - a page that can't be read
+        logger.info("errand: a quoted page couldn't be read (%s)",
+                    type(e).__name__)
+    return None
+
+
 def pdf_text(url, get=None, check=None):
     """(the text of the PDF at *url*, ""), or (None, why not): "scanned"
     (pictures of pages), "no_pdf", or "unread"."""

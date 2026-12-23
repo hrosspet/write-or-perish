@@ -778,9 +778,8 @@ class Config:
     # cost, so it can be passed by one request (docs/ERRANDS.md, "Limits").
     ERRAND_MAX_USD = positive_float_from_env("ERRAND_MAX_USD", 3.0)
     # Whether the model reads its result once more against the pages before
-    # it comes back (docs/ERRANDS.md, "The second reading"). Its cost is kept
-    # free under the ceiling above from the beginning. Only at Anthropic:
-    # OpenAI's one request can't be continued.
+    # it comes back (docs/ERRANDS.md, "The second reading"). Its cost is
+    # inside the ceiling above.
     ERRAND_READ_AGAIN = os.environ.get(
         "ERRAND_READ_AGAIN", "true").strip().lower() in ("1", "true", "yes")
     # How many errands work at the same moment, for everybody together. An
