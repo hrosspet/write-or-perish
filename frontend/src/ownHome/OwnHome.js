@@ -283,8 +283,11 @@ function Small({ children }) {
   const [zoom, setZoom] = useState(1);
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const measure = () => setZoom(window.innerWidth < 900 || !box.current.clientWidth
-      ? 1 : Math.min(1, box.current.clientWidth / WHOLE));
+    const measure = () => {
+      // The last call can come after the two pages are gone.
+      const width = box.current?.clientWidth;
+      setZoom(window.innerWidth < 900 || !width ? 1 : Math.min(1, width / WHOLE));
+    };
     const watch = new ResizeObserver(measure);
     watch.observe(box.current);
     return () => watch.disconnect();
