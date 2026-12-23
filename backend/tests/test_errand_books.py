@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.models import APICostLog, Errand, Node, UserPrompt
+from backend.models import (
+    APICostLog, Errand, Node, UserNotification, UserPrompt)
 from backend.tests.errand_world import (  # noqa: F401
     DIARY, ENOUGH, MEANING, NOTE, REPLY, RESULT, ROUND, User, _db, alone,
     app, entry, ines, offer, pages, play, real_app, row, says, stop_during,
@@ -361,3 +362,24 @@ def test_a_request_over_the_turn_of_the_month(
     errands.settle(None, log.id, {"cost_microdollars": 1_100_000})
     assert spend.get_user_month_spend_microdollars(ines.id) == 1_100_000
     assert spend.user_is_capped(ines.id)
+
+
+@pytest.mark.parametrize("step", ["rereading", "checking", "meaning"])
+def test_given_up_after_its_session_was_deleted(
+        app, ines, offer, workers, pages, play, monkeypatch,  # noqa: F811
+        step):
+    monkeypatch.setitem(app.config, "ERRAND_READ_AGAIN", True)
+    play(ENOUGH, says(RESULT), says({"objections": []}), says(MEANING))
+    errand = away(ines, offer, workers)
+    while row(errand).step != step:
+        workers.step()
+    workers.queue.clear()
+    for node_id in (offer.id, row(errand).result_node_id):
+        if node_id:
+            _db.session.get(Node, node_id).deleted_at = datetime.utcnow()
+    _db.session.commit()
+    for hours in (13, 26):
+        workers.tasks.pick_up(datetime.utcnow() + timedelta(hours=hours))
+    assert row(errand).state in ("stopped", "back")
+    assert not row(errand).step and not workers.queue
+    assert not UserNotification.query.count()

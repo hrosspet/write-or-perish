@@ -661,8 +661,9 @@ def entry_for(errand, text, kind):
     from backend.utils.tokens import approximate_token_count
     # Closed to AI since the errand left: so is what it brings back.
     under = db.session.get(Node, errand.node_id)
-    open_to_ai = under.ai_usage in AI_ALLOWED and account_allows_ai(
-        db.session.get(User, errand.user_id))
+    open_to_ai = under is not None and (
+        under.ai_usage in AI_ALLOWED
+        and account_allows_ai(db.session.get(User, errand.user_id)))
     account_id = _model_account(errand.model_id).id
     db.session.commit()     # the model's account, when this made it
     node = Node(
