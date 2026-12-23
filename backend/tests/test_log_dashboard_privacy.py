@@ -185,6 +185,28 @@ class TestLogPrivacy:
         assert "Bob public post" not in previews  # #228: public ≠ Log
         assert "Alice public post" not in previews  # other user's node
 
+    def test_log_names_the_level_of_an_own_entry(self, app, data):
+        """A session begun private whose entry was made public later: its
+        card shows the entry, and says it is public (#990)."""
+        alice = data["alice_id"]
+        root = Node(user_id=alice, human_owner_id=alice, content="prompt",
+                    privacy_level="private", node_type="user",
+                    prompt_key="textmode")
+        _db.session.add(root)
+        _db.session.flush()
+        entry = Node(user_id=alice, human_owner_id=alice, parent_id=root.id,
+                     content="Said out loud", privacy_level="public",
+                     node_type="user")
+        _db.session.add(entry)
+        _db.session.commit()
+        client = app.test_client()
+        _login(client, alice)
+
+        level = {n["id"]: n["privacy_level"]
+                 for n in client.get("/api/log").json["nodes"]}
+        assert level[entry.id] == "public"
+        assert level[data["alice_private_id"]] == "private"
+
     def test_log_lists_only_own_nodes_and_no_corpus_wide_total(self, app, data):
         """Only the user's own rows are paged, and the response carries no
         `total`: counting it re-ran the whole-corpus subtree walk on every

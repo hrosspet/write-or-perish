@@ -15,7 +15,7 @@ import { peekPrefetchedNode, takePrefetchedNode } from "../hooks/useNodePrefetch
 import api from "../api";
 import {
   AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff,
-  isSharedPrivacy, onlyYouSeeReply,
+  isSharedPrivacy, onlyYouSeeReply, saysPublic,
 } from "../utils/sharedThread";
 import {
   NEWER_ENTRY_MESSAGE, insertEdit, tickEdit, useChecklistEdits,
@@ -2108,6 +2108,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             || (!!isOwner && instructionsAsLine(node) && !!node.instructions_by_loore)}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
+          ownPublic={saysPublic(node, currentUser)}
         >
           <button
             onClick={canPin ? handlePin : undefined}

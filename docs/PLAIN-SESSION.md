@@ -56,6 +56,13 @@ record button of Voice.
 
 Not built. The places are listed in the pull request.
 
+## "Public" on an entry that exists (#990)
+
+One's own public entry says "Public" in its footer after the date, in the thread
+and in the Log (`utils/sharedThread` `saysPublic`). A private one says nothing,
+nor does somebody else's. `GET /api/log` names `privacy_level` for the user's own
+entries only: a deleted entry may be shown there by somebody else's reply.
+
 ## Where the code is
 
 Instructions: `utils/sessionInstructions`, `components/SessionInstructionsLine`,
