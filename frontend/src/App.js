@@ -49,6 +49,7 @@ import AccountDeletedPage from "./pages/AccountDeletedPage";
 import AccountRestorePage from "./pages/AccountRestorePage";
 import PreparedAccountPage from "./pages/PreparedAccountPage";
 import ArtifactsPage from "./pages/ArtifactsPage";
+import ErrandPage from "./pages/ErrandPage";
 import SharePage from "./pages/SharePage";
 import PublicSharePage from "./pages/PublicSharePage";
 import CommonsPage from "./pages/CommonsPage";
@@ -521,6 +522,7 @@ function App() {
           <Route path="/ai-preferences" element={<Navigate to="/artifacts/ai_preferences" replace />} />
           <Route path="/artifacts" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
           <Route path="/artifacts/:kind" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
+          <Route path="/errands/:id" element={<ProtectedRoute><ErrandPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
           {/* Before the free period starts (#849): what is open of the
