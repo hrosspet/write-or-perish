@@ -2,7 +2,7 @@
 // that has Introductions: its words, and how the server's entries and the
 // parsed text belong together. No component imports, so it is testable
 // alone.
-import { formatLongDate } from './date';
+import { formatLongDate, formatMonthDay } from './date';
 import { count } from './introductions';
 import { parseIntentions } from './intentions';
 
@@ -14,6 +14,10 @@ export const MATCHING = {
   failed: "Couldn't save this. Please try again.",
 };
 
+/** "October 14", with the year when it was another one. */
+const day = (iso) => (new Date(iso).getFullYear() === new Date().getFullYear()
+  ? formatMonthDay(iso) : formatLongDate(iso));
+
 export const WORDS = {
   mine: 'This is mine',
   delete: 'Delete',
@@ -24,12 +28,18 @@ export const WORDS = {
 
   publish: 'Publish',
   published: (iso) => `Published ${formatLongDate(iso)}`,
+  // What of an intention others don't read (the server's `others_read`).
+  added: (iso) => `Others read the words of ${day(iso)}, without what was added since.`,
+  notes: (iso) => `Others read the words of ${day(iso)}, without the notes.`,
+  other: (iso) => `Others read the words of ${day(iso)}, which differ from these.`,
+  showTheirs: 'Show their version',
+  hideTheirs: 'Hide their version',
   notReadable: "Published, but public sharing is off, so nobody can read it now.",
   change: 'Change',
   takeBack: 'Take back',
   takeBackQuestion: 'Take it back? Nobody will be able to read it any more.',
   keepPublished: 'Leave it published',
-  changedSince: 'This intention changed after you published it. Others still read what you published.',
+  changedSince: (iso) => `This intention changed after you published it. Others read the words of ${day(iso)}.`,
   update: 'Update it',
   keep: 'Leave it as it is',
   apart: 'Published, and no longer on your list',

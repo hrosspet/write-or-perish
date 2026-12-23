@@ -41,6 +41,7 @@ const state = (content, entries, more = {}) => ({
 });
 const PIECE = {
   id: 7, text: 'My words.', url: '/@ann/my-words', published_at: '2026-12-22T09:00:00Z', changed: false,
+  others_read: 'all',
 };
 const SAIL_TEXT = 'Sail across\n\nOne long trip.';
 const sail = (published) => endorsed('s', 'Sail across', SAIL_TEXT, published);
@@ -248,9 +249,11 @@ test('taking back asks once more in place', async () => {
 });
 
 test('an entry changed since: update it from the new text, or leave it', async () => {
-  onServer = withPiece({ changed: true });
+  onServer = withPiece({ changed: true, others_read: 'other' });
   await open();
-  expect(screen.getByText(WORDS.changedSince)).toBeInTheDocument();
+  const since = WORDS.changedSince(PIECE.published_at);
+  expect(screen.getByText(since)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: WORDS.showTheirs })).toBeInTheDocument();
   await press(WORDS.update);
   expect(field()).toHaveValue(SAIL_TEXT);
   expect(screen.getByText(WORDS.readsNow).parentElement).toHaveTextContent('My words.');
@@ -259,18 +262,60 @@ test('an entry changed since: update it from the new text, or leave it', async (
   await press(WORDS.keep);
   // A request of its own, which never publishes.
   expect(actions()).toEqual([['/intentions/entries/s/keep', { text: 'My words.' }]]);
-  expect(screen.queryByText(WORDS.changedSince)).toBeNull();
+  expect(screen.queryByText(since)).toBeNull();
+});
+
+test('what others read is said where it differs, and can be opened', async () => {
+  jest.useFakeTimers({ doNotFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'performance'] });
+  jest.setSystemTime(new Date('2026-12-23T12:00:00Z'));
+  try {
+    onServer = withPiece({ others_read: 'added', published_at: '2026-10-14T09:00:00Z' });
+    const { unmount } = await open();
+    expect(screen.getByText('Others read the words of October 14, without what was added since.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: WORDS.change })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: WORDS.takeBack })).toBeInTheDocument();
+    expect(screen.queryByText('My words.')).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Published/ })).toBeNull();
+    const show = screen.getByRole('button', { name: 'Show their version' });
+    expect(show).toHaveAttribute('aria-expanded', 'false');
+    await press('Show their version');
+    expect(screen.getByText('My words.').tagName).toBe('BLOCKQUOTE');
+    expect(screen.getByRole('link', { name: 'Published October 14, 2026' })).toHaveAttribute('href', PIECE.url);
+    await press('Hide their version');
+    expect(screen.queryByText('My words.')).toBeNull();
+    unmount();
+    // Another year is named.
+    onServer = withPiece({ others_read: 'notes', published_at: '2025-10-14T09:00:00Z' });
+    await open();
+    expect(screen.getByText('Others read the words of October 14, 2025, without the notes.')).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('nothing is said where they read all of it, or where nobody can read it', async () => {
+  onServer = withPiece();
+  const { unmount } = await open();
+  expect(screen.queryByText(/^Others read/)).toBeNull();
+  expect(screen.queryByRole('button', { name: WORDS.showTheirs })).toBeNull();
+  expect(screen.getByRole('link', { name: WORDS.published(PIECE.published_at) })).toBeInTheDocument();
+  unmount();
+  onServer = withPiece({ others_read: 'added', url: null });
+  await open();
+  expect(screen.queryByText(/^Others read/)).toBeNull();
+  expect(screen.queryByRole('button', { name: WORDS.showTheirs })).toBeNull();
+  expect(screen.getByText(WORDS.notReadable)).toBeInTheDocument();
 });
 
 test('leave it as it is, on a page older than another tab: what is so now is shown', async () => {
-  onServer = withPiece({ changed: true });
+  onServer = withPiece({ changed: true, others_read: 'other' });
   await open();
   onServer = FIRST;                              // taken back there
   api.post.mockImplementation(elsewhere);
   await press(WORDS.keep);
   expect(actions()).toEqual([['/intentions/entries/s/keep', { text: 'My words.' }]]);
   expect(mockAddToast).toHaveBeenCalledWith(WORDS.changedElsewhere, expect.any(Number));
-  expect(screen.queryByText(WORDS.changedSince)).toBeNull();
+  expect(screen.queryByText(WORDS.changedSince(PIECE.published_at))).toBeNull();
   expect(screen.getByRole('button', { name: 'Publish “Sail across”' })).toBeInTheDocument();
 });
 

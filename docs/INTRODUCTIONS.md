@@ -145,6 +145,7 @@ Code: `utils/intention_entries.py` (the document: text in, text out), `utils/int
 - It is a share like those of the Share page (`share_draft`, type `intention`): a piece on `/@username` and in the Commons, also listed on the Share page. Both pages publish through `utils/share_publish.py`.
 - An inferred entry cannot be published before "This is mine".
 - The published text never follows the entry. When the entry's name or plain sentences change, the page says so and offers to update the text or to leave it. Leaving it only records that the person has seen the change: it never publishes, and is refused (409) when exactly that text is not public any more. A new note or status is not such a change.
+- Where the page shows more of an entry than others read, or other words, it says so in one line, with the day of what they read: "Others read the words of October 14, without what was added since." (or "without the notes", when it had some when it was published; or "which differ from these"). "Show their version" opens exactly the public text, with the link to its page. Where they read all of it, there is only the link "Published October 14, 2026".
 - Changing the text makes a new piece at a new address, and replies stay with the earlier one; the same text again brings the same piece back. That is the Share page's rule.
 - A published piece belongs to the entry that reads as it did then, else to the only one with its name, else to the only one with its sentences. One that fits none is listed under the list and can be taken back there.
 - With "Public sharing" off, or for a review account, nothing can be published; the dialog says why. What was published before can always be taken back.
@@ -283,12 +284,13 @@ Signed in, 404 while the feature is not available to the account. The document i
   "entries": [ {"key": "", "name": "", "kind": "endorsed|inferred|null",
                 "text": "",                     // endorsed only: what publishing starts from
                 "published": null | {"id": 1, "text": "", "url": "/@name/…" | null,
-                                     "published_at": iso, "changed": false} } ],
+                                     "published_at": iso, "changed": false,
+                                     "others_read": "all|added|notes|other"} } ],
   "published_apart": [ {"id": 1, "text": "", "url": "", "published_at": iso} ],
   "publishing": null | {"refusal": null | {"code": "", "text": ""}, "max_chars": 2000} }
 ```
 
-The entries are all of the document's, in its order. `url` is null while the account's public sharing is off; `publishing` is null on a server without public pages (`SHARE_V1`). Every route below answers with this state after the change.
+`others_read`: next to all the page shows of the entry but its status, others read all of it, all but what was added since, all but its notes, or other words. The entries are all of the document's, in its order. `url` is null while the account's public sharing is off; `publishing` is null on a server without public pages (`SHARE_V1`). Every route below answers with this state after the change.
 
 - `POST /entries/<key>/endorse`. `POST /entries/<key>/delete`, with `"deleted": {"id": 1}` in the answer; `POST /deleted/<id>/restore` undoes it.
 - `POST /entries/<key>/publish {"text"}` publishes, or replaces what is public of the entry. 400 (`invalid`) empty or too long, 403 with the code of `publishing.refusal`, 409 `not_endorsed`, 409 `quotes_not_public` when the text quotes an entry that is not public.

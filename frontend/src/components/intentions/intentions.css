@@ -90,6 +90,18 @@
   line-height: 1.55;
   color: var(--text-secondary);
 }
+/* What others read, opened under the line that says it differs. */
+.own-theirs blockquote {
+  margin: 0.8rem 0 0;
+  padding-left: 0.9rem;
+  border-left: 1px solid var(--accent-dim);
+  max-width: 34rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-line;
+  color: var(--text-primary);
+}
+.own-theirs .own-act-link { margin-left: 0.95rem; }
 .own-error {
   margin: 0.5rem 0 0;
   max-width: 34rem;

@@ -6,8 +6,9 @@ share_type "intention", utils/share_publish): a piece on the person's
 public page, listed on their Share page. Its text is what they approved in
 the dialog and nothing else; it never follows the private entry. The share
 keeps, encrypted, the entry's name and plain sentences as they were at that
-moment (``intention_entry``). By them the page finds the entry again and
-says whether it has changed since.
+moment, and whether it had notes (``intention_entry``). By them the page
+finds the entry again and says whether it has changed since, and what of it
+others don't read (``Piece.others_read``).
 
 Entries have no ids and are rewritten by people, conversations and runs.
 So a piece belongs to the entry that reads as it did then; else to the only
@@ -83,6 +84,22 @@ class Piece:
     def said(self):
         return Said(self.share.id, self.text, self.digest)
 
+    def others_read(self, entry):
+        """What others read, next to all the person's own page shows of
+        *entry*: "all" of it; all but what was "added" since it was
+        published; all but its "notes", some of which were there then; or
+        "other" words."""
+        public, noted = self.text, self.entry.get("noted", True)
+        if entry.text == public and not entry.has_notes:
+            return "all"
+        if noted:
+            return "notes" if entry.text == public else "other"
+        rest = entry.text[len(public):]
+        if self.entry["text"] == public and entry.text.startswith(public) \
+                and (not rest or rest[0].isspace()):
+            return "added"
+        return "other"
+
     def json(self, user, entry=None):
         from backend.utils.slugs import permalink_for
         out = {
@@ -95,7 +112,9 @@ class Piece:
             "published_at": iso_utc(self.share.published_at),
         }
         if entry is not None:
-            out["changed"] = entry.text != self.entry["text"]
+            # Not when it reads now as others read it.
+            out["changed"] = entry.text not in (self.entry["text"], out["text"])
+            out["others_read"] = self.others_read(entry)
         return out
 
 
@@ -163,7 +182,8 @@ def match(found, published):
 # ── Changes. The caller holds the list's lock and commits. ──────────────
 
 def _said(entry):
-    return {"name": entry.name, "text": entry.text}
+    return {"name": entry.name, "text": entry.text,
+            "noted": entry.has_notes}
 
 
 def publish(user, version, entry, text):

@@ -482,6 +482,64 @@ def test_leave_it_as_it_is_never_publishes(app, ann, meanwhile):
             for s in ShareDraft.query] == rows
 
 
+@pytest.mark.parametrize("told, before, after, read, changed", [
+    # Published as it stands, and nothing else on the page.
+    (None, "", "", "all", False),
+    # A note of a later day, and a sentence added to it.
+    (None, "", "- 2027-01-08: NOTE-SENTINEL", "added", False),
+    (None, "", "\nAnd in winter.\n- 2027-01-08: more", "added", True),
+    # Its quotes were there when it was published.
+    (None, '- in their words: "I will"', "", "notes", False),
+    (None, '- in their words: "I will"', "- 2027-01-08: more", "notes",
+     False),
+    # Other words, from the first day or since.
+    ("What I tell others.", "", "", "other", False),
+    ("What I tell others.", "", "- 2027-01-08: more", "other", False),
+    (None, '- in their words: "I will"', "\nAnd in winter.", "other", True),
+])
+def test_the_page_says_what_others_read_of_it(
+        app, ann, told, before, after, read, changed):
+    lines = ["# Endorsed", f"## {CAFE}", "*active*",
+             "It should open on a Saturday when I am away."]
+    _write(ann, "\n".join(lines + [before]))
+    page = Page(app, ann)
+    page.press("publish", CAFE, text=told or CAFE_TEXT)
+    _write(ann, "\n".join(lines + [before, after]))
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert (piece["others_read"], piece["changed"]) == (read, changed)
+    assert piece["text"] == (told or CAFE_TEXT)
+
+
+def test_an_entry_that_reads_as_others_read_it_has_not_changed(app, ann):
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\nOlder words.")
+    page = Page(app, ann)
+    page.press("publish", CAFE, text=CAFE_TEXT)
+    assert page.entry(CAFE)["published"]["others_read"] == "other"
+    _write(ann, f"# Endorsed\n## {CAFE}\n*active*\n"
+                "It should open on a Saturday when I am away.")
+    piece = Page(app, ann).entry(CAFE)["published"]
+    assert (piece["others_read"], piece["changed"]) == ("all", False)
+
+
+def test_one_letter_more_is_another_word(app, ann):
+    """"boat" to "boats" is a change, not something added."""
+    _write(ann, "# Endorsed\n## Build a boat\n*active*")
+    page = Page(app, ann)
+    page.press("publish", "Build a boat", text="Build a boat")
+    _write(ann, "# Endorsed\n## Build a boathouse\n*active*")
+    page = Page(app, ann)
+    # Neither its name nor its sentences: the piece is listed apart.
+    assert [p["text"] for p in page.state["published_apart"]] == [
+        "Build a boat"]
+    text = "Build a boat\n\nOf wood"
+    _write(ann, "# Endorsed\n## Build a boat\n*active*\nOf wood")
+    page = Page(app, ann)
+    page.press("publish", "Build a boat", text=text)
+    _write(ann, "# Endorsed\n## Build a boat\n*active*\nOf woodchips")
+    piece = Page(app, ann).entry("Build a boat")["published"]
+    assert (piece["others_read"], piece["changed"]) == ("other", True)
+
+
 def test_leave_it_as_it_is_needs_a_published_text(app, ann):
     page = Page(app, ann)
     for name, body in ((CAFE, {"text": CAFE_TEXT}), (CAFE, {}),

@@ -1,5 +1,5 @@
 import React, {
-  useCallback, useEffect, useLayoutEffect, useRef, useState,
+  useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api';
@@ -20,9 +20,15 @@ const TOAST_MS = 7000;
 /** Which intention a button is for, told to those who don't see where it stands. */
 const Named = ({ name }) => <>{' '}<span className="sr-only">“{name}”</span></>;
 
-/** A published intention: where it is, and "Take back", which asks once more in place. */
-function Published({ piece, busy, onTakeBack, children }) {
+/**
+ * A published intention: where it is, and "Take back", which asks once more
+ * in place. When others read something else than what stands above, `said`
+ * tells so, and the words they read are opened in the place of the link.
+ */
+function Published({ piece, busy, onTakeBack, said = null, children }) {
   const [asking, setAsking] = useState(false);
+  const [theirs, setTheirs] = useState(false);
+  const theirsId = useId();
   const yes = useRef(null);
   useEffect(() => { if (asking && yes.current) yes.current.focus(); }, [asking]);
   if (asking) {
@@ -41,13 +47,28 @@ function Published({ piece, busy, onTakeBack, children }) {
       </div>
     );
   }
+  const where = piece.url && (
+    <Link className="own-act own-act-link" to={piece.url}>{WORDS.published(piece.published_at)}</Link>
+  );
   return (
     <>
       {!piece.url && <p className="own-said">{WORDS.notReadable}</p>}
-      <div className="own-acts">
-        {piece.url && (
-          <Link className="own-act own-act-link" to={piece.url}>{WORDS.published(piece.published_at)}</Link>
+      {where && said && <p className="own-said">{said}</p>}
+      <div className="own-theirs" id={theirsId}>
+        {where && said && theirs && (
+          <>
+            <blockquote>{piece.text}</blockquote>
+            {where}
+          </>
         )}
+      </div>
+      <div className="own-acts">
+        {where && (said ? (
+          <button type="button" className="own-act" aria-expanded={theirs} aria-controls={theirsId}
+            onClick={() => setTheirs(!theirs)}>
+            {theirs ? WORDS.hideTheirs : WORDS.showTheirs}
+          </button>
+        ) : where)}
         {children}
         <button type="button" className="own-act" disabled={busy} onClick={() => setAsking(true)}>
           {WORDS.takeBack}
@@ -227,26 +248,26 @@ export default function YourIntentions({ content, onArtifact }) {
     if (kind !== 'endorsed') return null;
     if (published) {
       const asks = published.changed && own.publishing && !own.publishing.refusal;
+      const read = published.others_read;
+      const words = read === 'other' && published.changed ? WORDS.changedSince : WORDS[read];
       return (
-        <>
-          {asks && <p className="own-said">{WORDS.changedSince}</p>}
-          <Published key={`${published.id}-${published.published_at}`} piece={published} busy={busy}
-            onTakeBack={() => takeBack(key, published)}>
-            {asks && (
-              <>
-                <button type="button" className="own-act own-act-main" disabled={busy} onClick={() => open(true)}>
-                  {WORDS.update}
-                </button>
-                <button type="button" className="own-act" disabled={busy} onClick={() => keepAsItIs(key, published)}>
-                  {WORDS.keep}
-                </button>
-              </>
-            )}
-            {!asks && own.publishing && !own.publishing.refusal && (
-              <button type="button" className="own-act" disabled={busy} onClick={() => open()}>{WORDS.change}</button>
-            )}
-          </Published>
-        </>
+        <Published key={`${published.id}-${published.published_at}`} piece={published} busy={busy}
+          said={read && read !== 'all' ? words(published.published_at) : null}
+          onTakeBack={() => takeBack(key, published)}>
+          {asks && (
+            <>
+              <button type="button" className="own-act own-act-main" disabled={busy} onClick={() => open(true)}>
+                {WORDS.update}
+              </button>
+              <button type="button" className="own-act" disabled={busy} onClick={() => keepAsItIs(key, published)}>
+                {WORDS.keep}
+              </button>
+            </>
+          )}
+          {!asks && own.publishing && !own.publishing.refusal && (
+            <button type="button" className="own-act" disabled={busy} onClick={() => open()}>{WORDS.change}</button>
+          )}
+        </Published>
       );
     }
     if (!own.publishing) return null;

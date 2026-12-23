@@ -79,6 +79,17 @@ class Entry:
         return "\n\n".join(x for x in (self.name, self.sentences) if x)
 
     @property
+    def has_notes(self):
+        """Whether the page shows more of it than ``text`` and its status:
+        quotes, dated notes, a list."""
+        lines = self.block.split("\n")
+        status = _status_line(lines)
+        own = [line for i, line in enumerate(lines[1:], 1)
+               if i != status and re.search(r"\w", line)]
+        return len(own) > sum(1 for line in self.sentences.split("\n")
+                              if re.search(r"\w", line))
+
+    @property
     def first_sentence(self):
         text = " ".join(self.sentences.split())
         end = _SENTENCE_END.search(text)
