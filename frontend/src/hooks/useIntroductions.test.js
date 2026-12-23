@@ -207,7 +207,7 @@ test('an emptied contact takes back what waits, and nothing else', async () => {
   api.put.mockResolvedValue({ data: { ...CARD, contact: '' } });
   await act(async () => { await result.current.saveCard({ ...CARD, contact: '' }); });
   const [taken, met] = result.current.data.introductions;
-  expect(taken).toMatchObject({ state: 'new', asked: null, ask_until: ASKED.until });
+  expect(taken).toMatchObject({ state: 'new', asked: null, taken_back: true });
   expect(met).toMatchObject({ state: 'met', asked: ASKED });
 });
 

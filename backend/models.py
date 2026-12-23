@@ -4791,6 +4791,9 @@ class Introduction(db.Model):
     # outcome). One without ``answered_at`` is the other person's "Not for
     # me" on their own introduction: they don't know that they were asked.
     asked_at = db.Column(db.DateTime, nullable=True)
+    # When the request reached the other person. NULL while it waits: they
+    # get one at a time (introduction_requests.give_next).
+    reached_at = db.Column(db.DateTime, nullable=True)
     contact = db.Column(db.Text, nullable=True)
     other_contact = db.Column(db.Text, nullable=True)
     # Where the two met after both said yes: the opening of their thread

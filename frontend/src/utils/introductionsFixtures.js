@@ -12,8 +12,9 @@ export const CARD = {
   username: 'marek_o', suggested_contact: '@marek_records on X', saved: true, contact_used: true,
 };
 export const ASKED = {
-  at: '2026-12-22T09:00:00Z', until: '2027-01-05T09:00:00Z', contact: CARD.contact, ended_by_you: false,
+  at: '2026-12-22T09:00:00Z', contact: CARD.contact, ended_by_you: false,
 };
+export const UNTIL = '2027-01-05T09:00:00Z';
 
 const account = (id) => ({
   kind: 'loore', name: `Person ${id}`, username: `person_${id}`, about: `About ${id}`, url: `/@person_${id}`,
@@ -25,7 +26,7 @@ export function introduction(id = 1, rest = {}) {
     id, search_id: 7, position: id, state: 'new', created_at: '2026-12-20T09:00:00Z', ...texts(id),
     own: OWN_INTENTION, person: account(id),
     intention: { id: 100 + id, text: `Intention ${id}`, url: `/@person_${id}/intention` },
-    asked: null, ask_until: null, contact: null, thread: null, in_thread: false,
+    asked: null, taken_back: false, contact: null, thread: null, in_thread: false,
     their_side: texts(id, 'Their '), ...rest,
   };
 }
@@ -55,7 +56,7 @@ export function request(id = 1, rest = {}) {
   return {
     id, state: 'open', ...texts(id), person: account(id),
     intention: { id: 100 + id, text: `Intention ${id}`, url: `/@person_${id}/intention` },
-    own: OWN_INTENTION, asked: { ...ASKED, contact: null }, contact: null, thread: null, in_thread: false,
+    own: OWN_INTENTION, asked: { at: ASKED.at, until: UNTIL, contact: null }, contact: null, thread: null, in_thread: false,
     their_side: null, ...rest,
   };
 }

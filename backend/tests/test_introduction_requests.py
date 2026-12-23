@@ -19,6 +19,7 @@ from backend.tests.test_introductions import (  # noqa: F401 - fixtures
     model, queued, real_app,
 )
 from backend.utils import introduction_jobs as jobs
+from backend.utils import introduction_requests as requests
 from backend.utils import introductions as pipeline
 from backend.utils.document_reference import split
 
@@ -87,6 +88,8 @@ class Two:
 
     def later(self, days):
         self.row.asked_at -= timedelta(days=days)
+        if self.row.reached_at is not None:
+            self.row.reached_at -= timedelta(days=days)
         _db.session.commit()
 
 
@@ -119,10 +122,10 @@ def test_ines_reads_it_first(two, model):  # noqa: F811
         "intention": {"id": share.id, "text": HUT,
                       "url": shown["intention"]["url"]},
         "own": {"id": two.cafe.id, "text": CAFE, "url": shown["own"]["url"]},
-        "asked": None, "ask_until": None, "contact": None, "thread": None,
+        "asked": None, "taken_back": False, "contact": None, "thread": None,
         "in_thread": False,
         "their_side": {**{k: f"their {k}" for k in pipeline.TEXT_FIELDS},
-                       "why": "their why of ines"}}
+                       "why": "their why of {name}"}}
     assert "/@daniel/" in shown["intention"]["url"]
     # Daniel's contact is in nothing Ines gets.
     assert "hut.example" not in json.dumps(body)
@@ -159,8 +162,12 @@ def test_introduce_us(two):
     asked = two.ask()
     assert asked["state"] == "asked"
     assert asked["asked"]["contact"] == "ines@cafe.example"
-    until = datetime.fromisoformat(asked["asked"]["until"].rstrip("Z"))
-    assert until - two.row.asked_at == timedelta(days=14)
+    # Daniel reads until when he can answer; she reads that he has two
+    # weeks, not when they began (test_introduction_one_at_a_time).
+    until = datetime.fromisoformat(
+        two.page("daniel")["requests"][0]["asked"]["until"].rstrip("Z"))
+    assert until - two.row.reached_at == timedelta(days=14)
+    assert "until" not in asked["asked"]
     # Pressed twice, it is asked once.
     assert two.ask() == asked
     assert UserNotification.query.count() == 1
@@ -472,7 +479,8 @@ def test_the_phone_apps_do_not_get_the_notice(two, app_of):
 def test_ines_takes_it_back(two):
     """And asks again: the same request, the same notice, and the time
     that is left of it."""
-    asked = two.ask()["asked"]
+    two.ask()
+    first = requests.until(two.row)
     two.later(3)
     taken = two.call("ines", "DELETE", "/ask")
     assert (taken["state"], taken["asked"]) == ("new", None)
@@ -480,10 +488,8 @@ def test_ines_takes_it_back(two):
     two.call("daniel", "GET", status=404)
     again = two.ask()
     assert again["state"] == "asked"
-    until = datetime.fromisoformat(again["asked"]["until"].rstrip("Z"))
-    first = datetime.fromisoformat(asked["until"].rstrip("Z"))
-    assert until == first - timedelta(days=3)
-    assert taken["ask_until"] == again["asked"]["until"]
+    assert requests.until(two.row) == first - timedelta(days=3)
+    assert taken["taken_back"] is True and again["taken_back"] is False
     assert len(two.notices("daniel")) == 1
     assert UserNotification.query.count() == 1
 

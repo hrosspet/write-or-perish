@@ -220,6 +220,10 @@ def get_updates():
             "changelog": changelog, "notifications": [], "polls": [],
         }), 200
 
+    # Requests for an introduction reach a person one at a time: this may
+    # be the next one's turn, with its notice.
+    from backend.utils.introduction_requests import give_next, notices
+    give_next(current_user.id)
     unread = UserNotification.query.filter(
         UserNotification.user_id == current_user.id,
         UserNotification.status == "unread",
@@ -236,7 +240,6 @@ def get_updates():
     )
     # An introduction's notice says what is so now, or nothing more
     # (introduction_requests.notices).
-    from backend.utils.introduction_requests import notices
     said = notices(current_user, unread)
     notifications = [
         {

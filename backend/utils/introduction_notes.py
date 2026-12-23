@@ -92,7 +92,7 @@ def _body(row, data, theirs):
         parts = _archive_parts(texts, data["guess"], name, person["handle"])
         parts += [_post(p) for p in data["posts"]]
     else:
-        parts = [_STANDS["taken_back" if data.get("ask_until")
+        parts = [_STANDS["taken_back" if data.get("taken_back")
                          else data["state"]]] + text_parts(texts, name)
         ids = ((row.user_id, row.own_share_id) if theirs
                else (row.other_user_id, row.other_share_id))

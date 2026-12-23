@@ -57,7 +57,7 @@ export function Person({ person, intention, guess, posts, nested = false }) {
     <section className="intro-person" aria-label={name}>
       <div>
         <Name className="intro-person-name">{name}</Name>
-        {archive ? <p>{TEXT.notOnLoore}</p> : person.about && <p>{person.about}</p>}
+        <p>{archive ? TEXT.notOnLoore : person.about || TEXT.noAboutOf(name)}</p>
         <p className="intro-note">
           {archive ? (
             <a className="intro-link" href={person.url} target="_blank" rel="noopener noreferrer">

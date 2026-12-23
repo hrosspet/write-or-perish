@@ -11,7 +11,7 @@ import { AUTOSAVE_MS, forgetUnsaved } from '../hooks/useAutosave';
 import { POLL_MS } from '../hooks/useIntroductions';
 import { OWN, TEXT } from '../utils/introductions';
 import {
-  ASKED, CARD, DONE, OWN_INTENTION, SENDER, archived, introduction, over, overview, refused, request, search,
+  ASKED, CARD, DONE, OWN_INTENTION, SENDER, UNTIL, archived, introduction, over, overview, refused, request, search,
 } from '../utils/introductionsFixtures';
 
 jest.mock('../api', () => ({
@@ -184,7 +184,7 @@ describe('what others read about the person', () => {
     api.put.mockResolvedValue({ data: { ...CARD, contact: '' } });
     await click(TEXT.cardSave);
     expect(api.put.mock.calls[0][1].contact).toBe('');
-    expect(within(one(1)).getByText(TEXT.askUntil('Person 1', ASKED.until))).toBeInTheDocument();
+    expect(within(one(1)).getByText(TEXT.takenBack('Person 1'))).toBeInTheDocument();
     expect(button(TEXT.introduce)).toBeEnabled();
     // Nothing given yet: nothing to take back.
     await click(TEXT.cardChange);
@@ -280,6 +280,8 @@ describe('an introduction', () => {
     expect(first.getByRole('link', { name: '@person_1 on Loore' })).toHaveAttribute('href', '/@person_1');
     expect(first.getByRole('link', { name: TEXT.think })).toHaveAttribute('href', '/textmode?introduction=1');
     expect(first.getByText("Person 1 doesn't know about this, and won't unless you ask to be introduced.")).toBeInTheDocument();
+    // The same to everybody, whether or not that person has one now.
+    expect(first.getByText('Everybody gets one request at a time, so yours may wait until Person 1 has answered another.')).toBeInTheDocument();
   });
 
   test('with somebody who is not on Loore: said, the guess is called one, and the person writes themselves', async () => {
@@ -389,16 +391,16 @@ describe('"Introduce us"', () => {
     await click(TEXT.introduce);
     expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
     const said = screen.getByText(/You asked to be introduced on December 22, 2026/);
-    expect(said).toHaveTextContent("Person 1 has until January 5, 2027 to answer. If they say no, or don't answer, you read only that it did not come about.");
+    expect(said).toHaveTextContent("Everybody gets one request at a time, so yours may wait until Person 1 has answered another. Then they have two weeks. If they say no, or don't answer, you read only that it did not come about.");
     expect(said).toHaveFocus();
     noButton(TEXT.introduce);
     noButton(TEXT.notForMe);
-    api.delete.mockResolvedValue({ data: introduction(1, { ask_until: ASKED.until }) });
+    api.delete.mockResolvedValue({ data: introduction(1, { taken_back: true }) });
     await click(TEXT.takeBack);
     expect(api.delete).toHaveBeenCalledWith('/introductions/1/ask');
     expect(button(TEXT.introduce)).toBeEnabled();
     // They may have read it, so it isn't said that they know nothing.
-    expect(screen.getByText(/Until January 5, 2027 you can ask again/)).toBeInTheDocument();
+    expect(screen.getByText(TEXT.takenBack('Person 1'))).toBeInTheDocument();
     expect(screen.queryByText(TEXT.unaware('Person 1'))).toBeNull();
     api.patch.mockResolvedValue({ data: {} });
     await click(TEXT.notForMe);
@@ -476,7 +478,7 @@ describe('"Introduce us"', () => {
     await openOne({
       state: 'asked', asked: ASKED, title: null, person: null, intention: null, their_side: null,
     });
-    expect(screen.getByText(TEXT.waitingUnknown(ASKED.until))).toBeInTheDocument();
+    expect(screen.getByText(TEXT.waitingUnknown)).toBeInTheDocument();
     expect(button(TEXT.takeBack)).toBeEnabled();
   });
 
@@ -496,7 +498,7 @@ describe('what somebody else asked', () => {
     await open({ requests: [request(5), request(6, { state: 'met', contact: 'ring twice', asked: ASKED })] });
     expect(within(screen.getByRole('region', { name: TEXT.requests })).getByRole('link', { name: 'Title 5' }))
       .toHaveAttribute('href', '/introductions/5');
-    expect(screen.getByText(TEXT.answerBy(ASKED.until))).toBeInTheDocument();
+    expect(screen.getByText(TEXT.answerBy(UNTIL))).toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: TEXT.requestsMet })).getByText('ring twice')).toBeInTheDocument();
   });
 
@@ -505,7 +507,7 @@ describe('what somebody else asked', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Title 5' })).toBeInTheDocument();
     expect(screen.getByText(TEXT.requestLead)).toBeInTheDocument();
     expect(screen.getByText('Intention 5')).toBeInTheDocument();
-    expect(screen.getByText(TEXT.ifNo(ASKED.until))).toBeInTheDocument();
+    expect(screen.getByText(TEXT.ifNo(UNTIL))).toBeInTheDocument();
     api.post.mockResolvedValue({ data: { theirs: request(5, { state: 'met', contact: 'ring twice', asked: ASKED }) } });
     await click(TEXT.yes);
     expect(api.post).toHaveBeenCalledWith('/introductions/5/answer', { kind: 'yes' });
@@ -585,6 +587,29 @@ describe('meeting in a thread', () => {
     expect(api.post).toHaveBeenCalledWith('/introductions/1/ask');
   });
 
+  test('a card with only a name: the other person reads that there is no more', async () => {
+    await open({ ...DONE, introductions: [inThread(1)], card: { ...NO_CONTACT, about: '' } });
+    await click(TEXT.theyRead('Person 1'));
+    expect(screen.getByText(`${CARD.name} hasn't written anything about themselves.`)).toBeInTheDocument();
+  });
+
+  test('what the other person will read follows what is typed', async () => {
+    const own = introduction(1).their_side;
+    await open({ ...DONE,
+      introductions: [inThread(1, { their_side: { ...own, why: '{name} wants a choir.' } })],
+      card: { ...NO_CONTACT, name: '', about: '', saved: false } });
+    await click(TEXT.introduce);
+    await click(TEXT.theyRead('Person 1'));
+    type(screen.getByLabelText(TEXT.cardName), 'Ines');
+    type(screen.getByLabelText(TEXT.cardAbout), 'Sings alto.');
+    expect(screen.getByText('Ines wants a choir.')).toBeInTheDocument();
+    expect(screen.getByText('Sings alto.')).toBeInTheDocument();
+    expect(within(one(1)).queryByRole('button', { name: TEXT.cardChange })).toBeNull();
+    expect(api.put).not.toHaveBeenCalled();
+    await click(TEXT.cancel);
+    expect(screen.queryByText('Ines wants a choir.')).toBeNull();
+  });
+
   test('a yes: the thread, at the top', async () => {
     await open({ ...DONE, introductions: [inThread(1, { state: 'met', asked, thread: { id: 77 } })], card: NO_CONTACT });
     const met = screen.getAllByRole('status').find((el) => el.textContent.includes(TEXT.saidYes('Person 1')));
@@ -598,7 +623,7 @@ describe('meeting in a thread', () => {
       theirs: request(5, { in_thread: true, their_side: { ...introduction(5).their_side } }), card: NO_CONTACT,
     });
     expect(screen.getByText(TEXT.ifYesThread('Person 5'))).toBeInTheDocument();
-    expect(screen.getByText(TEXT.ifNo(ASKED.until))).toBeInTheDocument();
+    expect(screen.getByText(TEXT.ifNo(UNTIL))).toBeInTheDocument();
     await click(TEXT.theyHaveRead('Person 5'));
     expect(screen.getByText('Their Why 5')).toBeInTheDocument();
     api.post.mockResolvedValue({

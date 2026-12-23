@@ -9,9 +9,10 @@ import {
  * thread and need no contact: then the field is there only for one given
  * earlier. `needed`: the contact must be there (Loore asks for nobody who
  * can't be reached). `onSave(card)` rejects when it was
- * not saved, or when what follows it did not work.
+ * not saved, or when what follows it did not work. `onEdit` is told what
+ * stands in the fields, for a text beside them that names the person.
  */
-export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false, onSave, onCancel }) {
+export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false, onSave, onEdit, onCancel }) {
   const [name, setName] = useState(card.name || card.username);
   const [about, setAbout] = useState(card.about);
   const [contact, setContact] = useState(
@@ -26,6 +27,10 @@ export function CardForm({ id, card, lead, label = TEXT.cardSave, needed = false
     if (form.current) form.current.focus({ preventScroll: true });
     return () => { alive.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (onEdit) onEdit({ name: name.trim(), about: about.trim(), contact: contact.trim() });
+  }, [onEdit, name, about, contact]);
 
   const used = needed || card.contact_used;
 

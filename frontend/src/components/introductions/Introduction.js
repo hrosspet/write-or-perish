@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  MAX_NOTE_CHARS, OWN, TEXT, cardFirst, nameOf, thinkPath,
+  MAX_NOTE_CHARS, OWN, TEXT, cardFirst, nameOf, named, thinkPath,
 } from '../../utils/introductions';
 import { Contact, GrowingText } from './parts';
 import { CardForm } from './Card';
@@ -55,7 +55,7 @@ function SetAside({ introduction, actions, justNow }) {
   // The button that set it aside is gone: Undo takes the focus.
   useEffect(() => { if (justNow && undoRef.current) undoRef.current.focus(); }, [justNow]);
   // Of somebody who was asked once it isn't said that they don't know.
-  const plain = !!introduction.ask_until || (!!person && person.kind === 'archive');
+  const plain = introduction.taken_back || (!!person && person.kind === 'archive');
   return (
     <div className="intro-one intro-one-aside">
       <p className="intro-aside-title">{title}</p>
@@ -129,14 +129,19 @@ export function Met({ sentence, name, thread = null, contact, yours, focus = fal
 /**
  * Word for word what the other person reads if they are asked, or has
  * read (`label`): the same introduction from their side, and the reader's
- * own card and intention.
+ * own card and intention. While a form with the card is open, it says what
+ * stands in the form: `typed` comes from one elsewhere on the page.
  */
-export function TheirSide({ introduction, card, name, onSaveCard, label = TEXT.theyRead(name) }) {
+export function TheirSide({ introduction, card: saved, typed, name, onSaveCard, label = TEXT.theyRead(name) }) {
   const {
-    id, their_side: texts, own, asked, in_thread: inThread,
+    id, their_side: theirs, own, asked, in_thread: inThread,
   } = introduction;
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [typedHere, setTypedHere] = useState(null);
+  const card = { ...saved, ...(changing ? typedHere : typed) };
+  const ownName = card.name || card.username;
+  const texts = named(theirs, ownName);
   const at = `intro-their-side-${id}`;
   const contact = !inThread && (asked ? asked.contact : card.contact);
   return (
@@ -146,16 +151,16 @@ export function TheirSide({ introduction, card, name, onSaveCard, label = TEXT.t
       </button>
       {open && (
         <div id={at} className="intro-other-page">
-          <Texts texts={texts} name={card.name || card.username} level="h3" nested />
+          <Texts texts={texts} name={ownName} level="h3" nested />
           <Person nested intention={own} person={{
-            kind: 'loore', name: card.name || card.username, username: card.username,
+            kind: 'loore', name: ownName, username: card.username,
             about: card.about, url: `/@${card.username}`,
           }} />
           {contact && <p className="intro-note">{TEXT.theyReadContact(contact)}</p>}
           {changing ? (
-            <CardForm id={`${at}-card`} card={card} onCancel={() => setChanging(false)}
+            <CardForm id={`${at}-card`} card={saved} onEdit={setTypedHere} onCancel={() => setChanging(false)}
               onSave={async (next) => { await onSaveCard(next); setChanging(false); }} />
-          ) : (
+          ) : !typed && (
             <button type="button" className="intro-quiet" onClick={() => setChanging(true)}>{TEXT.cardChange}</button>
           )}
         </div>
@@ -189,6 +194,7 @@ export default function Introduction({
   const [writing, setWriting] = useState(() => !written && begun(introduction));
   const [focusWriting, setFocusWriting] = useState(false);
   const [filling, setFilling] = useState(false); // the card, before Loore asks
+  const [typed, setTyped] = useState(null); // what stands in it
   // What was pressed here, for the focus: its button is gone afterwards.
   const [pressed, setPressed] = useState(null);
   // A yes read on arriving is the news and stands at the top.
@@ -226,7 +232,7 @@ export default function Introduction({
       <div className="intro-one intro-one-aside">
         <p>{introduction.asked ? TEXT.asked(introduction.asked.at) : OWN.gone}</p>
         {introduction.asked && (
-          <p>{introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waitingUnknown(introduction.asked.until)}</p>
+          <p>{introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waitingUnknown}</p>
         )}
         {introduction.asked && (
           <button type="button" className="intro-quiet" disabled={busy} onClick={takeBack}>{TEXT.takeBack}</button>
@@ -255,7 +261,7 @@ export default function Introduction({
       {state === 'asked' && (
         <p className="intro-text intro-asked" ref={askedRef} tabIndex={-1} role="status">
           {TEXT.asked(introduction.asked.at)}{' '}
-          {introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waiting(name, introduction.asked.until, introduction.in_thread)}
+          {introduction.asked.ended_by_you ? TEXT.endedByYou : TEXT.waiting(name, introduction.in_thread)}
         </p>
       )}
       {/* Writing opens where its button was; the other two stay below it. */}
@@ -265,7 +271,7 @@ export default function Introduction({
       )}
       {filling && state === 'new' && (
         <CardForm id={`intro-ask-card-${id}`} card={card} needed={!introduction.in_thread} lead={TEXT.cardAsk} label={TEXT.introduce}
-          onCancel={() => setFilling(false)} onSave={async (next) => {
+          onEdit={setTyped} onCancel={() => setFilling(false)} onSave={async (next) => {
             await actions.saveCard(next);
             await actions.ask(id);
             setPressed('asked');
@@ -304,15 +310,17 @@ export default function Introduction({
         </div>
       )}
       {error && <p className="intro-error" role="alert">{error}</p>}
-      {state === 'new' && !filling && (
-        <p className="intro-note intro-under">
-          {archive && TEXT.writeYourself(name)}
-          {!archive && (introduction.ask_until ? TEXT.askUntil(name, introduction.ask_until) : TEXT.unaware(name))}
-          {!archive && introduction.in_thread && ` ${TEXT.threadIfYes(name)}`}
-        </p>
-      )}
+      {state === 'new' && !filling && (archive ? (
+        <p className="intro-note intro-under">{TEXT.writeYourself(name)}</p>
+      ) : (
+        <div className="intro-under">
+          <p className="intro-note">{introduction.taken_back ? TEXT.takenBack(name) : TEXT.unaware(name)}</p>
+          <p className="intro-note">{TEXT.oneAtATime(name)}</p>
+          {introduction.in_thread && <p className="intro-note">{TEXT.threadIfYes(name)}</p>}
+        </div>
+      ))}
       {!archive && introduction.their_side && ['new', 'asked'].includes(state) && (
-        <TheirSide introduction={introduction} card={card} name={name} onSaveCard={actions.saveCard} />
+        <TheirSide introduction={introduction} card={card} typed={filling ? typed : null} name={name} onSaveCard={actions.saveCard} />
       )}
     </article>
   );

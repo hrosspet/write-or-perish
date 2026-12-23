@@ -175,6 +175,7 @@ def start_search():
 @_error_answers
 def get_introduction(introduction_id):
     """For either of the two: whoever searched, and whom they asked."""
+    requests.give_next(current_user.id)
     return jsonify({**requests.one(current_user, introduction_id),
                     "card": requests.card_json(current_user),
                     "sender": jobs.sender_of(current_user)})

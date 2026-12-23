@@ -1311,6 +1311,8 @@ def overview(user):
     rows = (Introduction.query.filter_by(user_id=user.id)
             .order_by(Introduction.search_id.desc(), Introduction.position)
             .all())
+    requests.settle(rows)
+    asked = requests.for_user(user)
     now = matching.Now(rows)
     rows = requests.without_answered(user, matching.shown(rows, now))
     last = search_json(search)
@@ -1332,7 +1334,7 @@ def overview(user):
         "next_search_at": iso_utc(next_search_at(user)),
         "refusal": {"code": why[0], "text": why[1]} if why else None,
         "introductions": [introduction_json(r, now) for r in rows],
-        "requests": requests.for_user(user),
+        "requests": asked,
         "sender": sender_of(user),
     }
 

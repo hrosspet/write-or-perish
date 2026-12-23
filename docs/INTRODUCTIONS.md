@@ -53,14 +53,15 @@ Code: `backend/utils/introductions.py` (requests and what is accepted), `backend
 |---|---|---|
 | found | reads the introduction | hears nothing |
 | "Not for me" | it is set aside, with an undo | hears nothing, ever |
-| "Introduce us" | "You asked to be introduced on …", can take it back | one line in "While you were away", a page written from their side, 14 days to answer |
+| "Introduce us" | "You asked to be introduced on …", can take it back | one line in "While you were away", a page written from their side, 14 days to answer; if they have another request to answer, all of this comes after it |
 | "Take it back" | can ask again until the end of the same 14 days | the page and the line are gone; asked again, they are there as before |
 | "Yes, introduce us" | a line in "While you were away" that leads to the thread of the two | the thread is there at once |
 | "No", or no answer | after the 14 days: "It did not come about." | a no can become a yes until the 14 days are over |
 
 - **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed only where the two cannot meet in a thread: before "Introduce us" and before a yes, and it is shown only after both said yes. A changed contact goes with the open requests as well. An emptied one takes them back, and the card says so before it is saved. What was given with a yes stays given.
 - **Words that are taken out are gone.** A request is open only while every intention it rests on says what it said. When either of the two edits one or takes it back, the other person's page, notice, answer and "Think about it" are closed, and the person who asked no longer reads the text either. They are told which it was only when it was their own change: the other person's texts are public, so that they changed is said, and that the other person switched something off is not. The same words published again open it again, within the 14 days. After a yes both have read the introduction, and it stays.
-- **One period for each pair.** The 14 days run from the first "Introduce us". Taken back and asked again, it is the same request with the days that are left, and there is no second notice. After it ended without an answer Loore asks neither of the two for the other again.
+- **One request at a time.** A person gets one request, and the next one when they have answered it, or when its 14 days are over (`give_next`). The first who asked is the first in the line. The 14 days of the next one begin on the day it reaches that person: when they never come back, on the day the time of the one before ended, so nobody waits for ever. Everybody who asks reads the rule before ("Everybody gets one request at a time, so yours may wait until Matis has answered another.") and on the request itself. That it waits at this moment is not said to anybody, because it would tell that somebody else has written to that person; for the same reason the one who asked is not given a day, and the server doesn't send one. A request that can't be read any more (an intention changed) keeps nobody waiting. When the person wants to be introduced to the very one who waits, that request comes to them at once.
+- **One period for each pair.** The 14 days run from the day the request reached the other person. Taken back and asked again, it is the same request with the days that are left, and there is no second notice. After it ended without an answer Loore asks neither of the two for the other again.
 - **A no reads as silence.** The first person sees nothing before the 14 days are over, because an earlier word would tell a no from no answer. The same sentence stands there when the other person stopped taking part or deleted their account meanwhile. It names nobody. Taking the request back and asking again shows no difference either.
 - **The notice** is a `UserNotification` for one person, not the changelog. What is stored is a fixed sentence. The words of the person's own intention are put in each time it is shown, and it is not shown any more when the request was taken back or is over.
 - **When both were shown each other**, the first who asks is the one who asked; the other one reads the request instead of their own introduction.
@@ -214,15 +215,15 @@ An introduction with an account, for the person who searched:
   "person": {"kind": "loore", "name": "", "username": "", "about": "", "url": "/@name"},
   "intention": {"id": 1, "text": "", "url": ""}, "own": null | {"id": 1, "text": "", "url": ""},
   "their_side": {"title", "why", "together", "you_get", "they_get", "weak"},
-  "asked": null | {"at": iso, "until": iso, "contact": "",    // contact: one's own, as given
+  "asked": null | {"at": iso, "contact": "",                  // contact: one's own, as given
                    "ended_by_you": false},                    // closed by a change of one's own
-  "ask_until": null | iso,                                    // taken back: may ask again until then
+  "taken_back": false,                                        // asked and taken back: may ask again
   "contact": null | "",                                       // the other one's, only with "met"
   "in_thread": true,                                          // both have Circles: a yes opens a thread
   "thread": null | {"id": 1 | null} }                         // with "met"; id null: not open to the person any more
 ```
 
-With `over` the title, the person and the intention are null and the six texts are not there. The same holds for `asked` once an intention it rests on was changed or taken back, by either of the two. `their_side` is null with `ended_by_you`.
+With `over` the title, the person and the intention are null and the six texts are not there. The same holds for `asked` once an intention it rests on was changed or taken back, by either of the two. `their_side` is null with `ended_by_you`. In `their_side`, here and in a request, `{name}` stands where the reader's own name goes: the page fills it in, also while they are typing it into the card.
 
 With somebody of the archive: `state` is `new|written|set_aside|left_out`; the six texts and `own` as above; `"person": {"kind": "archive", "handle", "name", "url"}`, `"guess"`, `"posts": [{"text", "date", "url"}]`, and
 
@@ -296,7 +297,7 @@ Pages: `/introductions` and `/introductions/<id>` (signed in), `/textmode?introd
 
 One search a week for each account, none for admins (`INTRODUCTIONS_DAYS_BETWEEN`, 7). A person who was once shown to somebody is not shown to them again. The spending limit of the account applies. The week counts from the start of a search that ended, also one that found nobody; a search that failed does not count.
 
-The other person has 14 days to answer (`ASK_DAYS`), once for each pair.
+The other person has 14 days to answer (`ASK_DAYS`), once for each pair, and one request at a time.
 
 Introduced numbers, all of them guesses to be checked with real searches: at least 3 of 4 in each of the four numbers; 24 people written for, up to 12 of them with an account and 4 drawn at random; 25 people in one request of the first reading; the newest 12 intentions of a person, 2,000 characters of each; 200 characters for the sentence and for the contact; the first 120 characters of an intention in a notice; an intention is folded after 700 characters on the page.
 
@@ -325,7 +326,7 @@ An estimate from the length of the requests, with 2,000 people of the archive an
 
 ## Not built, waiting for a decision
 
-- A search with a real model, and a test with people.
+- A test with people. (A search with real models was made once, for an invented town: 9 requests, one person found of 31.)
 - Loore proposing a search on its own.
 - An email about a request. The notice is only in Loore, so whoever doesn't open Loore within the 14 days never reads it.
 - The phone apps. The pages work in a phone's browser. Neither app knows `/introductions/<id>`, so the server leaves the two notices out for them: whoever uses Loore only in an app does not learn of a request. For introductions they need the page, the one introduction from either side, the card, the four buttons, and the entry with the reference. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.

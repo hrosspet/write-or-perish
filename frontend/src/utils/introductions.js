@@ -47,6 +47,11 @@ export const POST_CHARS = 280;
 export const OWN_POST_CHARS = 400;
 export const INTENTION_CHARS = 700;
 
+/** Loore's *texts* with *name* where they leave the place for it. */
+export const named = (texts, name) => Object.fromEntries(Object.entries(texts).map(
+  ([key, text]) => [key, typeof text === 'string' ? text.split('{name}').join(name) : text],
+));
+
 export const TEXT = {
   menu: 'Introductions',
   fromIntentions: 'Look for somebody whose intention meets yours',
@@ -103,6 +108,7 @@ export const TEXT = {
   introduce: 'Introduce us',
   think: 'Think about it in Loore',
   notForMe: 'Not for me',
+  oneAtATime: (name) => `Everybody gets one request at a time, so yours may wait until ${name} has answered another.`,
   unaware: (name) => `${name} doesn't know about this, and won't unless you ask to be introduced.`,
   writeYourself: (name) => `Loore writes to nobody outside Loore. You can write to ${name} yourself.`,
   theyRead: (name) => `What ${name} will read`,
@@ -113,12 +119,12 @@ export const TEXT = {
 
   // Waiting for the other person
   asked: (iso) => `You asked to be introduced on ${formatLongDate(iso)}.`,
-  waiting: (name, iso, inThread) => `${name} has until ${formatLongDate(iso)} to answer. ${inThread ? 'If they say yes, a thread opens that only the two of you can read. ' : ''}If they say no, or don't answer, you read only that it did not come about.`,
-  waitingUnknown: (iso) => `You have an answer by ${formatLongDate(iso)}. An intention of theirs changed or is no longer public, so the introduction isn't shown.`,
+  waiting: (name, inThread) => `Everybody gets one request at a time, so yours may wait until ${name} has answered another. Then they have two weeks. ${inThread ? 'If they say yes, a thread opens that only the two of you can read. ' : ''}If they say no, or don't answer, you read only that it did not come about.`,
+  waitingUnknown: "An intention of theirs changed or is no longer public, so the introduction isn't shown. When their time to answer is over, you read here how it ended.",
   endedByYou: "They can't read it any more: you changed or took back an intention it rests on, or Loore isn't looking for people for you now.",
   takeBack: 'Take it back',
   // Taken back: the time of the first request runs on.
-  askUntil: (name, iso) => `You asked to be introduced, and that is taken back. ${name} can't read it now. Until ${formatLongDate(iso)} you can ask again.`,
+  takenBack: (name) => `You asked to be introduced, and that is taken back. ${name} can't read it now. You can ask again while their two weeks aren't over.`,
 
   // Both said yes
   saidYes: (name) => `${name} said yes.`,
@@ -166,6 +172,7 @@ export const TEXT = {
   cardSave: 'Save',
   cardChange: 'Change',
   noAbout: 'No sentence about you yet.',
+  noAboutOf: (name) => `${name} hasn't written anything about themselves.`,
   noContact: "You haven't said yet how somebody can reach you.",
   contactIs: (contact) => `How to reach you, after both said yes: ${contact}`,
   contactWas: (contact) => `The contact you gave earlier: ${contact}. Loore gives it to nobody new.`,

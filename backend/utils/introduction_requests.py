@@ -28,10 +28,16 @@ open only while every published intention it was written from says what it
 said (matching.Now.stands): one of them changed or taken back closes it,
 and its text is shown to neither. After a yes it stays: both have read it.
 
-A pair has one such time, from the first "Introduce us" on. Taken back and
-asked again, it is the same request with the days that are left, and no
-second notice. After it ended without an answer Loore asks neither of the
-two for the other again.
+A person gets one request at a time (``give_next``): the next one waits
+until they have answered, or until the time for it is over, and its own
+time begins on the day it reaches them. Whoever asks reads this rule before
+and after; that theirs waits at this moment is not said, because it would
+tell that somebody else has written to that person.
+
+A pair has one such time, from the day the request reached the other person.
+Taken back and asked again, it is the same request with the days that are
+left, and no second notice. After it ended without an answer Loore asks
+neither of the two for the other again.
 
 Each of the two may have found the other in a search of their own, so
 there can be two rows of one pair (``_other_way``). "Not for me" on one's
@@ -158,7 +164,15 @@ def save_card(user, card):
 # ── Where an introduction stands ────────────────────────────────────────
 
 def until(row):
-    return row.asked_at + timedelta(days=ASK_DAYS)
+    """The end of the other person's time. For one taken back before it
+    reached them: how long it may be asked again."""
+    return (row.reached_at or row.asked_at) + timedelta(days=ASK_DAYS)
+
+
+def _waits(row):
+    """Asked for, and not with the other person yet: they have another
+    request to answer first."""
+    return row.state == "asked" and row.reached_at is None
 
 
 def outcome(row):
@@ -169,7 +183,7 @@ def outcome(row):
     if row.state == "asked" and row.answer == "yes":
         return "met"
     if (row.state in ("new", "asked") and row.asked_at is not None
-            and _now() >= until(row)):
+            and not _waits(row) and _now() >= until(row)):
         return "over"
     return row.state
 
@@ -241,14 +255,12 @@ def own_side(row, now):
     asked = state in ("asked", "met", "over")
     out = {"state": state, "title": None, "person": None, "intention": None,
            "own": intention_json(now, row.user_id, row.own_share_id),
+           # Without the day their time ends: it would tell whether the
+           # request had to wait.
            "asked": ({"at": iso_utc(row.asked_at),
-                      "until": iso_utc(until(row)),
                       "contact": row.get_text("contact"),
                       "ended_by_you": False} if asked else None),
-           # Taken back: how long they may ask again.
-           "ask_until": (iso_utc(until(row))
-                         if row.asked_at is not None and not asked
-                         else None),
+           "taken_back": row.asked_at is not None and not asked,
            "contact": None, "thread": None, "in_thread": False,
            "their_side": None}
     other = now.account(row.other_user_id)
@@ -277,16 +289,17 @@ def own_side(row, now):
             "contact": row.get_text("other_contact") if met else None,
             "thread": _thread_json(row, row.user_id) if met else None,
             "in_thread": meet_in_thread(asker, other),
-            # Word for word what the other person reads if asked.
+            # Word for word what the other person reads if asked, with
+            # "{name}" where the asker's name goes: they may be typing it.
             "their_side": (None if out["asked"] and out["asked"][
-                "ended_by_you"] else pipeline.named(theirs, name_of(asker)))}
+                "ended_by_you"] else theirs)}
 
 
 def other_side(row, now):
     """The same introduction for the other person, or None when it is not
     theirs to read (any more)."""
     met = outcome(row) == "met" and row.content is not None
-    if not met and (_unsaid_no(row) or not _open(row, now)):
+    if not met and (_unsaid_no(row) or _waits(row) or not _open(row, now)):
         return None
     asker, reader = now.account(row.user_id), now.account(row.other_user_id)
     if asker is None or asker.deleted_at is not None:
@@ -309,8 +322,7 @@ def other_side(row, now):
             "thread": _thread_json(row, row.other_user_id) if met else None,
             "in_thread": in_thread,
             # What the asker read: it stands in the thread, too.
-            "their_side": (pipeline.named(ours, name_of(reader))
-                           if in_thread and not met else None)}
+            "their_side": ours if in_thread and not met else None}
 
 
 def _asked_of(user):
@@ -324,6 +336,7 @@ def for_user(user):
     answer, and whom they said yes to. What they said no to is gone from
     here; its own address shows it until the time is over, so that they
     can change their mind."""
+    give_next(user.id)
     rows = _asked_of(user).order_by(Introduction.asked_at.desc()).all()
     now = matching.Now(rows)
     return [side for side in (other_side(r, now) for r in rows)
@@ -335,8 +348,8 @@ def without_answered(user, rows):
     them: that person's request is on the page instead. One they said "Not
     for me" to stays as it is, and one whose request they refused comes
     back when they undo that after its time."""
-    asked_by = {r.user_id for r in _asked_of(user)
-                if not (outcome(r) == "over" and r.answer == "no")}
+    asked_by = {r.user_id for r in _asked_of(user) if not _waits(r)
+                and not (outcome(r) == "over" and r.answer == "no")}
     return [r for r in rows if r.other_user_id not in asked_by
             or r.state == "set_aside" or not matching.untouched(r)]
 
@@ -347,13 +360,74 @@ def one(user, introduction_id):
     a request (``_unsaid_no``) gets the answer to a number nobody has."""
     from backend.utils import introduction_jobs as jobs
     row = _asked_of(user).filter(Introduction.id == introduction_id).first()
-    if row is None or _unsaid_no(row):
+    if row is None or _unsaid_no(row) or _waits(row):
         return {"yours": jobs.introduction_json(
             jobs.own_introduction(user, introduction_id))}
     side = other_side(row, matching.Now([row]))
     if side is None:
         raise jobs.IntroductionError(jobs.GONE, 404, "gone")
     return {"theirs": side}
+
+
+# ── One request at a time ───────────────────────────────────────────────
+
+def _unanswered(user_id):
+    """The requests to this person without an answer, the first asked
+    first."""
+    return Introduction.query.filter(
+        Introduction.other_user_id == user_id,
+        Introduction.state == "asked", Introduction.answer.is_(None)
+        ).order_by(Introduction.asked_at, Introduction.id)
+
+
+def _hand_over(user_id):
+    """Give this person the next request when they have none to answer.
+    The caller has locked their account, and commits. Returns the request
+    that is with them, or None."""
+    rows = _unanswered(user_id).populate_existing().with_for_update(
+        of=Introduction).all()
+    now = matching.Now(rows)
+    ended = []
+    for row in rows:
+        if row.reached_at is not None:
+            if _open(row, now):
+                return row
+            ended.append(until(row))
+    # The last one ran out while nobody looked: the next one's time began
+    # on that day, or somebody who never comes back would keep it waiting.
+    free = max([t for t in ended if t <= _now()], default=None)
+    for row in rows:
+        if row.reached_at is not None:
+            continue
+        row.reached_at = max(row.asked_at, free) if free else _now()
+        if _open(row, now):
+            _tell(row)
+            return row
+        if outcome(row) == "over":
+            free = until(row)
+        # Else it can't be read any more (an intention changed): its time
+        # runs, and it doesn't keep the next one waiting.
+    return None
+
+
+def give_next(user_id):
+    """The same for a page that is opened. Commits when somebody waits."""
+    from backend.utils.introduction_jobs import lock_accounts
+    if not db.session.query(_unanswered(user_id).filter(
+            Introduction.reached_at.is_(None)).order_by(None).exists()
+            ).scalar():
+        return
+    db.session.commit()
+    lock_accounts([user_id])
+    _hand_over(user_id)
+    db.session.commit()
+
+
+def settle(rows):
+    """For whoever asked: what of *rows* waits behind a request whose time
+    is over moves on, also when the other person never comes back."""
+    for user_id in sorted({r.other_user_id for r in rows if _waits(r)}):
+        give_next(user_id)
 
 
 # ── Asking ──────────────────────────────────────────────────────────────
@@ -390,6 +464,11 @@ def _refuse_asked(theirs):
         raise jobs.IntroductionError(ANSWERED, 409, "answered")
     if stands == "asked" and theirs.answer is None and _open(
             theirs, matching.Now([theirs])):
+        if _waits(theirs):
+            # They want to meet that very person: it needs no turn.
+            theirs.reached_at = _now()
+            _tell(theirs)
+            db.session.commit()
         raise jobs.IntroductionError(ASKED_YOU, 409, "asked_you")
     if stands == "asked" or theirs.answer is None:
         raise jobs.IntroductionError(jobs.GONE, 409, "gone")
@@ -422,9 +501,26 @@ def ask(user, introduction_id):
             and row.answer is None):
         row.answer = "no"   # _unsaid_no
     if row.answer is None:
-        _tell(row)
+        _queue(row)
+    else:
+        row.reached_at = row.reached_at or _now()
     db.session.commit()
     return row
+
+
+def _queue(row):
+    """*row* goes to the other person, or waits for its turn. One that
+    comes back (taken back, or their "Not for me" undone) waits, too, when
+    another one is with them by now."""
+    others = _unanswered(row.other_user_id).filter(
+        Introduction.id != row.id).all()
+    now = matching.Now(others)
+    if any(not _waits(r) and _open(r, now) for r in others):
+        row.reached_at = None
+    elif row.reached_at is None:
+        _hand_over(row.other_user_id)
+    else:
+        _tell(row)
 
 
 def _take_back(row):
@@ -441,14 +537,16 @@ def withdraw(user, introduction_id):
     row = _of_two(user, introduction_id)
     if outcome(row) != "asked":
         raise jobs.IntroductionError(NOT_ASKED, 409, "not_asked")
-    if row.content is None:
+    other, left = row.other_user_id, row.content is not None
+    if left:
+        _take_back(row)
+    else:
         # Nothing is left of it that could be asked again.
         db.session.delete(row)
-        db.session.commit()
-        return None
-    _take_back(row)
+    if other is not None:
+        _hand_over(other)
     db.session.commit()
-    return row
+    return row if left else None
 
 
 def mark(user, introduction_id, state, reason=None, note=None):
@@ -469,9 +567,11 @@ def mark(user, introduction_id, state, reason=None, note=None):
         if state == "new":
             theirs.answer = theirs.answered_at = None
             if theirs.state == "asked":
-                _tell(theirs)
+                _queue(theirs)
         elif theirs.answer is None and theirs.state == "asked":
             theirs.answer = "no"   # _unsaid_no
+            theirs.reached_at = theirs.reached_at or _now()
+            _hand_over(user.id)
     jobs.set_state(row, state, reason, note)
     db.session.commit()
     return row
@@ -507,6 +607,7 @@ def answer(user, introduction_id, kind):
         jobs.set_state(own, aside)
     _notices_of(user.id, REQUEST, row).filter_by(status="unread").update(
         {"status": "read", "read_at": _now()}, synchronize_session=False)
+    _hand_over(user.id)
     db.session.commit()
     return other_side(row, matching.Now([row]))
 
@@ -692,6 +793,8 @@ def forget_account(user_id, before=None):
                       "other_user_id", "other_share_id", "answer",
                       "answered_at", "note", "reason"):
             setattr(row, field, None)
+        # One that waited has nobody to reach: its time runs from now on.
+        row.reached_at = row.reached_at or _now()
     db.session.flush()
     return len(rows)
 
