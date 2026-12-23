@@ -180,3 +180,63 @@ def test_a_tool_that_the_model_calls_all_the_same_does_nothing(
     before = Node.query.count()
     assert asked(ines, said, model) == ""
     assert Node.query.count() == before
+
+
+class Kept:
+    """What Redis does for the prompt's render: it keeps the bytes."""
+
+    def __init__(self):
+        self.store = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def setex(self, key, ttl, value):
+        self.store[key] = value
+
+
+@pytest.mark.parametrize("prompt_key, with_tools", [
+    ("textmode", True), ("my_own", False)])
+def test_the_same_bytes_up_to_the_replys_last_mark(
+        ines, play, monkeypatch, session, prompt_key,  # noqa: F811
+        with_tools):
+    """A prompt with everything of the person's in it, some of which names
+    the moment it was rendered at: tools, system text and messages of the
+    two requests, as they leave."""
+    from backend.utils import prompt_cache
+    kept = Kept()
+    monkeypatch.setattr(prompt_cache, "_client", lambda config: kept)
+    entry(ines, "An evening before.")
+    text = PROMPT + "\n{user_profile}\n{user_recent_raw}\n{user_memory}"
+    prompt = UserPrompt(user_id=ines.id, prompt_key=prompt_key,
+                        title="Mine", generated_by="user")
+    prompt.set_content(text)
+    _db.session.add(prompt)
+    _db.session.flush()
+    top = entry(ines, text)
+    attach_context_artifacts(top.id, ines.id, prompt_record=prompt)
+    _db.session.commit()
+    model = "claude-opus-5.6"
+    fake = play(says("First."), says("Second."), says(NOTE))
+    first = reply(ines, entry(ines, DIARY, top), model)
+    second = reply(ines, entry(ines, "And the form?", first), model)
+    assert asked(ines, second, model)
+    before, after = (r["body"] for r in fake.requests[1:])
+    assert bool(before.get("tools")) is with_tools
+    assert "Export Date" in before["messages"][0]["content"][0]["text"]
+    for part in ("model", "tools", "system"):
+        assert json.dumps(before.get(part)) == json.dumps(after.get(part))
+    # A session without tools has no marks: then all of it.
+    marks = marked(before["messages"])
+    assert bool(marks) is with_tools
+    last = marks[-1] + 1 if marks else len(before["messages"])
+    assert last >= 3
+    assert json.dumps(bare(after["messages"])[:last]) == (
+        json.dumps(bare(before["messages"])[:last]))
+    # The errand's request looks from a mark at most twenty blocks behind.
+    assert not marks or any(
+        last - 1 <= at <= last + 18 for at in marked(after["messages"]))
+    # One render for both: a second one would name another moment.
+    assert len([key for key in kept.store
+                if key.startswith(prompt_cache._KEY_PREFIX + f"{top.id}:")
+                ]) == 1
