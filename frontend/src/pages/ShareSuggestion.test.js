@@ -360,6 +360,26 @@ test('a change that is not saved is neither kept nor left out in silence', async
   expect(posted()).toEqual([]);
 });
 
+test('nobody gets it whom the sentence does not name', async () => {
+  answers['get /share'] = shares([DRAFT], { can_give_to_people: true });
+  answers['get /circles'] = { circles: [{ id: 5, name: 'Saturday helpers' }] };
+  answers['post /circles/audience-preview'] = ({ usernames }) => ({ readers: ['thomas', ...usernames] });
+  answers['post /share/41/give'] = { ...DRAFT, status: 'circles', readers: ['thomas', 'marit'] };
+  open('/share');
+  await press('Who gets it?');
+  await press('People I choose', 'radio');
+  await press('Saturday helpers');
+  expect(await screen.findByText(/@thomas can read this/)).toBeInTheDocument();
+  // Typed, and the field not left yet.
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '@marit' } });
+  await press(/^Share with/);
+  expect(screen.getByText('Who can read this has changed. Check the names above, then share again.')).toBeInTheDocument();
+  expect(posted()).not.toContain('/share/41/give');
+  expect(await screen.findByText(/@thomas and @marit can read this/)).toBeInTheDocument();
+  await press(/^Share with/);
+  expect(posted()).toContain('/share/41/give');
+});
+
 test('a refusal of the server stands under the button', async () => {
   answers['get /share-suggestions/7'] = { ...SUGGESTION, state: 'kept', share_draft_id: 41 };
   answers['get /share'] = shares([DRAFT]);

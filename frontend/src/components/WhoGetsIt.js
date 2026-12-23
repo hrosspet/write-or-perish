@@ -3,7 +3,9 @@ import { Link } from 'react-router-dom';
 import api from '../api';
 import { useUser } from '../contexts/UserContext';
 import CircleAudiencePicker from './CircleAudiencePicker';
-import { joinNames, shareButtonLabel, splitNames } from '../utils/circles';
+import {
+  READERS_CHANGED_MESSAGE, joinNames, sameNames, shareButtonLabel, splitNames,
+} from '../utils/circles';
 import { formatLongDate } from '../utils/date';
 import { TAKE_BACK_LATER, errorOf } from '../utils/shareSuggestions';
 import './shareSuggestions.css';
@@ -23,6 +25,7 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
   const [choice, setChoice] = useState(null);       // 'people' | 'everybody'
   const [audience, setAudience] = useState({ circleIds: [], namesText: '' });
   const [who, setWho] = useState({ readers: [], error: '', pending: false, circles: [] });
+  const [lookUpNames, setLookUpNames] = useState(0);
   const [takingBack, setTakingBack] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -43,9 +46,25 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
       setBusy(false);
     }
   };
-  const give = () => send('give', {
-    circle_ids: audience.circleIds, usernames: splitNames(audience.namesText),
-  });
+  const give = async () => {
+    const chosen = { circle_ids: audience.circleIds, usernames: splitNames(audience.namesText) };
+    setBusy(true);
+    setError('');
+    try {
+      // A name typed and not looked up yet: nobody gets it whom the
+      // sentence over the button does not name.
+      const { data } = await api.post('/circles/audience-preview', chosen);
+      if (!sameNames(who.readers, data.readers)) {
+        setLookUpNames((n) => n + 1);
+        throw new Error(READERS_CHANGED_MESSAGE);
+      }
+    } catch (err) {
+      setError(err.response ? errorOf(err) : err.message);
+      setBusy(false);
+      return;
+    }
+    await send('give', chosen);
+  };
   const refused = error && <p className="share-note share-warn" role="alert">{error}</p>;
 
   if (isOut(share)) {
@@ -103,7 +122,7 @@ export default function WhoGetsIt({ share, canPeople, canPublish, onChanged, set
         <>
           <CircleAudiencePicker
             circleIds={audience.circleIds} namesText={audience.namesText}
-            onChange={setAudience} onResolved={setWho} disabled={busy}
+            onChange={setAudience} onResolved={setWho} disabled={busy} commitSignal={lookUpNames}
           />
           <p className="share-note">{TAKE_BACK_LATER}</p>
           <button type="button" className="share-do" onClick={give} disabled={!ready}>
