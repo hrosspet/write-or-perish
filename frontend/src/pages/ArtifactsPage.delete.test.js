@@ -106,7 +106,7 @@ test('Delete asks first, and Cancel deletes nothing', async () => {
   await openMenu();
   fireEvent.click(screen.getByText('Delete'));
   expect(screen.getByText('Delete artifact?')).toBeInTheDocument();
-  expect(screen.getByText(/and its version history will be removed\. The AI will no longer see it\./))
+  expect(screen.getByText(/is deleted, with its earlier versions\. Loore no longer reads it\./))
     .toBeInTheDocument();
   // Like node deletion, the dialog says nothing about the 30 days.
   expect(screen.queryByText(/30 days/)).not.toBeInTheDocument();

@@ -50,6 +50,7 @@ import {
 } from "../utils/gleanSources";
 
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
+import { DELETE_FAILED, deletedNote, isLooreReply, othersMayReply } from "../utils/deleteWords";
 import NotSharedNotice from "./NotSharedNotice";
 import { letterPath } from "../utils/cohort";
 import { isReflectionThread, useReflectionSignals } from "./cohort/reflectionSignals";
@@ -957,15 +958,11 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       .then((response) => {
         const data = response.data || {};
         // Instructions that went along are named, not counted.
-        const withInstructions = !!data.orphaned_prompt_deleted
-          && instructionsAsLine(threadRoot);
-        const n = Math.max(1, (data.scheduled || 1) - (withInstructions ? 1 : 0));
-        addToast(
-          `Deleted ${n} node${n === 1 ? "" : "s"}${
-            withInstructions ? ` and ${instructionsName(threadRoot, currentUser)
-              .replace(/^Your/, 'your')} for the session` : ""}`,
-          3000,
-        );
+        const took = !!data.orphaned_prompt_deleted;
+        const replies = (data.scheduled || 1) - 1 - (took ? 1 : 0);
+        addToast(deletedNote(replies, took && (instructionsAsLine(threadRoot)
+          ? `${instructionsName(threadRoot, currentUser)
+            .replace(/^Your/, 'your')} for the session` : "the system prompt")), 3000);
         // Where to land when nothing of this thread is left to show:
         // public roots live in the Commons, everything else in the Log.
         // `listed` is the node whose privacy says which of the two.
@@ -1025,10 +1022,15 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         // No alive ancestor (deleted a root).
         leaveThread(node);
         return undefined;
+      }, (err) => {
+        // The entry is still there, and so is the page.
+        console.error(err);
+        addToast(DELETE_FAILED, 8000);
       })
       .catch((err) => {
+        // Deleted, but the thread around it could not be read again.
         console.error(err);
-        setError("Error deleting node.");
+        setError("Error fetching node details.");
       });
   };
 
@@ -2377,6 +2379,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
               editTarget.child_count > 0
               || (editTarget.children && editTarget.children.length > 0)
             ),
+            isReply: isLooreReply(editTarget),
+            othersReply: othersMayReply(editTarget, currentUser),
             onSuccess: handleEditSuccess,
           }}
         />
@@ -2396,6 +2400,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           deleteTarget.child_count > 0
           || (deleteTarget.children && deleteTarget.children.length > 0)
         ))}
+        isReply={isLooreReply(deleteTarget)}
+        othersReply={othersMayReply(deleteTarget, currentUser)}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />

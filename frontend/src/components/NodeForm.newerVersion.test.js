@@ -66,7 +66,7 @@ const renderEdit = (props = {}) => {
 };
 
 const textarea = () => screen.getByPlaceholderText("What's present for you right now...");
-const save = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
 test('the first Save of a form opened fresh sends the text it was opened on as its base', async () => {
   const onSuccess = renderEdit();

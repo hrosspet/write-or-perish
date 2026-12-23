@@ -74,7 +74,9 @@ const subStyle = {
  * user's replies below it? Mirrors DeleteConfirmDialog's "this only" /
  * "this + my replies" choice. The backend applies the cascade to the
  * user's own nodes and LLM nodes they are the human owner of; other
- * users' replies are left alone.
+ * users' replies are left alone. `isReply`: it is one of Loore's replies;
+ * `othersReply`: other people may have replied below it, so the choice says
+ * that theirs don't change.
  *
  * onChoice(applyToReplies: boolean).
  */
@@ -82,6 +84,8 @@ function ApplyToRepliesDialog({
   open,
   privacyChanged = false,
   aiUsageChanged = false,
+  isReply = false,
+  othersReply = false,
   onClose,
   onChoice,
 }) {
@@ -99,30 +103,30 @@ function ApplyToRepliesDialog({
   const what = privacyChanged && aiUsageChanged
     ? "privacy and AI usage"
     : privacyChanged ? "privacy" : "AI usage";
+  const it = isReply ? "reply" : "entry";
 
   return (
     <div onClick={onClose} style={overlayStyle}>
       <div onClick={(e) => e.stopPropagation()} style={cardStyle}>
         <h2 style={titleStyle}>Apply to replies too?</h2>
         <div style={bodyStyle}>
-          You changed the {what} of a node that has replies.
+          You changed the {what} of {isReply ? "a reply" : "an entry"} that has replies.
         </div>
         <div style={buttonRowStyle}>
           <button
             onClick={() => onChoice(false)}
             style={{ ...buttonBaseStyle, color: "var(--text-primary)" }}
           >
-            <div style={{ fontWeight: 500 }}>This node only</div>
+            <div style={{ fontWeight: 500 }}>Only this {it}</div>
             <div style={subStyle}>Replies keep their current settings.</div>
           </button>
           <button
             onClick={() => onChoice(true)}
             style={{ ...buttonBaseStyle, color: "var(--accent)" }}
           >
-            <div style={{ fontWeight: 500 }}>This node and all my replies</div>
+            <div style={{ fontWeight: 500 }}>This {it} and the replies below it</div>
             <div style={subStyle}>
-              Every reply of yours below it, including AI responses you
-              requested. Other users' replies are kept (they own them).
+              Yours and Loore's.{othersReply ? " Other people's replies don't change." : ""}
             </div>
           </button>
           <button

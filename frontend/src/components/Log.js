@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import api from "../api";
 import Bubble, { splitPreview } from "./Bubble";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
+import { DELETE_FAILED, othersMayReply } from "../utils/deleteWords";
 import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
@@ -152,11 +153,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
     })
       .then(response => {
         const data = response.data || {};
-        const n = data.scheduled || 1;
-        addToast(
-          `Deleted ${n} node${n === 1 ? "" : "s"}`,
-          3000,
-        );
+        addToast("Thread deleted.", 3000);
         // Every card of the thread goes, and so does every card of a
         // pinned node the cascade took (a reply of ours pinned deeper in
         // someone else's thread is its own card, keyed by itself).
@@ -168,7 +165,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
       .catch(err => {
         console.error(err);
         const msg = (err.response && err.response.data && err.response.data.error)
-          || "Error deleting thread.";
+          || DELETE_FAILED;
         addToast(msg, 4000);
       })
       .finally(() => {
@@ -272,7 +269,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
       <DeleteConfirmDialog
         open={deleteTarget !== null}
         mode="thread"
-        hasChildren={!!(deleteTarget && deleteTarget.child_count)}
+        othersReply={!!deleteTarget && othersMayReply(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDeleteThread}
       />

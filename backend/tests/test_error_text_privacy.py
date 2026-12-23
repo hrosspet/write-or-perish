@@ -199,7 +199,8 @@ def test_a_refused_node_delete_returns_no_database_text(
     _refusing_commit(monkeypatch, OperationalError)
     response = client.delete(f"/api/nodes/{node.id}")
     _assert_clean(response, caplog, 500)
-    assert response.get_json() == {"error": "Error deleting node"}
+    assert response.get_json() == {
+        "error": "This could not be deleted. Please try again."}
     _assert_logged_with_codes(caplog, "OperationalError")
 
 

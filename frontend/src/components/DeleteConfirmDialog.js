@@ -66,7 +66,7 @@ const buttonBaseStyle = {
  * Modes:
  *   - "single", hasChildren=false: single Delete button.
  *   - "single", hasChildren=true: choice between "this only" and
- *     "this + my replies".
+ *     "this + the replies below it".
  *   - "thread": always-with-descendants, single Delete button. Used
  *     by the Log card kebab.
  *   - "reference": a saved reference (#232) — not a node, nothing
@@ -84,6 +84,10 @@ const buttonBaseStyle = {
  *     it is one line in the thread, "Loore's instructions" or "your
  *     instructions".
  *
+ * `isReply`: what is deleted is one of Loore's replies, not an entry.
+ * `othersReply`: other people may have replied, so the dialog says that
+ * theirs stay (utils/deleteWords.othersMayReply).
+ *
  * onConfirm receives { withDescendants: boolean }, or for "prompt"
  * { includePrompt: boolean }.
  */
@@ -91,6 +95,8 @@ function DeleteConfirmDialog({
   open,
   mode = "single",
   hasChildren = false,
+  isReply = false,
+  othersReply = false,
   listedIn = "your Log",
   itemTitle = "",
   promptName = "system prompt",
@@ -108,6 +114,7 @@ function DeleteConfirmDialog({
 
   if (!open) return null;
 
+  const it = isReply ? "reply" : "entry";
   let title;
   let body;
   let buttons;
@@ -120,8 +127,8 @@ function DeleteConfirmDialog({
     // all your replies under it; the copy names none of them.
     body = (
       <>
-        After this, nothing is left in the session but {own ? promptName : `its ${promptName}`},
-        and {listedIn} would list the session by {own ? "their" : "the prompt's"} text.
+        Nothing else is left in this session. If you keep {the}, {listedIn}{" "}
+        shows the session by {own ? "their" : "its"} text.
       </>
     );
     buttons = (
@@ -189,8 +196,7 @@ function DeleteConfirmDialog({
         <strong style={{ fontWeight: 400, color: "var(--text-primary)" }}>
           {itemTitle}
         </strong>{" "}
-        and its version history will be removed. The AI will no longer
-        see it.
+        is deleted, with its earlier versions. Loore no longer reads it.
       </>
     );
     buttons = (
@@ -210,11 +216,11 @@ function DeleteConfirmDialog({
       </>
     );
   } else if (mode === "thread") {
-    title = "Delete entire thread?";
+    title = "Delete the whole thread?";
     body = (
       <>
-        Your content in this thread will be removed. Your nodes remain as
-        placeholders so other users' replies stay reachable (they own them).
+        Everything you wrote in it is deleted, and so are Loore's replies.
+        {othersReply && " What other people wrote stays, and above it your entries show as deleted."}
       </>
     );
     buttons = (
@@ -234,10 +240,10 @@ function DeleteConfirmDialog({
       </>
     );
   } else if (hasChildren) {
-    title = "Delete node?";
+    title = `Delete this ${it}?`;
     body = (
       <>
-        This node has replies. Choose how to handle them:
+        There are replies below it.
       </>
     );
     buttons = (
@@ -246,12 +252,13 @@ function DeleteConfirmDialog({
           onClick={() => onConfirm({ withDescendants: false })}
           style={{ ...buttonBaseStyle, color: "var(--text-primary)" }}
         >
-          <div style={{ fontWeight: 500 }}>Delete this node only</div>
+          <div style={{ fontWeight: 500 }}>Delete only this {it}</div>
           <div style={{
             fontSize: "0.82rem", color: "var(--text-muted)",
             fontWeight: 300, marginTop: "2px",
           }}>
-            Replies stay; this node becomes a placeholder.
+            The replies stay, and they may repeat what it said. The {it}{" "}
+            shows as deleted.
           </div>
         </button>
         <button
@@ -259,13 +266,13 @@ function DeleteConfirmDialog({
           style={{ ...buttonBaseStyle, color: "var(--accent)" }}
         >
           <div style={{ fontWeight: 500 }}>
-            Delete this node and all my replies
+            Delete it and the replies below it
           </div>
           <div style={{
             fontSize: "0.82rem", color: "var(--text-muted)",
             fontWeight: 300, marginTop: "2px",
           }}>
-            Other users' replies are kept (they own them).
+            Yours and Loore's.{othersReply && " What other people wrote stays."}
           </div>
         </button>
         <button
@@ -277,10 +284,10 @@ function DeleteConfirmDialog({
       </>
     );
   } else {
-    title = "Delete node?";
+    title = `Delete this ${it}?`;
     body = (
       <>
-        Content and edit history will be removed.
+        The text is deleted, with its earlier versions.
       </>
     );
     buttons = (

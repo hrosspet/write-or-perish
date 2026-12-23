@@ -121,7 +121,7 @@ const unavailableLinkStyle = {
  * A link to another Loore node, shown as that node's title. While the title
  * loads (one batched request per render pass, cached afterwards) the raw URL
  * stays. A node the viewer cannot see renders as "[Node inaccessible]" and a
- * deleted one as "[Node deleted]" — the same tombstone vocabulary as the
+ * deleted one as "[Deleted]" — the same tombstone vocabulary as the
  * thread view — muted but still a link, so the URL survives in the tooltip.
  * Navigates in-app; modifier clicks keep the browser's open-in-new-tab
  * behaviour.
@@ -141,7 +141,7 @@ function NodeLink({ nodeId, href, children, onNavigate, ...props }) {
     label = '[Node inaccessible]';
     style = unavailableLinkStyle;
   } else if (record && record.deleted) {
-    label = '[Node deleted]';
+    label = '[Deleted]';
     style = unavailableLinkStyle;
   } else if (record && record.title) {
     label = record.title;

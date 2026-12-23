@@ -167,7 +167,7 @@ test('the last entry takes the instructions along, without a second question', a
   expect(mockGet).not.toHaveBeenCalledWith('/nodes/2/delete-impact', expect.anything());
   expect(await screen.findByText('the log')).toBeInTheDocument();
   expect(mockToast).toHaveBeenCalledWith(
-    "Deleted 1 node and Loore's instructions for the session", 3000);
+    "Deleted, with Loore's instructions for the session.", 3000);
 });
 
 test('with something else left in the session the page goes to the Log, not to the instructions', async () => {
@@ -175,7 +175,7 @@ test('with something else left in the session the page goes to the Log, not to t
   mockDelete.mockResolvedValue({ data: { scheduled: 1, orphaned_prompt_deleted: null } });
   await deleteTheEntry();
   expect(await screen.findByText('the log')).toBeInTheDocument();
-  expect(mockToast).toHaveBeenCalledWith('Deleted 1 node', 3000);
+  expect(mockToast).toHaveBeenCalledWith('Deleted.', 3000);
 });
 
 test('instructions changed for this thread are asked about by the name on the page', async () => {
@@ -200,4 +200,16 @@ test('with craft mode the question about the system prompt stays', async () => {
   });
   await deleteTheEntry();
   expect(await screen.findByText('Delete the system prompt too?')).toBeInTheDocument();
+  mockDelete.mockResolvedValue({ data: { scheduled: 2, orphaned_prompt_deleted: 1 } });
+  await act(async () => { fireEvent.click(screen.getByText('Also delete the system prompt')); });
+  expect(await screen.findByText('the log')).toBeInTheDocument();
+  expect(mockToast).toHaveBeenCalledWith('Deleted, with the system prompt.', 3000);
+});
+
+test('a deletion the server refuses leaves the page as it is and says so', async () => {
+  await open(entry);
+  mockDelete.mockRejectedValue(new Error('offline'));
+  await deleteTheEntry();
+  expect(mockToast).toHaveBeenCalledWith('This could not be deleted. Please try again.', 8000);
+  expect(screen.getByText('Nets again tomorrow.')).toBeInTheDocument();
 });
