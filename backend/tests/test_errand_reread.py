@@ -274,6 +274,24 @@ def test_stopped_while_it_reads_again(
     assert UserNotification.query.one().title == "Your errand is back"
 
 
+def test_after_stop_nobody_who_picks_it_up_asks_a_model(
+        ines, offer, workers, pages, play, monkeypatch):  # noqa: F811
+    """The worker dies after the result is in the session and before the
+    last step."""
+    fake = play(ENOUGH, says(RESULT), says(FINE), says(MEANING))
+    errand = away(ines, offer, workers)
+    while row(errand).step != "rereading":
+        workers.step()
+    errands.stop(row(errand))
+    while row(errand).step != "meaning":
+        workers.step()
+    workers.queue.clear()
+    workers.tasks.pick_up(datetime.utcnow() + timedelta(minutes=3))
+    workers.run()
+    assert stands(errand, "stopped") and alone(errand)
+    assert len(fake.requests) == 2
+
+
 def test_stop_comes_first_when_the_answer_comes_with_it(
         ines, offer, workers, pages, play, monkeypatch):  # noqa: F811
     play(ENOUGH, says(RESULT), says(CHANGES))

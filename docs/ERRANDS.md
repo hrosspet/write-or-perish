@@ -27,7 +27,9 @@ The request for the note is also told the time zone the person's browser reporte
 
 The approved text passes from the first to the second only when the person presses "Send it" (`errands.send` stores what stood on the sheet at that moment; the request is built from it). The requests that have the web hold nothing else of the person's.
 
-In the third request the pages' text and the person's writing meet. It has no tools, and its answer is stored as words only: whatever could become a link, a picture or an address is left out (`errand_text.loores_words`). The note and the result stand in it between lines with a word made for this one request, so that nothing in a page's text can end them. When the session's replies had tools, the request begins like a reply, with the tools withdrawn by a system message, so that the provider's cache of the session is used.
+In the third request the pages' text and the person's writing meet. It has no tools, and its answer is stored as words only: whatever could become a link, a picture or an address is left out (`errand_text.loores_words`). The note and the result stand in it between lines with a word made for this one request, so that nothing in a page's text can end them. When the session's replies had tools, the request begins like a reply, with the tools withdrawn by a system message, so that the provider's cache of the session is used (measured: everything the reply had written was read).
+
+What a person's own prompt quotes (`{quote:ID}`, `{quote_ext:ID}`) stands in the first and the third request as in a reply, by the same rules. An archive it asks for (`{user_export}`) does not: a reply cuts that to the room it has, and these requests say in its place that it isn't there.
 
 The same provider and model as the session do all of it; there is no other to fall back on. The requests of the one who goes carry the text, the prompt and, on OpenAI, `safety_identifier` (the keyed hash that every request carries).
 
@@ -44,6 +46,15 @@ The model reads its own answer once more against the pages before it comes back 
 ## PDFs
 
 With Anthropic the one who goes has a tool of Loore's own, `read_pdf` (`errand_pdf.py`): the provider's opener sends every page of a PDF as text and as a picture, whatever limit it is given. Loore loads the PDF as it loads a quoted page (public addresses only, limits of size and time), and gives its text, a long one in parts. It opens addresses that stand in the approved note, in the search results or on an opened page, and no others. A PDF is a page in the trail and in the count when it is opened. A scanned one has no text; the model is told so.
+
+With each part the model is told which parts of the PDF it hasn't read, the second reading is told which PDFs were read only in part (then "sure" says it, if the answer rests on one), and the trail names the part behind the address.
+
+## What every app shows as it comes
+
+Two things in `GET /api/errands/<id>` are ready sentences or names, shown as plain text and never put together by an app:
+
+- `result.remarks`: a list of sentences, mostly empty, that stand directly under the answer and above Loore's own words, each as a paragraph of its own, in this order: the search was ended early (and why), the answer was read only once (and why), quoted sentences weren't found on their pages. The session's entry has the same ones in the same place.
+- `trail[].host`: the page's host, and for a part of a long PDF the part behind it ("law.example, part 1 of 3").
 
 ## The rules in the code
 

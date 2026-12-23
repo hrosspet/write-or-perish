@@ -263,6 +263,7 @@ function Ended({ errand, act, busy, onChange, onDelete }) {
     <>
       <h1>{title}</h1>
       <p className="errand-lead">{said}</p>
+      {state === 'back' && result && (result.remarks || []).map((remark) => <p key={remark}>{remark}</p>)}
       {errand.meaning && <ErrandMeaning><MarkdownBody>{errand.meaning}</MarkdownBody></ErrandMeaning>}
       {state === 'back' && result && (
         <div className="errand-links">
