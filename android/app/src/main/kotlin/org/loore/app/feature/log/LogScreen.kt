@@ -42,6 +42,7 @@ import org.loore.app.designsystem.LooreType
 import org.loore.app.designsystem.HeaderPlus
 import org.loore.app.feature.write.WriteNewEntrySheet
 import org.loore.app.state.SessionModels
+import org.loore.core.feature.DeleteWords
 import org.loore.core.feature.LogModel
 import org.loore.core.feature.WriteNewEntry
 import org.loore.core.state.AppState
@@ -87,9 +88,9 @@ fun LogScreen(app: AppState, model: LogModel, models: SessionModels, onOpenNode:
         }
     }
     deleteTarget?.let { card ->
-        org.loore.app.designsystem.LooreDialog("Delete entire thread?", { deleteTarget = null }) {
+        org.loore.app.designsystem.LooreDialog(DeleteWords.THREAD_TITLE, { deleteTarget = null }) {
             org.loore.app.designsystem.DialogBodyText(
-                "Your content in this thread will be removed. Your nodes remain as placeholders so other users' replies stay reachable (they own them).",
+                DeleteWords.threadBody(othersReply = card.privacyLevel != org.loore.core.model.PrivacyLevel.PRIVATE),
             )
             org.loore.app.designsystem.ChoiceButton("Delete thread", accent = true) {
                 deleteTarget = null

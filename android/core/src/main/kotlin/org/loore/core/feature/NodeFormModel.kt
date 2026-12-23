@@ -73,6 +73,9 @@ data class NodeFormConfig(
         val detachPrompt: Boolean = false,
         val hasGeneratedTTS: Boolean = false,
         val hasChildren: Boolean = false,
+        /** One of Loore's replies, not an entry, and whether others may have replied below it: "Apply to replies too?". */
+        val isReply: Boolean = false,
+        val othersReply: Boolean = false,
         /** Fetched through the X API: the AI usage select offers no Train (#689). */
         val trainRefused: Boolean = false,
     )
@@ -511,7 +514,9 @@ class NodeFormModel(
             null
         }
 
-    val sendLabel: String get() = if (loading) "Sending..." else "Send"
+    /** An edit is saved, it goes to nobody. */
+    val sendLabel: String
+        get() = if (config.isEdit) { if (loading) "Saving..." else "Save" } else { if (loading) "Sending..." else "Send" }
 
     // Typing
 

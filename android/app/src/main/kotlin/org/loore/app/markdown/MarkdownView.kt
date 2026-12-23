@@ -356,7 +356,7 @@ fun annotate(
                         is NodeTitleRecord.Title ->
                             withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { append(record.text) }
                         // Muted italic, not tappable: the node cannot be opened.
-                        NodeTitleRecord.Deleted -> withStyle(muted) { append("[Node deleted]") }
+                        NodeTitleRecord.Deleted -> withStyle(muted) { append("[Deleted]") }
                         NodeTitleRecord.Inaccessible -> withStyle(muted) { append("[Node inaccessible]") }
                         else -> withLink(LinkAnnotation.Clickable(i.destination, linkStyles) { onLink(i.destination) }) { walk(i.children) }
                     }

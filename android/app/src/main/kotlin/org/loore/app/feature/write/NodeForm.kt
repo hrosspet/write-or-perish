@@ -83,6 +83,7 @@ import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
 import org.loore.app.state.SessionModels
+import org.loore.core.feature.DeleteWords
 import org.loore.core.feature.DraftAutosaver
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeFormModel
@@ -758,11 +759,13 @@ private fun FormDialogs(model: NodeFormModel, s: NodeFormModel.State) {
             val aiChanged = model.openedAIUsage != null && s.aiUsage != model.openedAIUsage
             val what = if (privacyChanged && aiChanged) "privacy and AI usage" else if (privacyChanged) "privacy" else "AI usage"
             LooreDialog("Apply to replies too?", model::cancelDialog) {
-                DialogBodyText("You changed the $what of a node that has replies.")
-                ChoiceButton("This node only", "Replies keep their current settings.") { model.answerScope(false) }
+                val edit = model.config.edit
+                val thing = DeleteWords.thing(edit?.isReply == true)
+                DialogBodyText(DeleteWords.settingBody(what, edit?.isReply == true))
+                ChoiceButton("Only this $thing", "Replies keep their current settings.") { model.answerScope(false) }
                 ChoiceButton(
-                    "This node and all my replies",
-                    "Every reply of yours below it, including AI responses you requested. Other users' replies are kept (they own them).",
+                    "This $thing and the replies below it",
+                    DeleteWords.settingWithRepliesDetail(edit?.othersReply == true || s.privacy != PrivacyLevel.PRIVATE),
                     accent = true,
                 ) { model.answerScope(true) }
                 ChoiceButton("Cancel", onClick = model::cancelDialog)

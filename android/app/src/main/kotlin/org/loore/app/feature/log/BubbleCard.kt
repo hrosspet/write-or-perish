@@ -114,7 +114,7 @@ fun BubbleCard(
                 .padding(vertical = LooreSpacing.cardVertical, horizontal = LooreSpacing.cardHorizontal),
         ) {
             when {
-                data.deleted -> PlaceholderLine("[Node deleted]")
+                data.deleted -> PlaceholderLine("[Deleted]")
                 data.inaccessible -> PlaceholderLine("[Node inaccessible]")
                 else -> {
                     val preview = BubblePreview.display(data.text, data.threadName)

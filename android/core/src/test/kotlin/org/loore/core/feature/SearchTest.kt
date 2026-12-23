@@ -171,9 +171,9 @@ class LogMenuTest : StubbedAppTest() {
     }
 
     @Test
-    fun deletingAThreadRemovesItsCardAndSaysHowMany() = test {
+    fun deletingAThreadRemovesItsCardAndSaysSo() = test {
         val model = loaded()
-        assertEquals("Deleted 3 nodes", model.deleteThread(2))
+        assertEquals("Thread deleted.", model.deleteThread(2))
         assertEquals("delete_descendants=true", backend.seen.last().query)
         assertEquals(listOf(1), cards(model).map(LogCard::id))
     }

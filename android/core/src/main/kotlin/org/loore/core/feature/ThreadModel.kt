@@ -98,6 +98,9 @@ data class NodeTarget(
     val hasPromptArtifact: Boolean,
     /** Fetched through the X API: the editor offers no Train (#689). */
     val trainRefused: Boolean = false,
+    /** One of Loore's replies, and whether other people may have replied below it: the dialogs' words. */
+    val isReply: Boolean = false,
+    val othersReply: Boolean = false,
 )
 
 /**
@@ -1052,17 +1055,21 @@ class ThreadModel(
     fun target(focal: NodeDetail) = NodeTarget(
         focal.id, focal.content, focal.privacyLevel, focal.aiUsage, focal.childCount,
         focal.childCount > 0 || focal.children.isNotEmpty(), focal.hasTTS, focal.systemPrompt.hasPromptArtifact,
-        focal.trainRefused,
+        focal.trainRefused, isReply = focal.nodeType == NodeType.LLM || focal.llmModel != null,
+        othersReply = DeleteWords.othersMayReply(focal.privacyLevel, focal.children, app.user.value?.id),
     )
 
     fun target(n: AncestorNode) = NodeTarget(
         n.id, n.content ?: "", n.privacyLevel, n.aiUsage, n.childCount, n.childCount > 0, false,
-        n.systemPrompt.hasPromptArtifact, n.trainRefused,
+        n.systemPrompt.hasPromptArtifact, n.trainRefused, isReply = n.nodeType == NodeType.LLM || n.llmModel != null,
+        othersReply = DeleteWords.othersMayReply(n.privacyLevel),
     )
 
     fun target(n: TreeNode) = NodeTarget(
         n.id, n.content ?: "", n.privacyLevel, n.aiUsage, n.childCount, n.childCount > 0 || n.children.isNotEmpty(),
         n.hasTTS, n.systemPrompt.hasPromptArtifact, n.trainRefused,
+        isReply = n.nodeType == NodeType.LLM || n.llmModel != null,
+        othersReply = DeleteWords.othersMayReply(n.privacyLevel, n.children, app.user.value?.id),
     )
 
     fun beginEdit(target: NodeTarget) = _state.update {
@@ -1176,11 +1183,11 @@ class ThreadModel(
                     NodeDeleteResponse::from,
                 )
             } catch (e: ApiError) {
-                _state.update { it.copy(pageError = "Error deleting node.") }
+                // The entry is still there, and so is the page.
+                app.toasts.show(DeleteWords.FAILED, 8.0)
                 return@launch
             }
-            val n = answer.scheduled ?: 1
-            app.toasts.show("Deleted $n node${if (n == 1) "" else "s"}")
+            app.toasts.show(DeleteWords.note(answer.scheduled ?: 1, promptDeleted = (answer.orphanedPromptDeleted ?: 0) != 0))
             app.signals.postLogChanged()
             fun leaveThread(isPublic: Boolean) {
                 app.router.popToRoot()

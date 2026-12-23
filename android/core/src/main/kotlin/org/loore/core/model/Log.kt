@@ -49,6 +49,8 @@ data class LogCard(
     val origin: String? = null,
     val hasOriginalAudio: Boolean = false,
     val promptKey: String? = null,
+    /** The person's own entry's level; missing when the card shows somebody else's reply (`privacy_level`). */
+    val privacyLevel: PrivacyLevel? = null,
 ) {
     companion object {
         fun from(o: JsonObject): LogCard {
@@ -71,6 +73,7 @@ data class LogCard(
                 origin = o.string("origin"),
                 hasOriginalAudio = o.bool("has_original_audio", false),
                 promptKey = o.string("prompt_key"),
+                privacyLevel = o.string("privacy_level")?.let(::PrivacyLevel),
             )
         }
     }

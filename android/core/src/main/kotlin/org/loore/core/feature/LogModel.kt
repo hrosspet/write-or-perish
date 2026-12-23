@@ -128,14 +128,13 @@ class LogModel(private val api: ApiClient, private val scope: CoroutineScope) {
         e.userMessage("Error renaming thread.")
     }
 
-    /** "Delete entire thread?": `DELETE /api/nodes/<root>?delete_descendants=true`. Returns the toast. */
+    /** "Delete the whole thread?": `DELETE /api/nodes/<root>?delete_descendants=true`. Returns the toast. */
     suspend fun deleteThread(threadRootId: Int): String = try {
         val answer = api.delete(ApiPath.node(threadRootId), listOf("delete_descendants" to "true"), NodeDeleteResponse::from)
         deleted(threadRootId, answer.deletedPinnedIds)
-        val n = answer.scheduled ?: 1
-        "Deleted $n node${if (n == 1) "" else "s"}"
+        DeleteWords.THREAD_DELETED
     } catch (e: ApiError) {
-        e.userMessage("Error deleting thread.")
+        e.userMessage(DeleteWords.FAILED)
     }
 
     companion object {

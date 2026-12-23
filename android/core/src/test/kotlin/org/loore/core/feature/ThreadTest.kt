@@ -450,7 +450,7 @@ class ThreadPageTest : StubbedAppTest() {
         model.confirmDelete(withDescendants = false)
         assertTrue(eventually { calls.contains("DELETE /api/nodes/10") })
         assertEquals("delete_descendants=false&delete_orphaned_prompt=false", backend.seen.last { it.method == "DELETE" }.query)
-        assertTrue(eventually { app.toasts.toasts.value.any { it.message == "Deleted 1 node" } })
+        assertTrue(eventually { app.toasts.toasts.value.any { it.message == "Deleted." } })
         assertTrue(eventually { path.lastOrNull() == AppRoute.Thread(9) })
     }
 

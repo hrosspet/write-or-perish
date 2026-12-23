@@ -100,7 +100,7 @@ fun QuotedContent(
                         val quote = quotes.quotes[segment.id]
                         when {
                             quote == null -> Chip("[Quoted node inaccessible]")
-                            quote.deleted -> Chip("[Quoted node deleted]")
+                            quote.deleted -> Chip("[Quoted entry deleted]")
                             else -> QuoteCard("Quoted from @${quote.username ?: ""}", quote.excerpt) { onLink("/node/${quote.id}") }
                         }
                     }
