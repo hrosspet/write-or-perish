@@ -355,16 +355,15 @@ def _quotes_unreadable_by(readers, content, entry, data):
 # ── The reader's side ───────────────────────────────────────────────────
 
 def _title_and_preview(text):
-    """An entry's title (its first line, without Markdown heading marks)
-    and a short preview of what follows, without the marks of bold."""
-    lines = [ln.strip().replace("**", "")
-             for ln in (text or "").strip().splitlines()]
-    lines = [lines[0]] + [ln.lstrip("#").strip() if ln.startswith("#")
-                          else ln for ln in lines[1:]] if lines else []
+    """An entry's title (its first line) and a short preview of what
+    follows, both without the marks of Markdown (text_marks)."""
+    from backend.utils.text_marks import without_marks
+    lines = [ln.strip() for ln in without_marks(
+        (text or "").strip()).splitlines()]
     lines = [ln for ln in lines if ln]
     if not lines:
         return "", ""
-    first = lines[0].lstrip("#").strip()
+    first = lines[0]
     rest = " ".join(lines[1:])
     if len(first) > TITLE_CHARS:
         cut = first[:TITLE_CHARS].rsplit(" ", 1)[0] or first[:TITLE_CHARS]
@@ -580,6 +579,7 @@ def set_thread_tells(entry_id):
     db.session.commit()
     return jsonify({"tells": on}), 200
 
+
 @circles_bp.route("/threads/<int:entry_id>/shown", methods=["POST"])
 @login_required
 def thread_shown(entry_id):
@@ -596,7 +596,6 @@ def thread_shown(entry_id):
         return jsonify({"error": "Not found"}), 404
     db.session.commit()
     return jsonify({"ok": True}), 200
-
 
 
 @circles_bp.route("/leave/preview", methods=["POST"])
