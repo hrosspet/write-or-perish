@@ -1145,6 +1145,12 @@ def _speech_refusal(entity, requester=None):
         return "row"
     if requester is not None and not account_allows_ai(requester):
         return "account"
+    if getattr(entity, "circle_loore_reads", None) is not None:
+        # The entry Loore opened a thread of two with is about both.
+        from backend.utils.thread_of_two import both_ids, is_opening
+        if is_opening(entity):
+            return ("owner" if owners_without_ai(set(both_ids(entity.id)))
+                    else None)
     owner = speech_owner(entity)
     if not account_allows_ai(owner):
         if requester is None or owner is None or owner.id == requester.id:

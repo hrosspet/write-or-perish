@@ -274,3 +274,15 @@ def test_a_quote_of_an_entry_only_one_of_them_reads_is_refused(app):
     both = _share(app, names=["ben"])
     r = _reply(app, "anna", entry, "see {quote:%d}" % both)
     assert r.status_code == 201, r.get_json()
+
+
+def test_it_can_be_read_aloud_unless_one_of_them_keeps_ai_out(app):
+    from backend.utils.privacy import (
+        SPEECH_REFUSED_MESSAGE, speech_allowed, speech_refused_message)
+    entry = _db.session.get(Node, _open())
+    assert speech_allowed(entry, _user("ben"))
+    _user("anna").default_ai_usage = "none"
+    _db.session.commit()
+    assert not speech_allowed(entry, _user("ben"))
+    assert speech_refused_message(entry, _user("ben")) == (
+        SPEECH_REFUSED_MESSAGE)
