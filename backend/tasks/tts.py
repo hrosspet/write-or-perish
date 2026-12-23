@@ -133,7 +133,8 @@ CHAPTER_END_SILENCE_MS = 900
 
 # The Speech API engine's model and voice (TTS_ENGINE "speech", the
 # default until production is switched; #848). The other engines' are
-# settings: TTS_REALTIME_MODEL and _VOICE, TTS_ELEVENLABS_MODEL and _VOICE.
+# settings: TTS_REALTIME_MODEL and _VOICE, TTS_ELEVENLABS_MODEL and _VOICE,
+# TTS_AZURE_VOICE and _VOICES.
 TTS_MODEL = "gpt-4o-mini-tts"
 TTS_VOICE = "alloy"
 
@@ -349,6 +350,10 @@ def speech_settings(config=None):
     if engine == "elevenlabs":
         return ("elevenlabs", config.get("TTS_ELEVENLABS_MODEL"),
                 config.get("TTS_ELEVENLABS_VOICE"))
+    if engine == "azure":
+        from backend.utils.azure_speech import MODEL
+        return ("azure", MODEL, ",".join(filter(None, (
+            config.get("TTS_AZURE_VOICE"), config.get("TTS_AZURE_VOICES")))))
     return "speech", TTS_MODEL, TTS_VOICE
 
 
@@ -378,11 +383,11 @@ def tts_chunk_digest(text, section_end):
     return hmac.new(secret, msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-# ── The speech engines (#848, A.237) ───────────────────────────────────
+# ── The speech engines (#848, A.237, A.238) ────────────────────────────
 # Each makes one part's MP3 at a time and records what it cost: the
 # Speech API's by the minute of audio (log_tts_cost), the realtime
-# engine's from the tokens each reading reported, ElevenLabs' by the
-# characters sent; every reading counted, also the ones made again after
+# engine's from the tokens each reading reported, ElevenLabs' and Azure's
+# by the characters sent; every reading counted, also the ones made again after
 # a check. Callers open one engine per
 # job (open_speech_engine), call synthesize() for each part and close()
 # at the end.
@@ -570,50 +575,31 @@ class RealtimeSpeechEngine:
         self.speaker.close()
 
 
-class ElevenLabsSpeechEngine:
-    """Speech by ElevenLabs (TTS_ELEVENLABS_MODEL, TTS_ELEVENLABS_VOICE,
-    A.237): one HTTPS connection per job, each part received as raw sound,
-    checked and finished (utils/elevenlabs_speech.Speaker) and written as
-    the same MP3 the Speech API sends. A part that fails raises
+class _StreamedSpeechEngine:
+    """What the engines of the companies that only make speech have in
+    common: their ``speaker`` (utils/elevenlabs_speech.Speaker,
+    utils/azure_speech.Speaker) returns a part as finished sound, which is
+    written as the same MP3 the Speech API sends. A part that fails raises
     TTSCallFailed, as with the other engines.
 
-    The key is the setting's own (ELEVENLABS_API_KEY). Every request that
-    was answered with sound is recorded as paid, by its characters; one
-    that was thrown away or given up carries request_ref
-    "speech:rejected". With no *cost_user_id* the costs are only kept in
-    ``costs`` (the benchmark script)."""
+    Every request the company charges for is recorded; one that was thrown
+    away or given up carries request_ref "speech:rejected". With no
+    *cost_user_id* the costs are only kept in ``costs`` (the benchmark
+    script)."""
 
-    name = "elevenlabs"
+    name = label = None
+    _failed = ()        # what the speaker raises when a part failed
 
-    def __init__(self, cost_user_id=None, request_type="tts", config=None,
-                 **speaker_options):
-        from backend.utils.elevenlabs_speech import Speaker, Timeouts
-        config = current_app.config if config is None else config
-        self.model = config.get("TTS_ELEVENLABS_MODEL")
-        self.voice = config.get("TTS_ELEVENLABS_VOICE")
-        self._user_id = cost_user_id
-        self._request_type = request_type
-        self._forget = bool(config.get("TTS_ELEVENLABS_DELETE_HISTORY", True))
-        self.costs = []
-        self.speaker = Speaker(
-            config.get("ELEVENLABS_API_KEY"), self.model, self.voice,
-            keep_nothing=bool(config.get("TTS_ELEVENLABS_NO_LOGGING", True)),
-            attempts=TTS_SLOW_RETRIES + 1,
-            timeouts=Timeouts(idle=TTS_SLOW_CHECK_SECS,
-                              slow_check=TTS_SLOW_CHECK_SECS,
-                              slow_min_realtime=TTS_SLOW_MIN_REALTIME,
-                              cutoff=TTS_CUTOFF_SECS),
-            on_request=self._record,
-            on_item=self._note_item if self._forget else None,
-            **speaker_options)
+    @staticmethod
+    def _said(text):
+        return spoken_text(text)
 
     def synthesize(self, text, path, section_end=False, mark=None):
-        from backend.utils.elevenlabs_speech import (
-            SAMPLE_RATE, ElevenLabsSpeechFailed, Mp3Writer)
+        from backend.utils.elevenlabs_speech import SAMPLE_RATE, Mp3Writer
         writer = Mp3Writer(path)
         try:
-            reading = self.speaker.speak(spoken_text(text), mark=mark)
-        except ElevenLabsSpeechFailed as e:
+            reading = self.speaker.speak(self._said(text), mark=mark)
+        except self._failed as e:
             writer.abort()
             raise TTSCallFailed(str(e)) from e
         except BaseException:
@@ -625,22 +611,14 @@ class ElevenLabsSpeechEngine:
             segment = segment + AudioSegment.silent(
                 duration=CHAPTER_END_SILENCE_MS, frame_rate=SAMPLE_RATE)
         writer.write(segment.raw_data)
-        logger.info("ElevenLabs speech %s: %s chars, %.1f s of audio, first "
-                    "audio %.2f s, whole %.2f s", reading.request_id,
+        logger.info("%s speech %s: %s chars, %.1f s of audio, first audio "
+                    "%.2f s, whole %.2f s", self.label, reading.request_id,
                     len(text), reading.seconds, reading.first_audio_s or 0.0,
                     reading.total_s or 0.0)
         return segment
 
-    @staticmethod
-    def _note_item(item):
-        from backend.tasks.speech_history import note_item
-        note_item(item)
-
     def _record(self, reading, accepted):
-        from backend.utils.cost import (
-            calculate_elevenlabs_speech_cost_microdollars)
-        cost = calculate_elevenlabs_speech_cost_microdollars(
-            self.model, reading.chars, reading.credits)
+        cost = self._cost(reading)
         self.costs.append(("reading", cost, accepted, False))
         if self._user_id is None:
             return
@@ -677,6 +655,55 @@ class ElevenLabsSpeechEngine:
         self.speaker.open()
 
     def close(self):
+        self.speaker.close()
+
+
+class ElevenLabsSpeechEngine(_StreamedSpeechEngine):
+    """Speech by ElevenLabs (TTS_ELEVENLABS_MODEL, TTS_ELEVENLABS_VOICE,
+    A.237): one HTTPS connection per job, each part received as raw sound,
+    checked and finished (utils/elevenlabs_speech.Speaker). The key is the
+    setting's own (ELEVENLABS_API_KEY); every request that was answered
+    with sound is paid, by its characters."""
+
+    name = "elevenlabs"
+    label = "ElevenLabs"
+
+    def __init__(self, cost_user_id=None, request_type="tts", config=None,
+                 **speaker_options):
+        from backend.utils.elevenlabs_speech import (
+            ElevenLabsSpeechFailed, Speaker, Timeouts)
+        config = current_app.config if config is None else config
+        self.model = config.get("TTS_ELEVENLABS_MODEL")
+        self.voice = config.get("TTS_ELEVENLABS_VOICE")
+        self._user_id = cost_user_id
+        self._request_type = request_type
+        self._forget = bool(config.get("TTS_ELEVENLABS_DELETE_HISTORY", True))
+        self.costs = []
+        self._failed = ElevenLabsSpeechFailed
+        self.speaker = Speaker(
+            config.get("ELEVENLABS_API_KEY"), self.model, self.voice,
+            keep_nothing=bool(config.get("TTS_ELEVENLABS_NO_LOGGING", True)),
+            attempts=TTS_SLOW_RETRIES + 1,
+            timeouts=Timeouts(idle=TTS_SLOW_CHECK_SECS,
+                              slow_check=TTS_SLOW_CHECK_SECS,
+                              slow_min_realtime=TTS_SLOW_MIN_REALTIME,
+                              cutoff=TTS_CUTOFF_SECS),
+            on_request=self._record,
+            on_item=self._note_item if self._forget else None,
+            **speaker_options)
+
+    @staticmethod
+    def _note_item(item):
+        from backend.tasks.speech_history import note_item
+        note_item(item)
+
+    def _cost(self, reading):
+        from backend.utils.cost import (
+            calculate_elevenlabs_speech_cost_microdollars)
+        return calculate_elevenlabs_speech_cost_microdollars(
+            self.model, reading.chars, reading.credits)
+
+    def close(self):
         from backend.tasks.speech_history import forget_now_or_later
         try:
             if self._forget:
@@ -685,16 +712,70 @@ class ElevenLabsSpeechEngine:
             self.speaker.close()
 
 
+class AzureSpeechEngine(_StreamedSpeechEngine):
+    """Speech by Microsoft's Azure Speech (TTS_AZURE_VOICE, TTS_AZURE_VOICES,
+    A.238; utils/azure_speech.Speaker). The key belongs to one region
+    (AZURE_SPEECH_KEY, AZURE_SPEECH_REGION); every request the service
+    accepted is paid, by its characters.
+
+    The voice has to be told the language. ``about_reply`` gives the engine
+    the text a part belongs to, for the parts that don't show theirs."""
+
+    name = "azure"
+    label = "Azure"
+
+    def __init__(self, cost_user_id=None, request_type="tts", config=None,
+                 **speaker_options):
+        from backend.utils.azure_speech import (
+            MODEL, AzureSpeechFailed, Speaker, Timeouts, parse_voices)
+        config = current_app.config if config is None else config
+        self.model = MODEL
+        self.voice = config.get("TTS_AZURE_VOICE")
+        self._user_id = cost_user_id
+        self._request_type = request_type
+        self.costs = []
+        self._failed = AzureSpeechFailed
+        self.speaker = Speaker(
+            config.get("AZURE_SPEECH_KEY"), config.get("AZURE_SPEECH_REGION"),
+            self.voice, voices=parse_voices(config.get("TTS_AZURE_VOICES")),
+            timeouts=Timeouts(idle=TTS_SLOW_CHECK_SECS,
+                              slow_check=TTS_SLOW_CHECK_SECS,
+                              slow_min_realtime=TTS_SLOW_MIN_REALTIME,
+                              cutoff=TTS_CUTOFF_SECS),
+            on_request=self._record, **speaker_options)
+
+    @staticmethod
+    def _said(text):
+        # The name is written for the part's language, which the speaker
+        # knows (azure_speech.say_name).
+        return text
+
+    def _cost(self, reading):
+        from backend.utils.cost import calculate_azure_speech_cost_microdollars
+        return calculate_azure_speech_cost_microdollars(
+            self.model, reading.chars)
+
+    def about_reply(self, reply_text, read_entity):
+        """*reply_text*(): the whole text the next parts belong to, or as
+        much of it as is written. *read_entity*(): the row it is, for what
+        stands before it in its thread. Both are called only when a part
+        doesn't show its language, and read for their language only."""
+        self.speaker.reply_text = reply_text
+        self.speaker.earlier_texts = lambda: texts_before(read_entity())
+
+
 def open_speech_engine(api_key, cost_user_id=None, request_type="tts",
                        config=None):
     """The engine TTS_ENGINE names, for one job. Close it at the end.
-    *api_key*: OpenAI's, for its two engines; ElevenLabs' comes from its
-    own setting."""
+    *api_key*: OpenAI's, for its two engines; those of ElevenLabs and Azure
+    come from their own settings."""
     config = current_app.config if config is None else config
     engine = config.get("TTS_ENGINE") or "speech"
     if engine == "elevenlabs":
         return ElevenLabsSpeechEngine(cost_user_id, request_type,
                                       config=config)
+    if engine == "azure":
+        return AzureSpeechEngine(cost_user_id, request_type, config=config)
     if engine == "realtime":
         return RealtimeSpeechEngine(api_key, cost_user_id, request_type,
                                     config=config)
@@ -868,6 +949,33 @@ class SpeechNoLongerAllowed(Exception):
     AI usage to None: no further part is sent."""
 
 
+# How many entries before a reply are looked at for its language.
+TEXTS_BEFORE = 3
+
+
+def texts_before(entity):
+    """The texts before a node in its thread, the nearest first, for the
+    language of a reply that is too short to show its own ("Okay."). Read
+    one at a time, only as far as needed. Not a session's instructions:
+    their language is Loore's, not the person's. Not an entry whose AI
+    usage is None: nothing about it is told to anybody. One that can't be
+    decrypted says nothing: a hint must not end a reading."""
+    node = entity if isinstance(entity, Node) else None
+    for _ in range(TEXTS_BEFORE):
+        node = node.parent if node is not None else None
+        if node is None:
+            return
+        if (node.deleted_at is None and node.ai_usage != "none"
+                and not node.is_system_prompt):
+            try:
+                text = node.get_content()
+            except Exception as e:  # noqa: BLE001 - see above
+                logger.warning("An earlier entry could not be read for its "
+                               "language (%s)", type(e).__name__)
+                continue
+            yield text or ""
+
+
 def _check_still_allowed(entity, requesting_user_id):
     """Before every request of a job: a long text takes minutes, and what
     its owner decided meanwhile counts from the next part on. Reads the
@@ -1024,7 +1132,8 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
         raise ValueError(
             "The speech engine's API key is not configured "
             "(OPENAI_API_KEY_CHAT or OPENAI_API_KEY; with "
-            "TTS_ENGINE=elevenlabs, ELEVENLABS_API_KEY)"
+            "TTS_ENGINE=elevenlabs, ELEVENLABS_API_KEY; with "
+            "TTS_ENGINE=azure, AZURE_SPEECH_KEY)"
         )
 
     task.update_state(
@@ -1090,6 +1199,8 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
         _check_still_allowed(entity, requesting_user_id)
     if hasattr(engine, "before_request"):
         engine.before_request = look_again
+    if hasattr(engine, "about_reply"):
+        engine.about_reply(lambda: text, lambda: entity)
     try:
         if single and keep:
             logger.info(f"TTS audio for {entity_label} was already made")

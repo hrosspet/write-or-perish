@@ -55,13 +55,20 @@ class OpenAITTSAudio:
     Swapped for a fake in tests.
 
     ``before_request`` is for an engine that looks again right before it
-    sends a text once more (tasks/tts.ElevenLabsSpeechEngine)."""
+    sends a text once more (tasks/tts.ElevenLabsSpeechEngine).
+    ``about_reply(reply_text, read_node)`` is for one that has to know the
+    language (tasks/tts.AzureSpeechEngine): two functions, called only
+    when that engine asks. For the others nothing is read."""
 
     before_request = None
 
     def __init__(self, api_key, user_id=None):
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
+
+    def about_reply(self, reply_text, read_node):
+        if hasattr(self._engine, "about_reply"):
+            self._engine.about_reply(reply_text, read_node)
 
     def synthesize(self, text, path, section_end, mark=None):
         if hasattr(self._engine, "before_request"):
@@ -100,6 +107,7 @@ class NodeSpeech:
         self.dir_rel = pathlib.Path(f"user/{node.user_id}/node/{node.id}")
         self.projector = SpokenTextProjector(proposals=True)
         self.planner = ChunkPlanner()
+        self.text = ""          # everything the planner was given
         self.released = False   # the node is committed (links included)
         self.dropped = False    # stop: failed, deleted or abandoned
         self.next_index = 0
@@ -111,7 +119,18 @@ class NodeSpeech:
         self.cache_bust = None
         self.segments = []
 
+    def written(self):
+        """What there is of the reply, as it is spoken."""
+        with self._turn.cv:
+            return self.text
+
     # ── called by the LLM thread ────────────────────────────────────────
+    def _add(self, events):
+        self.text += "".join(
+            value if kind == "text" else value + "\n"
+            for kind, value in events)
+        self.planner.add(events)
+
     def _mark_first_text(self):
         if not self.first_text_seen:
             self.first_text_seen = True
@@ -124,7 +143,7 @@ class NodeSpeech:
             self.fed_chars += len(text)
             self.feeds += 1
             if not self.planner.closed:
-                self.planner.add(self.projector.feed(text))
+                self._add(self.projector.feed(text))
                 self._turn.cv.notify_all()
         if before < MIN_FIRST_CHUNK_CHARS <= before + len(text):
             voice_timing.mark(self.node_id, "text_min_chunk")
@@ -138,8 +157,8 @@ class NodeSpeech:
             if self.planner.closed:
                 return
             if extra_text:
-                self.planner.add(self.projector.feed(extra_text))
-            self.planner.add(self.projector.close())
+                self._add(self.projector.feed(extra_text))
+            self._add(self.projector.close())
             self.planner.close()
             self._turn.cv.notify_all()
 
@@ -160,6 +179,7 @@ class NodeSpeech:
                 return False
             self.projector = SpokenTextProjector(proposals=True)
             self.planner = ChunkPlanner()
+            self.text = ""
             return True
 
 
@@ -370,6 +390,10 @@ class VoiceTTSStream:
         path = target_dir / f"tts_chunk_{index}.mp3"
         self._audio.before_request = functools.partial(
             self._look_again, speech.node_id)
+        if hasattr(self._audio, "about_reply"):
+            self._audio.about_reply(
+                speech.written,
+                functools.partial(db.session.get, Node, speech.node_id))
         # The chunk is billed as it is made, whatever then happens to the
         # node or the turn (deleted, failed, a crashed worker): the
         # engine commits each cost row before it returns, so nothing

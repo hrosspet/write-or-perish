@@ -849,11 +849,14 @@ class Config:
     #              (utils/realtime_speech.py)
     #   elevenlabs - ElevenLabs with TTS_ELEVENLABS_MODEL and
     #              TTS_ELEVENLABS_VOICE (utils/elevenlabs_speech.py, A.237)
+    #   azure -    Microsoft's Azure Speech with TTS_AZURE_VOICE
+    #              (utils/azure_speech.py, A.238)
     # The default stays "speech" until the owner switches production by
     # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
-    # with the first two; "elevenlabs" sends every text that is read aloud
-    # to another company, so people have to be told first
-    # (docs/SPEECH-ELEVENLABS.md). Checked at boot (validate_tts_settings).
+    # with the first two; "elevenlabs" and "azure" send every text that is
+    # read aloud to another company, so people have to be told first
+    # (docs/SPEECH-ELEVENLABS.md, docs/SPEECH-AZURE.md). Checked at boot
+    # (validate_tts_settings).
     TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
     TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
                           or "gpt-realtime-2.1-mini").strip()
@@ -884,6 +887,26 @@ class Config:
     # from the published one (ELEVENLABS_SPEECH_PRICING). 0: the published.
     TTS_ELEVENLABS_USD_PER_1K_CHARS = float_from_env(
         "TTS_ELEVENLABS_USD_PER_1K_CHARS", 0.0)
+    # --- TTS_ENGINE=azure (A.238, docs/SPEECH-AZURE.md) ---
+    # A key of the Speech resource (a secret: never logged) and the region
+    # the resource is in: the texts go there, and the key works nowhere
+    # else.
+    AZURE_SPEECH_KEY = (
+        os.environ.get("AZURE_SPEECH_KEY") or "").strip() or None
+    AZURE_SPEECH_REGION = (os.environ.get("AZURE_SPEECH_REGION")
+                           or "germanywestcentral").strip().lower()
+    # One voice for every language: Ava, the multilingual voice of the
+    # listening test of 2026-12-14. Her male counterpart is
+    # en-US-AndrewMultilingualNeural.
+    TTS_AZURE_VOICE = (os.environ.get("TTS_AZURE_VOICE")
+                       or "en-US-AvaMultilingualNeural").strip()
+    # Another voice for single languages, when the one above does not say
+    # them well enough: "cs=cs-CZ-VlastaNeural, sk=sk-SK-ViktoriaNeural".
+    TTS_AZURE_VOICES = (os.environ.get("TTS_AZURE_VOICES") or "").strip()
+    # The price of a million characters in dollars, when it differs from
+    # the published one (AZURE_SPEECH_PRICING). 0: the published.
+    TTS_AZURE_USD_PER_1M_CHARS = float_from_env(
+        "TTS_AZURE_USD_PER_1M_CHARS", 0.0)
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
     # reading (utils/realtime_speech.py), set on 139 readings by
     # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
@@ -1646,6 +1669,17 @@ class Config:
                             "credits_per_char": 0.5},
         "eleven_flash_v2_5": {"usd_per_1k_chars": 0.04,
                               "credits_per_char": 0.5},
+    }
+
+    # Speech by Azure (A.238, TTS_ENGINE=azure): dollars per million
+    # characters for every standard voice ("S1 Neural Text To Speech
+    # Characters", Germany West Central, Microsoft's price list
+    # prices.azure.com/api/retail/prices, 2026-12-23; the price page
+    # azure.microsoft.com/pricing/details/cognitive-services/speech-services
+    # shows no figures). About $0.014 a minute of English. What counts as a
+    # character: utils/azure_speech.ssml.
+    AZURE_SPEECH_PRICING = {
+        "azure-neural": {"usd_per_1m_chars": 15.0},
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---

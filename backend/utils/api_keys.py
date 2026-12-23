@@ -149,10 +149,14 @@ def get_openai_chat_key(config) -> str:
 
 def get_speech_key(config) -> str:
     """The API key of the engine that makes speech (TTS_ENGINE):
-    ElevenLabs' own (A.237), or OpenAI's chat key for its two engines.
-    Empty when it is not configured, and nothing can be read aloud."""
-    if (config.get("TTS_ENGINE") or "speech") == "elevenlabs":
+    ElevenLabs' own (A.237), Azure's (A.238), or OpenAI's chat key for its
+    two engines. Empty when it is not configured, and nothing can be read
+    aloud."""
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine == "elevenlabs":
         return config.get("ELEVENLABS_API_KEY")
+    if engine == "azure":
+        return config.get("AZURE_SPEECH_KEY")
     return get_openai_chat_key(config)
 
 
