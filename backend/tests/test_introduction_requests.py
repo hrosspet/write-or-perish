@@ -934,7 +934,7 @@ def test_daniel_deletes_his_content(two, state):
     assert waits["state"] == "asked" and waits["person"] is None
     row = Introduction.query.one()
     assert (row.content, row.other_user_id, row.contact) == (None,) * 3
-    row.asked_at -= timedelta(days=14)
+    row.reached_at -= timedelta(days=14)
     _db.session.commit()
     assert two.page("ines")["introductions"][0]["state"] == "over"
     assert "Did it" not in "".join(jobs.iter_export_part(two.ines))
