@@ -167,21 +167,25 @@ def line_on_home(user_id):
     return None
 
 
-def mark_opened(node, user_id, shown_ids):
-    """*user_id* has the page of *node* on the screen, with the entries
-    *shown_ids*: what the other wrote among them is no news on Home any
-    more. An entry in another branch, which this page doesn't show, still
-    is. Commits when something changed; a no-op outside a thread of two."""
-    if node.audience_root_id is None:
-        return
-    row = _reads_as(node.audience_root_id, user_id)
+def mark_shown(entry_id, user_id, shown_ids):
+    """The thread's page says which entries (*shown_ids*) *user_id* has had
+    on the screen: what the other wrote among them is no news on Home any
+    more. An entry in another branch, which that page doesn't show, still
+    is. False when *user_id* is no reader of a thread of two *entry_id*.
+    The caller commits."""
+    if _reads_as(entry_id, user_id) is None:
+        return False
+    # Two devices at the same moment: one after the other, each adds.
+    row = NodeReader.query.filter_by(
+        node_id=entry_id, user_id=user_id).with_for_update(
+        ).populate_existing().first()
     if row is None:
-        return
+        return False
     shown = {i for i, _, _ in _written_by_the_other(
-        [row.node_id], user_id)} & set(shown_ids)
+        [entry_id], user_id)} & set(shown_ids)
     if shown - _seen(row):
         row.seen_ids = json.dumps(sorted(shown | _seen(row)))
-        db.session.commit()
+    return True
 
 
 def tells(entry_id, user_id):

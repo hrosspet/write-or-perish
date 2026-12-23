@@ -415,6 +415,7 @@ ALLOWED = {
         "circles_bp.audience_preview", "circles_bp.add_mute",
         "circles_bp.leave", "circles_bp.leave_preview",
         "circles_bp.remove_mute", "circles_bp.set_thread_tells",
+        "circles_bp.thread_shown",
         "nodes_bp.set_node_audience",
     },
     # Signing in and out, as for anyone.

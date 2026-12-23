@@ -247,6 +247,11 @@ export function lineOnHomeRequest(client) {
   return client.get('/circles/line-on-home');
 }
 
+// `nodeIds`: the entries the thread's page has on the screen.
+export function threadShownRequest(client, entryId, nodeIds) {
+  return client.post(`/circles/threads/${entryId}/shown`, { nodes: nodeIds });
+}
+
 export function tellsRequest(client, entryId, on) {
   return client.put(`/circles/threads/${entryId}/tells`, { on });
 }

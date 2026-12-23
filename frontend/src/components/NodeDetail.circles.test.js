@@ -620,3 +620,61 @@ describe('an AI reply in a shared thread', () => {
     expect(screen.getByTitle('Only the owner can pin')).toBeInTheDocument();
   });
 });
+
+describe('a thread of two: the page says which messages it shows', () => {
+  const shown = () => mockPost.mock.calls.filter(([url]) => url.endsWith('/shown'));
+  const two = (overrides = {}) => sharedEntry(BEN, {
+    id: 12, user: { id: 1, username: 'anna' },
+    ancestors: [
+      { id: 10, node_type: 'user', user_id: 9, username: 'loore', content: 'The opening.' },
+      { id: 11, deleted: true },
+    ],
+    children: [
+      { id: 13, node_type: 'user', user_id: 2, username: 'ben', content: 'One.',
+        children: [{ id: 15, node_type: 'user', user_id: 1, username: 'anna', content: 'Two.', children: [] }] },
+      { id: 14, deleted: true, children: [
+        { id: 16, node_type: 'user', user_id: 1, username: 'anna', content: 'Three.', children: [] }] },
+    ],
+    audience: audienceFor(BEN, {
+      author: null, by_loore: true, other: 'anna', readers: ['anna', 'ben'], tells: true,
+    }),
+    ...overrides,
+  });
+  let visibility;
+  beforeEach(() => {
+    visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  });
+  afterEach(() => visibility.mockRestore());
+
+  test('once, every entry it draws and no deleted one, also with the line turned off', async () => {
+    routes['/nodes/12'] = two();
+    const page = renderAt('/node/12');
+    await waitFor(() => expect(shown()).toHaveLength(1));
+    expect(shown()[0]).toEqual([
+      '/circles/threads/10/shown', { nodes: [10, 12, 13, 15, 16] }]);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(shown()).toHaveLength(1);
+    page.unmount();
+    routes['/nodes/12'] = two({ audience: { ...two().audience, tells: false } });
+    renderAt('/node/12');
+    await waitFor(() => expect(shown()).toHaveLength(2));
+  });
+
+  test('a page behind another tab says it when it is looked at', async () => {
+    visibility.mockReturnValue('hidden');
+    routes['/nodes/12'] = two();
+    renderAt('/node/12');
+    expect((await screen.findAllByText('Two.')).length).toBeGreaterThan(0);
+    expect(shown()).toHaveLength(0);
+    visibility.mockReturnValue('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(shown()).toHaveLength(1);
+  });
+
+  test('an ordinary shared entry says nothing', async () => {
+    routes['/nodes/10'] = sharedEntry(BEN);
+    renderAt('/node/10');
+    expect((await screen.findAllByText('A shared entry.')).length).toBeGreaterThan(0);
+    expect(shown()).toHaveLength(0);
+  });
+});

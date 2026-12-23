@@ -2171,8 +2171,7 @@ def get_node(node_id):
     # for their approval (utils/tool_approvals, Peter 2026-11-12): one
     # indexed query over the nodes already in hand.
     from backend.utils.tool_approvals import pending_for_user
-    shown_ids = [n.id for n in render_set]
-    pending = pending_for_user(current_user.id, shown_ids)
+    pending = pending_for_user(current_user.id, [n.id for n in render_set])
     if pending:
         node_data["pending_approvals"] = pending
     # A long entry is saved as a chain of parts, and its reply goes under
@@ -2187,10 +2186,6 @@ def get_node(node_id):
     if focal.get("read_reply"):
         from backend.utils.ca_feed import mark_read_reply_opened
         mark_read_reply_opened(node, current_user.id)
-    # In a thread of two: Home has no line about what this page shows. It
-    # commits too.
-    from backend.utils.thread_of_two import mark_opened
-    mark_opened(node, current_user.id, shown_ids)
     return jsonify(node_data), 200
 
 # Resolve {quote:ID} placeholders in a node's content for frontend rendering.

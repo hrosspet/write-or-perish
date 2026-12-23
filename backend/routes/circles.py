@@ -580,6 +580,24 @@ def set_thread_tells(entry_id):
     db.session.commit()
     return jsonify({"tells": on}), 200
 
+@circles_bp.route("/threads/<int:entry_id>/shown", methods=["POST"])
+@login_required
+def thread_shown(entry_id):
+    """The thread's page has these entries on the screen: {"nodes": [ids]}.
+    Home has no line about them any more. Only that page sends it; the
+    forms, which read an entry too, don't. The same 404 for every entry
+    that isn't a thread of two of the user's."""
+    from backend.utils.thread_of_two import mark_shown
+    nodes = (request.get_json(silent=True) or {}).get("nodes")
+    if not isinstance(nodes, list) or not all(
+            type(n) is int for n in nodes):
+        return jsonify({"error": "nodes must be a list of ids"}), 400
+    if not mark_shown(entry_id, current_user.id, nodes):
+        return jsonify({"error": "Not found"}), 404
+    db.session.commit()
+    return jsonify({"ok": True}), 200
+
+
 
 @circles_bp.route("/leave/preview", methods=["POST"])
 @login_required
