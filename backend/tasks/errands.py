@@ -212,6 +212,18 @@ def run_step(errand_id):
     errand = errands._query(errand_id).populate_existing().one_or_none()
     if errand is not None and errand.state == "away":
         errands.dispatch(errand)
+    else:
+        _send_next()
+
+
+def _send_next():
+    """The place is free: the errand that waits longest goes now, not when
+    ``poll_errands`` finds it."""
+    for errand in Errand.query.filter_by(
+            state="away", work=None).order_by(Errand.sent_at).all():
+        if not run_locks.holder(RUN_KEY.format(id=errand.id)):
+            errands.dispatch(errand)
+            return
 
 
 def _step(errand_id):

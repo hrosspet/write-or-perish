@@ -28,7 +28,8 @@ const away = {
 };
 const back = {
   ...away, state: 'back', step: null, result_node_id: 41,
-  result: { answer: 'You would be liable for what you cause.', sure: '', findings: [], not_found: [], draft: '', next: '', why: '' },
+  meaning: 'On 10 October it ran without you\\.',
+  result: { answer: 'You would be liable for what you cause.', sure: '', findings: [], not_found: [], draft: 'Dear Ms [name],', next: '', why: '' },
 };
 
 let served;
@@ -137,6 +138,13 @@ test('it is back: the answer, the way to the session, and "Something is missing"
   await open(back);
   expect(screen.getByText('You would be liable for what you cause.')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Read all of it in your session' })).toHaveAttribute('href', '/node/41');
+  // Loore's own words stand apart from what the web said.
+  expect(screen.getByText('On 10 October it ran without you.')).toBeInTheDocument();
+  const writeText = jest.fn(() => Promise.resolve());
+  Object.assign(navigator, { clipboard: { writeText } });
+  fireEvent.click(button('Copy the draft'));
+  expect(await screen.findByText('Copied.')).toBeInTheDocument();
+  expect(writeText).toHaveBeenCalledWith('Dear Ms [name],');
   fireEvent.click(button('Something is missing'));
   fireEvent.change(screen.getByLabelText('What is missing?'), { target: { value: 'What an insurance costs' } });
   api.post.mockResolvedValue({ data: { ...base, id: 8 } });

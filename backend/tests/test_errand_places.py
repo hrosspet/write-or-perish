@@ -221,7 +221,11 @@ def test_the_way_over_the_routes(app, ines, offer, client, workers,  # noqa
     workers.run()
     assert fake.requests[1]["body"]["messages"][0]["content"][0][
         "text"] == mine
+    from backend.models import UserNotification
+    assert UserNotification.query.one().status == "unread"
     done = client.get(at).json
+    # They have it before them: no window tells them of it any more.
+    assert UserNotification.query.one().status == "read"
     assert done["state"] == "back" and done["sent"] == mine
     assert done["result"]["findings"][0]["found"] == "there"
     assert done["result"]["findings"][0]["host"] == "law.example"

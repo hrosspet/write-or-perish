@@ -83,6 +83,7 @@ def set_aside():
 @errands_bp.route("/<int:errand_id>", methods=["GET"])
 @_on
 def get_errand(errand):
+    errands.seen(errand)
     return _shown(errand)
 
 

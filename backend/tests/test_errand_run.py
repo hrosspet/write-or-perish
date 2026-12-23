@@ -236,6 +236,11 @@ def test_only_so_many_at_once(app, ines, offer, workers, play):  # noqa: F811
     workers.run()
     assert not fake.requests and row(errand).state == "away"
     assert errands.view(row(errand))["waiting"]
+    # The other one has ended: this one goes at once, not at the next look
+    # for errands nobody works on.
+    place.release()
+    workers.tasks.run_step(errand.id + 1000)
+    assert [errand_id for _run, errand_id in workers.queue] == [errand.id]
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5.6", "gpt-6.3-astra"])
@@ -485,10 +490,12 @@ def test_the_page_forgets_a_deleted_result(ines, offer, workers, pages,  # noqa
     errand = away(ines, offer, workers)
     workers.run()
     errand = row(errand)
-    _db.session.get(Node, errand.result_node_id).deleted_at = (
-        datetime.utcnow())
+    assert errands.view(errand)["meaning"] == MEANING
+    for node_id in (errand.result_node_id, errand.meaning_node_id):
+        _db.session.get(Node, node_id).deleted_at = datetime.utcnow()
     _db.session.commit()
-    assert errands.view(row(errand))["result"] is None
+    shown = errands.view(row(errand))
+    assert shown["result"] is None and shown["meaning"] == ""
     # And the errand itself goes with the entry where it was agreed.
     offer.deleted_at = datetime.utcnow()
     _db.session.commit()

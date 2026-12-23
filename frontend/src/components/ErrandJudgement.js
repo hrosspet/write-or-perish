@@ -5,6 +5,26 @@ import usePress from '../hooks/usePress';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import '../errand.css';
 
+/** The letter or message it brought, for wherever it is to be sent from. */
+export function CopyDraft({ draft }) {
+  const [said, setSaid] = useState('');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(draft);
+      setSaid('Copied.');
+    } catch (err) {
+      setSaid('This browser did not allow copying.');
+    }
+  };
+  if (!draft) return null;
+  return (
+    <span>
+      <button type="button" className="errand-link" onClick={copy}>Copy the draft</button>
+      <span className="errand-copied" role="status">{said}</span>
+    </span>
+  );
+}
+
 /** "That's what I needed", or what is missing, which goes into a new note
  * that is read before it is sent, like the first. */
 export function ErrandJudgement({ errand, onChange }) {
@@ -77,7 +97,10 @@ export default function ErrandUnderResult({ errandId }) {
   return (
     <div className="errand-under">
       <ErrandJudgement errand={errand} onChange={setErrand} />
-      <Link className="errand-link" to={`/errands/${errandId}`}>The note, and what it looked at</Link>
+      <div className="errand-links">
+        <CopyDraft draft={errand.result && errand.result.draft} />
+        <Link className="errand-link" to={`/errands/${errandId}`}>The note, and what it looked at</Link>
+      </div>
     </div>
   );
 }

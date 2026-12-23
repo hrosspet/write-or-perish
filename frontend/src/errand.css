@@ -54,6 +54,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 15.5rem;
   column-gap: 3rem;
+  grid-auto-flow: column;
+  grid-template-rows: auto auto;
   margin-top: 2rem;
   align-items: start;
 }
@@ -80,7 +82,7 @@
   outline: none;
   padding: 0;
   resize: none;
-  overflow: hidden;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
@@ -92,6 +94,7 @@
 @media (prefers-reduced-motion: reduce) {
   .errand-sheet-leaving { animation: none; }
 }
+.errand-out { grid-column: 2; grid-row: 1 / span 2; }
 .errand-out h2 { margin-top: 0.2rem; }
 .errand-out ul { list-style: none; margin: 0 0 1rem; padding: 0; }
 .errand-page .errand-out li {
@@ -154,6 +157,10 @@
 @media (prefers-reduced-motion: reduce) {
   .errand-page .errand-pulse { animation: none; }
 }
+.errand-links { display: flex; flex-wrap: wrap; gap: 0.5rem 1.8rem; }
+.errand-copied { font-family: var(--sans); font-weight: 300; font-size: 0.88rem; color: var(--text-muted); margin-left: 0.7rem; }
+/* Loore's own words, set apart from what the web said. */
+.errand-meaning { margin: 2.6rem 0 2.4rem; padding-left: 1.4rem; border-left: 2px solid var(--accent); max-width: 40em; }
 .errand-looked { margin-top: 3rem; }
 .errand-looked .errand-trail { margin-top: 0; }
 .errand-sent { margin-top: 2.6rem; max-width: 40em; }
@@ -182,9 +189,9 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.errand-button:hover:not(:disabled) { background: var(--accent-subtle); }
+.errand-button:hover:not(:disabled) { background: var(--accent-subtle); color: var(--accent-hover); border-color: var(--accent-hover); }
 .errand-button-send { background: var(--accent); color: var(--bg-deep); }
-.errand-button-send:hover:not(:disabled) { background: var(--accent-hover); }
+.errand-button-send:hover:not(:disabled) { background: var(--accent-hover); color: var(--bg-deep); }
 :is(.errand-button, .errand-link):disabled { opacity: 0.5; cursor: default; }
 .errand-link,
 a.errand-link:is(:link, :visited) {
@@ -200,7 +207,7 @@ a.errand-link:is(:link, :visited) {
   text-align: left;
   cursor: pointer;
 }
-.errand-link:hover:not(:disabled) { text-decoration: underline; }
+.errand-link:is(:hover, :active):not(:disabled) { text-decoration: underline; color: var(--accent); background: none; }
 :is(.errand-page, .errand-offer, .errand-under) :is(button, a, summary):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
@@ -224,16 +231,17 @@ a.errand-link:is(:link, :visited) {
 .errand-offer-waiting,
 .errand-under { border-top: 1px solid var(--border); padding-top: 1.2rem; }
 .errand-offer .errand-buttons { margin-top: 0.9rem; }
-.errand-under .errand-buttons { margin: 0 0 0.9rem; }
-.errand-under .errand-missing { margin-bottom: 0.9rem; }
+.errand-under { display: grid; gap: 0.9rem; }
+.errand-under .errand-buttons { margin-top: 0; }
+.errand-under .errand-missing .errand-buttons { margin-top: 1rem; }
 .errand-under label { font-size: 1rem; }
 .errand-page p.errand-fine,
 .errand-under p.errand-fine { color: var(--text-secondary); }
 
 @media (max-width: 820px) {
   .errand-page { padding: 40px 20px 80px; }
-  .errand-desk { grid-template-columns: minmax(0, 1fr); }
-  .errand-out { margin-top: 2.4rem; }
+  .errand-desk { display: block; }
+  .errand-out { margin-top: 2rem; }
   .errand-sheet { padding: 1.3rem 1.25rem 1.5rem; }
   .errand-send { flex-direction: column; align-items: flex-start; gap: 0.9rem; }
 }

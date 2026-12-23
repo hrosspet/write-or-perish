@@ -12,7 +12,7 @@ from datetime import datetime
 from flask import current_app
 
 from backend.extensions import db
-from backend.models import Draft, Errand, Node, User
+from backend.models import Draft, Errand, Node, User, UserNotification
 from backend.utils import errand_text as et
 from backend.utils.hidden_rows import including_hidden_rows
 
@@ -385,6 +385,7 @@ def remove(errand):
     if meta and meta.get("errand_id") == errand.id:
         update_tool_meta(offer, OFFER_TOOL, {
             "apply_status": "dismissed", "errand_id": None})
+    _line_read(errand)
     Errand.query.filter_by(again_of=errand.id).update({"again_of": None})
     db.session.delete(errand)
     db.session.commit()
@@ -439,6 +440,7 @@ def view(errand):
                   for step in errand.read("trail")],
         "result": result,
         "result_node_id": errand.result_node_id if result else None,
+        "meaning": meaning_now(errand),
         "error": errand.error,
         "message": FAILURES.get(errand.error, FAILURES["interrupted"])
         if errand.error else None,
@@ -459,6 +461,12 @@ def result_now(errand):
         {**f, "words": et.FOUND_WORDS[f.get("found", "")],
          "host": et.host(f["url"]) if f.get("url") else ""}
         for f in result.get("findings") or []]}
+
+
+def meaning_now(errand):
+    """Loore's own words on it, as they stand in the session now."""
+    node = _alive(errand.meaning_node_id) if errand.state == "back" else None
+    return node.get_content() if node is not None else ""
 
 
 # ── Back in the session ─────────────────────────────────────────────────
@@ -514,18 +522,36 @@ def _under(errand, kind):
 def finish(errand, state, error=None):
     """The end of an errand that was away, with the line the person finds
     when they come back. Nothing in it says what the errand was about."""
-    from backend.utils.notifications import notify_user
     errand.state, errand.step, errand.error = state, None, error
     errand.work, errand.finished_at = None, datetime.utcnow()
     _touch(errand)
-    user_id, errand_id = errand.user_id, errand.id
-    link = (f"/node/{errand.result_node_id}" if state == "back"
-            else f"/errands/{errand_id}")
-    db.session.commit()
-    notify_user(
-        user_id, type=NOTIFICATION, link=link, replace_unread=False,
+    # In the same commit: the page that sees the end marks the line as read.
+    db.session.add(UserNotification(
+        user_id=errand.user_id, type=NOTIFICATION, link=_link(errand),
         title=("Your errand is back" if state == "back"
-               else "Your errand ended without a result"))
+               else "Your errand ended without a result")))
+    db.session.commit()
+
+
+def _link(errand):
+    return (f"/node/{errand.result_node_id}"
+            if errand.state == "back" and errand.result_node_id
+            else f"/errands/{errand.id}")
+
+
+def seen(errand):
+    """The person has the end of this errand before them, on its page or
+    under the entry: the line under "While you were away" has nothing more
+    to say."""
+    if errand.state in ("back", "failed") and _line_read(errand):
+        db.session.commit()
+
+
+def _line_read(errand):
+    return UserNotification.query.filter_by(
+        user_id=errand.user_id, type=NOTIFICATION, link=_link(errand),
+        status="unread").update({"status": "read",
+                                 "read_at": datetime.utcnow()})
 
 
 # ── The person's own download ───────────────────────────────────────────

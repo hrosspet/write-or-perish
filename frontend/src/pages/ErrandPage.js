@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import api from '../api';
-import { ErrandJudgement } from '../components/ErrandJudgement';
+import { CopyDraft, ErrandJudgement } from '../components/ErrandJudgement';
+import MarkdownBody from '../components/MarkdownBody';
 import usePress from '../hooks/usePress';
 import useSubmitShortcut from '../hooks/useSubmitShortcut';
 import '../errand.css';
@@ -43,7 +44,7 @@ function Writing({ errand, act, busy, onGone }) {
   );
 }
 
-function Questions({ errand, act, busy }) {
+function Questions({ errand, act, busy, onDrop }) {
   const [answers, setAnswers] = useState(errand.questions.map(() => ''));
   const set = (i, value) => setAnswers((all) => all.map((a, j) => (j === i ? value : a)));
   const one = errand.questions.length === 1;
@@ -52,7 +53,7 @@ function Questions({ errand, act, busy }) {
       <h1>{one ? 'One question first' : 'Two questions first'}</h1>
       <p className="errand-lead">
         {one ? 'With your answer the errand looks for the right thing.' : 'With your answers the errand looks for the right thing.'}
-        {' '}If you leave {one ? 'it' : 'one'} empty, all cases are looked up.
+        {' '}If you leave {one ? 'it' : 'one'} empty, it looks up every case.
       </p>
       {errand.questions.map((question, i) => (
         <div className="errand-question" key={question.q}>
@@ -62,6 +63,10 @@ function Questions({ errand, act, busy }) {
       ))}
       <div className="errand-buttons">
         <button type="submit" className="errand-button" disabled={busy}>Write the note</button>
+      </div>
+      <div className="errand-foot">
+        <Session errand={errand}>Back to the session</Session>
+        <button type="button" className="errand-link" disabled={busy} onClick={onDrop}>Don't write it</button>
       </div>
     </form>
   );
@@ -125,12 +130,19 @@ function Note({ errand, act, busy, onSaved, onDelete }) {
     }
   }, [errand.id]);
 
-  useLayoutEffect(() => {
+  // The sheet is as long as its text: nothing that goes out is out of sight.
+  const fit = useCallback(() => {
     const el = field.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [text]);
+  }, []);
+  useLayoutEffect(fit, [fit, text]);
+  useEffect(() => {
+    window.addEventListener('resize', fit);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [fit]);
 
   const send = () => {
     clearTimeout(timer.current);
@@ -152,10 +164,11 @@ function Note({ errand, act, busy, onSaved, onDelete }) {
         Whoever goes has only this sheet and knows nothing else about you. Change it as you like.
       </p>
       <div className="errand-desk">
+        <div className={`errand-sheet${leaving ? ' errand-sheet-leaving' : ''}`}>
+          <textarea ref={field} aria-label="The note" value={text} maxLength={8000} rows={6} onChange={(e) => change(e.target.value)} />
+        </div>
+        <LeftOut items={errand.left_out} />
         <div>
-          <div className={`errand-sheet${leaving ? ' errand-sheet-leaving' : ''}`}>
-            <textarea ref={field} aria-label="The note" value={text} maxLength={8000} rows={6} onChange={(e) => change(e.target.value)} />
-          </div>
           <Hers words={errand.hers} onStrike={(hers) => save({ hers })} />
           <div className="errand-send">
             <button type="button" className="errand-button errand-button-send" disabled={!ready} onClick={send}>Send it</button>
@@ -165,7 +178,6 @@ function Note({ errand, act, busy, onSaved, onDelete }) {
             </p>
           </div>
         </div>
-        <LeftOut items={errand.left_out} />
       </div>
       <div className="errand-foot">
         <Session errand={errand}>Back to the session</Session>
@@ -241,7 +253,18 @@ function Ended({ errand, act, busy, onChange, onDelete }) {
     <>
       <h1>{title}</h1>
       <p className="errand-lead">{said}</p>
-      {state === 'back' && result && <p><Session errand={errand}>Read all of it in your session</Session></p>}
+      {state === 'back' && result && (
+        <div className="errand-links">
+          <Session errand={errand}>Read all of it in your session</Session>
+          <CopyDraft draft={result.draft} />
+        </div>
+      )}
+      {errand.meaning && (
+        <section className="errand-meaning">
+          <h2>What this means for you</h2>
+          <MarkdownBody>{errand.meaning}</MarkdownBody>
+        </section>
+      )}
       {neverSent ? (
         <div className="errand-buttons">
           <button type="button" className="errand-button" disabled={busy} onClick={() => act('retry')}>Try again</button>
@@ -320,7 +343,7 @@ export default function ErrandPage() {
   return (
     <main className="errand-page">
       {errand.state === 'writing' && <Writing {...shared} onGone={() => navigate(session)} />}
-      {errand.state === 'questions' && <Questions key={errand.id} {...shared} />}
+      {errand.state === 'questions' && <Questions key={errand.id} {...shared} onDrop={remove} />}
       {errand.state === 'note' && <Note key={errand.id} {...shared} onSaved={saved} onDelete={onDelete} />}
       {errand.state === 'away' && <Away {...shared} />}
       {['back', 'stopped', 'failed'].includes(errand.state) && (
