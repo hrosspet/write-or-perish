@@ -29,8 +29,8 @@ function Starts({ version, seed, setSeed, size, outside, fits }) {
     {
       key: 'sample',
       name: 'A sample person',
-      text: 'Loore as Ines has it, a person we made up: a year of entries, a todo '
-        + 'list, intentions and their earlier versions.',
+      text: 'Loore as somebody has it whom we made up: a year of entries, a todo list, '
+        + 'intentions and their earlier versions.',
     },
     {
       key: 'own',
