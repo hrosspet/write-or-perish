@@ -540,6 +540,8 @@ def _add_meaning(errand_id):
     errand = errands._query(errand_id).one()
     user = db.session.get(User, errand.user_id)
     result, note = errand.read("result"), errand.read("note")
+    if errands._alive(errand.result_node_id) is None:
+        raise _End("gone")
     last = et.prompt("meaning", today=et.today(user), note=note["sent"],
                      result=et.result_for_model(result))
     _one_more_try(errand_id, "away")

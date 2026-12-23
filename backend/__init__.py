@@ -893,6 +893,9 @@ def create_app():
     from backend.routes.external import external_bp
     app.register_blueprint(external_bp, url_prefix="/api/external")
 
+    from backend.routes.errands import errands_bp
+    app.register_blueprint(errands_bp, url_prefix="/api/errands")
+
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
 

@@ -11,7 +11,7 @@ from backend.tests import fake_redis
 from backend.tests.fake_web_provider import FakeProvider
 from backend.tests.test_sign_in_links import (  # noqa: F401
     real_app, _db, User)
-from backend.models import Errand, Node, UserArtifact
+from backend.models import Draft, Errand, Node, UserArtifact
 
 LAW = "https://law.example/31a"
 RULE = "Who works without pay is liable only for intent and gross negligence."
@@ -108,9 +108,14 @@ def entry(user, text, parent=None, model=None, **columns):
 def offer(ines):
     """The reply that ends with an offer, under Ines' entry."""
     said = entry(ines, DIARY)
-    return entry(ines, REPLY, said, "claude-opus-5.6", tool_calls_meta=(
+    node = entry(ines, REPLY, said, "claude-opus-5.6", tool_calls_meta=(
         json.dumps([{"name": "propose_errand", "status": "success",
                      "apply_status": "pending_approval"}])))
+    draft = Draft(user_id=ines.id, parent_id=node.id, label="errand_pending")
+    draft.set_content("")
+    _db.session.add(draft)
+    _db.session.commit()
+    return node
 
 
 class Workers:

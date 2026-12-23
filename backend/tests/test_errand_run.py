@@ -399,6 +399,35 @@ def test_loores_words_may_fail_without_the_result(
     assert UserNotification.query.one().title == "Your errand is back"
 
 
+def test_a_result_deleted_at_once_is_sent_nowhere(
+        ines, offer, workers, pages, play):  # noqa: F811
+    fake = play(ENOUGH, says(RESULT))
+    errand = away(ines, offer, workers)
+    while row(errand).step != "meaning":
+        workers.step()
+    _db.session.get(Node, row(errand).result_node_id).deleted_at = (
+        datetime.utcnow())
+    _db.session.commit()
+    workers.run()
+    assert row(errand).error == "gone" and len(fake.requests) == 2
+    assert not UserNotification.query.count()
+
+
+def test_a_reply_that_is_still_written_is_not_in_the_request(
+        ines, offer, workers, play):  # noqa: F811
+    fake = play(says(NOTE))
+    yes = entry(ines, "Yes, for Bavaria.", offer)
+    reply = entry(ines, "[LLM response generation pending...]", yes,
+                  "claude-opus-5.6")
+    reply.llm_task_status = "processing"
+    _db.session.commit()
+    errands.write(ines, offer, reply)
+    workers.run()
+    assert Errand.query.one().state == "note"
+    asked = text_of(fake.requests[0])
+    assert "for Bavaria" in asked and "pending..." not in asked
+
+
 # ── Once more, and the end ──────────────────────────────────────────────
 
 def test_send_it_again(ines, offer, workers, pages, play):  # noqa: F811

@@ -104,12 +104,27 @@ def external_references_enabled_for_user(config, user_id):
 
 def render_external_guidance(config, user_id):
     """The text that replaces {external_content_guidance} for this user:
-    "" under the killswitch, the archive paragraph for everyone else, plus
-    the references paragraph when their toggle is on. The single source
-    for all three render paths (pre-warm render, generation loop, and the
-    system-prompt display mirror)."""
-    if not archive_search_enabled(config):
-        return ""
-    if external_references_enabled_for_user(config, user_id):
-        return ARCHIVE_GUIDANCE_TEXT + "\n\n" + REFERENCES_GUIDANCE_TEXT
-    return ARCHIVE_GUIDANCE_TEXT
+    the archive paragraph (not under the killswitch), the references
+    paragraph when their toggle is on, and when Loore may offer an errand
+    where errands are on (A.240). The single source for all three render
+    paths (pre-warm render, generation loop, and the system-prompt display
+    mirror)."""
+    parts = []
+    if archive_search_enabled(config):
+        parts.append(ARCHIVE_GUIDANCE_TEXT)
+        if external_references_enabled_for_user(config, user_id):
+            parts.append(REFERENCES_GUIDANCE_TEXT)
+    if errands_offered(config, user_id):
+        from backend.utils.errand_text import prompt
+        parts.append(prompt("offer"))
+    return "\n\n".join(parts)
+
+
+def errands_offered(config, user_id):
+    """Whether this user's replies may offer an errand
+    (utils/errands.offered_to)."""
+    if not config.get("ERRANDS_V1"):
+        return False
+    from backend.models import User
+    from backend.utils.errands import offered_to
+    return offered_to(User.query.get(user_id))

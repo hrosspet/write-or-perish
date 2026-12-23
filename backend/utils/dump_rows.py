@@ -168,6 +168,7 @@ def new_node(nd, user_id, author_id, dek=None):
     the caller once every entry has its new id."""
     from backend.models import Node
     from backend.routes.import_data import PROVENANCES
+    from backend.utils.errands import ENTRY_KINDS
     from backend.utils.privacy import cap_ai_usage, chat_at_most
     # A tweet fetched through the X API, or a reply written from such
     # posts, comes in at Chat at most (#689): no load lifts it to Train,
@@ -189,7 +190,8 @@ def new_node(nd, user_id, author_id, dek=None):
         source_key=nd.get("source_key"),
         origin=nd.get("origin"),
         provenance=(nd.get("provenance")
-                    if nd.get("provenance") in PROVENANCES else None),
+                    if nd.get("provenance") in (*PROVENANCES, *ENTRY_KINDS)
+                    else None),
         tool_calls_meta=nd.get("tool_calls_meta"),
         prompt_key=nd.get("prompt_key"),
     )

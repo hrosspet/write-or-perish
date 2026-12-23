@@ -1336,6 +1336,9 @@ class Node(db.Model):
     #                      own import: never withheld after a no to the
     #                      tweet seed, and counted as their own writing
     #                      wherever pre-filled tweets are not.
+    #   "errand_result"  — what an errand brought back from the web (A.240),
+    #   "errand_meaning" — and Loore's words about it: not imported, but
+    #                      not written by the person either.
     # NULL = written in Loore, or imported before this column existed.
     # Never part of dedup: source_key alone decides a re-import match.
     provenance = db.Column(db.String(16), nullable=True)

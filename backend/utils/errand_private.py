@@ -92,7 +92,9 @@ def _context(node, user):
     from backend.utils import quotes
     from backend.utils.privacy import shown_as_deleted
     from backend.utils.timefmt import local_stamp
-    chain = lc._load_node_chain(node, user.id)
+    # Not a reply that is still being written (a spoken yes).
+    chain = [n for n in lc._load_node_chain(node, user.id)
+             if n.llm_task_status not in ("pending", "processing")]
     alive = [n for n in chain if not shown_as_deleted(n, user.id)]
     licence = PayloadLicence(determine_api_key_type(chain, logger=logger),
                              logger=logger, label=f"Errand under {node.id}",

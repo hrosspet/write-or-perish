@@ -12,7 +12,7 @@ from datetime import datetime
 from flask import current_app
 
 from backend.extensions import db
-from backend.models import Errand, Node
+from backend.models import Draft, Errand, Node, User
 from backend.utils import errand_text as et
 from backend.utils.hidden_rows import including_hidden_rows
 
@@ -22,10 +22,14 @@ logger = logging.getLogger(__name__)
 # leaves in the reply's record (prompts/errand_offer.txt, utils/proposals).
 OFFER_HEADING = "Errand"
 OFFER_TOOL = "propose_errand"
+OFFER_LABEL = "errand_pending"
 # Node.provenance of the two entries, and the note on them for the apps.
 RESULT_ENTRY, MEANING_ENTRY = "errand_result", "errand_meaning"
 ENTRY_KINDS = (RESULT_ENTRY, MEANING_ENTRY)
 ENTRY_NOTE = "_errand"
+# What stands in the place of the first one in every text for a model that
+# is made of many entries: the profile, the recent writing.
+RESULT_LINE = "[What an errand brought back from the web. Left out here.]"
 NOTIFICATION = "errand"
 
 # The longest text that goes out, in characters. A note has a few hundred;
@@ -53,6 +57,7 @@ FAILURES = {
     "interrupted": "Something went wrong on Loore's side.",
     "no_search": "The model of this session can't search the web.",
     "gone": "The session was deleted.",
+    "off": "Errands are switched off at the moment, so Loore stopped.",
 }
 
 
@@ -63,6 +68,9 @@ class Refused(Exception):
     def __init__(self, code, message=None, status=409):
         self.code, self.status = code, status
         self.message = message or FAILURES[code]
+        # What a reply's tool call says when it couldn't have the note
+        # written (error_privacy.user_written_text).
+        self.user_text = self.message
         super().__init__(code)
 
 
@@ -96,6 +104,8 @@ def refusal(errand, user):
     from backend.utils.subscriptions import ai_replies_allowed
     if user is None or account_on_hold(user.id):
         return "gone"
+    if not enabled_for(user):
+        return "off"
     node = _alive(errand.node_id)
     if node is None:
         return "gone"
@@ -156,14 +166,17 @@ def dispatch(errand):
                        type(e).__name__)
 
 
+def offer_in(text):
+    """The sentence under the "### Errand" heading of a reply, or ""."""
+    match = re.search(rf"^#{{2,4}}[ \t]*{OFFER_HEADING}[ \t]*$\s*(\S.*)$",
+                      text or "", re.M | re.I)
+    line = match.group(1).strip() if match else ""
+    return "" if line.startswith("#") else line[:MAX_ANSWER_CHARS]
+
+
 def offer_line(node):
-    """The sentence of the offer *node* ends with, or ""."""
-    match = re.search(rf"^#{{2,4}}\s*{OFFER_HEADING}\s*$(.*)\Z",
-                      (node.get_content() or "") if node else "",
-                      re.M | re.S | re.I)
-    lines = [ln.strip() for ln in (match.group(1) if match else "")
-             .splitlines() if ln.strip()]
-    return lines[0][:MAX_ANSWER_CHARS] if lines else ""
+    """The sentence of the offer in *node*, or ""."""
+    return offer_in(node.get_content()) if node is not None else ""
 
 
 def _model_for(errand, user):
@@ -212,11 +225,36 @@ def write(user, offer_node, said_in=None):
         return before
     db.session.add(errand)
     db.session.flush()
+    _drop_pending(offer_id)
     update_tool_meta(offer_node, OFFER_TOOL, {
         "apply_status": "completed", "errand_id": errand.id})
     db.session.commit()
     dispatch(errand)
     return errand
+
+
+def write_after_yes(user_id, node_chain, said_in):
+    """The same after a yes in the session (the tool ``apply_errand``): the
+    nearest offer above *said_in* that waits. Returns the errand's id, or
+    None when none waits. Raises Refused as ``write`` does."""
+    from backend.utils.proposals import find_own_pending_proposal
+    draft, offer_node = find_own_pending_proposal(
+        node_chain[-1] if node_chain else None, user_id, OFFER_LABEL)
+    if draft is None:
+        return None
+    return write(db.session.get(User, user_id), offer_node, said_in).id
+
+
+def set_aside(offer_node):
+    """"Not now": the card goes, the sentence stays in the reply."""
+    from backend.utils.tool_meta import update_tool_meta
+    _drop_pending(offer_node.id)
+    update_tool_meta(offer_node, OFFER_TOOL, {"apply_status": "dismissed"})
+    db.session.commit()
+
+
+def _drop_pending(node_id):
+    Draft.query.filter_by(parent_id=node_id, label=OFFER_LABEL).delete()
 
 
 def write_again(user, errand):
@@ -466,7 +504,11 @@ def _under(errand, kind):
         for node_id in (before.meaning_node_id, before.result_node_id):
             if _alive(node_id) is not None:
                 return node_id
-    return errand.node_id
+    # A yes heard in a turn of several steps: under its last one.
+    node = _alive(errand.node_id)
+    while node is not None and _alive(node.continuation_node_id) is not None:
+        node = _alive(node.continuation_node_id)
+    return node.id if node is not None else errand.node_id
 
 
 def finish(errand, state, error=None):
@@ -484,6 +526,51 @@ def finish(errand, state, error=None):
         user_id, type=NOTIFICATION, link=link, replace_unread=False,
         title=("Your errand is back" if state == "back"
                else "Your errand ended without a result"))
+
+
+# ── The person's own download ───────────────────────────────────────────
+
+_STATE_WORDS = {
+    "writing": "the note is being written", "questions": "Loore has asked",
+    "note": "not sent", "away": "on its way", "back": "back",
+    "stopped": "stopped", "failed": "ended without a result"}
+
+
+def iter_export_part(user):
+    """The download's "Errands" part: every note with what was left out of
+    it, what was asked and answered, and what it looked for. What came back
+    stands in the sessions, as entries."""
+    for number, errand in enumerate(Errand.query.filter_by(
+            user_id=user.id).order_by(Errand.id).all(), 1):
+        if number == 1:
+            yield ("# Errands\n\nThe notes Loore wrote for your errands. What "
+                   "came back stands in the threads above.\n\n")
+        note = errand.read("note")
+        lines = [f"## Errand {number}",
+                 f"**Written:** {errand.created_at:%Y-%m-%d %H:%M:%S UTC}"]
+        if errand.sent_at is not None:
+            lines.append(f"**Sent:** {errand.sent_at:%Y-%m-%d %H:%M:%S UTC}")
+        lines.append(f"**State:** {_STATE_WORDS[errand.state]}")
+        if note.get("intention"):
+            lines.append(f"**Intention:** {note['intention']}")
+        for q in note.get("questions") or []:
+            lines += ["", f"Loore asked: {q['q']}",
+                      f"You answered: {q.get('a') or '(nothing)'}"]
+        text = note.get("sent") or note.get("text")
+        if text:
+            lines += ["", "**The note**", "", text]
+        if note.get("hers"):
+            lines += ["", f"**What stays yours:** {note['hers']}"]
+        if note.get("left_out"):
+            lines += ["", "**What was left out of the note**", ""] + [
+                f"- {item}" for item in note["left_out"]]
+        trail = errand.read("trail")
+        if trail:
+            lines += ["", "**What it looked for**", ""] + [
+                "- " + ": ".join(t for t in (
+                    step.get("line"), step.get("words") or step.get("url"))
+                    if t) for step in trail]
+        yield "\n".join(lines) + "\n\n---\n\n"
 
 
 # ── What goes when an entry goes ────────────────────────────────────────
