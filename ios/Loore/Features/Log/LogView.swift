@@ -67,7 +67,8 @@ struct LogView: View {
             }
         }
         .looreDialog(isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
-            DeleteConfirmDialog(mode: .thread, onConfirm: { _ in deleteThread() }, onCancel: { deleteTarget = nil })
+            DeleteConfirmDialog(mode: .thread(othersReply: deleteTarget?.privacyLevel != .private),
+                                onConfirm: { _ in deleteThread() }, onCancel: { deleteTarget = nil })
         }
         .sheet(isPresented: $searching) {
             SearchView(scope: .archive)
@@ -173,12 +174,11 @@ struct LogView: View {
                 let answer: NodeDeleteResponse = try await app.api.delete(APIPath.node(rootId), query: [
                     URLQueryItem(name: "delete_descendants", value: "true"),
                 ])
-                let n = answer.scheduled ?? 1
-                app.toasts.show("Deleted \(n) node\(n == 1 ? "" : "s")")
+                app.toasts.show("Thread deleted.")
                 let gone = Set(answer.deletedPinnedIds)
                 cards.removeAll { threadOf($0) == rootId || gone.contains($0.id) || gone.contains(threadOf($0)) }
             } catch {
-                app.toasts.show((error as? APIError)?.userMessage(fallback: "Error deleting thread.") ?? "Error deleting thread.",
+                app.toasts.show((error as? APIError)?.userMessage(fallback: DeleteWords.failed) ?? DeleteWords.failed,
                                 duration: 4)
             }
         }

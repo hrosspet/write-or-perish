@@ -160,7 +160,7 @@ struct BubbleView: View {
         let body = preview.body.jsLength > 250 ? preview.body.jsPrefix(250) + "..." : preview.body
         return VStack(alignment: .leading, spacing: 0) {
             if data.deleted {
-                placeholderLine("[Node deleted]")
+                placeholderLine("[Deleted]")
             } else if data.inaccessible {
                 placeholderLine("[Node inaccessible]")
             } else if expanded, let content = data.content {

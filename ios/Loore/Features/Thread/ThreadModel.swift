@@ -14,6 +14,10 @@ struct NodeTarget: Identifiable, Equatable {
     var hasPromptArtifact: Bool
     /// Fetched through the X API: the editor offers no Train (#689).
     var trainRefused = false
+    /// One of Loore's replies, and whether other people may have replied below
+    /// it: the words of the delete dialog and of "Apply to replies too?".
+    var isReply = false
+    var othersReply = false
 }
 
 /// State and behaviour of one thread screen (web `NodeDetail`, map D §1, §4.7–4.8, §5).
@@ -1112,19 +1116,24 @@ final class ThreadModel {
         NodeTarget(id: node.id, content: node.content, privacy: node.privacyLevel, aiUsage: node.aiUsage,
                    childCount: node.childCount, hasChildren: node.childCount > 0 || !node.children.isEmpty,
                    hasTTS: node.hasTTS, hasPromptArtifact: node.systemPrompt.contextArtifacts?.prompt != nil,
-                   trainRefused: node.trainRefused)
+                   trainRefused: node.trainRefused, isReply: node.nodeType == .llm || node.llmModel != nil,
+                   othersReply: DeleteWords.othersMayReply(privacy: node.privacyLevel, replies: node.children, me: app?.user?.id))
     }
 
     func target(_ n: AncestorNode) -> NodeTarget {
         NodeTarget(id: n.id, content: n.content ?? "", privacy: n.privacyLevel, aiUsage: n.aiUsage,
                    childCount: n.childCount, hasChildren: n.childCount > 0, hasTTS: false,
-                   hasPromptArtifact: n.systemPrompt.contextArtifacts?.prompt != nil, trainRefused: n.trainRefused)
+                   hasPromptArtifact: n.systemPrompt.contextArtifacts?.prompt != nil, trainRefused: n.trainRefused,
+                   isReply: n.nodeType == .llm || n.llmModel != nil,
+                   othersReply: DeleteWords.othersMayReply(privacy: n.privacyLevel, me: app?.user?.id))
     }
 
     func target(_ n: TreeNode) -> NodeTarget {
         NodeTarget(id: n.id, content: n.content ?? "", privacy: n.privacyLevel, aiUsage: n.aiUsage,
                    childCount: n.childCount, hasChildren: n.childCount > 0 || !n.children.isEmpty, hasTTS: n.hasTTS,
-                   hasPromptArtifact: n.systemPrompt.contextArtifacts?.prompt != nil, trainRefused: n.trainRefused)
+                   hasPromptArtifact: n.systemPrompt.contextArtifacts?.prompt != nil, trainRefused: n.trainRefused,
+                   isReply: n.nodeType == .llm || n.llmModel != nil,
+                   othersReply: DeleteWords.othersMayReply(privacy: n.privacyLevel, replies: n.children, me: app?.user?.id))
     }
 
     func beginEdit(_ target: NodeTarget) {
@@ -1239,8 +1248,8 @@ final class ThreadModel {
                     URLQueryItem(name: "delete_descendants", value: withDescendants ? "true" : "false"),
                     URLQueryItem(name: "delete_orphaned_prompt", value: includePrompt ? "true" : "false"),
                 ])
-                let n = answer.scheduled ?? 1
-                app.toasts.show("Deleted \(n) node\(n == 1 ? "" : "s")")
+                app.toasts.show(DeleteWords.note(scheduled: answer.scheduled ?? 1,
+                                                 promptDeleted: (answer.orphanedPromptDeleted ?? 0) != 0))
                 app.signals.post(.logChanged)
                 @MainActor func leaveThread(isPublic: Bool) {
                     if isPublic && (app.user?.shareV1Enabled ?? false) {
@@ -1267,7 +1276,8 @@ final class ThreadModel {
                 }
                 leaveThread(isPublic: node.privacyLevel == .public)
             } catch {
-                pageError = "Error deleting node."
+                // The entry is still there, and so is the page.
+                app.toasts.show(DeleteWords.failed, duration: 8)
             }
         }
     }

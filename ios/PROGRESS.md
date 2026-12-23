@@ -976,8 +976,8 @@ From Peter's first run on his iPhone. 395 unit tests pass (one skipped), 5 of th
   goes through `WorkspaceActions` (one per `WorkspaceView`, in the environment), and each page takes it
   once it has loaded, so the form never opens on a profile or todo that has not arrived yet.
 - Delete asks with `DeleteConfirmDialog(.artifact)`: "Delete artifact?", the title in bold
-  (`DialogBodyText(attributed:)` + `.strong`), "… and its version history will be removed. The AI will no
-  longer see it.", plus "Your unsaved edits go with it." when that artifact's page is being edited with
+  (`DialogBodyText(attributed:)` + `.strong`), "… is deleted, with its earlier versions. Loore no longer
+  reads it.", plus "Your unsaved edits go with it." when that artifact's page is being edited with
   changes (from the preview). Nothing about the 30 days. The dialog opens straight from the menu action:
   in the simulator (iOS 26.3) the cover presents while the menu closes, no extra run-loop turn needed.
 - After `DELETE /api/artifacts/<kind>`: the bubble leaves the row and, when it was open, the next bubble

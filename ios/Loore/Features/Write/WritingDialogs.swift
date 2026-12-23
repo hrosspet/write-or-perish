@@ -26,10 +26,14 @@ struct RegenerateTtsDialog: View {
     }
 }
 
-/// "Apply to replies too?" (privacy / AI usage changed on a node with replies).
+/// "Apply to replies too?" (privacy / AI usage changed on an entry with replies).
 struct ApplyToRepliesDialog: View {
     let privacyChanged: Bool
     let aiUsageChanged: Bool
+    /// One of Loore's replies, not an entry.
+    var isReply = false
+    /// Other people may have replied below it: theirs don't change.
+    var othersReply = false
     let onChoice: (Bool) -> Void
     let onCancel: () -> Void
 
@@ -39,13 +43,14 @@ struct ApplyToRepliesDialog: View {
     }
 
     var body: some View {
+        let it = isReply ? "reply" : "entry"
         LooreDialogCard(title: "Apply to replies too?") {
-            DialogBodyText(text: "You changed the \(what) of a node that has replies.")
+            DialogBodyText(text: "You changed the \(what) of \(isReply ? "a reply" : "an entry") that has replies.")
             VStack(spacing: 8) {
-                ChoiceButton(title: "This node only", subtitle: "Replies keep their current settings.",
+                ChoiceButton(title: "Only this \(it)", subtitle: "Replies keep their current settings.",
                              tone: .primary) { onChoice(false) }
-                ChoiceButton(title: "This node and all my replies",
-                             subtitle: "Every reply of yours below it, including AI responses you requested. Other users' replies are kept (they own them).",
+                ChoiceButton(title: "This \(it) and the replies below it",
+                             subtitle: DeleteWords.yoursAndLoores + (othersReply ? " Other people's replies don't change." : ""),
                              tone: .accent) { onChoice(true) }
                 ChoiceButton(title: "Cancel", action: onCancel)
             }
@@ -164,8 +169,10 @@ struct QuotesNotPublicDialog: View {
 /// The delete dialog's variants (web `DeleteConfirmDialog`).
 struct DeleteConfirmDialog: View {
     enum Mode: Equatable {
-        case single(hasChildren: Bool)
-        case thread
+        /// `isReply`: one of Loore's replies, not an entry. `othersReply`: other
+        /// people may have replied, so the dialog says that theirs stay.
+        case single(hasChildren: Bool, isReply: Bool, othersReply: Bool)
+        case thread(othersReply: Bool)
         /// A saved reference (References list and page).
         case reference
         /// A custom artifact with all its versions (#603). `unsavedEdits`: its
@@ -184,7 +191,7 @@ struct DeleteConfirmDialog: View {
         switch mode {
         case .prompt(let listedIn):
             LooreDialogCard(title: "Delete the system prompt too?") {
-                DialogBodyText(text: "After this, nothing is left in the session but its system prompt, and \(listedIn) would list the session by the prompt's text.")
+                DialogBodyText(text: "Nothing else is left in this session. If you keep the system prompt, \(listedIn) shows the session by its text.")
                 VStack(spacing: 8) {
                     ChoiceButton(title: "Also delete the system prompt", subtitle: "The whole session leaves \(listedIn).",
                                  tone: .accent) { onConfirm(true) }
@@ -212,28 +219,29 @@ struct DeleteConfirmDialog: View {
                         .accessibilityIdentifier("artifact.cancelDelete")
                 }
             }
-        case .thread:
-            LooreDialogCard(title: "Delete entire thread?") {
-                DialogBodyText(text: "Your content in this thread will be removed. Your nodes remain as placeholders so other users' replies stay reachable (they own them).")
+        case .thread(let othersReply):
+            LooreDialogCard(title: "Delete the whole thread?") {
+                DialogBodyText(text: DeleteWords.threadBody(othersReply: othersReply))
                 VStack(spacing: 8) {
                     ChoiceButton(title: "Delete thread", tone: .accent) { onConfirm(true) }
                     ChoiceButton(title: "Cancel", action: onCancel)
                 }
             }
-        case .single(let hasChildren) where hasChildren:
-            LooreDialogCard(title: "Delete node?") {
-                DialogBodyText(text: "This node has replies. Choose how to handle them:")
+        case .single(let hasChildren, let isReply, let othersReply) where hasChildren:
+            LooreDialogCard(title: DeleteWords.title(isReply: isReply)) {
+                DialogBodyText(text: "There are replies below it.")
                 VStack(spacing: 8) {
-                    ChoiceButton(title: "Delete this node only", subtitle: "Replies stay; this node becomes a placeholder.",
+                    ChoiceButton(title: "Delete only this \(isReply ? "reply" : "entry")",
+                                 subtitle: DeleteWords.onlyThis(isReply: isReply),
                                  tone: .primary) { onConfirm(false) }
-                    ChoiceButton(title: "Delete this node and all my replies",
-                                 subtitle: "Other users' replies are kept (they own them).", tone: .accent) { onConfirm(true) }
+                    ChoiceButton(title: "Delete it and the replies below it",
+                                 subtitle: DeleteWords.withReplies(othersReply: othersReply), tone: .accent) { onConfirm(true) }
                     ChoiceButton(title: "Cancel", action: onCancel)
                 }
             }
-        case .single:
-            LooreDialogCard(title: "Delete node?") {
-                DialogBodyText(text: "Content and edit history will be removed.")
+        case .single(_, let isReply, _):
+            LooreDialogCard(title: DeleteWords.title(isReply: isReply)) {
+                DialogBodyText(text: "The text is deleted, with its earlier versions.")
                 VStack(spacing: 8) {
                     ChoiceButton(title: "Delete", tone: .accent) { onConfirm(false) }
                     ChoiceButton(title: "Cancel", action: onCancel)
@@ -243,13 +251,57 @@ struct DeleteConfirmDialog: View {
     }
 }
 
+/// The words around deleting an entry (web `utils/deleteWords`, A.243). What
+/// the person wrote is an "entry", what Loore wrote a "reply"; other people are
+/// named only where they can read along.
+enum DeleteWords {
+    static let failed = "This could not be deleted. Please try again."
+    static let yoursAndLoores = "Yours and Loore's."
+
+    static func title(isReply: Bool) -> String { "Delete this \(isReply ? "reply" : "entry")?" }
+
+    static func onlyThis(isReply: Bool) -> String {
+        "The replies stay, and they may repeat what it said. The \(isReply ? "reply" : "entry") shows as deleted."
+    }
+
+    static func withReplies(othersReply: Bool) -> String {
+        yoursAndLoores + (othersReply ? " What other people wrote stays." : "")
+    }
+
+    static func threadBody(othersReply: Bool) -> String {
+        "Everything you wrote in it is deleted, and so are Loore's replies."
+            + (othersReply ? " What other people wrote stays, and above it your entries show as deleted." : "")
+    }
+
+    /// "Deleted, with 3 replies and the system prompt." `scheduled`: every
+    /// entry the server took, the one asked for and the prompt among them.
+    static func note(scheduled: Int, promptDeleted: Bool) -> String {
+        let replies = scheduled - 1 - (promptDeleted ? 1 : 0)
+        var parts: [String] = []
+        if replies > 0 { parts.append("\(replies) repl\(replies == 1 ? "y" : "ies")") }
+        if promptDeleted { parts.append("the system prompt") }
+        return parts.isEmpty ? "Deleted." : "Deleted, with \(parts.joined(separator: " and "))."
+    }
+
+    /// Whether other people's replies can stand under an entry: others can read
+    /// it, or one of the replies on the page is somebody else's.
+    static func othersMayReply(privacy: PrivacyLevel?, replies: [TreeNode] = [], me: Int?) -> Bool {
+        if let privacy, privacy != .private { return true }
+        return replies.contains { reply in
+            let isLoores = reply.nodeType == .llm || reply.llmModel != nil
+            if !reply.inaccessible, !isLoores, let me, let writer = reply.userId, writer != me { return true }
+            return othersMayReply(privacy: nil, replies: reply.children, me: me)
+        }
+    }
+}
+
 extension DeleteConfirmDialog {
-    /// "**<title>** and its version history will be removed. The AI will no
-    /// longer see it." (web `DeleteConfirmDialog` "artifact"; like node
+    /// "**<title>** is deleted, with its earlier versions. Loore no longer
+    /// reads it." (web `DeleteConfirmDialog` "artifact"; like node
     /// deletion, nothing about the 30 days before the rows are purged).
     static func artifactBody(title: String, unsavedEdits: Bool) -> AttributedString {
         var text = DialogBodyText.strong(title)
-        text += AttributedString(" and its version history will be removed. The AI will no longer see it.")
+        text += AttributedString(" is deleted, with its earlier versions. Loore no longer reads it.")
         if unsavedEdits { text += AttributedString(" Your unsaved edits go with it.") }
         return text
     }

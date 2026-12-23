@@ -32,7 +32,7 @@ enum NodeLinks {
 /// What `GET /api/nodes/titles` said about a node.
 enum NodeTitleRecord: Equatable, Sendable {
     case title(String)
-    /// Soft-deleted: rendered "[Node deleted]".
+    /// Soft-deleted: rendered "[Deleted]".
     case deleted
     /// Missing or not visible to the viewer: "[Node inaccessible]".
     case inaccessible
