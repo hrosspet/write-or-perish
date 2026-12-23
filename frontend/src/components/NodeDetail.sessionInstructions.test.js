@@ -50,7 +50,7 @@ const base = {
 const prompt = {
   ...base, id: 1, content: 'Loore is a personal AI platform where users build a body of text.',
   is_system_prompt: true, prompt_key: 'textmode', prompt_title: 'Text Mode',
-  prompt_version_number: 3, user_prompt_id: 7,
+  prompt_version_number: 3, user_prompt_id: 7, instructions_by_loore: true,
   context_artifacts: { prompt: { id: 7, title: 'Text Mode', version_number: 3, prompt_key: 'textmode' } },
 };
 const entry = {
@@ -105,10 +105,31 @@ test('one line in place of the card, a link to the entry itself', async () => {
   expect(await screen.findByText('Edit prompt for this thread only?')).toBeInTheDocument();
 });
 
-test('a text the person changed for this thread is under their name', async () => {
-  await open({ ...prompt, content: 'My own words.', user_prompt_id: null, ancestors: [], children: [] });
-  expect(screen.getByText(LINE)).toBeInTheDocument();
+// The server says whose text it is: a version saved on the Prompts page is
+// linked to the thread as Loore's is, and is the person's.
+test("instructions the person wrote are called theirs, in the thread and on their page", async () => {
+  const mine = { ...prompt, content: 'My own words.', instructions_by_loore: false };
+  await open({ ...entry, ancestors: [mine] }, user(), { '/nodes/1': { ...mine, ancestors: [], children: [] } });
+  const line = screen.getByRole('link', { name: 'Your instructions for this session' });
+  await act(async () => { fireEvent.click(line); });
+  expect(await screen.findByText('My own words.')).toBeInTheDocument();
+  expect(screen.getByText('Your instructions for this session')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'ines' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Loore' })).not.toBeInTheDocument();
+});
+
+test.each([
+  [false, "ines's instructions for this session"],
+  [true, LINE],
+])("in somebody else's public thread, written by Loore %s: under the person's name", async (byLoore, words) => {
+  const shared = { ...prompt, privacy_level: 'public', instructions_by_loore: byLoore };
+  const viewer = user({ id: 2, username: 'bo' });
+  await open({ ...entry, privacy_level: 'public', ancestors: [shared] }, viewer,
+    { '/nodes/1': { ...shared, ancestors: [], children: [] } });
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: words })); });
+  expect(await screen.findByText(/personal AI platform/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'ines' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Loore' })).not.toBeInTheDocument();
 });
 
 test('with craft mode the card, as before', async () => {
@@ -159,13 +180,15 @@ test('with something else left in the session the page goes to the Log, not to t
 
 test('instructions changed for this thread are asked about by the name on the page', async () => {
   await open(
-    { ...entry, ancestors: [{ ...prompt, prompt_title: null, user_prompt_id: null }] },
+    { ...entry, ancestors: [{
+      ...prompt, prompt_title: null, user_prompt_id: null, instructions_by_loore: false,
+    }] },
     user(), { '/nodes/2/delete-impact': { orphaned_system_prompt_id: 1 } },
   );
   await deleteTheEntry();
-  expect(await screen.findByText("Delete Loore's instructions too?")).toBeInTheDocument();
+  expect(await screen.findByText('Delete your instructions too?')).toBeInTheDocument();
   mockDelete.mockResolvedValue({ data: { scheduled: 1, orphaned_prompt_deleted: null } });
-  await act(async () => { fireEvent.click(screen.getByText("Keep Loore's instructions")); });
+  await act(async () => { fireEvent.click(screen.getByText('Keep your instructions')); });
   await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('/nodes/2', {
     params: { delete_descendants: false, delete_orphaned_prompt: false },
   }));

@@ -14,7 +14,13 @@ first words, under their name.
 - Without craft mode the thread shows one quiet line in its place: "Loore's
   instructions for this session". It is a link to the entry, so nothing is hidden:
   the page has the whole text, Edit ("Edit prompt for this thread only?") and
-  Delete. That page names Loore as the author until the person changes the text.
+  Delete.
+- Whose text it is, the server says (`instructions_by_loore`,
+  `utils/prompts.is_loores_prompt`). A person can write their own on the Prompts
+  page or for one thread; these are "Your instructions for this session", and in
+  a public thread others read "<name>'s instructions for this session". A restored
+  version is judged by its text. The entry's own page names Loore as the author to
+  its owner only, and only for Loore's text; everybody else sees the person's name.
 - Which entries: `utils/sessionInstructions` (`SESSION_KEYS`: textmode, voice,
   reflect, orient). Glean's entries stay cards (a gleaning is asked for again
   there, with its model picker), and so does the first reflection's.
@@ -22,7 +28,7 @@ first words, under their name.
   public thread shows other people no private instruction entry, as before.
 - Deleting the last entry of a session takes unchanged instructions along without
   a second question, and the toast says so. Changed ones are asked about as
-  "Loore's instructions". After a delete the page goes to the Log (Commons in a
+  "your instructions". After a delete the page goes to the Log (Commons in a
   public thread), not to the instructions.
 
 ## 2. The line that says who can read it

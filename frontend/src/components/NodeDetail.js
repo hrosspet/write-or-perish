@@ -30,8 +30,10 @@ import {
 import ThreadLengthNotice from "./ThreadLengthNotice";
 import NodeFormModal from "./NodeFormModal";
 import Bubble from "./Bubble";
-import SessionInstructionsLine, { SESSION_INSTRUCTIONS } from "./SessionInstructionsLine";
-import { isChangedInstructions, showsInstructionsAsLine } from "../utils/sessionInstructions";
+import SessionInstructionsLine from "./SessionInstructionsLine";
+import {
+  instructionsName, isChangedInstructions, showsInstructionsAsLine,
+} from "../utils/sessionInstructions";
 import BubbleKebabMenu from "./BubbleKebabMenu";
 import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
@@ -964,13 +966,14 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       })
       .then((response) => {
         const data = response.data || {};
-        // Loore's instructions that went along are named, not counted.
+        // Instructions that went along are named, not counted.
         const withInstructions = !!data.orphaned_prompt_deleted
           && instructionsAsLine(threadRoot);
         const n = Math.max(1, (data.scheduled || 1) - (withInstructions ? 1 : 0));
         addToast(
           `Deleted ${n} node${n === 1 ? "" : "s"}${
-            withInstructions ? " and Loore's instructions for the session" : ""}`,
+            withInstructions ? ` and ${instructionsName(threadRoot, currentUser)
+              .replace(/^Your/, 'your')} for the session` : ""}`,
           3000,
         );
         // Where to land when nothing of this thread is left to show:
@@ -1020,7 +1023,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         const upperBound = focalCascaded ? ancestorIdx : (node.ancestors?.length ?? 0);
         if (node.ancestors) {
           for (let i = upperBound - 1; i >= 0; i -= 1) {
-            // Loore's instructions are no place to land for somebody who
+            // The instructions are no place to land for somebody who
             // sees them as one line: then the Log (or the Commons).
             if (instructionsAsLine(node.ancestors[i])) break;
             if (!node.ancestors[i].deleted) {
@@ -1901,7 +1904,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             alignItems: "center",
             gap: "0.5em",
           }}>
-            <span>{instructionsAsLine(node) ? SESSION_INSTRUCTIONS
+            <span>{instructionsAsLine(node) ? `${instructionsName(node, currentUser)} for this session`
               : <>{node.prompt_title}{node.prompt_version_number ? ` v${node.prompt_version_number}` : ''}</>}</span>
             {node.context_artifacts?.profile && (
               <span style={{ opacity: 0.7 }}>
@@ -2139,9 +2142,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           childrenCount={highlightedChildrenCount}
           humanOwnerUsername={humanOwnerUsername}
           llmModel={node.llm_model}
-          // Loore's instructions are Loore's text, until the person changes it.
+          // To the owner, instructions Loore wrote are under Loore's name.
           byLoore={!!node.by_loore
-            || (instructionsAsLine(node) && !isChangedInstructions(node))}
+            || (!!isOwner && instructionsAsLine(node) && !!node.instructions_by_loore)}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
           ownPublic={saysPublic(node, isOwner, craftMode)}
@@ -2443,7 +2446,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         listedIn={
           threadRoot.privacy_level === "public" ? "your public page" : "your Log"
         }
-        promptName={instructionsAsLine(threadRoot) ? "Loore's instructions" : "system prompt"}
+        promptName={instructionsAsLine(threadRoot) ? instructionsName(threadRoot, currentUser)
+          .replace(/^Your/, 'your') : "system prompt"}
         onClose={() => setPendingPromptDelete(null)}
         onConfirm={handleConfirmPromptDelete}
       />

@@ -129,6 +129,31 @@ def default_prompt_hash(prompt_key):
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def is_loores_prompt(prompt_key, prompt=None, text=None):
+    """Whether Loore wrote a session's instructions, or the person did
+    (the page names whose they are).
+
+    *prompt* is the version the entry is linked to; without one (the text
+    was changed for that thread) *text* is what the entry holds. A version
+    made from the default is Loore's. One the person saved or restored is
+    theirs, unless its text is one of Loore's after all: the default of
+    today, or an earlier one, which a restore copies as it is stored."""
+    from backend.models import UserPrompt
+    from backend.utils.cohort import PERSON_PROMPT_WRITERS
+    if prompt is not None:
+        if prompt.generated_by not in PERSON_PROMPT_WRITERS:
+            return True
+        text = prompt.get_content()
+    if (text or "").strip() == (load_default_prompt(prompt_key) or "").strip():
+        return True
+    return prompt is not None and UserPrompt.query.filter(
+        UserPrompt.user_id == prompt.user_id,
+        UserPrompt.prompt_key == prompt.prompt_key,
+        UserPrompt.generated_by.notin_(PERSON_PROMPT_WRITERS),
+        UserPrompt.content == prompt.content,
+    ).first() is not None
+
+
 def get_user_prompt_record(user_id, prompt_key):
     """Get the UserPrompt ORM row for a feature, creating from default if needed.
 

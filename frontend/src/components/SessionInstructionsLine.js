@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-
-export const SESSION_INSTRUCTIONS = "Loore's instructions for this session";
+import { useUser } from '../contexts/UserContext';
+import { instructionsName } from '../utils/sessionInstructions';
 
 const lineStyle = {
   display: 'inline-block',
@@ -17,7 +17,7 @@ const lineStyle = {
 };
 
 /**
- * Loore's instruction text in a thread, for somebody without craft mode: a
+ * The instruction text for Loore in a thread, for somebody without craft mode: a
  * link to its entry instead of a card with the text (A.242). The entry has
  * everything the card had: the whole text, Edit and Delete.
  *
@@ -25,6 +25,7 @@ const lineStyle = {
  * underneath, so a new tab, "Copy link" and the keyboard work.
  */
 export default function SessionInstructionsLine({ node, onOpen }) {
+  const { user } = useUser() || {};
   const [hovered, setHovered] = useState(false);
   return (
     <div data-testid="session-instructions">
@@ -39,7 +40,7 @@ export default function SessionInstructionsLine({ node, onOpen }) {
         onMouseLeave={() => setHovered(false)}
         style={{ ...lineStyle, ...(hovered && { color: 'var(--text-secondary)' }) }}
       >
-        {SESSION_INSTRUCTIONS}
+        {instructionsName(node, user)} for this session
       </a>
     </div>
   );

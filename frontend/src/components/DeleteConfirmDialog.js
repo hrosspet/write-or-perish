@@ -80,8 +80,9 @@ const buttonBaseStyle = {
  *     session would then be listed by the prompt's text: the Log for a
  *     private session, the public page for a public one (the Log
  *     doesn't list alive public roots). `promptName`: what the page
- *     calls the prompt, "system prompt" or "Loore's instructions" (one
- *     line in the thread, without craft mode).
+ *     calls the prompt, "system prompt", or without craft mode, where
+ *     it is one line in the thread, "Loore's instructions" or "your
+ *     instructions".
  *
  * onConfirm receives { withDescendants: boolean }, or for "prompt"
  * { includePrompt: boolean }.

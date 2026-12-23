@@ -267,7 +267,7 @@ def _system_prompt_fields(n, viewer_id):
         # The read prompts are shown under Glean's name (#435), also on
         # prompt versions saved under the earlier titles.
         from backend.utils.ca_feed import READ_PROMPT_KEYS
-        from backend.utils.prompts import PROMPT_DEFAULTS
+        from backend.utils.prompts import PROMPT_DEFAULTS, is_loores_prompt
         title = prompt.title
         if prompt.prompt_key in READ_PROMPT_KEYS:
             title = PROMPT_DEFAULTS[prompt.prompt_key]["title"]
@@ -277,6 +277,10 @@ def _system_prompt_fields(n, viewer_id):
             "prompt_key": prompt.prompt_key,
             "user_prompt_id": prompt.id,
             "prompt_version_number": _prompt_version_number(prompt),
+            # Whose text it is: a version the person wrote is linked in the
+            # same way (A.242).
+            "instructions_by_loore": is_loores_prompt(
+                prompt.prompt_key, prompt),
             "context_artifacts": _context_artifact_fields(n, viewer_id),
         }
     # No linked prompt version. A root whose per-thread edit detached the
@@ -284,7 +288,13 @@ def _system_prompt_fields(n, viewer_id):
     # (mode badge, Log preview), just with no title/version to show. Its
     # other context artifacts (pinned profile etc.) may still exist too.
     artifacts = _context_artifact_fields(n, viewer_id)
+    by_loore = {}
+    if n.is_system_prompt and n.deleted_at is None:
+        from backend.utils.prompts import is_loores_prompt
+        by_loore = {"instructions_by_loore": is_loores_prompt(
+            n.get_prompt_key(), text=n.get_content())}
     return {
+        **by_loore,
         "is_system_prompt": n.is_system_prompt,
         "prompt_title": None,
         "prompt_key": n.get_prompt_key(),
