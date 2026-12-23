@@ -28,6 +28,17 @@ export const VOICE = {
   STEADY: 4,
   WINDOW_MS: 3000,
   LEARN_UP: 12, // per second
+  // A voice has a tone, a key, a knock or a step has none: of the last
+  // TONE_WITHIN frames this many must have had one before a voice begins.
+  TONE: 0.7,
+  TONE_FRAMES: 5,
+  TONE_WITHIN: 12,
+  // Without a tone for this long it has ended, however loud it is.
+  TONELESS_MS: 600,
+  // Somebody who whispers has no tone either: loud for this many of the last
+  // WHISPER_WITHIN frames, they count all the same, but not over Loore's voice.
+  WHISPER_FRAMES: 54,
+  WHISPER_WITHIN: 60,
 };
 
 // The lowest of a noise lies a little below its middle.
@@ -66,6 +77,48 @@ export function createLevelMeter() {
   };
 }
 
+// How much of a tone the sound has, from 0 to 1: how like itself it is one
+// period later, for the periods of voices (75 to 400 Hz), over the last
+// 40 ms. Speech has 0.9 and more in its vowels; keys, knocks, breath and
+// water stay below 0.6 but for moments. A rumble is like itself a moment
+// later, too: only what became unlike itself in between has a period.
+const TONE_STEP = 3; // compared at 8 kHz
+const TONE_LONGEST = 107;
+const TONE_SHORTEST = 20;
+const UNLIKE = 0.3;
+export function createToneMeter() {
+  const span = (2 * FRAME) / TONE_STEP;
+  const kept = new Float32Array(span);
+  return (samples) => {
+    const added = Math.floor(samples.length / TONE_STEP);
+    kept.copyWithin(0, added);
+    for (let i = 0; i < added; i += 1) {
+      const at = i * TONE_STEP;
+      kept[span - added + i] = (samples[at] + samples[at + 1] + samples[at + 2]) / 3;
+    }
+    const middle = kept.reduce((a, b) => a + b, 0) / span;
+    const n = span - TONE_LONGEST;
+    let own = 0;
+    for (let i = 0; i < n; i += 1) own += (kept[i] - middle) ** 2;
+    let best = 0;
+    let unlike = false;
+    for (let later = 2; later < TONE_LONGEST; later += 1) {
+      let both = 0;
+      let other = 0;
+      for (let i = 0; i < n; i += 1) {
+        const a = kept[i] - middle;
+        const b = kept[i + later] - middle;
+        both += a * b;
+        other += b * b;
+      }
+      const like = both / Math.sqrt(own * other + 1);
+      unlike = unlike || like < UNLIKE;
+      if (unlike && later >= TONE_SHORTEST) best = Math.max(best, like);
+    }
+    return best;
+  };
+}
+
 export function createVoiceDetector() {
   let room = null;
   let recent = []; // the levels of the last WINDOW_MS, smoothed
@@ -73,6 +126,10 @@ export function createVoiceDetector() {
   let above = [];
   let voice = false;
   let quiet = 0;
+  let louds = []; // whether each of the last WHISPER_WITHIN frames was loud
+  let tones = []; // and had a tone
+  let toneless = 0; // frames since the last tone
+  let whispers = false;
   let loore = false;
   let extra = 0;
 
@@ -97,9 +154,9 @@ export function createVoiceDetector() {
   };
 
   return {
-    // One frame's level. Answers null, or that the voice began or ended
-    // and how long ago ({voice, since}).
-    push(level) {
+    // One frame's level and tone. Answers null, or that the voice began or
+    // ended and how long ago ({voice, since}).
+    push(level, tone = 1) {
       raw = [...raw, level].slice(-3);
       const smooth = raw.reduce((a, b) => a + b, 0) / raw.length;
       recent.push(smooth);
@@ -111,10 +168,24 @@ export function createVoiceDetector() {
         const risen = smooth - Math.min(...last(VOICE.RISE_MS)) >= VOICE.RISE;
         const loud = smooth > room + VOICE.ABOVE_ROOM + more && smooth > VOICE.FAINTEST;
         above = [...above, loud && (risen || above.some(Boolean))].slice(-5);
-        if (above.filter(Boolean).length < VOICE.BEGIN_FRAMES) return null;
+        const isLoud = above.filter(Boolean).length >= VOICE.BEGIN_FRAMES;
+        louds = [...louds, loud].slice(-VOICE.WHISPER_WITHIN);
+        const isTone = tone >= VOICE.TONE && smooth > room + VOICE.STILL_ABOVE + more;
+        tones = [...tones, isTone].slice(-VOICE.TONE_WITHIN);
+        whispers = !loore && louds.filter(Boolean).length >= VOICE.WHISPER_FRAMES;
+        const hasTone = tones.filter(Boolean).length >= VOICE.TONE_FRAMES;
+        if (!isLoud || !(hasTone || whispers)) return null;
         voice = true;
         quiet = 0;
-        return { voice, since: (VOICE.BEGIN_FRAMES + 1) * FRAME_MS };
+        toneless = 0;
+        // Since the first loud frame before which nothing was for 0.1 s.
+        let since = 0;
+        for (let gap = 0; since + gap < louds.length && gap < 5;) {
+          if (louds[louds.length - 1 - since - gap]) { since += gap + 1; gap = 0; } else gap += 1;
+        }
+        louds = [];
+        tones = [];
+        return { voice, since: Math.max(VOICE.BEGIN_FRAMES + 1, since) * FRAME_MS };
       }
 
       if (isSteady()) {
@@ -124,10 +195,12 @@ export function createVoiceDetector() {
         return { voice, since: VOICE.STEADY_MS };
       }
       quiet = smooth < room + VOICE.STILL_ABOVE + more ? quiet + 1 : 0;
-      if (quiet < frames(VOICE.END_MS)) return null;
+      toneless = tone >= VOICE.TONE || whispers ? 0 : toneless + 1;
+      const isOver = quiet >= frames(VOICE.END_MS);
+      if (!isOver && toneless < frames(VOICE.TONELESS_MS)) return null;
       voice = false;
       above = [];
-      return { voice, since: VOICE.END_MS };
+      return { voice, since: isOver ? VOICE.END_MS : VOICE.TONELESS_MS };
     },
     // Loore's voice is heard in the room now.
     loore(on) { loore = !!on; },
@@ -139,7 +212,7 @@ export function createVoiceDetector() {
     // room stays as it was learned, and it counts as quiet until now: a voice
     // that is there at once has risen from it, not from the words before.
     reset() {
-      voice = false; above = []; raw = []; quiet = 0;
+      voice = false; above = []; raw = []; quiet = 0; louds = []; tones = [];
       recent = room === null ? [] : [room - LOWEST];
     },
     get voice() { return voice; },

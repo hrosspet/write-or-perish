@@ -1,5 +1,6 @@
 import {
-  FRAME, FRAME_MS, RATE, VOICE, createGate, createLevelMeter, createVoiceDetector,
+  FRAME, FRAME_MS, RATE, VOICE, createGate, createLevelMeter, createToneMeter,
+  createVoiceDetector,
 } from './voice';
 
 // A source of numbers that is the same on every run.
@@ -128,6 +129,89 @@ describe('the voice', () => {
     // And after a while without a false alarm as much as at first.
     detector.asSensitive();
     expect(run(list, { loore: () => true, detector }).heard).toBeGreaterThan(0);
+  });
+});
+
+describe('keys, knocks and whispers', () => {
+  const push = (detector, count, level, tone) => {
+    const events = [];
+    for (let i = 0; i < count; i += 1) {
+      const event = detector.push(typeof level === 'function' ? level(i) : level, tone);
+      if (event) events.push(event);
+    }
+    return events;
+  };
+  // Seven keys in a second, each loud for 60 ms.
+  const typing = (i) => (i % 7 < 3 ? -30 : -60);
+
+  test('typing is no voice, as loud as it may be', () => {
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    expect(push(detector, 500, typing, 0.4)).toEqual([]);
+  });
+
+  test('the same sound with a tone is one', () => {
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    expect(push(detector, 100, typing, 0.9)[0]).toMatchObject({ voice: true });
+  });
+
+  test('a word that begins without a tone counts from its first sound', () => {
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    push(detector, 8, -40, 0.1); // "sh"
+    const [event] = push(detector, 20, -30, 0.95);
+    expect(event.since).toBeGreaterThanOrEqual(12 * FRAME_MS);
+  });
+
+  test('typing after the last word does not make the voice last', () => {
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    push(detector, 50, (i) => -30 + 5 * Math.sin(i), 0.95);
+    expect(detector.voice).toBe(true);
+    const [event] = push(detector, 100, (i) => -32 + 6 * Math.sin(i), 0.3);
+    expect(event).toEqual({ voice: false, since: VOICE.TONELESS_MS });
+  });
+
+  test('a whisper counts after a second, but not over Loore', () => {
+    const whisper = (i) => -45 + 6 * Math.sin(i / 3);
+    const detector = createVoiceDetector();
+    push(detector, 50, -70, 0.2);
+    const events = push(detector, 100, whisper, 0.2);
+    expect(events).toHaveLength(1);
+    expect(events[0].since).toBeGreaterThan(1000);
+    const other = createVoiceDetector();
+    push(other, 50, -70, 0.2);
+    other.loore(true);
+    expect(push(other, 200, whisper, 0.2)).toEqual([]);
+  });
+});
+
+describe('the tone', () => {
+  const next = random(3);
+  const toneOf = (sample) => {
+    const meter = createToneMeter();
+    let tone;
+    for (let frame = 0; frame < 4; frame += 1) {
+      tone = meter(Int16Array.from({ length: FRAME }, (_, i) => sample(frame * FRAME + i)));
+    }
+    return tone;
+  };
+  // The pulses of a voice, *frequency* of them in a second.
+  const voice = (frequency) => (i) => {
+    const at = i % Math.round(RATE / frequency);
+    return 9000 * Math.exp(-at / 40) * Math.sin(at / 6);
+  };
+  test('a voice has one, high or low', () => {
+    [90, 140, 220, 330].forEach((frequency) => {
+      expect(toneOf(voice(frequency))).toBeGreaterThan(VOICE.TONE);
+    });
+  });
+  test('noise, a key and a rumble have none, nor has silence', () => {
+    expect(toneOf(() => (next() - 0.5) * 8000)).toBeLessThan(VOICE.TONE);
+    expect(toneOf((i) => (i % 900 < 60 ? (next() - 0.5) * 20000 : 0))).toBeLessThan(VOICE.TONE);
+    expect(toneOf((i) => 9000 * Math.sin((2 * Math.PI * 20 * i) / RATE))).toBeLessThan(VOICE.TONE);
+    expect(toneOf(() => 0)).toBe(0);
   });
 });
 
