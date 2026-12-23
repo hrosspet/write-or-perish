@@ -8,6 +8,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -101,6 +102,21 @@ class LiveCallNetworkTest {
         val failure = (told.next() as CallAnswer.Failed).failure
         assertNull(failure.status)
         assertTrue(failure.mayPass)
+    }
+
+    /** The server closes a connection that was idle for a while, just as the next turn goes out on it. */
+    @Test
+    fun aConnectionThatWasClosedMeanwhileIsNoTrouble() {
+        val told = Told<CallAnswer>()
+        answer(200, "{}")
+        network.post(CallPath.TURN, JsonObject(emptyMap()), 5000, told::tell)
+        told.next()
+        backend.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        answer(200, """{"entry_id":5}""")
+        network.post(CallPath.TURN, buildJsonObject { put("key", "c1.2") }, 5000, told::tell)
+        assertEquals(CallAnswer.Ok(buildJsonObject { put("entry_id", 5) }), told.next())
+        val sent = List(3) { request().body.readUtf8() }
+        assertEquals("the same turn", sent[1], sent[2])
     }
 
     @Test

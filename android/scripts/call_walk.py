@@ -134,7 +134,7 @@ class Walk:
 
     def fresh(self, **more):
         """The app from its start, signed in, on the Voice screen (or a route)."""
-        self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat"})
+        self.server({"down": False, "start": None, "turn": None, "signedOut": False, "aiUsage": "chat", "firstWord": 900})
         self.since = len(self.server()["events"])
         self.places = {}
         self.shell(f"am force-stop {APP}")
@@ -172,11 +172,11 @@ class Walk:
             now = self.state()
             if now != last:
                 last, seen = now, seen + 1
-                time.sleep(0.2 if now == "Thinking" else 1.8)
+                time.sleep(1.8)
                 if seen <= 14:
-                    self.picture((now or "none").lower())
+                    self.picture((self.state() or "none").lower())
             turns = self.happened("turn", self.since)
-            if turns and "about the spring" in turns[-1]["text"] and now == "Speaking":
+            if turns and turns[-1]["text"].endswith("the spring.") and now == "Speaking":
                 break
             time.sleep(0.2)
         else:
@@ -194,6 +194,10 @@ class Walk:
         self.tap("tab.log")
         time.sleep(2)
         self.picture("log")
+        # What both said, as the phone would have played it: to compare with the files.
+        name = os.path.basename(self.args.folder)
+        with open(os.path.join(self.args.folder, "call.wav"), "wb") as file:
+            file.write(self.adb("exec-out", f"run-as {APP} cat files/debug-audio/{name}/call.wav", raw=True))
 
     def states(self):
         """Mute, the places, a phone call, a lost connection, another app, the phone on its side."""
@@ -203,7 +207,11 @@ class Walk:
         self.until("words", lambda: self.find("call.words"), 30)
         time.sleep(2)
         self.picture("words")
-        self.says("Speaking", seconds=60)
+        self.server({"firstWord": 5000})
+        self.says("Thinking", seconds=60)
+        self.picture("thinking")
+        self.server({"firstWord": 900})
+        self.says("Speaking", seconds=20)
         time.sleep(1)
         self.picture("speaking")
 
@@ -324,7 +332,8 @@ class Walk:
         self.shell("input keyevent KEYCODE_SLEEP")
         before = len(self.happened("understood", self.since))
         time.sleep(1)
-        self.until("what they say is understood with the screen off", lambda: len(self.happened("understood", self.since)) > before, 60)
+        self.until("what they say is understood with the screen off",
+                   lambda: len(self.happened("understood", self.since)) > before, 60)
         self.shell("input keyevent KEYCODE_WAKEUP")
         time.sleep(2)
         self.picture("lock-screen")
@@ -434,18 +443,21 @@ class Walk:
         self.shell(f"run-as {APP} sh -c 'cp {target}/*.wav files/debug-audio/{folder}/'", check=False)
 
     def set_up(self):
+        self.adb("wait-for-device", timeout=300)
+        self.until("the emulator is up", lambda: self.shell("getprop sys.boot_completed", check=False).strip() == "1", 300)
         self.adb("reverse", f"tcp:{self.args.port}", f"tcp:{self.args.port}")
         # A debug build without its launch extras would look for the computer's own local Loore.
         self.adb("root", check=False)
         time.sleep(2)
         self.adb("wait-for-device")
-        self.shell("iptables -C OUTPUT -d 10.0.2.2 -p tcp -j REJECT || iptables -A OUTPUT -d 10.0.2.2 -p tcp -j REJECT")
+        self.shell("iptables -w 20 -C OUTPUT -d 10.0.2.2 -p tcp -j REJECT || iptables -w 20 -A OUTPUT -d 10.0.2.2 -p tcp -j REJECT")
         self.adb("reverse", f"tcp:{self.args.port}", f"tcp:{self.args.port}")
         self.shell(f"settings put system font_scale {self.args.font or 1.0}")
         self.shell("settings put system accelerometer_rotation 0")
         self.shell(f"settings put system user_rotation {1 if self.args.side else 0}")
         self.shell(f"cmd uimode night {'no' if self.args.theme == 'light' else 'yes'}")
         self.shell("settings put secure immersive_mode_confirmations confirmed")
+        self.shell("settings put global hide_error_dialogs 1")  # "System UI isn't responding" while a slow computer starts it
         self.shell("svc power stayon true")
         self.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
         self.prepare()

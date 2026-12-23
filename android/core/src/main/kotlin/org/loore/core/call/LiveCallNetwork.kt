@@ -52,7 +52,10 @@ class LiveCallNetwork(
     override var onQuiet: (() -> Unit)? = null
 
     private fun send(request: ApiRequest, streamed: RequestBody?, timeoutMs: Long, done: (CallAnswer) -> Unit) {
-        val client = api.clientFor(request).newBuilder().dispatcher(dispatcher)
+        // Tried again on a new connection when the kept one was closed meanwhile, as
+        // browsers do. The rest of the app doesn't, because a POST could arrive twice:
+        // here the server knows a turn and an end by their key.
+        val client = api.clientFor(request).newBuilder().dispatcher(dispatcher).retryOnConnectionFailure(true)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
