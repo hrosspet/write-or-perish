@@ -2,13 +2,13 @@
 
 {"answer": "", "sure": "", "findings": [{"claim": "", "url": "", "title": "", "sentence": ""}], "details": "", "not_found": [""], "draft": "", "next": ""}
 
-- "answer": the answer to the question in the note, in at most three short sentences, 60 words together. The first one answers it. If it depends on something, say on what. If there is no answer, say that first. It is read by somebody tired: one thought in each sentence.
-- "sure": one or two short sentences: how sure this is, what it rests on, and what could make it wrong for this person.
+- "answer": the answer to the question in the note, in at most three short sentences, 60 words together. The first one answers it. If it depends on something, say on what. If there is no answer, say that first. It is read by somebody tired: one thought in each sentence. Say what usually happens before what can happen at worst.
+- "sure": one or two short sentences: how sure this is, what it rests on, and what could make it wrong for this person. Say it here if a source is older than two years, speaks about another case than the question, is only a seller, a forum or one person's report, or if you met an exception.
 - "findings": what the answer and the draft rest on, the most important first, at most eight. "claim" is one short sentence in your words that says no more than the source does. "sentence" is one sentence from a page you opened, copied character for character in the page's own language: nothing left out, nothing joined together, nothing corrected, at most 300 characters. If a sentence is longer, copy an unbroken part of it. It is looked up in the page and shown to the person. For something you know without a page, leave "url", "title" and "sentence" empty.
-- "details": what else the note asks for besides the answer and a letter: steps, a comparison, a plan, a list. Plain lines, at most 200 words. "" if the answer says it all.
+- "details": what else the note asks for besides the answer and a letter: steps, a comparison, a plan, a list. Plain lines, at most 200 words, and nothing that the answer or a finding already says. "" if the answer says it all.
 - "not_found": what the note asked for and you couldn't find or confirm, and who could say it. One short sentence each, at most three. Empty if there is nothing.
 - "draft": only a text that somebody sends or hands over (a letter, a message, a form's wording), if the note asks for one, with [square brackets] where only the writer can fill something in, at most 200 words unless the note asks for more. It states nothing that isn't in your findings or in the note. "" if none was asked for.
-- "next": the one thing that is now for the person to decide or to do. "" if there is none.
+- "next": the one thing that is now for the person to decide or to do. It must not contradict the answer: if there are steps, it is the first of them. "" if there is none.
 
 Every fact in "answer", "sure", "details", "draft" and "next" stands in one of the findings. What has no finding is left out, however useful it seems; the person can't see where it comes from.
 
