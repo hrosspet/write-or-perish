@@ -47,8 +47,6 @@ const PrivacySelector = ({
   // /nodes/<id>/audience written_with). Shown once somebody else is to
   // read the reply. A statement, nothing to confirm.
   writtenWith = null,
-  // Only "Who can read this", without the AI usage part.
-  privacyOnly = false,
   // A reply under the user's own node that only they read, in a thread
   // someone else shared: Only me is the one choice (the server refuses
   // Everyone and any other audience there).
@@ -271,7 +269,7 @@ const PrivacySelector = ({
     }}>
       {privacyPart}
 
-      {!privacyOnly && <div>
+      <div>
         <label style={labelStyle}>
           AI Usage
         </label>
@@ -300,7 +298,7 @@ const PrivacySelector = ({
         {accountAiOff && (
           <div style={descStyle}>{ACCOUNT_AI_OFF_TEXT}</div>
         )}
-      </div>}
+      </div>
     </div>
   );
 };

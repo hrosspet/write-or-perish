@@ -380,7 +380,7 @@ function CirclesPage() {
       {circles !== null && circles.length === 0 && (
         <div style={{ ...hintStyle, fontSize: '0.94rem' }}>
           You have no circles yet. Make one, add people by their Loore
-          name, and choose it under "Who can read this" when you write.
+          name, and choose it under "Who can read this" when you edit an entry.
         </div>
       )}
 

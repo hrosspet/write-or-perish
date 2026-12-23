@@ -1310,12 +1310,8 @@ const NodeForm = forwardRef(
         )}
 
         {/* Privacy Settings */}
-        {/* With Circles on, "Who can read this" is part of editing an
-            entry also without Craft mode: it is the one place where an
-            entry, or an AI reply, is shared and taken back. */}
-        {(!hidePowerFeatures || (circlesOn && editMode)) && (
+        {!hidePowerFeatures && (
           <PrivacySelector
-            privacyOnly={hidePowerFeatures}
             privacyLevel={publicParentLock ? "public" : privacyLevel}
             aiUsage={aiUsage}
             onPrivacyChange={choosePrivacy}
@@ -1616,7 +1612,7 @@ const NodeForm = forwardRef(
                 ? "Waiting to transcribe..."
                 : loading
                 ? "Sending..."
-                : sharesEntry && (!hidePowerFeatures || editMode)
+                : sharesEntry && !hidePowerFeatures
                 ? shareButtonLabel({
                   circles: audienceInfo.circles,
                   circleIds: audience.circleIds,
