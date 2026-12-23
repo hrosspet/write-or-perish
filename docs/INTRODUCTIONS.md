@@ -1,6 +1,6 @@
 # Introductions: the intention market's first form
 
-Status: built behind `INTRODUCTIONS_V1` (off by default), December 2026, as a draft. Not part of the Beta release. No search has run with a real model in this form yet; the tests use invented answers.
+Status: built behind `INTRODUCTIONS_V1` (off by default), December 2026, as a draft. Not part of the Beta release. One search has run with real models, on 23 December 2026, for one person of an invented town: of 31 people it read, it found one (see "What a search costs"). No search has run for a real person. The tests use invented answers.
 
 ## What it is
 
@@ -60,7 +60,8 @@ Code: `backend/utils/introductions.py` (requests and what is accepted), `backend
 
 - **What the two learn of each other** is what each of them made for others: the published intention, and a card with a name, an optional sentence about themselves and a contact. The person writes the card; nothing is filled in from their account but the username as the name and, as a suggestion they have to save, their X account. The contact is needed only where the two cannot meet in a thread: before "Introduce us" and before a yes, and it is shown only after both said yes. A changed contact goes with the open requests as well. An emptied one takes them back, and the card says so before it is saved. What was given with a yes stays given.
 - **Words that are taken out are gone.** A request is open only while every intention it rests on says what it said. When either of the two edits one or takes it back, the other person's page, notice, answer and "Think about it" are closed, and the person who asked no longer reads the text either. They are told which it was only when it was their own change: the other person's texts are public, so that they changed is said, and that the other person switched something off is not. The same words published again open it again, within the 14 days. After a yes both have read the introduction, and it stays.
-- **One request at a time.** A person gets one request, and the next one when they have answered it, or when its 14 days are over (`give_next`). The first who asked is the first in the line. The 14 days of the next one begin on the day it reaches that person: when they never come back, on the day the time of the one before ended, so nobody waits for ever. Everybody who asks reads the rule before ("Everybody gets one request at a time, so yours may wait until Matis has answered another.") and on the request itself. That it waits at this moment is not said to anybody, because it would tell that somebody else has written to that person; for the same reason the one who asked is not given a day, and the server doesn't send one. A request that can't be read any more (an intention changed) keeps nobody waiting. When the person wants to be introduced to the very one who waits, that request comes to them at once.
+- **One request at a time.** A person gets one request, and the next one when they have answered it, or when its 14 days are over (`_hand_over`). The first who asked is the first in the line. The 14 days of the next one begin when it reaches that person: at the moment they answer the one before or it is taken back. When its time ran out and nobody opened a page that day (`give_next`), they count from the day it ran out, so nobody waits for ever, also behind somebody who never comes back. Everybody who asks reads the rule before ("Everybody gets one request at a time, so yours may wait until Matis has answered another.") and on the request itself. That it waits at this moment is not said to anybody, because it would tell that somebody else has written to that person; for the same reason the one who asked is not given a day, and the server doesn't send one. A request that can't be read any more (an intention changed, the one who asked takes no part) keeps nobody waiting; when it can be read again within its time, it comes beside the next one. While the person who was asked takes no part themselves (their switch, their AI usage, their public pages, or the feature is off), the rule holds as well: the line moves on every 14 days, by one. Every request that reaches them has its notice, which is shown once they can read the request. When the person wants to be introduced to the very one who waits, that request comes to them at once.
+- **When one of the two hid the other** (Circles), before or after the request, it is shown to nobody, there is no notice for it, and it keeps nobody waiting. The one who asked reads what they would read after silence, until the same day. An answer from an old tab gets "This introduction isn't here any more."
 - **One period for each pair.** The 14 days run from the day the request reached the other person. Taken back and asked again, it is the same request with the days that are left, and there is no second notice. After it ended without an answer Loore asks neither of the two for the other again.
 - **A no reads as silence.** The first person sees nothing before the 14 days are over, because an earlier word would tell a no from no answer. The same sentence stands there when the other person stopped taking part or deleted their account meanwhile. It names nobody. Taking the request back and asking again shows no difference either.
 - **The notice** is a `UserNotification` for one person, not the changelog. What is stored is a fixed sentence. The words of the person's own intention are put in each time it is shown, and it is not shown any more when the request was taken back or is over.
@@ -78,7 +79,7 @@ When both have Circles, a yes opens a thread that only the two can read (`utils/
 - **Leaving.** Either can leave the thread; for them the introduction then says that it isn't open to them any more. The other one keeps it, with what was written. When the second one leaves too, it is deleted.
 - **An intention taken back, changed or set to AI usage None** before the yes closes the request, as described above. After the yes the thread stays: both have read its texts.
 - **Deleted accounts.** When one of the two deletes the account, the thread is closed for the other one from that moment, and Loore's entry at its start is wiped with the account; the other one's own replies stay in their download. "Delete all my content" takes the person's own entries out of it and leaves the thread, as in every shared thread.
-- **Never introduced again.** Two people who have met are not found for each other again, also after both left. When they hide each other they are not found either.
+- **Never introduced again.** Two people Loore opened a thread for are not found for each other again: not after one or both have left, nor after one of them used "Delete all my content", which deletes the introduction. `ThreadOfTwo` keeps the two ids until one of the accounts is deleted. When one hid the other they are not found either.
 
 Without Circles for one of them everything is as in the table's older form: the contact is asked for before "Introduce us" and before a yes, and is shown after both said yes.
 
@@ -305,7 +306,9 @@ A job whose worker is gone is shown as failed and can be started again: a draft 
 
 ## What a search costs
 
-An estimate from the length of the requests, with 2,000 people of the archive and prices of December 2026; no real search has been measured in this form. With Opus 5.5 or 5.6 and Haiku 5.5: about 1.70 USD, of which reading everybody is 0.30, the counterparts 0.20, the digging 1.00, and choosing and the other side 0.20. How long the model thinks decides it: between 1.20 and 2.50 is likely, and 6 if every answer used its whole allowance. With GPT-6.3 Astra about 3. `api_cost_log` has the real figures under `introduction_search`.
+Measured once, on 23 December 2026, with the 31 people of an invented town, Opus 5.5 and Haiku 5.5: 0.18 USD for 9 requests (29,230 tokens in, 8,524 out), of which writing for 24 people was 0.11. It found one person. With 2,000 people only the reading of everybody grows, to about 0.14, so such a search would cost about 0.30 (calculated from the measured one, not tried).
+
+The estimate from before, from the length of the requests, with 2,000 people of the archive and prices of December 2026, was more than five times higher, because it counted longer answers. With Opus 5.5 or 5.6 and Haiku 5.5: about 1.70 USD, of which reading everybody is 0.30, the counterparts 0.20, the digging 1.00, and choosing and the other side 0.20. How long the model thinks decides it: between 1.20 and 2.50 is likely, and 6 if every answer used its whole allowance. With GPT-6.3 Astra about 3. `api_cost_log` has the real figures under `introduction_search`.
 
 ## Columns and tables
 
@@ -313,7 +316,7 @@ An estimate from the length of the requests, with 2,000 people of the archive an
 
 - `introduction_card` (new): `user_id`, `card` (name, sentence and contact, encrypted), `created_at`, `updated_at`. It takes the place of `introduction_lines`, which is gone; that table was never on `main`.
 - `introduction_search.intentions` (new): how many of the person's intentions were compared.
-- `introduction`: `public_person_id` may be null; new are `other_user_id`, `own_share_id`, `other_share_id`, `asked_at`, `contact`, `other_contact`; `state` can be `asked`.
+- `introduction`: `public_person_id` may be null; new are `other_user_id`, `own_share_id`, `other_share_id`, `asked_at`, `contact`, `other_contact`; `state` can be `asked`. `reached_at` (datetime, null) is when the request reached the other person; null while it waits for its turn.
 
 ## Settings
 
@@ -326,7 +329,7 @@ An estimate from the length of the requests, with 2,000 people of the archive an
 
 ## Not built, waiting for a decision
 
-- A test with people. (A search with real models was made once, for an invented town: 9 requests, one person found of 31.)
+- A test with people. (The one search with real models had invented people.)
 - Loore proposing a search on its own.
 - An email about a request. The notice is only in Loore, so whoever doesn't open Loore within the 14 days never reads it.
 - The phone apps. The pages work in a phone's browser. Neither app knows `/introductions/<id>`, so the server leaves the two notices out for them: whoever uses Loore only in an app does not learn of a request. For introductions they need the page, the one introduction from either side, the card, the four buttons, and the entry with the reference. The apps' Intentions page needs: the state of `GET /api/intentions` next to the document, with its entries paired to the shown ones by order and name; the buttons with the undo line; the dialog for publishing, with the reasons it can refuse; the answer to `content_changed`; and the switch, there and in the app's settings. All of it only when the account's payload has `introductions_available`.

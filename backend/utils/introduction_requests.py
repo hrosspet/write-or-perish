@@ -28,11 +28,14 @@ open only while every published intention it was written from says what it
 said (matching.Now.stands): one of them changed or taken back closes it,
 and its text is shown to neither. After a yes it stays: both have read it.
 
-A person gets one request at a time (``give_next``): the next one waits
+A person gets one request at a time (``_hand_over``): the next one waits
 until they have answered, or until the time for it is over, and its own
 time begins on the day it reaches them. Whoever asks reads this rule before
 and after; that theirs waits at this moment is not said, because it would
-tell that somebody else has written to that person.
+tell that somebody else has written to that person. It holds while the
+person takes no part for a while, too (``_with_them``). When one of the two
+hid the other, the request is not shown to anybody, and the asker reads
+what they would read after silence.
 
 A pair has one such time, from the day the request reached the other person.
 Taken back and asked again, it is the same request with the days that are
@@ -190,12 +193,33 @@ def outcome(row):
 
 def _open(row, now):
     """Whether the other person may read and answer it: the time is not
-    over, both take part, and all it was written from is still public,
-    word for word."""
+    over, both take part, neither hid the other, and all it was written
+    from is still public, word for word."""
     return bool(
         outcome(row) == "asked" and row.content is not None
         and matching.shown_to_others(now.account(row.user_id))
-        and now.stands(row))
+        and not now.hidden(row) and now.stands(row))
+
+
+def _paused(user):
+    """Whether *user* reads no request at all at the moment: they, or
+    Introductions as a whole, take no part."""
+    from backend.utils.introduction_jobs import introductions_on
+    from backend.utils.intention_publishing import switched_on
+    return bool(not (introductions_on() and switched_on())
+                or user.deleted_at is not None
+                or not user.public_sharing_enabled
+                or not matching.shown_to_others(user))
+
+
+def _with_them(row, now):
+    """Whether a request that has had its turn still keeps the next one
+    waiting: the other person can read it, or would if they were not
+    ``_paused``. Else a pause would use up the whole line, and they would
+    find all of it at once afterwards."""
+    if outcome(row) != "asked" or row.content is None or now.hidden(row):
+        return False
+    return _paused(now.account(row.other_user_id)) or _open(row, now)
 
 
 def _unsaid_no(row):
@@ -347,9 +371,12 @@ def without_answered(user, rows):
     """*rows* of *user*'s without the new ones with somebody who has asked
     them: that person's request is on the page instead. One they said "Not
     for me" to stays as it is, and one whose request they refused comes
-    back when they undo that after its time."""
+    back when they undo that after its time. A request nobody reads,
+    because one of the two hid the other, takes nothing off the page."""
+    hid = matching.hid(user.id)
     asked_by = {r.user_id for r in _asked_of(user) if not _waits(r)
-                and not (outcome(r) == "over" and r.answer == "no")}
+                and not (outcome(r) == "over" and r.answer == "no")
+                and not (outcome(r) == "asked" and r.user_id in hid)}
     return [r for r in rows if r.other_user_id not in asked_by
             or r.state == "set_aside" or not matching.untouched(r)]
 
@@ -380,34 +407,54 @@ def _unanswered(user_id):
         ).order_by(Introduction.asked_at, Introduction.id)
 
 
-def _hand_over(user_id):
+def _free_since(user_id):
+    """The day the last request to this person ended, when nobody looked:
+    its time was over, or it was answered or taken back. None when that
+    isn't known: it can't be read any more and its time still runs."""
+    ended = []
+    for row in Introduction.query.filter(
+            Introduction.other_user_id == user_id,
+            Introduction.reached_at.isnot(None)):
+        if row.state == "asked" and row.answer is None:
+            if _now() < until(row):
+                return None
+            ended.append(until(row))
+        elif row.answered_at is not None or row.state != "asked":
+            ended.append(row.answered_at or row.state_at or until(row))
+    return max(ended, default=None)
+
+
+def _hand_over(user_id, look_back=False):
     """Give this person the next request when they have none to answer.
-    The caller has locked their account, and commits. Returns the request
-    that is with them, or None."""
+    The caller has locked their account, and commits.
+
+    The two weeks of the next one begin now: something ended the one
+    before at this moment. *look_back*: nothing did, a page is opened. Then
+    they began on the day the one before ended (``_free_since``), or
+    somebody who never comes back would keep the next one waiting."""
     rows = _unanswered(user_id).populate_existing().with_for_update(
         of=Introduction).all()
     now = matching.Now(rows)
-    ended = []
+    if any(not _waits(r) and _with_them(r, now) for r in rows):
+        return
+    free = _free_since(user_id) if look_back else None
     for row in rows:
-        if row.reached_at is not None:
-            if _open(row, now):
-                return row
-            ended.append(until(row))
-    # The last one ran out while nobody looked: the next one's time began
-    # on that day, or somebody who never comes back would keep it waiting.
-    free = max([t for t in ended if t <= _now()], default=None)
-    for row in rows:
-        if row.reached_at is not None:
+        if not _waits(row):
             continue
-        row.reached_at = max(row.asked_at, free) if free else _now()
-        if _open(row, now):
-            _tell(row)
-            return row
+        # An end from before it was asked for is not what it waited for:
+        # that one is gone, with the day it went.
+        asked = row.state_at or row.asked_at
+        row.reached_at = free if free and free > asked else _now()
         if outcome(row) == "over":
             free = until(row)
-        # Else it can't be read any more (an intention changed): its time
-        # runs, and it doesn't keep the next one waiting.
-    return None
+            continue
+        # The notice is there from now on, and shown while they can read
+        # the request (``notices``).
+        _tell(row)
+        if _with_them(row, now):
+            return
+        # Else it can't be read (an intention changed, the asker takes no
+        # part): its time runs, and it doesn't keep the next one waiting.
 
 
 def give_next(user_id):
@@ -419,7 +466,7 @@ def give_next(user_id):
         return
     db.session.commit()
     lock_accounts([user_id])
-    _hand_over(user_id)
+    _hand_over(user_id, look_back=True)
     db.session.commit()
 
 
@@ -462,6 +509,11 @@ def _refuse_asked(theirs):
     stands = outcome(theirs)
     if stands == "met":
         raise jobs.IntroductionError(ANSWERED, 409, "answered")
+    if (stands == "asked"
+            and theirs.user_id in matching.hid(theirs.other_user_id)):
+        # Nobody reads that request. They ask like anybody else, and a
+        # refusal would tell them why.
+        return
     if stands == "asked" and theirs.answer is None and _open(
             theirs, matching.Now([theirs])):
         if _waits(theirs):
@@ -515,7 +567,7 @@ def _queue(row):
     others = _unanswered(row.other_user_id).filter(
         Introduction.id != row.id).all()
     now = matching.Now(others)
-    if any(not _waits(r) and _open(r, now) for r in others):
+    if any(not _waits(r) and _with_them(r, now) for r in others):
         row.reached_at = None
     elif row.reached_at is None:
         _hand_over(row.other_user_id)

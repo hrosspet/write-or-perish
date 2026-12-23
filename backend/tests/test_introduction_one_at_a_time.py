@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from backend.models import Introduction, UserNotification
+from backend.models import CircleMute, Introduction, UserNotification
 from backend.tests.test_introduction_requests import two  # noqa: F401
 from backend.tests.test_introductions import (  # noqa: F401 - fixtures
     API, _ann, _client, _db, _publish, app, model, queued, real_app,
@@ -70,9 +70,35 @@ def _with_daniel(two):  # noqa: F811
 
 
 def _days(row, days):
-    for key in ("asked_at", "reached_at"):
+    """Everything of this request happened *days* earlier."""
+    for key in ("asked_at", "reached_at", "answered_at", "state_at"):
         if getattr(row, key) is not None:
             setattr(row, key, getattr(row, key) - timedelta(days=days))
+    _db.session.commit()
+
+
+def _pass(days):
+    """*days* go by."""
+    for row in Introduction.query.all():
+        _days(row, days)
+
+
+def _left(asker):
+    """How long Daniel still has for this person's request."""
+    row = _db.session.get(Introduction, asker.row.id)
+    return requests.until(row) - requests._now()
+
+
+def _own(two, own, method, path="", **body):  # noqa: F811
+    """Daniel does something with an introduction of his own."""
+    res = _client(two.app, two.daniel).open(
+        f"{API}/{own.id}{path}", method=method, json=body)
+    assert res.status_code == 200, res.get_json()
+    return res.get_json()
+
+
+def _hides(one, other):
+    _db.session.add(CircleMute(user_id=one.id, muted_user_id=other.id))
     _db.session.commit()
 
 
@@ -199,3 +225,210 @@ def test_his_account_goes_and_the_one_who_waits_is_told_in_time(two, vera):  # n
     assert vera.reads()["state"] == "over"
     assert UserNotification.query.filter_by(
         user_id=two.daniel.id).count() == 0
+
+
+# ── He was silent once, long ago ────────────────────────────────────────
+
+def _silent_once(two, vera, days=45):  # noqa: F811
+    """Vera's request ran out without a word from Daniel, a month before
+    the others ask."""
+    vera.call("POST", "/ask")
+    assert _with_daniel(two) == ["vera"]
+    _pass(days)
+    assert _with_daniel(two) == [] and vera.reads()["state"] == "over"
+
+
+@pytest.mark.parametrize("waited", [3, 13])
+@pytest.mark.parametrize("how", ["no", "taken back", "not for me"])
+def test_after_an_old_silence_the_next_one_has_two_weeks(
+        two, vera, otto, how, waited):  # noqa: F811
+    own = two.shown_to_daniel()
+    _silent_once(two, vera)
+    two.ask()
+    otto.call("POST", "/ask")
+    _pass(waited)
+    assert _with_daniel(two) == ["ines"]
+    if how == "no":
+        two.call("daniel", "POST", "/answer", kind="no")
+    elif how == "taken back":
+        two.call("ines", "DELETE", "/ask")
+    else:
+        _own(two, own, "PATCH", state="set_aside")
+    assert _with_daniel(two) == ["otto"]
+    assert _left(otto) > timedelta(days=13, hours=23)
+
+
+def test_after_an_old_silence_all_three_in_the_line_have_their_time(
+        two, vera, otto):  # noqa: F811
+    eva = Asker(two, "eva")
+    _silent_once(two, vera)
+    two.ask()
+    otto.call("POST", "/ask")
+    eva.call("POST", "/ask")
+    _pass(10)
+    two.call("daniel", "POST", "/answer", kind="no")
+    _pass(6)
+    assert _with_daniel(two) == ["otto"]
+    assert _client(two.app, two.daniel).post(
+        f"{otto.url}/answer", json={"kind": "no"}).status_code == 200
+    assert _with_daniel(two) == ["eva"]
+    assert _left(eva) > timedelta(days=13, hours=23)
+
+
+def test_after_an_old_silence_the_one_before_is_deleted(two, vera, otto):  # noqa: F811,E501
+    """Ines's account goes while her request is with him. Nothing says on
+    which day that was: Otto's time begins now."""
+    _silent_once(two, vera)
+    two.ask()
+    otto.call("POST", "/ask")
+    _pass(10)
+    _db.session.delete(two.row)
+    _db.session.commit()
+    assert _with_daniel(two) == ["otto"]
+    assert _left(otto) > timedelta(days=13, hours=23)
+
+
+def test_nobody_looked_when_the_one_before_was_taken_back(two, vera, otto):  # noqa: F811,E501
+    """Ines empties her contact, which takes her request back without a
+    word to Daniel's account. Three days later somebody looks: Otto's time
+    has run since that day, not since Vera's was over."""
+    _silent_once(two, vera)
+    two.ask()
+    otto.call("POST", "/ask")
+    _pass(10)
+    two.card("ines", contact="")
+    _pass(3)
+    assert otto.reads()["state"] == "asked"
+    assert timedelta(days=10, hours=23) < _left(otto) < timedelta(days=11)
+
+
+# ── He, or Introductions, is off for a while ────────────────────────────
+
+def _switch(two, what, on):  # noqa: F811
+    if what == "switch":
+        two.daniel.intention_matching_enabled = on
+    elif what == "ai":
+        two.daniel.default_ai_usage = "chat" if on else "none"
+    elif what == "public pages":
+        two.daniel.public_sharing_enabled = on
+    else:
+        two.app.config["INTRODUCTIONS_V1"] = on
+    _db.session.commit()
+
+
+def _reached():
+    """How many of the requests have had their turn."""
+    return Introduction.query.filter(
+        Introduction.reached_at.isnot(None)).count()
+
+
+@pytest.mark.parametrize("what", ["switch", "ai", "public pages", "feature"])
+def test_a_pause_does_not_use_up_the_line(two, vera, otto, what):  # noqa: F811
+    two.ask()
+    vera.call("POST", "/ask")
+    otto.call("POST", "/ask")
+    assert _with_daniel(two) == ["ines"]
+    try:
+        _switch(two, what, False)
+        # He opens Home: Ines's request is still the one that is with him.
+        assert two.notices("daniel") == []
+        assert _reached() == 1
+        # And the line moves on in its two weeks, one at a time.
+        _pass(15)
+        assert two.notices("daniel") == [] and two.notices("daniel") == []
+        assert _reached() == 2
+    finally:
+        _switch(two, what, True)
+    assert _with_daniel(two) == ["vera"]
+    notice, = two.notices("daniel")
+    assert notice["link"] == f"/introductions/{vera.row.id}"
+    assert timedelta(days=12, hours=23) < _left(vera) < timedelta(days=13)
+
+
+@pytest.mark.parametrize("what", ["switch", "ai"])
+def test_somebody_asks_again_during_the_pause(two, vera, what):  # noqa: F811
+    two.ask()
+    vera.call("POST", "/ask")
+    vera.call("DELETE", "/ask")
+    _switch(two, what, False)
+    assert vera.call("POST", "/ask")["state"] == "asked"
+    assert _reached() == 1
+    _switch(two, what, True)
+    assert _with_daniel(two) == ["ines"]
+
+
+def test_his_notice_comes_when_he_can_read_the_request(two, vera, otto):  # noqa: F811,E501
+    """Vera isn't taking part on the day of her turn: Otto's is next. She
+    is back before her two weeks are over."""
+    two.ask()
+    vera.call("POST", "/ask")
+    otto.call("POST", "/ask")
+    vera.user.intention_matching_enabled = False
+    _db.session.commit()
+    two.call("daniel", "POST", "/answer", kind="no")
+    assert _with_daniel(two) == ["otto"]
+    vera.user.intention_matching_enabled = True
+    _db.session.commit()
+    assert {n["link"] for n in two.notices("daniel")} == {
+        f"/introductions/{a.row.id}" for a in (vera, otto)}
+
+
+# ── One of the two hid the other ────────────────────────────────────────
+
+@pytest.mark.parametrize("who", ["daniel", "ines"])
+@pytest.mark.parametrize("when", ["before", "waits", "with him"])
+def test_a_hidden_person_is_never_put_before_him(two, vera, otto, when, who):  # noqa: F811,E501
+    """Ines reads what she would read if he said nothing, until the same
+    day."""
+    one, other = ((two.daniel, two.ines) if who == "daniel"
+                  else (two.ines, two.daniel))
+    if when == "before":
+        _hides(one, other)
+    elif when == "waits":
+        vera.call("POST", "/ask")
+    asked = two.ask()
+    if when == "waits":
+        _hides(one, other)
+        assert _with_daniel(two) == ["vera"]
+        _pass(5)
+        assert _client(two.app, two.daniel).post(
+            f"{vera.url}/answer", json={"kind": "no"}).status_code == 200
+    elif when == "with him":
+        assert _with_daniel(two) == ["ines"]
+        _hides(one, other)
+    assert _with_daniel(two) == [] and two.notices("daniel") == []
+    two.call("daniel", "GET", status=404)
+    assert two.call("daniel", "POST", "/answer", status=404, kind="yes")[
+        "code"] == "gone"
+    # Hers keeps nobody waiting.
+    otto.call("POST", "/ask")
+    assert _with_daniel(two) == ["otto"]
+
+    def ines_reads():
+        got = two.page("ines")["introductions"][0]
+        return {**got, "asked": {**got["asked"], "at": None}}
+    now = ines_reads()
+    assert now == {**asked, "asked": {**asked["asked"], "at": None}}
+    _pass(13)
+    assert ines_reads() == now
+    _pass(1)
+    assert two.page("ines")["introductions"][0]["state"] == "over"
+
+
+def test_he_asks_for_the_one_who_hid_him(two, vera):  # noqa: F811
+    """Ines's request to him waits, and she hides him. His own
+    introduction to her stays on his page, and "Introduce us" gets him no
+    other answer than from anybody else."""
+    own = two.shown_to_daniel()
+    two.card("daniel", contact="daniel@hut.example")
+    vera.call("POST", "/ask")
+    two.ask()
+    _hides(two.ines, two.daniel)
+    for _ in range(2):
+        assert [i["id"] for i in two.page("daniel")["introductions"]] == [
+            own.id]
+        # Then her turn has come.
+        _client(two.app, two.daniel).post(f"{vera.url}/answer",
+                                          json={"kind": "no"})
+    assert _own(two, own, "POST", "/ask")["state"] == "asked"
+    assert two.page("ines")["requests"] == []
