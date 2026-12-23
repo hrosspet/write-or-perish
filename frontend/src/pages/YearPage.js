@@ -115,7 +115,7 @@ function Answer({ passage, edit }) {
         <button type="button" className="year-link" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
       </div>
       {edit.newer && (
-        <p className="year-small" role="status">
+        <p className="year-small year-newer" role="status">
           A new version of your year is there. It is shown once you have saved this or closed it.
         </p>
       )}

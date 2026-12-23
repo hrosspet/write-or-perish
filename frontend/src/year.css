@@ -208,6 +208,7 @@
 .year-outs { list-style: none; margin: 0.8rem 0 0; }
 .year-page .year-outs li { padding: 0.6rem 0; }
 .year-page .year-small { font-size: 0.9rem; color: var(--text-muted); max-width: 42em; }
+.year-page .year-newer { margin-top: 1rem; }
 .year-foot { margin-top: 5rem; }
 
 @media (max-width: 640px) {
