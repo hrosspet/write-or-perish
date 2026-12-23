@@ -313,6 +313,23 @@ def test_stopping_by_itself_at_the_limit_is_no_early_end(
     assert "Loore stopped searching" not in said
 
 
+def test_what_it_cost_is_no_reason_when_it_stopped_by_itself(
+        app, ines, offer, workers, pages, play, monkeypatch):  # noqa: F811
+    """The ceiling is passed when it says that it has what it needs: money
+    didn't end the search, so nothing says so."""
+    monkeypatch.setitem(app.config, "ERRAND_MAX_USD", 0.0001)
+    fake = play(ROUND + ENOUGH, says(RESULT), says(MEANING))
+    errand = away(ines, offer, workers)
+    workers.run()
+    errand = row(errand)
+    assert errand.cost_microdollars > 100
+    said = _db.session.get(Node, errand.result_node_id).get_content()
+    assert "Loore stopped searching" not in said
+    assert errands.view(errand)["result"]["remarks"] == []
+    assert "used up" not in json.dumps(
+        fake.requests[1]["body"]["messages"][-1])
+
+
 @pytest.mark.parametrize("usd, calls", [
     (0.0001, 1), (2, 10), (3, 25), (30, 27)])
 def test_the_money_ceiling_as_a_number_of_calls(
