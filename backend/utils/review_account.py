@@ -112,6 +112,8 @@ _SENTENCES = {
                "instead."),
     "reports": ("This is a review account. It can't send reports or "
                 "ideas from Loore."),
+    "copies": ("This is a review account. It can't make a private copy of "
+               "Loore."),
     "billing": "This is a review account. It can't subscribe.",
     "letter": "This is a review account. It can't take an invitation.",
     "free_period": "This is a review account. It has no free period.",
@@ -187,6 +189,12 @@ REFUSED = {
     # Issues on GitHub, and feedback to the team.
     "github.create_issue": (None, "reports"),
     "feedback.submit": (None, "reports"),
+    # A word on a fix goes to GitHub too, and a copy of Loore is a server
+    # of its own. (It files no requests, so it has nothing to try; erasing
+    # stays open.)
+    "fix_requests_bp.answer": (None, "reports"),
+    "fix_requests_bp.make_copy": (None, "copies"),
+    "fix_requests_bp.copy_ticket": (None, "copies"),
     # Subscribing.
     "billing_bp.start_checkout": (None, "billing"),
     "billing_bp.open_portal": (None, "billing"),
