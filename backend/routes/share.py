@@ -238,6 +238,7 @@ def publish_share(share_id):
     # it still refers to exactly what people replied to. Edited content (or
     # a purged/wiped node) gets a NEW node and the old discussion stays
     # correctly severed.
+    from backend.utils.share_looks import ai_usage_for
     public_node = None
     if share.public_node_id:
         prior = Node.query.get(share.public_node_id)
@@ -245,6 +246,9 @@ def publish_share(share_id):
                 and prior.privacy_level == PrivacyLevel.PUBLIC.value
                 and (prior.get_content() or "") == content):
             prior.deleted_at = None
+            # The entries it was made from may allow less than then.
+            prior.ai_usage = ai_usage_for(
+                share, current_user.default_ai_usage, prior.ai_usage)
             public_node = prior
 
     if public_node is None:
@@ -258,7 +262,6 @@ def publish_share(share_id):
                             AIUsage.NONE.value):
             ai_usage = AIUsage.CHAT.value
         # Made of entries by Loore: no more than those allow.
-        from backend.utils.share_looks import ai_usage_for
         ai_usage = ai_usage_for(share, ai_usage)
         from backend.utils.tokens import approximate_token_count
         from backend.utils.slugs import generate_unique_public_slug

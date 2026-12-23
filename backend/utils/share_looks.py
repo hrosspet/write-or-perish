@@ -13,6 +13,9 @@ what is accepted from their answers.
   shared or changed since is in no request any more.
 * What was found is encrypted and only its owner reads it. It goes when an
   entry it rests on goes (``tidy``), unless they kept it as a draft.
+* The list of entries a suggestion was made from is never shortened. What
+  may still be done with it is worked out from the whole list each time,
+  so an entry that is gone is never taken for one that never was there.
 * Nothing here publishes. "Keep as a draft" makes a ShareDraft; who gets
   it is a step of its own (routes/share.py, utils/share_audience.py).
 """
@@ -767,46 +770,79 @@ def _live_sources(user_id, ids):
         Node.deleted_at.is_(None), Node.ai_usage.in_(AI_ALLOWED))}
 
 
+def _reduced(s, data, live):
+    """What of *data* may stay now that only the entries *live* are left of
+    those it was made from: the places in them, against proposing it again,
+    and for a draft what the page shows beside it."""
+    out = {"used": [p for p in data.get("used") or [] if p["id"] in live]}
+    if s.share_draft_id is not None:
+        texts = [{"text": entry_text(n)} for n in Node.query.filter(
+            Node.id.in_(live))] if live else []
+        out = {**data, **out, "names": finding.shown_names(
+            data.get("names") or [], texts),
+            "stays": [p for p in data.get("stays") or []
+                      if p["id"] in live]}
+    return {**out, "gone": sorted(set(s.source_ids()) - live)}
+
+
+def _lower(draft, user_id, ids):
+    """Write down, when an entry a draft was made from is gone or is not
+    licensed for training any more, that the draft is Chat at most."""
+    if (draft is not None and draft.max_ai_usage == "train"
+            and most_ai_usage(user_id, ids) != "train"):
+        draft.max_ai_usage = "chat"
+        return True
+    return False
+
+
 def tidy(user_id):
     """What rests on an entry that is gone (deleted, or AI usage None)
-    goes. A suggestion: all of it. Of one put away only the places in the
-    entries that are left stay, so that it is not proposed again. Of one
-    kept as a draft, what the page showed beside the text. Commits when
-    something changed."""
+    goes. A suggestion: all of it. Of one put away, or whose draft was
+    deleted, only the places in the entries that are left stay, so that it
+    is not proposed again; when none is left, nothing. Of one kept as a
+    draft, what the page showed beside the text from the entry that is
+    gone. Commits when something changed."""
     rows = ShareSuggestion.query.filter_by(user_id=user_id).all()
-    live = _live_sources(user_id, {i for s in rows for i in s.source_ids()})
+    looked = ShareLook.query.filter(
+        ShareLook.user_id == user_id, ShareLook.note.isnot(None)).all()
+    live = _live_sources(user_id, {i for s in rows for i in s.source_ids()}
+                         | {x.node_id for x in looked})
     changed = False
+    for look in looked:     # what Loore said about one entry
+        if look.node_id not in live:
+            look.note, changed = None, True
     for s in rows:
-        mine = s.source_ids()
-        left = [i for i in mine if i in live]
-        if mine and left == mine:
+        mine = set(s.source_ids())
+        if s.share_draft_id is not None:
+            changed |= _lower(db.session.get(ShareDraft, s.share_draft_id),
+                              user_id, mine)
+        if mine and mine <= live:
             continue
-        if s.state == "new" or (s.state == "put_away" and not left):
+        if s.share_draft_id is None and (s.state == "new"
+                                         or not mine & live):
             db.session.delete(s)
-        elif left == mine:
+            changed = True
             continue
-        else:
-            data = s.get_content()
-            used = [p for p in data.get("used") or [] if p["id"] in live]
-            s.set_content({"used": used} if s.state == "put_away" else {
-                **data, "used": used, "names": [],
-                "stays": [p for p in data.get("stays") or []
-                          if p["id"] in live]})
-            s.sources = json.dumps(left)
-        changed = True
+        data = s.get_content()
+        if data.get("gone") != sorted(mine - live):
+            s.set_content(_reduced(s, data, mine & live))
+            changed = True
     if changed:
         db.session.commit()
 
 
 def _own(user, suggestion_id, lock=False):
+    """(the suggestion, its content, its text as it reads now)."""
     tidy(user.id)
     query = ShareSuggestion.query.filter_by(
         id=suggestion_id, user_id=user.id).populate_existing()
     s = (query.with_for_update() if lock else query).first()
-    if s is None or not s.get_content().get("piece"):
+    data = s.get_content() if s is not None else {}
+    piece = _piece(s, data) if s is not None else None
+    if not piece:
         db.session.rollback()
         raise ShareLookError(GONE, 404, "not_found")
-    return s
+    return s, data, piece
 
 
 OWN_SENTENCES = {"illness": "your own illness", "grief": "your own grief",
@@ -827,15 +863,15 @@ def title_of(piece):
 
 
 def _piece(s, data):
-    """The text as it reads now: once kept, the draft's."""
+    """The text as it reads now: once kept, the draft's (the suggestion
+    has none of its own then). None when there is no text any more."""
     draft = (db.session.get(ShareDraft, s.share_draft_id)
              if s.share_draft_id else None)
-    return draft.get_content() if draft is not None else data["piece"]
+    return draft.get_content() if draft is not None else data.get("piece")
 
 
-def card_json(s, data):
-    return {"id": s.id, "state": s.state,
-            "title": title_of(_piece(s, data)),
+def card_json(s, data, piece):
+    return {"id": s.id, "state": s.state, "title": title_of(piece),
             "for_whom": data.get("for_whom"),
             "about_own": own_sentence(data.get("own")),
             "share_draft_id": s.share_draft_id, "look_id": s.look_id,
@@ -844,12 +880,19 @@ def card_json(s, data):
 
 def found(user_id, state="new"):
     """The cards of the suggestions in *state*, the latest look first."""
+    from backend.utils.encryption import prefetch_deks
     rows = ShareSuggestion.query.filter_by(
         user_id=user_id, state=state).order_by(
         ShareSuggestion.look_id.desc(), ShareSuggestion.position,
         ShareSuggestion.id).all()
-    return [card_json(s, d) for s, d in (
-        (s, s.get_content()) for s in rows) if d.get("piece")]
+    prefetch_deks([s.content for s in rows])
+    out = []
+    for s in rows:
+        data = s.get_content()
+        piece = _piece(s, data)
+        if piece:
+            out.append(card_json(s, data, piece))
+    return out
 
 
 def page_json(user):
@@ -870,14 +913,13 @@ def page_json(user):
 def suggestion_json(user, suggestion_id):
     """One suggestion with the entries it was made from, cut into what is
     in the text, what stays, and what was left out."""
-    s = _own(user, suggestion_id)
-    data = s.get_content()
-    piece = _piece(s, data)
+    s, data, piece = _own(user, suggestion_id)
     ids = s.source_ids()
+    live = _live_sources(user.id, ids)
     texts = {n.id: (n.created_at.date().isoformat(), entry_text(n))
-             for n in (Node.query.filter(Node.id.in_(ids)) if ids else ())}
+             for n in (Node.query.filter(Node.id.in_(live)) if live else ())}
     sources = []
-    for i in ids:
+    for i in (i for i in ids if i in texts):
         date, text = texts[i]
         used = [p for p in data["used"] if p["id"] == i]
         stays = [p for p in data["stays"] if p["id"] == i]
@@ -888,9 +930,11 @@ def suggestion_json(user, suggestion_id):
             "segments": finding.segments(text, used, stays,
                                          data["names"])})
     return {
-        **card_json(s, data), "piece": piece,
-        "original": data.get("original") or data["piece"],
+        **card_json(s, data, piece), "piece": piece,
+        # What Loore wrote, when the person changed it.
+        "original": data.get("original"),
         "why": data.get("why"), "sources": sources,
+        "sources_gone": len(ids) - len(sources),
         "names": finding.shown_names(
             data["names"], [{"text": t} for _, t in texts.values()]),
         "look_over": look_over(piece, data),
@@ -912,14 +956,20 @@ def save_piece(user, suggestion_id, piece):
         raise ShareLookError(EMPTY, 400, "empty")
     if len(piece) > MAX_PIECE_CHARS:
         raise ShareLookError(TOO_LONG, 400, "too_long")
-    s = _own(user, suggestion_id, lock=True)
-    data = s.get_content()
-    if s.state != "new":
-        # A draft is edited on the Share page.
+    s, data, now = _own(user, suggestion_id, lock=True)
+    if s.share_draft_id is not None:
+        from backend.routes.share import OUT, TAKE_BACK_FIRST
+        draft = db.session.get(ShareDraft, s.share_draft_id,
+                               with_for_update=True, populate_existing=True)
+        if draft.status in OUT:
+            db.session.rollback()
+            raise ShareLookError(TAKE_BACK_FIRST, 409, "with_people")
+        draft.set_content(piece)
+    elif s.state != "new":
         db.session.rollback()
         raise ShareLookError(GONE, 409, "not_open")
-    if piece != data["piece"]:
-        data.setdefault("original", data["piece"])
+    elif piece != now:
+        data.setdefault("original", now)
         data["piece"] = piece
         s.set_content(data)
     db.session.commit()
@@ -928,19 +978,22 @@ def save_piece(user, suggestion_id, piece):
 
 def keep(user, suggestion_id):
     """"Keep as a draft": a private ShareDraft with the text as it reads
-    now. Pressed twice, the same draft."""
-    s = _own(user, suggestion_id, lock=True)
-    draft = (db.session.get(ShareDraft, s.share_draft_id)
-             if s.share_draft_id else None)
-    if draft is None:
+    now. From then on the text is there and nowhere else. Pressed twice,
+    the same draft."""
+    s, data, piece = _own(user, suggestion_id, lock=True)
+    if s.share_draft_id is not None:
+        draft = db.session.get(ShareDraft, s.share_draft_id)
+    else:
         draft = ShareDraft(
             user_id=user.id, share_type="offering", status="draft",
             max_ai_usage=most_ai_usage(user.id, s.source_ids()))
-        draft.set_content(s.get_content()["piece"])
+        draft.set_content(piece)
         db.session.add(draft)
         db.session.flush()
         s.share_draft_id = draft.id
-    s.state, s.acted_at = "kept", _now()
+        s.set_content({k: v for k, v in data.items()
+                       if k not in ("piece", "original")})
+        s.state, s.acted_at = "kept", _now()
     db.session.commit()
     return draft
 
@@ -948,32 +1001,44 @@ def keep(user, suggestion_id):
 def move(user, suggestion_id, state):
     """"Not this" (put_away: never proposed again, nor anything close to
     it) and bringing one back (new)."""
-    s = _own(user, suggestion_id, lock=True)
+    s = _own(user, suggestion_id, lock=True)[0]
     if {s.state, state} == {"new", "put_away"}:
         s.state, s.acted_at = state, _now()
     db.session.commit()
     return s
 
 
-def ai_usage_for(share, default):
+def ai_usage_for(share, default, before=None):
     """The AI usage of the entry a draft becomes when it leaves: the
-    person's default, but no more than the entries it was made from allow
-    (as it was kept, and as they are now)."""
-    from backend.utils.privacy import chat_at_most
+    person's default, but no more than every entry it was made from allows,
+    now and since it was kept (what is lost is written down with it; the
+    caller commits). *before*: what that entry had, when it is one that was
+    out before; it only ever gets less."""
+    from backend.utils.privacy import AIUsage, chat_at_most
     if share.max_ai_usage is None:
-        return default      # not made by a look
+        return default if before is None else before    # not from a look
     s = ShareSuggestion.query.filter_by(share_draft_id=share.id).first()
-    if (share.max_ai_usage == "train" and s is not None
-            and most_ai_usage(share.user_id, s.source_ids()) == "train"):
-        return default
-    return chat_at_most(default)
+    _lower(share, share.user_id, s.source_ids() if s is not None else ())
+    if share.max_ai_usage != "train":
+        default = chat_at_most(default)
+    order = (AIUsage.NONE.value, AIUsage.CHAT.value, AIUsage.TRAIN.value)
+    return min((u for u in (default, before) if u in order),
+               key=order.index, default=order[0])
 
 
 def forget_draft(share_id):
-    """Before a ShareDraft is deleted: nothing points at it. The suggestion
-    stays as one that was shown, so that it is not proposed again."""
-    ShareSuggestion.query.filter_by(share_draft_id=share_id).update(
-        {"share_draft_id": None}, synchronize_session=False)
+    """Before a ShareDraft is deleted: its text goes for good, so what the
+    suggestion holds goes too. Only the places in the entries it was made
+    from stay, so that it is not proposed again, and nothing when none of
+    them is left. The caller commits."""
+    for s in ShareSuggestion.query.filter_by(share_draft_id=share_id):
+        s.share_draft_id, s.state = None, "put_away"
+        live = _live_sources(s.user_id, s.source_ids())
+        if live:
+            s.set_content(_reduced(s, s.get_content(), live))
+        else:
+            db.session.delete(s)
+    db.session.flush()
 
 
 EXPORT_HEADING = "# What Loore suggested you could give"
@@ -987,13 +1052,12 @@ def iter_export_part(user):
     first = True
     for s in ShareSuggestion.query.filter_by(user_id=user.id).order_by(
             ShareSuggestion.id):
-        data = s.get_content()
-        if not data.get("piece"):
+        piece = _piece(s, s.get_content())
+        if not piece:
             continue
         if first:
             yield f"{EXPORT_HEADING}\n\n"
             first = False
-        piece = _piece(s, data)
         yield (f"## {title_of(piece)}\n"
                f"**{EXPORT_STATES.get(s.state, s.state)}**, "
                f"{s.created_at.strftime('%Y-%m-%d')}\n\n"

@@ -2288,7 +2288,7 @@ class ShareSuggestion(db.Model):
     "for_whom", "why", "own", and what the page shows beside it: "names",
     "used" and "stays", passages of the entries it was made from. When one
     of those is deleted or set to AI usage None, it goes too
-    (share_looks.tidy)."""
+    (share_looks.tidy). Once kept, the text is in the draft only."""
     __tablename__ = "share_suggestion"
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
@@ -2303,7 +2303,9 @@ class ShareSuggestion(db.Model):
     share_draft_id = db.Column(db.Integer, db.ForeignKey("share_draft.id"),
                                nullable=True, index=True)
     content = db.Column(db.Text, nullable=False)
-    # JSON list of the ids of the entries it was made from.
+    # JSON list of the ids of all entries it was made from. Never shortened,
+    # also when one is deleted: what may still be done with the text is
+    # worked out from the whole list each time.
     sources = db.Column(db.Text, nullable=False, default="[]")
     created_at = db.Column(db.DateTime, nullable=False,
                            default=datetime.utcnow)

@@ -390,6 +390,8 @@ ALLOWED = {
     "undo": {
         "external_bp.revoke_token", "external_bp.end_share_token",
         "share.delete_share", "share.revoke_share", "referrals_bp.withdraw",
+        "share_suggestions.stop_look", "share_suggestions.put_away",
+        "share_suggestions.bring_back",
         "dashboard_bp.cancel_email_change",
         "account_deletion_bp.restore", "account_deletion_bp.decline_restore",
     },

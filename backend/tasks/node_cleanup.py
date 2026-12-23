@@ -199,10 +199,11 @@ def _forget_suggestions():
     """What Loore suggested a person could give goes with the entries it
     was made from (utils/share_looks.tidy). It does so whenever they open
     it; this is for whoever does not. Never raises."""
-    from backend.models import ShareSuggestion
+    from backend.models import ShareLook, ShareSuggestion
     from backend.utils.share_looks import tidy
-    for (user_id,) in db.session.query(
-            ShareSuggestion.user_id).distinct().all():
+    for (user_id,) in db.session.query(ShareSuggestion.user_id).union(
+            db.session.query(ShareLook.user_id).filter(
+                ShareLook.note.isnot(None))).all():
         try:
             tidy(user_id)
         except Exception as e:  # noqa: BLE001 - the next one goes on

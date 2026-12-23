@@ -528,8 +528,9 @@ def test_what_rests_on_a_gone_entry_goes(app, ines, model, change):
         "suggestions": []}
     # Only the places in what is left stay, against proposing it again.
     left = only()
-    assert left.get_content() == {"used": [
+    assert left.get_content() == {"gone": [first.id], "used": [
         {"id": second.id, "words": "It takes twenty minutes."}]}
+    assert set(left.source_ids()) == {first.id, second.id}
     model.calls.clear()
     run(ines)
     assert "# Put away" not in model.sent("share_choice")
@@ -551,7 +552,104 @@ def test_a_draft_stays_when_an_entry_goes(app, ines, model):
     _db.session.commit()
     got = looks.suggestion_json(ines, only().id)
     assert got["sources"] == [] and got["names"] == []
+    assert got["sources_gone"] == 1
     assert got["piece"] == draft.get_content()
+
+
+def everything_stored():
+    """Every word the rows of this feature hold."""
+    return json.dumps([s.get_content() for s in ShareSuggestion.query]
+                      + [d.get_content() for d in ShareDraft.query]
+                      + [x.get_note() for x in ShareLook.query])
+
+
+GONE = [{"ai_usage": "none"}, {"deleted_at": datetime(2026, 1, 1)}]
+
+
+@pytest.mark.parametrize("change", GONE)
+def test_one_of_two_entries_gone_counts_for_the_whole(
+        app, ines, model, change):
+    """The entries are never forgotten one by one: what is left of a kept
+    suggestion is not taken for one made from the other entry alone."""
+    first = entry(ines, ai_usage="train")
+    second = entry(ines, TOOLS, days=5, ai_usage="train")
+    run(ines)
+    s = only()
+    assert set(s.source_ids()) == {first.id, second.id}
+    draft = looks.keep(ines, s.id)
+    assert draft.max_ai_usage == "train"
+    Node.query.filter_by(id=first.id).update(change)
+    _db.session.commit()
+    looks.tidy(ines.id)
+    looks.tidy(ines.id)     # it stays so, however often one looks
+    assert set(only().source_ids()) == {first.id, second.id}
+    assert draft.max_ai_usage == "chat"
+    assert Node.query.filter_by(id=second.id).one().ai_usage == "train"
+    # Its title and for whom are in no request, for a new look or of the
+    # entry that is left.
+    model.calls.clear()
+    entry(ines, "Another evening, another list of tools to put out.")
+    run(ines)
+    run(ines, second.id)
+    assert "Somebody who starts one." not in "".join(
+        model.sent(name) for name in ("share_choice", "share_text"))
+    # Also when the entry is back at Train later.
+    Node.query.filter_by(id=first.id).update(
+        {"ai_usage": "train", "deleted_at": None})
+    _db.session.commit()
+    assert looks.ai_usage_for(draft, "train") == "chat"
+
+
+@pytest.mark.parametrize("change", GONE)
+@pytest.mark.parametrize("entries_first", [True, False])
+def test_draft_and_entries_deleted_leave_no_word(
+        app, ines, model, change, entries_first):
+    entry(ines), entry(ines, TOOLS, days=5)
+    run(ines)
+    draft = looks.keep(ines, only().id)
+    client = _client(app, "ines")
+
+    def entries_go():
+        Node.query.filter_by(user_id=ines.id).update(change)
+        _db.session.commit()
+
+    def draft_goes():
+        assert client.delete(f"/api/share/{draft.id}").status_code == 200
+
+    steps = [entries_go, draft_goes]
+    for step in steps if entries_first else steps[::-1]:
+        step()
+    client.get("/api/share-suggestions")
+    assert ShareSuggestion.query.count() == ShareDraft.query.count() == 0
+    assert everything_stored() == "[null]"
+
+
+def test_a_deleted_draft_leaves_only_what_keeps_it_away(app, ines, model):
+    node = entry(ines)
+    run(ines)
+    draft = looks.keep(ines, only().id)
+    # Kept, the text is in the draft and nowhere else.
+    assert "piece" not in only().get_content()
+    client = _client(app, "ines")
+    client.delete(f"/api/share/{draft.id}")
+    left = only()
+    assert left.get_content() == {
+        "gone": [], "used": [{"id": node.id, "words": BOARD}]}
+    page = client.get("/api/share-suggestions").get_json()
+    assert (page["suggestions"], page["has_put_away"]) == ([], False)
+    assert run(ines).found == 0 and ShareSuggestion.query.count() == 1
+
+
+def test_what_loore_said_about_an_entry_goes_with_it(app, ines, model):
+    from backend.tasks.node_cleanup import _forget_suggestions
+    model.nothing = "It is all about the list."
+    node = entry(ines)
+    look = run(ines, node.id)
+    assert look.get_note() == "It is all about the list."
+    node.deleted_at = datetime.utcnow()
+    _db.session.commit()
+    _forget_suggestions()
+    assert _db.session.get(ShareLook, look.id).note is None
 
 
 # ── Who gets it ─────────────────────────────────────────────────────────
@@ -570,6 +668,11 @@ def test_a_draft_without_public_sharing_is_private(app, ines, model):
     assert (got["can_publish"], got["can_give_to_people"]) == (False, False)
     assert client.patch(f"/api/share/{draft.id}",
                         json={"content": "Mine."}).status_code == 200
+    # Or on the suggestion's own page: the same text.
+    assert client.put(f"/api/share-suggestions/{only().id}/text",
+                      json={"text": "Mine too."}).status_code == 200
+    _db.session.refresh(draft)
+    assert draft.get_content() == "Mine too."
     assert client.post(f"/api/share/{draft.id}/publish").status_code == 404
     got = client.post(f"/api/share/{draft.id}/give",
                       json={"usernames": "other"})
@@ -593,6 +696,42 @@ def test_a_text_from_chat_entries_is_chat_at_most(
     assert got.status_code == 200
     assert _db.session.get(
         Node, got.get_json()["public_node_id"]).ai_usage == published
+
+
+@pytest.mark.parametrize("before,default,later,after", [
+    ("train", "train", "chat", "chat"), ("train", "train", "none", "chat"),
+    ("train", "train", "train", "train"), ("train", "none", "train", "none"),
+    ("train", "chat", "train", "chat"), ("none", "train", "train", "none")])
+def test_published_again_it_allows_no_more_than_its_entries(
+        app, ines, model, before, default, later, after):
+    draft = kept(app, ines, model, ai_usage="train")
+    ines.public_sharing_enabled, ines.default_ai_usage = True, before
+    _db.session.commit()
+    client = _client(app, "ines")
+    first = client.post(f"/api/share/{draft.id}/publish").get_json()
+    client.post(f"/api/share/{draft.id}/revoke")
+    ines.default_ai_usage = default
+    Node.query.filter_by(user_id=ines.id, privacy_level="private").update(
+        {"ai_usage": later})
+    _db.session.commit()
+    again = client.post(f"/api/share/{draft.id}/publish").get_json()
+    assert again["public_node_id"] == first["public_node_id"]
+    assert _db.session.get(
+        Node, again["public_node_id"]).ai_usage == after
+
+
+def test_a_share_loore_did_not_make_comes_back_as_it_was(app, ines):
+    ines.public_sharing_enabled, ines.default_ai_usage = True, "train"
+    _db.session.commit()
+    client = _client(app, "ines")
+    share = client.post("/api/share", json={"content": "Mine."}).get_json()
+    client.post(f"/api/share/{share['id']}/publish")
+    client.post(f"/api/share/{share['id']}/revoke")
+    ines.default_ai_usage = "none"
+    _db.session.commit()
+    again = client.post(f"/api/share/{share['id']}/publish").get_json()
+    assert _db.session.get(
+        Node, again["public_node_id"]).ai_usage == "train"
 
 
 def test_an_unknown_origin_is_chat_at_most(app, ines):
@@ -648,6 +787,8 @@ def test_given_to_people_and_taken_back(app, ines, model, monkeypatch):
     assert node.get_content() == draft.get_content()
     assert client.patch(f"/api/share/{draft.id}",
                         json={"content": "x"}).status_code == 409
+    assert client.put(f"/api/share-suggestions/{only().id}/text",
+                      json={"text": "x"}).status_code == 409
     for step in ("give", "publish"):
         ines.public_sharing_enabled = True
         _db.session.commit()
