@@ -14,7 +14,8 @@ container, or the server).
 
 Usage:
     python backend/scripts/benchmark_tts_first_chunk.py
-        [--engine speech|realtime|elevenlabs] [--runs N] [--first-chunk]
+        [--engine speech|realtime|elevenlabs|azure] [--runs N]
+        [--first-chunk]
 
     --engine       measure this engine instead of the configured one
     --runs N       runs per text (default 2)
@@ -186,7 +187,8 @@ def benchmark(engine_name=None, runs=2, first_chunk=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--engine",
-                        choices=("speech", "realtime", "elevenlabs"))
+                        choices=("speech", "realtime", "elevenlabs",
+                                 "azure"))
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--first-chunk", action="store_true")
     args = parser.parse_args()

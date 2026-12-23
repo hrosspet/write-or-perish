@@ -1,0 +1,517 @@
+"""Speech from Microsoft's Azure Speech: text in, 24 kHz PCM out
+(TTS_ENGINE=azure, A.238).
+
+THIS HAS NEVER SPOKEN WITH THE REAL SERVICE. It is written after
+Microsoft's documentation and after 15 requests of a listening test on
+2026-12-14. New against that test: raw sound instead of MP3, and the
+``<lang>`` element. docs/SPEECH-AZURE.md says what to try first.
+
+``Speaker.speak(text)`` makes one part, as elevenlabs_speech.Speaker does,
+and shares its text step (``plain_text``), its finish of the sound and its
+bounds: nothing that plays or joins parts sees a difference between the
+engines. What is Azure's own:
+
+- **The language is given.** The multilingual voice garbled the beginning
+  of a short Czech text when it had to guess. text_language.py finds the
+  language on this server: of the part; when the part does not say it, of
+  the whole reply; then of the parts before; then of what stands before
+  the reply in its thread. Only when none of them says it does the voice
+  guess.
+- **One voice for all languages** (91 locales), so a reply never changes
+  its voice. A setting can name another voice for a language; then the
+  reply's language decides once, and a part keeps that voice as long as it
+  can say the part's language.
+- **The text is only ever text.** Every sign that means something in XML is
+  escaped, every character XML can't hold is left out (``xml_text``).
+- **Ten minutes.** Azure cuts longer sound off without a word. A part that
+  could come near is sent in pieces, and sound that long is refused.
+
+Privacy: a request carries the text, its language and the voice; no name,
+number or address of a person. For this interface Microsoft writes that it
+keeps neither text nor sound (docs/SPEECH-AZURE.md), so there is nothing
+to delete afterwards.
+
+This module has no Flask, database or Celery code. Nothing here logs or
+raises with the text in it: messages carry lengths, codes, request ids.
+"""
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+import httpx
+
+from backend.utils.elevenlabs_speech import (
+    BUSY_WAITS, FLOOR_SECS, MAX_HOLE_SECS, MIN_FRACTION, PCM_BYTES_PER_SEC,
+    QUIET_AFTER_SECS, QUIET_BEFORE_SECS, SAMPLE_RATE, Reading, SpeechGivenUp,
+    Timeouts, _voiced_db, finish, plain_text)
+from backend.utils.realtime_speech import quiet_profile
+from backend.utils.text_language import language_of
+
+logger = logging.getLogger(__name__)
+
+# The name the costs are recorded under: Microsoft has one price for all
+# of these voices and calls them "Neural".
+MODEL = "azure-neural"
+
+# Raw 16-bit sound at the rate Loore stores
+# (learn.microsoft.com/azure/ai-services/speech-service/rest-text-to-speech,
+# 2026-12-16).
+OUTPUT_FORMAT = "raw-24khz-16bit-mono-pcm"
+# Required by the service, below 255 characters.
+USER_AGENT = "Loore"
+
+# ── Voices and languages ────────────────────────────────────────────────
+
+# The locales the multilingual voices (Ava, Andrew, Brian, Emma) say when
+# they are named (.../speech-synthesis-markup-voice, 2026-12-16).
+LOCALES = frozenset(
+    "af-ZA sq-AL am-ET ar-EG ar-SA hy-AM az-AZ eu-ES bn-IN bs-BA bg-BG my-MM "
+    "ca-ES zh-HK zh-CN zh-TW hr-HR cs-CZ da-DK nl-BE nl-NL en-AU en-CA en-HK "
+    "en-IN en-IE en-GB en-US et-EE fil-PH fi-FI fr-BE fr-CA fr-FR fr-CH "
+    "gl-ES ka-GE de-AT de-DE de-CH el-GR he-IL hi-IN hu-HU is-IS id-ID ga-IE "
+    "it-IT ja-JP jv-ID kn-IN kk-KZ km-KH ko-KR lo-LA lv-LV lt-LT mk-MK ms-MY "
+    "ml-IN mt-MT mn-MN ne-NP nb-NO ps-AF fa-IR pl-PL pt-BR pt-PT ro-RO ru-RU "
+    "sr-RS si-LK sk-SK sl-SI so-SO es-MX es-ES su-ID sw-KE sv-SE ta-IN te-IN "
+    "th-TH tr-TR uk-UA ur-PK uz-UZ vi-VN cy-GB zu-ZA".split())
+
+# A standard voice. The "HD" ones have a colon in their name, another price
+# and no <mstts:silence>; they are conversational models and not meant here.
+_VOICE_NAME = re.compile(r"([a-z]{2,3})-[A-Z]{2}-[A-Za-z]+Neural")
+_LANGUAGE = re.compile(r"[a-z]{2,3}")
+_REGION = re.compile(r"[a-z][a-z0-9]{2,39}")
+
+
+def is_voice(name):
+    return bool(_VOICE_NAME.fullmatch(name or ""))
+
+
+def is_region(name):
+    """It becomes part of the address the text is sent to."""
+    return bool(_REGION.fullmatch(name or ""))
+
+
+def parse_voices(setting):
+    """TTS_AZURE_VOICES, "cs=cs-CZ-AntoninNeural, sk=sk-SK-LukasNeural", as
+    {language: voice}. Raises ValueError for anything else, also for a
+    voice that can't say the language it is named for."""
+    voices = {}
+    for pair in filter(None, (p.strip() for p in (setting or "").split(","))):
+        language, _, voice = (p.strip() for p in pair.partition("="))
+        if not (_LANGUAGE.fullmatch(language) and is_voice(voice)
+                and _says(voice, language)):
+            raise ValueError(pair)
+        voices[language] = voice
+    return voices
+
+
+def _multilingual(voice):
+    return "Multilingual" in voice
+
+
+def _says(voice, locale):
+    """Whether *voice* can say *locale* ("cs-CZ") or a language ("cs")."""
+    language = locale.split("-")[0]
+    if _VOICE_NAME.fullmatch(voice).group(1) == language:
+        return True
+    return _multilingual(voice) and any(
+        known.split("-")[0] == language for known in LOCALES)
+
+
+# "Loore" is said like the English word "lore" (docs/SPEECH-AZURE.md, "The
+# name"). In languages where those letters are read otherwise it is written
+# so that they give the same sound; in all others as in English.
+_NAME = re.compile(r"(?<![A-Za-z])loore(?![A-Za-z])", re.IGNORECASE)
+_NAME_WITH_ENDING = re.compile(r"(?<![A-Za-z])(l)o(ore)", re.IGNORECASE)
+_NAME_WRITTEN = {"cs": "Lór", "sk": "Lór", "de": "Lohr", "ja": "ロア"}
+
+
+def say_name(text, locale):
+    written = _NAME_WRITTEN.get((locale or "en-US").split("-")[0], "Lore")
+    return _NAME_WITH_ENDING.sub(r"\1\2", _NAME.sub(written, text))
+
+
+# ── The request's body ──────────────────────────────────────────────────
+
+# What XML 1.0 can't hold, the control characters it discourages, and
+# places in Unicode that are no characters.
+_NOT_IN_XML = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff"
+    "\ufdd0-\ufdef\ufffe\uffff"
+    + "".join(f"{chr(plane * 0x10000 + 0xfffe)}{chr(plane * 0x10000 + 0xffff)}"
+              for plane in range(1, 17)) + "]")
+# Quotation marks mean nothing inside an element; they stood as they are in
+# the test's requests too.
+_ESCAPES = {ord("&"): "&amp;", ord("<"): "&lt;", ord(">"): "&gt;"}
+_CHINESE_CHARACTER = re.compile(
+    "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
+
+
+def xml_text(text):
+    """*text* as the content of an XML element: no sign in it can open or
+    close anything."""
+    return _NOT_IN_XML.sub("", text).translate(_ESCAPES)
+
+
+def ssml(text, voice, locale):
+    """(the request's body, the characters it is billed for). *locale* None:
+    the voice finds the language itself. Billed is all inside ``<voice>``,
+    its marks included, a Chinese character twice
+    (.../speech-service/text-to-speech, "Billable characters",
+    2026-12-16)."""
+    inner = xml_text(text)
+    if locale and _multilingual(voice):
+        inner = f"<lang xml:lang='{locale}'>{inner}</lang>"
+    own = "-".join(voice.split("-")[:2])
+    body = ("<speak version='1.0' "
+            "xmlns='http://www.w3.org/2001/10/synthesis' "
+            "xmlns:mstts='https://www.w3.org/2001/mstts' "
+            f"xml:lang='{own}'><voice name='{voice}'>{inner}</voice></speak>")
+    return body, len(inner) + len(_CHINESE_CHARACTER.findall(inner))
+
+
+# ── How long a text takes ───────────────────────────────────────────────
+# INTRODUCED HEURISTIC. Seconds of sound per Latin letter: 0.057 (English)
+# to 0.074 (Czech) with the multilingual voice on 2026-12-14, 0.084 with
+# the slowest one. A digit is a word. The other scripts' weights are the
+# measurements of four macOS voices (fix/realtime-long-scripts); no Azure
+# reading in them was made.
+SECS_PER_LETTER = 0.066
+DIGIT_EXTRA_LETTERS = 4
+_SLOW_SCRIPTS = (
+    (_CHINESE_CHARACTER, 2.6),
+    (re.compile("[\u3041-\u3096\u30a1-\u30fa]"), 1.2),              # kana
+    (re.compile("[\uac00-\ud7a3]"), 1.8),                           # Korean
+    (re.compile("[\u1200-\u139f]"), 1.3),                           # Ethiopic
+    (re.compile("[\u0620-\u06ff\u0900-\u109f\u1780-\u17ff]"), 0.4),
+)
+# A reading may take at most this many times the expected length (and
+# FLOOR_SECS more: short texts are read slower). ElevenLabs' bound is 5
+# because its expected length counts every script like English.
+MAX_MULTIPLE = 3.0
+
+# Azure ends the sound of a request after ten minutes, and nothing in the
+# answer says so (.../rest-text-to-speech, 2026-12-16).
+CUT_AT_SECS = 600.0
+# One request gets at most this much, so that a voice a third slower than
+# expected still ends in time.
+REQUEST_SECS = 400.0
+
+# A line of dashes or dots is not said sign by sign.
+_RUN_OF_SIGNS = re.compile(r"([^\w\s])\1{2,}")
+_ENDS = re.compile(r"[.!?…։။](?=\s)|[。！？｡]|\n")
+
+
+def expected_seconds(text):
+    text = _RUN_OF_SIGNS.sub(r"\1", text)
+    letters = len(text) + DIGIT_EXTRA_LETTERS * sum(map(str.isdigit, text))
+    if not text.isascii():
+        letters += sum(more * len(pattern.findall(text))
+                       for pattern, more in _SLOW_SCRIPTS)
+    return letters * SECS_PER_LETTER
+
+
+def length_bounds(text):
+    expected = expected_seconds(text)
+    return expected * MIN_FRACTION, expected * MAX_MULTIPLE + FLOOR_SECS
+
+
+def pieces(text, limit=None):
+    """*text* cut into what one request may have: whole when it is short
+    enough, else after a sentence, else at a space, else anywhere."""
+    limit = REQUEST_SECS if limit is None else limit
+    out = []
+    while expected_seconds(text) > limit:
+        # The longest beginning that fits.
+        low, high = 1, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if expected_seconds(text[:middle]) <= limit:
+                low = middle
+            else:
+                high = middle - 1
+        ends = [m.end() for m in _ENDS.finditer(text[:low])]
+        cut = ends[-1] if ends and ends[-1] > low // 2 else 0
+        cut = cut or text.rfind(" ", low // 2, low) + 1 or low
+        out.append(text[:cut].strip())
+        text = text[cut:].strip()
+    return [piece for piece in out + [text] if piece]
+
+
+# ── Errors ──────────────────────────────────────────────────────────────
+
+class AzureError(Exception):
+    """One request failed. *code* is this module's name for it, *status*
+    the HTTP status. *again*: sending it once more can help; *busy*: after
+    waiting."""
+
+    def __init__(self, code, status=None, again=False, busy=False,
+                 request_id=None):
+        super().__init__(
+            f"{code}" + (f" (HTTP {status})" if status else "")
+            + (f", request {request_id}" if request_id else ""))
+        self.code = code
+        self.status = status
+        self.again = again
+        self.busy = busy
+
+
+class AzureSpeechFailed(Exception):
+    """Every attempt at one part failed."""
+
+
+# What the documentation says for each status. The answer's own words are
+# never kept: they can quote the request.
+_STATUS = {
+    400: "bad_request", 401: "wrong_key_or_region", 403: "not_allowed",
+    404: "not_found", 408: "timeout", 415: "wrong_content_type",
+    429: "too_many_requests", 502: "bad_gateway", 503: "unavailable",
+    504: "gateway_timeout"}
+
+
+def _error_of(status, request_id):
+    # 429 is mostly a full service for this voice in this region, not the
+    # account's limit; it says so for either.
+    busy = status in (429, 503)
+    return AzureError(_STATUS.get(status, "error"), status,
+                      again=busy or status == 408 or status >= 500,
+                      busy=busy, request_id=request_id)
+
+
+def _request_id(headers):
+    """Which header names the request is not documented."""
+    found = headers.get("x-requestid") or headers.get("apim-request-id") or ""
+    return re.sub(r"[^A-Za-z0-9-]", "", found)[:64] or None
+
+
+def _check(text, pcm):
+    """Raises AzureError (to be made again) for sound that can't be a whole
+    reading of *text*. *pcm* as it came, before its finish."""
+    seconds = len(pcm) / PCM_BYTES_PER_SEC
+    if _silent(pcm):
+        raise AzureError(f"silence: {seconds:.1f} s", again=True)
+    if seconds >= CUT_AT_SECS - 1:
+        raise AzureError(f"cut off at {seconds:.0f} s")
+    shortest, longest = length_bounds(text)
+    if not shortest <= seconds <= longest:
+        raise AzureError(
+            f"wrong_length: {seconds:.1f} s, expected {shortest:.1f} to "
+            f"{longest:.1f}", again=True)
+    longest_quiet, _inner, _tail = quiet_profile(pcm)
+    if longest_quiet >= MAX_HOLE_SECS:
+        raise AzureError(f"hole: {longest_quiet:.1f} s of quiet", again=True)
+
+
+def _silent(pcm):
+    import numpy as np
+    samples = np.frombuffer(bytes(pcm[:len(pcm) // 2 * 2]), dtype="<i2")
+    return _voiced_db(samples / 32768.0) is None
+
+
+# ── One part ────────────────────────────────────────────────────────────
+
+@dataclass
+class AzureReading(Reading):
+    # The service answered with 200: from then on the request is paid,
+    # whatever comes of it. ``chars`` are the billed ones.
+    taken: bool = False
+
+
+class Speaker:
+    """The parts of one speech job over one HTTPS connection.
+
+    *voices*: {language: voice} for languages that shall not have *voice*.
+    *on_request(reading, accepted)* is called for every request that was
+    answered with 200, also for one that is thrown away: it is paid.
+    *stop*, when set (a live call), is asked while a part is received; True
+    gives the part up (SpeechGivenUp).
+    *before_request*, when set, is called right before every request, also
+    before one that is sent again; it raises when the text may not be sent
+    any more, and what it raises goes to the caller.
+    *reply_text*, when set, returns the whole reply a part belongs to, or
+    as much of it as is written; *earlier_texts* what stands before it, the
+    nearest first. They are read for their language only and never sent."""
+
+    stop = None
+    before_request = None
+    reply_text = None
+    earlier_texts = None
+
+    def __init__(self, api_key, region, voice, voices=None, base_url=None,
+                 attempts=2, timeouts=None, on_request=None, transport=None,
+                 clock=time.monotonic, sleep=time.sleep):
+        # Loaded now, not between the sound's arrival and its finish.
+        import numpy  # noqa: F401
+        self.voice = voice
+        self.voices = dict(voices or {})
+        self._attempts = attempts
+        self._timeouts = timeouts or Timeouts()
+        self._on_request = on_request or (lambda reading, accepted: None)
+        self._clock = clock
+        self._sleep = sleep
+        self._reply_voice = None
+        self._language = None
+        self._http = httpx.Client(
+            base_url=base_url or f"https://{region}.tts.speech.microsoft.com",
+            headers={"Ocp-Apim-Subscription-Key": api_key,
+                     "User-Agent": USER_AGENT,
+                     "Accept-Encoding": "identity"},
+            timeout=httpx.Timeout(self._timeouts.idle,
+                                  connect=self._timeouts.connect),
+            # A call's next part can be a while away.
+            limits=httpx.Limits(keepalive_expiry=60.0),
+            transport=transport)
+
+    # ── the connection ──────────────────────────────────────────────────
+    def open(self):
+        """Connect ahead (a live call): a question without a text opens the
+        connection the first part then uses. Any answer will do."""
+        self._http.head("/", timeout=5.0)
+
+    def close(self):
+        self._http.close()
+
+    # ── language and voice ──────────────────────────────────────────────
+    def choose(self, text):
+        """(locale or None, voice) for the part *text*."""
+        locale = language_of(text)
+        if self._reply_voice is None or locale is None:
+            of_reply = (language_of(self.reply_text())
+                        if self.reply_text is not None else None)
+            locale = locale or of_reply or self._language
+            if locale is None and self.earlier_texts is not None:
+                locale = next(filter(None, map(
+                    language_of, self.earlier_texts())), None)
+            if self._reply_voice is None:
+                self._reply_voice = self._voice_of(of_reply or locale)
+        self._language = locale or self._language
+        voice = self._reply_voice
+        if locale is not None and not _says(voice, locale):
+            # The one reason to change it: this voice can't say this part.
+            voice = self._voice_of(locale)
+        return locale, voice
+
+    def _voice_of(self, locale):
+        return self.voices.get((locale or "").split("-")[0], self.voice)
+
+    # ── speaking ────────────────────────────────────────────────────────
+    def speak(self, text, mark=None):
+        """The reading of *text* as finished PCM. Raises AzureSpeechFailed
+        when no attempt gave one, SpeechGivenUp when *stop* said so."""
+        text = _NOT_IN_XML.sub("", plain_text(text)).strip()
+        if not text:
+            # Nothing a voice could say (a line of pictures).
+            return Reading(pcm=b"\0" * (int(
+                SAMPLE_RATE * (QUIET_BEFORE_SECS + QUIET_AFTER_SECS)) * 2))
+        locale, voice = self.choose(text)
+        readings = [self._speak_piece(piece, voice, locale, mark if n == 0
+                                      else None)
+                    for n, piece in enumerate(pieces(say_name(text, locale)))]
+        first = readings[0]
+        if len(readings) > 1:
+            first.pcm = b"".join(r.pcm for r in readings)
+            first.chars = sum(r.chars for r in readings)
+            first.total_s = sum(r.total_s for r in readings)
+        return first
+
+    def _speak_piece(self, text, voice, locale, mark):
+        attempt = waited = 0
+        while True:
+            try:
+                return self._attempt(text, voice, locale, mark)
+            except AzureError as e:
+                if e.busy and waited < len(BUSY_WAITS):
+                    self._wait(BUSY_WAITS[waited])
+                    waited += 1
+                    continue
+                attempt += 1
+                if not e.again or attempt >= self._attempts:
+                    raise AzureSpeechFailed(
+                        f"Azure speech failed after {attempt + waited} "
+                        f"attempt(s), {len(text)} characters; last: {e}"
+                    ) from e
+                logger.warning("Azure speech failed, sending it again "
+                               "(attempt %s of %s, %s characters): %s",
+                               attempt, self._attempts, len(text), e)
+
+    def _wait(self, seconds):
+        until = self._clock() + seconds
+        while True:
+            self._look_for_a_stop()
+            left = until - self._clock()
+            if left <= 0:
+                return
+            self._sleep(min(left, 0.25))
+
+    def _look_for_a_stop(self):
+        if self.stop is not None and self.stop():
+            raise SpeechGivenUp()
+
+    def _attempt(self, text, voice, locale, mark):
+        body, billed = ssml(text, voice, locale)
+        reading = AzureReading(chars=billed)
+        accepted = False
+        try:
+            self._receive(text, body, reading, mark)
+            _check(text, reading.pcm)
+            reading.pcm = finish(reading.pcm)
+            accepted = True
+            return reading
+        finally:
+            if reading.taken:
+                self._on_request(reading, accepted)
+
+    def _receive(self, text, body, reading, mark):
+        started = self._clock()
+        received = bytearray()
+        t = self._timeouts
+        longest = min(length_bounds(text)[1], CUT_AT_SECS)
+        self._look_for_a_stop()
+        if self.before_request is not None:
+            self.before_request()
+        try:
+            with self._http.stream(
+                    "POST", "/cognitiveservices/v1",
+                    headers={"Content-Type": "application/ssml+xml",
+                             "X-Microsoft-OutputFormat": OUTPUT_FORMAT},
+                    content=body.encode("utf-8")) as resp:
+                reading.request_id = _request_id(resp.headers)
+                if resp.status_code != 200:
+                    raise _error_of(resp.status_code, reading.request_id)
+                reading.taken = True
+                kind = resp.headers.get("content-type", "")
+                if any(k in kind for k in ("json", "text", "xml")):
+                    raise AzureError("no_audio", 200, again=True,
+                                     request_id=reading.request_id)
+                for data in resp.iter_bytes():
+                    if not received and data:
+                        reading.first_audio_s = self._clock() - started
+                        if mark is not None:
+                            mark("tts_first_byte")
+                    received += data
+                    reading.pcm = received
+                    self._look_for_a_stop()
+                    elapsed = self._clock() - started
+                    if elapsed >= t.cutoff or (
+                            elapsed >= t.slow_check
+                            and reading.seconds
+                            < elapsed * t.slow_min_realtime):
+                        raise AzureError(
+                            f"slow: {reading.seconds:.1f} s of audio in "
+                            f"{elapsed:.0f} s", again=True,
+                            request_id=reading.request_id)
+                    if reading.seconds > longest:
+                        raise AzureError(
+                            f"wrong_length: more than {longest:.1f} s",
+                            again=True, request_id=reading.request_id)
+        except httpx.HTTPError as e:
+            raise AzureError(type(e).__name__, again=True,
+                             request_id=reading.request_id) from e
+        reading.total_s = self._clock() - started
+        if not received:
+            # Also what a voice gives that can't say the text's language.
+            raise AzureError("no_audio", 200, again=True,
+                             request_id=reading.request_id)
+        reading.pcm = bytes(received)
+        if mark is not None:
+            mark("tts_last_byte")
