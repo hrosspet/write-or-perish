@@ -132,14 +132,26 @@ final class ComposerLayoutTests: StubbedAppTestCase {
         let topBefore = text.convert(text.bounds, to: window).minY
         XCTAssertTrue(text.becomeFirstResponder(), file: file, line: line)
         settle(text, in: window)
-        XCTAssertEqual(text.convert(text.bounds, to: window).minY, topBefore, accuracy: 1,
-                       "\(name): focus does not move the text", file: file, line: line)
+        let padding = Placement.editorVerticalPadding / 2
+        let scroll = try XCTUnwrap(enclosingScrollView(of: text), file: file, line: line)
+        let focusedTop = text.convert(text.bounds, to: window).minY
+        let visibleFocused = visiblePart(of: scroll, in: window)
+        // The app's own rule, as for a long text (`check`): on an iPhone SE's
+        // screen with the keyboard up Text mode's box takes the visible part.
+        if Placement.keepsItsPlace(compact: false, viewport: visibleFocused, boxTop: topBefore - padding,
+                                   lineHeight: Placement.editorLineHeight) {
+            XCTAssertEqual(focusedTop, topBefore, accuracy: 1,
+                           "\(name): focus does not move the text", file: file, line: line)
+        } else {
+            XCTAssertEqual(focusedTop - padding, visibleFocused.minY + Placement.viewportMargin, accuracy: 1,
+                           "\(name): the box takes the visible part, a margin under its top (\(visibleFocused))",
+                           file: file, line: line)
+        }
         text.insertText("First line\nSecond line")
         settle(text, in: window)
         let frame = text.convert(text.bounds, to: window)
-        let padding = Placement.editorVerticalPadding / 2
         let image = try draw("\(name)-typed", window)
-        let visible = visiblePart(of: try XCTUnwrap(enclosingScrollView(of: text), file: file, line: line), in: window)
+        let visible = visiblePart(of: scroll, in: window)
         let border = try XCTUnwrap(firstAccentRow(in: image, x: frame.minX + 30, from: visible.minY, to: frame.minY),
                                    "\(name): the box's top border", file: file, line: line)
         XCTAssertEqual(frame.minY - border, padding, accuracy: 1.5,
