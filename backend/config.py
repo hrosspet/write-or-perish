@@ -1060,6 +1060,11 @@ class Config:
     #                       at all: a one-shot request (a digest, a profile
     #                       build, ...) on them asks for no prompt cache and
     #                       pays no cache write (#803, utils/one_shot_cache).
+    #   withdraws_tools   — Anthropic: the tools of a conversation can be taken
+    #                       away at its end without losing its prompt cache
+    #                       (llm_providers.TOOL_CHANGES_BETA; the models its
+    #                       page names, read 2026-12-23). An errand's private
+    #                       requests use it (A.240).
     #
     # Model picker keys (#355):
     #   deprecated — hidden from every picker and never inherited from a
@@ -1415,6 +1420,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-sonnet-5-5",
+            "withdraws_tools": True,
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
             # chatting, though)".
@@ -1437,6 +1443,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-haiku-5-5",
+            "withdraws_tools": True,
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
             # of models for Read. We will see how good it is - if it's
@@ -1486,6 +1493,7 @@ class Config:
             # Effort: low, medium (the default), high, xhigh, max.
             "lowest_effort": "low",
             "api_model": "claude-opus-5-6",
+            "withdraws_tools": True,
             "display_name": "Opus 5.6",
             # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
             # featured beside Opus 5.5. An offer only: Anthropic's chat
@@ -1508,6 +1516,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-opus-5-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5.5",
             "featured": True,
             "context_window": 1000000,
@@ -1525,6 +1534,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-1",
+            "withdraws_tools": True,
             "display_name": "Fable 5.1",
             "context_window": 1000000,
             # Verified 2026-09-02 on the Anthropic pricing page.
@@ -1539,6 +1549,7 @@ class Config:
             "provider": "anthropic",
             "lowest_effort": "low",
             "api_model": "claude-fable-5-2",
+            "withdraws_tools": True,
             "display_name": "Fable 5.2",
             "context_window": 1000000,
             # Verified 2026-11-10 on the Anthropic pricing page.
@@ -1552,6 +1563,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-5",
+            "withdraws_tools": True,
             "display_name": "Opus 5",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1582,6 +1594,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-opus-4-8",
+            "withdraws_tools": True,
             "display_name": "Opus 4.8",
             "context_window": 1000000,
             "input_price_per_mtok": 5.00,
@@ -1602,6 +1615,7 @@ class Config:
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
             "api_model": "claude-fable-5",
+            "withdraws_tools": True,
             "display_name": "Fable 5",
             "context_window": 1000000,
             "input_price_per_mtok": 10.00,

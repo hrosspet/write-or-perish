@@ -1,0 +1,182 @@
+"""The private requests of an errand begin like the reply's request in the
+same session, so that the provider's cache is read, and nothing can be
+called in them (A.240). Read off the requests themselves, as they arrive at
+a server that plays the provider."""
+import copy
+import json
+
+import pytest
+
+from backend.models import APICostLog, Errand, Node, UserPrompt
+from backend.tests.errand_world import (  # noqa: F401
+    DIARY, NOTE, _db, app, entry, ines, play, real_app, says)
+from backend.tests.test_retrieval_loop import (
+    _FakeSelf, _llm_task_mod, generate_llm_response)
+from backend.utils import errand_private
+from backend.utils.context_artifacts import attach_context_artifacts
+
+PROMPT = "You are Loore.\n<intentions>\n{user_intentions}\n</intentions>"
+
+
+@pytest.fixture
+def session(app, ines, monkeypatch):  # noqa: F811
+    """A Text session: its prompt, and the task that writes replies, run
+    against the played provider."""
+    from backend.llm_providers import LLMProvider, PromptTooLongError
+    for name, value in (("flask_app", app), ("LLMProvider", LLMProvider),
+                        ("PromptTooLongError", PromptTooLongError)):
+        monkeypatch.setattr(_llm_task_mod, name, value)
+    prompt = UserPrompt(user_id=ines.id, prompt_key="textmode", title="Text",
+                        generated_by="default")
+    prompt.set_content(PROMPT)
+    _db.session.add(prompt)
+    _db.session.flush()
+    top = entry(ines, PROMPT)
+    attach_context_artifacts(top.id, ines.id, prompt_record=prompt)
+    _db.session.commit()
+    return top
+
+
+def reply(ines, parent, model):  # noqa: F811
+    node = entry(ines, "...", parent, model)
+    node.llm_task_status = "pending"
+    _db.session.commit()
+    generate_llm_response(_FakeSelf(), parent.id, node.id, model, ines.id,
+                          source_mode="textmode")
+    _db.session.expire_all()
+    return _db.session.get(Node, node.id)
+
+
+def asked(ines, node, model, may_go_on=lambda: None):  # noqa: F811
+    errand = Errand(user_id=ines.id, node_id=node.id, state="writing",
+                    offer_node_id=node.id, model_id=model)
+    _db.session.add(errand)
+    _db.session.commit()
+    return errand_private.ask(errand, ines, "Write the note.",
+                              errand_private.NOTE_REQUEST, may_go_on)
+
+
+def bare(messages):
+    """Messages without the cache's marks, which are no part of them."""
+    messages = copy.deepcopy(messages)
+    for message in messages:
+        for block in message["content"]:
+            block.pop("cache_control", None)
+    return messages
+
+
+def marked(messages):
+    return [i for i, message in enumerate(messages)
+            if any("cache_control" in b for b in message["content"])]
+
+
+def test_an_anthropic_request_begins_like_the_reply(
+        ines, session, play):  # noqa: F811
+    model = "claude-opus-5.6"
+    fake = play(says("First."), says("Second."), says(NOTE))
+    first = reply(ines, entry(ines, DIARY, session), model)
+    second = reply(ines, entry(ines, "And the form?", first), model)
+    assert asked(ines, second, model)
+    before, after = (r["body"] for r in fake.requests[1:])
+    # The same tools and system prompt, then the same conversation.
+    assert json.dumps(after["tools"]) == json.dumps(before["tools"])
+    assert after["system"] == before["system"]
+    assert after["model"] == before["model"]
+    kept = marked(before["messages"])
+    # The reply's own marks: the prompt, the reply before, the last entry.
+    assert kept == [0, 2, 3]
+    assert (bare(after["messages"])[:kept[-1] + 1]
+            == bare(before["messages"])[:kept[-1] + 1])
+    # Read there, and written once more at the session's end.
+    assert marked(after["messages"]) == [0, 3, 4]
+    assert "Second." in after["messages"][4]["content"][0]["text"]
+
+
+def test_nothing_can_be_called_in_an_anthropic_request(
+        app, ines, session, play):  # noqa: F811
+    from backend.tasks.llm_completion import gated_voice_tools
+    model = "claude-opus-5.6"
+    tool = gated_voice_tools(app.config)[0]["name"]
+    fake = play(says("Yes."), says(NOTE))
+    said = reply(ines, entry(ines, DIARY, session), model)
+    asked(ines, said, model)
+    request = fake.requests[1]
+    names = [t["name"] for t in request["body"]["tools"]]
+    assert tool in names
+    # The last word of the request takes every one of them away.
+    *others, last = request["body"]["messages"]
+    assert last == {"role": "system", "content": [
+        {"type": "tool_removal",
+         "tool": {"type": "tool_reference", "name": name}}
+        for name in names]}
+    assert others[-1]["role"] == "user"
+    assert others[-1]["content"][0]["text"] == "Write the note."
+    headers = {k.lower(): v for k, v in request["headers"].items()}
+    assert headers["anthropic-beta"] == "inline-tools-2026-09-15"
+
+
+def test_nothing_can_be_called_in_an_openai_request(
+        ines, session, play):  # noqa: F811
+    model = "gpt-6.3-astra"
+    fake = play(says("Yes."), says(NOTE))
+    said = reply(ines, entry(ines, DIARY, session), model)
+    asked(ines, said, model)
+    before, after = (r["body"] for r in fake.requests)
+    assert after["tools"] == before["tools"] and after["tools"]
+    assert after["tool_choice"] == "none" and "tool_choice" not in before
+    assert after["prompt_cache_key"] == before["prompt_cache_key"]
+    # Prompt and entry are the same; the reply's notes come after them.
+    assert after["input"][:2] == before["input"][:2]
+
+
+@pytest.mark.parametrize("model", ["claude-opus-4.7", "claude-sonnet-4.6"])
+def test_an_older_model_gets_no_tools_at_all(
+        ines, session, play, model):  # noqa: F811
+    fake = play(says(NOTE))
+    asked(ines, entry(ines, "Yes.", entry(ines, DIARY, session), model),
+          model)
+    body = fake.requests[0]["body"]
+    assert "tools" not in body
+    assert {m["role"] for m in body["messages"]} == {"user", "assistant"}
+    # With marks of its own: the next request of the errand reads them.
+    assert marked(body["messages"]) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5.6", "gpt-6.3-astra"])
+def test_a_provider_that_turns_that_down_gets_no_tools(
+        ines, session, play, model):  # noqa: F811
+    looks = []
+    fake = play(lambda request: 400 if request["body"].get("tools")
+                else says(NOTE))
+    said = entry(ines, "Yes.", entry(ines, DIARY, session), model)
+    assert asked(ines, said, model, lambda: looks.append(1))
+    first, second = (r["body"] for r in fake.requests)
+    assert first["tools"] and "tools" not in second
+    assert "tool_choice" not in second
+    assert "anthropic-beta" not in {
+        k.lower() for k in fake.requests[1]["headers"]}
+    # Looked at again before the second, and one row for the one that is
+    # paid.
+    assert len(looks) == 2 and APICostLog.query.count() == 1
+
+
+def test_a_session_without_tools_has_none_here(ines, play):  # noqa: F811
+    fake = play(says(NOTE))
+    model = "claude-opus-5.6"
+    asked(ines, entry(ines, "Yes.", entry(ines, DIARY), model), model)
+    assert "tools" not in fake.requests[0]["body"]
+
+
+def test_a_tool_that_the_model_calls_all_the_same_does_nothing(
+        ines, session, monkeypatch):  # noqa: F811
+    from backend import llm_providers as lp
+    monkeypatch.setattr(lp.LLMProvider, "get_completion", staticmethod(
+        lambda *args, **kwargs: {
+            "content": "", "input_tokens": 1, "output_tokens": 1,
+            "tool_calls": [{"id": "1", "name": "update_artifact", "input": {
+                "kind": "memory", "content": "x"}}]}))
+    model = "claude-opus-5.6"
+    said = entry(ines, "Yes.", entry(ines, DIARY, session), model)
+    before = Node.query.count()
+    assert asked(ines, said, model) == ""
+    assert Node.query.count() == before

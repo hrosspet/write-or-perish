@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 # a ceiling — it costs nothing unless the model uses it.
 DEFAULT_MAX_OUTPUT_TOKENS = 32000
 
+# Anthropic's beta for changing the tools in the middle of a conversation
+# (platform.claude.com, "Mid-conversation system messages and tool changes",
+# read 2026-12-23: nothing is stored on their side after the response).
+TOOL_CHANGES_BETA = "inline-tools-2026-09-15"
+
 # Stop reasons that mean the reply was cut off, not finished. Claude 4.5+
 # models also stop at the context window (input + max_tokens may exceed
 # it), which leaves a prompt sized near the window with little output room.
@@ -793,7 +798,8 @@ class LLMProvider:
                        request_timeout: float = None,
                        explicit_cache: bool = False,
                        deadline: float = None,
-                       effort: str = None) -> dict:
+                       effort: str = None,
+                       withdraw_tools: bool = False) -> dict:
         """
         Generate a completion using the specified model.
 
@@ -849,6 +855,14 @@ class LLMProvider:
                 prompt_cache_options; for any other model, and for
                 Anthropic, the markers are dropped.
 
+            withdraw_tools: True for a request that begins like one with
+                *tools*, so that it reads that one's prompt cache, but in
+                which none of them can be called. They stand in the request
+                byte for byte; Anthropic is told at the end of the
+                conversation that every one is removed (only for a model
+                with "withdraws_tools" in its config), OpenAI by
+                tool_choice "none".
+
         Returns:
             Dict with:
                 - content (str): The generated text
@@ -892,13 +906,17 @@ class LLMProvider:
                 no_prompt_cache=(one_shot
                                  and takes_prompt_cache_options(config)),
                 request_timeout=request_timeout,
-                explicit_cache=explicit, deadline=deadline)
+                explicit_cache=explicit, deadline=deadline,
+                withdraw_tools=withdraw_tools)
         elif provider == "anthropic":
+            if withdraw_tools and not config.get("withdraws_tools"):
+                raise ValueError(f"{model_id} can't have tools withdrawn")
             return LLMProvider._call_anthropic(
                 api_model, messages, api_keys["anthropic"], max_tokens,
                 tools=tools, output_schema=output_schema,
                 listener=listener, request_timeout=request_timeout,
-                deadline=deadline, effort=effort)
+                deadline=deadline, effort=effort,
+                withdraw_tools=withdraw_tools)
         else:
             raise ValueError(f"Unknown provider: {provider}")
 
@@ -916,7 +934,8 @@ class LLMProvider:
                      no_prompt_cache: bool = False,
                      request_timeout: float = None,
                      explicit_cache: bool = False,
-                     deadline: float = None) -> dict:
+                     deadline: float = None,
+                     withdraw_tools: bool = False) -> dict:
         """
         Call OpenAI via the Responses API (/v1/responses).
 
@@ -984,6 +1003,8 @@ class LLMProvider:
                 }
                 for tool in tools
             ]
+            if withdraw_tools:
+                kwargs["tool_choice"] = "none"
         if output_schema:
             kwargs["text"] = {"format": {
                 "type": "json_schema",
@@ -1275,7 +1296,8 @@ class LLMProvider:
                         listener: StreamListener = None,
                         request_timeout: float = None,
                         deadline: float = None,
-                        effort: str = None) -> dict:
+                        effort: str = None,
+                        withdraw_tools: bool = False) -> dict:
         """
         Call Anthropic API with the given model and messages.
 
@@ -1314,6 +1336,13 @@ class LLMProvider:
         )
         if tools:
             kwargs["tools"] = tools
+        if tools and withdraw_tools:
+            kwargs["messages"] = [*anthropic_messages, {
+                "role": "system", "content": [
+                    {"type": "tool_removal", "tool": {
+                        "type": "tool_reference", "name": tool["name"]}}
+                    for tool in tools]}]
+            kwargs["extra_headers"] = {"anthropic-beta": TOOL_CHANGES_BETA}
         if output_schema:
             kwargs["output_config"] = {
                 "format": {"type": "json_schema", "schema": output_schema}}

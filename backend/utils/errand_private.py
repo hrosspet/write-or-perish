@@ -3,9 +3,13 @@ that know the person, before the note goes out and after the result is back.
 
 Each has the usual context of a reply in that session (the prompt with the
 profile, recent writing and intentions, then the session's entries) and no
-tools at all: it can't search, and it can't write into memory. It goes to the
-person's own chat model, by the rules of a reply (utils/llm_nodes), on the
-training key only when everything in it is licensed for that."""
+tool that it could call: it can't search, and it can't write into memory. A
+reply's tools stand in it all the same, withdrawn at its end, because then it
+begins like the reply's request, byte for byte, and is read from the
+provider's cache. Whatever the model answers, nothing here runs a tool. It
+goes to the person's own chat model, by the rules of a reply
+(utils/llm_nodes), on the training key only when everything in it is licensed
+for that."""
 import logging
 
 from flask import current_app
@@ -52,7 +56,7 @@ def ask(errand, user, last, request_type, may_go_on, beside=None):
     if thread_length_refusal(node, user_id, model_id, user=user) is not None:
         raise NoAnswer("too_long")
     for _ in range(3):
-        messages, licence, used = _context(node, user)
+        messages, licence, used, like = _context(node, user)
         may_go_on()
         if not _changed(used):
             break
@@ -74,7 +78,7 @@ def ask(errand, user, last, request_type, may_go_on, beside=None):
     log_id = log.id
     db.session.commit()
     try:
-        answer = _request(model_id, messages, keys, user_id)
+        answer = _request(model_id, messages, keys, user_id, like, may_go_on)
     except NoAnswer as e:
         if not e.paid:
             errands.settle(None, log_id, None)
@@ -85,7 +89,27 @@ def ask(errand, user, last, request_type, may_go_on, beside=None):
     return answer.get("content") or ""
 
 
-def _request(model_id, messages, keys, user_id):
+def _request(model_id, messages, keys, user_id, like, may_go_on):
+    """*like*: how the reply's request in this session begins (its tools
+    and its cache key). A provider that doesn't take the tools with the word
+    that none may be called gets the same request without any."""
+    cfg = current_app.config["SUPPORTED_MODELS"][model_id]
+    if like["tools"] and (cfg["provider"] == "openai"
+                          or cfg.get("withdraws_tools")):
+        try:
+            return _send(model_id, messages, keys, user_id,
+                         withdraw_tools=True, **like)
+        except _NotTaken:
+            may_go_on()
+            db.session.commit()
+    return _send(model_id, messages, keys, user_id)
+
+
+class _NotTaken(Exception):
+    """The provider turned the form of the request down."""
+
+
+def _send(model_id, messages, keys, user_id, **options):
     from backend import llm_providers as lp
     from backend.utils import soft_limit
     from backend.utils.error_privacy import describe_exception
@@ -93,10 +117,15 @@ def _request(model_id, messages, keys, user_id):
     provider = current_app.config["SUPPORTED_MODELS"][model_id]["provider"]
     try:
         return lp.LLMProvider.get_completion(
-            model_id, messages, keys, user_id=user_id)
+            model_id, messages, keys, user_id=user_id, **options)
     except Exception as e:  # noqa: BLE001 - the page says what happened
         soft_limit.reraise(e)
         code = lp.policy_block_code(e)
+        if (options and code is None and lp.account_failure_kind(e) is None
+                and getattr(e, "status_code", None) == 400):
+            logger.warning("errand: %s doesn't take withdrawn tools: %s",
+                           model_id, describe_exception(e))
+            raise _NotTaken() from None
         if code:
             report_policy_block(user_id, code, model_id, "errand")
             raise NoAnswer("declined", not wr.unpaid(e)) from None
@@ -107,14 +136,19 @@ def _request(model_id, messages, keys, user_id):
 
 
 def _context(node, user):
-    """(messages, licence, {node id: updated_at} of what is in them)."""
+    """(messages, licence, {node id: updated_at} of what is in them, the
+    tools and the cache key of a reply here)."""
     from backend.tasks import llm_completion as lc
     from backend.utils import quotes
     from backend.utils.privacy import shown_as_deleted
     from backend.utils.timefmt import local_stamp
     # Not a reply that is still being written (a spoken yes).
-    chain = [n for n in lc._load_node_chain(node, user.id)
+    whole = lc._load_node_chain(node, user.id)
+    chain = [n for n in whole
              if n.llm_task_status not in ("pending", "processing")]
+    like = {"tools": (lc.gated_voice_tools(current_app.config)
+                      if lc._is_agentic_prompt(whole) else None),
+            "prompt_cache_key": f"loore-t{whole[0].id}"}
     alive = [n for n in chain if not shown_as_deleted(n, user.id)]
     licence = PayloadLicence(determine_api_key_type(chain, logger=logger),
                              logger=logger, label=f"Errand under {node.id}",
@@ -122,7 +156,10 @@ def _context(node, user):
     licence.mark(*chain_inputs(chain))
     prompt = next((n for n in alive if n.has_artifact("prompt")), None)
     zone = user.timezone or "UTC"
-    messages = []
+    # Where the provider's cache is read and written: where the reply marks
+    # its request (llm_completion, #187) and at the end of the session, for
+    # the errand's next request.
+    messages, marks = [], {}
     for n in chain:
         stamp = local_stamp(n.updated_at or n.created_at, zone)
         is_model = n.node_type == "llm" or n.llm_model is not None
@@ -155,13 +192,18 @@ def _context(node, user):
                     text, user.id, for_llm=True)
                 licence.note_external(ids)
             text = quotes.release_quotes(text)
+        marks["prompt" if n is prompt else
+              "model" if is_model else "person"] = len(messages)
         messages.append({"role": "assistant" if is_model else "user",
                          "content": [{"type": "text", "text": text}]})
+    for at in {*marks.values(), len(messages) - 1}:
+        messages[at]["content"][-1]["cache_control"] = {"type": "ephemeral"}
     # As they were read, not as they are by now.
     read = alive + [db.session.get(Node, i)
                     for i in licence.rows.get("node", ())]
     return messages, licence, {
-        n.id: (n.updated_at, n.deleted_at, n.ai_usage) for n in read if n}
+        n.id: (n.updated_at, n.deleted_at, n.ai_usage)
+        for n in read if n}, like
 
 
 def _changed(used):
