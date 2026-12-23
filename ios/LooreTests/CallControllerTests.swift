@@ -16,9 +16,13 @@ final class CallControllerTests: XCTestCase {
         var places: [CallPlace] = [.phone, .speaker]
         var applied: [CallPlace] = []
         var timesAgain = 0
+        var isTaken = false // by another app
         func askForMicrophone() async -> Bool { true }
         func activateForCall() throws {}
-        func reactivateForCall(on place: CallPlace) throws { timesAgain += 1 }
+        func reactivateForCall(on place: CallPlace) throws {
+            timesAgain += 1
+            if isTaken { throw CallFailure() }
+        }
         func deactivateCall() {}
         func apply(_ place: CallPlace) { applied.append(place); self.place = place }
         func currentCallPlace() -> CallPlace { place }
@@ -30,11 +34,27 @@ final class CallControllerTests: XCTestCase {
         var onLost: (() -> Void)?
         var onBack: (() -> Void)?
         var isOn = false
+        var isLost: Bool { !isOn }
         func start(_ mixer: CallMixer) throws { isOn = true }
         func mute(_ on: Bool) {}
         func hold() { isOn = false; onLost?() }
         func goOn() throws { isOn = true; onBack?() }
         func stop(_ then: @escaping @MainActor () -> Void) { isOn = false; then() }
+    }
+
+    /// A microphone that brings nothing, until the test says otherwise.
+    private final class Engine: CallSoundEngine {
+        let notificationObject: AnyObject = NSObject()
+        var isRunning = false
+        var tap: ((AVAudioPCMBuffer) -> Void)?
+        func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
+                   tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+            isRunning = true
+            self.tap = tap
+        }
+        func mute(_ on: Bool) {}
+        func stopTap() { tap = nil }
+        func stop() { isRunning = false }
     }
 
     private final class Stream: CallStream { func cancel() {} }
@@ -98,6 +118,9 @@ final class CallControllerTests: XCTestCase {
         let time: SimulatedTime
         var appCloses = false
         var isOnline = true
+        /// The server thinks about the start of the call until this is resumed.
+        var isSlow = false
+        var goesOn: CheckedContinuation<Void, Never>?
         var sentences = ["I called my sister this morning."]
         var items = 0
         var sent = 0 // frames of sound
@@ -111,6 +134,7 @@ final class CallControllerTests: XCTestCase {
 
         func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer {
             nodes += 100
+            if isSlow { await withCheckedContinuation { goesOn = $0 } }
             return .success(["call_id": .string("call\(nodes)"),
                              "transcription": .object(["value": "secret", "url": "wss://example.invalid"])])
         }
@@ -154,10 +178,26 @@ final class CallControllerTests: XCTestCase {
     private let audio = Audio()
     private var sounds: [Sound] = []
     private var networks: [Network] = []
+    private var isSlow = false
+    private var engines: [Engine]? // with these the call has the phone's own sound
     private lazy var call = CallController(
         audio: audio, api: { makeStubbedClient() }, debugFolder: nil, time: time,
-        makeNetwork: { [unowned self] _ in networks.append(Network(time)); return networks.last! },
-        makeSound: { [unowned self] _ in sounds.append(Sound()); return sounds.last! })
+        makeNetwork: { [unowned self] _ in 
+            networks.append(Network(time))
+            networks.last!.isSlow = isSlow
+            return networks.last!
+        },
+        makeSound: { [unowned self] _ in
+            if engines != nil {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("call-\(UUID().uuidString)")
+                return PhoneCallSound(time: time, recordingLog: RecordingLog(directory: folder), latency: { 0 }, makeEngine: { [unowned self] in
+                    engines!.append(Engine())
+                    return engines!.last!
+                })
+            }
+            sounds.append(Sound())
+            return sounds.last!
+        })
 
     private let headset = CallPlace(kind: .headset, name: "Headphones", uid: "AA-tsco")
     private let onHeadset = AudioRoute(inputs: [.init(type: .bluetoothHFP, name: "Headphones", uid: "AA-tsco")],
@@ -352,6 +392,93 @@ final class CallControllerTests: XCTestCase {
         XCTAssertTrue(call.isHeld)
         XCTAssertEqual(call.phase, .live)
         XCTAssertTrue(call.goOn())
+    }
+
+    /// iOS says that the phone call is over a moment before it gives the sound to anybody.
+    func testTheSoundIsFreeAndNotGivenYet() async throws {
+        try await startCall()
+        call.interruptionBegan()
+        audio.isTaken = true
+        call.interruptionEnded(shouldResume: true)
+        XCTAssertTrue(call.isHeld)
+        time.pass(700)
+        XCTAssertTrue(call.isHeld)
+        audio.isTaken = false
+        time.pass(400)
+        XCTAssertFalse(call.isHeld, "it goes on by itself")
+        XCTAssertTrue(sounds[0].isOn)
+        let tries = audio.timesAgain
+        time.pass(20_000)
+        XCTAssertEqual(audio.timesAgain, tries)
+
+        // It is taken again meanwhile: then nobody tries.
+        call.interruptionBegan()
+        audio.isTaken = true
+        call.interruptionEnded(shouldResume: true)
+        call.interruptionBegan()
+        audio.isTaken = false
+        time.pass(20_000)
+        XCTAssertTrue(call.isHeld)
+        XCTAssertTrue(call.goOn(), "Continue")
+    }
+
+    /// The other app keeps it: some seconds, then only "Continue" and the way back into the app.
+    func testTheSoundIsNotGivenForLong() async throws {
+        try await startCall()
+        call.interruptionBegan()
+        audio.isTaken = true
+        call.interruptionEnded(shouldResume: true)
+        time.pass(60_000)
+        XCTAssertEqual(audio.timesAgain, 10)
+        XCTAssertTrue(call.isHeld)
+        audio.isTaken = false
+        XCTAssertTrue(call.goOn())
+
+        // The call is left while it tries.
+        call.interruptionBegan()
+        audio.isTaken = true
+        call.interruptionEnded(shouldResume: true)
+        call.closed()
+        let tries = audio.timesAgain
+        audio.isTaken = false
+        time.pass(20_000)
+        XCTAssertEqual(audio.timesAgain, tries)
+        XCTAssertFalse(sounds[0].isOn)
+    }
+
+    // MARK: A microphone that brings nothing from the start
+
+    func testTheMicrophoneBringsNothingAndTheServerIsQuick() async throws {
+        engines = []
+        try await startCall()
+        time.pass(2500)
+        XCTAssertEqual(call.picture?.state, .noMicrophone)
+    }
+
+    /// Two seconds without a sound are over before the server has answered.
+    func testTheMicrophoneBringsNothingAndTheServerIsSlow() async throws {
+        engines = []
+        isSlow = true
+        call.appeared(nodeId: nil)
+        call.start()
+        for _ in 0..<500 where networks.last?.goesOn == nil { await Task.yield() }
+        time.pass(3000)
+        XCTAssertEqual(call.phase, .starting)
+        try XCTUnwrap(networks.last?.goesOn).resume()
+        for _ in 0..<500 where call.phase == .starting { await Task.yield() }
+        XCTAssertEqual(call.phase, .live)
+        XCTAssertEqual(call.picture?.state, .noMicrophone)
+        XCTAssertNil(call.picture?.blocked, "nothing to continue: no other app has said that it has the sound")
+        time.pass(10_000)
+        XCTAssertEqual(call.picture?.state, .noMicrophone)
+
+        // It comes after all.
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+        buffer.frameLength = 4800
+        engines?.last?.tap?(buffer)
+        for _ in 0..<500 where call.picture?.state == .noMicrophone { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(call.picture?.state, .listening)
     }
 
     // MARK: Over Loore's voice
