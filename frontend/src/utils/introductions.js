@@ -5,7 +5,7 @@
 // order it is read. OWN holds the few sentences the approved copy did not
 // have: errors, and the short feedback of a button.
 import { errorSentence } from './cohort';
-import { formatLongDate } from './date';
+import { formatLongDate, formatMonthDay } from './date';
 
 export const INTRODUCTIONS_PATH = '/introductions';
 // The page of the person written to. Not a prefix of /introductions.
@@ -142,6 +142,10 @@ export const TEXT = {
   requests: 'Somebody would like to meet you',
   requestsMet: 'You said yes',
   answerBy: (iso) => `You can answer until ${formatLongDate(iso)}.`,
+  // The line on Home, while somebody waits for the answer.
+  waits: (name, iso) => `${name || 'Somebody'} waits for your answer until ${formatMonthDay(iso)}.`,
+  peopleWait: (people) => `${count(people)} people wait for your answer.`,
+  openRequest: 'Open',
   requestLead: 'Somebody asked Loore to introduce the two of you.',
   yes: 'Yes, introduce us',
   no: 'No',

@@ -370,6 +370,32 @@ def for_user(user):
             if side is not None and side["state"] != "no"]
 
 
+def line_on_home(user):
+    """What Home says while somebody waits for *user*'s answer, or None:
+    {"people": 1, "id", "name", "until"}, or with more than one only
+    {"people"}. The name is null while the notice is unread: like the
+    notice, and like the page itself, the line then begins with what they
+    are asked, not with who asks. Nothing for the phone apps, which have no
+    page it could lead to. Only reads."""
+    from backend.utils.client_platform import from_phone_app
+    if from_phone_app():
+        return None
+    rows = _unanswered(user.id).filter(
+        Introduction.reached_at > _now() - timedelta(days=ASK_DAYS)).all()
+    now = matching.Now(rows)
+    waiting = [side for side in (other_side(r, now) for r in rows)
+               if side is not None and side["state"] == "open"]
+    if len(waiting) != 1:
+        return {"people": len(waiting)} if waiting else None
+    side, = waiting
+    unread = UserNotification.query.filter_by(
+        user_id=user.id, type=REQUEST, link=f"{PATH}{side['id']}",
+        status="unread").count()
+    return {"people": 1, "id": side["id"],
+            "name": None if unread else side["person"]["name"],
+            "until": side["asked"]["until"]}
+
+
 def without_answered(user, rows):
     """*rows* of *user*'s without the new ones with somebody who has asked
     them: that person's request is on the page instead. One they said "Not

@@ -147,6 +147,12 @@ def get_introductions():
     return jsonify(jobs.overview(current_user))
 
 
+@introductions_bp.route("/line-on-home", methods=["GET"])
+def line_on_home():
+    """{"line"}: that somebody waits for the user's answer, or null."""
+    return jsonify({"line": requests.line_on_home(current_user)})
+
+
 @introductions_bp.route("/card", methods=["PUT"])
 @_error_answers
 def put_card():

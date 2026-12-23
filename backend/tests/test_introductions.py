@@ -244,8 +244,8 @@ def _write_profile(user):
 # ── The switch and the gate ─────────────────────────────────────────────
 
 def _every_route():
-    return [("GET", ""), ("PUT", "/card"), ("POST", "/search"),
-            ("GET", "/1"), ("PATCH", "/1"), ("POST", "/1/ask"),
+    return [("GET", ""), ("GET", "/line-on-home"), ("PUT", "/card"),
+            ("POST", "/search"), ("GET", "/1"), ("PATCH", "/1"), ("POST", "/1/ask"),
             ("DELETE", "/1/ask"), ("POST", "/1/answer"),
             ("POST", "/1/think"), ("POST", "/1/message/draft"),
             ("PUT", "/1/message"), ("POST", "/1/page"),

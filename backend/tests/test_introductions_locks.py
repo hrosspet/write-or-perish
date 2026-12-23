@@ -206,6 +206,7 @@ def test_a_page_that_is_opened_locks_nothing(locks, two):  # noqa: F811
     locks.all.clear()
     for user in (two.ines, two.daniel, vera.user):
         _send(two.app, user, "GET", API)
+        _send(two.app, user, "GET", f"{API}/line-on-home")
         _send(two.app, user, "GET", "/api/updates")
         _send(two.app, user, "GET", "/api/intentions")
     _send(two.app, two.ines, "GET", two.url)
