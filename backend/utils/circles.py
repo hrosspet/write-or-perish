@@ -880,22 +880,60 @@ def reply_reads_only_thread(llm_node) -> bool:
     return reads_only_thread(db.session.get(Node, llm_node.audience_root_id))
 
 
+def part_of_thread(node_id, entry_id):
+    """The ids from *node_id* upward that are below the shared entry
+    *entry_id*, or below the node of the discussion leading up to it where
+    the branch of *node_id* begins. The entry itself is not among them.
+    None when the two are not in one thread."""
+    from backend.utils.thread_tree import ancestor_chain
+    path = {r.id for r in ancestor_chain(entry_id, Node.id, Node.parent_id)}
+    below = []
+    for r in ancestor_chain(node_id, Node.id, Node.parent_id):
+        if r.id in path:
+            return frozenset(below)
+        below.append(r.id)
+    return None
+
+
 def thread_only_chain(chain, entry_id):
     """The nodes of *chain* (root first) a reply that reads only the
     thread of the shared entry *entry_id* is written from: the entry and
     what is below it, and above it what was shared with it or is public.
     No prompt node of any kind, whoever put it there and whatever it says
     (Node.is_system_prompt): prompts name documents to fill in and turn
-    tools on. [] when the entry is not in *chain*: with nothing to go by,
+    tools on. [] when the node answered is below the entry and the entry
+    is not in *chain*, or it is in another thread: with nothing to go by,
     nothing is read."""
-    at = next((i for i, n in enumerate(chain) if n.id == entry_id), None)
-    if at is None:
+    below = part_of_thread(chain[-1].id, entry_id) if chain else None
+    if below is None:
         return []
-    above = [n for n in chain[:at]
-             if n.privacy_level == PrivacyLevel.PUBLIC.value
-             or (n.privacy_level == CIRCLES
-                 and n.audience_root_id == entry_id)]
-    return [n for n in above + list(chain[at:]) if not n.is_system_prompt]
+    kept = [n for n in chain if n.id in below or n.id == entry_id
+            or n.privacy_level == PrivacyLevel.PUBLIC.value
+            or (n.privacy_level == CIRCLES
+                and n.audience_root_id == entry_id)]
+    return [n for n in kept if not n.is_system_prompt]
+
+
+def taken_back_above(chain, entry_id, user_id):
+    """The ids of the nodes of *chain* (thread_only_chain) that hang, in
+    the thread below the shared entry, under an entry *user_id* may not
+    read: its writer took it back. The request says so in its place, never
+    what it was."""
+    from backend.utils.privacy import can_user_see_node_or_placeholder
+    if not chain:
+        return frozenset()
+    below = part_of_thread(chain[-1].id, entry_id) or frozenset()
+    there, out = {n.id for n in chain}, set()
+    for n in chain:
+        above = n.parent if n.id in below else None
+        while (above is not None and above.id in below
+               and above.id not in there):
+            if not (above.is_system_prompt
+                    or can_user_see_node_or_placeholder(above, user_id)):
+                out.add(n.id)
+                break
+            above = above.parent
+    return frozenset(out)
 
 
 # ── What an AI reply was written with ───────────────────────────────────
@@ -983,6 +1021,19 @@ def _not_read_by_all(node_ids, entry_id, user_id):
     return own, others
 
 
+def _all_in_thread(node_ids, entry_id):
+    """Every one of *node_ids* stands in the thread of the shared entry
+    *entry_id*: shared with it, or public in the discussion above it."""
+    from backend.utils.thread_tree import ancestor_chain
+    if entry_id is None:
+        return False
+    path = {r.id for r in ancestor_chain(entry_id, Node.id, Node.parent_id)}
+    rows = db.session.query(Node.id, Node.audience_root_id).filter(
+        Node.id.in_(node_ids)).all()
+    return len(rows) == len(set(node_ids)) and all(
+        r.audience_root_id == entry_id or r.id in path for r in rows)
+
+
 def written_with_line(node):
     """One sentence for the owner of the AI reply *node*, shown where they
     share it: what Loore wrote it with that the people they share it with
@@ -994,11 +1045,12 @@ def written_with_line(node):
     record = written_with(node)
     if record is None or record.get("nodes") is None:
         return WRITTEN_WITH_UNKNOWN
-    if record.get("thread_only"):
-        return WRITTEN_WITH_THREAD
     owner_id = node.human_owner_id or node.user_id
     own, others = _not_read_by_all(
         record["nodes"], node.audience_root_id, owner_id)
+    if (record.get("thread_only") and not own and not others
+            and _all_in_thread(record["nodes"], node.audience_root_id)):
+        return WRITTEN_WITH_THREAD
     yours = list(dict.fromkeys(
         _SHORT_NAMES.get(n, n) for n in record.get("own") or ()))
     number = "one" if own == 1 else str(own)

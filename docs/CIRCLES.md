@@ -28,7 +28,7 @@ So an answer can hold something private **of the person who asks**, never of som
 
 ### "Loore wrote this with …"
 
-`node.written_with` (JSON, written when the request is made, from what the request really held; no text, no ids): which documents of the asker, how many of their private nodes, whether tools were used, whether something was in view that not everybody in the thread can read. `circles.written_with_line` makes one sentence of it, `GET /nodes/<id>/audience` gives it to the owner of the reply, and the share step shows it once somebody else is to read the reply. A reply without a record says that there is none. It is emptied with the reply's text.
+`node.written_with` (JSON, written when the request is made, from what the request really held): the kinds of the asker's documents that were filled in, the ids of the nodes whose text it held (quoted ones included), the reading tools the model used, and whether it was asked for in a thread Loore reads alone. No text. `circles.written_with_line` makes one sentence of it, counted against who can read those nodes now: the asker's private ones, and others that not everybody in the thread can read. "From this thread only" is said when every node it held is in the thread and everybody there can read it. `GET /nodes/<id>/audience` gives it to the owner of the reply, and the share step shows it once somebody else is to read the reply. A reply without a record says that there is none. It is emptied with the reply's text.
 
 ### "Loore reads only this thread"
 
@@ -37,6 +37,7 @@ So an answer can hold something private **of the person who asks**, never of som
 - holds the shared entry and the way down to the asked node; what was shared with it above; nothing else;
 - fills no placeholder and sends no prompt node, whoever wrote it; offers no tools and runs none a model calls anyway;
 - shows a quote only when everybody in the thread can read the quoted entry;
+- holds what the asker can read of the thread now: a reply in between that its writer took back is left out, the entries above it stay, and the model is told that something was there (`TAKEN_BACK_NOTICE`), not what;
 - tells the model that it was given nothing else, so that it says what is missing instead of guessing.
 
 The setting is read when the reply is asked for and again when it is made; the stricter one counts. Glean is refused there: it needs the profile.
@@ -54,7 +55,7 @@ Text of other people in a shared thread never goes out on the training key, what
 - **One shared entry with two named readers**, not a circle: a circle has an owner, who could add a third person. The entry belongs to the account `loore-introductions`, which nobody can sign in to, find or hide. Both have the same rights: write, ask Loore, leave. Neither can edit it, add anybody, or make anything in it public.
 - **Its text** holds both texts, each under the name of the person who read it before. The page where they say yes has to say that.
 - **"Loore reads only this thread" is on, for good**, whatever prompt or session somebody starts there. If the account of either is at AI usage None, no AI reads the thread, and the sentence doesn't say whose setting it is.
-- **Home has one line** when the other person wrote ("@ben wrote to you." and "Open"), until a page that shows it was opened, on any device. One line however many entries and threads there are, the newest; no number, no mail, no push. A changed text is no news; an answer of Loore's is, once it is shared. Each of the two can turn it off for the thread in its banner; the other isn't told. `GET /api/circles/line-on-home`, `PUT /api/circles/threads/<entry id>/tells`; `NodeReader.seen_ids` holds what somebody has had on the screen, `no_line` the switch. An ordinary shared entry has no such line.
+- **Home has one line** when the other person wrote ("@ben wrote to you." and "Open"), until the thread's page showed it, on any device. That page says which entries it has on the screen (`POST /api/circles/threads/<entry id>/shown`); a form that reads an entry says nothing. One line however many entries and threads there are, the newest; no number, no mail, no push. A changed text is no news; an answer of Loore's is, once it is shared. Each of the two can turn it off for the thread in its banner; the other isn't told. `GET /api/circles/line-on-home`, `PUT /api/circles/threads/<entry id>/tells`; `NodeReader.seen_ids` holds what somebody has had on the screen, `no_line` the switch. An ordinary shared entry has no such line.
 - **Leaving** tells nobody. The other's banner says "Only you read it now." When the second has left, the entry is deleted. That the two have met stays (`ThreadOfTwo`, then without the entry's id), so that Loore doesn't introduce them to each other again.
 - **Deleting an account** closes the thread for the other the same day, opens it again if the account comes back, and wipes the entry with the purge, also when that person had left before (`ThreadOfTwo` keeps the two ids for this). The other's own replies stay theirs. "Delete all my content" doesn't touch the entry: it is not that person's writing.
 - **Called again** for the same two while both still read it: the open thread is returned.
@@ -62,7 +63,7 @@ Text of other people in a shared thread never goes out on the training key, what
 
 ## Tests
 
-`test_circles*.py`; for this file `test_circles_only_thread.py` (what each request holds, for the author, a reader and two strangers, with every kind of prompt), `test_circles_thread_of_two.py`, `test_circles_line_on_home.py`, `test_circles_deletion.py`; web `NodeForm.onlyThisThread.test.js`, `SharedWithYouPage.byLoore.test.js`, `HomeThreadLine.test.js`, `utils/circles.test.js`.
+`test_circles*.py`; for this file `test_circles_only_thread.py` (what each request holds, for the author, a reader and two strangers, with every kind of prompt), `test_circles_thread_of_two.py`, `test_circles_line_on_home.py`, `test_circles_deletion.py`; web `NodeForm.onlyThisThread.test.js`, `NodeDetail.circles.test.js`, `SharedWithYouPage.byLoore.test.js`, `HomeThreadLine.test.js`, `utils/circles.test.js`.
 
 ## Not built
 

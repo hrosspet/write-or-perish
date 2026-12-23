@@ -2171,8 +2171,7 @@ def get_node(node_id):
     # for their approval (utils/tool_approvals, Peter 2026-11-12): one
     # indexed query over the nodes already in hand.
     from backend.utils.tool_approvals import pending_for_user
-    shown_ids = [n.id for n in render_set]
-    pending = pending_for_user(current_user.id, shown_ids)
+    pending = pending_for_user(current_user.id, [n.id for n in render_set])
     if pending:
         node_data["pending_approvals"] = pending
     # A long entry is saved as a chain of parts, and its reply goes under
@@ -2187,10 +2186,6 @@ def get_node(node_id):
     if focal.get("read_reply"):
         from backend.utils.ca_feed import mark_read_reply_opened
         mark_read_reply_opened(node, current_user.id)
-    # In a thread of two: Home has no line about what this page shows. It
-    # commits too.
-    from backend.utils.thread_of_two import mark_opened
-    mark_opened(node, current_user.id, shown_ids)
     return jsonify(node_data), 200
 
 # Resolve {quote:ID} placeholders in a node's content for frontend rendering.
@@ -2276,13 +2271,15 @@ def resolve_node_quotes(node_id):
 NODE_TITLES_MAX_IDS = 50
 
 
-def node_link_title(node):
-    """The text a link to *node* should show: the user-given thread name
-    when the node is a named thread's root, else the first line of its
-    content stripped of markdown markers (the same rule the Log card and
-    the public article page use)."""
+def node_link_title(node, viewer_id=None):
+    """The text a link to *node* should show *viewer_id*: the name they
+    gave the thread for their Log, when the node is its root and theirs;
+    else the first line of its content stripped of markdown markers (the
+    same rule the Log card and the public article page use), as anybody
+    else sees the thread."""
     from backend.utils.public_html import split_title
-    thread = getattr(node, "thread", None)
+    thread = (getattr(node, "thread", None)
+              if is_node_owner(node, viewer_id) else None)
     if thread is not None:
         name = (thread.get_name() or "").strip()
         if name:
@@ -2328,7 +2325,8 @@ def get_node_titles():
     threads = {
         t.root_node_id: t
         for t in Thread.query.filter(
-            Thread.root_node_id.in_([n.id for n in visible])
+            Thread.root_node_id.in_([
+                n.id for n in visible if is_node_owner(n, current_user.id)])
         ).all()
     } if visible else {}
     prefetch_deks(
@@ -2344,7 +2342,8 @@ def get_node_titles():
         if node is None or node not in visible:
             titles[str(i)] = None
             continue
-        titles[str(i)] = {"id": i, "title": node_link_title(node)}
+        titles[str(i)] = {"id": i, "title": node_link_title(
+            node, current_user.id)}
     return jsonify({"titles": titles}), 200
 
 

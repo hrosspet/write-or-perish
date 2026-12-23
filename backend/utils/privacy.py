@@ -715,7 +715,8 @@ def can_user_see_node_or_placeholder(node, user_id,
             or can_user_view_tombstone(node, user_id, as_ai=as_ai))
 
 
-def reply_context_nodes(parent_node, user_id, in_shared_thread=False):
+def reply_context_nodes(parent_node, user_id, in_shared_thread=False,
+                        go_past=frozenset()):
     """The nodes an AI reply under *parent_node* for *user_id* is built
     from, root first, before the ones whose ai_usage keeps AI out are
     taken away: up from *parent_node* while *user_id* can see the node or
@@ -732,7 +733,9 @@ def reply_context_nodes(parent_node, user_id, in_shared_thread=False):
     under it in the chain (Text mode continued inside a public thread,
     utils/public_threads.passes_through). It is left out, never read,
     and the walk goes on above it, each node there checked by the same
-    rule (as_ai included).
+    rule (as_ai included). *go_past*: ids where the walk goes on the same
+    way, whoever wrote them: the entries of a thread Loore reads alone, up
+    to its shared entry (circles.part_of_thread).
 
     The one walk for the completion task (llm_completion._load_node_chain)
     and for the agreement before an AI reply in a shared thread
@@ -748,7 +751,8 @@ def reply_context_nodes(parent_node, user_id, in_shared_thread=False):
     while current:
         if not can_user_see_node_or_placeholder(
                 current, user_id, as_ai=as_ai):
-            if visible and passes_through(current, visible[0]):
+            if visible and (current.id in go_past
+                            or passes_through(current, visible[0])):
                 current = current.parent
                 continue
             break

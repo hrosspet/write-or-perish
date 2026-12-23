@@ -37,6 +37,7 @@ import GleanSourceGroup from "./GleanSourceGroup";
 import ToolActionsTaken from "./ToolActionsTaken";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
+import useThreadShown from "../hooks/useThreadShown";
 import {
   ReadWindowLine, ReadReplyTail, ReadCancelledLine, NewsWindowLine, WorldRisksWindowLine,
 } from "./ReadReply";
@@ -446,6 +447,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       document.title = 'Loore';
     };
   }, [id, showApprovals]);
+
+  // In a thread of two Home has no line about what stands on this page.
+  useThreadShown(node);
 
   // Keep the tab title with the content: a pending reply loads as its
   // placeholder text and is patched in place when the batch lands, so

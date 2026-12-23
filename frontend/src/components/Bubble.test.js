@@ -39,6 +39,22 @@ test('the lines under the title are plain: no marks of headings, quotes and bold
   expect(screen.getByText(/^Part\s+Words$/)).toBeInTheDocument();
 });
 
+test('code under the title stays as it is written', () => {
+  const same = (text) => expect(withoutMarks(text)).toBe(text);
+  same('```sh\n# install it\nnpm i\n```');
+  same('Do this:\n\n```\n# cut off\n> by the **end** of');
+  same('~~~\n**a**\n~~~');
+  same('Call `f(*a, **kw)` and `**x**`');
+  same('Cut off in `f(*a, **kw');
+  same('    # four spaces are code');
+  same('> ```\n> # in a quote\n> ```');
+  // Around it the marks go as before.
+  expect(withoutMarks('## Part\n```\n# a\n```\n## Next **one**, `**b**` **c**'))
+    .toBe('Part\n```\n# a\n```\nNext one, `**b**` c');
+  expect(withoutMarks('**run `npm i` first**')).toBe('run `npm i` first');
+  expect(withoutMarks('A lone ` and\n## a part')).toBe('A lone ` and\na part');
+});
+
 test('without a thread name the first line is the title', () => {
   render(<Bubble node={card()} />);
   expect(screen.getByText('2026-09-05 12:12:01 Voice note')).toBeInTheDocument();

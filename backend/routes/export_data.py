@@ -3073,7 +3073,10 @@ def _pinning_entries(user_id, roots):
         entries.extend(Node.query.options(
             selectinload(Node.context_artifacts)).filter(
             Node.id.in_(pinning[start:start + IDS_PER_QUERY])))
-    return [n for n in entries if can_user_access_node(n, user_id)]
+    # As every query that reads writing as a whole: what other people wrote
+    # in a thread shared with the user is theirs, their prompts too.
+    return [n for n in entries if can_user_access_node(
+        n, user_id, as_ai=True, corpus=True)]
 
 
 def _render_order(roots, user_id):
