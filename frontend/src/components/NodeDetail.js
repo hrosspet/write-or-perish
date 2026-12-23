@@ -14,7 +14,7 @@ import { useLlmTextStream } from "../hooks/useSSE";
 import { peekPrefetchedNode, takePrefetchedNode } from "../hooks/useNodePrefetch";
 import api from "../api";
 import {
-  AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff,
+  AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff, saysPublic,
   isSharedPrivacy, onlyYouSeeReply,
 } from "../utils/sharedThread";
 import {
@@ -93,7 +93,7 @@ function findInSubtree(node, targetId) {
 // instructions for a session, for somebody without craft mode).
 // `changedPages(node)`: what Loore changed in a reply, under its card.
 function RenderChildTree({
-  nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, asLine, changedPages,
+  nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, ownPublic, asLine, changedPages,
 }) {
   return (
     <div>
@@ -114,6 +114,7 @@ function RenderChildTree({
                   leftAlign={true}
                   actions={buildActions ? buildActions(child) : null}
                   privateNote={!!privateNoteFor && privateNoteFor(child, parentPrivacy)}
+                  ownPublic={!!ownPublic && ownPublic(child)}
                 />
               )}
               {changedPages && changedPages(child)}
@@ -124,6 +125,7 @@ function RenderChildTree({
                   buildActions={buildActions}
                   parentPrivacy={child.privacy_level}
                   privateNoteFor={privateNoteFor}
+                  ownPublic={ownPublic}
                   asLine={asLine}
                   changedPages={changedPages}
                 />
@@ -869,6 +871,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const privateNoteFor = (n, parentPrivacy) => onlyYouSeeReply(
     n, parentPrivacy, ownedByMe(n));
 
+  const ownPublic = (n) => saysPublic(n, ownedByMe(n), craftMode);
+
   const isOwner = node.user && currentUser && (
     node.user.id === currentUser.id ||
     (node.node_type === "llm" && node.parent_user_id === currentUser.id)
@@ -1384,6 +1388,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             leftAlign={true}
             actions={buildActions(ancestor)}
             privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
+            ownPublic={ownPublic(ancestor)}
           />
           {changedPages(ancestor)}
         </React.Fragment>
@@ -2130,6 +2135,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           byLoore={!!node.by_loore}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
+          ownPublic={saysPublic(node, isOwner, craftMode)}
         >
           <button
             onClick={canPin ? handlePin : undefined}
@@ -2280,6 +2286,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           nodes={node.children}
           parentPrivacy={node.privacy_level}
           privateNoteFor={privateNoteFor}
+          ownPublic={ownPublic}
           onBubbleClick={handleBubbleClick}
           buildActions={buildActions}
           asLine={instructionsAsLine}
