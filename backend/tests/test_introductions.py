@@ -448,6 +448,15 @@ def test_a_search_from_start_to_end(app, model, queued):
         (ann.id, "introduction_search")}
 
 
+def test_an_intentions_name_does_not_run_into_its_text():
+    said = pipeline.quoted("Lose the six kilos\n\nThe same six as in 2022.")
+    assert said == '"Lose the six kilos. The same six as in 2022."'
+    assert pipeline.quoted("What now?\n\nI don't know") == (
+        "\"What now? I don't know\"")
+    # Still one line, whatever is in it.
+    assert "\n" not in pipeline.quoted("a\n\nb\nc\u2028d")
+
+
 def test_only_published_intentions_leave(app, model, queued):
     """Not the profile, not the list of intentions, not a published text
     that AI may not read; and of the others no name and no handle."""

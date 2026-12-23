@@ -156,11 +156,18 @@ def _message(system, user):
 
 # ── The texts ───────────────────────────────────────────────────────────
 
+# The end of a paragraph without a mark of its own: a published intention
+# starts with its name on a line, "Lose the six kilos".
+_OPEN_END = re.compile(r"(?<=[^\s.,:;!?…])\s*\n\s*\n\s*")
+
+
 def quoted(text, most=MAX_INTENTION_CHARS):
     """What somebody wrote, as one JSON string on one line: nothing in it
-    can end the quotation or look like a part of the request."""
-    return json.dumps(" ".join(str(text or "").split())[:most],
-                      ensure_ascii=False)
+    can end the quotation or look like a part of the request. A paragraph
+    that ends without a mark gets a full stop, or its last sentence would
+    run into the next one."""
+    whole = _OPEN_END.sub(". ", str(text or "").strip())
+    return json.dumps(" ".join(whole.split())[:most], ensure_ascii=False)
 
 
 # An address, a link or a handle. A model has none to give: one that is in
