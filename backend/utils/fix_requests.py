@@ -11,8 +11,12 @@ import logging
 import secrets
 import time
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
+import requests
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
+from urllib3.exceptions import ProtocolError
 
 from backend.extensions import db
 from backend.models import (
@@ -41,13 +45,20 @@ PUBLIC_SENTENCES = {
 MAX_ANSWER_CHARS = 20_000
 MAX_WORDS_CHARS = 1_200        # how much of the entry the page quotes
 COPIES_A_DAY = 10              # per person
+COPY_DAYS = 2                  # how long the service keeps one
+# How long the service of the copies may take to answer that it makes one.
+# Until then a copy it doesn't know is not a copy that is gone.
+ASKING_SECONDS = 60
 OLD_COPY_WAIT_SECONDS = 20     # for the erased copy to make room
+PENDING_MINUTES = 10           # after that a sentence's job is lost
 # An older issue is looked for in the person's replies from this long
 # before it was filed.
 OLD_PROPOSAL_DAYS = 7
 
-# Notification types; the web shows each of them once.
-READY, LIVE, DECLINED = "fix_ready_to_try", "fix_live", "fix_declined"
+# Notification types; the web shows each of them once. IN_APP: done, and
+# in the next version of the iPhone app.
+READY, LIVE, IN_APP, DECLINED = (
+    "fix_ready_to_try", "fix_live", "fix_in_next_app", "fix_declined")
 
 OPEN_STATES = ("heard", "building", "ready", "accepted")
 # "building" too: after "not yet" a person can add to it, or see that it
@@ -75,6 +86,7 @@ def _now():
 
 def set_state(row, state, reason=None):
     row.state, row.state_at, row.reason = state, _now(), reason
+    row.on_github = None
 
 
 # ── Asking ──────────────────────────────────────────────────────────────
@@ -123,23 +135,26 @@ def tie_old(user):
         Node.tool_calls_meta_stored.like('%"propose_github_issue"%'),
     ).order_by(Node.id).all()
     by_number = {r.filed_issue_number: r for r in waiting}
-    tied = 0
+    tied = []
     for node in nodes:
         for number in _filed_numbers(node):
             row = by_number.get(number)
-            if row is not None and row.user_id is None:
-                row.user_id, row.node_id = user.id, node.id
-                tied += 1
-                if row.state == "released":
-                    # Told already, when the issue was closed.
-                    row.state = "live"
+            # Conditional: another request of the same visit may do it too.
+            if row is None or not FixRequest.query.filter_by(
+                    id=row.id, user_id=None).update(
+                    {"user_id": user.id, "node_id": node.id},
+                    synchronize_session=False):
+                continue
+            tied.append(row)
+            if row.state == "released":
+                # Told already, when the issue was closed.
+                row.state = "live"
     db.session.commit()
     _looked.add(key)
-    if tied:
-        for row in waiting:
-            if row.user_id == user.id and row.state == "ready":
-                tell_ready(row)
-    return tied
+    for row in tied:
+        if row.state == "ready":
+            tell_ready(row)
+    return len(tied)
 
 
 def has_requests(user):
@@ -191,6 +206,13 @@ def tell_declined(row):
     _tell(row, DECLINED, row.title, row.reason)
 
 
+def tell_live(row):
+    if row.platform == "ios":
+        _tell(row, IN_APP, row.title, IOS_HAS_IT)
+    else:
+        _tell(row, LIVE, row.title)
+
+
 def settle_live(user):
     """Requests whose issue was closed as done become "live" once this
     process is younger than that: a merge deploys, and until the new
@@ -199,12 +221,17 @@ def settle_live(user):
         FixRequest.user_id == user.id, FixRequest.state == "released",
         FixRequest.state_at < STARTED_AT).all()
     for row in rows:
-        set_state(row, "live")
-        _tell(row, LIVE, row.title, IOS_LIVE if row.platform == "ios"
-              else None)
+        # Two requests of one page load both come here: one of them changes
+        # the row, and that one tells.
+        if FixRequest.query.filter_by(id=row.id, state="released").update(
+                {"state": "live", "state_at": _now()},
+                synchronize_session=False):
+            tell_live(row)
+        else:
+            db.session.commit()
 
 
-IOS_LIVE = "The next version of the iPhone app has it."
+IOS_HAS_IT = "The next version of the iPhone app has it."
 
 
 def visit(user):
@@ -223,12 +250,21 @@ def visit(user):
 
 def for_client(notification, client):
     """*notification*'s (body, link) for the app that asks. The page and
-    the copies are the web's: an app without them gets no link and a
-    sentence that says where."""
-    if notification.type != READY or client == "web":
+    the copies are the web's: any other app shows the title and the body
+    only, so the body says what happened, and there is no link."""
+    if client == "web" or notification.type not in (
+            READY, LIVE, IN_APP, DECLINED):
         return notification.body, notification.link
-    return ("You can try it in a browser: open Loore there, then the menu, "
-            "then What you asked for."), None
+    site = urlsplit(current_app.config.get("FRONTEND_URL") or "").netloc
+    return {
+        READY: "What you asked for is ready to try. You can try it in a "
+               f"browser on {site or 'loore.org'}: open the menu there, "
+               "then What you asked for.",
+        LIVE: "What you asked for is live in Loore now.",
+        IN_APP: f"What you asked for is done. {IOS_HAS_IT}",
+        DECLINED: "What you asked for is not being built. "
+                  + (notification.body or ""),
+    }[notification.type].strip(), None
 
 
 # ── What happens on GitHub ──────────────────────────────────────────────
@@ -241,13 +277,20 @@ def issue_closed(number, state_reason, labels):
     rows = FixRequest.query.filter(
         FixRequest.issue_number == number,
         FixRequest.state.notin_(("live", "declined"))).all()
+    if state_reason in ("completed", "duplicate"):
+        # GitHub can say it a second time.
+        rows = [r for r in rows if r.state != "released"]
+    # A copy is the web app: what could be tried in one arrives there.
+    in_app = ("ios" in labels and "web" not in labels
+              and newest_offered(number) is None)
     for row in rows:
         if state_reason == "completed":
-            if "ios" in labels and "web" not in labels:
-                row.platform = "ios"
+            row.platform = "ios" if in_app else "web"
             set_state(row, "released")
+            unsay(row)
         elif state_reason == "duplicate":
-            continue    # `same-as` moves it to the issue it repeats
+            # `list` shows it; `same-as` moves it to the issue it repeats.
+            row.on_github = "duplicate"
         else:
             set_state(row, "declined", row.reason)
     db.session.commit()
@@ -262,9 +305,23 @@ def issue_closed(number, state_reason, labels):
 def issue_reopened(number):
     if not enabled():
         return
-    for row in FixRequest.query.filter_by(issue_number=number).filter(
-            FixRequest.state.in_(("released", "live", "declined"))):
-        set_state(row, "building")
+    for row in FixRequest.query.filter_by(issue_number=number).all():
+        row.on_github = None
+        if row.state in ("released", "live", "declined"):
+            set_state(row, "building")
+            unsay(row)
+    db.session.commit()
+
+
+def issue_left(number, how):
+    """Issue *number* is no longer in the repository: 'deleted' or
+    'moved'. What becomes of the request is the builder's to say."""
+    if not enabled():
+        return
+    for row in FixRequest.query.filter(
+            FixRequest.issue_number == number,
+            FixRequest.state.notin_(("live", "declined"))):
+        row.on_github = how
     db.session.commit()
 
 
@@ -277,6 +334,14 @@ def current_version(row):
         FixVersion.state == "offered",
     ).order_by(FixVersion.number.desc()).first()
     return version
+
+
+def newest_offered(issue_number):
+    """The version people were last told of, withdrawn since or not."""
+    return FixVersion.query.filter(
+        FixVersion.issue_number == issue_number,
+        FixVersion.offered_at.isnot(None),
+    ).order_by(FixVersion.number.desc()).first()
 
 
 def alarms_of(version):
@@ -317,6 +382,13 @@ def announce(version):
 
 # ── Answering ───────────────────────────────────────────────────────────
 
+def tried(row, version):
+    """Whether the person was in a copy of *version*."""
+    return db.session.query(FixCopy.id).filter(
+        FixCopy.request_id == row.id, FixCopy.version_id == version.id,
+        FixCopy.entered_at.isnot(None)).first() is not None
+
+
 def answer(row, version_id, verdict, text):
     """The person's word on a version. Commits, and queues the fixed
     sentence for GitHub."""
@@ -327,6 +399,9 @@ def answer(row, version_id, verdict, text):
     if version.id != version_id:
         raise Refused("There is a newer version than the one you tried. "
                       "Open it from What you asked for.", code="newer")
+    if not tried(row, version):
+        raise Refused("Open your copy first, then say whether it works.",
+                      code="not_tried")
     if verdict not in (WORKS, NOT_YET):
         raise Refused("Say whether it works.", 400, "answer")
     text = (text or "").strip()
@@ -335,10 +410,11 @@ def answer(row, version_id, verdict, text):
     if len(text) > MAX_ANSWER_CHARS:
         raise Refused(f"This is longer than {MAX_ANSWER_CHARS:,} "
                       "characters. Shorten it, please.", 400, "too_long")
-    # The same word about the same version, said again with more to it, is
-    # not written on GitHub again.
-    again = any(a.version_id == version.id and a.answer == verdict
-                for a in row.answers)
+    # The same word as just before, with more to it, is not written on
+    # GitHub again. Another word is: the last one there is their last.
+    before = max((a for a in row.answers if a.version_id == version.id),
+                 key=lambda a: a.id, default=None)
+    again = before is not None and before.answer == verdict
     said = FixAnswer(user_id=row.user_id, request_id=row.id,
                      version_id=version.id, answer=verdict,
                      public_state="none" if row.shows_name or again
@@ -346,6 +422,7 @@ def answer(row, version_id, verdict, text):
     said.set_content(text)
     db.session.add(said)
     set_state(row, "accepted" if verdict == WORKS else "building")
+    unsay(row)
     db.session.commit()
     if said.public_state == "pending":
         try:
@@ -356,17 +433,47 @@ def answer(row, version_id, verdict, text):
     return said
 
 
+def _overtaken(said):
+    """The person has said something else since: written now, this sentence
+    would stand there as their last word."""
+    return any(a.id > said.id and (a.answer != said.answer
+                                   or a.version_id != said.version_id)
+               for a in said.request.answers)
+
+
+def _not_written(e):
+    """Whether GitHub certainly doesn't have the comment after *e*. After a
+    timeout or a fault of its own it may."""
+    from backend.utils.github import GitHubAPIError
+    if isinstance(e, requests.ConnectTimeout):
+        return True
+    if isinstance(e, requests.ConnectionError):
+        return not isinstance(e.args[0] if e.args else None, ProtocolError)
+    if isinstance(e, GitHubAPIError):
+        return e.status_code < 500
+    return not isinstance(e, requests.RequestException)
+
+
 def post_sentence(answer_id):
-    """Write the fixed sentence of one answer on GitHub, once."""
+    """Write the fixed sentence of one answer on GitHub, once: the process
+    that turns the row to "posting" writes it, no other."""
     from backend.utils.github import comment
     said = db.session.get(FixAnswer, answer_id)
-    if said is None or said.public_state not in ("pending", "failed"):
+    if said is None:
+        return None
+    mine = FixAnswer.query.filter(
+        FixAnswer.id == answer_id,
+        FixAnswer.public_state.in_(("pending", "failed"))).update(
+        {"public_state": "none" if _overtaken(said) else "posting"},
+        synchronize_session=False)
+    db.session.commit()
+    if not mine or said.public_state == "none":
         return None
     number = said.version.pull_number or said.request.issue_number
     try:
         comment(number, PUBLIC_SENTENCES[said.answer])
     except Exception as e:  # noqa: BLE001 - shown by `answers`
-        said.public_state = "failed"
+        said.public_state = "failed" if _not_written(e) else "unclear"
         db.session.commit()
         logger.warning("The sentence of answer %s is not on GitHub: %s",
                        answer_id, type(e).__name__)
@@ -376,10 +483,18 @@ def post_sentence(answer_id):
     return True
 
 
+def post_missing():
+    """Try the sentences again that GitHub refused, and those whose job
+    never ran. One whose fate is unclear is left: it may be there."""
+    long_ago = _now() - timedelta(minutes=PENDING_MINUTES)
+    for (answer_id,) in db.session.query(FixAnswer.id).filter(db.or_(
+            FixAnswer.public_state == "failed",
+            db.and_(FixAnswer.public_state == "pending",
+                    FixAnswer.created_at < long_ago))).all():
+        post_sentence(answer_id)
+
+
 # ── Copies ──────────────────────────────────────────────────────────────
-
-LIVE_COPY = ("making", "ready", "erasing")
-
 
 def copy_of(user_id, request_id=None):
     q = FixCopy.query.filter(FixCopy.user_id == user_id,
@@ -408,15 +523,29 @@ def _take(copy, said):
     return said
 
 
+def ends_at(copy):
+    """When *copy* ends by itself, at the latest."""
+    return copy.until or copy.created_at + timedelta(days=COPY_DAYS)
+
+
+def _asking(copy):
+    """The service is being asked to make *copy* at this moment, by another
+    request: that it doesn't know the copy says nothing yet."""
+    return (copy.state == "asking" and copy.created_at
+            > _now() - timedelta(seconds=ASKING_SECONDS))
+
+
 def look(copy):
     """The service's word on *copy*, kept in its row. A copy it does not
     know is gone. Raises CopiesError when it does not answer."""
     try:
         return _take(copy, fix_copies.status(copy.service_id))
     except CopiesError as e:
-        if e.code in ("unknown", "gone"):
-            return _take(copy, {"state": "gone", "reason": "lost"})
-        raise
+        if e.code not in ("unknown", "gone"):
+            raise
+        if _asking(copy):
+            return {}
+        return _take(copy, {"state": "gone", "reason": "lost"})
 
 
 def _account_now(user):
@@ -450,13 +579,31 @@ def settle_copy(user):
     if why is None:
         return None
     if copy.erased_because is None:
-        # Kept before the service is asked: no way in from here on, whether
-        # it answers or not.
-        copy.erased_because = why
-        db.session.commit()
-        logger.info("Copy %s erased: %s", copy.id, why)
-    erase_surely(copy)
+        end_copy(copy, why)
+    else:
+        erase(copy)     # the background job asks too
     return why
+
+
+def end_copy(copy, why):
+    """Erase *copy*, for good, because of *why*. Kept before the service is
+    asked: no way in from here on, whether it answers or not. True when it
+    answered."""
+    copy.erased_because = copy.erased_because or why
+    db.session.commit()
+    logger.info("Copy %s erased: %s", copy.id, why)
+    return erase_surely(copy)
+
+
+def erase_now(copy):
+    """The person erases their copy: (nothing is left, the service
+    answered). Without an answer it goes on in the background."""
+    if not end_copy(copy, "person"):
+        return False, False
+    try:
+        return wait_until_gone(copy, seconds=8), True
+    except CopiesError:
+        return False, False
 
 
 def settings_changed(user):
@@ -470,15 +617,15 @@ def settings_changed(user):
 
 def erase_surely(copy):
     """Erase *copy* now, and go on in the background until the service says
-    that nothing is left."""
-    erase(copy)
-    if copy.ended_at is not None:
-        return
-    try:
-        from backend.tasks.fix_requests import erase_copy
-        erase_copy.delay(copy.id)
-    except Exception:  # noqa: BLE001 - it ends by itself at its time
-        logger.exception("Erasing copy %s was not queued", copy.id)
+    that nothing is left. True when it answered."""
+    answered = erase(copy)
+    if copy.ended_at is None:
+        try:
+            from backend.tasks.fix_requests import erase_copy
+            erase_copy.delay(copy.id)
+        except Exception:  # noqa: BLE001 - it ends by itself at its time
+            logger.exception("Erasing copy %s was not queued", copy.id)
+    return answered
 
 
 def erased_by_now(copy_id):
@@ -492,8 +639,7 @@ def erased_by_now(copy_id):
         return True
     # A copy ends by itself at its time; an hour past it the service has had
     # its chance.
-    last = copy.until or copy.created_at + timedelta(days=2)
-    if _now() > last + timedelta(hours=1):
+    if _now() > ends_at(copy) + timedelta(hours=1):
         logger.error("Copy %s: the service never said that it is gone",
                      copy.id)
         return True
@@ -506,7 +652,7 @@ def erased_because(row, user):
     be, so a setting changed back since says nothing any more."""
     last = FixCopy.query.filter_by(request_id=row.id).order_by(
         FixCopy.id.desc()).first()
-    if last is None or last.erased_because is None:
+    if last is None or last.erased_because not in ("ai_off", "provider"):
         return None
     off = last.erased_because == "ai_off"
     return last.erased_because if off != account_allows_ai(
@@ -522,7 +668,8 @@ def erase(copy):
         return True
     except CopiesError as e:
         if e.code in ("unknown", "gone"):
-            _take(copy, {"state": "gone"})
+            if not _asking(copy):
+                _take(copy, {"state": "gone"})
             return True
         logger.warning("Copy %s not erased: %s", copy.id, e.code)
         return False
@@ -533,7 +680,7 @@ def erase_all(user_id):
     account: it may hold their entries."""
     for copy in FixCopy.query.filter(FixCopy.user_id == user_id,
                                      FixCopy.ended_at.is_(None)).all():
-        erase_surely(copy)
+        end_copy(copy, "person")
 
 
 def provider_of(user):
@@ -553,6 +700,8 @@ def wait_until_gone(copy, seconds=OLD_COPY_WAIT_SECONDS):
 UNREACHABLE = ("Copies can't be made at the moment. Your request stays where "
                "it is. Try again later.")
 FULL = "All places for copies are taken at the moment. Try again later."
+BEING_MADE = ("Your copy is being made already, in another window. Load this "
+              "page again.")
 
 
 def refusal_of(e):
@@ -565,7 +714,9 @@ def copy_elsewhere(user_id, request_id):
     """The person's living copy for another of their requests, or None."""
     copy = copy_of(user_id)
     if (copy is None or copy.request_id == request_id or copy.erased_because
-            or (copy.until is not None and copy.until < _now())):
+            or ends_at(copy) < _now()
+            # Hidden: the person has deleted what they asked for.
+            or copy.request is None):
         return None
     return {"request_id": copy.request_id, "title": copy.request.title}
 
@@ -608,6 +759,8 @@ def make_copy(user, row, version_id, seed):
             # Not erased for a new one that can't be made.
             fix_copies.room()
         while old is not None:
+            if _asking(old):
+                raise Refused(BEING_MADE, code="making")
             if not erase(old):
                 raise CopiesError("unreachable")
             if not wait_until_gone(old):
@@ -619,9 +772,15 @@ def make_copy(user, row, version_id, seed):
                        version_id=version.id, seed=seed,
                        # An account that doesn't allow AI reaches no model
                        # from its copy either, whoever's entries are in it.
-                       ai=account_allows_ai(now), provider=provider_of(now))
+                       ai=account_allows_ai(now), provider=provider_of(now),
+                       state="asking")
         db.session.add(copy)
-        db.session.flush()
+        try:
+            db.session.flush()
+        except IntegrityError:
+            # The other tab was faster (uq_fix_copy_open).
+            db.session.rollback()
+            raise Refused(BEING_MADE, code="making") from None
         copy.service_id = f"{copy.id}{secrets.token_hex(2)}"
         db.session.commit()
         try:
@@ -631,23 +790,24 @@ def make_copy(user, row, version_id, seed):
             if e.code == "unreachable":
                 # It can have been made all the same: looked for until the
                 # service says that there is none.
-                erase_surely(copy)
+                copy.state = "making"
+                end_copy(copy, "unmade")
             else:
                 copy.state, copy.ended_at = "failed", _now()
                 db.session.commit()
             raise
-        # The setting can have changed while the service was asked: the
-        # check then found a copy that wasn't there yet.
+        # While the service was asked, a setting can have changed or the
+        # person can have erased it: nobody found a copy to erase yet.
         db.session.refresh(copy)
-        if copy.ended_at is not None:
-            copy.ended_at = None
-            db.session.commit()
+        _take(copy, said)
         why = settle_copy(user)
         if why:
-            raise Refused("Your account's settings changed while the copy "
-                          "was made, so it was erased. Make a new one.",
-                          code="settings")
-        return copy, _take(copy, said)
+            raise Refused(
+                "This copy was erased while it was being made."
+                if why == "person" else
+                "Your account's settings changed while the copy was made, "
+                "so it was erased. Make a new one.", code="settings")
+        return copy, said
     except CopiesError as e:
         logger.warning("No copy for request %s: %s", row.id, e.code)
         raise refusal_of(e) from None
@@ -678,6 +838,7 @@ def summary(row):
     return {"id": row.id, "title": row.title, "state": row.state,
             "state_at": iso_utc(row.state_at),
             "asked_at": iso_utc(row.asked_at), "reason": row.reason,
+            "on_github": row.on_github,
             "platform": row.platform,
             "tried_before": any(a.answer == NOT_YET for a in row.answers)}
 
@@ -693,7 +854,7 @@ def detail(row):
     versions = FixVersion.query.filter(
         FixVersion.issue_number == row.issue_number,
         FixVersion.offered_at.isnot(None)).order_by(FixVersion.number).all()
-    tried = {i for (i,) in db.session.query(FixCopy.version_id).filter(
+    been_in = {i for (i,) in db.session.query(FixCopy.version_id).filter(
         FixCopy.request_id == row.id, FixCopy.entered_at.isnot(None))}
     return {
         **summary(row),
@@ -705,7 +866,7 @@ def detail(row):
             "suggested_why": v.suggested_why,
             "needs_microphone": v.needs_microphone,
             "current": current is not None and v.id == current.id,
-            "tried": v.id in tried,
+            "tried": v.id in been_in,
             "answers": said.get(v.id, []),
         } for v in versions],
         # What appears on GitHub after an answer, word for word; null:

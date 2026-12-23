@@ -1170,6 +1170,10 @@ ACCOUNT_COLUMNS = {
     "external_item.user_id": OWN,
     "external_item_embedding.user_id": OWN,
     "feed_pick.user_id": OWN,
+    # What the person asked for and what they said about a version of it
+    # (FIX_REQUESTS_V1): each row is an act of theirs.
+    "fix_answer.user_id": OWN,
+    "fix_request.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
     "poll.created_by": OWN,
@@ -1198,6 +1202,9 @@ ACCOUNT_COLUMNS = {
     "billing_request.user_id": RECORD,
     "changelog_read_state.user_id": RECORD,
     "cohort_invitation.user_id": RECORD,
+    # Which private copy was made and when; there is none without a
+    # request (fix_request above).
+    "fix_copy.user_id": RECORD,
     # An intentions run an admin or the letter screen started (A.167):
     # ids, dates, counts, model ids and sentences; its list is a version
     # of the intentions artifact (user_artifact above).

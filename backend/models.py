@@ -4411,15 +4411,20 @@ class FixRequest(db.Model):
     # read from the entry above it when they open the page, and never
     # copied here. No foreign key: the entry may be deleted before this.
     node_id = db.Column(db.Integer, nullable=True)
-    # 'ios' or 'web', the app it was filed from; NULL when unknown.
+    # 'ios' or 'web': the app it was filed from (NULL when unknown), and
+    # from the closing of the issue on the app the fix arrives in.
     platform = db.Column(db.String(8), nullable=True)
     state = db.Column(db.String(16), nullable=False, default="heard",
                       index=True)
     state_at = db.Column(db.DateTime, default=datetime.utcnow,
                          nullable=False)
-    # The issue names the account that filed it: then no sentence about
-    # the trial is written there.
+    # The issue this request follows shows an account's name, whoever's:
+    # then no sentence about the trial is written there.
     shows_name = db.Column(db.Boolean, nullable=False, default=False)
+    # What happened to the issue on GitHub that doesn't say what becomes of
+    # the request: 'duplicate' (closed as one), 'deleted' or 'moved'. The
+    # person reads it, `list` shows it, and the next state clears it.
+    on_github = db.Column(db.String(12), nullable=True)
     # Why it is not being built, in the builder's words for the person.
     reason = db.Column(db.Text, nullable=True)
     asked_at = db.Column(db.DateTime, default=datetime.utcnow,
@@ -4480,8 +4485,9 @@ class FixAnswer(db.Model):
                            nullable=False, index=True)
     answer = db.Column(db.String(16), nullable=False)
     content = db.Column(db.Text, nullable=True)
-    # The fixed sentence on GitHub: pending, posted, none (not for this
-    # request), failed.
+    # The fixed sentence on GitHub: pending, posting (one process writes
+    # it now), posted, failed (GitHub refused it), unclear (GitHub didn't
+    # say whether it took it), none (not to be written).
     public_state = db.Column(db.String(16), nullable=False,
                              default="pending")
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
@@ -4510,7 +4516,8 @@ class FixCopy(db.Model):
     version_id = db.Column(db.Integer, db.ForeignKey("fix_version.id"),
                            nullable=False, index=True)
     seed = db.Column(db.String(8), nullable=False)
-    # making, ready, failed, erasing, gone: as the service last said.
+    # asking: the service hasn't answered yet. Then as it last said:
+    # making, ready, failed, erasing, gone.
     state = db.Column(db.String(16), nullable=False, default="making")
     # Its name at the service, never used twice, not even after a copy is
     # gone or this database was made anew: the row's id and four random
@@ -4519,7 +4526,9 @@ class FixCopy(db.Model):
     # What the person's account allowed when it was made: whether a model
     # answers in it, and whose. When the account no longer allows that, the
     # copy is erased and ``erased_because`` says why ("ai_off",
-    # "provider"); see fix_requests.settle_copy.
+    # "provider"; see fix_requests.settle_copy). The person erased it:
+    # "person". The service never said whether it made it: "unmade". Nobody
+    # gets into a copy with one of these, erased already or not.
     ai = db.Column(db.Boolean, nullable=False, default=False)
     provider = db.Column(db.String(16), nullable=True)
     erased_because = db.Column(db.String(16), nullable=True)
@@ -4537,6 +4546,13 @@ class FixCopy(db.Model):
 
     request = db.relationship("FixRequest")
     version = db.relationship("FixVersion")
+
+    __table_args__ = (
+        # One copy a person, also when two tabs ask at the same moment.
+        db.Index("uq_fix_copy_open", "user_id", unique=True,
+                 postgresql_where=db.text("ended_at IS NULL"),
+                 sqlite_where=db.text("ended_at IS NULL")),
+    )
 
 
 # The per-user tables whose rows a waiting "Delete all my content" hides

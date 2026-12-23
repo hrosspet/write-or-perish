@@ -6,7 +6,8 @@
     flask fix-requests answers [--all] [--retry]
         what people said about the version offered now (with --all, about
         every version). They sent these words to the people who build Loore.
-        --retry writes the fixed sentences GitHub did not take.
+        --retry writes the fixed sentences GitHub refused. "unclear" is one
+        that may stand there: look under the pull request.
     flask fix-requests building --issue N
         somebody works on it
     flask fix-requests offer --issue N --commit SHA --reviewed SHA
@@ -19,7 +20,8 @@
     flask fix-requests withdraw --issue N
         takes the offered version back (a mistake was found)
     flask fix-requests same-as --issue N --as M
-        the person who filed N asked for the same thing as M: they follow M
+        the person who filed N asked for the same thing as M: they follow
+        M, and hear at once when M is live or not being built
     flask fix-requests close --issue N --reason "..."
         it is not being built; the reason is read by the person
     flask fix-requests accepted
@@ -109,13 +111,31 @@ def list_command(everything, as_json):
             "by": fix_requests.username_of(row),
             "version": version.number if version else None,
             "commit": version.commit if version else None,
+            "on_github": row.on_github,
             "refused": fix_requests.alarms_of(version) if version else {}})
     _print(items, as_json, lambda i: (
         f"#{i['issue']}  {i['state']:<9} since {i['since']}  "
         f"{i['by'] or '(not tied yet)'}  {i['title']}"
         + (f"\n        version {i['version']}, commit {i['commit'][:12]}"
            if i["version"] else "")
-        + _refused(i, "        ")), "Nothing is open.")
+        + _on_github(i) + _refused(i, "        ")), "Nothing is open.")
+
+
+def _on_github(item):
+    """The issue ended there in a way that says nothing to the person;
+    what they should hear is the builder's to say."""
+    n = item["issue"]
+    close = (f"flask fix-requests close --issue {n} --reason \"...\", or "
+             "offer a version as usual")
+    return {
+        None: "",
+        "duplicate": "\n        CLOSED ON GITHUB AS A DUPLICATE. Which issue "
+                     "it repeats, the person hears with: flask fix-requests "
+                     f"same-as --issue {n} --as M",
+        "deleted": f"\n        DELETED ON GITHUB. Tell the person: {close}",
+        "moved": f"\n        MOVED TO ANOTHER REPOSITORY. Tell the person: "
+                 f"{close}",
+    }[item["on_github"]]
 
 
 # The kinds of refusals that say what the version did.
@@ -156,22 +176,25 @@ def _answer_line(i):
 @click.option("--all", "everything", is_flag=True,
               help="about every version, not only the newest")
 @click.option("--retry", is_flag=True,
-              help="write the sentences GitHub did not take")
+              help="write the sentences GitHub refused")
 @json_option
 @with_appcontext
 def answers_command(everything, retry, as_json):
     _on()
     if retry:
-        for a in FixAnswer.query.filter(
-                FixAnswer.public_state.in_(("pending", "failed"))):
-            fix_requests.post_sentence(a.id)
+        fix_requests.post_missing()
+        db.session.expire_all()
     answers = FixAnswer.query.order_by(FixAnswer.id).all()
     if not everything:
+        # The newest version people know of: one that is being built, or
+        # couldn't be, has no answers and hides none.
+        newest = {n: fix_requests.newest_offered(n) for n in
+                  {a.request.issue_number for a in answers}}
         answers = [
             a for a in answers
             if a.request.state in ("building", "accepted")
-            and a.version.number == fix_requests.next_number(
-                a.request.issue_number) - 1]
+            and newest[a.request.issue_number] is not None
+            and a.version_id == newest[a.request.issue_number].id]
     _print([_answer_item(a) for a in answers], as_json, _answer_line,
            "No answers waiting.")
 
@@ -183,6 +206,7 @@ def building_command(issue):
     _on()
     for row in _rows(issue):
         fix_requests.set_state(row, "building")
+        fix_requests.unsay(row)
     db.session.commit()
     click.echo(f"#{issue}: being built.")
 
@@ -307,17 +331,60 @@ def withdraw_command(issue):
 @with_appcontext
 def same_as_command(issue, other):
     _on()
+    if issue == other:
+        raise click.ClickException("--issue and --as are the same number.")
     rows = _rows(issue)
-    target = _rows(other)[0]
+    there = FixRequest.query.filter_by(issue_number=other).order_by(
+        FixRequest.id).all()
+    if not there:
+        _follow_unasked(rows, issue, other)
+        return
+    target = there[0]
     for row in rows:
         row.issue_number = other
         fix_requests.set_state(row, target.state, target.reason)
+        # As it is for the one who asked first: since when, and where.
+        row.state_at, row.on_github = target.state_at, target.on_github
+        if row.state in ("released", "live"):
+            row.platform = target.platform
         if row.state == "accepted":     # their own word, not the other's
             row.state = "ready"
+    if any(r.shows_name for r in there + rows):
+        # Nobody's answer is written under an issue with a name on it: it
+        # would be read as that person's. Kept with every request, so that
+        # it holds also when the named account is deleted.
+        for row in there + rows:
+            row.shows_name = True
     db.session.commit()
+    tell = {"ready": fix_requests.tell_ready,
+            "live": fix_requests.tell_live,
+            "declined": fix_requests.tell_declined}.get(rows[0].state)
     for row in rows:
-        if row.state == "ready":
-            fix_requests.tell_ready(row)
+        if tell:
+            tell(row)
+    click.echo(f"#{issue} follows #{other} ({rows[0].state}).")
+
+
+def _follow_unasked(rows, issue, other):
+    """#other is an issue that nobody filed from Loore: its requests are
+    the first to follow it, and keep their state."""
+    res = _issue_on_github(other)
+    if not res.ok:
+        raise click.ClickException(
+            f"#{other}: GitHub answered {res.status_code}. Nothing changed.")
+    there = res.json()
+    if any(label["name"].startswith("loore:")
+           for label in there.get("labels") or []):
+        raise click.ClickException(
+            f"#{other} was filed from Loore before the setting was on. "
+            f"First: flask fix-requests import-old --issue {other}")
+    if there.get("state") != "open":
+        raise click.ClickException(
+            f"#{other} is closed already, so nothing would be heard of it. "
+            f"Offer a version for #{issue}, or close it with --reason.")
+    for row in rows:
+        row.issue_number, row.on_github = other, None
+    db.session.commit()
     click.echo(f"#{issue} follows #{other} ({rows[0].state}).")
 
 
@@ -336,6 +403,15 @@ def close_command(issue, reason):
     for row in rows:
         fix_requests.tell_declined(row)
     click.echo(f"#{issue}: not being built.")
+
+
+def _issue_on_github(number):
+    config = current_app.config
+    return requests.get(
+        f"https://api.github.com/repos/{config.get('GITHUB_REPO')}"
+        f"/issues/{number}",
+        headers={"Authorization": f"token {config.get('GITHUB_TOKEN')}"},
+        timeout=10)
 
 
 def _head_of(pull):
@@ -412,16 +488,11 @@ def accepted_command(as_json):
 @with_appcontext
 def import_old_command(issues):
     _on()
-    config = current_app.config
     for number in issues:
         if FixRequest.query.filter_by(filed_issue_number=number).first():
             click.echo(f"#{number}: already here.")
             continue
-        res = requests.get(
-            f"https://api.github.com/repos/{config.get('GITHUB_REPO')}"
-            f"/issues/{number}",
-            headers={"Authorization": f"token {config.get('GITHUB_TOKEN')}"},
-            timeout=10)
+        res = _issue_on_github(number)
         if not res.ok:
             click.echo(f"#{number}: GitHub answered {res.status_code}.")
             continue

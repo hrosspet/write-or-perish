@@ -53,22 +53,30 @@ def get_request(request_id):
     return jsonify({"request": fix_requests.detail(_own(request_id))})
 
 
+def _state(copy):
+    if copy.erased_because and copy.ended_at is None:
+        return "erasing"
+    return "making" if copy.state == "asking" else copy.state
+
+
 def _copy_payload(row, copy, said):
-    """The person's copy for *row* as the service last described it, with
-    what the page around it needs."""
+    """The person's copy for *row* as the service described it now, with
+    what the page around it needs. *said* None: it doesn't answer, and the
+    page has what the row knows."""
     from backend.utils.timefmt import iso_utc
-    said = said or {}
+    reached, said = said is not None, said or {}
     return {
         "id": copy.id,
         "version_id": copy.version_id,
         "seed": copy.seed,
         "uses_ai": copy.ai,
-        "state": copy.state,
+        "state": _state(copy),
+        "reached": reached,
         "step": said.get("step"),
         "own": said.get("own"),
         "ai": said.get("ai"),
         "ended": said.get("reason") if copy.state == "gone" else None,
-        "until": iso_utc(copy.until),
+        "until": iso_utc(fix_requests.ends_at(copy)),
         # Loaded once more when it is gone, so that the browser forgets it.
         "address": said.get("address"),
     }
@@ -78,12 +86,13 @@ def _copy_payload(row, copy, said):
 @login_required
 def get_copy(request_id):
     """The person's copy for this request, and whether one can be made
-    now. ``possible`` false: the service does not answer."""
+    now. ``possible`` false: the service does not answer, or makes none. A
+    copy that lives stays named here also then, with ``reached`` false."""
     row = _own(request_id)
     fix_requests.settle_copy(current_user)
     copy = fix_requests.copy_of(current_user.id, row.id)
-    if copy is not None and copy.erased_because:
-        copy = None
+    if copy is not None and copy.erased_because == "unmade":
+        copy = None     # they were told that it couldn't be made
     answer = {"copy": None,
               # One copy a person: making one here erases this one.
               "other": None if copy
@@ -97,6 +106,7 @@ def get_copy(request_id):
               "own_entries": fix_requests.own_entries_on()}
     try:
         if copy is not None:
+            answer["copy"] = _copy_payload(row, copy, None)
             answer["copy"] = _copy_payload(row, copy, fix_requests.look(copy))
         if request.args.get("room") != "0":
             answer["room"] = fix_copies.room(timeout=4)
@@ -119,15 +129,14 @@ def make_copy(request_id):
 @fix_requests_bp.route("/<int:request_id>/copy", methods=["DELETE"])
 @login_required
 def erase_copy(request_id):
+    """``erased`` is said only once the service has looked and found
+    nothing. ``reached`` false: it doesn't answer, and is asked in the
+    background until it does."""
     row = _own(request_id)
     copy = fix_requests.copy_of(current_user.id, row.id)
-    if copy is not None and not fix_requests.erase(copy):
-        raise Refused("The copy couldn't be reached to erase it. Try again; "
-                      "it is erased by itself when its time is up.", 503,
-                      "unreachable")
-    # "erased" is said only once the service has looked and found nothing.
-    return jsonify({"erased": copy is None or fix_requests.wait_until_gone(
-        copy, seconds=8)})
+    erased, reached = (True, True) if copy is None \
+        else fix_requests.erase_now(copy)
+    return jsonify({"erased": erased, "reached": reached})
 
 
 @fix_requests_bp.route("/<int:request_id>/copy/ticket", methods=["POST"])
@@ -142,8 +151,10 @@ def copy_ticket(request_id):
         raise Refused("Unknown ticket.", 400, "for")
     why = fix_requests.settle_copy(current_user)
     if why:
-        raise Refused("This copy has been erased.", 410, "gone",
-                      erased_because=why)
+        gone = copy is None or copy.ended_at is not None
+        raise Refused("This copy has been erased." if gone
+                      else "This copy is being erased.", 410,
+                      "gone" if gone else "erasing", erased_because=why)
     if copy is None:
         raise Refused("This copy has been erased.", 410, "gone")
     if purpose == "bring" and copy.seed != "own":

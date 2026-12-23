@@ -76,6 +76,9 @@ def github_webhook():
     from backend.utils import fix_requests
     if payload.get("action") == "reopened":
         fix_requests.issue_reopened(issue.get("number"))
+    if payload.get("action") in ("deleted", "transferred"):
+        fix_requests.issue_left(issue.get("number"), {
+            "deleted": "deleted", "transferred": "moved"}[payload["action"]])
     if payload.get("action") != "closed":
         return jsonify({"status": "ignored", "reason": "action"})
 
