@@ -124,6 +124,13 @@ interface VoiceRecording {
     var onLimit: ((String) -> Unit)?
 
     /**
+     * The server refuses this recording's audio (402, 429), so nothing more of
+     * it would reach Loore: the recording stops at once, and [stop]'s outcome
+     * has the server's words (#755). The audio stays on the phone.
+     */
+    var onRefused: (() -> Unit)?
+
+    /**
      * The microphone stopped and could not be restarted (after a route
      * change): capture is held, as after an interruption.
      */

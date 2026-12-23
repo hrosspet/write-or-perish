@@ -13,8 +13,8 @@ struct MoreView: View {
     @State private var exportFile: ExportFile?
     @State private var exportOnDisk: URL?
     @State private var confirmLogout = false
-    /// Logout would delete recorded audio that has not reached Loore (#763).
-    @State private var logoutDeletesAudio = false
+    /// What Logout asks when it would lose recorded audio (#763, #768).
+    @State private var logoutQuestion: SignOutQuestion?
 
     var body: some View {
         let caps = app.capabilities
@@ -71,7 +71,7 @@ struct MoreView: View {
 
                 MenuGroup {
                     MenuRow(title: "Logout") {
-                        logoutDeletesAudio = app.signOutDeletesUnsentAudio
+                        logoutQuestion = app.logoutQuestion
                         confirmLogout = true
                     }
                         .accessibilityIdentifier("more.logout")
@@ -98,11 +98,10 @@ struct MoreView: View {
                 onCancel: { craftDialog = false })
         }
         .confirmationDialog("Log out of Loore?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            let words = SignOutQuestion.logOut
-            Button(logoutDeletesAudio ? words.confirm : "Logout", role: .destructive) { Task { await app.signOut() } }
-            Button(logoutDeletesAudio ? words.cancel : "Cancel", role: .cancel) {}
+            Button(logoutQuestion?.confirm ?? "Logout", role: .destructive) { Task { await app.signOut() } }
+            Button(logoutQuestion?.cancel ?? "Cancel", role: .cancel) {}
         } message: {
-            if logoutDeletesAudio { Text(SignOutQuestion.logOut.message) }
+            if let logoutQuestion { Text(logoutQuestion.message) }
         }
         .sheet(item: $exportFile, onDismiss: removeExport) { file in
             ShareSheet(items: [file.url]) {

@@ -328,6 +328,7 @@ final class VoiceTurnController {
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
+        recorder.onRefused = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
     }
 
@@ -740,7 +741,15 @@ final class VoiceTurnController {
             if !outcome.failed.isEmpty {
                 // Finalizing now would leave those chunks out of the transcript (B1).
                 // They stay queued on the phone; the draft stays on the server.
-                self.endTurnWithError(Self.missingChunksMessage, sound: true)
+                if let refusal = outcome.refusal {
+                    // The server refused them (#755): in its words, which stay until
+                    // dismissed, with a notification, as at the recording's limit (#736).
+                    self.notices.lastingToast(refusal)
+                    self.notices.notify(.recordingStopped, body: refusal)
+                    self.endTurnWithError(nil, sound: true)
+                } else {
+                    self.endTurnWithError(Self.missingChunksMessage, sound: true)
+                }
                 return
             }
             do {
@@ -1820,7 +1829,10 @@ final class VoiceTurnController {
     }
 
     /// Leaving the Voice screen (the web's unmount cleanup).
-    func tearDown() {
+    /// - Returns: the left recording's task, when one was left (a Logout waits
+    ///   for it, #768).
+    @discardableResult
+    func tearDown() -> Task<RecordingLeft, Never>? {
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished
         // segment with the others, so the recovery banner has everything said,
@@ -1836,9 +1848,10 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
+        var left: Task<RecordingLeft, Never>?
         if state == .recording || state == .starting {
-            recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
-                           discard: { [backend] sid in await backend.discard(sessionId: sid) })
+            left = recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
+                                  discard: { [backend] sid in await backend.discard(sessionId: sid) })
         }
         resetTurn(keepQueue: false)
         state = .idle
@@ -1854,6 +1867,7 @@ final class VoiceTurnController {
         audio.deactivate()
         audio.voiceConversationEnded()
         audio.refreshNowPlaying()
+        return left
     }
 
     private func resetTurn(keepQueue: Bool) {

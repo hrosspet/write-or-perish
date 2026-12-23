@@ -126,6 +126,9 @@ class AppContainer(context: Context, val options: LaunchOptions) {
         scope.launch { app.start() }
         // Nothing closes after a content deletion or restore while a recording runs (no audio yet: none runs).
         app.recordingInProgress = { audioCenter?.recordingInProgress?.value == true }
+        // A Logout while a recording runs asks, and sends its last piece first (#768).
+        app.recordingRunning = { audioCenter?.isRecording == true }
+        app.leaveRecording = { audioCenter?.leaveRecordingBeforeSignOut() }
         // Payments (#438): a subscription started or ended on the web shows
         // when the app comes back, not only at the next launch.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

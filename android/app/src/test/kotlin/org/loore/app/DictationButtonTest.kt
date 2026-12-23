@@ -66,7 +66,7 @@ class DictationButtonTest {
         override fun playErrorSound() = Unit
         override fun playInterruptionAlert() = Unit
         override fun playLongRecordingWarning() = Unit
-        override fun postNotice(notice: LocalNotice) = Unit
+        override fun postNotice(notice: LocalNotice, body: String?) = Unit
         override fun withdrawNotice(notice: LocalNotice) = Unit
         override fun dictationRecording(dictation: DictationController) = Unit
         override fun dictationStopped(dictation: DictationController) = Unit

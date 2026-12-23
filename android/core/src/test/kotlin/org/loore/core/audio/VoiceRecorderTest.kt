@@ -115,6 +115,32 @@ class VoiceRecorderTest {
         recorder.stop()
     }
 
+    /** #755: the server refuses the first piece. The recorder hears it at once, and Stop has the server's words. */
+    @Test
+    fun aRefusedFirstPieceIsHeardAtOnceAndStaysOnThePhone() = test {
+        val words = "You have several recordings that are not finished."
+        val (uploader, recorder) = setup()
+        uploader.transport = { ChunkUploader.UploadAnswer(429, """{"error":"$words","code":"too_many_recordings"}""".toByteArray()) }
+        val toasts = mutableListOf<String>()
+        uploader.onRefused = { _, m -> toasts += m }
+        var refused = 0
+        recorder.onRefused = { refused += 1 }
+        recorder.start("s8", "http://x/c", 0, 0.0)
+        sources.last().feed(1.5)
+        repeat(200) { if (refused == 0) kotlinx.coroutines.delay(5) }
+        assertEquals("heard while it still records", 1, refused)
+        assertTrue(recorder.isRecording)
+
+        val outcome = recorder.stop()
+
+        // The server's words name only the reason; the audio is kept.
+        assertEquals("$words What you recorded is kept on this phone, and Loore tries again later.", outcome.refusal)
+        assertEquals(listOf(0, 1), outcome.failed)
+        assertEquals("the recording's screen says it, once", emptyList<String>(), toasts)
+        assertEquals(1, refused)
+        assertTrue(uploader.holdsUnsentAudio(null))
+    }
+
     @Test
     fun aPauseDropsTheSamplesAndKeepsTheMicrophoneOn() = test {
         val (_, recorder) = setup()

@@ -111,7 +111,10 @@ final class RecordingLimitsTests: StubbedAppTestCase {
             let outcome = await uploader.settle(sessionId: "s")
             XCTAssertEqual(outcome.failed.sorted(), [3, 4], "status \(status)")
             XCTAssertLessThanOrEqual(attempts, 4, "status \(status): one attempt each, one more at Stop")
-            XCTAssertEqual(said, [words], "status \(status)")
+            // The server's words name only the reason; the audio is kept (#755).
+            let sentence = words + " What you recorded is kept on this phone, and Loore tries again later."
+            XCTAssertEqual(said, [sentence], "status \(status)")
+            XCTAssertEqual(outcome.refusal, sentence, "status \(status): what Stop says (#755)")
             let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("s").path)
             XCTAssertTrue(kept.count > 1, "the audio stays on the phone")
         }

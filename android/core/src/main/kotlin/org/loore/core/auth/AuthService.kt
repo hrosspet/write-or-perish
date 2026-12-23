@@ -243,14 +243,16 @@ class AuthService(val api: ApiClient, val vault: CookieVault) {
 
     /**
      * `GET /auth/logout` with redirects off and a 10 s timeout, only when
-     * sign-in cookies exist; errors ignored. Then everything local is cleared.
+     * sign-in cookies exist; errors ignored. Then everything local is cleared,
+     * unless another sign-in took this one's place meanwhile ([current]).
      */
-    suspend fun signOut() {
+    suspend fun signOut(current: () -> Boolean = { true }) {
         if (hasAuthCookies) {
             runCatching {
                 api.send(ApiRequest("GET", ApiPath.LOGOUT, accept = "text/html,*/*", timeoutSeconds = 10))
             }
         }
+        if (!current()) return
         clearLocalSession()
     }
 

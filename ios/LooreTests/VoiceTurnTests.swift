@@ -160,6 +160,7 @@ final class FakeRecorder: VoiceRecording {
     var onSourceEnded: (() -> Void)?
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
+    var onRefused: (() -> Void)?
     var onSourceFailed: (() -> Void)?
     var outcome = ChunkUploader.Outcome(produced: 2, stored: 2, failed: [], fatalMessage: nil)
     var startError: Error?
@@ -1514,6 +1515,30 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertEqual(notices.notified, [.recordingStopped])
         XCTAssertEqual(notices.notifiedBodies, [words])
         XCTAssertFalse(turn.hasError)
+    }
+
+    // #755: the server refused the recording's audio (the usage limit, too many
+    // open recordings). The turn stops at once and says why in the server's
+    // words, on the screen until dismissed and as a notification; never as a
+    // missing connection. Nothing is finalized: the audio stays on the phone.
+    func testARefusedRecordingStopsAtOnceInTheServersWords() async throws {
+        let words = "You have several recordings that are not finished. Save, finish or discard one of them, then start a new one."
+        recorder.outcome = .init(produced: 2, stored: 0, failed: [0, 1], fatalMessage: nil, refusal: words)
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+
+        recorder.onRefused?()
+
+        XCTAssertEqual(turn.state, .stopping)
+        await wait("ended") { turn.state == .idle }
+        XCTAssertTrue(recorder.calls.contains("stop"))
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("finalize") }, "\(backend.log)")
+        XCTAssertEqual(notices.lasting, [words])
+        XCTAssertEqual(notices.toasts, [], "nothing about the connection")
+        XCTAssertEqual(notices.notified, [.recordingStopped])
+        XCTAssertEqual(notices.notifiedBodies, [words])
+        XCTAssertEqual(errorSounds, 1)
+        XCTAssertTrue(turn.hasError)
     }
 
     // #736 (Peter, 2026-11-21: "it should stay there until the user sees it and
