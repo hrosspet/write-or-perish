@@ -128,12 +128,24 @@ test("a kept page that stops: Loore's own Home, one line, and no second run of i
   await show();
   expect(screen.queryByText('Voice')).toBeNull();
   await act(async () => { mockFrames[0].onStopped('error', 3); });
-  expect(screen.getByText("Your page stopped with an error (line 3), so this is Loore's own Home.")).toBeInTheDocument();
+  expect(screen.getByText("Your page stopped with an error, so this is Loore's own Home.")).toBeInTheDocument();
   expect(screen.getByText('Voice')).toBeInTheDocument();
   expect(screen.queryByTestId('frame')).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
   await press('Try it again');
   expect(screen.getByTestId('frame')).toBeInTheDocument();
+});
+
+test('a button that ends in an error is said, and can be repaired from there', async () => {
+  home = { ...HOME, active: true, page: page(7), agreed_reads: ['intentions'] };
+  await show();
+  await act(async () => { mockFrames[0].onSlip(4); });
+  expect(screen.getByText(/ended in an error. The page itself still runs/)).toBeInTheDocument();
+  expect(screen.getByTestId('frame')).toBeInTheDocument();
+  api.post.mockResolvedValueOnce({ data: { proposal: proposal({ status: 'writing', repair: true, code: null }) } });
+  await press('Ask Opus 5.5 to repair it');
+  expect(api.post).toHaveBeenLastCalledWith('/own-home/proposals', { from: 'page', repair: 'error:4' });
+  expect(screen.getByRole('heading', { name: 'Opus 5.5 is repairing the page.' })).toBeInTheDocument();
 });
 
 test("a page that took the browser tab with it is not opened again by itself", async () => {

@@ -16,7 +16,7 @@ import OwnHomeFrame from './OwnHomeFrame';
 import { playRecording } from './play';
 import {
   doesNotRunLine, failureLine, NOT_KEPT, QUESTION_NOT_PASSED, readsLine,
-  REPAIRABLE, slipLine, stoppedLine, wouldLine,
+  REPAIRABLE, SLIP, stoppedLine, wouldLine,
 } from './words';
 import './ownHome.css';
 
@@ -97,7 +97,7 @@ function useDeeds() {
 
 // ── Home with the person's page ─────────────────────────────────────────
 
-function LivePage({ own, onStopped, onMemory, onLine }) {
+function LivePage({ own, onStopped, onMemory, onLine, onSlip }) {
   const deeds = useDeeds();
   const { page } = own;
   const failedRead = useRef(false);
@@ -129,7 +129,7 @@ function LivePage({ own, onStopped, onMemory, onLine }) {
       page={page}
       answer={answer}
       onSeen={clearStarting}
-      onSlip={(line) => onLine(slipLine(line))}
+      onSlip={onSlip}
       onStopped={(kind, line) => {
         clearStarting();
         onStopped(kind === 'error' && failedRead.current ? 'read' : kind, line);
@@ -339,7 +339,7 @@ function Beside({ own, page, LooreHome, newTitle, onStopped, memoryRef, children
           <p className="own-home-would" role="status">{line}</p>
           <OwnHomeFrame
             title={newTitle} page={page} answer={answer} onStopped={onStopped}
-            onSlip={(at) => say(slipLine(at).replace('your page', 'the page'))}
+            onSlip={() => say(SLIP.replace('your page', 'the page'))}
           />
         </section>
       </div>
@@ -462,7 +462,7 @@ function NewPage({ own, setOwn, LooreHome, onKept, onChange, onLeave }) {
             : `${writer.model} is writing your page.`}
         </h1>
         <p role="status">
-          {proposal.repair && 'The page did not run. '}
+          {proposal.repair && 'Something on it did not work. '}
           This takes about a minute. You don&apos;t have to wait here: the page
           will be on Home when you come back.
         </p>
@@ -500,7 +500,7 @@ function NewPage({ own, setOwn, LooreHome, onKept, onChange, onLeave }) {
   if (stopped) {
     return (
       <section className="own-home-ask">
-        <h1>{doesNotRunLine(stopped.kind, stopped.line)}</h1>
+        <h1>{doesNotRunLine(stopped.kind)}</h1>
         <p>Your Home is as it was.</p>
         {error && <p role="alert" className="own-home-error">{error}</p>}
         <div className="own-home-actions">
@@ -603,7 +603,7 @@ function Earlier({ own, setOwn, LooreHome, onLook, onUsed, onLoores, onBack }) {
     if (stopped) {
       return (
         <section className="own-home-ask">
-          <h1>{doesNotRunLine(stopped.kind, stopped.line)}</h1>
+          <h1>{doesNotRunLine(stopped.kind)}</h1>
           {buttons}
         </section>
       );
@@ -612,7 +612,7 @@ function Earlier({ own, setOwn, LooreHome, onLook, onUsed, onLoores, onBack }) {
       <Beside
         key={looked.id} own={own} page={looked} LooreHome={LooreHome}
         newTitle={`Your page of ${day(looked.created_at)}`}
-        memoryRef={memoryRef} onStopped={(kind, line) => setStopped({ kind, line })}
+        memoryRef={memoryRef} onStopped={(kind) => setStopped({ kind })}
       >
         <header className="own-home-says">
           <p>
@@ -675,6 +675,7 @@ export default function OwnHome({ LooreHome }) {
   const [failed, setFailed] = useState(false);
   const [stopped, setStopped] = useState(null);
   const [line, setLine] = useState(null);
+  const [slip, setSlip] = useState(null);
   const [tries, setTries] = useState(0);
   const top = useRef(null);
 
@@ -702,6 +703,7 @@ export default function OwnHome({ LooreHome }) {
 
   const go = useCallback((next, more = {}) => {
     setLine(null);
+    setSlip(null);
     setParams(next ? { home: next, ...more } : {});
     window.scrollTo(0, 0);
   }, [setParams]);
@@ -720,11 +722,11 @@ export default function OwnHome({ LooreHome }) {
     setOwn((prev) => (prev ? { ...prev, memory } : prev));
   }, []);
   const again = () => { clearStopped(); setStopped(null); setTries((n) => n + 1); };
-  const askRepair = async () => {
+  const askRepair = async (kind, at) => {
     try {
       const { data } = await api.post('/own-home/proposals', {
         from: 'page',
-        repair: stopped.line ? `${stopped.kind}:${stopped.line}` : stopped.kind,
+        repair: at ? `${kind}:${at}` : kind,
       });
       setOwn((prev) => ({ ...prev, proposal: data.proposal }));
       go(NEW);
@@ -785,16 +787,21 @@ export default function OwnHome({ LooreHome }) {
   if (own?.active && !stopped) {
     return (
       <div className="own-home" ref={top}>
-        <Row line={line}>
+        <Row line={line || (slip && SLIP)}>
           {waiting}
+          {slip && !line && (
+            <Quiet onClick={() => askRepair('error', slip.at)}>Ask {own.writer.model} to repair it</Quiet>
+          )}
           <Quiet onClick={() => showOwn(false)}>Loore&apos;s Home</Quiet>
           {earlier}
           {change}
         </Row>
         <LivePage
           key={`${own.page.id}:${tries}`} own={own} onMemory={setMemory} onLine={setLine}
+          onSlip={(at) => { setLine(null); setSlip({ at }); }}
           onStopped={(kind, at) => {
             setLine(null);
+            setSlip(null);
             // What passes by itself is tried again at the next visit.
             if (!['read', 'load'].includes(kind)) markStopped(own.page.id, kind, at);
             setStopped({ kind, line: at });
@@ -804,7 +811,7 @@ export default function OwnHome({ LooreHome }) {
     );
   }
 
-  const why = own?.active && stopped ? stoppedLine(stopped.kind, stopped.line)
+  const why = own?.active && stopped ? stoppedLine(stopped.kind)
     : (failed && expected ? stoppedLine('load') : null);
   const newcomer = user?.has_own_entries === false;
   return (
@@ -813,7 +820,7 @@ export default function OwnHome({ LooreHome }) {
         <Row line={line || why}>
           <Quiet onClick={again}>Try it again</Quiet>
           {own && REPAIRABLE.includes(stopped?.kind) && (
-            <Quiet onClick={askRepair}>Ask {own.writer.model} to repair it</Quiet>
+            <Quiet onClick={() => askRepair(stopped.kind, stopped.line)}>Ask {own.writer.model} to repair it</Quiet>
           )}
           {own && earlier}
         </Row>

@@ -16,12 +16,11 @@ export function readsLine(reads) {
   return names.length ? `${names.join(', ')} and ${last}` : last;
 }
 
-const at = (line) => (line ? ` (line ${line})` : '');
-
-// Why Loore's Home stands where the person's page was.
-export function stoppedLine(kind, line) {
+// Why Loore's Home stands where the person's page was. The line of the
+// script goes to the model that repairs it: nobody else has the script.
+export function stoppedLine(kind) {
   switch (kind) {
-    case 'error': return `Your page stopped with an error${at(line)}, so this is Loore's own Home.`;
+    case 'error': return "Your page stopped with an error, so this is Loore's own Home.";
     case 'hang': return "Your page stopped answering, so this is Loore's own Home.";
     case 'empty': return "Your page drew nothing, so this is Loore's own Home.";
     case 'busy': return "Your page worked without a pause and slowed Loore down, so this is Loore's own Home.";
@@ -34,15 +33,14 @@ export function stoppedLine(kind, line) {
 }
 
 // The same for a page they are looking at and have not kept.
-export function doesNotRunLine(kind, line) {
-  return stoppedLine(kind, line)
+export function doesNotRunLine(kind) {
+  return stoppedLine(kind)
     .replace("Your page didn't finish opening the last time", "The page doesn't finish opening")
     .replace(/^Your page/, 'The page')
     .replace(/, so this is Loore's own Home\.$/, '.');
 }
 
-export const slipLine = (line) => (
-  `Something you pressed on your page ended in an error${at(line)}. The page itself still runs.`);
+export const SLIP = 'Something you pressed on your page ended in an error. The page itself still runs.';
 
 export const NOT_KEPT = 'Your page wanted to keep words from one of your entries. '
   + "Loore didn't keep them, because they would stay there after you delete the entry.";
