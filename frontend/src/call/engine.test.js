@@ -185,7 +185,67 @@ describe('a pause is a question', () => {
       text: 'I had a free evening', parentId: 5, replaces: null, silent: false,
       segments: [1], missing: false,
     });
+    expect(c.state()).toBe('listening');
+  });
+
+  test('an unfinished sentence: "Listening" while the reply is made, until the model answers', () => {
+    const c = call();
+    c.say('He stopped coming in the spring, and');
+    const states = new Set();
+    const look = (ms) => { for (let t = 0; t < ms; t += 100) { c.wait(100); states.add(c.state()); } };
+    look(1000);
+    expect(c.turns()).toHaveLength(1);
+    c.answer(11, 12);
+    look(1500);
+    c.send('listening', { replyId: 12 });
+    look(2000);
+    expect([...states]).toEqual(['listening']);
+    // After eight seconds without a word the turn is over: it answers now.
+    c.wait(4000);
+    expect(c.last('turn')).toMatchObject({ silent: true });
     expect(c.state()).toBe('thinking');
+  });
+
+  test('the model answers the unfinished sentence: from its first words on the turn is over', () => {
+    const c = call();
+    c.say('He stopped coming in the spring, and');
+    c.wait(1500);
+    c.answer(11, 12);
+    c.wait(500);
+    expect(c.state()).toBe('listening');
+    c.send('text', { replyId: 12, text: 'Then' });
+    expect(c.state()).toBe('thinking');
+  });
+
+  test('the first sound of the person brings back "Listening", and so it stays while they speak', () => {
+    const c = call();
+    c.say('He stopped coming in the spring.');
+    c.wait(500);
+    expect(c.state()).toBe('listening'); // as long as between two sentences
+    c.wait(500);
+    expect(c.state()).toBe('thinking');
+    c.answer(11, 12);
+    c.send('text', { replyId: 12, text: 'Then' });
+    expect(c.state()).toBe('thinking');
+    c.send('sound', { since: 100 });
+    expect(c.state()).toBe('listening');
+    c.wait(900);
+    expect(c.state()).toBe('listening');
+    c.words(2, 'And I');
+    c.wait(500);
+    expect(c.state()).toBe('listening');
+    expect(c.count('stop')).toBe(1);
+  });
+
+  test('a door that bangs while Loore thinks: "Thinking" again when no word came', () => {
+    const c = call();
+    c.say('He stopped coming in the spring.');
+    c.wait(1000);
+    c.answer(11, 12);
+    c.noise();
+    c.wait(RULES.TURN_OVER_MS);
+    expect(c.state()).toBe('thinking');
+    expect(c.turns()).toHaveLength(1);
   });
 
   test('a shorter pause inside a sentence sends nothing', () => {
@@ -1433,7 +1493,7 @@ describe('the connection', () => {
     c.wait(200);
     expect(c.turns()).toHaveLength(1);
     c.send('microphone', { ok: true });
-    expect(c.state()).toBe('thinking');
+    expect(c.state()).toBe('listening');
   });
 });
 
@@ -1712,11 +1772,11 @@ test('events in the wrong order or for nothing do no harm', () => {
 
 test('what the page shows: the words, then the sentence being said, then the last one', () => {
   const c = call();
-  c.say('I cleaned the kitchen');
-  expect(c.view()).toMatchObject({ words: 'I cleaned the kitchen', loore: null });
+  c.say('I cleaned the kitchen.');
+  expect(c.view()).toMatchObject({ words: 'I cleaned the kitchen.', loore: null });
   c.wait(1000);
   c.answer(11, 12);
-  expect(c.view()).toMatchObject({ state: 'thinking', words: 'I cleaned the kitchen' });
+  expect(c.view()).toMatchObject({ state: 'thinking', words: 'I cleaned the kitchen.' });
   c.speak(12, REPLY, { done: true });
   expect(c.view()).toMatchObject({
     words: null, loore: 'A free evening, and the kitchen got it instead of your brother.',

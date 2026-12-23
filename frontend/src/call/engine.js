@@ -105,6 +105,9 @@ export const RULES = {
   // After this many sounds in a row without a new word nothing is sent
   // again: somebody types, or a door bangs.
   AGAIN_FOR_NOTHING: 3,
+  // The page says "Thinking" when a sentence was closed and nothing followed
+  // for this long: more than most people pause between two sentences.
+  TURN_OVER_MS: 1000,
   // How long the last words may take before what is known is sent.
   LAST_WORDS_MS: 2500,
   // The same without a connection, before the recording is used instead.
@@ -1031,6 +1034,20 @@ export function createEngine({
 
   // ── What the page shows ────────────────────────────────────────────────
 
+  // "Thinking" says that the person's turn is over. A pause is not the end of
+  // it, though a reply is already asked for: they may go on until Loore's
+  // voice begins, and with an unfinished sentence Loore waits for them. So it
+  // is over when the model has begun to answer (it could have waited), when
+  // the sentence was closed and stayed so, or after a long silence.
+  const isThinking = () => {
+    if (!reply && !entry.posting) return false;
+    if (!mayBegin()) return false; // they speak, or may be going on
+    if (entry.silentSent || (reply && reply.text)) return true;
+    const isClosed = (entry.posting && entry.posting.missing)
+      || endsSentence(textOf(entry.segments));
+    return quietFor() >= (isClosed ? RULES.TURN_OVER_MS : RULES.SILENT_MS);
+  };
+
   const state = () => {
     if (over) return 'ended';
     if (ending) return 'ending';
@@ -1039,8 +1056,7 @@ export function createEngine({
         || (entry.posting && entry.posting.trouble)) return 'reconnecting';
     if (muted) return 'muted';
     if (speaking()) return 'speaking';
-    if (reply || entry.posting) return 'thinking';
-    return 'listening';
+    return isThinking() ? 'thinking' : 'listening';
   };
 
   // The sentence being said, or the last one that was.

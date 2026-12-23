@@ -3,7 +3,8 @@
 // on purpose and seeing that nothing told the difference. Recorded with them
 // (conformance.rules.test.js).
 import { createEngine } from '../engine';
-import { createVoiceDetector } from '../voice';
+import { FRAME, createToneMeter, createVoiceDetector } from '../voice';
+import { deepVoice, inRoom, knock, stop } from './sounds';
 
 function call() {
   let time = 1000000;
@@ -111,4 +112,13 @@ test('the voice that is there at once after muting has risen from the room', () 
     if (change && began === null) began = i;
   }
   expect(began).toBeLessThan(8);
+});
+
+test('the tone of a deep voice, a short word and a knock', () => {
+  [[deepVoice, 85], [deepVoice, 180], [stop, 82], [knock, 77]].forEach(([made, at]) => {
+    const tone = createToneMeter();
+    const sound = inRoom(made());
+    const frames = [0, 1, 2, 3].map((i) => tone(sound.slice((at + i) * FRAME, (at + i + 1) * FRAME)));
+    expect(frames[3]).toBeGreaterThan(0.7);
+  });
 });
