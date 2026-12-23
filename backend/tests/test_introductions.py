@@ -467,7 +467,7 @@ def test_only_published_intentions_leave(app, model, queued):
         assert "{{" not in call["text"], call["name"]
     # The three examples are the measure of the digging and the choice.
     for name in ("introduction_texts", "introduction_choice"):
-        assert "mountain hut" in model.named(name)[0]["text"]
+        assert "accordion" in model.named(name)[0]["text"]
 
 
 def test_progress_is_committed_as_the_groups_finish(app, model, queued):

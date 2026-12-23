@@ -14,7 +14,7 @@ A new market has few people in it. The people of the Community Archive, who writ
 
 The measure is three invented pairs, in `prompts/introductions_measure.txt` and in the requests that write and choose:
 
-- Somebody whose repair café doesn't run without them, and somebody who writes down what a closed mountain hut taught them.
+- Somebody who has their grandfather's tunes only on old cassettes, and somebody who practises writing down by ear what they hear.
 - A nurse who wants to write about the nights again, and a radio producer who wants to make something for people who are awake at three.
 - Somebody who wants to speak German with people, and somebody who has their mother's recipes only as lists of ingredients.
 
