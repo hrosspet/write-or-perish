@@ -30,7 +30,7 @@ In a real room (23 December, a MacBook's own loudspeaker and microphone, Chrome)
 
 ### What the microphone takes for a voice
 
-Three rules on the same sounds, 23 December 2026: two recordings of a desk where somebody worked (173 s, sounds nobody spoke), and ten short words said by twelve synthetic voices ("Shh." left out: 8 of the 12 have no sound in it that any of the rules knows).
+Three rules on the same sounds, 23 December 2026: two recordings of a desk where somebody worked (173 s, sounds nobody spoke), and nine short words said by twelve synthetic voices. "Shh." is not among them: none of the rules hears it in 8 of the 12.
 
 | | the same strict rule for all | the same lenient rule for all | sent leniently, held strictly (built) |
 |---|---|---|---|
