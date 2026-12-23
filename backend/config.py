@@ -847,15 +847,43 @@ class Config:
     #   realtime - the Realtime API with TTS_REALTIME_MODEL and
     #              TTS_REALTIME_VOICE, each reading checked
     #              (utils/realtime_speech.py)
+    #   elevenlabs - ElevenLabs with TTS_ELEVENLABS_MODEL and
+    #              TTS_ELEVENLABS_VOICE (utils/elevenlabs_speech.py, A.237)
     # The default stays "speech" until the owner switches production by
     # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
-    # with either engine. Checked at boot (validate_tts_settings).
+    # with the first two; "elevenlabs" sends every text that is read aloud
+    # to another company, so people have to be told first
+    # (docs/SPEECH-ELEVENLABS.md). Checked at boot (validate_tts_settings).
     TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
     TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
                           or "gpt-realtime-2.1-mini").strip()
     # One of utils/realtime_speech.REALTIME_VOICES.
     TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
                           or "alloy").strip().lower()
+    # --- TTS_ENGINE=elevenlabs (A.237, docs/SPEECH-ELEVENLABS.md) ---
+    # The account's key. A secret: never logged. It needs the permission
+    # to make speech and, to delete what is kept, the one to write the
+    # speech history.
+    ELEVENLABS_API_KEY = (
+        os.environ.get("ELEVENLABS_API_KEY") or "").strip() or None
+    # eleven_v4_turbo (0.6 to 1.5 s for a first sentence), eleven_v4 (the
+    # fullest voice, 2 to 4 s, twice the price) or eleven_flash_v2_5 (0.3
+    # s, plainer). Each reads every language with the same voice.
+    TTS_ELEVENLABS_MODEL = (os.environ.get("TTS_ELEVENLABS_MODEL")
+                            or "eleven_v4_turbo").strip()
+    # The id of a voice of the account. The default is Brian, one of
+    # ElevenLabs' own voices, which reads English, Czech and Slovak well.
+    TTS_ELEVENLABS_VOICE = (os.environ.get("TTS_ELEVENLABS_VOICE")
+                            or "nPczCjzI2devNBz1zQrb").strip()
+    # Ask ElevenLabs not to keep the request (enable_logging=false), and
+    # delete a job's items from the account's history when it is done.
+    TTS_ELEVENLABS_NO_LOGGING = _on_unless_off("TTS_ELEVENLABS_NO_LOGGING")
+    TTS_ELEVENLABS_DELETE_HISTORY = _on_unless_off(
+        "TTS_ELEVENLABS_DELETE_HISTORY")
+    # The price of 1,000 characters in dollars, when the plan's differs
+    # from the published one (ELEVENLABS_SPEECH_PRICING). 0: the published.
+    TTS_ELEVENLABS_USD_PER_1K_CHARS = float_from_env(
+        "TTS_ELEVENLABS_USD_PER_1K_CHARS", 0.0)
     # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
     # reading (utils/realtime_speech.py), set on 139 readings by
     # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
@@ -1605,6 +1633,19 @@ class Config:
             "text_output_per_mtok": 24.00,
             "audio_output_per_mtok": 64.00,
         },
+    }
+
+    # Speech by ElevenLabs (A.237, TTS_ENGINE=elevenlabs): dollars per
+    # 1,000 characters through the API, the same on every plan, and the
+    # credits a character costs (elevenlabs.io/pricing/api, 2026-12-23).
+    # About $0.076 a minute of audio with v4, half of it with the others.
+    # TTS_ELEVENLABS_MODEL must have a row here (checked at boot).
+    ELEVENLABS_SPEECH_PRICING = {
+        "eleven_v4": {"usd_per_1k_chars": 0.08, "credits_per_char": 1.0},
+        "eleven_v4_turbo": {"usd_per_1k_chars": 0.04,
+                            "credits_per_char": 0.5},
+        "eleven_flash_v2_5": {"usd_per_1k_chars": 0.04,
+                              "credits_per_char": 0.5},
     }
 
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---

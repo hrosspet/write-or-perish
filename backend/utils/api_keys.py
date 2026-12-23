@@ -147,6 +147,15 @@ def get_openai_chat_key(config) -> str:
     return config.get("OPENAI_API_KEY_CHAT") or config.get("OPENAI_API_KEY")
 
 
+def get_speech_key(config) -> str:
+    """The API key of the engine that makes speech (TTS_ENGINE):
+    ElevenLabs' own (A.237), or OpenAI's chat key for its two engines.
+    Empty when it is not configured, and nothing can be read aloud."""
+    if (config.get("TTS_ENGINE") or "speech") == "elevenlabs":
+        return config.get("ELEVENLABS_API_KEY")
+    return get_openai_chat_key(config)
+
+
 class PayloadLicence:
     """The key decision for one turn, kept current as the payload grows.
 

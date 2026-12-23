@@ -362,23 +362,37 @@ class SpeechRates(namedtuple("SpeechRates", "gen_chars_per_sec "
 # the edge check's transcription (utils/realtime_speech.EdgeCheck). Not
 # yet calibrated on staging wall times as the 7.0 s was. The short
 # chunk's lead gets the same 1 s for the check (2.5 s on the Speech API).
+# "elevenlabs" (A.237), INTRODUCED HEURISTIC from 24 readings of 194 to 902
+# characters on 2026-12-18 and the ones in docs/SPEECH-ELEVENLABS.md: v4
+# makes 47 to 70 characters a second, so its parts are smaller. v4 Turbo
+# makes about 135 and Flash 800; they keep the Speech API's 106 on
+# purpose: a larger figure would only make the first part longer, and the
+# first sound later. 0.066 s of audio per character (English 0.059, Czech
+# 0.071).
 SPEECH_RATES = {
     "speech": SpeechRates(TTS_GEN_CHARS_PER_SEC, TTS_AUDIO_SECS_PER_CHAR,
                           TTS_CHUNK_OVERHEAD_SECS, 2.5),
     "realtime": SpeechRates(108.0, 0.068, 9.0, 3.5),
+    "elevenlabs": SpeechRates(106.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 2.5),
+    "elevenlabs:eleven_v4": SpeechRates(
+        55.0, 0.066, TTS_CHUNK_OVERHEAD_SECS, 4.0),
 }
 
 
 def speech_rates(engine=None):
     """The timing model of *engine*, by default the one in the app's
     config (TTS_ENGINE); the Speech API's outside an app context or for
-    an unknown name."""
-    if engine is None:
-        try:
-            engine = current_app.config.get("TTS_ENGINE")
-        except RuntimeError:     # no app context
-            engine = None
-    return SPEECH_RATES.get(engine or "speech", SPEECH_RATES["speech"])
+    an unknown name. An engine whose models differ in speed has a row for
+    the slow one (TTS_ELEVENLABS_MODEL)."""
+    model = None
+    try:
+        engine = engine or current_app.config.get("TTS_ENGINE")
+        model = current_app.config.get("TTS_ELEVENLABS_MODEL")
+    except RuntimeError:     # no app context
+        pass
+    engine = engine or "speech"
+    return SPEECH_RATES.get(f"{engine}:{model}") or SPEECH_RATES.get(
+        engine, SPEECH_RATES["speech"])
 
 
 # Minimum sensible first chunk (#140): a tiny first sentence ("Okay.")
@@ -387,8 +401,12 @@ def speech_rates(engine=None):
 # instead of at the sentence boundary.
 MIN_FIRST_CHUNK_CHARS = 80
 
-_CHAPTER_HEADING_RE = re.compile(r'^(#{1,2})\s+(.+?)\s*$', re.MULTILINE)
-_ANY_HEADING_RE = re.compile(r'^(#{1,6})\s+(.+?)\s*$', re.MULTILINE)
+# The title from its first to its last visible character, found from the
+# end of the line, so that the time grows with the line and no faster.
+_CHAPTER_HEADING_RE = re.compile(
+    r'^(#{1,2})\s+(\S(?:.*\S)?)\s*$', re.MULTILINE)
+_ANY_HEADING_RE = re.compile(
+    r'^(#{1,6})\s+(\S(?:.*\S)?)\s*$', re.MULTILINE)
 
 # Heuristic: a heading level only counts as the text's chapter level when
 # it appears at least this many times (a lone heading is a title, not a

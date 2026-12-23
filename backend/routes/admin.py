@@ -1540,6 +1540,8 @@ def spend_status():
     total = get_month_spend_microdollars(config, now=now)
     anthropic = get_month_spend_microdollars(config, provider="anthropic", now=now)
     openai = get_month_spend_microdollars(config, provider="openai", now=now)
+    elevenlabs = get_month_spend_microdollars(
+        config, provider="elevenlabs", now=now)
 
     limit_usd = config.get("ANTHROPIC_SPEND_LIMIT_USD") or 0
     alerts = SpendAlert.query.filter_by(month=month).order_by(
@@ -1550,6 +1552,7 @@ def spend_status():
         "total_usd": total / 1_000_000,
         "anthropic_usd": anthropic / 1_000_000,
         "openai_usd": openai / 1_000_000,
+        "elevenlabs_usd": elevenlabs / 1_000_000,
         "limit_usd": limit_usd,
         "limit_fraction_used": (
             (anthropic / 1_000_000) / limit_usd if limit_usd > 0 else None

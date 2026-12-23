@@ -19,7 +19,7 @@ from backend.utils.privacy import (
     speech_allowed,
     speech_refused_message,
 )
-from backend.utils.api_keys import get_openai_chat_key
+from backend.utils.api_keys import get_speech_key
 from backend.utils.spend import require_spend_headroom
 from backend.utils.profile_versions import (
     visible_profiles_query,
@@ -203,7 +203,7 @@ def generate_tts(profile_id):
         return jsonify({"error": speech_refused_message(
             profile, current_user)}), 403
 
-    if not get_openai_chat_key(current_app.config):
+    if not get_speech_key(current_app.config):
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 
     # Enqueue async TTS generation task

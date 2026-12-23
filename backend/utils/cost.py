@@ -199,6 +199,22 @@ def realtime_usage_tokens(usage):
             "text_out": text_out, "audio_out": audio_out}
 
 
+def calculate_elevenlabs_speech_cost_microdollars(model_id, chars,
+                                                  credits=None):
+    """The cost of one ElevenLabs request (A.237): the characters sent
+    times the model's price per 1,000 (ELEVENLABS_SPEECH_PRICING, or
+    TTS_ELEVENLABS_USD_PER_1K_CHARS for a plan with another price). With
+    *credits*, what ElevenLabs says it charged, that amount counts. Raises
+    KeyError for a model with no price row, so no request is ever recorded
+    as free (validate_tts_settings)."""
+    row = current_app.config["ELEVENLABS_SPEECH_PRICING"][model_id]
+    usd = (current_app.config.get("TTS_ELEVENLABS_USD_PER_1K_CHARS")
+           or row["usd_per_1k_chars"])
+    if credits:
+        chars = credits / row["credits_per_char"]
+    return round(chars * usd / 1000 * 1_000_000)
+
+
 def calculate_realtime_speech_cost_microdollars(model_id, usage):
     """The cost of one Realtime speech response from the tokens it
     reported (REALTIME_SPEECH_PRICING). Raises KeyError for a model with
