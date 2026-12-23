@@ -6,11 +6,13 @@
 // on their own, don't stop Loore. A short list, for the languages people
 // have used in Loore so far; anything not on it stops Loore.
 const AGREEING = [
-  // "M H M." is how the transcription sometimes writes mhm.
+  // "M H M." is how the transcription sometimes writes mhm. "No jo" is not
+  // here: a "no" would have to wait for the next word.
   'mhm', 'mhmm', 'mmhm', 'mmhmm', 'mmmhmm', 'mm', 'mmm', 'm h m', 'uhhuh', 'aha', 'ah', 'oh', 'yeah', 'yea', 'yep',
   'yup', 'yes', 'right', 'ok', 'okay', 'sure', 'exactly', 'true', 'indeed',
-  'i see', 'got it', 'of course', 'makes sense', 'go on',
-  'jo', 'jojo', 'jasně', 'přesně', 'dobře', 'ano',
+  'i see', 'i know', 'got it', 'of course', 'makes sense', 'go on',
+  'thats right', 'thats true',
+  'jo', 'jojo', 'to jo', 'jasně', 'přesně', 'přesně tak', 'dobře', 'ano', 'to je pravda',
   'ja', 'genau', 'klar', 'stimmt', 'sí', 'claro', 'vale', 'oui', 'daccord', 'voilà',
 ];
 // Sounds of thinking. They stop nothing and are no answer on their own.
@@ -19,6 +21,14 @@ const HESITATING = ['um', 'umm', 'uh', 'uhh', 'uhm', 'er', 'erm', 'eh', 'hm', 'h
 const QUIET_WORDS = new Set([...AGREEING, ...HESITATING].filter((w) => !w.includes(' ')));
 const QUIET_PHRASES = AGREEING.filter((w) => w.includes(' ')).map((w) => w.split(' '));
 const HESITATING_SET = new Set(HESITATING);
+
+// How a text is written down: where the transcription spells mhm in letters
+// ("M H M"), as the word it was. Everything else stays as it was understood.
+export function asSaid(text) {
+  const whole = String(text || '');
+  return whole.replace(/(^|[^\p{L}\p{N}])M H M(?![\p{L}\p{N}])/gu, (all, before, at) => (
+    `${before}${/(^|[.?!])\s*$/.test(whole.slice(0, at) + before) ? 'Mhm' : 'mhm'}`));
+}
 
 // Scripts that put no spaces between words: each character counts as one.
 const UNSPACED = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}'

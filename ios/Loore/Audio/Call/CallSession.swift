@@ -91,6 +91,7 @@ final class CallSession {
     private var recordings = CallRecordings()
     private let detector = CallVoiceDetector()
     private var gate = CallGate<[Int16]>()
+    private var isDrawn = false // the person's voice, on the line
     private var meter = CallLevelMeter()
     private var toneMeter = CallToneMeter()
 
@@ -293,20 +294,28 @@ final class CallSession {
         if isOver || isDeaf { return }
         frames += 1
         if !isMuted {
-            detector.loore(player.isSounding)
+            let isLoore = player.isSounding
+            detector.loore(isLoore)
             let change = detector.push(meter.level(samples), toneMeter.tone(samples))
+            drawVoice(detector.voice && (detector.sure || !isLoore), change)
             if let change {
-                wave.voice(change.voice, since: change.since + 40)
-                dispatch(change.voice ? .sound(since: change.since) : .silence(since: change.since))
+                dispatch(change.voice ? .sound(since: change.since, sure: change.sure) : .silence(since: change.since))
             }
             if isOver { return }
-            for frame in gate.push(samples, detector.voice, since: change?.voice == true ? change?.since ?? 0 : 0) {
+            for frame in gate.push(samples, detector.voice, since: change?.from ?? 0) {
                 transcriber.append(frame)
                 recordings.append(segment, frame)
             }
         }
         wave.frame(samples, CallVoice.frameMs)
         if frames % Self.tickFrames == 0 { tick() }
+    }
+
+    /// On the line, too, a key that is pressed while Loore speaks is no voice.
+    private func drawVoice(_ on: Bool, _ change: CallVoiceDetector.Change? = nil) {
+        if on == isDrawn { return }
+        isDrawn = on
+        wave.voice(on, since: change.map { ($0.from > 0 ? $0.from : $0.since) + 40 } ?? 0)
     }
 
     private func tick() {
@@ -316,7 +325,7 @@ final class CallSession {
     }
 
     private func quietMicrophone() {
-        if detector.voice { wave.voice(false) }
+        drawVoice(false)
         detector.reset()
         gate.reset()
     }

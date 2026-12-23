@@ -8,7 +8,8 @@ import {
 } from './server';
 import { NOT_UNDERSTOOD_TEXT, createSession } from './session';
 import { createTranscriber } from './transcriber';
-import { FRAME } from './voice';
+import { inRoom, whisper } from './conformance/sounds';
+import { FRAME, RATE } from './voice';
 
 jest.mock('./microphone', () => ({ ...jest.requireActual('./microphone'), askForMicrophone: jest.fn(), listenTo: jest.fn() }));
 jest.mock('./player', () => ({ createPlayer: jest.fn() }));
@@ -128,6 +129,30 @@ test('a pause sends the words, the reply is played, and the recording follows it
   expect(sendRecording.mock.calls[0][0]).toMatchObject({ callId: 'c', entryId: 11 });
   expect(sendRecording.mock.calls[0][0].file.size).toBeGreaterThan(44);
   expect(state()).toBe('listening');
+});
+
+test('a whisper over Loore: it goes on at its level until there is a word, and that stops it', async () => {
+  await say('I had a free evening.');
+  reply({ type: 'text', replyId: 12, text: 'And the kitchen got it.' });
+  reply({ type: 'part', replyId: 12, index: 0, url: '/p0', seconds: 3, text: 'And the kitchen got it.' });
+  await frames(quiet, 200);
+  voice.onSounding(12);
+  voice.isSounding = () => true;
+  const before = heard.samples;
+  const sound = inRoom(whisper(), { before: 200, after: 500 });
+  for (let at = 0; at + FRAME <= sound.length; at += FRAME) {
+    jest.advanceTimersByTime(20);
+    microphone.onFrame(sound.slice(at, at + FRAME));
+    await flush(); // eslint-disable-line no-await-in-loop
+  }
+  // All of it was sent: 2.5 s and what is around it.
+  expect(heard.samples - before).toBeGreaterThan(2.5 * RATE);
+  expect(voice.quieter).not.toHaveBeenCalled();
+  expect(stopReply).not.toHaveBeenCalled();
+  transcription.onWords({ segment: 2, text: 'Wait', final: false, lost: false });
+  await flush();
+  expect(voice.silence).toHaveBeenCalled();
+  expect(stopReply).toHaveBeenCalledWith(12, expect.any(Number));
 });
 
 test('the transcription is gone: the words come from the recording, and only once', async () => {

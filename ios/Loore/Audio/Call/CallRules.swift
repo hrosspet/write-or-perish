@@ -18,18 +18,22 @@ enum CallRules {
     static let again = 4000.0
     static let around = 700.0
     static let againForNothing = 3
+    /// The page says "Thinking" when a sentence was closed and nothing followed for
+    /// this long: more than most people pause between two sentences.
+    static let turnOver = 1000.0
     static let lastWords = 2500.0
     static let offline = 8000.0
     static let noWord = 1500.0
     static let noise = 3000.0
     static let hesitation = 2000.0
     static let sameMoment = 400.0
+    /// "Yes" said when no more than this was left of what Loore says is an answer.
     static let answer = 1500.0
     static let keep = 2500.0
     static let unheardSpeech = 1200.0
-    /// The voice went on this long: Loore waits until it knows more.
+    /// The voice went on this long: Loore waits until it knows more. A cough or music
+    /// (`noise`) lets it go on where it was, only a word ends its answer.
     static let hold = 700.0
-    static let stoppedByVoice = 1600.0
     static let wrongStops = 3
     static let noEcho = 2000.0
     static let ending = 2000.0
@@ -50,8 +54,10 @@ enum CallRules {
 
 /// What happens in a call (engine.js, "Events"). Times are in ms.
 enum CallEvent: Equatable {
-    /// The person's voice began / ended, `since` ms ago.
-    case sound(since: Double)
+    /// The person's voice began / ended, `since` ms ago. Over Loore's voice it may not
+    /// be sure that it is one (a key, a whisper): then only its words count. Comes once
+    /// more when it becomes sure.
+    case sound(since: Double, sure: Bool = true)
     case silence(since: Double)
     /// A segment's words so far; lost: the transcription gave up on it.
     case words(segment: Int, text: String, final: Bool = false, lost: Bool = false)

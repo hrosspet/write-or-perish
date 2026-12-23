@@ -55,8 +55,11 @@ final class CallControllerTests: XCTestCase {
         }
 
         func send(_ message: String) {
-            guard message.contains("commit") else { return }
-            network.items += 1
+            guard message.contains("commit") else {
+                if message.contains("append") { network.sent += 1 }
+                return
+            }
+            if network.isFirstWordKnown { network.isFirstWordKnown = false } else { network.items += 1 }
             let (id, text) = ("item\(network.items)", network.sentences.isEmpty ? "" : network.sentences.removeFirst())
             onMessage?(#"{"type":"input_audio_buffer.committed","item_id":"\#(id)"}"#)
             network.time.after(300) { [weak self] in
@@ -64,7 +67,31 @@ final class CallControllerTests: XCTestCase {
             }
         }
 
+        /// A word of the sound that still goes on.
+        func understand(_ word: String) {
+            network.items += 1
+            network.isFirstWordKnown = true
+            onMessage?(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"item\#(network.items)","delta":"\#(word)"}"#)
+        }
+
         func close() { isOpen = false }
+    }
+
+    /// Loore's voice, without a sound.
+    private final class Player: CallVoicePlaying {
+        var onSounding: ((_ replyId: Int) -> Void)?
+        var onHeard: ((_ replyId: Int, _ index: Int) -> Void)?
+        var isSounding = false
+        var done: [String] = []
+        func load(replyId: Int, index: Int, url: String) {}
+        func begin(_ replyId: Int) { isSounding = true; onSounding?(replyId) }
+        func quieter() { done.append("quieter") }
+        func hold() { done.append("hold") }
+        func louder() { done.append("louder") }
+        func silence() { isSounding = false; done.append("silence") }
+        func position() -> CallPosition? { isSounding ? CallPosition(part: 0, share: 0.3) : nil }
+        func latest(_ count: Int) -> [Float] { [] }
+        func close() {}
     }
 
     private final class Network: CallPhoneNetwork {
@@ -73,6 +100,7 @@ final class CallControllerTests: XCTestCase {
         var isOnline = true
         var sentences = ["I called my sister this morning."]
         var items = 0
+        var sent = 0 // frames of sound
         var nodes = 10
         /// What reached the server: path and words.
         var arrived: [(path: String, text: String)] = []
@@ -110,8 +138,15 @@ final class CallControllerTests: XCTestCase {
             return Stream()
         }
 
-        func socket(url: String, secret: String) -> CallSocket { Socket(self) }
+        var isFirstWordKnown = false
+        weak var socket: Socket?
+        func socket(url: String, secret: String) -> CallSocket {
+            let socket = Socket(self)
+            self.socket = socket
+            return socket
+        }
         func loadSound(_ url: String) async -> CallPlayer.Loaded { .samples([Float](repeating: 0.1, count: 48000)) }
+        func timesArrived(to path: String) -> Int { arrived.filter { $0.path == path }.count }
         func timesArrived(_ words: String) -> Int { arrived.filter { $0.text.contains(words) }.count }
     }
 
@@ -317,5 +352,52 @@ final class CallControllerTests: XCTestCase {
         XCTAssertTrue(call.isHeld)
         XCTAssertEqual(call.phase, .live)
         XCTAssertTrue(call.goOn())
+    }
+
+    // MARK: Over Loore's voice
+
+    /// The web's test of the same: all of a whisper is sent, but Loore goes on at its
+    /// level until there is a word, and that stops it.
+    func testAWhisperOverLooreStopsItByItsFirstWordOnly() throws {
+        let network = Network(time)
+        let player = Player()
+        let session = CallSession(
+            time: time, network: network, queue: CallRecordingQueue(network: network, time: time), player: player,
+            timing: CallTiming(time: time) { _, _ in },
+            started: CallStart(callId: "c", secret: CallSecret(value: "s", url: "wss://example.invalid")),
+            onView: { _ in }, onOver: { _ in })
+        func hear(_ ms: Double, _ size: (Double) -> Double) {
+            let count = Int(ms / CallVoice.frameMs)
+            for i in 0..<count {
+                let loud = 9 + 6000 * size(Double(i) / Double(count))
+                session.frame((0..<CallVoice.frame).map { _ in Int16(Double.random(in: -loud...loud)) })
+                time.pass(CallVoice.frameMs)
+            }
+        }
+        func syllables(_ count: Double) -> (Double) -> Double {
+            { 0.12 + 0.88 * pow(sin(.pi * count * $0), 2) }
+        }
+        hear(500) { _ in 0 }
+        hear(1500, syllables(6)) // a whisper is known while Loore is silent, too
+        hear(1500) { _ in 0 }
+        let news = try XCTUnwrap(network.news, "the turn is sent and answered")
+        news(.event(type: "text", data: #"{"text":"You could tell her on Sunday."}"#))
+        news(.event(type: "part", data: #"{"index":0,"url":"/a.mp3","seconds":9,"text":"You could tell her on Sunday."}"#))
+        hear(1000) { _ in 0 }
+        XCTAssertTrue(player.isSounding)
+
+        let before = network.sent
+        hear(620, syllables(3))
+        hear(420) { _ in 0 }
+        hear(1500, syllables(6))
+        hear(100) { _ in 0 }
+        XCTAssertGreaterThan(Double(network.sent - before) * CallVoice.frameMs, 2500, "from its first sound")
+        XCTAssertEqual(player.done, [])
+        XCTAssertEqual(network.timesArrived(to: CallPath.stop), 0)
+        network.socket?.understand("Wait")
+        XCTAssertEqual(player.done, ["silence"])
+        time.pass(500)
+        XCTAssertEqual(network.timesArrived(to: CallPath.stop), 1)
+        session.drop()
     }
 }
