@@ -10,6 +10,8 @@ on:
       - "frontend/src/legal/**"
       # The share extension's Safari reader is built from the clipper's (A.171).
       - "extension/**"
+      # The app's call tests replay the web's own rules (docs/LIVE-CALL.md).
+      - "frontend/src/call/conformance/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 

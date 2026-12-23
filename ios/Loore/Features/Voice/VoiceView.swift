@@ -187,6 +187,7 @@ struct VoiceView: View {
             .accessibilityIdentifier("voice.record")
             approvalLine
             gleanButton
+            startCallLink
         } else if voice.isPaused && !voice.isStopping {
             VoiceRoundButton(action: { voice.resumeRecording() }) {
                 Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(LooreColor.accent)
@@ -308,6 +309,31 @@ struct VoiceView: View {
             .accessibilityLabel(line)
             .accessibilityHint("Opens the changes to approve or reject")
             .accessibilityIdentifier("voice.approvals.line")
+        }
+    }
+
+    /// A live call in this thread, or a new one (`docs/LIVE-CALL.md`). The press
+    /// starts it, once a call has been explained. Off where Record is.
+    @ViewBuilder private var startCallLink: some View {
+        if app.capabilities.liveCall {
+            let isOff = !online || voice.isGleaning || voice.approvalWaiting
+            Button {
+                app.audio.call.press()
+                app.open(.call(nodeId: voice.lastReplyNodeId ?? voice.threadParentId ?? routeThreadId))
+            } label: {
+                Text("Start a call")
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .underline(color: LooreColor.borderHover)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isOff)
+            .opacity(isOff ? 0.5 : 1)
+            .padding(.top, 20)
+            .accessibilityIdentifier("voice.startCall")
         }
     }
 
@@ -723,7 +749,7 @@ struct VoiceRouteParameters {
     }
 }
 
-private struct RecoveryButtonStyle: ButtonStyle {
+struct RecoveryButtonStyle: ButtonStyle {
     var accent: Bool
 
     func makeBody(configuration: Configuration) -> some View {
