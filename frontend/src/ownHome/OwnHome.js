@@ -838,13 +838,15 @@ export default function OwnHome({ LooreHome }) {
   return (
     <>
       {why && (
-        <Row line={line || why}>
-          <Quiet onClick={again}>Try it again</Quiet>
-          {own && REPAIRABLE.includes(stopped?.kind) && (
-            <Quiet onClick={() => askRepair(stopped.kind, stopped.line)}>Ask {own.writer.model} to repair it</Quiet>
-          )}
-          {own && earlier}
-        </Row>
+        <div className="own-home">
+          <Row line={line || why}>
+            <Quiet onClick={again}>Try it again</Quiet>
+            {own && REPAIRABLE.includes(stopped?.kind) && (
+              <Quiet onClick={() => askRepair(stopped.kind, stopped.line)}>Ask {own.writer.model} to repair it</Quiet>
+            )}
+            {own && earlier}
+          </Row>
+        </div>
       )}
       <LooreHome
         foot={own && !newcomer && !why ? (
