@@ -278,6 +278,12 @@ private struct ToolApprovalItemView: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(LooreColor.border))
                 }
             } else if !item.stale, let text = item.proposalText, !text.isEmpty {
+                if item.isIssueFiling {
+                    Text(ProposalCard.issuePublicNotice)
+                        .font(LooreFont.sans(13.1, .light))
+                        .foregroundStyle(LooreColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ScrollView {
                     Text(text)
                         .font(LooreFont.sans(13.1, .light))

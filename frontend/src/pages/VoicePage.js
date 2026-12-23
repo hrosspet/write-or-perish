@@ -4,6 +4,11 @@ import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
 import { useUser } from '../contexts/UserContext';
+import {
+  GLEAN_QUESTION, NEWS, WORLD_RISKS, chosenSource, gleanLine, gleanPath,
+  gleanSourcesOf, saveGleanSource,
+} from '../utils/gleanSources';
+import { GleanSourceCell } from '../components/GleanSourceGroup';
 import { useInterruptedRecovery } from '../hooks/useInterruptedRecovery';
 import RecoveryBanner from '../components/RecoveryBanner';
 import OfflineBanner from '../components/OfflineBanner';
@@ -22,7 +27,9 @@ import {
   GLEAN_DAY_DONE_REFUSAL, REFUSAL_SENTENCES, primeSpeech, sayRefusal,
 } from '../utils/spokenRefusal';
 import api from '../api';
-import { entryQuestion, EVERYDAY_QUESTION } from '../utils/entryPrompt';
+import { entryQuestion, questionAt, EVERYDAY_QUESTION } from '../utils/entryPrompt';
+import { useReflectionSignals } from '../components/cohort/reflectionSignals';
+import FirstReflectionClosed, { useFirstReflectionLimit } from '../components/FirstReflectionClosed';
 
 // Chain-chapter numerals — turns cap at a handful of nodes (tool-round
 // budget), so a static list covers it.
@@ -208,6 +215,19 @@ const containerStyle = {
 
 // The Glean button under the record button (#435): a labeled pill, so
 // it never reads as a second record button.
+// What the Glean button does, for screen readers, by source.
+const GLEAN_WHAT = {
+  people: "Find today's tweets worth your time, from what you have said so far",
+  [NEWS]: "Find today's news worth your time, from what you have said so far",
+  [WORLD_RISKS]: "Find what in the Sentinel monitor's latest digest is worth your time, "
+    + 'from what you have said so far',
+};
+// A news or World risks glean refused before any model call: nothing in
+// the source yet, or the thread has read all of it.
+const OTHER_SOURCE_REFUSALS = [
+  'news_glean_empty', 'news_glean_done', 'world_risks_empty', 'world_risks_done',
+];
+
 const gleanButtonStyle = (enabled) => ({
   display: 'inline-flex',
   alignItems: 'center',
@@ -215,7 +235,6 @@ const gleanButtonStyle = (enabled) => ({
   gap: '8px',
   minWidth: '150px',
   minHeight: '44px',
-  marginTop: '22px',
   padding: '10px 24px',
   borderRadius: '999px',
   border: '1px solid var(--accent)',
@@ -224,6 +243,17 @@ const gleanButtonStyle = (enabled) => ({
   fontFamily: 'var(--sans)',
   fontSize: '0.95rem',
   fontWeight: 400,
+  cursor: enabled ? 'pointer' : 'default',
+  opacity: enabled ? 1 : 0.5,
+});
+
+// Its source arrow, the pill's right end (with more than one source).
+const gleanCaretStyle = (enabled) => ({
+  minHeight: '44px',
+  padding: '0 20px 0 4px',
+  borderRadius: '0 999px 999px 0',
+  border: '1px solid var(--accent)',
+  background: 'var(--accent-subtle)',
   cursor: enabled ? 'pointer' : 'default',
   opacity: enabled ? 1 : 0.5,
 });
@@ -579,18 +609,34 @@ function VoiceSession({
   const setThreadParentIdRef = useRef(null);
   const lastLlmNodeIdRef = useRef(null);
 
-  const { user, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries } = useUser();
   const selectedModel = user?.preferred_model || null;
+  // First letters (#849): the first reflection's limit, asked when the
+  // screen opens on a thread and again after each reply (useFirstReflectionLimit).
+  const [reflectionKey, setReflectionKey] = useState(threadId);
+  const reflectionClosed = useFirstReflectionLimit(user, !!threadId, reflectionKey);
   // A fresh session asks the welcome question until the user's first entry
   // (#391); a continued thread keeps the everyday one.
-  const question = threadId ? EVERYDAY_QUESTION : entryQuestion(user);
+  // Under an uninvited person's first question, until they answer it:
+  // nothing, since Loore says it aloud first; in writing only without its
+  // audio.
+  const questionUnder = (nodeId) => {
+    const first = questionAt(user, nodeId);
+    if (first) return first.spoken ? null : first.text;
+    return EVERYDAY_QUESTION;
+  };
 
   // Glean (#435): a session opened from the Glean card (or continuing a
   // thread started there) shows a Glean button under the record button
   // once the thread has a recorded message. A glean is a live call; the
   // page waits for it ("Gleaning") and then opens the gleaning in text
   // mode. It is never read aloud.
-  const gleanMode = searchParams.get('glean') === '1' && !!user?.glean_enabled;
+  // It gleans the user's chosen source (NEWS_GLEAN_V1): People (the
+  // tweets) unless they chose another; named on the button when they
+  // have more than one.
+  const gleanSources = gleanSourcesOf(user);
+  const gleanSource = chosenSource(user, gleanSources);
+  const gleanMode = searchParams.get('glean') === '1' && gleanSources.length > 0;
   // A continued thread has its messages already; a fresh one gets its
   // first when the server saves the recording.
   const [hasMessage, setHasMessage] = useState(!!threadId);
@@ -647,7 +693,7 @@ function VoiceSession({
   const {
     phase, isStopping, hasError, isOnline, streaming, audio, handleStart, handleStop,
     handleContinue, handleResumeSession, handleCancelProcessing, setThreadParentId,
-    handleResumeRecording, getThreadParentId, refuseForUsageLimit,
+    handleResumeRecording, getThreadParentId, refuseForUsageLimit, replyNodeId,
   } = useVoiceSession({
     apiEndpoint: '/voice',
     ttsTitle: 'Voice',
@@ -670,6 +716,9 @@ function VoiceSession({
     },
     onLLMComplete: (nodeId, content) => {
       lastLlmNodeIdRef.current = nodeId;
+      // First letters (#849): the first reflection's limit is asked again
+      // after each reply (the one that closes it ends it).
+      setReflectionKey(nodeId);
       // Calls this reply made that wait for the user's approval.
       refreshApprovals(nodeId, { open: false });
       setGleanAnchor(getThreadParentIdRef.current?.() ?? nodeId);
@@ -703,6 +752,10 @@ function VoiceSession({
   setThreadParentIdRef.current = setThreadParentId;
   getThreadParentIdRef.current = getThreadParentId;
 
+  // First letters: in an invited person's private reflection only, the
+  // reading record's "recording started" and "reply heard to its end".
+  useReflectionSignals({ nodeId: threadId, phase, heardCount: audio.queueFinishedCount });
+
   const voiceReset = useCallback(() => {
     setLlmContent(null);
     setToolCallsMeta(null);
@@ -733,6 +786,13 @@ function VoiceSession({
       setGleanNodeId(null);
       return;
     }
+    if (gleanStatus === 'failed' && OTHER_SOURCE_REFUSALS.includes(gleanData?.error_code)) {
+      // A news or World risks glean with nothing (more) to read: refused
+      // before any model call, shown, and the Voice screen stays.
+      addToast(gleanData.error || 'Nothing new to glean there yet.', 8000);
+      setGleanNodeId(null);
+      return;
+    }
     if (gleanPollError
         || ['completed', 'failed', 'cancelled'].includes(gleanStatus)) {
       navigate(`/node/${gleanNodeId}`);
@@ -758,7 +818,7 @@ function VoiceSession({
     // Inside the tap, so a refusal can be said when it comes (#717).
     primeSpeech();
     setGleanStarting(true);
-    api.post(`/read/from-node/${gleanAnchor}`, {})
+    api.post(gleanPath(gleanSource, gleanAnchor), {})
       .then((res) => {
         setGleanNodeId(res.data.llm_node_id || null);
         if (!res.data.llm_node_id && res.data.prompt_node_id) {
@@ -775,21 +835,26 @@ function VoiceSession({
   // Under the record button, once the thread has a recorded message. No
   // tooltip on the voice screen (Peter, 2026-10-14): the button is named
   // by its label, and screen readers still get the description (as the
-  // app's VoiceOver hint), from text that is not shown.
+  // app's VoiceOver hint), from text that is not shown. With several
+  // sources its arrow opens the list of them, as on the thread page.
   const gleanButton = gleanMode && hasMessage ? (
     <>
-      <button
-        type="button"
-        onClick={handleGlean}
-        disabled={!gleanReady}
-        aria-busy={gleaning}
-        aria-describedby={gleanDescId}
-        style={gleanButtonStyle(gleanReady)}
+      <GleanSourceCell
+        sources={gleanSources}
+        source={gleanSource}
+        onSourceChange={(key) => saveGleanSource(key, setUser)}
+        onGlean={handleGlean}
+        busy={!gleanReady}
+        buttonProps={{ 'aria-busy': gleaning, 'aria-describedby': gleanDescId }}
+        buttonStyle={gleanButtonStyle(gleanReady)}
+        caretStyle={gleanCaretStyle(gleanReady)}
+        caretColor="var(--accent)"
+        nameStyle={{ marginTop: '22px' }}
       >
-        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : 'Glean'}
-      </button>
+        {gleaning ? (<><Spinner /><span>Gleaning</span></>) : null}
+      </GleanSourceCell>
       <span id={gleanDescId} className="sr-only">
-        {gleanAnchor || gleaning ? "Find today's tweets worth your time, from what you have said so far"
+        {gleanAnchor || gleaning ? GLEAN_WHAT[gleanSource] || GLEAN_WHAT.people
           : lastEntryNoText ? "Glean needs a transcribed message. This one has no text."
           : "Glean waits for Loore's reply to your last message"}
       </span>
@@ -826,15 +891,19 @@ function VoiceSession({
   // Rendered in every phase so the user can escape to Text Mode. Anchored
   // to the top of the container (position: absolute) so it scrolls with
   // content instead of overlaying notes on small screens.
+  // It continues the conversation on its thread page: the turn's reply
+  // from the moment the server names it, while it is still written and
+  // spoken (#367: speech starts before the text is done, and
+  // onLLMComplete waits for the text; that page shows it as it is
+  // written); else the thread's latest node. Only a conversation with
+  // nothing saved yet opens a fresh Text Mode (2026-12-15: Text Mode
+  // right after a reply was heard opened a fresh one).
   const textModeButton = (
     <button
       key="text-mode-btn"
       onClick={() => {
-        if (lastLlmNodeIdRef.current) {
-          navigate(`/node/${lastLlmNodeIdRef.current}`);
-        } else {
-          navigate('/textmode');
-        }
+        const target = replyNodeId ?? threadTip();
+        navigate(target ? `/node/${target}` : '/textmode');
       }}
       title="Continue in Text Mode"
       style={{
@@ -987,6 +1056,22 @@ function VoiceSession({
   // finished or could not be resumed, or once a reply took the thread to
   // its limit. A change still waiting keeps its line and dialog here: it is
   // decided first.
+  // First letters (#849): before the free period starts, Voice opens only
+  // on the first reflection (the server refuses any other thread). Once its
+  // limit is reached, and the reply that closed it has played, the record
+  // button gives way to a button that opens the dialog; the conversation is
+  // read on its page.
+  if (reflectionClosed && phase === 'ready') {
+    return (
+      <div style={containerStyle}>
+        <FirstReflectionClosed
+          readPath={`/node/${getThreadParentId?.() || threadId}`}
+          style={{ margin: '0 auto' }}
+        />
+      </div>
+    );
+  }
+
   if (blockedHere && phase === 'ready') {
     return (
       <>
@@ -1004,21 +1089,41 @@ function VoiceSession({
 
   // --- READY / RECORDING STATE ---
   if (phase === 'ready' || phase === 'recording') {
+    // The thread's newest message: the page's own ids are of its opening.
+    // Glean asks its own question until the thread has a message.
+    const gleanAsks = gleanMode && !hasMessage;
+    let question = entryQuestion(user);
+    if (gleanAsks) question = GLEAN_QUESTION;
+    else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
     return (
       <div style={containerStyle}>
         {textModeButton}
-        <p style={{
+        {question && <p style={{
           fontFamily: 'var(--serif)',
           fontStyle: 'italic',
           fontSize: 'clamp(1.2rem, 2.5vw, 1.6rem)',
           fontWeight: 300,
           color: 'var(--text-muted)',
-          marginBottom: '40px',
+          marginBottom: gleanAsks ? '10px' : '40px',
           maxWidth: '640px',
           textAlign: 'center',
         }}>
           {question}
-        </p>
+        </p>}
+        {gleanAsks && (
+          <p style={{
+            fontFamily: 'var(--sans)',
+            fontSize: '0.85rem',
+            fontWeight: 300,
+            color: 'var(--text-muted)',
+            lineHeight: 1.6,
+            margin: '0 0 40px 0',
+            maxWidth: '560px',
+            textAlign: 'center',
+          }}>
+            {gleanLine(gleanSource)}
+          </p>
+        )}
 
         <EcgAnimation
           key={phase}

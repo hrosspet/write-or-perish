@@ -47,8 +47,8 @@ from backend.utils.encryption import decrypt_file_to_temp
 from backend.utils.cost import calculate_audio_cost_microdollars
 from backend.utils.error_privacy import TRANSCRIPTION_FAILED_TEXT
 from backend.utils.recording_ai_usage import (
-    NOT_TRANSCRIBED_TEXT, draft_may_transcribe, mark_chunks_not_transcribed,
-    may_transcribe, not_transcribed_note,
+    NOT_TRANSCRIBED_TEXT, draft_may_transcribe, is_not_transcribed_error,
+    mark_chunks_not_transcribed, node_may_transcribe, not_transcribed_note,
 )
 from backend.utils import voice_timing
 
@@ -87,23 +87,39 @@ VOICE_REPLY_SKIPPED_AI_USAGE = (
 )
 
 
+# The same for a first-letters free period's ceiling (COHORT_V1), which no
+# payment lifts.
+VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD = (
+    "Your recording is saved. Loore didn't reply because you've reached "
+    "the usage limit of your free period."
+)
+
+
 def voice_reply_skipped_spend_cap(user_id):
     """The capped recording's text for *user_id*'s kind of ceiling."""
-    from backend.utils.spend import cap_lifts_with_payment
+    from backend.utils.spend import (
+        cap_lifts_with_founder, cap_lifts_with_payment)
     if cap_lifts_with_payment(user_id):
         return VOICE_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
+    if cap_lifts_with_founder(user_id):
+        return VOICE_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
     return VOICE_REPLY_SKIPPED_SPEND_CAP
 
 
-def _ai_replies_allowed(user_id):
-    """Payments on (#438): whether the account gets AI replies. True
-    while payments are off, without a query."""
+def _ai_replies_allowed(user_id, parent_id=None):
+    """The Beta's rules on (#438; payments on, or before the payment
+    provider is live): whether the account gets AI replies. True while
+    the rules are off, without a query. With *parent_id* (the node
+    the turn is recorded under): also in the first reflection of an
+    account whose free period has not started (#849); the reply itself
+    is asked for again, with its limit, by create_llm_placeholder."""
     from backend.utils.subscriptions import (
-        ai_replies_allowed, payments_enabled)
-    if not payments_enabled():
+        ai_replies_allowed, beta_rules_apply, in_first_reflection)
+    if not beta_rules_apply():
         return True
     from backend.models import User
-    return ai_replies_allowed(db.session.get(User, user_id))
+    user = db.session.get(User, user_id)
+    return ai_replies_allowed(user) or in_first_reflection(user, parent_id)
 # The same when the turn asked for a read-only model: the reply is not
 # moved to another model (Peter, 2026-10-02), so there is none.
 VOICE_REPLY_SKIPPED_READ_ONLY = (
@@ -463,7 +479,7 @@ def transcribe_chunk(self, node_id: int, chunk_index: int, chunk_path: str):
         # No AI means no AI (#665): the entry may have been set to None
         # since the chunk was queued. Kept, not sent to the provider.
         node = Node.query.get(node_id)
-        if node is not None and not may_transcribe(node.ai_usage):
+        if node is not None and not node_may_transcribe(node):
             mark_chunks_not_transcribed([chunk_record])
             db.session.commit()
             logger.info(f"Node {node_id} chunk {chunk_index}: not "
@@ -681,7 +697,7 @@ def finalize_streaming(self, node_id: int, session_id: str, total_chunks: int):
         # kept with the entry below instead of being deleted.
         has_text = bool(full_transcript.strip())
         kept_note = not_transcribed_note(failed_chunks, has_text)
-        keep_audio = any(c.error == NOT_TRANSCRIBED_TEXT
+        keep_audio = any(is_not_transcribed_error(c.error)
                          for c in failed_chunks)
         if kept_note and not has_text:
             body = kept_note
@@ -1561,7 +1577,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
         if (user_id and model and label == 'Voice'
                 and is_chat_model(model)
                 and not user_is_capped(user_id)
-                and _ai_replies_allowed(user_id)
+                and _ai_replies_allowed(user_id, parent_id)
                 and _voice_reply_refusal(user_id, parent_id, draft) is None
                 and _voice_approval_skip(user_id, parent_id) is None
                 and not _voice_thread_too_long(user_id, parent_id, model)):
@@ -1978,7 +1994,7 @@ def _start_server_side_llm_chain(draft, session_id, transcript,
     # A waiting change answers after the plan (#438): an account without
     # AI replies is told that first, by create_llm_placeholder below.
     if (refused is None and not skip_message
-            and _ai_replies_allowed(user_id)):
+            and _ai_replies_allowed(user_id, parent_id)):
         skip_message = _voice_approval_skip(user_id, parent_id)
     if refused is None and skip_message:
         # No reply for another reason (#513: nothing was transcribed); the

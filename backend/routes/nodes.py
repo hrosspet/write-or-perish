@@ -9,6 +9,7 @@ from backend.extensions import db
 from backend.utils.timefmt import iso_utc
 from backend.utils.profile_versions import not_set_internal
 from backend.utils.slugs import permalink_for
+from backend.utils.cohort import by_loore_fields
 from datetime import datetime
 import os
 import re
@@ -29,7 +30,7 @@ from backend.utils.privacy import (
     owner_hidden,
     is_node_owner,
     speech_allowed,
-    SPEECH_REFUSED_MESSAGE,
+    speech_refused_message,
     PrivacyLevel,
     AIUsage
 )
@@ -90,13 +91,26 @@ def voice_mode_required(f):
 
 
 def _own_recording(node):
-    """While payments are on (#438), the owner of a node may always play
-    and download its original recording, also without Voice mode: an
-    account whose subscription ended keeps reading what it said. New
-    speech stays behind Voice mode. Off: no exception, as before."""
-    from backend.utils.subscriptions import payments_enabled
-    return bool(payments_enabled() and node.user_id == current_user.id
+    """While the Beta's rules apply (#438; payments on, or before the
+    payment provider is live), the owner of a node may always play and
+    download its original recording, also without Voice mode: an account
+    whose subscription ended keeps reading what it said. New speech stays
+    behind Voice mode. Off: no exception, as before."""
+    from backend.utils.subscriptions import beta_rules_apply
+    return bool(beta_rules_apply() and node.user_id == current_user.id
                 and (node.audio_original_url or node.streaming_transcription))
+
+
+QUESTION_NO_AUDIO = "This question has no audio yet."
+
+
+def _is_signup_question(node):
+    """The question an uninvited person's answer thread opens with
+    (utils/signup_reflection.is_question_node): its speech is one file
+    for everyone. No query unless *node* is a completed reply of Loore's
+    under a parent."""
+    from backend.utils.signup_reflection import is_question_node
+    return is_question_node(node)
 
 
 def _visible_node(node_id):
@@ -491,8 +505,10 @@ def _ai_usage_fields(node):
     entry fetched through the X API or a reply written from such posts,
     even if Train was stored before #689, plus ``train_refused`` on
     those, so the web and the iPhone don't offer Train for them."""
-    from backend.utils.privacy import shown_ai_usage, train_refused
-    fields = {"ai_usage": shown_ai_usage(node)}
+    from backend.utils.privacy import shown_ai_usage_to, train_refused
+    # To a reader who is not the owner, None while the owner's account is
+    # None (privacy.shown_ai_usage_to); the owner sees their own mark.
+    fields = {"ai_usage": shown_ai_usage_to(node)}
     if train_refused(node):
         fields["train_refused"] = True
     return fields
@@ -606,6 +622,7 @@ def serialize_node_recursive(n, user_id=None, parent_user_id=None):
         "username": n.user.username if n.user else "Unknown",
         "llm_model": n.llm_model,
         **_llm_label_fields(n),
+        **by_loore_fields(n),
         "origin": n.origin,
         # So the page can tell a failed or cancelled reply from one that
         # answers its parent (#416): only the latter hides LLM Response.
@@ -710,7 +727,7 @@ def create_node():
         # No AI means no AI (#665): an entry set to None is never sent to
         # be transcribed. Refused before the file is stored.
         from backend.utils.recording_ai_usage import recording_refused_response
-        refused = recording_refused_response(ai_usage)
+        refused = recording_refused_response(ai_usage, current_user)
         if refused is not None:
             return refused
 
@@ -1183,6 +1200,12 @@ def update_node(node_id):
         privacy_level = data["privacy_level"]
         if not validate_privacy_level(privacy_level):
             return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
+        # A review account's entries stay private (utils/review_account;
+        # every flush keeps them so whatever route set it).
+        from backend.utils.review_account import (
+            is_test_account, refused_response)
+        if privacy_level != "private" and is_test_account(current_user):
+            return refused_response("public")
         # An AI reply is shared by its owner once it is written, after
         # they have read it (Peter, 2026-11-12): not while it is.
         if (shared_with_others(privacy_level=privacy_level)
@@ -1627,6 +1650,9 @@ def _focal_own_fields(node, viewer_id):
         "pinned_at": iso_utc(node.pinned_at),
         "llm_model": node.llm_model,
         **_llm_label_fields(node),
+        # A message Loore prepared (a first reflection's first message):
+        # labelled Loore's, its stored model unchanged.
+        **by_loore_fields(node),
         "origin": node.origin,
         "llm_task_status": node.llm_task_status,
         # An audio upload is a placeholder until transcription finishes;
@@ -1729,6 +1755,25 @@ def _focal_own_fields(node, viewer_id):
             data["read_reply"] = True
             if (node.human_owner_id or node.user_id) == viewer_id:
                 data["read_window"] = read_window_fields(node.feed_render)
+                data["glean_source"] = "people"
+        elif (node.human_owner_id or node.user_id) == viewer_id:
+            # A news or World risks glean's reply (NEWS_GLEAN_V1): what it
+            # read, for the owner only (the counts follow their seen
+            # items), and which source it gleaned ("Glean again" repeats
+            # it).
+            from backend.utils.news_glean import news_window_fields
+            render = getattr(node, "news_render", None)
+            window = news_window_fields(render)
+            if window is not None:
+                if render.source == "world_risks":
+                    from backend.utils.world_risks import (
+                        world_risks_window_fields)
+                    data["world_risks_window"] = world_risks_window_fields(
+                        render)
+                    data["glean_source"] = "world_risks"
+                else:
+                    data["news_window"] = window
+                    data["glean_source"] = "news"
     return data
 
 
@@ -1745,7 +1790,7 @@ def _recommendation_fields(rec, item, counted):
     Loore's intro to the tweet (`intro_verdict`, #502), and
     `recommendation_kind` tells the card it is one: the card then shows
     the pick's own pair under it instead of the tweet's in its footer."""
-    from backend.utils.reference_log import KIND_READ, rated_before
+    from backend.utils.reference_log import PICK_KINDS, rated_before
     out = counted.get(rec.id)
     before = rated_before(rec, item)
     return {
@@ -1755,7 +1800,8 @@ def _recommendation_fields(rec, item, counted):
                           "at": iso_utc(before["at"])} if before else None),
         "recommendation_id": rec.id,
         "recommendation_kind": rec.kind,
-        "intro_verdict": rec.intro_verdict if rec.kind == KIND_READ else None,
+        # A news glean's pick ('news') has an intro too.
+        "intro_verdict": rec.intro_verdict if rec.kind in PICK_KINDS else None,
     }
 
 
@@ -1772,7 +1818,9 @@ def get_feed_picks(node_id):
     if owner_id != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
     from backend.utils.reference_log import outcomes
-    rows = (FeedPick.query.filter_by(node_id=node.id, kind="read")
+    from backend.utils.reference_log import PICK_KINDS
+    rows = (FeedPick.query.filter(FeedPick.node_id == node.id,
+                                  FeedPick.kind.in_(PICK_KINDS))
             .order_by(FeedPick.rank.asc()).all())
     counted = outcomes(rows)
     picks = []
@@ -1808,7 +1856,9 @@ def mark_feed_picks_read(node_id):
     from backend.utils.reference_log import ACTION_READ, record_action
     now = datetime.utcnow()
     read_at = {}
-    for row in FeedPick.query.filter_by(node_id=node.id, kind="read").all():
+    from backend.utils.reference_log import PICK_KINDS
+    for row in FeedPick.query.filter(FeedPick.node_id == node.id,
+                                     FeedPick.kind.in_(PICK_KINDS)).all():
         if row.item.read_at is None:
             record_action(row.item, ACTION_READ, node_id=node.id, at=now)
             row.item.read_at = now
@@ -1841,15 +1891,18 @@ def set_pick_verdict(node_id, item_id):
     does not have (or one hidden by a waiting deletion)."""
     from backend.models import ExternalItem, FeedPick
     from backend.routes.external import apply_item_feedback
-    from backend.utils.reference_log import KIND_READ
+    from backend.utils.reference_log import PICK_KINDS
     node = _visible_node(node_id)
     if node is None:
         return _node_not_found()
     if (node.human_owner_id or node.user_id) != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
-    pick = FeedPick.query.filter_by(
-        node_id=node.id, external_item_id=item_id, kind=KIND_READ,
-        user_id=current_user.id).first()
+    # A gleaning's pick, of tweets or (NEWS_GLEAN_V1) of news: the body's
+    # "tweet" key is the picked item's own verdict either way.
+    pick = FeedPick.query.filter(
+        FeedPick.node_id == node.id, FeedPick.external_item_id == item_id,
+        FeedPick.kind.in_(PICK_KINDS),
+        FeedPick.user_id == current_user.id).first()
     item = (ExternalItem.query.filter_by(id=item_id, user_id=current_user.id)
             .first() if pick is not None else None)
     if pick is None or item is None:
@@ -1980,6 +2033,7 @@ def get_node(node_id):
                 "username": current.user.username if current.user else "Unknown",
                 "llm_model": current.llm_model,
                 **_llm_label_fields(current),
+                **by_loore_fields(current),
                 "content": ancestor_content,
                 "preview": make_preview(ancestor_content),
                 "node_type": current.node_type,
@@ -2001,10 +2055,11 @@ def get_node(node_id):
                 _system_prompt_fields(current, current_user.id))
             ancestors.insert(0, ancestor_data)
         elif status.get("deleted"):
+            from backend.utils.privacy import shown_ai_usage_to
             ancestor_data = {
                 **status,
                 "child_count": child_count,
-                "ai_usage": current.ai_usage,
+                "ai_usage": shown_ai_usage_to(current),
                 "privacy_level": current.privacy_level,
             }
             ancestor_data.update(
@@ -2066,11 +2121,11 @@ def get_node(node_id):
     # pre-selects it. The node's own ai_usage, except in the owner's read
     # thread, where the walk looks through the read (reply_ai_usage; only
     # there, so other threads pay no chain queries).
-    reply_usage = node.ai_usage or current_user.default_ai_usage
+    from backend.utils.privacy import INPUT_MARKS, shown_ai_usage_to
+    reply_usage = shown_ai_usage_to(node) or current_user.default_ai_usage
     # An AI reply written from posts fetched from X (#689), or from another
     # person's writing in a shared thread, is Chat by construction: the
     # walk looks through it too.
-    from backend.utils.privacy import INPUT_MARKS
     x_capped_reply = (node.node_type == "llm"
                       and node.unlicensed_input in INPUT_MARKS)
     if ((in_read_thread or x_capped_reply)
@@ -2288,17 +2343,33 @@ def get_models():
     Response, the Account default). A read-only model (read, not chat)
     stays in the list so the Read picker can offer it; a client that
     ignores ``chat`` still cannot chat with it (a reply that is not a
-    read is refused with 400 ``code: model_read_only``)."""
+    read is refused with 400 ``code: model_read_only``).
+
+    ``read`` is this user's: the models they may run a Glean on
+    (glean.glean_choices; Peter, 2026-12-21): every read model for an
+    admin, Luna and Haiku for everyone else, an account that keeps to one
+    provider too. ``glean_name`` is the name the Glean picker shows
+    for such a model: the display name for an admin, the name without its
+    version for everyone else ("Luna", "Haiku"). The routes refuse any
+    other model for a Glean (routes/read.py), so the list is for display
+    only, and an older app that reads ``read`` alone already shows the
+    person's own choices."""
+    from backend.utils.glean import glean_choices, glean_labels
     supported = current_app.config["SUPPORTED_MODELS"]
-    models = [
-        {"id": model_id, "name": cfg["display_name"],
-         "provider": cfg["provider"],
-         "featured": bool(cfg.get("featured")),
-         "read": bool(cfg.get("read")),
-         "chat": bool(cfg.get("chat", True))}
-        for model_id, cfg in supported.items()
-        if "provider" in cfg and not cfg.get("deprecated")
-    ]
+    choices = glean_choices(current_user)
+    labels = glean_labels(current_user, choices)
+    models = []
+    for model_id, cfg in supported.items():
+        if "provider" not in cfg or cfg.get("deprecated"):
+            continue
+        entry = {"id": model_id, "name": cfg["display_name"],
+                 "provider": cfg["provider"],
+                 "featured": bool(cfg.get("featured")),
+                 "read": model_id in labels,
+                 "chat": bool(cfg.get("chat", True))}
+        if model_id in labels:
+            entry["glean_name"] = labels[model_id]
+        models.append(entry)
     return jsonify({"models": models}), 200
 
 
@@ -2601,6 +2672,11 @@ def get_audio_urls(node_id):
     # Only return URLs for files that actually exist on disk
     original_url = node.audio_original_url if _media_file_exists(node.audio_original_url) else None
     tts_url = node.audio_tts_url if _media_file_exists(node.audio_tts_url) else None
+    if tts_url is None and _is_signup_question(node):
+        # The question an uninvited person's answer thread opens with:
+        # its speech is the one file made for everyone, when it is there.
+        from backend.utils.signup_reflection import question_audio_url
+        tts_url = question_audio_url()
     if own_only:
         # The recording only: no speech for an account without Voice mode.
         tts_url = None
@@ -2939,7 +3015,6 @@ def _end_audio_download(temp_files, holds):
 @nodes_bp.route("/<int:node_id>/tts", methods=["POST"])
 @login_required
 @voice_mode_required
-@require_spend_headroom
 def generate_tts(node_id):
     """Trigger (mock) TTS generation for the node.
 
@@ -2948,6 +3023,11 @@ def generate_tts(node_id):
     `202 Accepted` (if generation was triggered) or `200 OK` (if it already
     exists). The user must be able to see the node (404 otherwise); the
     speech is billed to them.
+
+    Speech that exists, or is already being made, is answered whatever the
+    account's spend cap: it costs nothing more (a first letters' first
+    message made ahead plays at the press, utils/first_reflection). Only a
+    new run is refused for a capped account (402).
     """
     node = _visible_node(node_id)
     if node is None:
@@ -2962,6 +3042,17 @@ def generate_tts(node_id):
     if node.audio_tts_url:
         return jsonify({"message": "TTS already available", "tts_url": node.audio_tts_url}), 200
 
+    # The question an uninvited person's answer thread opens with: its
+    # speech is one file made once for everyone, never a speech request.
+    if _is_signup_question(node):
+        from backend.utils.signup_reflection import question_audio_url
+        url = question_audio_url()
+        if url:
+            return jsonify({"message": "TTS already available",
+                            "tts_url": url}), 200
+        return jsonify({"error": QUESTION_NO_AUDIO,
+                        "code": "question_audio_missing"}), 409
+
     # Already in progress (e.g. triggered by server-side LLM chain)?
     if node.tts_task_status in ('pending', 'processing'):
         current_app.logger.info(
@@ -2975,10 +3066,18 @@ def generate_tts(node_id):
             "node_id": node.id
         }), 202
 
+    # A new run is spent on the account: not past its cap.
+    from backend.utils.spend import spend_cap_response, user_is_capped
+    if user_is_capped(current_user):
+        return spend_cap_response(current_user)
+
     # New speech sends the text to a model: not for a node whose
-    # ai_usage is 'none', a model's reply included.
-    if not speech_allowed(node):
-        return jsonify({"error": SPEECH_REFUSED_MESSAGE}), 403
+    # ai_usage is 'none', a model's reply included, nor where the owner's
+    # or the asking account's Default AI usage is None (Peter,
+    # 2026-12-14). Speech already made is answered above.
+    if not speech_allowed(node, current_user):
+        return jsonify({"error": speech_refused_message(
+            node, current_user)}), 403
 
     # Check if OpenAI API key is configured
     api_key = get_openai_chat_key(current_app.config)
@@ -3481,7 +3580,7 @@ def init_chunked_upload():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Finalize asks again (the entry can be edited meanwhile).
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -3836,9 +3935,9 @@ def finalize_chunked_upload():
         # transcribed; the entry and its transcription status say why.
         db.session.refresh(node)
         from backend.utils.recording_ai_usage import (
-            mark_not_transcribed, may_transcribe,
+            mark_not_transcribed, node_may_transcribe,
         )
-        transcribe = may_transcribe(node.ai_usage)
+        transcribe = node_may_transcribe(node)
 
         # Update node with audio info
         rel_path = target_path.relative_to(AUDIO_STORAGE_ROOT)
@@ -3983,7 +4082,7 @@ def init_streaming_transcription():
     # No AI means no AI (#665): refused before the entry and the chunk
     # folder exist. Each chunk asks again.
     from backend.utils.recording_ai_usage import recording_refused_response
-    refused = recording_refused_response(ai_usage)
+    refused = recording_refused_response(ai_usage, current_user)
     if refused is not None:
         return refused
 
@@ -4198,9 +4297,9 @@ def upload_audio_chunk(node_id):
     # No AI means no AI (#665): the entry may have been set to None since
     # the recording started. The chunk stays stored and is not queued.
     from backend.utils.recording_ai_usage import (
-        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, may_transcribe,
+        NOT_TRANSCRIBED_TEXT, mark_chunks_not_transcribed, node_may_transcribe,
     )
-    if not may_transcribe(node.ai_usage):
+    if not node_may_transcribe(node):
         mark_chunks_not_transcribed([transcript_chunk])
         db.session.commit()
         current_app.logger.info(

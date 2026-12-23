@@ -290,6 +290,13 @@ struct ArtifactDoc: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// The answer to `PATCH /api/artifacts/<kind>` (a tick or the row "+"): the
+/// version the click was saved on, which is a new one when the AI wrote the
+/// latest version or a session pinned it.
+struct ArtifactSaveResponse: Decodable, Sendable {
+    var artifact: ArtifactDoc
+}
+
 struct ArtifactList: Decodable, Sendable {
     var artifacts: [ArtifactDoc]
     /// The user's deleted kinds that were not made again (#603): a link to one
@@ -352,9 +359,12 @@ struct PromptDoc: Decodable, Equatable, Sendable {
     var createdAt: Date?
     var versionNumber: Int
     var defaultUpdated: Bool
+    /// False: read only (the web's `editable`; the first letters' reflection
+    /// prompt for the founder, who reads its template). Absent: editable.
+    var editable: Bool
 
     enum CodingKeys: String, CodingKey {
-        case title, content
+        case title, content, editable
         case rowId = "id"
         case promptKey = "prompt_key"
         case generatedBy = "generated_by"
@@ -373,6 +383,7 @@ struct PromptDoc: Decodable, Equatable, Sendable {
         createdAt = c.tolerant(.createdAt)
         versionNumber = c.flexibleInt(.versionNumber) ?? 0
         defaultUpdated = c.tolerant(.defaultUpdated, default: false)
+        editable = c.tolerant(.editable, default: true)
     }
 }
 

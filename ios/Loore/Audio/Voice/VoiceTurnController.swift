@@ -153,6 +153,21 @@ final class VoiceTurnController {
 
     /// A node of the conversation's thread, to ask the server with.
     var approvalsNodeId: Int? { threadParentId ?? lastReplyNodeId ?? approvalsListedNode }
+
+    /// Where the Voice screen's "Text Mode" continues this conversation, on its
+    /// thread page (web VoicePage): the turn's reply from the moment the server
+    /// names it, also while it is still written and already spoken (#367: its
+    /// audio starts before its text is done, and `lastReplyNodeId` waits for the
+    /// text; the page shows it as it is written); else the last finished reply;
+    /// else the thread the screen opened on. Nil only while nothing of the
+    /// conversation is saved: Text mode starts afresh then. (2026-12-15: Text Mode
+    /// right after a reply was heard opened a fresh Text mode.)
+    var textModeNodeId: Int? { textModeReplyId ?? lastReplyNodeId ?? threadParentId }
+    /// The turn's reply for Text Mode: named with `currentNodeId`, but dropped when
+    /// the reply fails or is refused and when the next recording starts, so a
+    /// failed reply is never what Text Mode opens (review of PR 931).
+    @ObservationIgnored private var textModeReplyId: Int?
+
     /// The node the last list was asked with.
     @ObservationIgnored private var approvalsListedNode: Int?
 
@@ -162,8 +177,11 @@ final class VoiceTurnController {
         if case .waiting = gleanPhase { return true }
         return false
     }
-    /// The labeled Glean button under the record button (and on the lock screen).
-    var showsGleanButton: Bool { gleanSession && hasRecordedMessage }
+    /// The labeled Glean button under the record button (and on the lock screen),
+    /// while the user gleans (`userGleans`, read live: Glean turned off in Account
+    /// takes it away at once, turned on again brings it back). A glean already
+    /// running keeps its "Gleaning" until the gleaning is in.
+    var showsGleanButton: Bool { gleanSession && hasRecordedMessage && (userGleans() || isGleaning) }
     /// Glean may be pressed: its node is known, no glean runs, and no recording
     /// or reply wait is on (the button sits under Record or Continue).
     var canGlean: Bool {
@@ -192,6 +210,14 @@ final class VoiceTurnController {
 
     @ObservationIgnored var model: () -> String? = { nil }
     @ObservationIgnored var aiUsage: () -> String = { "none" }
+    /// The source a glean reads (NEWS_GLEAN_V1): the user's chosen one, as the
+    /// web's Voice page gleans it; nil is People, the only source outside the
+    /// experiment.
+    @ObservationIgnored var gleanSource: () -> String? = { nil }
+    /// Whether the user gleans now (the rollout gate and Account's Glean switch;
+    /// `AudioCenter` reads the signed-in user). A session that started as a Glean
+    /// session offers Glean only while this is true.
+    @ObservationIgnored var userGleans: () -> Bool = { true }
     /// Whether the app is in the foreground (live: `UIApplication`); the glean
     /// wait counts its limits only then.
     @ObservationIgnored var appIsActive: () -> Bool = { true }
@@ -326,6 +352,9 @@ final class VoiceTurnController {
         }
         threadParentId = parentId
         lastReplyNodeId = nil
+        // A turn that ended in an error leaves its reply named: it belongs to
+        // the last conversation, not to this one's Text Mode.
+        textModeReplyId = nil
         // The screen's availability says how long the thread is (#648).
         lengthNotice = false
         resetGlean(session: glean)
@@ -396,6 +425,8 @@ final class VoiceTurnController {
         // A refusal's sentence still being said stops first: the new
         // recording must not hear it (#648).
         stopSpeech()
+        // The last turn's reply (a failed one too) is not this turn's.
+        textModeReplyId = nil
         generation += 1
         let gen = generation
         state = .starting
@@ -918,6 +949,7 @@ final class VoiceTurnController {
     private func beginReply(_ nodeId: Int, _ gen: Int) {
         state = .awaitingAudio
         currentNodeId = nodeId
+        textModeReplyId = nodeId
         nodes[nodeId] = NodeTrack()
         audio.refreshNowPlaying()
         pollReply(nodeId, gen)
@@ -1046,6 +1078,7 @@ final class VoiceTurnController {
             // Terminal (the web ignores it and stays on "Thinking…", C §10.13).
             // No error sound: nobody on this phone is waiting for a cancelled reply.
             closeStream()
+            textModeReplyId = nil
             if turnHasAudio {
                 finishGenerating()
             } else {
@@ -1276,6 +1309,7 @@ final class VoiceTurnController {
         awaitingNextNode = true
         audio.queue.generatingTTS = true
         currentNodeId = next
+        textModeReplyId = next
         nodes[next] = NodeTrack()
         pollReply(next, gen)
         if state == .awaitingAudio || state == .draining {
@@ -1327,6 +1361,7 @@ final class VoiceTurnController {
             return
         }
         nodes[nodeId]?.failureHandled = true
+        textModeReplyId = nil
         closeStream()
         if turnHasAudio {
             if let message { notices.toast(message, duration: 8) }
@@ -1500,8 +1535,16 @@ final class VoiceTurnController {
 
     // MARK: Glean (#435, #475)
 
-    /// `entry` for the request that starts a fresh thread from the Glean card.
-    private var entry: String? { gleanSession && threadParentId == nil ? "glean" : nil }
+    /// `entry` for the request that starts a fresh thread from the Glean card
+    /// (not once Glean is off: the server would not mark it either).
+    private var entry: String? { gleanSession && threadParentId == nil && userGleans() ? "glean" : nil }
+
+    /// Glean was turned on or off: the lock screen's Glean button follows now.
+    /// The Voice screen follows by itself (`showsGleanButton` reads `userGleans`).
+    func gleanSettingChanged() {
+        guard gleanSession else { return }
+        audio.refreshNowPlaying()
+    }
 
     /// The server saved the recording as an entry (web `onEntrySaved`): the
     /// thread has a message, and Glean waits for this turn's reply.
@@ -1536,7 +1579,7 @@ final class VoiceTurnController {
         stopReplyForGlean()
         audio.refreshNowPlaying()
         do {
-            let answer = try await backend.startGlean(nodeId: anchor)
+            let answer = try await backend.startGlean(nodeId: anchor, source: gleanSource())
             guard gleanPhase == .starting else { return true }  // a new conversation meanwhile
             guard let id = answer.llmNodeId else {
                 gleanPhase = .idle
@@ -1614,8 +1657,30 @@ final class VoiceTurnController {
                 self.gleanRefused(refusal, message: answer?.error)
                 return
             }
+            if outcome == .failed, GleanSources.otherSourceRefusals.contains(answer?.errorCode ?? "") {
+                self.gleanFoundNothingNew(message: answer?.error)
+                return
+            }
             self.gleaningLanded(id, outcome)
         }
+    }
+
+    /// A news or World risks glean with nothing (more) to read (NEWS_GLEAN_V1):
+    /// refused before any model call. Shown, and the Voice screen stays, as the
+    /// web's Voice page does; nothing is said aloud (the web says nothing either).
+    /// With the app in the background (a lock-screen Glean) the toast is not
+    /// seen, so the same sentence also comes as a notification, as every other
+    /// lock-screen Glean that does not come through does.
+    private func gleanFoundNothingNew(message: String?) {
+        gleanPhase = .idle
+        gleanTask = nil
+        gleanInactiveSince = nil
+        gleaningDone = false
+        audio.refreshNowPlaying()
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = trimmed.isEmpty ? GleanSources.nothingNewText : trimmed
+        notices.toast(text, duration: 8)
+        if !appIsActive() { notices.notify(.gleanNothingNew, body: text) }
     }
 
     /// The thread has gleaned all of today's tweets (#717): the server refused the
@@ -1810,6 +1875,7 @@ final class VoiceTurnController {
         endInterruption()
         sessionId = nil
         currentNodeId = nil
+        textModeReplyId = nil
         nodes = [:]
         receivedChunks = []
         turnHasAudio = false
@@ -1834,6 +1900,7 @@ final class VoiceTurnController {
     /// a new thread. Not a failure: no error sound and no red dot.
     private func threadTooLong(_ block: VoiceAIBlock) {
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         aiBlock = block
@@ -1847,6 +1914,7 @@ final class VoiceTurnController {
     /// refusal's sentence says why (#651). Not a failure: no error sound.
     private func refused(_ refusal: SpokenRefusal) {
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         state = .idle
@@ -1959,6 +2027,7 @@ final class VoiceTurnController {
     private func endTurnWithError(_ message: String?, sound: Bool) {
         if let message { notices.toast(message, duration: 8) }
         [llmTask, sseTask, reconcileTask, tickTask].forEach { $0?.cancel() }
+        textModeReplyId = nil
         cueOff()
         audio.queue.generatingTTS = false
         state = .idle

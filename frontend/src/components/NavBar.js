@@ -7,14 +7,17 @@ import CraftIcon from "./CraftIcon";
 import CraftModeDialog from "./CraftModeDialog";
 import { useToast } from "../contexts/ToastContext";
 import api from "../api";
-import { here, signInPath, signInPathFrom } from "../utils/destination";
+import { signInPathFrom } from "../utils/destination";
 import { downloadAccountData, EXPORT_FAILED_MESSAGE } from "../utils/dataExport";
+import { forgetCohortOnSignOut } from "../utils/cohort";
+import { freePeriodNotStarted } from "../utils/freePeriod";
+import useBetaWording from "../hooks/useBetaWording";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
 
-const aboutPaths = ["/why-loore", "/vision", "/how-to"];
+const aboutPaths = ["/why-loore", "/vision", "/how-to", "/pricing"];
 
-function NavBar({ onNewEntryClick }) {
+function NavBar() {
   const { user, loading: userLoading, setUser } = useUser();
   const { theme, toggleTheme } = useTheme();
   const { addToast } = useToast();
@@ -72,22 +75,11 @@ function NavBar({ onNewEntryClick }) {
   const confirmCraftMode = () => {
     setCraftDialogOpen(false);
     setCraftModeValue(true);
-    // Reopen the menu the user came from: the three new items and the
-    // flipped toggle are the immediate, visible result of the choice.
+    // Reopen the menu the user came from: the new items and the flipped
+    // toggle are the immediate, visible result of the choice.
     setOverflowOpen(true);
     setCraftGlow(true);
     addToast('Craft mode on. Its controls carry the sliders icon.', 5000);
-  };
-
-  // When "Write" is clicked:
-  const handleWriteClick = (e) => {
-    e.preventDefault();
-    setOverflowOpen(false);
-    if (!user) {
-      window.location.href = signInPath(here(location));
-    } else {
-      onNewEntryClick();
-    }
   };
 
   // Export data: the browser's own download of the file (utils/dataExport).
@@ -99,7 +91,21 @@ function NavBar({ onNewEntryClick }) {
   };
 
   const currentPath = location.pathname;
+  // First letters (#849): before the free period starts, the bar has its
+  // usual links (Peter, 2026-12-22: "The links should be there similarly to
+  // how they are when a user is not logged in"): the pages behind them open
+  // the dialog that starts the period (useFreePeriodGate). The ⋮ menu shows
+  // only what is open: the first reflection, Account, the theme, the about
+  // pages and signing out.
+  const held = freePeriodNotStarted(user);
+  const reflectionPath = held
+    ? ((user.free_period.paths || {}).reflection || null) : null;
   const isAboutPage = aboutPaths.includes(currentPath);
+  // Pricing stands among the about pages once the Beta is open (Peter,
+  // 2026-12-22); before that the address leads nowhere (routes/pricing).
+  const betaOpen = useBetaWording();
+  // The References list or one reference's page.
+  const onReferences = currentPath === "/references" || currentPath.startsWith("/references/");
 
   // Close dropdowns on click outside
   useEffect(() => {
@@ -191,7 +197,7 @@ function NavBar({ onNewEntryClick }) {
           link gap up to 412px so the kebab (logged in) and Login (logged
           out) stay on 360–400px phones (#284). */}
       <Link
-        to="/"
+        to={reflectionPath || "/"}
         className="nav-brand"
         style={{
           color: "var(--text-secondary)",
@@ -272,6 +278,11 @@ function NavBar({ onNewEntryClick }) {
               <Link to="/how-to" style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                 How To
               </Link>
+              {betaOpen && (
+                <Link to="/pricing" style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
+                  Pricing
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -334,6 +345,28 @@ function NavBar({ onNewEntryClick }) {
           </Link>
         )}
 
+        {/* Before the free period starts (#849): the first reflection,
+            once it was opened from the letter. On a narrow screen there is
+            no room beside the other links (index.css): the wordmark and
+            the ⋮ menu lead there. */}
+        {reflectionPath && (
+          <Link
+            to={reflectionPath}
+            className="nav-first-reflection"
+            style={{
+              ...linkStyle(reflectionPath),
+              color: currentPath.startsWith("/node/") || currentPath === "/voice"
+                ? "var(--accent)" : "var(--text-muted)",
+            }}
+          >
+            First reflection
+          </Link>
+        )}
+
+        {/* First letters (COHORT_V1): no link to the letter here (Peter,
+            2026-12-07): the person has its link in the message that
+            invited them. */}
+
         {/* Back to this page after signing in (#704), except from the
             pages that introduce Loore. */}
         {!user && (
@@ -373,12 +406,42 @@ function NavBar({ onNewEntryClick }) {
               <div style={dropdownStyle}>
                 {user.approved && (
                   <>
+                    {/* Where the bar has no room for it (index.css). */}
+                    {reflectionPath && (
+                      <Link
+                        to={reflectionPath}
+                        className="nav-first-reflection-menu"
+                        onClick={() => setOverflowOpen(false)}
+                        style={dropdownItemStyle}
+                      >
+                        First reflection
+                      </Link>
+                    )}
+                    {!held && (
+                    <>
+                    {/* References first: what the person saved that
+                        someone else wrote (Peter, 2026-12-09: "make
+                        references more accessible for beta"; the bar has
+                        no room). Import data takes their own writing. */}
+                    <Link
+                      to="/references"
+                      onClick={() => setOverflowOpen(false)}
+                      aria-current={currentPath === "/references" ? "page" : (onReferences ? "true" : undefined)}
+                      style={{
+                        ...dropdownItemStyle,
+                        color: onReferences ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    >
+                      References
+                    </Link>
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
+                    </>
+                    )}
 
                     {user.is_admin && (
                       <Link to="/admin" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
@@ -399,7 +462,7 @@ function NavBar({ onNewEntryClick }) {
 
                     {/* The user's own public page (#228) — what visitors
                         see at /@<username>. */}
-                    {user.share_v1_enabled && user.username && (
+                    {!held && user.share_v1_enabled && user.username && (
                       <Link
                         to={`/@${user.username}`}
                         onClick={() => setOverflowOpen(false)}
@@ -449,7 +512,11 @@ function NavBar({ onNewEntryClick }) {
                     </button>
 
                     {/* Craft mode toggle. With the mode on, a divider above it
-                        groups the toggle with the craft-only items below. */}
+                        groups the toggle with the craft-only items below.
+                        Not before the free period starts (#849): what it
+                        opens is outside the first reflection. */}
+                    {!held && (
+                    <>
                     {craftMode && (
                       <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
                     )}
@@ -483,7 +550,9 @@ function NavBar({ onNewEntryClick }) {
                     {/* Craft-only items, right under the toggle so switching
                         off only collapses what sits below it. Each carries the
                         toggle's icon, so a user who turned craft mode on and
-                        forgot can tie them back to the switch (alpha feedback 2026-09-05). */}
+                        forgot can tie them back to the switch (alpha feedback 2026-09-05).
+                        "Write new entry" left the menu on 2026-12-11: the
+                        Log's plus opens it now, for everyone (Peter). */}
                     {craftMode && (
                       <>
                         <div
@@ -491,9 +560,6 @@ function NavBar({ onNewEntryClick }) {
                           onAnimationEnd={() => setCraftGlow(false)}
                           style={{ margin: "0 4px" }}
                         >
-                        <button onClick={handleWriteClick} style={craftItemStyle}>
-                          <span style={craftItemLabelStyle}><CraftIcon />Write new entry</span>
-                        </button>
                         <button onClick={handleExportData} style={craftItemStyle}>
                           <span style={craftItemLabelStyle}><CraftIcon />Export data</span>
                         </button>
@@ -502,6 +568,8 @@ function NavBar({ onNewEntryClick }) {
                         </Link>
                         </div>
                       </>
+                    )}
+                    </>
                     )}
                   </>
                 )}
@@ -532,9 +600,15 @@ function NavBar({ onNewEntryClick }) {
                 <Link to="/how-to" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/how-to" ? "var(--accent)" : "var(--text-muted)" }}>
                   How To
                 </Link>
+                {betaOpen && (
+                  <Link to="/pricing" onClick={() => setOverflowOpen(false)} style={{ ...dropdownItemStyle, color: currentPath === "/pricing" ? "var(--accent)" : "var(--text-muted)" }}>
+                    Pricing
+                  </Link>
+                )}
 
                 <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />
-                <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}>
+                <a href={`${backendUrl}/auth/logout`} style={dropdownItemStyle}
+                  onClick={forgetCohortOnSignOut}>
                   Logout
                 </a>
               </div>

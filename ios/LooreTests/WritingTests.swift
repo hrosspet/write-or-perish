@@ -382,7 +382,6 @@ final class NodeFormModelTests: StubbedAppTestCase {
     func testCustomSubmitTakesOverAndDeletesTheDraft() async {
         var got: NodeFormSubmission?
         var config = NodeFormConfig(parentId: nil)
-        config.aiUsageFromGlobalDefault = true
         config.submitOverride = { submission in
             got = submission
             return NodeFormResult(id: 5, userNodeId: 5, llmNodeId: 6, llmError: "refused")
@@ -417,17 +416,24 @@ final class NodeFormModelTests: StubbedAppTestCase {
         XCTAssertEqual(model.uploadedFile?.size, 12_345)
     }
 
-    func testFreshEntriesRememberPrivacyAndAIUsage() {
+    /// A new entry starts from the account's defaults every time (Peter,
+    /// 2026-12-14, as the web): a choice made in one form is not the next one's
+    /// start, nothing is stored, and what an earlier build stored is not read.
+    func testANewEntryStartsFromTheAccountDefaultsEveryTime() {
         let (model, _) = form(NodeFormConfig(parentId: nil))
-        model.privacy = .public
-        model.aiUsage = .train
-        XCTAssertEqual(defaults.string(forKey: DefaultsKey.lastPrivacyLevel), "public")
-        XCTAssertEqual(defaults.string(forKey: DefaultsKey.lastAIUsage), "train")
+        model.choosePrivacy(.public)
+        model.chooseAIUsage(.train)
+        for key in DeviceChoices.retiredKeys { XCTAssertNil(defaults.object(forKey: key), key) }
         let (again, _) = form(NodeFormConfig(parentId: nil))
-        XCTAssertEqual(again.privacy, .public)
-        XCTAssertEqual(again.aiUsage, .train)
+        XCTAssertEqual(again.privacy, .private)
+        XCTAssertEqual(again.aiUsage, .chat)
+        defaults.set("public", forKey: "loore_last_privacy_level")
+        defaults.set("train", forKey: "loore_last_ai_usage")
+        let (fresh, _) = form(NodeFormConfig(parentId: nil))
+        XCTAssertEqual(fresh.privacy, .private)
+        XCTAssertEqual(fresh.aiUsage, .chat)
         let (reply, _) = form(NodeFormConfig(parentId: 3))
-        XCTAssertEqual(reply.privacy, .private) // replies take the parent's, never the remembered
+        XCTAssertEqual(reply.privacy, .private) // replies take the parent's
     }
 
     func testDraftTimeAgo() {
@@ -1060,9 +1066,13 @@ final class ModelPickerTests: XCTestCase {
                                                             selected: "claude-sonnet-5.5", purpose: .chat), "claude-opus-5.5")
         XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-astra", "user_preference"),
                                                             selected: "gpt-6.1-sol", purpose: .chat), "gpt-6-astra")
-        // The Read picker keeps a read-only selection over a non-thread default.
+        // The Read picker keeps a read-only selection the person picked there over a
+        // non-thread default; one it did not pick follows the default, which is what a
+        // Glean without a pick runs on (second review of PR 960).
         XCTAssertNil(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-luna", "default"),
-                                                          selected: "gpt-6.1-sol", purpose: .read))
+                                                          selected: "gpt-6.1-sol", purpose: .read, picked: "gpt-6.1-sol"))
+        XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("gpt-6-luna", "default"),
+                                                            selected: "gpt-6.1-sol", purpose: .read), "gpt-6-luna")
         // A chat model is still replaced in the Read picker.
         XCTAssertEqual(ModelPickerOptions.appliedSuggestion(models: all, suggestion: try suggestion("claude-sonnet-5.5", "default"),
                                                             selected: "claude-opus-5.5", purpose: .read), "claude-sonnet-5.5")

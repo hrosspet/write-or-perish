@@ -1,14 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
-import api from '../api';
 import { useUser } from '../contexts/UserContext';
-import NewTokenDialog from './NewTokenDialog';
-import { Link, useLocation } from 'react-router-dom';
+import OwnTweetsChoiceDialog from './OwnTweetsChoiceDialog';
+import { Link, useNavigate } from 'react-router-dom';
+import { formatDay } from '../utils/date';
+
+// A handle as typed or stored, for comparing: no "@", no case.
+const sameHandle = (a, b) => !!a && !!b
+  && a.trim().replace(/^@/, '').toLowerCase() === b.trim().replace(/^@/, '').toLowerCase();
 
 /**
- * References import (#155 / Download substrate): Community Archive
- * tweets + X bookmarks + web clips from the Chrome clipper (#232).
- * Imported items become semantically searchable (Cmd+K → Semantic)
- * alongside your own entries — and never enter the profile.
+ * The cards under "Add from other sources" (#155 / Download substrate):
+ * what someone else wrote, saved as references: Community Archive tweets,
+ * X bookmarks, and web clips from the Chrome clipper (#232). References
+ * are searchable next to the person's own entries and never enter the
+ * profile. Until 2026-12-10 they stood on the Import page, which now takes
+ * the person's own writing only; until 2026-12-16 "Add from other
+ * sources" was a section of the References page. Since then it is in the
+ * Save a reference dialog of the page's plus (SaveReferenceModal), with
+ * the PDF part above these cards (Peter, 2026-12-16).
+ *
+ * `sources` is the page's useReferenceSources(): the cards' state lives
+ * with the page, so closing the dialog stops no fetch or sync. The token
+ * just created is shown by the page (NewTokenDialog), above the dialog.
+ * `scrollTo` ('x-bookmarks' or 'clipper') is the card a link asked for:
+ * the dialog scrolls to it when the cards appear.
  */
 
 const cardStyle = {
@@ -28,6 +43,15 @@ const helpStyle = {
   fontFamily: 'var(--sans)', fontWeight: 300, fontSize: '0.8rem',
   color: 'var(--text-muted)', margin: '0 0 14px 0', lineHeight: 1.6,
 };
+
+// The step that connects an installed clipper to Loore, after the Chrome
+// Web Store link.
+const CLIPPER_CONNECT_STEP = 'Then click the extension’s button and press '
+  + 'Connect to Loore: Loore opens, you press Connect, and the extension '
+  + 'gets its own token. Or create a token below and paste it in the '
+  + 'extension’s Options under Advanced. A token can add references and '
+  + 'replace one saved before with a fuller copy; it cannot read your '
+  + 'entries or the text of your references.';
 
 const inputStyle = {
   background: 'var(--bg-input)', border: '1px solid var(--border)',
@@ -54,16 +78,9 @@ const codeStyle = {
   padding: '1px 5px', borderRadius: '4px',
 };
 
-// Floating "Copied" label above the chrome://extensions address. Native
-// title tooltips can't be shown on demand, so this is a small custom one.
-const copiedTipStyle = {
-  position: 'absolute', left: '50%', bottom: 'calc(100% + 6px)',
-  transform: 'translateX(-50%)',
-  background: 'var(--bg-deep)', border: '1px solid var(--border)',
-  borderRadius: '4px', padding: '3px 8px', whiteSpace: 'nowrap',
-  fontFamily: 'var(--sans)', fontSize: '0.75rem', fontWeight: 400,
-  color: 'var(--text-primary)', pointerEvents: 'none', zIndex: 2,
-};
+// A card a link names is scrolled to the top of the dialog's scrolling
+// part, with this much room above it (72px on the page, for the bar).
+const CARD_SCROLL_MARGIN = '12px';
 
 const tokenRowStyle = {
   display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap',
@@ -72,232 +89,88 @@ const tokenRowStyle = {
   borderTop: '1px solid var(--border)',
 };
 
-export default function ExternalImport() {
+export default function ExternalImport({ sources, scrollTo = null }) {
   const { user } = useUser();
-  const location = useLocation();
-  const [counts, setCounts] = useState({});
-  const [caUsername, setCaUsername] = useState('');
-  const [caStatus, setCaStatus] = useState(null);
-  const [xStatus, setXStatus] = useState(null);
-  const [xSyncMsg, setXSyncMsg] = useState(null);
-  const [syncing, setSyncing] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importMsg, setImportMsg] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [tokens, setTokens] = useState([]);
-  const [newToken, setNewToken] = useState(null);  // {id, token}: plaintext, shown once
-  const [tokenMsg, setTokenMsg] = useState(null);
-  const [addressCopied, setAddressCopied] = useState(false);
-  const fileRef = useRef(null);
-  const pollRef = useRef(null);
+  // The clipper's Chrome Web Store page, "" while it is not in the store
+  // (CLIPPER_WEB_STORE_URL, sent in the user payload).
+  const storeUrl = (user && user.clipper_web_store_url) || '';
+  const {
+    caUsername, setCaUsername, caStatus, xStatus, xSyncMsg, syncing,
+    importing, importMsg, busy, tokens, tokenMsg, newToken, show,
+    fetchCA: saveCA, importBookmarksFile, syncX, createToken, revokeToken,
+  } = sources;
+  const navigate = useNavigate();
+  // The person's own X handle typed into the Community Archive card
+  // (A.184): ask whether references or entries before saving anything.
+  const [ownChoiceOpen, setOwnChoiceOpen] = useState(false);
 
-  const refresh = async () => {
-    try {
-      const [itemsRes, xRes] = await Promise.all([
-        api.get('/external/items', { params: { per_page: 1 } }),
-        api.get('/external/twitter/status'),
-      ]);
-      setCounts(itemsRes.data.counts || {});
-      setXStatus(xRes.data);
-    } catch (e) { /* page still works without counts */ }
-  };
-
-  const refreshTokens = async () => {
-    try {
-      const res = await api.get('/external/tokens');
-      setTokens(res.data.tokens || []);
-    } catch (e) { /* card still renders */ }
-  };
-
-  useEffect(() => {
-    refresh();
-    refreshTokens();
-    return () => pollRef.current && clearInterval(pollRef.current);
-  }, []);
-
-  // The "X disconnected" notice links to /import#x-bookmarks. React Router
-  // doesn't scroll to hashes on SPA navigation, and the card only takes
-  // its final height once the status has loaded — so re-run on xStatus.
-  useEffect(() => {
-    if (!location.hash) return;
-    const el = document.getElementById(location.hash.slice(1));
-    if (el) el.scrollIntoView({ block: 'start' });
-  }, [location.hash, xStatus]);
-
-  const createToken = async () => {
-    setBusy(true);
-    setTokenMsg(null);
-    try {
-      const res = await api.post('/external/tokens', { name: 'Chrome clipper' });
-      setNewToken({ id: res.data.id, token: res.data.token });
-      refreshTokens();
-    } catch (e) {
-      setTokenMsg(e.response?.data?.error || 'Could not create a token.');
-    }
-    setBusy(false);
-  };
-
-  // Chrome refuses to open chrome:// pages from a web page (link or
-  // window.open), so the address is copy-to-paste instead of a link.
-  const copyExtensionsAddress = async () => {
-    try {
-      await navigator.clipboard.writeText('chrome://extensions');
-      setAddressCopied(true);
-      setTimeout(() => setAddressCopied(false), 1500);
-    } catch (e) {
-      setAddressCopied(false);
-    }
-  };
-
-  const revokeToken = async (id) => {
-    setBusy(true);
-    setTokenMsg(null);
-    try {
-      await api.delete(`/external/tokens/${id}`);
-      setTokens((prev) => prev.filter((t) => t.id !== id));
-      // A revoked token's plaintext has no use anymore.
-      setNewToken((cur) => (cur && cur.id === id ? null : cur));
-    } catch (e) {
-      setTokenMsg(e.response?.data?.error || 'Could not revoke the token.');
-    }
-    setBusy(false);
-  };
-
-  const pollCounts = () => {
-    // Fetch tasks run in the background — refresh counts a few times.
-    let ticks = 0;
-    pollRef.current && clearInterval(pollRef.current);
-    pollRef.current = setInterval(() => {
-      refresh();
-      if (++ticks >= 12) clearInterval(pollRef.current);
-    }, 5000);
-  };
-
-  const fetchCA = async () => {
+  // "Fetch tweets": the person's own X account (user.own_tweets_handle,
+  // the one Loore knows is theirs) gets the choice first; any other
+  // handle is saved as references at once, as before.
+  const fetchCA = () => {
     if (!caUsername.trim()) return;
-    setBusy(true);
-    setCaStatus(null);
-    try {
-      await api.post('/external/community-archive/fetch', {
-        username: caUsername.trim(),
-      });
-      setCaStatus('Fetching in the background — counts update below.');
-      pollCounts();
-    } catch (e) {
-      setCaStatus(e.response?.data?.error || 'Fetch failed.');
-    }
-    setBusy(false);
-  };
-
-  const importBookmarksFile = async (file) => {
-    setBusy(true);
-    setImporting(true);
-    setImportMsg(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await api.post('/external/bookmarks/import',
-        parsed instanceof Array ? { bookmarks: parsed } : parsed);
-      setImportMsg(`Imported ${res.data.created} bookmark` +
-        `${res.data.created === 1 ? '' : 's'} ` +
-        `(${res.data.skipped} already known).`);
-      refresh();
-    } catch (e) {
-      setImportMsg(e.response?.data?.error
-        || 'Import failed — is it valid JSON?');
-    }
-    if (fileRef.current) fileRef.current.value = '';
-    setImporting(false);
-    setBusy(false);
-  };
-
-  const syncX = async () => {
-    setBusy(true);
-    setSyncing(true);
-    setXSyncMsg(null);  // result text appears when the sync lands
-    const baselineSynced = xStatus?.last_synced_at || null;
-    try {
-      await api.post('/external/twitter/sync');
-    } catch (e) {
-      setXSyncMsg(e.response?.data?.error || 'Sync failed.');
-      setSyncing(false);
-      setBusy(false);
+    if (sameHandle(caUsername, user && user.own_tweets_handle)) {
+      setOwnChoiceOpen(true);
       return;
     }
-    // The sync runs in the background; poll until last_synced_at moves,
-    // then report what actually happened.
-    let ticks = 0;
-    pollRef.current && clearInterval(pollRef.current);
-    pollRef.current = setInterval(async () => {
-      ticks += 1;
-      try {
-        const [itemsRes, xRes] = await Promise.all([
-          api.get('/external/items', { params: { per_page: 1 } }),
-          api.get('/external/twitter/status'),
-        ]);
-        setCounts(itemsRes.data.counts || {});
-        setXStatus(xRes.data);
-        if (xRes.data.last_synced_at
-            && xRes.data.last_synced_at !== baselineSynced) {
-          clearInterval(pollRef.current);
-          // The task's own count. Diffing item counts raced the task's
-          // per-page commits (a 170-item sync once reported "100").
-          const created = xRes.data.last_sync_created ?? 0;
-          setXSyncMsg(created > 0
-            ? `Synced \u2014 ${created} new bookmark${created === 1 ? '' : 's'}.`
-            : 'Synced \u2014 no new bookmarks.');
-          setSyncing(false);
-          setBusy(false);
-        } else if (xRes.data.revoked) {
-          clearInterval(pollRef.current);
-          setXSyncMsg('X access was revoked \u2014 reconnect below.');
-          setSyncing(false);
-          setBusy(false);
-        } else if (ticks >= 20) {
-          clearInterval(pollRef.current);
-          setXSyncMsg('Still syncing in the background \u2014 check back in a minute.');
-          setSyncing(false);
-          setBusy(false);
-        }
-      } catch (e) { /* transient — keep polling */ }
-    }, 3000);
+    saveCA();
   };
 
-  return (
-    <div style={{ marginTop: '32px' }}>
-      <h2 style={{
-        fontFamily: 'var(--serif)', fontWeight: 300, fontSize: '1.5rem',
-        color: 'var(--text-primary)', margin: '0 0 4px 0',
-      }}>
-        Import References
-      </h2>
-      <p style={helpStyle}>
-        Content you've saved elsewhere, made searchable next to your own
-        writing (Cmd+K → Semantic).
-        {(counts.community_archive || counts.twitter_bookmark || counts.web_clip || counts.document) ? (
-          <> Imported so far:{' '}
-            {[
-              counts.community_archive && `${counts.community_archive} archive tweets`,
-              counts.twitter_bookmark && `${counts.twitter_bookmark} bookmarks`,
-              counts.web_clip && `${counts.web_clip} clipped pages`,
-              counts.document && `${counts.document} uploaded documents`,
-            ].filter(Boolean).join(' · ')}.
-          </>
-        ) : null}
-      </p>
-      {(counts.community_archive || counts.twitter_bookmark || counts.web_clip || counts.document) ? (
-        <Link to="/references" style={{ textDecoration: 'none' }}>
-          <button style={{ ...ghostButtonStyle, marginBottom: '16px' }}>
-            View references
-          </button>
-        </Link>
-      ) : null}
+  const chooseOwnTweets = (choice) => {
+    setOwnChoiceOpen(false);
+    if (choice === 'entries') {
+      navigate('/import#own-tweets');
+      return;
+    }
+    saveCA();
+  };
+  const fileRef = useRef(null);
 
+  // The token just created is shown above the dialog (NewTokenDialog, by
+  // the page). Create token is disabled while it is made, so the browser
+  // has moved the focus away from it: when the token closes, the focus
+  // comes back here, inside the dialog.
+  const createRef = useRef(null);
+  const tokenWasShown = useRef(false);
+  useEffect(() => {
+    if (newToken) {
+      tokenWasShown.current = true;
+    } else if (tokenWasShown.current) {
+      tokenWasShown.current = false;
+      if (createRef.current) createRef.current.focus({ preventScroll: true });
+    }
+  }, [newToken]);
+
+  // Each time the cards appear: the X status and the tokens load, and
+  // the page knows the cards are on screen (no toasts for their lines).
+  // `show` is the same function for the page's lifetime.
+  useEffect(() => show(), [show]);
+
+  // A link to a card (the "X disconnected" notice, X's connect coming
+  // back, the clipper's pages) opens the dialog with the cards and names
+  // the card. The X card only takes its final height once the status has
+  // loaded, so scroll again when the first status is in, and then never
+  // again while the cards are shown: the polls of a fetch or sync replace
+  // xStatus every few seconds, and the person may have scrolled meanwhile.
+  const scrolled = useRef(false);
+  const statusIn = xStatus !== null;
+  useEffect(() => {
+    if (!scrollTo || scrolled.current) return;
+    const el = document.getElementById(scrollTo);
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
+    if (statusIn) scrolled.current = true;
+  }, [scrollTo, statusIn]);
+
+  return (
+    <div>
       <div style={cardStyle}>
         <h3 style={titleStyle}>Community Archive</h3>
         <p style={helpStyle}>
-          Fetch tweets from the open Community Archive — any account that
-          donated its archive. Try your own handle or someone you follow.
+          Save someone's tweets from the open Community Archive, which holds
+          the tweets of every account that donated its archive. They are
+          saved as references. To bring in your own tweets as your writing,
+          use the{' '}
+          <Link to="/import" style={{ color: 'var(--accent)' }}>Import page</Link>.
         </p>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <input
@@ -313,7 +186,7 @@ export default function ExternalImport() {
         {caStatus && <p style={{ ...helpStyle, margin: '10px 0 0 0' }}>{caStatus}</p>}
       </div>
 
-      <div id="x-bookmarks" style={{ ...cardStyle, scrollMarginTop: '72px' }}>
+      <div id="x-bookmarks" style={{ ...cardStyle, scrollMarginTop: CARD_SCROLL_MARGIN }}>
         <h3 style={titleStyle}>X Bookmarks</h3>
         {xStatus && xStatus.revoked ? (
           <>
@@ -330,7 +203,7 @@ export default function ExternalImport() {
           <>
             <p style={helpStyle}>
               Connected as @{xStatus.handle}
-              {xStatus.last_synced_at ? ` · last synced ${xStatus.last_synced_at.slice(0, 10)}` : ''}
+              {xStatus.last_synced_at ? ` · last synced ${formatDay(xStatus.last_synced_at)}` : ''}
             </p>
             <button onClick={syncX} disabled={busy} style={buttonStyle}>
               {syncing ? 'Syncing\u2026' : 'Sync bookmarks'}
@@ -348,9 +221,9 @@ export default function ExternalImport() {
         ) : xStatus && xStatus.configured ? (
           <>
             <p style={helpStyle}>
-              Connect your X account to pull in your bookmarks. X's API
-              serves roughly the 100 most recent; after that, new bookmarks
-              sync in nightly.
+              Connect your X account to save your X bookmarks here as
+              references. X's API serves roughly the 100 most recent; after
+              that, new bookmarks sync in nightly.
             </p>
             <a href={`${process.env.REACT_APP_BACKEND_URL}/api/external/twitter/connect`}>
               <button style={buttonStyle}>Connect X</button>
@@ -375,7 +248,12 @@ export default function ExternalImport() {
               type="file"
               accept="application/json"
               style={{ display: 'none' }}
-              onChange={(e) => e.target.files[0] && importBookmarksFile(e.target.files[0])}
+              onChange={(e) => {
+                const file = e.target.files[0];
+                // Reset, so the same file can be picked again
+                e.target.value = '';
+                if (file) importBookmarksFile(file);
+              }}
             />
             <button
               onClick={() => fileRef.current && fileRef.current.click()}
@@ -396,10 +274,11 @@ export default function ExternalImport() {
         )}
       </div>
 
-      {/* Rides the external-content opt-in (Account, shipped off): the
-          clipper only makes sense once Loore searches references. */}
+      {/* Rides the Account's "External references" switch (on for new
+          accounts while EXTERNAL_REFERENCES_DEFAULT_ON is on): the clipper
+          only makes sense once Loore searches references. */}
       {user && user.external_content_enabled && (
-      <div style={cardStyle}>
+      <div id="clipper" style={{ ...cardStyle, scrollMarginTop: CARD_SCROLL_MARGIN }}>
         <h3 style={titleStyle}>Chrome clipper</h3>
         <p style={helpStyle}>
           Save any open tab into your references with one key press. The
@@ -408,36 +287,35 @@ export default function ExternalImport() {
           writing: they are searchable and quotable, and never enter your
           profile.
         </p>
-        <p style={helpStyle}>
-          Install: open{' '}
-          <span style={{ position: 'relative', display: 'inline-block' }}>
-            <code
-              onClick={copyExtensionsAddress}
-              title="Click to copy"
-              style={{ ...codeStyle, cursor: 'pointer' }}
-            >
-              chrome://extensions
-            </code>
-            {addressCopied && (
-              <span role="status" style={copiedTipStyle}>Copied</span>
-            )}
-          </span>
-          , turn on Developer mode, choose “Load unpacked” and pick the{' '}
-          <code style={codeStyle}>extension/</code> folder of the Loore
-          repository. Then paste a token below into the extension’s options.
-          A token can add references and replace one saved before with a
-          fuller copy; it cannot read your entries or the text of your
-          references.
-        </p>
+        {/* The clipper's Chrome Web Store page (the server's
+            CLIPPER_WEB_STORE_URL, Peter, 2026-12-14): set, a link to it
+            and the step that connects the clipper to Loore. The install
+            from the repository's folder went once the clipper was in the
+            store (Peter, 2026-12-22). */}
+        {storeUrl ? (
+          <>
+            <p style={helpStyle} data-testid="clipper-web-store">
+              <a href={storeUrl} target="_blank" rel="noopener noreferrer"
+                style={{ color: 'var(--accent)' }}>
+                Install the clipper from the Chrome Web Store
+              </a>
+            </p>
+            <p style={helpStyle}>{CLIPPER_CONNECT_STEP}</p>
+          </>
+        ) : (
+          <p style={helpStyle} data-testid="clipper-not-in-store">
+            The clipper is not in the Chrome Web Store yet.
+          </p>
+        )}
         {tokens.length > 0 && (
           <div style={{ marginBottom: '12px' }}>
             {tokens.map((t) => (
               <div key={t.id} style={tokenRowStyle}>
                 <span style={{ color: 'var(--text-primary)' }}>{t.name}</span>
                 <code style={codeStyle}>loore_{t.prefix}…</code>
-                <span>created {t.created_at ? t.created_at.slice(0, 10) : '?'}</span>
+                <span>created {formatDay(t.created_at, '?')}</span>
                 <span>
-                  {t.last_used_at ? `last used ${t.last_used_at.slice(0, 10)}` : 'never used'}
+                  {t.last_used_at ? `last used ${formatDay(t.last_used_at)}` : 'never used'}
                 </span>
                 <button
                   onClick={() => revokeToken(t.id)}
@@ -450,7 +328,7 @@ export default function ExternalImport() {
             ))}
           </div>
         )}
-        <button onClick={createToken} disabled={busy} style={buttonStyle}>
+        <button ref={createRef} onClick={createToken} disabled={busy} style={buttonStyle}>
           Create token
         </button>
         {tokenMsg && (
@@ -460,10 +338,11 @@ export default function ExternalImport() {
         )}
       </div>
       )}
-
-      <NewTokenDialog
-        token={newToken ? newToken.token : null}
-        onClose={() => setNewToken(null)}
+      <OwnTweetsChoiceDialog
+        open={ownChoiceOpen}
+        handle={user && user.own_tweets_handle}
+        onChoose={chooseOwnTweets}
+        onClose={() => setOwnChoiceOpen(false)}
       />
     </div>
   );

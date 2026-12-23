@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import CtaButton from "./CtaButton";
+import LegalLinks from "../legal/LegalLinks";
+import useBetaWording, { BETA_NOTE } from "../hooks/useBetaWording";
 
 function useOnScreen(ref, threshold = 0.15) {
   const [visible, setVisible] = useState(false);
@@ -381,7 +383,22 @@ const styles = {
   `,
 };
 
+// With the Beta's wording (BETA_WORDING): one small line under each sign-in
+// button. Inline, so the page's style sheet stays as it was while the
+// setting is off.
+const betaNoteStyle = {
+  fontFamily: "var(--sans)",
+  fontWeight: 300,
+  fontSize: "0.82rem",
+  lineHeight: 1.6,
+  color: "var(--text-muted)",
+  maxWidth: 340,
+  margin: "1.1rem auto 0",
+  textWrap: "balance",
+};
+
 function LandingPage() {
+  const beta = useBetaWording();
   return (
     <>
       <style>{styles.global}</style>
@@ -405,7 +422,10 @@ function LandingPage() {
             opacity: 0,
             animation: "loore-fade-down 1.2s cubic-bezier(0.22,1,0.36,1) 0.9s forwards",
           }}>
-            <CtaButton href="/login?returnUrl=%2F">Join the Alpha</CtaButton>
+            <CtaButton href="/login?returnUrl=%2F">
+              {beta ? "Join the Beta" : "Join the Alpha"}
+            </CtaButton>
+            {beta && <p style={betaNoteStyle}>{BETA_NOTE}</p>}
           </div>
           <div className="loore-scroll-hint" aria-hidden="true">
             <div className="loore-scroll-line" />
@@ -518,6 +538,7 @@ function LandingPage() {
           </FadeSection>
           <FadeSection delay={0.15}>
             <CtaButton href="/login?returnUrl=%2F">Begin your lore</CtaButton>
+            {beta && <p style={betaNoteStyle}>{BETA_NOTE}</p>}
           </FadeSection>
           <FadeSection delay={0.25}>
             <a href="/why-loore" style={{
@@ -539,7 +560,8 @@ function LandingPage() {
         </div>
 
         <footer className="loore-footer">
-          © {new Date().getFullYear()} Loore
+          <div>© {new Date().getFullYear()} Loore</div>
+          <LegalLinks style={{ marginTop: "0.6rem" }} />
         </footer>
       </div>
     </>

@@ -126,22 +126,30 @@ final class TodoModel {
     static let newerTodoShownMessage =
         "Your todo list changed elsewhere, so your change wasn't saved. The newest list is shown now: make your change again."
 
-    /// Tick / untick by the item's stripped label (every matching line). Saved
-    /// only on the version the page shows (#795).
+    /// The line an item's tick or "+" names: its stripped label and which of
+    /// the lines with that label it is (`TodoSections.Item.line`), so of
+    /// several items with the same text only the tapped one changes.
+    private static func line(of item: TodoSections.Item) -> MarkdownEdits.LineRef {
+        item.line ?? MarkdownEdits.LineRef(key: MarkdownEdits.stripInlineMarkdown(item.text).jsTrimmed)
+    }
+
+    /// Tick / untick the item's own line. Saved only on the version the page
+    /// shows (#795).
     func toggle(_ item: TodoSections.Item) async {
-        let key = MarkdownEdits.stripInlineMarkdown(item.text).jsTrimmed
+        let line = Self.line(of: item)
         let checked = item.checked ?? false
         _ = await patch(failure: "Couldn't save change — reverted", onShownVersion: true) { content in
-            MarkdownEdits.toggleCheckbox(content, itemText: key, currentChecked: checked)
+            MarkdownEdits.toggleCheckbox(content, line, currentChecked: checked)
         }
     }
 
     /// The row "+": a sibling after the item and its subtree. Saved only on the
     /// version the page shows (#795).
     func insertAfter(_ item: TodoSections.Item, text: String) async {
-        let key = MarkdownEdits.stripInlineMarkdown(item.text).jsTrimmed
+        let line = Self.line(of: item)
         _ = await patch(failure: "Couldn't add task — reverted", skipUnchanged: true, onShownVersion: true) { content in
-            MarkdownEdits.insertItemAfter(content, afterItemText: key, newText: text)
+            MarkdownEdits.insertItemAfter(content, afterItemText: line.key, newText: text,
+                                          occurrence: line.occurrence, count: line.count)
         }
     }
 

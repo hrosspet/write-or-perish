@@ -226,6 +226,12 @@ def test_a_second_request_cancels_what_she_started_since(app, world, stubs):
     _db.session.commit()
     _ask(app, world)
     assert "b-new" in stubs.cancelled
+    # The batches the first request cancelled are not asked again: one
+    # that has ended waits for its collector, which costs what ran.
+    assert "b-only" not in stubs.cancelled
+    assert "pd-a" not in stubs.cancelled
+    assert ProfileBatchJob.query.filter_by(batch_id="b-only").one().items[0][
+        up.CANCEL_MARK]
 
 
 def test_the_request_ends_the_x_connection_at_once(app, world, stubs,

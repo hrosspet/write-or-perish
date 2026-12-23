@@ -176,11 +176,14 @@ def content_deletion_cutoff(user_id):
     from backend.models import UserDataPurge
     if user_id is None:
         return None
-    job = _active_purges().filter(
+    # The column as the database holds it now, not a job row this
+    # session loaded before: a second request moves requested_at
+    # (user_purge.extend_waiting_purge) while a job keeps reading.
+    return _active_purges().filter(
         _user_is(user_id), UserDataPurge.scope == "hidden",
         UserDataPurge.delete_account.is_(False),
-    ).order_by(UserDataPurge.requested_at.desc()).first()
-    return job.requested_at if job is not None else None
+    ).with_entities(UserDataPurge.requested_at).order_by(
+        UserDataPurge.requested_at.desc()).limit(1).scalar()
 
 
 class ReadBeforeDeletion(Exception):

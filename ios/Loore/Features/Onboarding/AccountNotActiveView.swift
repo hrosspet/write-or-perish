@@ -3,7 +3,7 @@ import SwiftUI
 /// Payments on (#697; Peter, 2026-11-13): nobody waits for approval, so the
 /// only account that is not let in is one the admin blocked. The server
 /// refuses it everything else. One calm screen: the plain fact and the
-/// address (web `AccountNotActive` on `/alpha-thank-you`), "Download your
+/// address (web `AccountNotActive` on `/beta-thank-you`), "Download your
 /// data" (Peter, 2026-11-13: "yes, Ben should be able to export"; the More
 /// menu's export), signing out, and "Delete my account" (every account can
 /// delete itself). Nothing about paying: the web has the way to cancel a

@@ -14,7 +14,10 @@ Who sees it (Peter, 2026-10-09):
   - the user's own switch in Account settings (User.glean_enabled). An
     explicit choice wins; without one it is on for an account with
     Community Archive or X data — it arrived with it, or connected X
-    later through Account — and off for everyone else.
+    later through Account — and off for everyone else. While
+    NEWS_GLEAN_FOR_ALL (or WORLD_RISKS_FOR_ALL, with a Sentinel sign-in)
+    offers a source that needs no X data, it is on for every account in
+    the gate (Peter, 2026-12-16; glean_default_on).
   A user with Glean off sees no Glean card and no Glean button anywhere.
 
 Where the button is: a thread started from the Glean card carries
@@ -31,9 +34,17 @@ says (READ_LIVE_MARKER only labels a glean while it runs). By default it runs on
 glean model set for the provider the user's chat model is from
 (GLEAN_MODEL_ANTHROPIC / GLEAN_MODEL_OPENAI). During Glean's testing both
 are GPT-5.6 Luna, also for Anthropic users (Peter, 2026-10-14); the
-per-provider settings remain for later. The user may pick another read
-model in the picker beside Glean, another provider's too
-(may_choose_glean_model).
+per-provider settings remain for later.
+
+An account that answered the both-providers question with "keep to one"
+(kept_provider) gleans by default on its provider's model (Peter,
+2026-12-21): Haiku 5.5 for Anthropic, GPT-5.6 Luna for OpenAI
+(GLEAN_MODEL_<PROVIDER>_ONLY, kept_glean_model). Who may pick which model
+(glean_choices): an admin every read model; everyone else, an account
+kept to one provider too, Luna or Haiku, named without versions
+(glean_labels). The pick is per run; nothing stores it. The server
+refuses any other model (routes/read.py) and never runs one
+(llm_nodes._read_turn_model).
 """
 from flask import current_app
 
@@ -59,6 +70,13 @@ X_DATA_SOURCES = ("community_archive", "twitter_bookmark", "twitter_like")
 GLEAN_MODEL_KEYS = {
     "anthropic": "GLEAN_MODEL_ANTHROPIC",
     "openai": "GLEAN_MODEL_OPENAI",
+}
+# The config key of the default glean model of an account that keeps to
+# one provider (Peter, 2026-12-21), by that provider. Together they are
+# the choices of everyone who is not an admin (glean_choices).
+GLEAN_ONLY_MODEL_KEYS = {
+    "anthropic": "GLEAN_MODEL_ANTHROPIC_ONLY",
+    "openai": "GLEAN_MODEL_OPENAI_ONLY",
 }
 PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI"}
 
@@ -117,7 +135,14 @@ def has_x_or_archive_data(user):
 def glean_default_on(user):
     """The switch's value while the user has not chosen (Peter,
     2026-10-09): on with Community Archive or X data, off without. Read
-    live, so connecting X later turns it on."""
+    live, so connecting X later turns it on. While NEWS_GLEAN_FOR_ALL or
+    WORLD_RISKS_FOR_ALL offers a source that needs no X data
+    (news_glean.for_all_offers_a_source), on for everyone: Glean then
+    has something to read for an account without X data too (Peter,
+    2026-12-16: News and World risks open to everyone)."""
+    from backend.utils.news_glean import for_all_offers_a_source
+    if for_all_offers_a_source(current_app.config):
+        return True
     return has_x_or_archive_data(user)
 
 
@@ -134,12 +159,11 @@ def glean_enabled(user):
 
 def may_choose_glean_model(user):
     """Whether *user* may name the model a glean runs on: an admin, or
-    anyone who gleans (Peter, 2026-10-09: while Glean is tested,
-    everyone on it picks from the same models as admins, other
-    providers' included). The choice is the user's; Loore's default is
-    the glean model set for the provider of the user's chat model
-    (resolve_read_model). Only under the user's own node
-    (llm_nodes._read_turn_model)."""
+    anyone who gleans. Which models they may name is glean_choices
+    (Peter, 2026-12-21: an admin every read model, everyone else Luna or
+    Haiku).
+    Loore's default is resolve_read_model's. Only under the user's own
+    node (llm_nodes._read_turn_model)."""
     if user is None:
         return False
     if getattr(user, "is_admin", False) is True:
@@ -290,3 +314,161 @@ def glean_model_for_provider(provider):
             or not cfg.get("provider")):
         raise GleanModelUnavailable(provider)
     return model_id
+
+
+# ── Accounts kept to one provider, and the picker (Peter, 2026-12-21) ────
+# "We should make Haiku the Glean default model for users who want only
+# Ant. [...] I'd like to keep that [the many models] for admins (just
+# me). Everyone else should have only Luna, or Haiku without model
+# numbers displayed."
+
+def keeps_to_one_provider(user):
+    """Whether *user* answered the both-providers question with "keep to
+    one" (profile_providers.both_providers_answer False). Never answered
+    is "we don't know", not "no": such an account is not kept."""
+    from backend.utils.profile_providers import both_providers_answer
+    return user is not None and both_providers_answer(user) is False
+
+
+def kept_provider(user):
+    """The provider an account that keeps to one provider keeps to: the
+    provider of its own model (profile_providers.profile_provider), the
+    one the question named. None for an account that is not kept, and
+    for a kept account whose provider cannot be told (its Glean is then
+    refused, resolve_read_model, never sent to a guess)."""
+    if not keeps_to_one_provider(user):
+        return None
+    from backend.utils.profile_providers import profile_provider
+    provider = profile_provider(user)
+    return provider if provider in GLEAN_ONLY_MODEL_KEYS else None
+
+
+def _active_read_model(model_id, provider=None):
+    cfg = current_app.config.get("SUPPORTED_MODELS", {}).get(model_id) or {}
+    return bool(model_id and cfg.get("read") and not cfg.get("deprecated")
+                and cfg.get("provider")
+                and (provider is None or cfg.get("provider") == provider))
+
+
+def kept_glean_model(provider):
+    """The default glean model of an account that keeps to *provider*
+    (GLEAN_MODEL_ANTHROPIC_ONLY: Haiku 5.5; GLEAN_MODEL_OPENAI_ONLY:
+    GPT-5.6 Luna), when it is an active read model of that same provider.
+    Raises GleanModelUnavailable otherwise: never another provider's
+    model in its place."""
+    key = GLEAN_ONLY_MODEL_KEYS.get(provider)
+    model_id = current_app.config.get(key) if key else None
+    if not _active_read_model(model_id, provider):
+        raise GleanModelUnavailable(provider)
+    return model_id
+
+
+def crosses_without_pick(user, model_id, picked):
+    """Whether *model_id*, named for a glean of *user*, would take an
+    account that keeps to one provider to the other provider without the
+    person having picked it (*picked*: the request says the picker was
+    used, ``model_picked``). Loore itself never sends such an account's
+    writing to the provider it refused; only the person's own pick does
+    (Peter, 2026-12-21: "they should still be able to select Luna -
+    that's their own choice"). A model sent without the flag (a
+    preselected default an older app sends, the thread's chat model a
+    reply route passes) is then not a pick: the account's default runs.
+    False for every other account and every other case."""
+    if picked or not model_id:
+        return False
+    provider = kept_provider(user)
+    return bool(provider) and model_provider(model_id) != provider
+
+
+def glean_choices(user):
+    """The models *user* may run a glean on, in the order of
+    SUPPORTED_MODELS (the order /nodes/models lists them in):
+
+      - an admin: every active read model, as before;
+      - everyone else: GPT-5.6 Luna and Haiku 5.5
+        (GLEAN_MODEL_OPENAI_ONLY, GLEAN_MODEL_ANTHROPIC_ONLY), and each
+        provider's default glean model (GLEAN_MODEL_ANTHROPIC /
+        GLEAN_MODEL_OPENAI; GPT-5.6 Luna today) for a server that sets
+        another, so their default is always one of their choices. Also
+        an account that keeps to one provider (Peter, 2026-12-21: "they
+        should still be able to select Luna - that's their own choice");
+        only its default differs (resolve_read_model).
+
+    Only active read models count."""
+    supported = current_app.config.get("SUPPORTED_MODELS", {}) or {}
+    if user is not None and getattr(user, "is_admin", False) is True:
+        return [m for m in supported if _active_read_model(m)]
+    config = current_app.config
+    wanted = set()
+    for provider, key in GLEAN_ONLY_MODEL_KEYS.items():
+        if _active_read_model(config.get(key), provider):
+            wanted.add(config.get(key))
+    for key in GLEAN_MODEL_KEYS.values():
+        if _active_read_model(config.get(key)):
+            wanted.add(config.get(key))
+    return [m for m in supported if m in wanted]
+
+
+def _short_model_name(model_id):
+    """The model's name without its version or provider: the words of its
+    display name that hold no digit ("GPT-5.6 Luna" -> "Luna", "Haiku
+    5.5" -> "Haiku"); the display name when nothing is left."""
+    cfg = current_app.config.get("SUPPORTED_MODELS", {}).get(model_id) or {}
+    full = cfg.get("display_name") or model_id or ""
+    short = " ".join(w for w in full.split() if not any(
+        ch.isdigit() for ch in w))
+    return short or full
+
+
+def glean_labels(user, choices=None):
+    """{model id: the name the Glean picker shows *user*} for their
+    choices (glean_choices): an admin the display names, as before;
+    everyone else the names without version numbers ("Luna", "Haiku";
+    Peter, 2026-12-21). Two choices that would read the same keep their
+    display names."""
+    choices = glean_choices(user) if choices is None else choices
+    supported = current_app.config.get("SUPPORTED_MODELS", {}) or {}
+
+    def full(m):
+        return (supported.get(m) or {}).get("display_name") or m
+    if user is not None and getattr(user, "is_admin", False) is True:
+        return {m: full(m) for m in choices}
+    short = {m: _short_model_name(m) for m in choices}
+    counts = {}
+    for name in short.values():
+        counts[name] = counts.get(name, 0) + 1
+    return {m: (name if counts[name] == 1 else full(m))
+            for m, name in short.items()}
+
+
+def glean_model_label(model_id, user):
+    """The name of *model_id* as *user*'s Glean picker shows it, also for
+    a model that is not among their choices (its short name for a person
+    who is not an admin, unless one of their choices goes by it: GPT-6
+    Luna stays "GPT-6 Luna" where "Luna" is GPT-5.6 Luna)."""
+    labels = glean_labels(user)
+    if model_id in labels:
+        return labels[model_id]
+    cfg = current_app.config.get("SUPPORTED_MODELS", {}).get(model_id) or {}
+    full = cfg.get("display_name") or model_id
+    if user is not None and getattr(user, "is_admin", False) is True:
+        return full
+    short = _short_model_name(model_id)
+    return full if short in labels.values() else short
+
+
+def glean_model_refusal(user, model_id):
+    """The 400 text for a glean asked on *model_id*, which *user* may not
+    choose (not in glean_choices), else None. The model is named as the
+    person's picker would name it."""
+    choices = glean_choices(user)
+    if model_id in choices:
+        return None
+    labels = glean_labels(user, choices)
+    asked = glean_model_label(model_id, user)
+    names = [labels[m] for m in choices]
+    if not names:
+        return f"Glean is not available on {asked}."
+    listed = (names[0] if len(names) == 1
+              else ", ".join(names[:-1]) + " or " + names[-1])
+    return f"Glean runs on {listed}; not on {asked}."

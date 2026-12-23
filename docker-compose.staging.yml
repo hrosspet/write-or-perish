@@ -30,15 +30,41 @@ services:
       # encryption, and says so (the app does not start otherwise).
       - ENCRYPTION_DISABLED=true
       - FRONTEND_URL=${FRONTEND_URL:-https://staging.loore.org}
+      # The clipper's public store page, as production links it.
+      - CLIPPER_WEB_STORE_URL=${CLIPPER_WEB_STORE_URL:-https://chromewebstore.google.com/detail/loore-clipper/bnpodlppgfeghdmoobdnflajleeibgem}
       # Dark features live on staging by design.
       - SHARE_V1=true
       - STREAMING_VOICE_TTS=true
       - SEMANTIC_SEARCH_AGENTIC=true
+      # First letters (docs/experiments/FIRST-LETTERS.md).
+      - COHORT_V1=true
+      # Payments, the free period's dialog and the uninvited period, from
+      # .env.staging: off (or the app's own default) unless set there. The
+      # base file passes none of them, so staging could not switch them on
+      # (the Beta walk, 2026-12-12). The Stripe keys and the webhook's
+      # signing secret come from .env.staging only.
+      - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      # The Beta's rules before the payment provider is live: the free
+      # period, its dialog and its days with payments off.
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+      # The app's own default is false (unset and "false" are the same).
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
+      # Empty: the app's defaults (5 turns, 120 minutes).
+      - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
+      - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
+      # People without a letter (PR 883): off, they wait for the admin;
+      # on, they are let in at sign-up to the free period's dialog.
+      - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
+      - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
       # Server-rendered public pages read the built SPA shell.
       - FRONTEND_BUILD_DIR=/app/frontend/build-staging
     volumes:
-      # Mount migrations from repo root (not in Docker build context)
-      - ./migrations:/app/migrations
+      # Mount migrations from repo root (not in Docker build context).
+      # Read-only: staging only reads them (flask init-db: create_all and
+      # stamp head on the freshly dropped schema).
+      - ./migrations:/app/migrations:ro
       # CI-built frontend shell for server-rendered public pages
       - ./frontend/build-staging:/app/frontend/build-staging:ro
     deploy:
@@ -54,8 +80,20 @@ services:
       - SHARE_V1=true
       - STREAMING_VOICE_TTS=true
       - SEMANTIC_SEARCH_AGENTIC=true
+      - COHORT_V1=true
       # As the backend: no KMS key on staging.
       - ENCRYPTION_DISABLED=true
+      # As the backend (the workers decide whether a reply may run, write
+      # the first reflection's turn notes, re-read subscription periods at
+      # Stripe and stop a deleted account's renewal).
+      - PAYMENTS_ENABLED=${PAYMENTS_ENABLED:-false}
+      - FREE_PERIODS_ENABLED=${FREE_PERIODS_ENABLED:-false}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - FREE_PERIOD_DIALOG_SHOWS_PRICE=${FREE_PERIOD_DIALOG_SHOWS_PRICE:-false}
+      - FIRST_REFLECTION_TURNS=${FIRST_REFLECTION_TURNS:-}
+      - FIRST_REFLECTION_AUDIO_MINUTES=${FIRST_REFLECTION_AUDIO_MINUTES:-}
+      - UNINVITED_FREE_PERIOD=${UNINVITED_FREE_PERIOD:-false}
+      - SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD=${SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD:-}
     deploy:
       resources:
         limits:
@@ -75,6 +113,7 @@ services:
     command: celery -A backend.celery_app.celery beat --loglevel=warning
     environment:
       - ENCRYPTION_DISABLED=true
+      - COHORT_V1=true
     deploy:
       resources:
         limits:

@@ -30,6 +30,14 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
     var freeMonthActive: Bool
     var freeMonthStart: Date?
     var freeMonthUntil: Date?
+    /// The free month ended before the payment provider is live (A.225): the
+    /// account stays open until subscriptions open (`freeMonthActive` is true
+    /// then too).
+    var freeMonthKeptOpen: Bool
+    /// An alpha account on the Beta's waiting list (A.225): the row is the
+    /// server's `waitingListMessage`, which names no price and no place to buy.
+    var waitingList: Bool
+    var waitingListMessage: String?
 
     enum CodingKeys: String, CodingKey {
         case level, status, state
@@ -43,12 +51,16 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         case freeMonthActive = "free_month_active"
         case freeMonthStart = "free_month_start"
         case freeMonthUntil = "free_month_until"
+        case freeMonthKeptOpen = "free_month_kept_open"
+        case waitingList = "waiting_list"
+        case waitingListMessage = "waiting_list_message"
     }
 
     init(level: String? = nil, status: String = "none", state: String? = nil, currentPeriodEnd: Date? = nil,
          trialEnd: Date? = nil, cancelAtPeriodEnd: Bool = false, planSetByHand: Bool = false,
          aiReplies: Bool = true, alphaTester: Bool = false, freeMonthUpcoming: Bool = false,
-         freeMonthActive: Bool = false, freeMonthStart: Date? = nil, freeMonthUntil: Date? = nil) {
+         freeMonthActive: Bool = false, freeMonthStart: Date? = nil, freeMonthUntil: Date? = nil,
+         freeMonthKeptOpen: Bool = false, waitingList: Bool = false, waitingListMessage: String? = nil) {
         self.level = level
         self.status = status
         self.state = state
@@ -62,6 +74,9 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         self.freeMonthActive = freeMonthActive
         self.freeMonthStart = freeMonthStart
         self.freeMonthUntil = freeMonthUntil
+        self.freeMonthKeptOpen = freeMonthKeptOpen
+        self.waitingList = waitingList
+        self.waitingListMessage = waitingListMessage
     }
 
     init(from decoder: Decoder) throws {
@@ -79,7 +94,14 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         freeMonthActive = c.tolerant(.freeMonthActive, default: false)
         freeMonthStart = c.tolerant(.freeMonthStart)
         freeMonthUntil = c.tolerant(.freeMonthUntil)
+        freeMonthKeptOpen = c.tolerant(.freeMonthKeptOpen, default: false)
+        waitingList = c.tolerant(.waitingList, default: false)
+        waitingListMessage = c.tolerant(.waitingListMessage)
     }
+
+    /// The web's `FREE_MONTH_KEPT_OPEN_TEXT` (utils/subscription.js).
+    static let freeMonthKeptOpenText = "Your free month as an alpha tester has ended. Subscriptions are not open "
+        + "yet, so Loore stays open for you until they are."
 
     var levelName: String? {
         switch level {
@@ -92,15 +114,57 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
 
     /// The Settings row: level, state and date, as the web says them, with
     /// nothing about buying (no price, no "subscribe", no "manage").
-    func statusText(plan: String) -> String {
+    /// `freePeriod` is the user's (#849): its days, before, during and after
+    /// them, in the web's Account sentences (`SubscriptionSection`,
+    /// `FreePeriodAccount`) without a price.
+    /// `paymentsOpen` false (the server's `payments_open`: the Beta before the
+    /// payment provider is live): the free days' rows say that subscriptions
+    /// are not open yet, as the web's Account does.
+    func statusText(plan: String, freePeriod: FreePeriodState? = nil, paymentsOpen: Bool = true,
+                    timeZone: TimeZone = .current) -> String {
         // A live subscription is shown also on a plan set by hand: it still
         // renews until it is cancelled on the web.
         let live = ["trialing", "active", "past_due"].contains(status)
+        // On the Beta's waiting list (A.225): the server's sentence.
+        if waitingList, !live, let waitingListMessage, !waitingListMessage.isEmpty {
+            return waitingListMessage
+        }
+        // An alpha tester's month ended before subscriptions open: kept open.
+        if alphaTester, freeMonthKeptOpen, !live {
+            return Self.freeMonthKeptOpenText
+        }
+        if !paymentsOpen, !live {
+            if let freePeriod, freePeriod.state == "running", planSetByHand {
+                return FreePeriodText.accountRunningNotOpen(endsAt: freePeriod.endsAt, timeZone: timeZone)
+            }
+            if let freePeriod, freePeriod.state == "ended", freePeriod.keptOpen {
+                return FreePeriodText.subscriptionsNotOpen
+            }
+            if state == "none" && freePeriod?.notStarted != true {
+                return FreePeriodText.subscriptionsNotOpen
+            }
+        }
         // An alpha tester before the free month: its dates (they keep the
         // alpha access until it starts).
         if alphaTester && freeMonthUpcoming && !live {
             let from = freeMonthStart.map(Self.day) ?? "—"
             return "Free month from \(from) to \(freeMonthUntil.map(Self.day) ?? "—")."
+        }
+        // First letters (#849): the free days let the account in as a plan set
+        // by hand while they run (the Beta walk of 2026-12-12 read "Included
+        // with your plan (Free)."); the web's sentences for each state.
+        if let freePeriod, !live {
+            switch freePeriod.state {
+            case "running" where planSetByHand:
+                return FreePeriodText.accountRunning(endsAt: freePeriod.endsAt, timeZone: timeZone)
+            case "not_started":
+                return FreePeriodText.accountNotStarted(days: freePeriod.days)
+            case "ended" where state == "none":
+                return FreePeriodText.accountEnded(days: freePeriod.days, endsAt: freePeriod.endsAt,
+                                                   timeZone: timeZone)
+            default:
+                break
+            }
         }
         if planSetByHand && !live {
             return "Included with your plan (\(plan.capitalized))."
@@ -135,11 +199,8 @@ struct SubscriptionState: Decodable, Equatable, Sendable {
         }
     }
 
+    /// "January 5, 2027", the server's UTC day (web `subscription.formatDay`, `formatLongDate`).
     static func day(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "MMMM d, yyyy"
-        return f.string(from: date)
+        LooreDateFormat.longDate(date, timeZone: TimeZone(identifier: "UTC")!)
     }
 }

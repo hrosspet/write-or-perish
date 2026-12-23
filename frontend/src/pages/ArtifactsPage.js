@@ -170,11 +170,13 @@ export default function ArtifactsPage() {
     newerMessage: NEWER_ARTIFACT_MESSAGE,
     notify: addToast,
   });
-  const handleCheckboxToggle = useCallback((itemText, checked) => applyChecklistEdit(
-    activeKind, tickEdit(itemText, checked), "Couldn't save change",
+  // `occurrence` of `count`: which of the lines with this text was clicked,
+  // so equal lines are not ticked together (MarkdownBody, toggleCheckbox).
+  const handleCheckboxToggle = useCallback((itemText, checked, occurrence, count) => applyChecklistEdit(
+    activeKind, tickEdit(itemText, checked, occurrence, count), "Couldn't save change",
   ), [applyChecklistEdit, activeKind]);
-  const handleTaskInsert = useCallback((afterItemText, newText) => applyChecklistEdit(
-    activeKind, insertEdit(afterItemText, newText), "Couldn't add task",
+  const handleTaskInsert = useCallback((afterItemText, newText, occurrence, count) => applyChecklistEdit(
+    activeKind, insertEdit(afterItemText, newText, occurrence, count), "Couldn't add task",
   ), [applyChecklistEdit, activeKind]);
 
   // Surface a kind that has no row yet (not a default, not created) as an

@@ -1,22 +1,37 @@
 #!/usr/bin/env python3
 """
-One-time diagnostic script to measure OpenAI TTS API response time
-for a single 4096-char chunk. Run on production to understand baseline
-latency before any streaming/SSE overhead.
+Diagnostic script: how fast the configured speech engine (TTS_ENGINE,
+#848) makes one part, through the engine's own code path
+(tasks/tts.open_speech_engine): time to the first audio, the whole
+part, the audio's length, characters made per second, and for the
+realtime engine the readings made (a reading that failed a check is made
+again) and their cost from the tokens reported. The figures feed
+utils/audio_processing.SPEECH_RATES.
+
+Every run is a paid call. Run by hand only; no cost row is written (the
+cost is printed). Run where the app's environment is (the backend
+container, or the server).
 
 Usage:
     python backend/scripts/benchmark_tts_first_chunk.py
+        [--engine speech|realtime] [--runs N] [--first-chunk]
+
+    --engine       measure this engine instead of the configured one
+    --runs N       runs per text (default 2)
+    --first-chunk  a first-chunk-sized text (3 s of generation) instead of
+                   a full 4,096-character part
 """
 
-import sys
+import argparse
 import os
-import time
+import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from backend.app import create_app
-from backend.utils.api_keys import get_openai_chat_key
+from backend.app import create_app  # noqa: E402
+from backend.utils.api_keys import get_openai_chat_key  # noqa: E402
 
 
 # Sample text ~4000 chars (representative of a real chunk)
@@ -90,8 +105,21 @@ alike to ensure its benefits are widely shared.
 """.strip()
 
 
-def benchmark():
+def _sample(first_chunk, rates):
+    """A full part (at most 4,096 characters, cut at a sentence end) or a
+    first part's size (3 s of generation at the engine's rate)."""
+    from backend.utils.audio_processing import TTS_MAX_CHARS, _split_at_sentence
+    limit = (min(int(3.0 * rates.gen_chars_per_sec), TTS_MAX_CHARS)
+             if first_chunk else TTS_MAX_CHARS)
+    if len(SAMPLE_TEXT) <= limit:
+        return SAMPLE_TEXT
+    return SAMPLE_TEXT[:_split_at_sentence(SAMPLE_TEXT, limit)].strip()
+
+
+def benchmark(engine_name=None, runs=2, first_chunk=False):
     app = create_app()
+    if engine_name:
+        app.config["TTS_ENGINE"] = engine_name
 
     with app.app_context():
         api_key = get_openai_chat_key(app.config)
@@ -99,72 +127,66 @@ def benchmark():
             print("ERROR: No OpenAI API key configured")
             sys.exit(1)
 
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key)
+        from backend.tasks.tts import open_speech_engine
+        from backend.utils.audio_processing import speech_rates
 
-        text = SAMPLE_TEXT
+        rates = speech_rates()
+        text = _sample(first_chunk, rates)
+        engine = open_speech_engine(api_key, cost_user_id=None)
+        print(f"Engine: {engine.name}")
+        print(f"Model: {engine.model}")
+        print(f"Voice: {engine.voice}")
         print(f"Text length: {len(text)} chars")
-        print(f"Model: gpt-4o-mini-tts")
-        print(f"Voice: alloy")
+        print(f"Timing model now: {rates.gen_chars_per_sec} chars/s, "
+              f"{rates.overhead_secs} s per part")
         print()
 
-        # Measure time to first byte and total time
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-            tmp_path = f.name
+        results = []
+        try:
+            for run in range(1, runs + 1):
+                with tempfile.NamedTemporaryFile(suffix=".mp3",
+                                                 delete=False) as f:
+                    path = f.name
+                marks = {}
+                t_start = time.monotonic()
 
-        print("Starting TTS request...")
-        t_start = time.time()
+                def mark(stage, _marks=marks, _t=t_start):
+                    _marks.setdefault(stage, time.monotonic() - _t)
 
-        with client.audio.speech.with_streaming_response.create(
-            model="gpt-4o-mini-tts",
-            input=text,
-            voice="alloy"
-        ) as resp:
-            t_first_byte = time.time()
-            print(f"Time to first byte: {t_first_byte - t_start:.2f}s")
-            resp.stream_to_file(tmp_path)
-
-        t_done = time.time()
-
-        # Get file size and duration
-        file_size = os.path.getsize(tmp_path)
-        from pydub import AudioSegment
-        segment = AudioSegment.from_file(tmp_path, format="mp3")
-        duration = len(segment) / 1000.0
-
-        print(f"Time to complete download: {t_done - t_start:.2f}s")
-        print(f"File size: {file_size / 1024:.1f} KB")
-        print(f"Audio duration: {duration:.1f}s")
-        print()
-
-        # Run a second time to see if there's variance
-        print("Running again to check variance...")
-        t_start2 = time.time()
-
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-            tmp_path2 = f.name
-
-        with client.audio.speech.with_streaming_response.create(
-            model="gpt-4o-mini-tts",
-            input=text,
-            voice="alloy"
-        ) as resp:
-            t_first_byte2 = time.time()
-            print(f"Time to first byte: {t_first_byte2 - t_start2:.2f}s")
-            resp.stream_to_file(tmp_path2)
-
-        t_done2 = time.time()
-        print(f"Time to complete download: {t_done2 - t_start2:.2f}s")
-
-        # Cleanup
-        os.unlink(tmp_path)
-        os.unlink(tmp_path2)
+                costs_before = len(getattr(engine, "costs", []))
+                segment = engine.synthesize(text, path, mark=mark)
+                total = time.monotonic() - t_start
+                audio = len(segment) / 1000.0
+                size = os.path.getsize(path)
+                os.unlink(path)
+                costs = getattr(engine, "costs", [])[costs_before:]
+                readings = sum(1 for c in costs if c[0] == "reading")
+                usd = sum(c[1] for c in costs) / 1_000_000
+                first = marks.get("tts_first_byte")
+                results.append((first, total, audio))
+                first_text = (f"first audio {first:.2f}s, "
+                              if first is not None else "")
+                print(f"Run {run}: {first_text}"
+                      f"whole part {total:.2f}s, {audio:.1f}s of audio, "
+                      f"{len(text) / total:.0f} chars/s, "
+                      f"{size / 1024:.1f} KB"
+                      + (f", {readings} reading(s), ${usd:.4f}"
+                         if costs else ""))
+        finally:
+            engine.close()
 
         print()
         print("Summary:")
-        print(f"  Run 1: {t_first_byte - t_start:.2f}s to first byte, {t_done - t_start:.2f}s total")
-        print(f"  Run 2: {t_first_byte2 - t_start2:.2f}s to first byte, {t_done2 - t_start2:.2f}s total")
+        for run, (first, total, audio) in enumerate(results, 1):
+            first_text = f"{first:.2f}s" if first is not None else "n/a"
+            print(f"  Run {run}: {first_text} to first audio, "
+                  f"{total:.2f}s total, {audio:.1f}s of audio")
 
 
 if __name__ == '__main__':
-    benchmark()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--engine", choices=("speech", "realtime"))
+    parser.add_argument("--runs", type=int, default=2)
+    parser.add_argument("--first-chunk", action="store_true")
+    args = parser.parse_args()
+    benchmark(args.engine, args.runs, args.first_chunk)

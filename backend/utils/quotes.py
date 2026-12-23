@@ -92,6 +92,7 @@ def get_ext_quote_data(item_ids: List[int], user_id: int) -> Dict[int, Optional[
     """
     from backend.models import ExternalItem
     from backend.utils import document_reference
+    from backend.utils.news_glean import loore_read_fields
     from backend.utils.timefmt import iso_utc
 
     result = {}
@@ -123,6 +124,13 @@ def get_ext_quote_data(item_ids: List[int], user_id: int) -> Dict[int, Optional[
             "user_id": item.user_id,
             "read_at": iso_utc(item.read_at) if item.read_at else None,
             "feedback": item.feedback,
+            # A saved reference, or a glean's pick the user has not saved:
+            # the pick card's bookmark shows which.
+            "saved": item.is_saved,
+            # A glean's pick of an article (NEWS_GLEAN_V1): what Loore
+            # read of it (utils/news_glean.loore_read_fields). Only the
+            # owner's own rows reach here.
+            "loore_read": loore_read_fields(item),
         }
     return result
 
@@ -416,9 +424,35 @@ def quotes_inside(user_id, quotable_for=None):
     return inside
 
 
+def reference_markers_kept(user_id):
+    """The *keep_ext* test of resolve_quotes and the export, for text
+    that goes to a model for *user_id*: for a node's id, whether the
+    {quote_ext:ID} markers in that node's text stay as written (held, so
+    no later pass names or gives the saved reference), or None when
+    every marker resolves as before.
+
+    A saved reference has no AI usage of its own. In an account whose
+    Default AI usage is None it is named or given only where the person
+    quoted it in an entry of their own, so the markers in an AI reply
+    (session_helpers.is_llm_node), the reply itself or a quote of it,
+    stay as written. Accounts that allow AI: None."""
+    from backend.extensions import db
+    from backend.models import Node, User
+    from backend.utils.privacy import account_allows_ai
+    from backend.utils.session_helpers import is_llm_node
+    if account_allows_ai(db.session.get(User, user_id)):
+        return None
+
+    def kept(node_id):
+        node = db.session.get(Node, node_id)
+        return node is not None and is_llm_node(node)
+    return kept
+
+
 def get_quote_data(node_ids: List[int], user_id: int,
                    as_ai: bool = False,
-                   corpus: bool = False) -> Dict[int, Optional[dict]]:
+                   corpus: bool = False,
+                   for_model: bool = False) -> Dict[int, Optional[dict]]:
     """
     Fetch node data for the given IDs, checking access permissions.
 
@@ -440,11 +474,18 @@ def get_quote_data(node_ids: List[int], user_id: int,
         returned with `"deleted": True` and no content; the resolver
         renders these as `[Quoted node deleted]` rather than the privacy
         "not accessible" string.
+
+        *for_model*: the text is being built for a model (resolve_quotes'
+        block_ai_none). Only then does an entry carry ``owner_ai_off``:
+        its owner's account is set to None (Peter, 2026-12-14: the
+        account's None also holds for its entries when someone else asks
+        in the same thread). A route's answer never carries it: another
+        person's account setting is theirs.
     """
     from backend.models import Node
     from backend.utils.privacy import (
         author_gone, can_user_access_node, can_user_view_tombstone,
-        owner_hidden, shown_ai_usage,
+        node_owner_id, owner_hidden, owners_without_ai, shown_ai_usage_to,
     )
 
     result = {}
@@ -470,7 +511,8 @@ def get_quote_data(node_ids: List[int], user_id: int,
                     "user_id": None if gone else node.user_id,
                     "created_at": iso_utc(node.created_at),
                     "node_type": node.node_type,
-                    "ai_usage": shown_ai_usage(node),
+                    "ai_usage": shown_ai_usage_to(
+                        node, user_id, use_request_viewer=False),
                 }
             else:
                 result[node_id] = None
@@ -484,9 +526,14 @@ def get_quote_data(node_ids: List[int], user_id: int,
                 "user_id": node.user_id,
                 "created_at": iso_utc(node.created_at),
                 "node_type": node.node_type,
-                # Chat at most where Train is refused (#689).
-                "ai_usage": shown_ai_usage(node),
+                # Chat at most where Train is refused (#689); None to a
+                # reader while the owner's account is None.
+                "ai_usage": shown_ai_usage_to(
+                    node, user_id, use_request_viewer=False),
             }
+            if for_model:
+                result[node_id]["owner_ai_off"] = bool(
+                    owners_without_ai({node_owner_id(node)}))
         else:
             result[node_id] = None
 
@@ -504,9 +551,13 @@ def resolve_quotes(
     only=None,
     inside=None,
     corpus: bool = False,
+    keep_ext=None,
 ) -> Tuple[str, List[int]]:
     """
     Replace {quote:ID} placeholders with quoted node content, recursively.
+
+    *keep_ext* (reference_markers_kept): for each quoted node, whether
+    the {quote_ext:ID} markers in its text come back held.
 
     *only* (a callable taking a node id): a quote whose id it refuses is
     left as written, at every depth. Used for text another person wrote
@@ -563,7 +614,7 @@ def resolve_quotes(
     # export, so another person's circle-shared entry never resolves
     # here; the thread page reads its quotes through get_quote_data.
     quote_data = get_quote_data(quote_ids, user_id, as_ai=True,
-                                corpus=corpus)
+                                corpus=corpus, for_model=bool(block_ai_none))
     resolved_ids = []
 
     def replace_quote(match):
@@ -591,7 +642,8 @@ def resolve_quotes(
                 return f"[Quoted node deleted: node {node_id}]"
 
         # AI usage check: block content from nodes that don't permit AI usage
-        if block_ai_none and data.get("ai_usage") == "none":
+        if block_ai_none and (data.get("ai_usage") == "none"
+                              or data.get("owner_ai_off")):
             return f"[Quote #{node_id}: AI usage not permitted by author]"
 
         # Cycle detection
@@ -611,7 +663,8 @@ def resolve_quotes(
         inner_only = only
         if inner_only is None and inside is not None:
             inner_only = inside(node_id)
-        if inner_only is not None:
+        if inner_only is not None or (
+                keep_ext is not None and keep_ext(node_id)):
             node_content = hold_ext_quotes(node_content)
 
         # Recursively resolve quotes in the quoted content
@@ -628,6 +681,7 @@ def resolve_quotes(
                 only=inner_only,
                 inside=inside,
                 corpus=corpus,
+                keep_ext=keep_ext,
             )
             resolved_ids.extend(nested_ids)
         if inner_only is not None:
@@ -1235,9 +1289,12 @@ def resolve_quotes_for_export(
     reference: Optional[Callable[[int], str]] = None,
     only=None,
     inside=None,
+    keep_ext=None,
 ) -> str:
     """
     Resolve quotes in a node's content for export rendering.
+
+    *keep_ext*: as in resolve_quotes.
 
     This function is used during final export string building, after the
     ExportQuoteResolver has determined which quotes need embedding.
@@ -1297,7 +1354,8 @@ def resolve_quotes_for_export(
             inner_only = only
             if inner_only is None and inside is not None:
                 inner_only = inside(quoted_id)
-            if inner_only is not None:
+            if inner_only is not None or (
+                    keep_ext is not None and keep_ext(quoted_id)):
                 embedded_content = hold_ext_quotes(embedded_content)
 
             # Recursively resolve any quotes in the embedded content
@@ -1313,6 +1371,7 @@ def resolve_quotes_for_export(
                     reference=reference,
                     only=inner_only,
                     inside=inside,
+                    keep_ext=keep_ext,
                 )
             if inner_only is not None:
                 embedded_content = hold_quotes(embedded_content)

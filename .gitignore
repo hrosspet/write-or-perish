@@ -60,3 +60,6 @@ logs/
 experiments/prompt_rct/eval_prompts/
 # Staging-eval fixture (real content; never commit) — #155/#197
 staging_fixture*.json
+
+# Chrome clipper store package (extension/package.sh)
+extension/dist/

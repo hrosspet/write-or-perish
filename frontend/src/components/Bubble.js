@@ -4,6 +4,8 @@ import NodeFooter from './NodeFooter';
 import { ONLY_YOU_SEE_REPLY } from "../utils/sharedThread";
 import MarkdownBody from './MarkdownBody';
 import BubbleKebabMenu from './BubbleKebabMenu';
+import { gleanPromptTag, gleanSourcesOf } from '../utils/gleanSources';
+import { useUser } from '../contexts/UserContext';
 
 /**
  * Split preview/content text into the card's title (first line, leading
@@ -44,7 +46,7 @@ export const stripQuoteMarkers = (text) => (text || '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
-const promptLabel = (key) => PROMPT_LABELS[key]
+const promptLabel = (key, several) => gleanPromptTag(key, several) || PROMPT_LABELS[key]
   || (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, ' ');
 
 const Bubble = ({
@@ -63,6 +65,10 @@ const Bubble = ({
   // reply" tag.
   privateNote = false,
 }) => {
+  // The People glean's tag names its source only for a viewer who has
+  // several sources to tell apart (gleanPromptTag).
+  const { user: viewer } = useUser() || {};
+  const severalSources = gleanSourcesOf(viewer).length > 1;
   // Detect voice notes via backend-provided has_original_audio flag
   const isVoiceNote = !!node.has_original_audio;
   const isPinned = !!node.pinned_at;
@@ -73,6 +79,7 @@ const Bubble = ({
 
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const hoverHideTimerRef = useRef(null);
 
   const cancelHoverHide = () => {
@@ -142,6 +149,10 @@ const Bubble = ({
     width: "calc(100% - 30px)",
     transition: "border-color 0.3s ease, box-shadow 0.3s ease, transform 0.3s ease",
     position: "relative",
+    // The hover transform makes the card a stacking context, which traps the
+    // kebab's z-index inside it; while its menu is open the card itself must
+    // outrank the later sibling cards the menu overlaps.
+    zIndex: menuOpen ? 10 : undefined,
   };
 
   const tagStyle = {
@@ -194,6 +205,7 @@ const Bubble = ({
         <BubbleKebabMenu
           visible={kebabVisible}
           items={actions}
+          onOpenChange={setMenuOpen}
           onFocus={() => { cancelHoverHide(); setHovered(true); }}
           onBlur={() => scheduleHoverHide()}
         />
@@ -258,6 +270,7 @@ const Bubble = ({
               humanOwnerUsername={node.human_owner_username}
               llmModel={node.llm_model}
               llmLabel={node.llm_label}
+              byLoore={!!node.by_loore}
               origin={node.origin}
               publicPage={node.privacy_level === 'public'}
               onReplyClick={
@@ -302,7 +315,7 @@ const Bubble = ({
                   color: "var(--accent-dim)",
                   backgroundColor: "var(--accent-subtle)",
                 }}>
-                  {promptLabel(promptKey)}
+                  {promptLabel(promptKey, severalSources)}
                 </span>
               ) : isVoiceNote ? (
                 <span style={{

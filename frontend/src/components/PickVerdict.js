@@ -40,10 +40,17 @@ const GROUP_LABELS = { pick: 'This pick', intro: "Loore's intro", tweet: 'The tw
  * and tweet ('good' | 'bad' | null), tweetShared (the tweet's verdict was
  * given in a parallel Read), ratedBefore ({feedback, at}: the verdict the
  * model knew when it picked, named beside an unrated tweet), and
- * onChange(answer, sent) after the server confirms.
+ * onChange(answer, sent) after the server confirms. *noun* names the
+ * picked item in the labels: 'tweet' (default), or 'article' for a news
+ * glean's pick (NEWS_GLEAN_V1).
  */
-const PickVerdict = ({ nodeId, itemId, intro, tweet, tweetShared = false, ratedBefore, onChange }) => {
+const PickVerdict = ({ nodeId, itemId, intro, tweet, tweetShared = false, ratedBefore, onChange, noun = 'tweet' }) => {
   const { addToast } = useToast();
+  // A news glean's pick (NEWS_GLEAN_V1) names its item "article"; the
+  // request still says "tweet" for the item's own verdict.
+  const labels = noun === 'tweet' ? PICK_LABELS
+    : { ...PICK_LABELS, tweet: { good: `Good ${noun}`, bad: `Bad ${noun}` } };
+  const groups = noun === 'tweet' ? GROUP_LABELS : { ...GROUP_LABELS, tweet: `The ${noun}` };
   const [marks, setMarks] = useState({ intro: intro || null, tweet: tweet || null });
   useEffect(() => { setMarks((m) => ({ ...m, intro: intro || null })); }, [intro]);
   useEffect(() => { setMarks((m) => ({ ...m, tweet: tweet || null })); }, [tweet]);
@@ -99,7 +106,7 @@ const PickVerdict = ({ nodeId, itemId, intro, tweet, tweetShared = false, ratedB
   const glyph = (subject, value, Icon) => {
     const current = subject === 'pick' ? null : marks[subject];
     const selected = current === value;
-    let label = PICK_LABELS[subject][value];
+    let label = labels[subject][value];
     if (subject === 'tweet' && selected && sharedShown) {
       label = `${label} (your rating from another reply)`;
     }
@@ -125,7 +132,7 @@ const PickVerdict = ({ nodeId, itemId, intro, tweet, tweetShared = false, ratedB
     <span
       className="ref-feedback"
       role="group"
-      aria-label={GROUP_LABELS[subject]}
+      aria-label={groups[subject]}
       style={{ '--ref-feedback-icon': '16px' }}
     >
       {glyph(subject, 'good', FiPlusCircle)}
@@ -142,14 +149,14 @@ const PickVerdict = ({ nodeId, itemId, intro, tweet, tweetShared = false, ratedB
             {pair('intro')}
           </span>
           <span className="pick-part">
-            <span className="pick-part-label">The tweet</span>
+            <span className="pick-part-label">{groups.tweet}</span>
             {pair('tweet')}
           </span>
         </>
       ) : pair('pick')}
       {ratedBefore && !marks.tweet && (
         <span className="pick-rated-before">
-          {`You rated this tweet ${ratedBefore.feedback} on ${formatDate(ratedBefore.at, { relative: false })}`}
+          {`You rated this ${noun} ${ratedBefore.feedback} on ${formatDate(ratedBefore.at, { relative: false })}`}
         </span>
       )}
     </div>

@@ -53,9 +53,23 @@ struct MDListItem: Identifiable, Equatable, Sendable {
     var checked: Bool?
     var blocks: [MDBlock]
     /// The item's own plain text (nested lists excluded), trimmed: what the
-    /// web's `extractText(liChildren).trim()` yields and what checklist
-    /// toggles match against.
+    /// web's `extractText(liChildren).trim()` yields.
     var plainText: String
+    /// Where the item starts in the parsed text: the 1-based line and UTF-8
+    /// column of its marker (the web's `node.position.start`), which tells a
+    /// tick which source line was tapped (`MarkdownEdits.checklistRefs`).
+    var sourceLine: Int? = nil
+    var sourceColumn: Int? = nil
+}
+
+extension MDListItem {
+    /// The checklist line this item is among a text's `lines`
+    /// (`MarkdownEdits.checklistRefs`): the line it starts on, with its "-" in
+    /// the same column. nil when its line is not a `- [ ]` line of the text.
+    func checklistLine(in lines: [Int: MarkdownEdits.RenderedChecklistLine]?) -> MarkdownEdits.RenderedChecklistLine? {
+        guard let sourceLine, let placed = lines?[sourceLine], placed.column == sourceColumn else { return nil }
+        return placed
+    }
 }
 
 struct MDTable: Equatable, Sendable {
@@ -184,7 +198,9 @@ enum MarkdownParser {
             let own = children.filter { if case .list = $0.kind { return false } else { return true } }
             let text = own.map(blockPlainText).joined(separator: "\n").jsTrimmed
             let checked: Bool? = item.checkbox.map { $0 == .checked }
-            mdItems.append(MDListItem(id: itemId, checked: checked, blocks: children, plainText: text))
+            mdItems.append(MDListItem(id: itemId, checked: checked, blocks: children, plainText: text,
+                                      sourceLine: item.range?.lowerBound.line,
+                                      sourceColumn: item.range?.lowerBound.column))
         }
         return MDList(ordered: ordered, start: start, tight: tight,
                       isTaskList: mdItems.contains { $0.checked != nil }, items: mdItems)

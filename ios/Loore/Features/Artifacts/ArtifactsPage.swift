@@ -92,6 +92,10 @@ struct ArtifactsPage: View {
             await fetchVersionCount()
         }
         .onChange(of: actions?.editRequest) { _, _ in takeEditRequest() }
+        // A tick or "+" that started a new version (the AI wrote the latest
+        // one, or a session pinned it) moves the chip to that version, as on
+        // the web; ticks on the same version fetch nothing.
+        .onChange(of: active?.rowId) { _, _ in Task { await fetchVersionCount() } }
         .onChange(of: dirty) { _, isDirty in
             guard let kind, !creating else { return }
             if isDirty { actions?.unsavedKind = kind } else if actions?.unsavedKind == kind { actions?.unsavedKind = nil }
@@ -166,7 +170,9 @@ struct ArtifactsPage: View {
                     if active.kind == "intentions" {
                         IntentionsView(content: active.content)
                     } else {
-                        MarkdownView(markdown: active.content, style: .profile)
+                        MarkdownView(markdown: active.content, style: .profile,
+                                     checklist: Self.checklist(for: active, store: app.artifacts, api: app.api,
+                                                               notify: { [weak app] in app?.toasts.show($0, duration: 8) }))
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -269,6 +275,19 @@ struct ArtifactsPage: View {
             text += " · last updated by \(updatedByLabel(artifact.generatedBy))"
         }
         return text
+    }
+
+    /// Ticks and the row "+" in the rendered artifact, as on an entry (web
+    /// ArtifactsPage passes `onCheckboxToggle` / `onAddTask` once the artifact
+    /// has a version). nil for an artifact with no version yet: there is
+    /// nothing to tick, and its "Write …" form makes the first version.
+    static func checklist(for artifact: ArtifactDoc, store: ArtifactsStore, api: APIClient,
+                          notify: @escaping (String) -> Void) -> ChecklistActions? {
+        guard artifact.exists else { return nil }
+        let kind = artifact.kind
+        return ChecklistActions(
+            toggle: { store.toggleCheckbox(kind, $0, checked: $1, api: api, notify: notify) },
+            add: { store.insertTask(kind, after: $0, $1, api: api, notify: notify) })
     }
 
     static func updatedByLabel(_ generatedBy: String?) -> String {

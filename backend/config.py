@@ -17,6 +17,21 @@ def float_from_env(name, default):
         return default
 
 
+def positive_float_from_env(name, default):
+    """float_from_env for a setting that must be a finite number above
+    zero: zero, a negative value or an infinite one also falls back to
+    *default* (with a warning)."""
+    value = float_from_env(name, default)
+    import math
+    if value > 0 and math.isfinite(value):
+        return value
+    import logging
+    logging.getLogger(__name__).warning(
+        "%s=%r is not a finite number above zero; using %s",
+        name, value, default)
+    return default
+
+
 def stripe_key_from_env(name, sandbox_name, environ=None):
     """A Stripe key (#438): *name*, or in development and testing only
     (FLASK_ENV) the local sandbox key *sandbox_name*. Staging and
@@ -35,6 +50,15 @@ def stripe_key_from_env(name, sandbox_name, environ=None):
 PLACEHOLDER_SECRET_KEY = "this-should-be-changed"
 
 
+def _on_unless_off(name):
+    """A setting that is on unless the environment turns it off in so
+    many words (false, 0, no, off; any case, spaces ignored). Unset,
+    empty or any other value means on, so a typing mistake cannot
+    switch a protection off."""
+    value = (os.environ.get(name) or "").strip().lower()
+    return value not in ("false", "0", "no", "off")
+
+
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", PLACEHOLDER_SECRET_KEY)
     # Make sure your DATABASE_URL looks something like
@@ -46,7 +70,30 @@ class Config:
     # Postgres's own DETAIL line can still quote the row: see
     # backend/utils/error_privacy.py for how that is kept out of
     # responses, logs and Sentry.
-    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True}
+    #
+    # pool_pre_ping: a connection kept open is tested before it is used
+    # again, and replaced when the database no longer answers on it. A
+    # restart of the database closes every open connection; without the
+    # test, each web and worker process failed its next request or task
+    # once (the first query raised OperationalError) before reconnecting.
+    SQLALCHEMY_ENGINE_OPTIONS = {"hide_parameters": True, "pool_pre_ping": True}
+
+    # --- Unwrapped data keys kept in memory (utils/encryption) ---
+    # Each process keeps the data keys it has unwrapped with the key
+    # service, so that reading a value stored under the same key again
+    # needs no second call (~80 ms each). Seconds; zero, a negative value
+    # or one that is not a number means the default.
+    # DEK_CACHE_IDLE_SECONDS: a key is forgotten this long after it was
+    # last used (fetched from the key service, or read from the cache);
+    # every use starts the time again. Peter, 2026-12-04: 60 minutes.
+    DEK_CACHE_IDLE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_IDLE_SECONDS", 3600.0)
+    # DEK_CACHE_MAX_AGE_SECONDS: a key is also forgotten this long after it
+    # was fetched from the key service, however often it was used in
+    # between, so a key read at least once an hour is still fetched again
+    # once a day. INTRODUCED: 24 hours.
+    DEK_CACHE_MAX_AGE_SECONDS = positive_float_from_env(
+        "DEK_CACHE_MAX_AGE_SECONDS", 86400.0)
 
     # Twitter OAuth configuration
     TWITTER_API_KEY = os.environ.get("TWITTER_API_KEY")
@@ -110,20 +157,89 @@ class Config:
         os.environ.get("GLEAN_USER_IDS", "").replace(" ", "").split(",")
         if x
     }
-    # The read model a glean runs on by default, one setting per provider
+    # The read model a glean runs on by default for an account that did
+    # not answer "keep to one provider" (an account that did gets
+    # GLEAN_MODEL_<PROVIDER>_ONLY below), one setting per provider
     # of the user's chat model (llm_nodes.glean_provider). During Glean's
     # testing both default to GPT-5.6 Luna, also for Anthropic users: it
     # is the best model for Glean so far (Peter, 2026-10-14; Haiku 5.5 is
     # among the models still to be tested). The per-provider settings
     # stay, so each provider can get its own default again without a code
-    # change. The user may pick another read model, another provider's
-    # too, in the Glean picker (Peter, 2026-10-09). Each must be an
-    # active "read" model, of any provider (checked at boot,
-    # validate_default_model).
+    # change. Each must be an active "read" model, of any provider
+    # (checked at boot, validate_default_model). Who may pick which model
+    # in the Glean picker: utils/glean.glean_choices (Peter, 2026-12-21:
+    # an admin every read model, everyone else Luna or Haiku).
     GLEAN_MODEL_ANTHROPIC = (os.environ.get("GLEAN_MODEL_ANTHROPIC")
                              or "gpt-5.6-luna")
     GLEAN_MODEL_OPENAI = (os.environ.get("GLEAN_MODEL_OPENAI")
                           or "gpt-5.6-luna")
+    # The default Glean model of an account that answered the
+    # both-providers question with "keep to one" (Peter, 2026-12-21: "We
+    # should make Haiku the Glean default model for users who want only
+    # Ant"), one per provider it keeps to: Haiku 5.5 for Anthropic,
+    # GPT-5.6 Luna for OpenAI. The two are also the choices of everyone
+    # who is not an admin, such an account too, labelled "Haiku" and
+    # "Luna" (utils/glean.glean_choices; Peter, 2026-12-21: "they should
+    # still be able to select Luna - that's their own choice"). An account
+    # that never answered, or answered "both", keeps GLEAN_MODEL_ANTHROPIC
+    # / GLEAN_MODEL_OPENAI above as its default. Each must be an active
+    # "read" model of its own provider (checked at boot,
+    # validate_default_model).
+    GLEAN_MODEL_ANTHROPIC_ONLY = (
+        os.environ.get("GLEAN_MODEL_ANTHROPIC_ONLY") or "claude-haiku-5.5")
+    GLEAN_MODEL_OPENAI_ONLY = (
+        os.environ.get("GLEAN_MODEL_OPENAI_ONLY") or "gpt-5.6-luna")
+    # News glean (experimental): a shared collector stores articles from
+    # public RSS / Atom feeds (backend/news_feeds.py) and a "Glean news"
+    # reads the last day of them against the user's profile and
+    # intentions (utils/news_glean.py). Off by default: off, the beat job
+    # fetches nothing, the routes answer 404 and no page shows it. On, it
+    # is for admins only unless NEWS_GLEAN_FOR_ALL is on.
+    NEWS_GLEAN_V1 = os.environ.get(
+        "NEWS_GLEAN_V1", "false").lower() in ("1", "true", "yes")
+    # Who gleans News and World risks while NEWS_GLEAN_V1 is on (Peter,
+    # 2026-12-16: open to everyone when the Beta opens). Off: admins only,
+    # as in the experiment. On: every account inside Glean's rollout gate
+    # (GLEAN_FOR_ALL / GLEAN_USER_IDS), with every check a glean already
+    # has (AI usage None, the spend ceiling and the subscription rules,
+    # the account's Glean switch and its source switches, the Glean model
+    # rule). Glean is then on by default for an account without X or
+    # Community Archive data too (utils/glean.glean_default_on), with
+    # every offered source ticked, People included. World risks has its
+    # own switch, separate from News. Both default off, so a merge
+    # changes nothing; the owner switches them on.
+    NEWS_GLEAN_FOR_ALL = os.environ.get(
+        "NEWS_GLEAN_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    WORLD_RISKS_FOR_ALL = os.environ.get(
+        "WORLD_RISKS_FOR_ALL", "false").lower() in ("1", "true", "yes")
+    # How a news glean reads (utils/news_glean.py): 2 (default) = a broad
+    # first pass over the day's titles and descriptions, then a strict
+    # second pass over the shortlist with each article's text; 1 = the one
+    # strict pass over titles and descriptions. Kept selectable so the two
+    # can be compared; any other value reads as 2.
+    NEWS_GLEAN_STEPS = (
+        1 if (os.environ.get("NEWS_GLEAN_STEPS") or "").strip() == "1" else 2)
+    # The two-step read's first step: "score" (default; every article of
+    # the day scored 1-10 in batches of NEWS_SCORE_BATCH, the best kept)
+    # or "shortlist" (one call that answers with the numbers to keep).
+    NEWS_GLEAN_STEP1 = (
+        "shortlist" if (os.environ.get("NEWS_GLEAN_STEP1") or "").strip()
+        == "shortlist" else "score")
+    NEWS_SCORE_BATCH = max(1, int(float_from_env("NEWS_SCORE_BATCH", 25)))
+    # A scoring call's output cap per article of its batch (plus a margin):
+    # a reason that runs on cannot use the model's whole output allowance.
+    NEWS_SCORE_TOKENS_PER_ARTICLE = max(
+        20, int(float_from_env("NEWS_SCORE_TOKENS_PER_ARTICLE", 80)))
+    # Room in a scoring call's cap for a model that thinks or reasons
+    # before it answers (at its lowest effort, the model entry's
+    # "lowest_effort"): thinking counts against the same cap.
+    NEWS_SCORE_THINKING_TOKENS = max(
+        0, int(float_from_env("NEWS_SCORE_THINKING_TOKENS", 4000)))
+    # The World risks glean (NEWS_GLEAN_V1): the Sentinel monitor's site,
+    # whose daily digest is fetched with the sign-in an admin stores with
+    # `flask news-sentinel-login` (utils/sentinel.py). https only.
+    SENTINEL_SITE = (os.environ.get("SENTINEL_SITE")
+                     or "https://monitor.sentinel-team.org").rstrip("/")
 
     # --- API spend monitoring (issue #85) ---
     # Monthly Anthropic spend cap in USD. 0 (default) disables the check.
@@ -153,6 +269,19 @@ class Config:
     DISK_ALERT_ENABLED = os.environ.get(
         "DISK_ALERT_ENABLED", "false").lower() in ("1", "true", "yes")
     DISK_ALERT_PERCENT = float_from_env("DISK_ALERT_PERCENT", 90.0)
+
+    # The daily check of the server's locked Python packages and the web
+    # app's locked packages against the OSV advisory database
+    # (backend/utils/dependency_check.py): emails
+    # SPEND_ALERT_EMAIL when the findings change, and once a week while
+    # any remain. On by default, but it works only on the production
+    # deployment (FRONTEND_URL), so local development, the tests and
+    # staging make no outside request. DEPENDENCY_CHECK_ENABLED=false
+    # turns it off. (`or "true"`: compose passes an unset variable as an
+    # empty string.)
+    DEPENDENCY_CHECK_ENABLED = (
+        os.environ.get("DEPENDENCY_CHECK_ENABLED") or "true"
+    ).lower() in ("1", "true", "yes")
 
     # Pre-filled accounts nobody claimed (#685, backend/utils/
     # unclaimed_accounts.py). Decided by Peter (2026-11-13: "90 days makes
@@ -187,6 +316,24 @@ class Config:
     # whose plan was set by hand (alpha, pro) are not affected by it.
     PAYMENTS_ENABLED = os.environ.get(
         "PAYMENTS_ENABLED", "false").lower() in ("1", "true", "yes")
+    # The Beta's access rules before the payment provider is live (Peter,
+    # 2026-12-14: "The free period dialog and the 14 day counter must work
+    # for Beta independent of Stripe"). Two questions are asked apart
+    # (backend/utils/subscriptions.py): "do the Beta's access rules
+    # apply?" (beta_rules_apply: this switch with COHORT_V1, or
+    # PAYMENTS_ENABLED) and "can a payment be taken now?"
+    # (payments_enabled: PAYMENTS_ENABLED alone, in production only with a
+    # live key). On with payments off: new accounts start on "free", the
+    # invitation, the start dialog, the 14 days from Start, the period's
+    # usage ceiling, the first reflection's limits and the waiting list
+    # work as with payments on, and nothing offers a way to pay. A period
+    # that ends while no payment can be taken keeps the account open
+    # (utils/free_period.kept_open); the day payments go on, such a period
+    # runs SWITCH_GRACE_DAYS more. Off by default; nothing changes while
+    # both are off. Without COHORT_V1 it does nothing (there are no free
+    # periods then), and the app logs a warning at start.
+    FREE_PERIODS_ENABLED = os.environ.get(
+        "FREE_PERIODS_ENABLED", "false").lower() in ("1", "true", "yes")
     # Where this runs: FLASK_ENV ("development", "testing", "staging"; any
     # other value or none at all counts as production).
     DEPLOY_ENV = (os.environ.get("FLASK_ENV") or "production").lower()
@@ -202,18 +349,20 @@ class Config:
     # Signing secret of the webhook endpoint (/api/webhooks/stripe). Unset:
     # the endpoint answers 404 while the switch is off, 503 while it is on.
     STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET") or None
-    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY (Peter,
-    # 2026-11-12): Standard about 30 USD, "that most people will choose";
-    # Supporter 99 USD, "mostly as an anchor", the same product for now;
-    # a discounted 12 USD opened by a code, shown nowhere. `flask
-    # stripe-sync-catalog` writes them to Stripe; a changed amount makes a
-    # new price there, and subscriptions already running keep theirs.
+    # The monthly prices, in cents of SUBSCRIPTION_CURRENCY. Set 2026-11-12,
+    # when Standard was about 30 USD, Supporter an anchor and the discounted
+    # level opened by a code; changed 2026-12-16 (Peter: "I'm deciding for
+    # now: Standard, 30 dollars a month; Supporter, 60 dollars a month;
+    # Reduced, 15 dollars a month; prices are without tax, that would come
+    # on top."). `flask stripe-sync-catalog` writes them to Stripe; a
+    # changed amount makes a new price there, and subscriptions already
+    # running keep theirs.
     SUBSCRIPTION_PRICE_CENTS_STANDARD = int(
         os.environ.get("SUBSCRIPTION_PRICE_CENTS_STANDARD") or "3000")
     SUBSCRIPTION_PRICE_CENTS_SUPPORTER = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "9900")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_SUPPORTER") or "6000")
     SUBSCRIPTION_PRICE_CENTS_DISCOUNTED = int(
-        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1200")
+        os.environ.get("SUBSCRIPTION_PRICE_CENTS_DISCOUNTED") or "1500")
     SUBSCRIPTION_CURRENCY = (
         os.environ.get("SUBSCRIPTION_CURRENCY") or "usd").lower()
     # "exclusive" (Peter, 2026-11-12: "tax should be on top of our
@@ -227,8 +376,11 @@ class Config:
     # AI as a Service, cloud based, personal use.
     STRIPE_PRODUCT_TAX_CODE = (
         os.environ.get("STRIPE_PRODUCT_TAX_CODE") or "txcd_10105001")
-    # Free days before the first payment, with a card (Peter, 2026-11-12:
-    # two weeks). Once per account: a second subscription has none.
+    # The free period's length in days (Peter, 2026-11-12: two weeks): an
+    # invited person's when the cohort names none, and the period of a
+    # person without a letter (utils/free_period.default_days). No longer
+    # a card trial: no checkout carries trial days (Peter, 2026-12-14: "we
+    # decided against card before the free period").
     SUBSCRIPTION_TRIAL_DAYS = int(
         os.environ.get("SUBSCRIPTION_TRIAL_DAYS") or "14")
     # Monthly model-cost ceiling of a subscribed account, in USD (Peter,
@@ -238,14 +390,20 @@ class Config:
     # over the subscription's paid period, not the calendar month
     # (utils/spend.ceiling_period_start); an admin's limit and
     # PER_USER_MONTHLY_LIMIT_USD are counted over the calendar month.
+    # 2026-12-16 (Peter, on "I recommend setting Supporter's ceiling to
+    # 50": "yes"): Supporter has the same ceiling as Standard, "same
+    # functionality and limits".
     SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_STANDARD", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER = float_from_env(
-        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 100.0)
+        "SUBSCRIPTION_SPEND_LIMIT_USD_SUPPORTER", 50.0)
     SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED = float_from_env(
         "SUBSCRIPTION_SPEND_LIMIT_USD_DISCOUNTED", 50.0)
-    # Model cost a trial may use in all, whatever the level: nothing has
-    # been paid yet. Counted from the trial's start, not per month. From
+    # Model cost a free period may use in all (an invited person's, and the
+    # one without a letter unless SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD is
+    # set), and a subscription still in a card trial started before
+    # 2026-12-14, whatever the level: nothing has been paid yet. Counted
+    # from the period's or trial's start, not per month. From
     # the first successful payment the level's ceiling applies, and the
     # first paid period counts from the trial's start, trial usage
     # included. 0: no separate trial ceiling. Peter, 2026-11-12: "let's go
@@ -262,7 +420,7 @@ class Config:
     # More than the first: one email to the admin a day, nothing stopped.
     # From the second: a new such account waits for the admin's approval
     # instead of going on to the trial. 0 turns a level off. Only while
-    # PAYMENTS_ENABLED is on.
+    # the Beta's rules apply (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED).
     OUTSIDE_TRIALS_EMAIL_PER_DAY = int(
         float_from_env("OUTSIDE_TRIALS_EMAIL_PER_DAY", 10))
     OUTSIDE_TRIALS_HOLD_PER_DAY = int(
@@ -434,6 +592,9 @@ class Config:
     # so it bounds the build's memory too: 15 MB (100 MB before
     # 2026-11-07, when a multi-million-unit build ran the server out of
     # memory). Same default as profile_windows.DEFAULT_BATCH_MAX_BYTES.
+    # The hourly seeder (profile_batch._seed_profile_batches) and the
+    # poller (_poll_profile_batches) send their pass's requests in slices
+    # of this size too (profile_batch._RequestSlices).
     PROFILE_BATCH_MAX_BYTES = int(
         os.environ.get("PROFILE_BATCH_MAX_BYTES") or "15000000")
     # Rendering time one advance task spends before it submits what it
@@ -484,7 +645,8 @@ class Config:
     # as a within-turn LLM tool (and the read_full / {quote:ID} pull it
     # drives) is on for EVERY user (#329); only the saved-references half
     # of that search is per-user (User.external_content_enabled — the
-    # Account "External references" toggle, default off). This env var is
+    # Account "External references" toggle; a new account starts with it
+    # on while EXTERNAL_REFERENCES_DEFAULT_ON, below, is on). This env var is
     # the emergency KILL SWITCH only: set SEMANTIC_SEARCH_AGENTIC=false and
     # restart (it is read at boot) to drop both search tools and the
     # archive-search guidance for everyone. The #192 render-cache key
@@ -492,6 +654,77 @@ class Config:
     # guidance for the rest of their TTL.
     SEMANTIC_SEARCH_AGENTIC = os.environ.get(
         "SEMANTIC_SEARCH_AGENTIC", "true").lower() in ("1", "true", "yes")
+
+    # Every new account starts with "External references" on (Peter,
+    # 2026-12-11: "I want everyone to be able to save references and make
+    # them searchable"). Read where an account is made
+    # (utils/new_accounts.person_account): sign-up by email or X, with an
+    # invitation or without, and the accounts prepared ahead of their
+    # owner (whitelist, pre-fill bundle, scripts/load_user.py). Off (the
+    # default): a new account starts with it off, as before. It goes on
+    # with the Beta's legal pages; the accounts that exist then are
+    # switched on once with `flask external-references-on`. The switch
+    # stays on the Account page, and off keeps its meaning.
+    EXTERNAL_REFERENCES_DEFAULT_ON = os.environ.get(
+        "EXTERNAL_REFERENCES_DEFAULT_ON", "false").lower() in (
+        "1", "true", "yes")
+
+    # The Chrome clipper's page in the Chrome Web Store (Peter,
+    # 2026-12-14). Empty (the default): the References page's clipper card
+    # says "The clipper is not in the Chrome Web Store yet." Set: the card
+    # links "Install the clipper from the Chrome Web Store" to it. Sent to
+    # the web in GET /api/dashboard (clipper_web_store_url). https only,
+    # checked at boot (validate_clipper_settings).
+    CLIPPER_WEB_STORE_URL = (os.environ.get("CLIPPER_WEB_STORE_URL")
+                             or "").strip()
+
+    # The Beta's wording (Peter, 2026-11-24, of the places that still say
+    # Alpha: "yes, this should all change with the Beta launch"). On: the
+    # landing, Why Loore and Vision pages' button says "Join the Beta",
+    # the landing and Why Loore pages say in one line that Loore is in
+    # Beta, a paid product with a free period to try it first, Why Loore
+    # names who builds Loore and his X account, and the Welcome page (web
+    # and iPhone) says Beta instead of alpha. Off (the default): every page
+    # reads as before. Pages shown before sign-in read it from GET
+    # /api/public/status, signed-in ones from the user in GET
+    # /api/dashboard (`beta_wording`). It goes on, with a restart, on the
+    # day the Beta opens.
+    BETA_WORDING = os.environ.get(
+        "BETA_WORDING", "false").lower() in ("1", "true", "yes")
+
+    # --- Keyword search (GET /api/search with q; admins only) ---
+    # Every entry has its own data key, and each key costs one key-service
+    # call (~80 ms) to unwrap, so the search reads the caller's rows newest
+    # first, a batch at a time, and stops at a full page, at the time
+    # budget or at the end of the rows; the clients continue with the
+    # answer's next_cursor ("Search further"). Nothing is stored between
+    # requests (routes/search.py). INTRODUCED CONSTANTS (Peter said yes to
+    # 500 / 20 / 20 s on 2026-12-04):
+    # Rows read from the database per query. Memory only: one batch of
+    # rows (with their encrypted text) is held at a time.
+    KEYWORD_SEARCH_BATCH_ROWS = 500
+    # Results per answer when the client does not say (per_page), and the
+    # most it may ask for.
+    KEYWORD_SEARCH_PAGE_SIZE = 20
+    KEYWORD_SEARCH_MAX_PAGE_SIZE = 100
+    # Seconds a request may scan, counted from its start. Checked between
+    # batches and before each key group and row, so it is passed by at most
+    # one key group's unwraps.
+    KEYWORD_SEARCH_BUDGET_SECONDS = 20.0
+    # Rows whose data keys are unwrapped together before their texts are
+    # read (encryption.prefetch_deks, which keeps DEK_PREFETCH_CONCURRENCY
+    # = 8 calls in flight; the search reuses it, so 8 is set there). The
+    # first group of a request is one round of 8, so a key-service outage
+    # costs one round of retries; then groups of this many, as the saved
+    # references digest does (tasks/external_digest.KEY_GROUP_ROWS). At
+    # ~80 ms a call a group of 64 is ~0.7 s, the most the budget can be
+    # passed by while the key service answers normally.
+    KEYWORD_SEARCH_KEY_GROUP_ROWS = 64
+    # After each key group the request sleeps this long so the gevent
+    # worker's other requests run (a 0 s sleep does not let the loop poll
+    # sockets; measured for the export, routes/export_data
+    # EXPORT_PAUSE_SECONDS).
+    KEYWORD_SEARCH_PAUSE_SECONDS = 0.001
 
     # --- The public side of Loore (Share/Commons/public pages, #228) ---
     # Deployed by default; the DARKNESS is per-user (User.
@@ -518,6 +751,95 @@ class Config:
         if x
     }
 
+    # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
+    # Dark, default off. Off: every /api/invitation, /api/cohort and
+    # /api/admin/cohorts route answers 404 and no rule of the experiment
+    # changes anything else.
+    COHORT_V1 = os.environ.get(
+        "COHORT_V1", "false").lower() in ("1", "true", "yes")
+
+    # --- The review sign-in (backend/utils/review_account.py) ---
+    # Default off. Off: POST /auth/review-sign-in answers 404 and the web
+    # shows no /review-sign-in page. On: an account at the level "test"
+    # (`flask review-account`) signs in with its username and the code the
+    # command printed, for a store's reviewer, without a mailbox.
+    REVIEW_SIGNIN_ENABLED = os.environ.get(
+        "REVIEW_SIGNIN_ENABLED", "false").lower() in ("1", "true", "yes")
+    # For trying it locally only: an invitation without an X handle, which
+    # any signed-in account holding the link may accept (local accounts
+    # sign in by email). Off, the founder's route requires a handle: such
+    # a link would give free access to whoever opens it first.
+    COHORT_ALLOW_OPEN_INVITATIONS = os.environ.get(
+        "COHORT_ALLOW_OPEN_INVITATIONS", "false").lower() in (
+        "1", "true", "yes")
+    # The free period that starts per person, in a dialog (#849,
+    # backend/utils/free_period.py; only while COHORT_V1 is on and the
+    # Beta's rules apply: FREE_PERIODS_ENABLED or PAYMENTS_ENABLED). OPEN
+    # QUESTIONS for Peter, built with these
+    # defaults:
+    # - whether the web dialog names Standard's price
+    #   (SUBSCRIPTION_PRICE_CENTS_STANDARD). Default off (Peter,
+    #   2026-12-13: only the pricing page names prices): the dialog says
+    #   that Loore is a paid product, tells the person before the days end
+    #   and offers a subscription when they end, and links to the pricing
+    #   page. "true" names the price. The iPhone app never names one.
+    FREE_PERIOD_DIALOG_SHOWS_PRICE = os.environ.get(
+        "FREE_PERIOD_DIALOG_SHOWS_PRICE", "false").lower() in (
+        "1", "true", "yes")
+    # - the first reflection before the start: the person's turns counted
+    #   from the reply that said the prepared question, and the minutes of
+    #   their recordings in it in all. At either, Loore's reply closes the
+    #   reflection and the thread stays readable.
+    FIRST_REFLECTION_TURNS = int(
+        os.environ.get("FIRST_REFLECTION_TURNS") or "5")
+    FIRST_REFLECTION_AUDIO_MINUTES = int(
+        os.environ.get("FIRST_REFLECTION_AUDIO_MINUTES") or "120")
+    # People without a letter (Peter, 2026-12-11: "The same rule for
+    # everyone"; 2026-12-14: no card before the free period; backend/utils/
+    # free_period.py D8, signup_reflection.py). With COHORT_V1 on and the
+    # Beta's rules applying (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED), an
+    # approved account without a letter gets the
+    # same dialog as an invited person, SUBSCRIPTION_TRIAL_DAYS with no
+    # card, then the question Loore prepares for everyone inside the
+    # period; no checkout carries trial days. This switch decides how such
+    # a person gets in. On: let in at sign-up, the dialog right after the
+    # terms (the waiting list only from OUTSIDE_TRIALS_HOLD_PER_DAY new
+    # accounts a day). Off (the default): the waiting list from the first
+    # sign-up, a prepared account without a letter too; the admin's
+    # Activate lets them in to the same dialog.
+    UNINVITED_FREE_PERIOD = os.environ.get(
+        "UNINVITED_FREE_PERIOD", "false").lower() in ("1", "true", "yes")
+    # HEURISTIC: the model-cost ceiling of their period, counted from its
+    # start. Unset, 0 or negative: SUBSCRIPTION_TRIAL_SPEND_LIMIT_USD, the
+    # same for everyone (never "no ceiling"; a lower one for uninvited
+    # people is not decided).
+    SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD = float_from_env(
+        "SIGNUP_FREE_PERIOD_SPEND_LIMIT_USD", 0.0)
+    # HEURISTICS: the length cap of a first reflection before the start
+    # (Peter, 2026-12-11; utils/free_period.caps_config): an invited
+    # person's, since an uninvited person has none before the start. The
+    # conversation (the person's writing and Loore's
+    # replies; the prompt, profile, intentions and letter are not counted)
+    # at most this many tokens: a write that would take it over is refused
+    # as a turn after the limit is. A reply's visible text at most this
+    # many, ended at a sentence. The model's room to think before it (the
+    # reply call's output ceiling is the two together; today's 32,000).
+    # Unset or not above 0: the defaults.
+    FIRST_REFLECTION_CONVERSATION_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_CONVERSATION_TOKENS", 60_000))
+    FIRST_REFLECTION_REPLY_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_REPLY_TOKENS", 4_000))
+    FIRST_REFLECTION_THINKING_TOKENS = int(
+        float_from_env("FIRST_REFLECTION_THINKING_TOKENS", 28_000))
+    # Where the letter page's preview cards and their pictures live on the
+    # server: previews.json and picture files, never in git (they hold
+    # other people's names, posts and pictures), served per letter
+    # (routes/letter_cards.py). Missing: the page shows no cards. (`or`
+    # fallback: compose passes unset vars as empty.)
+    LETTER_ASSETS_DIR = os.environ.get("LETTER_ASSETS_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data", "letter-assets")
+
     # --- Replies while they are written (#367) ---
     # STREAMING_REPLIES: an LLM reply's text shows on its node as it
     # arrives (Node.streaming_content + the llm-stream SSE). On by
@@ -529,6 +851,88 @@ class Config:
     # unless set.
     STREAMING_VOICE_TTS = os.environ.get(
         "STREAMING_VOICE_TTS", "false").lower() in ("1", "true", "yes")
+
+    # --- Which engine makes speech (#848) ---
+    # OpenAI shuts off gpt-4o-mini-tts, and every model of
+    # /v1/audio/speech, on 2027-01-06. TTS_ENGINE picks what makes all of
+    # Loore's speech (replies, profiles, saved references, the streamed
+    # voice reply, the announcement and refusal clips):
+    #   speech   - /v1/audio/speech with gpt-4o-mini-tts, voice alloy
+    #              (tasks/tts.py TTS_MODEL / TTS_VOICE): what ran until now
+    #   realtime - the Realtime API with TTS_REALTIME_MODEL and
+    #              TTS_REALTIME_VOICE, each reading checked
+    #              (utils/realtime_speech.py)
+    # The default stays "speech" until the owner switches production by
+    # this setting (docs/RUNBOOKS.md). Speech is OpenAI's for everyone
+    # with either engine. Checked at boot (validate_tts_settings).
+    TTS_ENGINE = (os.environ.get("TTS_ENGINE") or "speech").strip().lower()
+    TTS_REALTIME_MODEL = (os.environ.get("TTS_REALTIME_MODEL")
+                          or "gpt-realtime-2.1-mini").strip()
+    # One of utils/realtime_speech.REALTIME_VOICES.
+    TTS_REALTIME_VOICE = (os.environ.get("TTS_REALTIME_VOICE")
+                          or "alloy").strip().lower()
+    # INTRODUCED HEURISTICS (#848), the realtime engine's checks of each
+    # reading (utils/realtime_speech.py), set on 139 readings by
+    # gpt-realtime-2.1-mini on 2026-12-09, the same readings they were
+    # then measured on. The defaults equal utils/realtime_speech
+    # .CheckSettings' (a test keeps them so).
+    # - A part is made again when a check fails, at most this many more
+    #   times; then it fails as a failed speech call does.
+    TTS_READ_CHECK_RETRIES = int(float_from_env("TTS_READ_CHECK_RETRIES", 2))
+    # - Own transcript against the text: difflib ratio of the words at
+    #   least this (correct readings: 0.968 or more), and no run of this
+    #   many words added, left out or replaced (correct readings: 3 at
+    #   most). It cannot see words left out of the audio alone: the
+    #   model's transcript then still has them.
+    TTS_READ_CHECK_MIN_RATIO = float_from_env("TTS_READ_CHECK_MIN_RATIO", 0.9)
+    TTS_READ_CHECK_MAX_RUN = int(float_from_env("TTS_READ_CHECK_MAX_RUN", 6))
+    # - Duration: expected seconds = (speakable characters + 4 per digit)
+    #   x 0.0665 (the median of 99 reply-shaped texts; they ranged
+    #   0.0549-0.0873). A reading shorter than 0.6 x expected, or longer
+    #   than the larger of 1.8 x expected and expected + 8 s (short texts
+    #   and counted lists are read slowly), is made again; a reading
+    #   that runs past that is stopped while it arrives.
+    TTS_READ_CHECK_SECS_PER_CHAR = float_from_env(
+        "TTS_READ_CHECK_SECS_PER_CHAR", 0.0665)
+    TTS_READ_CHECK_MIN_FRACTION = float_from_env(
+        "TTS_READ_CHECK_MIN_FRACTION", 0.6)
+    TTS_READ_CHECK_MAX_MULTIPLE = float_from_env(
+        "TTS_READ_CHECK_MAX_MULTIPLE", 1.8)
+    TTS_READ_CHECK_FLOOR_SECS = float_from_env(
+        "TTS_READ_CHECK_FLOOR_SECS", 8.0)
+    # - Silence (100 ms windows at RMS 1,000 or less): quiet of 2.5 s or
+    #   more before the end of a reading (correct readings: 1.9 s at
+    #   most; words dropped in the middle: 3.2-3.9 s), or of 5 s or more
+    #   anywhere (audio that went silent for the rest: 15.6-26.1 s).
+    TTS_READ_CHECK_MAX_INNER_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_INNER_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_MAX_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_MAX_QUIET_SECS", 5.0)
+    # - Edge check: the first and the last 6 s of each reading are
+    #   transcribed (the transcription model the app uses, about $0.0012
+    #   a part) and the first 8 words heard compared with the text's
+    #   first words (the last 8 with its last): more than 2 words heard
+    #   before the text begins (or after it ends), or fewer than 50 % of
+    #   the heard words found in the text, and the part is made again.
+    #   A reading that ends in 2.5 s or more of quiet also fails when the
+    #   end clip did not hear more than 1 of the text's last words (the
+    #   model dropped them; without the quiet the transcriber's own habit
+    #   of leaving out final words would reject good readings).
+    #   Texts under 4 words are not edge-checked. "false" turns it off.
+    TTS_READ_CHECK_EDGE = _on_unless_off("TTS_READ_CHECK_EDGE")
+    TTS_READ_CHECK_EDGE_SECS = float_from_env("TTS_READ_CHECK_EDGE_SECS", 6.0)
+    TTS_READ_CHECK_EDGE_WORDS = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_WORDS", 8))
+    TTS_READ_CHECK_EDGE_MAX_EXTRA = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_MAX_EXTRA", 2))
+    TTS_READ_CHECK_EDGE_MIN_MATCH = float_from_env(
+        "TTS_READ_CHECK_EDGE_MIN_MATCH", 0.5)
+    TTS_READ_CHECK_EDGE_MIN_WORDS = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_MIN_WORDS", 4))
+    TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS = float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_QUIET_SECS", 2.5)
+    TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED = int(float_from_env(
+        "TTS_READ_CHECK_EDGE_TAIL_MAX_SKIPPED", 1))
 
     # --- Voice reply waits for its cache pre-warm (#187) ---
     # A voice reply that had an Anthropic cache pre-warm sent for it waits
@@ -574,6 +978,12 @@ class Config:
     # tweets"). Unset or off, nothing reads the storage and nothing loads.
     PREFILL_BUNDLE_LOCATION = (
         os.environ.get("PREFILL_BUNDLE_LOCATION") or "").strip()
+    # PREFILL_BUNDLE_KEY_B64: a read-only key of the server's own for that
+    # bucket, the base64 of a service-account key file on one line
+    # (staging). Unset, a bucket is read with the machine's default
+    # credentials. A secret: never logged; errors name the setting only.
+    PREFILL_BUNDLE_KEY_B64 = (
+        os.environ.get("PREFILL_BUNDLE_KEY_B64") or "").strip() or None
     PREFILL_BUNDLES_ENABLED = (
         os.environ.get("PREFILL_BUNDLES_ENABLED") or "false"
     ).lower() in ("1", "true", "yes")
@@ -585,8 +995,8 @@ class Config:
     # Sources:
     #   Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
     #   OpenAI:    https://developers.openai.com/api/docs/pricing
-    PRICING_VERSION = "11"
-    PRICING_UPDATED_AT = "2026-11-24"
+    PRICING_VERSION = "12"
+    PRICING_UPDATED_AT = "2026-12-21"
 
     # Supported models configuration (single source of truth for all model metadata)
     #
@@ -662,12 +1072,51 @@ class Config:
     # The picker's full list follows this dict's order: newest first
     # within each provider.
     SUPPORTED_MODELS = {
+        "gpt-6.3-astra": {
+            # ASSUMED o200k, as for gpt-6.2-astra: OpenAI names no
+            # tokenizer. Only selects the cap-check prior until the user's
+            # first chunk is measured.
+            "tokenizer_family": "o200k",
+            "provider": "openai",
+            # The model page lists low, medium, high, xhigh and max.
+            "lowest_effort": "low",
+            "api_model": "gpt-6.3-astra",
+            # OpenAI's diagnostics guide: "GPT-5.6 and later".
+            "cache_diagnostics": True,
+            # Model page (2026-12-21): 1.05M window, 922k max input, 128k
+            # max output. Loore sends no effort on a live call.
+            "max_input_tokens": 922000,
+            "display_name": "GPT-6.3 Astra",
+            # Added at Peter's request (2026-12-21: "add Astra 6.3 and
+            # Opus 5.6 to the list of available models"); featured beside
+            # GPT-6.2 Astra. An offer only: OpenAI's chat default
+            # (CHAT_MODEL_OPENAI) stays GPT-6.2 Astra, which stays active,
+            # and no saved choice moves.
+            "featured": True,
+            "context_window": 1050000,
+            # Verified 2026-12-21 on the OpenAI pricing + model pages, the
+            # same as gpt-6.2-astra: $8.00 / $40.00, cached input $0.40
+            # (0.05x), 30-minute cache writes $10.00 (the default 1.25x;
+            # Loore sets no 12-hour ttl); >272k input: $16.00 / $60.00,
+            # cached $0.80, writes $20.00 (2x input and cache, 1.5x output
+            # for the whole request); batch half.
+            "input_price_per_mtok": 8.00,
+            "output_price_per_mtok": 40.00,
+            "cached_input_multiplier": 0.05,
+            "long_context_threshold": 272000,
+            "long_context_input_multiplier": 2.0,
+            "long_context_output_multiplier": 1.5,
+        },
         "gpt-6.2-astra": {
             # ASSUMED o200k, as for gpt-6-sol: OpenAI names no tokenizer.
             # Only selects the cap-check prior until the user's first chunk
             # is measured.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            # The lowest effort it takes (OpenAI reasoning.effort,
+            # Anthropic output_config.effort): the news glean's scoring
+            # calls run at it (thinking counts against max_tokens).
+            "lowest_effort": "low",
             "api_model": "gpt-6.2-astra",
             # OpenAI's diagnostics guide: "GPT-5.6 and later" (2026-11-23).
             "cache_diagnostics": True,
@@ -700,6 +1149,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol: OpenAI names no tokenizer.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6.2-sol",
             # OpenAI's diagnostics guide: "GPT-5.6 and later" (2026-11-24).
             "cache_diagnostics": True,
@@ -730,6 +1180,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6.1-sol",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -810,6 +1261,7 @@ class Config:
             # ASSUMED o200k, as for gpt-6-sol.
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-6-luna",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -830,6 +1282,7 @@ class Config:
         "gpt-5.6-sol": {
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-5.6-sol",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -849,6 +1302,7 @@ class Config:
         "gpt-5.6-luna": {
             "tokenizer_family": "o200k",
             "provider": "openai",
+            "lowest_effort": "low",
             "api_model": "gpt-5.6-luna",
             "cache_diagnostics": True,
             "max_input_tokens": 922000,
@@ -928,6 +1382,7 @@ class Config:
         "claude-sonnet-5.5": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5",
             # Read only (Peter, 2026-10-02): "for Read (not for normal
@@ -949,6 +1404,7 @@ class Config:
             # the newer tokenizer (~30% more tokens than Haiku 4.5).
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-haiku-5-5",
             "display_name": "Haiku 5.5",
             # Read only (Peter, 2026-10-08): "yes pls, add it to the list
@@ -993,9 +1449,33 @@ class Config:
             "output_price_per_mtok": 15.00,
             "deprecated": True,
         },
+        "claude-opus-5.6": {
+            "tokenizer_family": "claude_new",
+            "provider": "anthropic",
+            # Effort: low, medium (the default), high, xhigh, max.
+            "lowest_effort": "low",
+            "api_model": "claude-opus-5-6",
+            "display_name": "Opus 5.6",
+            # Added at Peter's request (2026-12-21, with GPT-6.3 Astra);
+            # featured beside Opus 5.5. An offer only: Anthropic's chat
+            # default (CHAT_MODEL_ANTHROPIC) and LLM_NAME stay as they
+            # are, Opus 5.5 stays active, and no saved choice moves.
+            # Requests are the same as Opus 5.5's (no thinking setting,
+            # no forced tool choice, no sampling parameters, no thinking
+            # blocks sent back).
+            "featured": True,
+            "context_window": 1000000,
+            # Verified 2026-12-21 on the Anthropic model page, the same as
+            # Opus 5.5: $4/$20, 5m cache writes $5 (the standard 1.25x),
+            # cache hits $0.20 (0.05x), batch 50%, 128k max output.
+            "input_price_per_mtok": 4.00,
+            "output_price_per_mtok": 20.00,
+            "cache_read_multiplier": 0.05,
+        },
         "claude-opus-5.5": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-opus-5-5",
             "display_name": "Opus 5.5",
             "featured": True,
@@ -1012,6 +1492,7 @@ class Config:
         "claude-fable-5.1": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-fable-5-1",
             "display_name": "Fable 5.1",
             "context_window": 1000000,
@@ -1025,6 +1506,7 @@ class Config:
         "claude-fable-5.2": {
             "tokenizer_family": "claude_new",
             "provider": "anthropic",
+            "lowest_effort": "low",
             "api_model": "claude-fable-5-2",
             "display_name": "Fable 5.2",
             "context_window": 1000000,
@@ -1114,6 +1596,32 @@ class Config:
         "gpt-4o-transcribe": {"price_per_minute_usd": 0.006},
     }
 
+    # Speech by the Realtime API (#848, TTS_ENGINE=realtime), per 1M
+    # tokens, from the model pages and the pricing page (2026-12-09).
+    # These calls report their tokens (response.done's usage), so each
+    # reading's cost is counted from them (utils/cost.py,
+    # calculate_realtime_speech_cost_microdollars), not per minute. About
+    # $0.025 per minute of audio on gpt-realtime-2.1-mini, measured.
+    # TTS_REALTIME_MODEL must have a row here (checked at boot).
+    REALTIME_SPEECH_PRICING = {
+        "gpt-realtime-2.1-mini": {
+            "text_input_per_mtok": 0.60,
+            "cached_text_input_per_mtok": 0.06,
+            "audio_input_per_mtok": 10.00,
+            "cached_audio_input_per_mtok": 0.30,
+            "text_output_per_mtok": 2.40,
+            "audio_output_per_mtok": 20.00,
+        },
+        "gpt-realtime-2.1": {
+            "text_input_per_mtok": 4.00,
+            "cached_text_input_per_mtok": 0.40,
+            "audio_input_per_mtok": 32.00,
+            "cached_audio_input_per_mtok": 0.40,
+            "text_output_per_mtok": 24.00,
+            "audio_output_per_mtok": 64.00,
+        },
+    }
+
     # --- X (Twitter) API for bookmark sync (#155 / Download) ---
     # Pay-per-use tier; OAuth2 PKCE app. Unset = feature env-gated off.
     X_CLIENT_ID = os.environ.get("X_CLIENT_ID")
@@ -1136,7 +1644,10 @@ class Config:
     # `or "587"` (not just a get() default): docker compose injects UNSET
     # vars as empty strings, and int('') crashes the app on local dev.
     MAIL_PORT = int(os.environ.get("MAIL_PORT") or "587")
-    MAIL_USE_TLS = os.environ.get("MAIL_USE_TLS", "true").lower() in ("true", "1", "yes")
+    MAIL_USE_TLS = _on_unless_off("MAIL_USE_TLS")
+    # Check the relay's certificate and host name on STARTTLS. Turn off only
+    # for a local relay with a self-signed certificate.
+    MAIL_TLS_VERIFY = _on_unless_off("MAIL_TLS_VERIFY")
     MAIL_USERNAME = os.environ.get("MAIL_USERNAME")
     MAIL_PASSWORD = os.environ.get("MAIL_PASSWORD")
     MAIL_DEFAULT_SENDER = os.environ.get("MAIL_DEFAULT_SENDER", "login@loore.org")
@@ -1157,6 +1668,19 @@ class Config:
         os.environ.get("SEND_LIMIT_CLIENT_PER_15_MIN") or "0") or None
     SEND_LIMIT_CLIENT_PER_DAY = int(
         os.environ.get("SEND_LIMIT_CLIENT_PER_DAY") or "0") or None
+    # Caps on sign-in emails per 24 hours: from one client (network
+    # address), and from all clients together. Every sign-in email counts,
+    # whatever the address; over a cap an address without an account gets
+    # none (the asker gets the usual answer), while an account's email is
+    # always sent. Sentry gets one event a day when the cap for all is
+    # reached. INTRODUCED HEURISTICS: unset means 10 per client and 200 for
+    # all (send_limits.EMAILS_PER_CLIENT_PER_DAY, EMAILS_PER_DAY, with the
+    # reasons); raise them before a workshop on one network or a day that
+    # may bring more sign-ups.
+    SIGN_IN_EMAILS_PER_CLIENT_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_CLIENT_PER_DAY") or "0") or None
+    SIGN_IN_EMAILS_PER_DAY = int(
+        os.environ.get("SIGN_IN_EMAILS_PER_DAY") or "0") or None
 
     FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 
@@ -1211,3 +1735,14 @@ class Config:
     REMEMBER_COOKIE_SECURE = SESSION_COOKIE_SECURE
     REMEMBER_COOKIE_SAMESITE = "Lax"
     REMEMBER_COOKIE_DURATION = timedelta(days=30)
+    # Sign-ins from before A.153 carry the account id alone; they keep
+    # working and get the "<id>.<token>" form on their next request
+    # (backend/utils/session_tokens.py). Heuristic: turn this off
+    # (ACCEPT_BARE_SESSION_IDS=false) once every remember cookie issued
+    # before the deploy has expired, REMEMBER_COOKIE_DURATION (30 days)
+    # after the deploy plus a week; suggested from 2027-01-15. A browser
+    # or phone that made no request at all since the deploy is then
+    # signed out once.
+    ACCEPT_BARE_SESSION_IDS = (
+        os.environ.get("ACCEPT_BARE_SESSION_IDS") or "true"
+    ).lower() in ("true", "1", "yes")

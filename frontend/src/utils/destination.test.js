@@ -81,7 +81,7 @@ describe('the arrival kept across a step that leaves the page', () => {
 
   test('the start, step and Account pages never replace it (a checkout comes back to /account)', () => {
     rememberArrival('/node/5', { load: 'A', now: 0 });
-    ['/', '/account?subscription=success#subscription', '/welcome', '/alpha-thank-you', '/login']
+    ['/', '/account?subscription=success#subscription', '/welcome', '/beta-thank-you', '/login']
       .forEach((page) => rememberArrival(page, { load: 'B', now: 10 }));
     expect(takePending({ load: 'C', now: 20 })).toEqual({ path: '/node/5', earlierLoad: true });
   });

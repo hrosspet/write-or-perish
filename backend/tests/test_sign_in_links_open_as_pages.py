@@ -21,7 +21,7 @@ AS_PAGE = {"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
 
 
 def _sign_in_token(app, mails, address):
-    r = _anonymous(app).post("/auth/magic-link/send", json={"email": address})
+    r = _anonymous(app).post("/auth/magic-link/send", buffered=True, json={"email": address})
     assert r.status_code == 200
     mail = [m for m in mails if m["to"] == address][-1]
     return re.search(r"verify\?token=(\S+)", mail["text"]).group(1)

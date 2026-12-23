@@ -9,6 +9,10 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import Bubble, { splitPreview } from './Bubble';
 
+// The viewer the card is drawn for (null: signed out, as the other tests).
+let mockViewer = null;
+jest.mock('../contexts/UserContext', () => ({ useUser: () => mockViewer }));
+
 const card = (overrides) => ({
   id: 1,
   preview: '# 2026-09-05 12:12:01 Voice note\nFirst line of the transcript.',
@@ -71,4 +75,36 @@ test("a reply's quote markers are left out of its card (#435: a gleaning above a
   const body = screen.getByText(/Why this one\./);
   expect(body.textContent).not.toMatch(/\{quote/);
   expect(body.textContent).toMatch(/And this one\./);
+});
+
+test('a glean prompt wears the iPhone tags: Glean, Glean: News, Glean: World risks', () => {
+  const tag = (prompt_key) => {
+    const { unmount } = render(<Bubble node={card({ is_system_prompt: true, prompt_key })} />);
+    const found = ['Glean', 'Glean: News', 'Glean: World risks', 'Read news', 'Read world risks']
+      .filter((t) => screen.queryByText(t));
+    unmount();
+    return found;
+  };
+  expect(tag('read')).toEqual(['Glean']);
+  expect(tag('read_thread')).toEqual(['Glean']);
+  expect(tag('read_news')).toEqual(['Glean: News']);
+  expect(tag('read_world_risks')).toEqual(['Glean: World risks']);
+});
+
+
+test('the People glean is tagged "Glean: People" for a viewer with several sources', () => {
+  const several = { user: { glean_enabled: true, glean_sources: [
+    { key: 'people', name: 'People' }, { key: 'news', name: 'News' }] } };
+  const one = { user: { glean_enabled: true } };
+  const show = (value) => {
+    mockViewer = value;
+    const { unmount } = render(
+      <Bubble node={card({ is_system_prompt: true, prompt_key: 'read' })} />);
+    const found = ['Glean', 'Glean: People'].filter((t) => screen.queryByText(t));
+    unmount();
+    mockViewer = null;
+    return found;
+  };
+  expect(show(several)).toEqual(['Glean: People']);
+  expect(show(one)).toEqual(['Glean']);
 });

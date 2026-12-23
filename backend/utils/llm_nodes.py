@@ -30,6 +30,12 @@ AI_USAGE_NONE_CODE = "ai_usage_none"
 REPLY_REFUSED_MESSAGE = (
     "AI usage is set to None here, so Loore keeps this thread away from AI "
     "and doesn't reply.")
+# The account's Default AI usage is None (Peter, 2026-12-14: "account ai
+# usage None means no AI requests go out"): no reply, no transcription,
+# whatever an entry or a thread is set to. Scope "account".
+ACCOUNT_REFUSED_MESSAGE = (
+    "Your account's AI usage is set to None, so nothing is sent to an AI. "
+    "You can change this on your Account page.")
 VOICE_REFUSED_ACCOUNT_MESSAGE = (
     "Voice mode needs AI to listen and reply. Your Default AI usage is set "
     "to None, so Loore keeps your entries away from AI. You can change it "
@@ -311,6 +317,42 @@ def default_model_for(user):
             or current_app.config.get("DEFAULT_LLM_MODEL", "claude-opus-4.6"))
 
 
+def poll_draft_model(poll_model_id, user):
+    """The model a poll draft for *user* runs on, or None when no draft is
+    made for them. A draft reads the person's own material (their profile,
+    recent summary and intentions, or their recent writing), so it runs
+    only on the person's own provider: the provider of default_model_for
+    (their saved model, its provider's default once it is no longer
+    offered, else DEFAULT_LLM_MODEL), the provider their profile, recent
+    context and intentions run on (Peter, 2026-12-10: "a draft is made
+    only with the person's own provider, or not at all").
+
+    Which model of that provider: the poll's model (*poll_model_id*, else
+    DEFAULT_LLM_MODEL) while it is an active chat model of the person's
+    provider, so a person on the poll's provider gets the model the admin
+    chose; else the person's own model (default_model_for), the rule a
+    saved model no longer offered follows (same_provider_chat_model: the
+    user's own model of the provider first, else the provider's default).
+    No table maps one provider's model to another's.
+
+    None, and no draft: the provider can't be told, or the saved model's
+    provider has no chat model left (default_model_for then falls back to
+    DEFAULT_LLM_MODEL, which may be another provider's: never used here,
+    as tasks/intentions.model_for_user refuses it), or the person's model
+    is not an active chat model. Never another provider's model."""
+    own = default_model_for(user)
+    provider = saved_model_provider(own)
+    saved = saved_model_provider(getattr(user, "preferred_model", None))
+    if provider is None or (saved is not None and saved != provider):
+        return None
+    poll_model = (poll_model_id
+                  or current_app.config.get("DEFAULT_LLM_MODEL"))
+    if (is_chat_model(poll_model)
+            and saved_model_provider(poll_model) == provider):
+        return poll_model
+    return own if is_chat_model(own) else None
+
+
 def _is_llm(node):
     return node.node_type == "llm" or bool(node.llm_model)
 
@@ -320,6 +362,14 @@ def _has_read_marker(node):
     chain walk reads no text."""
     from backend.utils.tool_record import entry_names
     return READ_FURTHER_MARKER in entry_names(node)
+
+
+def _has_news_marker(node):
+    """"Glean news" (or World risks) pressed inside its own thread (a
+    further marker)."""
+    from backend.utils.news_glean import FURTHER_MARKERS
+    from backend.utils.tool_record import entry_names
+    return bool(set(FURTHER_MARKERS) & set(entry_names(node)))
 
 
 class _Chain:
@@ -371,6 +421,21 @@ class _Chain:
                     or (parent is not None and parent.deleted_at is None
                         and self.keys.get(parent.id) in READ_PROMPT_KEYS)):
                 self.reads.add(n.id)
+        # The news glean's replies (NEWS_GLEAN_V1, utils/news_glean) are
+        # reads too: on a read model, never the chat default, never the
+        # provider of the conversation around them. Kept apart from
+        # ``rendered``, which the tweets' turn rule reads.
+        from backend.utils import news_glean
+        self.news_rendered = news_glean.news_reply_ids(self.nodes)
+        for i, n in enumerate(self.nodes):
+            if not _is_llm(n):
+                continue
+            parent = self.nodes[i + 1] if i + 1 < len(self.nodes) else None
+            if (n.id in self.news_rendered or _has_news_marker(n)
+                    or (parent is not None and parent.deleted_at is None
+                        and self.keys.get(parent.id)
+                        in news_glean.NEWS_PROMPT_KEYS)):
+                self.reads.add(n.id)
 
     def foreign_shared(self, user_id):
         """The nearest node of the chain that is another person's
@@ -416,6 +481,22 @@ class _Chain:
             if (not shown_as_deleted(n, user_id)
                     and n.ai_usage not in AI_ALLOWED):
                 return n
+            # The account's None also holds for its entries when someone
+            # else asks in the same thread: the entry being answered is
+            # refused exactly as one marked 'none' (same answer, so a
+            # reader learns nothing of the account); further up, the
+            # context builder leaves such entries out quietly
+            # (tasks/llm_completion._load_node_chain).
+            if i == 0 and not shown_as_deleted(n, user_id):
+                from backend.utils.privacy import (
+                    node_owner_id, owners_without_ai,
+                )
+                owner = node_owner_id(n)
+                # The asker's own account is the account check's
+                # (reply_refusal, voice_turn_refusal).
+                if (owner is not None and owner != user_id
+                        and owners_without_ai({owner})):
+                    return n
         return None
 
     def llm_replies(self):
@@ -553,13 +634,24 @@ def resolve_read_model(anchor_node, chain=None, user=None):
     During Glean's testing both settings are GPT-5.6 Luna, so an
     Anthropic user's default is an OpenAI model (Peter, 2026-10-14); the
     per-provider settings remain for later. Only a user who may choose
-    the model (glean.may_choose_glean_model) gets the predecessor; anyone
-    else always the provider's glean model. Raises GleanModelUnavailable
+    the model (glean.may_choose_glean_model) gets the predecessor, and
+    only one of their own choices (glean.glean_choices); anyone else
+    always the provider's glean model. Raises GleanModelUnavailable
     when the provider can't be resolved or has no glean model: never
     READ_DEFAULT_MODEL in its place. Without a user, READ_DEFAULT_MODEL
-    ("default")."""
+    ("default").
+
+    An account that keeps to one provider (glean.kept_provider; Peter,
+    2026-12-21) has that provider in place of the thread's: its earlier
+    read on a model of that provider, else that provider's glean model
+    for such accounts (glean.kept_glean_model: Haiku 5.5 for Anthropic,
+    GPT-5.6 Luna for OpenAI). It may pick the other provider's model for
+    a run (glean.glean_choices: "that's their own choice"), but such a
+    run never becomes its default: neither the thread nor an earlier
+    read carries it to the provider it refused."""
     from backend.utils.glean import (
-        GleanModelUnavailable, glean_model_for_provider,
+        GleanModelUnavailable, glean_choices, glean_model_for_provider,
+        kept_glean_model, kept_provider, keeps_to_one_provider,
         may_choose_glean_model, model_provider,
     )
     chain = chain or _Chain(anchor_node)
@@ -574,10 +666,13 @@ def resolve_read_model(anchor_node, chain=None, user=None):
                 return read_model, "predecessor"
             break
         return current_app.config["READ_DEFAULT_MODEL"], "default"
-    provider = glean_provider(anchor_node, user, chain=chain)
+    kept = keeps_to_one_provider(user)
+    provider = (kept_provider(user) if kept
+                else glean_provider(anchor_node, user, chain=chain))
     if not provider:
         raise GleanModelUnavailable(provider)
     if may_choose_glean_model(user):
+        choices = glean_choices(user)
         for node in chain.llm_replies():
             # The user's own earlier read only: a read made for someone
             # else higher up a public thread is not their choice.
@@ -587,9 +682,12 @@ def resolve_read_model(anchor_node, chain=None, user=None):
             # Also the user's read on a retired read model: the one named
             # to replace it (GPT-6 Sol → GPT-6.2 Sol, current_read_model).
             read_model = current_read_model(node.llm_model)
-            if read_model and model_provider(read_model) == provider:
+            if (read_model and model_provider(read_model) == provider
+                    and read_model in choices):
                 return read_model, "predecessor"
             break
+    if kept:
+        return kept_glean_model(provider), "provider_default"
     return glean_model_for_provider(provider), "provider_default"
 
 
@@ -648,6 +746,34 @@ def reply_read_turn(parent, meta=None, parent_content=None, chain=None):
                    chain.rendered, requested=requested)
 
 
+def reply_news_turn(parent, meta=None, chain=None):
+    """The news glean's twin of reply_read_turn (NEWS_GLEAN_V1): "read",
+    "read_again" or "chat" for a reply under *parent* in a thread with a
+    news prompt (by key), by the same rule (ca_feed.ca_turn) over the
+    thread's news replies; None outside a news thread. "Glean news" inside
+    a news thread marks its request with NEWS_FURTHER_MARKER in *meta*."""
+    from backend.utils.news_glean import (
+        FURTHER_MARKERS, NEWS_PROMPT_KEY, NEWS_PROMPT_KEYS,
+        WORLD_RISKS_PROMPT_KEY)
+    if parent is None:
+        return None
+    chain = chain or _Chain(parent)
+    source = next((FURTHER_MARKERS[m.get("name")] for m in (meta or ())
+                   if isinstance(m, dict)
+                   and m.get("name") in FURTHER_MARKERS), None)
+    keys = ((WORLD_RISKS_PROMPT_KEY,) if source == "world_risks"
+            else (NEWS_PROMPT_KEY,) if source == "news"
+            else NEWS_PROMPT_KEYS)
+    news_node = next((n for n in chain.nodes
+                      if n.deleted_at is None
+                      and chain.keys.get(n.id) in keys), None)
+    if news_node is None:
+        return None
+    requested = source is not None
+    return ca_turn(list(reversed(chain.nodes)), news_node, chain.nodes[0],
+                   chain.news_rendered, requested=requested)
+
+
 def read_only_model_refusal(model_id, parent_node=None, new_entry=False):
     """Why a reply may not run on *model_id* (a ReadOnlyModelRefused), or
     None: the check create_llm_placeholder makes, for the routes that
@@ -700,6 +826,10 @@ def reply_ai_usage(parent_node, user, chain=None, parent_content=None):
                if chain.keys.get(n.id) in READ_PROMPT_KEYS}
     if not prompts and CA_TWEETS_PATTERN.search(parent_content or ""):
         prompts = {0}
+    # The news glean's prompts are 'chat' by construction too.
+    from backend.utils.news_glean import NEWS_PROMPT_KEYS
+    prompts |= {i for i, n in enumerate(nodes)
+                if chain.keys.get(n.id) in NEWS_PROMPT_KEYS}
     for i, n in enumerate(nodes):
         if i in prompts or n.id in chain.reads:
             continue
@@ -730,6 +860,16 @@ def in_others_shared_thread(parent_node, user_id, chain=None):
     return chain.foreign_shared(user_id) is not None
 
 
+def account_allows_requests(user_or_id):
+    """Whether the account (a User or its id) allows AI requests:
+    privacy.account_allows_ai, read now. A missing account does not."""
+    from backend.utils.privacy import account_allows_ai
+    user = user_or_id
+    if user_or_id is None or isinstance(user_or_id, int):
+        user = db.session.get(User, user_or_id) if user_or_id else None
+    return account_allows_ai(user)
+
+
 def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
     """Why no reply may be generated under *parent_node* for *user_id*
     (an AIUsageRefused), or None when it may: a node the reply would send
@@ -738,13 +878,22 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
     that starts a reply asks here or goes through create_llm_placeholder,
     which does.
 
+    An account whose Default AI usage is None gets no reply at all, also
+    under entries it marked Chat or Train (Peter, 2026-12-14): scope
+    "account", ACCOUNT_REFUSED_MESSAGE. The marks stay and apply again
+    once the account allows AI.
+
     Circles: in someone else's shared thread a member's reply is made in
     the thread itself (circles.reply_thread_entry: *parent_node* is a
     node of the thread, and the member reads the thread now). The shared
     entry and *parent_node* must let AI read them (else refused, as in a
-    private thread); any other node set to None is left out of the
-    prompt by the task instead of refusing the reply. The author's own
-    replies in her thread follow the ordinary rule below."""
+    private thread; the account of the entry's author at None counts as
+    the entry at None, with the same answer); any other node set to None
+    is left out of the prompt by the task instead of refusing the reply.
+    The author's own replies in her thread follow the ordinary rule
+    below."""
+    if not account_allows_requests(user_id):
+        return AIUsageRefused(ACCOUNT_REFUSED_MESSAGE, "account")
     if ai_usage is not None and ai_usage not in AI_ALLOWED:
         return AIUsageRefused()
     if parent_node is None:
@@ -755,7 +904,9 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
         entry = reply_thread_entry(parent_node, user_id)
         if entry is None:
             return AIUsageRefused(CIRCLE_THREAD_MESSAGE, "thread")
-        if entry.ai_usage not in AI_ALLOWED:
+        from backend.utils.privacy import node_owner_id, owners_without_ai
+        if (entry.ai_usage not in AI_ALLOWED
+                or owners_without_ai({node_owner_id(entry)})):
             return AIUsageRefused(CIRCLE_ENTRY_NONE_MESSAGE)
         if parent_node.ai_usage not in AI_ALLOWED:
             return AIUsageRefused()
@@ -863,7 +1014,9 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
       ai_usage the turn's entry takes there (reply_ai_usage): "thread"
       when a node above is not AI-readable, "account" when only the new
       entry would not be (a thread whose only nodes are a read takes the
-      account's default)."""
+      account's default), or when the account's Default AI usage is None
+      (its reply could not be spoken: no new speech for such an
+      account)."""
     if parent_node is None:
         if (getattr(user, "default_ai_usage", None) not in AI_ALLOWED
                 or (ai_usage is not None and ai_usage not in AI_ALLOWED)):
@@ -878,17 +1031,33 @@ def voice_turn_refusal(user, parent_node=None, ai_usage=None):
         return AIUsageRefused(VOICE_REFUSED_THREAD_MESSAGE, "thread")
     if reply_ai_usage(parent_node, user, chain=chain) not in AI_ALLOWED:
         return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
+    # A Voice turn's reply is spoken, and an account set to None gets no
+    # new speech (privacy.speech_allowed; Peter, 2026-12-14: "account ai
+    # usage None means no AI requests go out"): no Voice turn either, also
+    # in a thread whose entries are Chat.
+    if getattr(user, "default_ai_usage", None) not in AI_ALLOWED:
+        return AIUsageRefused(VOICE_REFUSED_ACCOUNT_MESSAGE, "account")
     return None
 
 
-def _read_turn_model(parent, owner, model_id, chain):
+def _read_turn_model(parent, owner, model_id, chain, checked=False):
     """The model a read turn under *parent* runs on (#435): the read model
     the request named, when the owner may choose it (an admin or anyone
-    who gleans, glean.may_choose_glean_model; any read model, another
-    provider's too: the user's own choice); otherwise, or when the named
-    model is not a read model, the default, resolve_read_model for the
-    owner — the glean model set for their provider."""
-    from backend.utils.glean import may_choose_glean_model, model_provider
+    who gleans, glean.may_choose_glean_model) and it is one of their
+    choices (glean.glean_choices; Peter, 2026-12-21: an admin any read
+    model, everyone else Luna or Haiku); otherwise the default,
+    resolve_read_model for the owner. A model that is not among the
+    choices is never run: the reply routes pass the thread's chat model
+    when nothing was picked, so it is not refused here; the Glean routes
+    refuse a picked one (routes/read.py). For an account that keeps to
+    one provider, a model of the other provider counts only when the
+    Glean routes passed it (*checked*: the person's own pick there); from
+    any other route it is not a pick, and the account's default runs
+    (glean.crosses_without_pick)."""
+    from backend.utils.glean import (
+        crosses_without_pick, glean_choices, may_choose_glean_model,
+        model_provider,
+    )
     # The choice holds only for a reply of the owner's own under a node of
     # their own: nobody picks a model for someone else's thread.
     owns_parent = owner is not None and (
@@ -896,7 +1065,9 @@ def _read_turn_model(parent, owner, model_id, chain):
     # A retired read model (a page opened before it was retired) counts
     # as the one named to replace it (current_read_model).
     named = current_read_model(model_id)
-    if owns_parent and named and may_choose_glean_model(owner):
+    if (owns_parent and named and may_choose_glean_model(owner)
+            and named in glean_choices(owner)
+            and not crosses_without_pick(owner, named, checked)):
         return named
     new_model_id = resolve_read_model(parent, chain=chain, user=owner)[0]
     if new_model_id != model_id:
@@ -1067,7 +1238,8 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
                            ai_usage="chat",
                            placeholder_text="[LLM response generation pending...]",
                            enqueue=True, source_mode=None, meta=None,
-                           client=None, read_live=True):
+                           client=None, read_live=True,
+                           read_model_checked=False):
     """Create an LLM placeholder node, optionally enqueue generation task.
 
     Returns (llm_node, task_id) -- task_id is None if enqueue=False, and
@@ -1089,6 +1261,11 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     runs on the read model the owner named when they may choose
     one (an admin or anyone who gleans; another provider's too), else on
     the glean model set for their provider (_read_turn_model).
+    *read_model_checked*: the Glean routes resolved *model_id* by the
+    Glean rules already (routes/read._resolve_model: the account's
+    default, or the person's own pick), so a pick of the other provider
+    by an account that keeps to one provider runs as picked; from any
+    other route such a model is not a pick (glean.crosses_without_pick).
 
     *client* ('ios' / 'web', utils/client_platform) is the app the user
     is talking from. It defaults to the current request's; a caller with
@@ -1127,12 +1304,26 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     from backend.utils.spend import SpendCapExceeded, user_is_capped
     if user_is_capped(human_owner_id):
         raise SpendCapExceeded()
-    # Payments on (#438): no reply for an account without AI replies (no
+    # The Beta's rules on (#438; payments on, or before the payment
+    # provider is live): no reply for an account without AI replies (no
     # subscription, or one that ended), also before any write. Off: a
     # no-op without a query.
-    from backend.utils.subscriptions import check_ai_replies, payments_enabled
-    if payments_enabled():
-        check_ai_replies(db.session.get(User, human_owner_id))
+    from backend.utils.subscriptions import beta_rules_apply, check_ai_replies
+    if beta_rules_apply():
+        # With the parent: the first reflection of an account whose free
+        # period has not started gets its replies, within its limit (#849),
+        # on the model the thread's own rule gives it, never another one
+        # named in the request.
+        owner = db.session.get(User, human_owner_id)
+        check_ai_replies(owner, parent_id=parent_node_id)
+        from backend.utils import free_period
+        if (owner is not None and not owner.on_paid_plan
+                and not getattr(owner, "is_admin", False)
+                and free_period.before_start(owner)
+                and model_id != free_period.reflection_model(
+                    owner, parent_node_id)):
+            from backend.utils.subscriptions import SubscriptionRequired
+            raise SubscriptionRequired(owner)
 
     # Race A guard: lock the parent row and reject if soft-deleted. The
     # locking is what closes the create-vs-soft-delete race under READ
@@ -1183,6 +1374,13 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     validate_ca_tweets_placeholders(
         parent_content, user_id=human_owner_id,
     )
+    # {news_items} (NEWS_GLEAN_V1): only for a user who may glean news,
+    # from the news prompt "Glean news" attached (an admin anywhere), and
+    # only with a valid window. The task checks the placeholder it runs
+    # again, wherever in the thread it sits.
+    from backend.utils.news_glean import check_news_items, is_news_prompt_node
+    check_news_items(parent_content, owner,
+                     from_news_prompt=is_news_prompt_node(parent, owner))
     # Plan gate: an uncapped export in the parent entry is refused here
     # for non-Pro users, before any node exists. A placeholder inherited
     # from an older message or the thread's system prompt is caught by
@@ -1216,9 +1414,16 @@ def create_llm_placeholder(parent_node_id, model_id, human_owner_id,
     # routes that write the user's entry first ask read_only_model_refusal
     # before writing.
     turn = reply_read_turn(parent, meta, parent_content, chain=chain)
+    # A news glean's read (NEWS_GLEAN_V1) is a read too: on the read model
+    # Glean would use, live, 'chat'. Its turn decides where it is a read;
+    # elsewhere the tweets' turn stands as before.
+    news_turn = reply_news_turn(parent, meta, chain=chain)
+    if news_turn in ("read", "read_again"):
+        turn = news_turn
     is_read_turn = turn in ("read", "read_again")
     if is_read_turn:
-        model_id = _read_turn_model(parent, owner, model_id, chain)
+        model_id = _read_turn_model(parent, owner, model_id, chain,
+                                    checked=read_model_checked)
     elif is_active_model(model_id) and not is_chat_model(model_id):
         raise ReadOnlyModelRefused(model_id)
     elif not is_chat_model(model_id):

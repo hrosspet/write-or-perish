@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify, redirect, url_for, current_app
 from dotenv import load_dotenv
 import logging
+import re
 import os
 
 # Load environment variables - check for .env.production first, then fall back to .env
@@ -120,6 +121,50 @@ def validate_digest_settings(config):
             f"DIGEST_MAX_PROMPT_TOKENS={tokens!r} must be at least 1.")
 
 
+def validate_tts_settings(config):
+    """Refuse to boot on a speech setting that would fail every spoken
+    reply or record it as free (#848): an unknown TTS_ENGINE, a
+    TTS_REALTIME_VOICE the Realtime API does not offer, or a
+    TTS_REALTIME_MODEL with no REALTIME_SPEECH_PRICING row. Checked with
+    either engine, so a typo shows before production is switched. As
+    with LLM_NAME, a red deploy instead of silent failures."""
+    from backend.utils.realtime_speech import REALTIME_VOICES
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine not in ("speech", "realtime"):
+        raise RuntimeError(
+            f"TTS_ENGINE={engine!r} is not 'speech' or 'realtime'.")
+    voice = config.get("TTS_REALTIME_VOICE")
+    if voice not in REALTIME_VOICES:
+        raise RuntimeError(
+            f"TTS_REALTIME_VOICE={voice!r} is not a Realtime API voice: "
+            f"{', '.join(REALTIME_VOICES)}.")
+    model = config.get("TTS_REALTIME_MODEL")
+    prices = config.get("REALTIME_SPEECH_PRICING") or {}
+    if model not in prices:
+        raise RuntimeError(
+            f"TTS_REALTIME_MODEL={model!r} has no REALTIME_SPEECH_PRICING "
+            f"row (priced: {', '.join(sorted(prices))}).")
+    retries = config.get("TTS_READ_CHECK_RETRIES")
+    if retries is not None and int(retries) < 0:
+        raise RuntimeError(
+            f"TTS_READ_CHECK_RETRIES={retries!r} must be 0 or more.")
+
+
+def validate_clipper_settings(config):
+    """Refuse to boot on a CLIPPER_WEB_STORE_URL that is not an https
+    address with a host (the check SENTINEL_SITE gets): the References
+    page links to it as the place to install the clipper. Empty is fine:
+    the card then says the clipper is not in the Chrome Web Store yet."""
+    raw = (config.get("CLIPPER_WEB_STORE_URL") or "").strip()
+    if not raw:
+        return
+    from urllib.parse import urlsplit
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError(
+            "CLIPPER_WEB_STORE_URL must be an https address, or empty.")
+
+
 _encryption_off_noted = False
 
 
@@ -222,6 +267,9 @@ MODEL_SETTINGS = (
     ("READ_DEFAULT_MODEL", "READ_DEFAULT_MODEL", None, "read"),
     ("GLEAN_MODEL_ANTHROPIC", "GLEAN_MODEL_ANTHROPIC", None, "read"),
     ("GLEAN_MODEL_OPENAI", "GLEAN_MODEL_OPENAI", None, "read"),
+    ("GLEAN_MODEL_ANTHROPIC_ONLY", "GLEAN_MODEL_ANTHROPIC_ONLY", "anthropic",
+     "read"),
+    ("GLEAN_MODEL_OPENAI_ONLY", "GLEAN_MODEL_OPENAI_ONLY", "openai", "read"),
     *((key, key, provider, None) for key, provider in PROFILE_MODEL_KEYS),
     *((key, key, None, None) for key in PROFILE_CROSS_PROVIDER_KEYS),
     *((key, key, provider, None) for key, provider in DIGEST_MODEL_KEYS),
@@ -352,6 +400,21 @@ def validate_default_model(config, warn=None):
                 raise RuntimeError(
                     f"{key}={glean_model!r} is not an active model "
                     f"flagged 'read'.")
+        # The default Glean model of an account that keeps to one provider
+        # (Peter, 2026-12-21): of that provider and nothing else, since
+        # Loore must not send such an account's profile to the provider it
+        # refused unless the person picks it. Unset on the server, each
+        # takes its default (Haiku 5.5, GPT-5.6 Luna).
+        for provider, key in (("anthropic", "GLEAN_MODEL_ANTHROPIC_ONLY"),
+                              ("openai", "GLEAN_MODEL_OPENAI_ONLY")):
+            glean_model = config.get(key)
+            cfg = supported.get(glean_model) or {}
+            if glean_model and (cfg.get("provider") != provider
+                                or not cfg.get("read")
+                                or cfg.get("deprecated")):
+                raise RuntimeError(
+                    f"{key}={glean_model!r} is not an active {provider} "
+                    f"model flagged 'read'.")
         # Each provider's default chat model (#487): a saved model no
         # longer offered moves to it. Another provider's model here would
         # move the user to that provider, which is never acceptable.
@@ -429,7 +492,17 @@ def _drop_query_strings(event):
                 data.pop("http.fragment", None)
                 if isinstance(data.get("url"), str):
                     data["url"] = _without_query(data["url"])
+                    # A request to an address (the careful reader of the
+                    # news glean and Save a link) keeps only its origin:
+                    # its path is the page a person saved.
+                    data["url"] = _ADDRESS_PATH_RE.sub(r"\1", data["url"])
     return event
+
+
+# A public address (the careful reader never connects to loopback).
+_ADDRESS_PATH_RE = re.compile(
+    r"^(https?://(?:(?!127\.)\d{1,3}(?:\.\d{1,3}){3}|\[(?!::1\])[0-9A-Fa-f:.]+\])"
+    r"(?::\d+)?)/.*$")
 
 
 def create_app():
@@ -503,11 +576,19 @@ def create_app():
     validate_keys(app.config)
     note_encryption_off()
     validate_default_model(app.config, warn=_warn_once(app.logger))
+    validate_tts_settings(app.config)
+    validate_clipper_settings(app.config)
     # Payments (#438): never on in production with a sandbox key.
-    from backend.utils.subscriptions import check_payments_config
+    from backend.utils.subscriptions import (
+        check_free_periods_config, check_payments_config)
     _payments_off = check_payments_config(app.config)
     if _payments_off:
         app.logger.error(_payments_off)
+    # The Beta's rules before the payment provider is live: they need
+    # COHORT_V1 (utils/subscriptions.beta_rules_apply).
+    _free_periods_off = check_free_periods_config(app.config)
+    if _free_periods_off:
+        app.logger.warning(_free_periods_off)
 
     # Behind nginx: the client address and scheme come from the
     # X-Forwarded-For and X-Forwarded-Proto nginx sets. The host is the Host
@@ -523,6 +604,13 @@ def create_app():
     migrate = Migrate(app, db)
     login_manager = LoginManager(app)
     login_manager.login_view = "auth_bp.login"
+    # Each sign-in gets an id of its own in its session, so what it made
+    # for itself (the iPhone share sheet's tokens, A.171) ends when it signs
+    # out (utils/session_tokens). Connecting the same function again, as
+    # every create_app does, changes nothing.
+    from flask_login import user_logged_in
+    from backend.utils.session_tokens import give_sign_in_id
+    user_logged_in.connect(give_sign_in_id)
 
     @login_manager.unauthorized_handler
     def unauthorized():
@@ -595,6 +683,11 @@ def create_app():
         # or the redirect below would loop).
         if request.endpoint and request.endpoint.startswith("public_pages."):
             return
+        # First letters' letter page needs no account (COHORT_V1): its
+        # routes, its preview cards included.
+        from backend.utils.cohort import open_without_approval
+        if open_without_approval(request.path):
+            return
 
         # Payments on (#697): an account the admin blocked, or one held as
         # spam (#713), reaches only who it is, its subscription and
@@ -619,6 +712,20 @@ def create_app():
                 and (email_path == "/api/dashboard/email"
                      or email_path.startswith("/api/dashboard/email/"))) or \
            request.path.startswith("/api/terms"):
+            return
+
+        # The public pricing page's numbers, the same for everyone and
+        # nothing of any account (routes/pricing; a blocked account has
+        # them in approval.BLOCKED_OPEN).
+        from backend.utils.subscriptions import is_pricing_request
+        if is_pricing_request(request.method, request.path):
+            return
+
+        # What a page shown before sign-in needs to know about this
+        # server (routes/public_status: the Beta's wording), the same for
+        # everyone; a blocked account has it in approval.BLOCKED_OPEN.
+        from backend.utils.public_status import is_public_status_request
+        if is_public_status_request(request.method, request.path):
             return
 
         # Deleting the account (#269) is open to every account, waitlisted
@@ -654,6 +761,10 @@ def create_app():
     # payments are off.
     from backend.utils.subscriptions import block_accounts_without_subscription
     app.before_request(block_accounts_without_subscription)
+    # A review account (the level "test"): what it may not do, refused
+    # before the view runs (utils/review_account.REFUSED).
+    from backend.utils.review_account import refuse_review_account_actions
+    app.before_request(refuse_review_account_actions)
     # --------------------------------------------------------------------
 
     # Initialize Twitter blueprint.
@@ -757,6 +868,17 @@ def create_app():
     from backend.routes.billing import billing_bp
     app.register_blueprint(billing_bp, url_prefix="/api/billing")
 
+    # The public pricing page's numbers: 404 unless the Beta's rules apply
+    # (FREE_PERIODS_ENABLED or PAYMENTS_ENABLED); open to everyone, signed
+    # out or in.
+    from backend.routes.pricing import pricing_bp
+    app.register_blueprint(pricing_bp, url_prefix="/api/pricing")
+
+    # What a page shown before sign-in needs to know about this server
+    # (the Beta's wording); open to everyone, signed out or in.
+    from backend.routes.public_status import public_status_bp
+    app.register_blueprint(public_status_bp, url_prefix="/api/public")
+
     # The invite (#439): 404 unless payments and referrals are on.
     from backend.routes.referrals import referrals_bp
     app.register_blueprint(referrals_bp, url_prefix="/api/referrals")
@@ -778,6 +900,29 @@ def create_app():
 
     from backend.routes.prompts import prompts_bp
     app.register_blueprint(prompts_bp, url_prefix="/api/prompts")
+
+    # First letters (experiment, dark behind COHORT_V1; every route
+    # answers 404 while it is off): the public letter page and its preview
+    # cards, the invited person's own routes and the founder's admin
+    # routes.
+    from backend.routes.cohort import (
+        cohort_admin_bp, cohort_bp, invitation_bp)
+    from backend.routes.letter_cards import letter_cards_bp
+    app.register_blueprint(invitation_bp, url_prefix="/api/invitation")
+    app.register_blueprint(letter_cards_bp, url_prefix="/api/invitation")
+    app.register_blueprint(cohort_bp, url_prefix="/api/cohort")
+    app.register_blueprint(cohort_admin_bp, url_prefix="/api/admin/cohorts")
+    # The letter screen (COHORT_V1): drafts of letters from prepared
+    # material, under the founder's cohorts.
+    from backend.routes.letter_drafts import letter_drafts_bp
+    app.register_blueprint(letter_drafts_bp, url_prefix="/api/admin/cohorts")
+    # Its reading record (routes/letter_tracking, also 404 while off).
+    from backend.routes.letter_tracking import letter_tracking_bp
+    app.register_blueprint(letter_tracking_bp, url_prefix="/api")
+    # The free period that starts per person, in a dialog (#849; 404 while
+    # COHORT_V1 is off, its only source so far).
+    from backend.routes.free_period import free_period_bp
+    app.register_blueprint(free_period_bp, url_prefix="/api/free-period")
 
     # --------------------------------------------------------------------
     # Voice‑mode media blueprint – serves audio files in dev & tests.
@@ -814,7 +959,8 @@ def create_app():
         from flask import jsonify as _jsonify
         from backend.extensions import db
         db.session.rollback()
-        return _jsonify({"error": "subscription_required",
+        return _jsonify({"error": getattr(exc, "code",
+                                          "subscription_required"),
                          "message": exc.message}), 402
 
     # A reply (or a Voice turn) where AI may not read: create_llm_placeholder
@@ -893,15 +1039,29 @@ def create_app():
     app.cli.add_command(pgvector_enable_command)
     app.cli.add_command(pgvector_compare_command)
     from backend.billing_cli import (
-        alpha_free_month_command, stripe_forget_customer_command,
-        stripe_sync_catalog_command)
+        alpha_free_month_command, alpha_to_waiting_list_command,
+        stripe_forget_customer_command, stripe_sync_catalog_command)
     app.cli.add_command(stripe_sync_catalog_command)
     app.cli.add_command(alpha_free_month_command)
+    app.cli.add_command(alpha_to_waiting_list_command)
     app.cli.add_command(stripe_forget_customer_command)
     from backend.unclaimed_cli import unclaimed_accounts_command
     app.cli.add_command(unclaimed_accounts_command)
     from backend.activity_cli import artifact_names_cleanup_command
     app.cli.add_command(artifact_names_cleanup_command)
+    from backend.references_cli import external_references_on_command
+    app.cli.add_command(external_references_on_command)
+    from backend.news_cli import (
+        news_fetch_command, news_sentinel_fetch_command,
+        news_sentinel_login_command, news_sentinel_logout_command)
+    app.cli.add_command(news_fetch_command)
+    app.cli.add_command(news_sentinel_login_command)
+    app.cli.add_command(news_sentinel_logout_command)
+    app.cli.add_command(news_sentinel_fetch_command)
+    from backend.dependency_check_cli import dependency_check_command
+    app.cli.add_command(dependency_check_command)
+    from backend.review_account_cli import review_account_command
+    app.cli.add_command(review_account_command)
 
     try:
         from experiments.prompt_rct.run_rct import rct_cli

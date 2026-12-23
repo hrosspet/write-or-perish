@@ -23,6 +23,8 @@ final class AudioCenter {
     /// A refused Voice turn's sentence (#651): its clip, else the device's speech.
     @ObservationIgnored let refusalVoice = RefusalVoice()
     @ObservationIgnored private let refusalClips = ClipSpeaker()
+    /// An uninvited person's first question, as its one file (Peter, 2026-12-11).
+    @ObservationIgnored private let questionClip = ClipSpeaker()
 
     /// The Voice screen is on screen (the mini-player hides there).
     var voiceScreenVisible = false
@@ -175,6 +177,10 @@ final class AudioCenter {
                                              audio: self, notices: self)
         controller.model = { [weak self] in self?.app?.user?.preferredModel }
         controller.aiUsage = { [weak self] in self?.app?.user?.defaultAIUsage.rawString ?? "none" }
+        // The user's chosen Glean source (NEWS_GLEAN_V1), as the web's Voice page.
+        controller.gleanSource = { [weak self] in self?.app?.capabilities.gleanSource }
+        // Account's Glean switch, read live: Glean off takes the button away.
+        controller.userGleans = { [weak self] in self?.app?.capabilities.gleanEnabled ?? false }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
@@ -297,6 +303,12 @@ final class AudioCenter {
     }
 
     var hasVoiceController: Bool { voiceController != nil }
+
+    /// Glean was turned on or off (Account, or a user loaded again): a Glean
+    /// conversation's lock-screen button follows at once.
+    func gleanSettingChanged() {
+        voiceController?.gleanSettingChanged()
+    }
 
     /// Debug builds with `-LooreDebugAudioFile`: the recorder reads a file, not the mic.
     var usesDebugAudioFile: Bool {
@@ -500,7 +512,9 @@ extension AudioCenter {
     /// Glean from the lock screen (#475): the same as the Voice screen's button.
     /// The intent waits for the request (the app may be suspended after it); the
     /// gleaning opens in text when the app runs again. A refusal or a failure
-    /// also notifies, since a toast is not seen on a locked phone.
+    /// also notifies, since a toast is not seen on a locked phone (a News or
+    /// World risks glean with nothing new is refused later, through the wait's
+    /// poll: `VoiceTurnController.gleanFoundNothingNew` notifies then).
     private func gleanFromLockScreen(_ voice: VoiceTurnController) async {
         guard voice.canGlean else { return }
         if app?.spendCapped == true {
@@ -678,6 +692,21 @@ extension AudioCenter: VoiceAudio {
               !data.isEmpty else { return nil }
         return data
     }
+
+    /// Plays the question an uninvited person's first reflection opens with
+    /// (`GET /api/free-period/question.mp3`, one file made once for everyone);
+    /// false when it could not be fetched or played. Never asks for speech.
+    func playFirstQuestion() async -> Bool {
+        guard let api = app?.api else { return false }
+        var request = APIRequest(.get, APIPath.freePeriodQuestionAudio)
+        request.timeout = 20
+        guard let (data, http) = try? await api.data(for: request), http.statusCode == 200,
+              !data.isEmpty else { return false }
+        session.activateForPlayback()
+        return await questionClip.play(data)
+    }
+
+    func stopFirstQuestion() { questionClip.stop() }
 
     func playInterruptionAlert() { sounds.playInterruptionAlert() }
     func playLongRecordingWarning() { sounds.playLongRecordingWarning() }

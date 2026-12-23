@@ -16,7 +16,8 @@ in the storage and run wherever the storage's write access is.
     python backend/scripts/prefill_bundles.py status [--x-id ID]
 
 The location is PREFILL_BUNDLE_LOCATION (or --location): gs://<bucket>[/<prefix>]
-or a local directory.
+or a local directory. A bucket is reached with PREFILL_BUNDLE_KEY_B64 when it
+is set, else with the machine's default credentials.
 
 export: skips an account that must not leave the lab (the reason is
 counted, and the summary says what each reason means and what would
@@ -58,7 +59,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 def _storage(location):
     from flask import current_app
     from backend.utils.bundle_storage import storage_for
-    storage = storage_for(location or current_app.config.get("PREFILL_BUNDLE_LOCATION"))
+    storage = storage_for(location or current_app.config.get("PREFILL_BUNDLE_LOCATION"),
+                          key_b64=current_app.config.get("PREFILL_BUNDLE_KEY_B64"))
     if storage is None:
         sys.exit("No storage location: set PREFILL_BUNDLE_LOCATION or pass --location.")
     return storage
@@ -122,8 +124,10 @@ def person_signals(user):
          bool(user.profile_both_providers)
          or user.profile_both_providers_answered_at is not None),
         ("chose a Glean setting", user.glean_enabled is not None),
-        ("turned a setting on", bool(user.craft_mode or user.public_sharing_enabled
-                                     or user.external_content_enabled)),
+        # Not External references: on for new accounts while
+        # EXTERNAL_REFERENCES_DEFAULT_ON is on, as for the deletion above.
+        ("turned a setting on", bool(user.craft_mode
+                                     or user.public_sharing_enabled)),
         ("the browser reported a time zone", (user.timezone or "UTC") != "UTC"),
     )
     out = [label for label, found in checks if found]
@@ -190,9 +194,12 @@ def holds_other_material(user_id):
     from backend.models import Node, UserArtifact, UserProfile, UserTodo
     from backend.utils.prefill_bundle_load import (
         ARTIFACT_KINDS, PERSON_MADE, account_node_exists)
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
+    # A first letters' reflection made ahead is Loore's, not theirs.
+    made_ahead = sorted(made_ahead_node_ids(user_id)) or [-1]
     if account_node_exists(
-            user_id, Node.deleted_at.is_(None),
+            user_id, Node.deleted_at.is_(None), Node.id.notin_(made_ahead),
             or_(func.coalesce(Node.origin, "") != "twitter",
                 func.coalesce(Node.provenance, "").notin_(PREFILL_PROVENANCES),
                 Node.source_key.is_(None), Node.node_type != "user")):

@@ -24,11 +24,11 @@ import {
 import { isSpendCapError } from '../utils/spendCap';
 import { onPageReturn } from '../utils/pageReturn';
 import { playErrorSound } from '../utils/errorSound';
+import isIOS from '../utils/isIOS';
 
 // iOS devices can't autoplay audio regardless of warmup, and playing silent audio
 // while the mic stream is active crashes Bluetooth headphones on multi-device setups.
-const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// (utils/isIOS)
 
 // #242 REST recovery pacing. iOS Safari suspends/kills in-flight XHRs and
 // EventSources when the app backgrounds or the screen locks — often without
@@ -104,6 +104,11 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
   const isOnline = useOnlineStatus();
   const [phase, setPhase] = useState(initialLlmNodeId ? 'processing' : 'ready');
   const [llmNodeId, setLlmNodeId] = useState(initialLlmNodeId);
+  // Text Mode (VoicePage) opens the turn's reply, never one that failed or
+  // was refused, nor the last turn's once a new recording starts: hidden
+  // then until the server names the next reply (review of PR 931).
+  const [replyHidden, setReplyHidden] = useState(false);
+  useEffect(() => { setReplyHidden(false); }, [llmNodeId]);
   const [isStopping, setIsStopping] = useState(false);
   const [hasError, setHasError] = useState(false);
   const transcriptRef = useRef('');
@@ -1019,6 +1024,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
         // same way).
         if (turn !== turnRef.current) return;
         soundReplyFailure(llmNodeId, turn);
+        setReplyHidden(true);
         setHasError(true);
         finishGenerating();
         setPhase('ready');
@@ -1031,6 +1037,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
       // took the last reply's failure for the next one's.
       if (failureToastedForNodeRef.current === llmNodeId) return;
       failureToastedForNodeRef.current = llmNodeId;
+      // Failed or refused: Text Mode no longer opens it.
+      setReplyHidden(true);
       // Refused before any call for the thread's length (#648): said
       // aloud instead of the error sound, and the screen shows the limit
       // with the way to a new thread.
@@ -1182,6 +1190,7 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
             }
           } else if (res.data.status === 'failed') {
             soundReplyFailure(llmNodeId, turn);
+            setReplyHidden(true);
             setHasError(true);
             finishGenerating();
             setPhase('ready');
@@ -1212,6 +1221,8 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
 
   const handleStart = useCallback(() => {
     turnRef.current += 1;
+    // The last turn's reply (a failed one too) is not this turn's.
+    setReplyHidden(true);
     // A refusal's sentence (#648) never goes into the new recording; the
     // tap also lets WebKit speak a later one outside a gesture.
     stopSpeaking();
@@ -1416,6 +1427,10 @@ export function useVoiceSession({ apiEndpoint, ttsTitle = 'Audio', onLLMComplete
     isPaused: streaming.isPaused,
     hasError,
     isOnline,
+    // The turn's reply node once the server has named it: while it is
+    // still written and spoken too (#367), when onLLMComplete hasn't run.
+    // Null once it failed or was refused, and from the next Record.
+    replyNodeId: replyHidden ? null : llmNodeId,
     llmData,
     streaming,
     audio,

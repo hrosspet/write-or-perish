@@ -161,24 +161,36 @@ def _profile_backoff_map():
 
 def _intentions_status_map():
     """{user_id: {state, versions, last_created_at}} for the Users-tab
-    Profile column: "generating" while a kind="intentions" batch item is
-    pending (persisted ProfileBatchJob — survives restarts); "failed" when
-    the latest run gave up (overflow twice / batch error) or its output was
-    refused (cut off before any text, batch or sync — its cost row is
-    marked refused, #368) and no artifact version postdates it; "kept"
-    when the latest run's result was dropped because the user's version was
-    current (#412) and no version postdates that; else "complete" when at
-    least one intentions artifact version exists."""
-    from backend.models import ProfileBatchJob, UserArtifact
+    Profile column: "generating" while an intentions run is under way
+    (IntentionsRun, A.167: ``run`` carries its phase and start) or a
+    kind="intentions" batch of the earlier one-call path is pending
+    (``batch``); "failed" when the latest run ended without a list (a run's
+    failure, with its sentence as ``error``; a batch that gave up; an
+    output refused or cut off before any text, its cost row marked
+    refused, #368) and no artifact version postdates it; "kept" when the
+    latest run's list was not saved because the person saved their own
+    version while it was out (#412) and no version postdates that; else
+    "complete" when at least one intentions artifact version exists. A run
+    the admin cancelled changes nothing here."""
+    from backend.models import IntentionsRun, ProfileBatchJob, UserArtifact
+    from backend.utils import intentions_windows
     from backend.utils.intentions_versions import KEPT_USER_EDIT_REF
     from backend.utils.refusal_backoff import REFUSED_REF
     pending, ended = {}, {}
 
-    def run_ended(uid, when, state):
+    def run_ended(uid, when, state, error=None):
         # The latest run that ended without saving a version decides.
         if when is not None and (uid not in ended or ended[uid][0] < when):
-            ended[uid] = (when, state)
+            ended[uid] = (when, state, error)
 
+    runs = {}
+    for run in IntentionsRun.query.filter(IntentionsRun.state.in_(
+            ("running", "failed", "kept"))).order_by(IntentionsRun.id).all():
+        if run.state == "running":
+            runs[run.user_id] = intentions_windows.public_view(run)
+        else:
+            run_ended(run.user_id, run.finished_at, run.state,
+                      (run.details or {}).get("error"))
     for job in ProfileBatchJob.query.order_by(ProfileBatchJob.submitted_at).all():
         for item in job.items:
             if item.get("kind") != "intentions":
@@ -209,15 +221,22 @@ def _intentions_status_map():
     out = {uid: {"state": "complete", "versions": n,
                  "last_created_at": iso_utc(last)}
            for uid, n, last in rows}
-    for uid, (when, state) in ended.items():
+    for uid, (when, state, error) in ended.items():
         newer = last_artifact.get(uid)
         if newer is None or newer < when:
             entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
             entry["state"] = state
+            if error:
+                entry["error"] = error
     for uid, flight in pending.items():
         entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
         entry["state"] = "generating"
         entry["batch"] = flight   # so the row can show how long it's been in flight
+    for uid, view in runs.items():
+        entry = out.setdefault(uid, {"versions": 0, "last_created_at": None})
+        entry["state"] = "generating"
+        entry.pop("error", None)
+        entry["run"] = view
     return out
 
 
@@ -401,8 +420,13 @@ def toggle_user_status(user_id):
     (approval.held_as_spam, #713). Activate approves either by hand, and
     the spam mark stays."""
     from backend.utils.approval import (
-        approval_waived, approved_by_hand, counts_as_approved, is_blocked)
+        approval_waived, approved_by_hand, counts_as_approved, is_blocked,
+        never_approved)
     user = User.query.get_or_404(user_id)
+    # Never approved before this press: it never used Loore (with COHORT_V1
+    # and payments on it is offered the free period, not the alpha
+    # testers' month: subscriptions.convert_if_alpha).
+    was_waiting = never_approved(user)
     if user.approved and not counts_as_approved(user):
         approved_by_hand(user)
         user.approved_at = datetime.utcnow()
@@ -417,9 +441,10 @@ def toggle_user_status(user_id):
         user.approved_at = datetime.utcnow()
         approved_by_hand(user)
         # An "alpha" account let in after the alpha free month was given
-        # gets the same month (#438).
+        # gets the same month (#438), unless it was never approved
+        # (was_waiting) while free periods exist.
         from backend.utils.subscriptions import convert_if_alpha
-        convert_if_alpha(user)
+        convert_if_alpha(user, was_waiting=was_waiting)
     db.session.commit()
     body = {"message": "User status updated", "approved": user.approved}
     if approval_waived():
@@ -480,8 +505,9 @@ def _approve_with_prefill(user):
     if let_in(user, automatic=False):
         db.session.commit()
     elif user.approved and user.let_in_at is not None:
-        # Let in by the gate earlier: the admin's pre-fill is an approval.
-        approved_by_hand(user)
+        # Let in by the gate earlier: the admin's pre-fill is an approval
+        # (not an Activate: approved_by_hand_at stays as it was).
+        approved_by_hand(user, by_admin=False)
         db.session.commit()
 
 
@@ -522,9 +548,18 @@ def build_profile(user_id):
     refusal = _prefill_refusal_response(user)
     if refusal:
         return refusal
-    if user.profile_batch_pending:
-        return jsonify({"message": "A batch step is already in flight.", "queued": False}), 200
     force = bool((request.get_json(silent=True) or {}).get("force"))
+    body, status = queue_profile_build(user, force)
+    return jsonify(body), status
+
+
+def queue_profile_build(user, force=False):
+    """Build profile's work (the route above, also the letter screen's
+    "Update the profile", utils/letter_drafts): a from-scratch batch
+    build, or nothing while a batch step is in flight. The caller checked
+    prefill_refusal. Returns (body, status)."""
+    if user.profile_batch_pending:
+        return {"message": "A batch step is already in flight.", "queued": False}, 200
     user.profile_needs_full_regen = True
     user.profile_force_batch = True
     db.session.commit()
@@ -538,100 +573,75 @@ def build_profile(user_id):
         seed_profile_batch_for_user.delay(user.id, ignore_backoff=True)
     else:
         seed_profile_batch_for_user.delay(user.id)
-    return jsonify({"message": "Batch profile build queued.", "queued": True,
-                    "force": force}), 202
+    return {"message": "Batch profile build queued.", "queued": True,
+            "force": force}, 202
 
 
 @admin_bp.route("/users/<int:user_id>/infer_intentions", methods=["POST"])
 @login_required
 @admin_required
 def infer_intentions_route(user_id):
-    """Generate the intentions artifact from a pre-filled account's public
-    tweets (public fork of the tested intentions_detection prompt; whole
-    corpus, newest-kept shrink loop).
+    """Make the account's intentions list as the profile is made (A.167,
+    utils/intentions_windows): its writing, tweets and private entries,
+    read in windows by the model the profile's rule chooses, then one
+    merge on the account's own model with the person's own versions of
+    the list at their dates. Through the Batch API; the beat moves the
+    run on, and the Users tab's Profile column shows it.
 
-    JSON body (all optional):
-      mode: "batch" (default; ~50% cheaper, collected by the poller,
-            can take hours) | "sync" (one synchronous call at full price,
-            saved within minutes — for when the person is waiting).
-      cancel_pending: true — cancel this user's in-flight intentions
-            batch first (provider-side + job row), then start the run.
-      replace_version_id, replace_changed_at: the version_id and
-            changed_at the 409 below named, sent after the admin confirmed
-            replacing that version in the dialog.
-    Returns {"task_id", "mode", "cancelled"} — poll
-    /admin/prefill/status/<task_id>.
+    Nothing of the person's is replaced, so nothing is asked: their own
+    versions go into the merge, and a version they save while the merge
+    is out is kept (the run's list is then not saved).
 
-    The user's edit wins (#412): when the current intentions version was
-    written by the user or a conversation, the run is refused with a 409
-    (code "intentions_edited") naming the version, who made it and when it
-    last changed, never its text, unless the body names that version and
-    that change. The run then carries the version's id and stored state,
-    which the task checks again at start and at save. Checked before
-    cancel_pending, so a refused click cancels nothing."""
+    JSON body (optional): cancel_pending: true — cancel this user's run
+    under way (and any batch of the earlier one-call path) first.
+    Returns 202 {"run_id", "run", "cancelled", "errors"}; 400 with the
+    refusal's code for an account set to no AI or that declined the tweet
+    seed; 409 {"error", "code"} when the run can't start ("intentions_
+    running" while another is under way, with that run as ``run``, else
+    "intentions_refused")."""
     user = User.query.get_or_404(user_id)
     refusal = _prefill_refusal_response(user)
     if refusal:
         return refusal
     data = request.get_json(silent=True) or {}
-    mode = data.get("mode") or "batch"
-    if mode not in ("batch", "sync"):
-        return jsonify({"error": "mode must be 'batch' or 'sync'."}), 400
-    from backend.utils.intentions_versions import (
-        changed_at, confirmation, protected_version)
-    kept = protected_version(user.id)
-    confirmed = None
-    if kept is not None:
-        replace_id = data.get("replace_version_id")
-        if not (replace_id == kept.id and not isinstance(replace_id, bool)
-                and data.get("replace_changed_at") == iso_utc(changed_at(kept))):
-            return _intentions_edited_response(kept)
-        confirmed = confirmation(kept)
-    from backend.tasks.intentions import infer_intentions, cancel_pending_intentions
+    if (data.get("mode") or "batch") != "batch":
+        return jsonify({
+            "error": ("Intentions are read in windows through the Batch "
+                      "API; there is no synchronous run."),
+            "code": "intentions_no_sync"}), 400
+    from backend.tasks.intentions import cancel_pending_intentions
+    from backend.utils import intentions_windows
     cancelled = {"cancelled": 0, "errors": []}
     if data.get("cancel_pending"):
         cancelled = cancel_pending_intentions(user.id)
-    task = infer_intentions.delay(user.id, mode, confirmed)
-    return jsonify({"task_id": task.id, "mode": mode, **cancelled}), 202
-
-
-def _intentions_edited_response(version):
-    """The 409 the admin panel shows as the "Replace their intentions?"
-    dialog (#412): that the user's version exists, how it came about and
-    when it last changed. Metadata only: admins never read the user's
-    text."""
-    from backend.utils.intentions_versions import changed_at, changed_by
-    by = changed_by(version)
-    what = {
-        "user": "edited their intentions",
-        "revert": "restored an earlier version of their intentions",
-        "conversation": "had their intentions updated in a conversation",
-    }[by]
-    last = changed_at(version)
-    when = f" on {last:%Y-%m-%d}" if last else ""
-    return jsonify({
-        "error": (f"This user {what}{when}. Inferring would replace "
-                  "their version."),
-        "code": "intentions_edited",
-        "version_id": version.id,
-        "changed_by": by,
-        "changed_at": iso_utc(last),
-    }), 409
+    try:
+        run = intentions_windows.start_run(user)
+    except intentions_windows.Refused as e:
+        db.session.rollback()
+        body = {"error": str(e), "code": e.code, **cancelled}
+        if e.run is not None:
+            # The run already in flight (also one the letter screen
+            # started at the same moment).
+            body["run"] = intentions_windows.public_view(e.run)
+        return jsonify(body), 409
+    return jsonify({"run_id": run.id,
+                    "run": intentions_windows.public_view(run),
+                    **cancelled}), 202
 
 
 @admin_bp.route("/users/<int:user_id>/cancel_intentions", methods=["POST"])
 @login_required
 @admin_required
 def cancel_intentions_route(user_id):
-    """Cancel this user's in-flight intentions batch(es): provider-side
-    (best-effort — items already being processed may still bill) and the
-    persisted job row, so the poller never collects or resubmits it.
-    Returns {"cancelled": n, "errors": [..]}."""
+    """Cancel this user's intentions run under way (its batches cancelled
+    at the provider, best-effort: items already being processed may still
+    bill) and any batch of the earlier one-call path still pending, so
+    nothing of them is collected. Returns {"cancelled": n, "errors": [..]}."""
     User.query.get_or_404(user_id)
     from backend.tasks.intentions import cancel_pending_intentions
     result = cancel_pending_intentions(user_id)
     if not result["cancelled"]:
-        return jsonify({**result, "message": "No intentions batch is in flight."}), 200
+        return jsonify({**result, "message": "No intentions run is under way."}), 200
     return jsonify(result), 200
 
 
@@ -1038,6 +1048,12 @@ def update_user_plan(user_id):
     if plan not in User.ALLOWED_PLANS:
         return jsonify({"error": f"Invalid plan. Allowed: {sorted(User.ALLOWED_PLANS)}"}), 400
     user = User.query.get_or_404(user_id)
+    # The review level is set and removed only by `flask review-account`
+    # (utils/review_account).
+    if user.plan == User.TEST_PLAN:
+        return jsonify({"error": "This is a review account. Its level is "
+                                 "changed only with the flask "
+                                 "review-account command."}), 409
     # The usage block follows the ceiling the new plan gives, as after a
     # limit edit.
     from backend.utils.spend import set_user_plan
@@ -1102,66 +1118,90 @@ _UNRESOLVED_STATUS = {
 }
 
 
-@admin_bp.route("/whitelist", methods=["POST"])
-@login_required
-@admin_required
-def whitelist_user():
-    """Create an account for an X handle ahead of its owner's first login.
+class WhitelistRefused(Exception):
+    """whitelist_x_handle could not prepare an account: ``body`` and
+    ``status`` are the whitelist route's answer. ``holder``: the account
+    that already holds the handle's X id, when that was the reason."""
+
+    def __init__(self, body, status, holder=None):
+        super().__init__(body.get("error"))
+        self.body = body
+        self.status = status
+        self.holder = holder
+
+
+def whitelist_x_handle(handle, x_lookup=False, payer_id=None,
+                       existing_ok=False):
+    """Create an account for an X handle ahead of its owner's first login
+    (the whitelist route's work, also used by a first-letters invitation,
+    utils/cohort.prepare_invited_account). Returns (user, resolved);
+    raises WhitelistRefused. Commits the new account.
 
     The account carries the handle's numeric X id from creation, so the
     owner's X login finds it by id (X logins never match on handle — see
     auth.py). The id comes from ``resolve_x_id``: the Community Archive
-    (free, exact username match), or one paid X API user read when the
-    body sets ``x_lookup`` — which the admin panel only sends after the
-    admin confirmed the spend in a dialog, per whitelist. That read is
-    billed to the account it creates (the admin's ledger only when there
-    is no account to bill).
+    (free, exact username match), or one paid X API user read when
+    *x_lookup* is set — which the admin panel only sends after the admin
+    confirmed the spend in a dialog, per whitelist. That read is billed
+    to the account it creates (*payer_id*, the admin's ledger, only when
+    there is no account to bill).
     Created unapproved while payments are off: whitelisting starts the
     pre-fill workflow, not ends it — the account is pre-filled (and may be
     claimed by its owner meanwhile) before it is ready, and the admin
     approves it by hand once it is. While payments are on (#697),
     whitelisting counts as the approval: the account is ready at its
-    owner's first sign-in, at the trial step. Body: {"handle",
-    "x_lookup"?: bool}."""
+    owner's first sign-in, at the trial step.
+
+    *existing_ok* (an invitation): a handle whose username is not
+    available still has its X id resolved, so that an account that
+    already holds that id is reported (WhitelistRefused.holder) rather
+    than the username's error. The route keeps its order."""
     from backend.utils.x_identity import resolve_x_id, XIdUnresolved, log_user_read
-    data = request.get_json() or {}
-    handle = (data.get("handle") or "").strip().lstrip("@")
+    handle = (handle or "").strip().lstrip("@")
     if not handle:
-        return jsonify({"error": "Handle is required."}), 400
+        raise WhitelistRefused({"error": "Handle is required."}, 400)
 
     # Full username validation: format, length, reserved/protected names
     # (brand/founder/system), and case-insensitive uniqueness.
     error = validate_username(handle)
-    if error:
-        return jsonify({"error": error}), 400
+    if error and not existing_ok:
+        raise WhitelistRefused({"error": error}, 400)
 
     try:
         # The paid read, if any, goes on the ledger of the account it finds
         # the id for (like that account's pre-fills) — which does not exist
         # yet, so the charge is deferred and billed below.
-        resolved = resolve_x_id(handle, x_lookup=bool(data.get("x_lookup")),
+        resolved = resolve_x_id(handle, x_lookup=bool(x_lookup),
                                 defer_cost=True)
     except XIdUnresolved as e:
         if e.paid_reads:
-            log_user_read(current_user.id, handle)  # no account to bill
+            log_user_read(payer_id, handle)  # no account to bill
+        if error:
+            raise WhitelistRefused({"error": error}, 400)
         body = {"error": e.message, "reason": e.reason}
         if e.reason in ("not-in-archive", "archive-error"):
             # The admin panel offers the paid X lookup in a dialog at this
             # point, with the price; the spend is decided per whitelist.
             from backend.utils import x_api
             body["x_lookup_cost_usd"] = x_api.COST_PER_USER_READ
-        return jsonify(body), _UNRESOLVED_STATUS[e.reason]
+        raise WhitelistRefused(body, _UNRESOLVED_STATUS[e.reason])
 
     holder = User.query.filter_by(twitter_id=resolved.x_id).first()
     if holder:
         if resolved.paid_reads:
             log_user_read(holder.id, handle)  # the read found their id
-        return jsonify({
+        raise WhitelistRefused({
             "error": f"That X account already has a Loore account: @{holder.username}.",
             "user_id": holder.id,
-        }), 409
+        }, 409, holder=holder)
+    if error:
+        if resolved.paid_reads:
+            log_user_read(payer_id, handle)  # no account of ours to bill
+        raise WhitelistRefused({"error": error}, 400)
 
-    user = User(twitter_id=resolved.x_id, username=handle, approved=False)
+    from backend.utils.new_accounts import person_account
+    user = person_account(twitter_id=resolved.x_id, username=handle,
+                          approved=False)
     from backend.utils.approval import let_in
     # Payments on (#697): approved now, no welcome email.
     let_in(user, automatic=False)
@@ -1173,11 +1213,27 @@ def whitelist_user():
         # or the X id between the checks above and this insert.
         db.session.rollback()
         if resolved.paid_reads:
-            log_user_read(current_user.id, handle)  # no account of ours to bill
-        return jsonify({
-            "error": "That handle or X account was just added by another request."}), 409
+            log_user_read(payer_id, handle)  # no account of ours to bill
+        raise WhitelistRefused({
+            "error": "That handle or X account was just added by another request."}, 409)
     if resolved.paid_reads:
         log_user_read(user.id, handle)
+    return user, resolved
+
+
+@admin_bp.route("/whitelist", methods=["POST"])
+@login_required
+@admin_required
+def whitelist_user():
+    """Create an account for an X handle ahead of its owner's first login
+    (whitelist_x_handle). Body: {"handle", "x_lookup"?: bool}."""
+    data = request.get_json() or {}
+    try:
+        user, resolved = whitelist_x_handle(
+            data.get("handle"), x_lookup=data.get("x_lookup"),
+            payer_id=current_user.id)
+    except WhitelistRefused as e:
+        return jsonify(e.body), e.status
     return jsonify({
         "message": "User whitelisted successfully.",
         "source": resolved.source,
@@ -1220,15 +1276,17 @@ def activate_and_welcome(user_id):
     landing = _welcome_destination()
 
     # Approve the user
+    from backend.utils.approval import approved_by_hand, never_approved
+    was_waiting = never_approved(user)
     user.approved = True
     user.approved_at = datetime.utcnow()
     # By hand (#697): not let in by the gate, not waiting for Unblock.
-    from backend.utils.approval import approved_by_hand
     approved_by_hand(user)
     # An "alpha" account let in after the alpha free month was given gets
-    # the same month (#438).
+    # the same month (#438), unless it was never approved (was_waiting)
+    # while free periods exist: then the free period.
     from backend.utils.subscriptions import convert_if_alpha
-    convert_if_alpha(user)
+    convert_if_alpha(user, was_waiting=was_waiting)
     # The invited person gets the link's 30 days to come, whatever else
     # happens to sign-in links meanwhile: a pre-filled account nobody has
     # claimed is not deleted before then (#685). Never moves a Keep the
@@ -1287,13 +1345,23 @@ def prefill_from_community_archive(user_id):
     handle = (data.get("handle") or user.username or "").strip().lstrip("@")
     if not handle:
         return jsonify({"error": "Handle is required."}), 400
+    task = start_ca_prefill(
+        user, handle, include_replies=bool(data.get("include_replies", True)),
+        force_parquet=bool(data.get("force_parquet", False)))
+    return jsonify({"task_id": task.id, "handle": handle}), 202
+
+
+def start_ca_prefill(user, handle, include_replies=True, force_parquet=False):
+    """Pre-fill from CA's work (the route above, also the letter screen's
+    "Bring in the newest tweets", utils/letter_drafts): the approval a
+    pre-fill counts as, then the task. The caller checked
+    prefill_refusal. Returns the task's AsyncResult."""
     _approve_with_prefill(user)
     from backend.tasks.imports import prefill_community_archive
-    task = prefill_community_archive.delay(user.id, handle, {
-        "include_replies": bool(data.get("include_replies", True)),
-        "force_parquet": bool(data.get("force_parquet", False)),
+    return prefill_community_archive.delay(user.id, handle, {
+        "include_replies": include_replies,
+        "force_parquet": force_parquet,
     })
-    return jsonify({"task_id": task.id, "handle": handle}), 202
 
 
 @admin_bp.route("/prefill/check", methods=["GET"])

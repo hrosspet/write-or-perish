@@ -5,7 +5,6 @@ url to open only when it is an http(s) link.
 
 Fixtures from test_reference_log (in-memory sqlite, alice signed in).
 """
-import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +12,7 @@ from flask import g
 
 from backend.extensions import db as _db
 from backend.models import ExternalItem, Node
+from backend.tests.module_stubs import forget_module, stub_module
 from backend.tests.test_reference_log import (  # noqa: F401 (fixtures)
     _user, app, client,
 )
@@ -27,18 +27,12 @@ def _login_as(test_client, user):
 
 def _import(client, entries):
     # The route imports backend.tasks.external_sync at call time; that
-    # module imports the celery app, which the tests replace.
-    saved = sys.modules.get("backend.celery_app")
-    sys.modules["backend.celery_app"] = MagicMock()
-    sys.modules.pop("backend.tasks.external_sync", None)
-    try:
+    # module imports the celery app, which the tests replace. Both come
+    # back afterwards (module_stubs).
+    with pytest.MonkeyPatch.context() as mp:
+        stub_module(mp, "backend.celery_app", MagicMock())
+        forget_module(mp, "backend.tasks.external_sync")
         return client.post("/api/external/bookmarks/import", json=entries)
-    finally:
-        sys.modules.pop("backend.tasks.external_sync", None)
-        if saved is None:
-            sys.modules.pop("backend.celery_app", None)
-        else:
-            sys.modules["backend.celery_app"] = saved
 
 
 @pytest.mark.parametrize("url", [

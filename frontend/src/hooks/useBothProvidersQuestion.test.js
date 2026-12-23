@@ -4,6 +4,7 @@
 // without an answer holds it for the rest of the visit.
 import { renderHook, act } from '@testing-library/react';
 import { useBothProvidersQuestion, LATER_FLAG } from './useBothProvidersQuestion';
+import { takeChangelogMark } from '../utils/fromChangelog';
 import { setRecordingActive } from '../utils/recordingActivity';
 
 const ASK = {
@@ -60,6 +61,16 @@ test('a visit that starts on /welcome does not ask', () => {
   expect(result.current[0]).toBe(false);
 });
 
+test('a tab opened by a link in a changelog section does not ask', () => {
+  window.history.replaceState(null, '', '/vision?from=changelog');
+  takeChangelogMark();
+  const { result, rerender } = renderAt('/vision');
+  rerender({ u: ASK, p: '/', b: false });
+  expect(result.current[0]).toBe(false);
+  window.history.replaceState(null, '', '/');
+  takeChangelogMark();
+});
+
 test('a close without an answer holds it for the visit', () => {
   const { result } = renderAt('/');
   act(() => result.current[1](false));
@@ -90,4 +101,18 @@ test('leaving the page closes it without an answer', () => {
   rerender({ u: ASK, p: '/account', b: false });
   expect(result.current[0]).toBe(false);
   expect(window.sessionStorage.getItem(LATER_FLAG)).toBe('1');
+});
+
+test('not on the public pages shown without the app (terms, privacy, prices, the clipper\'s privacy page): the question waits for the next page', () => {
+  for (const page of ['/terms', '/privacy', '/pricing', '/pricing/', '/clipper-privacy']) {
+    window.sessionStorage.clear();
+    const { result, rerender, unmount } = renderAt(page);
+    expect(result.current[0]).toBe(false);
+    // Following the page's "Loore" link: the question opens there, not
+    // held as "later".
+    rerender({ u: ASK, p: '/', b: false });
+    expect(result.current[0]).toBe(true);
+    expect(window.sessionStorage.getItem(LATER_FLAG)).toBeNull();
+    unmount();
+  }
 });

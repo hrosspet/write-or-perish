@@ -165,6 +165,52 @@ def calculate_audio_cost_microdollars(model_id, duration_seconds):
     """
     pricing = current_app.config.get("AUDIO_PRICING", {}).get(model_id)
     if not pricing:
+        current_app.logger.warning(
+            "No per-minute price for %s: its cost is recorded as 0", model_id)
         return 0
     price_per_min = pricing["price_per_minute_usd"]
     return round(duration_seconds / 60 * price_per_min * 1_000_000)
+
+
+def realtime_usage_tokens(usage):
+    """The token counts of a Realtime response's ``usage`` (response.done):
+    {text_in, cached_text_in, audio_in, cached_audio_in, text_out,
+    audio_out}. Cached input is part of the input counts; reasoning
+    tokens are part of the text output (measured 2026-12-09: text +
+    audio output = output_tokens)."""
+    usage = usage or {}
+    inp = usage.get("input_token_details") or {}
+    out = usage.get("output_token_details") or {}
+    cached = inp.get("cached_tokens_details") or {}
+    text_in = int(inp.get("text_tokens") or 0)
+    audio_in = int(inp.get("audio_tokens") or 0)
+    if not inp and usage.get("input_tokens"):
+        text_in = int(usage["input_tokens"])
+    cached_text = int(cached.get("text_tokens") or 0)
+    cached_audio = int(cached.get("audio_tokens") or 0)
+    if not cached and inp.get("cached_tokens"):
+        cached_text = int(inp["cached_tokens"])
+    text_out = int(out.get("text_tokens") or 0)
+    audio_out = int(out.get("audio_tokens") or 0)
+    if not out and usage.get("output_tokens"):
+        text_out = int(usage["output_tokens"])
+    return {"text_in": text_in, "cached_text_in": min(cached_text, text_in),
+            "audio_in": audio_in, "cached_audio_in": min(cached_audio, audio_in),
+            "text_out": text_out, "audio_out": audio_out}
+
+
+def calculate_realtime_speech_cost_microdollars(model_id, usage):
+    """The cost of one Realtime speech response from the tokens it
+    reported (REALTIME_SPEECH_PRICING). Raises KeyError for a model with
+    no price row, so a reading is never recorded as free: the boot check
+    (validate_tts_settings) keeps that from happening with the setting."""
+    prices = current_app.config["REALTIME_SPEECH_PRICING"][model_id]
+    t = realtime_usage_tokens(usage)
+    usd = ((t["text_in"] - t["cached_text_in"]) * prices["text_input_per_mtok"]
+           + t["cached_text_in"] * prices["cached_text_input_per_mtok"]
+           + (t["audio_in"] - t["cached_audio_in"])
+           * prices["audio_input_per_mtok"]
+           + t["cached_audio_in"] * prices["cached_audio_input_per_mtok"]
+           + t["text_out"] * prices["text_output_per_mtok"]
+           + t["audio_out"] * prices["audio_output_per_mtok"]) / 1_000_000
+    return round(usd * 1_000_000)

@@ -3,9 +3,34 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { useUser } from "../contexts/UserContext";
 import { returnUrlFrom } from "../utils/destination";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
+import LegalLinks from "../legal/LegalLinks";
 import { pendingInvite } from "../utils/invite";
+import {
+  letterCodeOf, letterPath, rememberCohortCode, xSignInUrl,
+} from "../utils/cohort";
+import { LinkPreviews } from "./cohort/LinkPreviews";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL;
+
+export const LOGIN_TEXT = {
+  heading: "Sign in to Loore",
+  subtitle: "With X, or with a link sent to your email.",
+  // On the way back to a letter (/invitation/<code>): its private part
+  // opens only for the X account it was written for, and an email sign-in
+  // would make a second, empty account.
+  letterOnlyX: "Your letter is tied to your X account. Sign in with X to open it.",
+  // Under the X button (Peter, 2026-12-15): one line instead of the note,
+  // which opens in a card as the letter's notes do (LinkPreviews).
+  helpLine: "Trouble signing in?",
+  // #311: an X sign-in with an X account no Loore account knows makes a
+  // new one.
+  xNewAccountNote: "Sign in with X makes a new account unless your X is already connected to one. "
+    + "To add X to an email account, sign in with email, then use Connect X under Account.",
+};
+
+// The help line's card: a note in the letter's sense (words with a card
+// that lead nowhere), in the letter's card (LinkPreviews, .loore-link-preview).
+const HELP_NOTES = { signIn: { kind: "note", text: LOGIN_TEXT.xNewAccountNote } };
 
 const ERROR_MESSAGES = {
   invalid_or_expired: "This sign-in link is invalid or has expired. Please request a new one.",
@@ -21,7 +46,7 @@ const ERROR_MESSAGES = {
   x_wait: "Sign in with X was started many times from this network. Please wait a few minutes, then try again.",
 };
 
-const loginStyles = `
+export const loginStyles = `
   .loore-login {
     min-height: 100vh;
     display: flex;
@@ -79,8 +104,10 @@ const loginStyles = `
     width: 100%;
     text-align: center;
     box-shadow: 0 16px 60px rgba(0,0,0,0.3);
-    opacity: 0;
-    animation: loore-login-fade 1s cubic-bezier(0.22,1,0.36,1) 0.25s forwards;
+    /* Filled backwards only (hidden until it starts): once the fade ends
+       the card has no transform, which would otherwise hold the help
+       line's card (position: fixed) in this box instead of the window. */
+    animation: loore-login-fade 1s cubic-bezier(0.22,1,0.36,1) 0.25s backwards;
   }
 
   .loore-login-card h1 {
@@ -208,6 +235,24 @@ const loginStyles = `
     color: var(--text-muted);
   }
 
+  /* "Trouble signing in?": a button that looks like the letter's notes
+     (.loore-note: a dotted accent underline), in the note's place. */
+  .loore-login-help-line,
+  .loore-login-help-line:hover,
+  .loore-login-help-line:active {
+    background: none;
+    border: 0;
+    margin: 0;
+    padding: 4px 0;
+    font: inherit;
+    color: inherit;
+  }
+
+  /* The card is the letter's; the login card's centring stays out of it. */
+  .loore-login-card .loore-link-preview {
+    text-align: left;
+  }
+
   @keyframes loore-login-fade {
     from { opacity: 0; transform: translateY(16px); }
     to { opacity: 1; transform: translateY(0); }
@@ -219,6 +264,15 @@ const loginStyles = `
     }
   }
 `;
+
+const xNoteStyle = {
+  color: "var(--text-muted)",
+  fontSize: "0.78rem",
+  fontFamily: "var(--sans)",
+  fontWeight: 300,
+  lineHeight: 1.5,
+  margin: "0 0 4px",
+};
 
 function LoginPage() {
   const [searchParams] = useSearchParams();
@@ -232,6 +286,10 @@ function LoginPage() {
   // On the way to confirming a new sign-in email (#260): that address cannot
   // sign in yet, and typing it here is the natural mistake.
   const confirmingEmail = returnUrl.startsWith("/confirm-email");
+  // On the way back to a letter (a cancelled X sign-in from it, say): X
+  // only, as the letter's own button does it, so the letter accepts the
+  // invitation when the person is back.
+  const letterCode = letterCodeOf(returnUrl);
 
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [emailInput, setEmailInput] = useState("");
@@ -248,6 +306,11 @@ function LoginPage() {
   }, [user, loading, returnUrl, navigate]);
 
   const handleTwitterLogin = () => {
+    if (letterCode) {
+      rememberCohortCode(letterCode);
+      window.location.href = xSignInUrl(letterPath(letterCode), letterCode);
+      return;
+    }
     const nextParam = encodeURIComponent(returnUrl);
     // An invite code kept from /invite/<code> (#439) waits in the server
     // session through the round trip to X.
@@ -316,12 +379,16 @@ function LoginPage() {
         <div className="loore-login-wordmark">Loore</div>
 
         <div className="loore-login-card">
-          <h1>Welcome back</h1>
-          <p className="login-subtitle">
-            {confirmingEmail
-              ? "Sign in to the account you are changing: with X, or with its current email. The address you are confirming can't sign in yet."
-              : "Sign in to continue your lore"}
-          </p>
+          <h1>{LOGIN_TEXT.heading}</h1>
+          {/* On the way back to a letter there is no email way: the line
+              under the X button says why, and this one would offer it. */}
+          {!letterCode && (
+            <p className="login-subtitle">
+              {confirmingEmail
+                ? "Sign in to the account you are changing: with X, or with its current email. The address you are confirming can't sign in yet."
+                : LOGIN_TEXT.subtitle}
+            </p>
+          )}
 
           {errorCode && ERROR_MESSAGES[errorCode] && (
             <p style={{
@@ -347,23 +414,24 @@ function LoginPage() {
           </button>
 
           {/* #311: an X sign-in with an X account no Loore account knows
-              makes a new one. On the way to /confirm-email it makes none
-              (the subtitle covers that case). */}
-          {!confirmingEmail && (
-            <p style={{
-              color: "var(--text-muted)",
-              fontSize: "0.78rem",
-              fontFamily: "var(--sans)",
-              fontWeight: 300,
-              lineHeight: 1.5,
-              margin: "0 0 4px",
-            }}>
-              Sign in with X makes a new account unless your X is already connected to one.
-              To add X to an email account, sign in with email, then use Connect X under Account.
-            </p>
+              makes a new one; the note says so in the card the help line
+              opens (on hover, keyboard focus, a click or a tap). On the way
+              to /confirm-email it makes none (the subtitle covers that
+              case). On the way back to a letter, why X is the only way
+              instead. */}
+          {letterCode ? (
+            <p style={xNoteStyle}>{LOGIN_TEXT.letterOnlyX}</p>
+          ) : !confirmingEmail && (
+            <LinkPreviews scope=".loore-login-help" notes={HELP_NOTES}>
+              <p className="loore-login-help" style={xNoteStyle}>
+                <button type="button" className="loore-note loore-login-help-line" data-note="signIn">
+                  {LOGIN_TEXT.helpLine}
+                </button>
+              </p>
+            </LinkPreviews>
           )}
 
-          {!showEmailForm && !emailSent && (
+          {!letterCode && !showEmailForm && !emailSent && (
             <>
               <div className="loore-login-divider">
                 <div className="loore-login-divider-line" />
@@ -382,7 +450,7 @@ function LoginPage() {
             </>
           )}
 
-          {showEmailForm && !emailSent && (
+          {!letterCode && showEmailForm && !emailSent && (
             <form onSubmit={handleEmailSubmit} style={{ textAlign: "left", marginTop: "8px" }}>
               <label
                 htmlFor="email"
@@ -459,6 +527,11 @@ function LoginPage() {
             </div>
           )}
         </div>
+
+        <LegalLinks style={{
+          position: "relative", zIndex: 1, marginTop: "1.5rem",
+          opacity: 0, animation: "loore-login-fade 1s cubic-bezier(0.22,1,0.36,1) 0.4s forwards",
+        }} />
       </div>
     </>
   );

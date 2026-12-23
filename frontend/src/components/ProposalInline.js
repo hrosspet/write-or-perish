@@ -521,6 +521,10 @@ function sizeStyles(size) {
   };
 }
 
+// Shown on every issue card before "Create issue": the issue is filed in the
+// public repository with the person's Loore username as a label.
+export const ISSUE_PUBLIC_NOTICE = 'This issue will be public on GitHub and will show your Loore username. Check that the text has nothing private in it.';
+
 // A single "New Tasks" proposal row with a hover "+" that opens an inline
 // input to insert a sibling task right below it (Voice + Text modes share
 // this — both render through the same row path).
@@ -1028,9 +1032,14 @@ export default function ProposalInline({
                 {canAct && (
                 <div style={styles.issueButtonWrapper}>
                   {(!state || state === 'error') && (
-                    <button onClick={() => handleCreateIssue(idx)} style={styles.button}>
-                      {styles.roomy ? 'Create GitHub Issue' : 'Create issue'}
-                    </button>
+                    <>
+                      <p style={{ ...styles.statusText, color: 'var(--text-muted)', margin: '0 0 8px 0' }}>
+                        {ISSUE_PUBLIC_NOTICE}
+                      </p>
+                      <button onClick={() => handleCreateIssue(idx)} style={styles.button}>
+                        {styles.roomy ? 'Create GitHub Issue' : 'Create issue'}
+                      </button>
+                    </>
                   )}
                   {state === 'started' && (
                     <StatusTag style={{ ...styles.statusText, color: 'var(--text-muted)' }}>

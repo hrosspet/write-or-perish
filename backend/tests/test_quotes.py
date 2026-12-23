@@ -4,15 +4,11 @@ import sys
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-# Mock flask_login before any backend imports
-mock_flask_login = MagicMock()
-sys.modules['flask_login'] = mock_flask_login
-
-# Mock celery logger
-mock_celery = MagicMock()
-sys.modules['celery'] = mock_celery
-sys.modules['celery.utils'] = MagicMock()
-sys.modules['celery.utils.log'] = MagicMock()
+# A stand-in for celery's logger only where celery is not loaded (as in
+# the other test files): a loaded module is never replaced.
+sys.modules.setdefault('celery', MagicMock())
+sys.modules.setdefault('celery.utils', MagicMock())
+sys.modules.setdefault('celery.utils.log', MagicMock())
 
 # Mock backend.models so the import of quotes.py doesn't pull in
 # SQLAlchemy models, but keep it as a module-level variable only —
@@ -182,7 +178,8 @@ class TestResolveQuotes:
     def test_cycle_detection(self, mock_get_quote_data):
         """Test that circular references are detected and handled."""
         # Node 10 quotes Node 20, Node 20 quotes Node 10 (cycle)
-        def mock_data(ids, user_id, as_ai=False, corpus=False):
+        def mock_data(ids, user_id, as_ai=False, corpus=False,
+                      for_model=False):
             data = {
                 10: {"id": 10, "content": "A quotes {quote:20}", "username": "alice", "user_id": 1},
                 20: {"id": 20, "content": "B quotes {quote:10}", "username": "bob", "user_id": 2},
@@ -526,7 +523,8 @@ class TestIntegration:
     @patch('backend.utils.quotes.get_quote_data')
     def test_depth_3_chain(self, mock_get_quote_data):
         """Test a chain of 3 nested quotes (A -> B -> C -> D)."""
-        def mock_data(ids, user_id, as_ai=False, corpus=False):
+        def mock_data(ids, user_id, as_ai=False, corpus=False,
+                      for_model=False):
             data = {
                 1: {"id": 1, "content": "A quotes {quote:2}", "username": "a", "user_id": 1},
                 2: {"id": 2, "content": "B quotes {quote:3}", "username": "b", "user_id": 1},
@@ -551,7 +549,8 @@ class TestIntegration:
     @patch('backend.utils.quotes.get_quote_data')
     def test_depth_4_chain(self, mock_get_quote_data):
         """Test that depth 4 resolves the full chain."""
-        def mock_data(ids, user_id, as_ai=False, corpus=False):
+        def mock_data(ids, user_id, as_ai=False, corpus=False,
+                      for_model=False):
             data = {
                 1: {"id": 1, "content": "A quotes {quote:2}", "username": "a", "user_id": 1},
                 2: {"id": 2, "content": "B quotes {quote:3}", "username": "b", "user_id": 1},
@@ -638,7 +637,8 @@ class TestAiUsageFiltering:
     @patch('backend.utils.quotes.get_quote_data')
     def test_resolve_quotes_blocks_nested_ai_usage_none(self, mock_get_quote_data):
         """Test that nested quotes with ai_usage='none' are also blocked."""
-        def mock_data(ids, user_id, as_ai=False, corpus=False):
+        def mock_data(ids, user_id, as_ai=False, corpus=False,
+                      for_model=False):
             data = {
                 10: {
                     "id": 10, "content": "A quotes {quote:20}",

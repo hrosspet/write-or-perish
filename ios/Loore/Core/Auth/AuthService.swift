@@ -12,7 +12,10 @@ struct AuthFailure: LocalizedError, Equatable {
 ///
 /// Auth is cookie-only: the Flask `session` and `remember_token` cookies live in
 /// the API client's in-memory jar while the app runs and in the Keychain
-/// (`CookieVault`) between launches. No cookie is written to disk.
+/// (`CookieVault`) between launches. No cookie is written to disk. From a
+/// sign-out until the next sign-in begins, no sign-in cookie is taken
+/// (`acceptsSignIn`); a sign-in attempt's cookies are stored only when it
+/// succeeds.
 @MainActor
 final class AuthService {
     let api: APIClient
@@ -44,8 +47,59 @@ final class AuthService {
         }
     }
 
+    /// False from a sign-out until the next sign-in begins. Meanwhile an answer
+    /// to a request made before the sign-out cannot sign the app in again: the
+    /// jar refuses its sign-in cookies (`AppCookieJar.refusesSignInCookies`),
+    /// and nothing reaches the Keychain copy, so the next launch is signed out.
+    private(set) var acceptsSignIn = true {
+        didSet { api.cookieStorage.refusesSignInCookies = !acceptsSignIn }
+    }
+
+    /// True while a sign-in attempt is on its way: its cookies stay in the jar
+    /// and reach the Keychain only when it succeeds, so a failed or cancelled
+    /// attempt leaves nothing behind, and a record in the Keychain stays as it was.
+    private var attempting = false
+
+    /// Counts sign-in attempts: a failure undoes only its own attempt, never
+    /// one begun while it waited for its answer.
+    private var attempt = 0
+
     func captureCookies() {
+        guard acceptsSignIn, !attempting else { return }
         vault.capture(from: api.backendCookies())
+    }
+
+    /// A sign-in begins: its cookies are taken, and stored once it succeeds.
+    /// A pasted link and Sign in with X start from an empty jar (`fresh`), so
+    /// nothing left from before goes with them; the invite choice keeps the
+    /// held sign-in the link's answer set. Returns the attempt.
+    @discardableResult
+    private func beginSignIn(fresh: Bool) -> Int {
+        if fresh {
+            for cookie in api.cookieStorage.cookies ?? [] { api.cookieStorage.deleteCookie(cookie) }
+        }
+        acceptsSignIn = true
+        attempting = true
+        attempt += 1
+        return attempt
+    }
+
+    /// The attempt succeeded: its cookies are stored now.
+    private func signInSucceeded() {
+        attempting = false
+        captureCookies()
+    }
+
+    /// The attempt failed or was cancelled: back to signed out, without any
+    /// sign-in cookie it collected. Nothing was stored during the attempt.
+    private func signInFailed(_ failed: Int) {
+        guard failed == attempt else { return }
+        attempting = false
+        acceptsSignIn = false
+        for cookie in api.cookieStorage.cookies ?? []
+        where AppCookieJar.isSignInCookie(cookie, host: api.cookieStorage.host) {
+            api.cookieStorage.deleteCookie(cookie)
+        }
     }
 
     /// Puts the stored cookies back into the jar. Returns false when there is no
@@ -62,6 +116,8 @@ final class AuthService {
     #if DEBUG
     /// Debug `-LooreSessionCookie`: a Flask `session` cookie signed in the backend container.
     func injectSessionCookie(_ value: String) {
+        acceptsSignIn = true
+        attempting = false
         let stored = StoredCookie(name: "session", value: value, domain: environment.host,
                                   isSecure: environment.usesHTTPS)
         if let cookie = stored.makeCookie(sessionOnly: true) {
@@ -95,6 +151,20 @@ final class AuthService {
         guard let token = MagicLink.extractToken(from: pasted) else {
             throw AuthFailure(message: "That doesn't look like a sign-in link. Copy the whole link from the email and paste it here.")
         }
+        let started = beginSignIn(fresh: true)
+        do {
+            return try await verify(pasted: pasted, token: token)
+        } catch let mismatch as InviteMismatch {
+            // The held sign-in rides in the session cookie this answer set:
+            // kept in the jar for the choice, not stored.
+            throw mismatch
+        } catch {
+            signInFailed(started)
+            throw error
+        }
+    }
+
+    private func verify(pasted: String, token: String) async throws -> String? {
         var request = APIRequest(.get, APIPath.magicLinkVerify, query: [URLQueryItem(name: "token", value: token)])
         request.accept = "text/html,application/json;q=0.9,*/*;q=0.8"
 
@@ -115,11 +185,11 @@ final class AuthService {
         let location = response.value(forHTTPHeaderField: "Location")
         switch MagicLink.outcome(status: response.statusCode, location: location) {
         case .success:
-            captureCookies()
             guard hasAuthCookies else {
                 log.error("magic-link verify succeeded but no auth cookie was stored")
                 throw AuthFailure(message: "Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
             }
+            signInSucceeded()
             return MagicLink.landingPath(location: location)
         case .failure(let code):
             var message = MagicLink.message(for: code)
@@ -150,25 +220,33 @@ final class AuthService {
     /// made then, with no inviter). Returns the landing path, as `verifyMagicLink`.
     @discardableResult
     func continueWithoutInvite() async throws -> String? {
-        let answer: InviteChoiceAnswer
+        let started = beginSignIn(fresh: false)
         do {
-            answer = try await api.post(APIPath.inviteChoiceContinue, json: .object([:]))
-        } catch let error as APIError {
-            if error.isOffline {
-                throw AuthFailure(message: "Couldn't reach Loore. Check your connection and try again.")
+            let answer: InviteChoiceAnswer
+            do {
+                answer = try await api.post(APIPath.inviteChoiceContinue, json: .object([:]))
+            } catch let error as APIError {
+                if error.isOffline {
+                    throw AuthFailure(message: "Couldn't reach Loore. Check your connection and try again.")
+                }
+                throw AuthFailure(message: error.userMessage(fallback: "This sign-in has expired. Please sign in again."))
             }
-            throw AuthFailure(message: error.userMessage(fallback: "This sign-in has expired. Please sign in again."))
+            guard hasAuthCookies else {
+                throw AuthFailure(message: "Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
+            }
+            signInSucceeded()
+            return MagicLink.landingPath(location: answer.redirect)
+        } catch {
+            signInFailed(started)
+            throw error
         }
-        captureCookies()
-        guard hasAuthCookies else {
-            throw AuthFailure(message: "Loore accepted the link but the sign-in cookie didn't arrive. Please try again.")
-        }
-        return MagicLink.landingPath(location: answer.redirect)
     }
 
     /// Sign in differently: the held sign-in is forgotten; nothing was made.
     func cancelInviteChoice() async {
+        let started = attempt
         let _: EmptyResponse? = try? await api.post(APIPath.inviteChoiceCancel, json: .object([:]))
+        signInFailed(started)
     }
 
     private func adoptSetCookieHeaders(from response: HTTPURLResponse) {
@@ -184,12 +262,25 @@ final class AuthService {
     // MARK: Sign in with X (web view)
 
     /// Copies the auth cookies a `WKWebView` login collected into the app's jar.
-    func adoptWebLoginCookies(_ cookies: [HTTPCookie]) throws {
+    /// The web view kept its own cookies until now, so a cancelled or failed X
+    /// sign-in left nothing in the app.
+    ///
+    /// A sign-in always sets the remember cookie (`login_user(user,
+    /// remember=True)`); the `session` cookie is there either way, since it
+    /// carries the OAuth state. So a login that ends on a page of the app
+    /// without the remember cookie signed nobody in (the server could not read
+    /// the X account and sent the browser to `/`), and is said here. Only the
+    /// restore question (`landing` `/account-restore`) comes with the session alone.
+    func adoptWebLoginCookies(_ cookies: [HTTPCookie], landing: URL? = nil) throws {
         let auth = CookieVault.authCookies(from: cookies, host: environment.host)
-        guard !auth.isEmpty else {
+        let signedIn = auth.contains { $0.name == "remember_token" }
+        let restoreQuestion = AccountDeletion.isRestoreLanding(landing?.absoluteString)
+        guard signedIn || (restoreQuestion && !auth.isEmpty) else {
             throw AuthFailure(message: "Sign in with X did not finish. Please try again.")
         }
+        beginSignIn(fresh: true)
         for cookie in auth { api.cookieStorage.setCookie(cookie) }
+        attempting = false
         vault.capture(from: auth)
     }
 
@@ -207,8 +298,11 @@ final class AuthService {
         await clearLocalSession()
     }
 
-    /// Forgets every credential and cached response on this device.
+    /// Forgets every credential and cached response on this device. Until the
+    /// next sign-in begins, no sign-in cookie is taken (`acceptsSignIn`).
     func clearLocalSession() async {
+        acceptsSignIn = false
+        attempting = false
         vault.clear()
         for cookie in api.cookieStorage.cookies ?? [] {
             api.cookieStorage.deleteCookie(cookie)
@@ -218,5 +312,8 @@ final class AuthService {
         URLCache.shared.removeAllCachedResponses()
         let dataStore = WKWebsiteDataStore.default()
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        // The web sheets' in-memory store (Sign in with X, Connect X, the
+        // signed-in pages): nothing of this account or its X login stays in it.
+        await WebSheetStore.empty()
     }
 }

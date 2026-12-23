@@ -1,14 +1,8 @@
 """Tests for privacy utilities."""
 
 import pytest
-import sys
 from unittest.mock import MagicMock, patch
 
-# Mock flask_login before any backend imports
-mock_flask_login = MagicMock()
-sys.modules['flask_login'] = mock_flask_login
-
-# Now we can safely import from backend
 from backend.utils.privacy import (
     PrivacyLevel,
     AIUsage,

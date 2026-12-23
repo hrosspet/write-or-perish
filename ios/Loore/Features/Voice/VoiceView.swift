@@ -124,10 +124,20 @@ struct VoiceView: View {
         }
     }
 
+    /// The question over the record button: "What's on your mind?", or, opened
+    /// under the node that holds an uninvited person's first question (the web's
+    /// `questionAt`), that question.
+    static func prompt(question: FirstQuestion?, threadId: Int?) -> String {
+        if let question, let node = question.nodeId, node == threadId, !question.text.isEmpty {
+            return question.text
+        }
+        return "What's on your mind?"
+    }
+
     private var recordingPhase: some View {
         let recording = voice.phase == .recording
         return VStack(spacing: 0) {
-            Text("What's on your mind?")
+            Text(Self.prompt(question: app.user?.freePeriod?.question, threadId: route.parentId))
                 .font(LooreFont.serif(19.2, .light, italic: true, relativeTo: .title2))
                 .foregroundStyle(LooreColor.textMuted)
                 .padding(.bottom, 40)
@@ -307,12 +317,16 @@ struct VoiceView: View {
     @ViewBuilder private var gleanButton: some View {
         if voice.showsGleanButton {
             let enabled = voice.canGlean && online
+            // It gleans the user's chosen source (NEWS_GLEAN_V1), named on the
+            // button when they have more than one, as on the web's Voice page.
+            let caps = app.capabilities
             Button(action: gleanPressed) {
                 HStack(spacing: 8) {
                     if voice.isGleaning {
                         ProgressView().controlSize(.small).tint(LooreColor.accent)
                     }
-                    Text(voice.isGleaning ? "Gleaning" : "Glean")
+                    Text(voice.isGleaning ? "Gleaning" : GleanSources.label(sources: caps.gleanSources,
+                                                                            key: caps.gleanSource))
                 }
                 .font(LooreFont.sans(15.2, .regular))
                 .foregroundStyle(LooreColor.accent)
@@ -327,7 +341,8 @@ struct VoiceView: View {
             .opacity(enabled ? 1 : 0.5)
             .padding(.top, 22)
             .accessibilityHint(voice.gleanAnchor != nil || voice.isGleaning
-                               ? "Find today's tweets worth your time, from what you have said so far"
+                               ? GleanSources.voiceHints[caps.gleanSource ?? GleanSources.people]
+                                   ?? GleanSources.voiceHints[GleanSources.people] ?? ""
                                : voice.lastEntryHasNoText ? "Glean needs a transcribed message. This one has no text."
                                : "Glean waits for Loore's reply to your last message")
             .accessibilityIdentifier("voice.glean")
@@ -430,9 +445,11 @@ struct VoiceView: View {
         }
     }
 
+    /// The conversation's place on its thread page (`textModeNodeId`: the reply
+    /// being written or heard, the last reply, the thread), else a fresh Text mode.
     private var textModeButton: some View {
         Button {
-            if let id = voice.lastReplyNodeId {
+            if let id = voice.textModeNodeId {
                 NodePrefetch.shared.openThread(id, app: app)  // opens once the node is in
             } else {
                 app.open(.textMode())

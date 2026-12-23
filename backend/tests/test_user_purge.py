@@ -127,7 +127,7 @@ def stubs(monkeypatch, tmp_path):
     monkeypatch.setattr(up, "_running_tasks",
                         lambda ids: [t for t in ids if t in s.running])
 
-    def cancel(provider_key, batch_id, key_type="chat"):
+    def cancel(provider_key, batch_id, key_type="chat", **_kw):
         s.cancelled.append(batch_id)
         return None
     monkeypatch.setattr(up, "_cancel_provider_batch", cancel)
@@ -187,6 +187,7 @@ def world(app, stubs):
     w.alice = _add(User(username="alice", email="alice@example.com",
                         twitter_id="1001", approved=True, plan="alpha",
                         prefilled_handle="alicebirds",
+                        own_tweets_read={"x_id": "1001", "through": "9"},
                         profile_batch_pending=True, profile_force_batch=True,
                         profile_generation_task_id="t-profile",
                         default_privacy_level="public", craft_mode=True))
@@ -544,6 +545,7 @@ def test_all_of_alices_data_is_gone(world, stubs):
             user.default_privacy_level, user.craft_mode) == (
         "alice", "alice@example.com", "1001", "alpha", "public", True)
     assert user.prefilled_handle is None
+    assert user.own_tweets_read is None
     assert not user.profile_batch_pending and not user.profile_force_batch
     assert user.profile_generation_task_id is None
     # Credentials and UI state stay for account deletion (#269).

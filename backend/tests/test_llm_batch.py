@@ -580,6 +580,31 @@ def test_collect_openai_succeeded_without_output_file_stays_pending(
 # (2026-09-18) The feed poll fails the node only on BatchItemFailed; any
 # other error is polled again.
 
+def test_an_anthropic_batch_loore_cancelled_is_a_warning(monkeypatch,
+                                                         caplog):
+    """A batch Loore asked to cancel ends with items that never ran:
+    expected, so a warning; any other such batch stays an error."""
+    import logging
+    client = MagicMock()
+    client.messages.batches.retrieve.return_value = SimpleNamespace(
+        processing_status="ended", request_counts="counts",
+        created_at=None, ended_at=None)
+    client.messages.batches.results.return_value = [SimpleNamespace(
+        custom_id="c-1", result=SimpleNamespace(type="canceled", error=None))]
+    _install_fake_sdks(monkeypatch, anthropic_client=client)
+
+    with caplog.at_level(logging.WARNING):
+        batch_check_and_collect({"anthropic": "b-ant"}, KEYS,
+                                cancelled={"b-ant"})
+    ended = [r for r in caplog.records if "b-ant ended" in r.getMessage()]
+    assert ended and {r.levelno for r in ended} == {logging.WARNING}
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        batch_check_and_collect({"anthropic": "b-ant"}, KEYS)
+    assert {r.levelno for r in caplog.records
+            if "b-ant ended" in r.getMessage()} == {logging.ERROR}
+
+
 def test_collect_one_anthropic_errored_item_is_a_verdict(monkeypatch):
     client = MagicMock()
     client.messages.batches.retrieve.return_value = SimpleNamespace(

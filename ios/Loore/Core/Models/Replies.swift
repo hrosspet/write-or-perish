@@ -136,12 +136,14 @@ struct GleanStartResponse: Decodable, Equatable, Sendable {
 }
 
 /// A glean (#435) as the clients send it: `POST /api/read/from-node/<id>` with
-/// `{}` (the server's default: the glean model set for the user's provider) or
-/// `{"model": "<id>"}` from the picker beside the Glean button.
+/// `{}` (the server's default) or, after a pick in the picker beside the Glean
+/// button, `{"model": "<id>", "model_picked": true}`. The flag tells the server the
+/// person chose it: for an account that keeps to one provider, a model of the other
+/// provider runs only then (second review of PR 960).
 enum GleanRequest {
     static func body(model: String?) -> JSONValue {
         guard let model, !model.isEmpty else { return .object([:]) }
-        return .object(["model": .string(model)])
+        return .object(["model": .string(model), "model_picked": .bool(true)])
     }
 }
 
@@ -265,11 +267,17 @@ struct TranscriptionStatus: Decodable, Sendable {
     var progress: Int
     var error: String?
     var content: String?
+    /// An uploaded entry's automatic reply (#342), once the transcript exists;
+    /// the owner's only.
+    var llmNodeId: Int?
+    /// Why that reply was skipped, in the server's words (the owner's only).
+    var warnings: [String]
 
     enum CodingKeys: String, CodingKey {
-        case status, progress, error, content
+        case status, progress, error, content, warnings
         case nodeId = "node_id"
         case tipId = "tip_id"
+        case llmNodeId = "llm_node_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -280,6 +288,8 @@ struct TranscriptionStatus: Decodable, Sendable {
         progress = c.tolerant(.progress, default: 0)
         error = c.tolerant(.error)
         content = c.tolerant(.content)
+        llmNodeId = c.tolerant(.llmNodeId)
+        warnings = c.tolerant(.warnings, default: [])
     }
 }
 

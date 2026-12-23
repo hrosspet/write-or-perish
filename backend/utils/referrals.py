@@ -299,16 +299,31 @@ def _month_used(user_id, month):
 def may_invite(user, config=None):
     """An account let in (a trial included; a lapsed one too) may make
     invites; one not let in yet, being deleted, or never let in may
-    not."""
+    not, nor one on the Beta's waiting list (A.225): it is not in the
+    Beta itself."""
+    from backend.utils.alpha_waiting_list import on_waiting_list
     from backend.utils.subscriptions import access_state
     if user is None or not user.approved or user.deleted_at is not None:
         return False
-    return access_state(user, _config(config)) != "none"
+    cfg = _config(config)
+    if on_waiting_list(user, cfg):
+        return False
+    return access_state(user, cfg) != "none"
 
 
 def invite_url(invite, config=None):
     frontend = (_config(config).get("FRONTEND_URL") or "").rstrip("/")
     return f"{frontend}/invite/{invite.code}"
+
+
+def friend_waits(config=None):
+    """A friend who signs up through an invite joins the waiting list:
+    payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+    2026-12-14). The invite changes nothing about how an account is let
+    in (above), so the Account page says so while this holds."""
+    from backend.utils.free_period import periods_without_letter, signup_enabled
+    cfg = _config(config)
+    return bool(periods_without_letter(cfg) and not signup_enabled(cfg))
 
 
 def invite_state(user, now=None, config=None):
@@ -320,7 +335,9 @@ def invite_state(user, now=None, config=None):
     current = open_invite(user.id)
     cents, currency = referral_credit(config)
     state = {"invite": None, "can_invite": False, "next_invite_on": None,
-             "credit": {"cents": cents, "currency": currency}}
+             "credit": {"cents": cents, "currency": currency},
+             # A friend who signs up joins the waiting list for now.
+             "friend_waits": friend_waits(config)}
     if current is not None:
         state["invite"] = {
             "url": invite_url(current, config), "kind": current.kind,

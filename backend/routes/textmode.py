@@ -5,6 +5,7 @@ from backend.models import Node
 from backend.extensions import db
 from backend.utils.serialization import serialize_node_status
 from backend.utils.timefmt import iso_utc
+from backend.utils.cohort import by_loore_fields
 from backend.utils.tool_meta import tool_calls_meta_for
 from backend.utils.placeholders import UserExportValidationError
 from backend.utils.thread_size import ThreadTooLong, reply_skipped_fields
@@ -53,6 +54,8 @@ def _serialize_message(node, viewer_id):
         "content": node.get_content(),
         "created_at": iso_utc(node.created_at),
         "llm_model": node.llm_model,
+        # A message Loore prepared: labelled Loore's (utils/cohort).
+        **by_loore_fields(node),
         "llm_task_status": node.llm_task_status,
     }
     if is_llm and node.tool_calls_meta_stored:

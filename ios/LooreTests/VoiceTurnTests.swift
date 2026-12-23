@@ -76,8 +76,10 @@ final class FakeVoiceBackend: VoiceBackend {
     }
 
     var gleanResult: Result<GleanStartResponse, Error> = .success(GleanStartResponse(llmNodeId: 900))
-    func startGlean(nodeId: Int) async throws -> GleanStartResponse {
-        log.append("glean \(nodeId)")
+    func startGlean(nodeId: Int, source: String?) async throws -> GleanStartResponse {
+        // "glean <node>" for the tweets (People, or no source); the source after it otherwise.
+        log.append(source.map { $0 == GleanSources.people ? "glean \(nodeId)" : "glean \(nodeId) \($0)" }
+                   ?? "glean \(nodeId)")
         return try gleanResult.get()
     }
 
@@ -324,7 +326,9 @@ final class FakeAudio: VoiceAudio {
     }
     func playInterruptionAlert() { events.append("sound.interruption") }
     func playLongRecordingWarning() { events.append("sound.59") }
-    func refreshNowPlaying() {}
+    /// How often the lock screen was told something changed.
+    var nowPlayingRefreshes = 0
+    func refreshNowPlaying() { nowPlayingRefreshes += 1 }
     func voiceConversationEnded() { events.append("conversation.ended") }
     func announcementQueued(nodeId: Int, url: String) { events.append("announcement \(nodeId) \(url)") }
 }
@@ -801,6 +805,141 @@ final class VoiceTurnTests: XCTestCase {
         turn.tearDown()
         XCTAssertNil(turn.threadParentId)
         XCTAssertNil(turn.lastReplyNodeId)
+        XCTAssertNil(turn.textModeNodeId, "the next Voice screen's Text Mode starts afresh")
+    }
+
+    // MARK: Text Mode (2026-12-15)
+
+    // The owner's report: a Voice turn, the reply heard, Text Mode at once, and
+    // a fresh Text mode screen instead of the reply. A reply spoken while it is
+    // written (#367) plays before its text is done, and Text Mode waited for the
+    // finished text (`lastReplyNodeId`).
+
+    /// A new conversation's first reply, spoken while it is written: the server
+    /// has named it, its text is still coming.
+    private func streamFirstReply() async throws {
+        turn.startNewConversation(parentId: nil)
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "processing", tts: "processing", streaming: true)]
+        await recordAndStop()
+        await wait("attached") { backend.streams[101] != nil }
+    }
+
+    func testTextModeWhileTheReplyIsWrittenOpensIt() async throws {
+        try await streamFirstReply()
+        XCTAssertEqual(turn.phase, .processing)
+        XCTAssertNil(turn.lastReplyNodeId, "its text is still being written")
+        XCTAssertEqual(turn.textModeNodeId, 101, "the reply's page, not a fresh Text mode")
+    }
+
+    func testTextModeWhileTheReplyIsSpokenOpensIt() async throws {
+        try await streamFirstReply()
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}"#)
+        await wait("playing") { turn.state == .playing }
+        XCTAssertEqual(turn.phase, .playback)
+        XCTAssertNil(turn.lastReplyNodeId, "heard before its text is done")
+        XCTAssertEqual(turn.textModeNodeId, 101)
+    }
+
+    func testTextModeOnceTheReplyIsWrittenAndHeardOpensIt() async throws {
+        try await streamFirstReply()
+        backend.push(101, "chunk_ready", #"{"chunk_index":0,"audio_url":"/media/s0.mp3","duration":3}"#)
+        await wait("playing") { turn.state == .playing }
+        backend.llmStatuses[101] = [try llm(101, "completed", tts: "processing", streaming: true, content: "Short.")]
+        await wait("written") { turn.lastReplyNodeId == 101 }
+        XCTAssertEqual(turn.textModeNodeId, 101, "written, still spoken")
+        backend.push(101, "all_complete", #"{"continuation_node_id":null}"#)
+        await wait("all audio in") { !audio.fakeQueue.generatingTTS }
+        turn.queueFinished()
+        XCTAssertEqual(turn.state, .done)
+        XCTAssertEqual(turn.textModeNodeId, 101, "heard to its end")
+    }
+
+    func testTextModeInAThreadOpensItBeforeTheFirstReply() async throws {
+        // Voice from a thread's page (`?parent=50`).
+        var route = VoiceRouteParameters(parentId: 50, resumeLLMId: nil)
+        route.applyOnce(to: turn)
+        XCTAssertEqual(turn.textModeNodeId, 50, "nothing recorded yet: the thread the screen opened on")
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "processing", tts: "processing", streaming: true)]
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 50, "while recording")
+        turn.stop()
+        await wait("attached") { backend.streams[101] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 101, "the reply being written")
+    }
+
+    func testTextModeInALaterTurnOpensThatTurnsReply() async throws {
+        turn.startNewConversation(parentId: nil)
+        try await runToDone()
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 103, user: 102)]
+        backend.llmStatuses[103] = [try llm(103, "processing", tts: "processing", streaming: true)]
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 101, "the new message is not saved yet: the last reply")
+        turn.stop()
+        await wait("attached 103") { backend.streams[103] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 103, "this turn's reply, not the last one")
+    }
+
+    func testTextModeOnAResumedReplyOpensIt() async throws {
+        // `/voice?resume=300&parent=9`: a reply still being written when Voice opened.
+        backend.llmStatuses[300] = [try llm(300, "processing", tts: "processing", streaming: true)]
+        var route = VoiceRouteParameters(parentId: 9, resumeLLMId: 300)
+        route.applyOnce(to: turn)
+        await wait("attached") { backend.streams[300] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 300)
+    }
+
+    func testTextModeWithNothingSavedYetIsAFreshTextMode() async throws {
+        turn.startNewConversation(parentId: nil)
+        XCTAssertNil(turn.textModeNodeId)
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertNil(turn.textModeNodeId, "the recording is not a message yet")
+    }
+
+    // Review of PR 931: a failed reply stayed named, and Record did not clear it,
+    // so Text Mode opened the failed reply during the next turn.
+    func testAFailedReplyIsNeverWhatTextModeOpensAlsoAfterRecord() async throws {
+        turn.startNewConversation(parentId: nil)
+        try await runToDone()
+        XCTAssertEqual(turn.textModeNodeId, 101)
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-2", draftId: 8, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 103, user: 102)]
+        backend.llmStatuses[103] = [try llm(103, "failed", tts: nil, error: "boom")]
+        turn.continueConversation()
+        await wait("recording") { turn.state == .recording }
+        turn.stop()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertEqual(notices.toasts, ["boom"])
+        XCTAssertEqual(turn.textModeNodeId, 101, "the last finished reply, not the failed one")
+
+        // Record again, then Text Mode while recording and while the next reply is named.
+        backend.startResult = .success(StreamingInitResponse(sessionId: "sid-3", draftId: 9, sseURL: nil))
+        backend.statuses = [try status("completed", llm: 105, user: 104)]
+        backend.llmStatuses[105] = [try llm(105, "processing", tts: "processing", streaming: true)]
+        turn.start()
+        await wait("recording again") { turn.state == .recording }
+        XCTAssertEqual(turn.textModeNodeId, 101, "while recording after the failure")
+        turn.stop()
+        await wait("attached 105") { backend.streams[105] != nil }
+        XCTAssertEqual(turn.textModeNodeId, 105, "the next reply once it is named")
+    }
+
+    func testAFailedFirstReplyLeavesAFreshTextModeAlsoAfterRecord() async throws {
+        turn.startNewConversation(parentId: nil)
+        backend.statuses = [try status("completed", llm: 101, user: 100)]
+        backend.llmStatuses[101] = [try llm(101, "failed", tts: nil, error: "boom")]
+        await recordAndStop()
+        await wait("failed") { turn.state == .idle }
+        XCTAssertNil(turn.textModeNodeId, "no finished reply and no thread: a fresh Text mode")
+        turn.start()
+        await wait("recording") { turn.state == .recording }
+        XCTAssertNil(turn.textModeNodeId)
     }
 
     // Device test: after a cancel, the lock screen offered the previous reply and played it.
@@ -870,7 +1009,7 @@ final class VoiceTurnTests: XCTestCase {
         await wait("idle") { turn.state == .idle }
         XCTAssertTrue(recorder.calls.isEmpty)
         XCTAssertEqual(notices.capped, 1)
-        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly usage limit") == true)
+        XCTAssertTrue(notices.toasts.first?.hasPrefix("You've reached your monthly limit on AI use") == true)
     }
 
     // AI usage `none` (server code ai_usage_none): the screen explains, nothing records.
@@ -1975,6 +2114,62 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertFalse(backend.log.contains { $0.contains("entry=") })
     }
 
+    // Glean's switch on the iPhone's Account screen (Peter, 2026-12-04): a Glean
+    // conversation follows it without a new conversation or a restart.
+
+    func testGleanTurnedOffTakesTheButtonAwayAtOnceAndOnBringsItBack() async {
+        var gleans = true
+        turn.userGleans = { gleans }
+        gleanSession(parentId: 7)
+        XCTAssertTrue(turn.showsGleanButton)
+        XCTAssertEqual(turn.lockScreenGlean, .ready)
+
+        gleans = false
+        let refreshes = audio.nowPlayingRefreshes
+        turn.gleanSettingChanged()
+        XCTAssertEqual(audio.nowPlayingRefreshes, refreshes + 1, "the lock screen is told at once")
+        XCTAssertFalse(turn.showsGleanButton)
+        XCTAssertFalse(turn.canGlean)
+        XCTAssertNil(turn.lockScreenGlean, "no Glean button on the lock screen")
+        let started = await turn.glean()
+        XCTAssertFalse(started, "a stale lock-screen tap gleans nothing")
+        XCTAssertFalse(backend.log.contains { $0.hasPrefix("glean") })
+
+        gleans = true
+        turn.gleanSettingChanged()
+        XCTAssertTrue(turn.canGlean)
+        XCTAssertEqual(turn.lockScreenGlean, .ready)
+    }
+
+    func testAReflectConversationIgnoresTheSwitch() {
+        gleanSession(parentId: 7, glean: false)
+        let refreshes = audio.nowPlayingRefreshes
+        turn.gleanSettingChanged()
+        XCTAssertEqual(audio.nowPlayingRefreshes, refreshes, "nothing Glean on its lock screen to change")
+        XCTAssertFalse(turn.showsGleanButton)
+    }
+
+    func testAGleanAlreadyRunningKeepsItsGleaningWhenGleanIsTurnedOff() async throws {
+        var gleans = true
+        turn.userGleans = { gleans }
+        gleanSession(parentId: 7)
+        backend.llmStatuses[900] = [try llm(900, "processing", tts: nil)]
+        let started = await turn.glean()
+        XCTAssertTrue(started)
+        gleans = false
+        XCTAssertTrue(turn.isGleaning)
+        XCTAssertTrue(turn.showsGleanButton, "its \"Gleaning\" stays until the gleaning is in")
+        XCTAssertFalse(turn.canGlean)
+    }
+
+    func testWithGleanTurnedOffANewThreadIsNotMarked() async throws {
+        turn.userGleans = { false }
+        gleanSession()
+        try await runToDone()
+        XCTAssertFalse(turn.showsGleanButton)
+        XCTAssertFalse(backend.log.contains { $0.contains("entry=") }, "\(backend.log)")
+    }
+
     func testGleanShowsAfterTheFirstRecordingAndWaitsForTheReply() async throws {
         gleanSession()
         XCTAssertFalse(turn.showsGleanButton, "no Glean before the first recording")
@@ -2085,6 +2280,80 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertTrue(turn.canGlean)
         XCTAssertFalse(turn.gleaningDone)
         XCTAssertFalse(audio.events.contains("sound.error"), "a refusal, not a failure")
+    }
+
+    // Glean's sources (NEWS_GLEAN_V1): the Voice screen gleans the user's chosen
+    // source, as the web's Voice page; without one it is the tweets' route.
+    func testAGleanReadsTheUsersChosenSource() async throws {
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "world_risks" }
+        backend.llmStatuses[900] = [try llm(900, "completed", tts: nil, content: "Picks.")]
+        _ = await turn.glean()
+        XCTAssertTrue(backend.log.contains("glean 7 world_risks"), "\(backend.log)")
+    }
+
+    func testWithoutASourceTheGleanIsTheTweets() async throws {
+        gleanSession(parentId: 7)
+        backend.llmStatuses[900] = [try llm(900, "completed", tts: nil, content: "Picks.")]
+        _ = await turn.glean()
+        XCTAssertTrue(backend.log.contains("glean 7"), "\(backend.log)")
+    }
+
+    // A news or World risks glean with nothing (more) to read: refused before any
+    // model call. Shown and the Voice screen stays, as on the web; not said aloud
+    // (the web says nothing either).
+    func testANewsGleanWithNothingNewIsShownAndTheScreenStays() async throws {
+        for code in ["news_glean_empty", "news_glean_done", "world_risks_empty", "world_risks_done"] {
+            gleanSession(parentId: 7)
+            turn.gleanSource = { "news" }
+            var opened: [Int] = []
+            turn.onGleaningReady = { opened.append($0) }
+            let text = "You've gleaned through all of today's news. New articles come in every 30 minutes."
+            backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, error: text, errorCode: code)]
+            _ = await turn.glean()
+            await wait("shown") { !notices.toasts.isEmpty }
+            XCTAssertEqual(notices.toasts, [text], code)
+            XCTAssertTrue(opened.isEmpty, "no gleaning to open (\(code))")
+            XCTAssertFalse(turn.isGleaning)
+            XCTAssertEqual(turn.gleanAnchor, 7, "Glean stays under the same message")
+            XCTAssertTrue(turn.canGlean)
+            XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak: ") }, "nothing said aloud")
+            XCTAssertFalse(audio.events.contains("sound.error"), "a refusal, not a failure")
+            XCTAssertTrue(notices.notified.isEmpty, "the app is open: the toast is seen")
+            notices.toasts = []
+        }
+    }
+
+    // Review of #823: from the lock screen the toast is not seen, so the refusal
+    // also comes as a notification with the server's sentence, as every other
+    // lock-screen Glean that does not come through does.
+    func testANewsGleanWithNothingNewFromTheLockScreenNotifies() async throws {
+        turn.appIsActive = { false }
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "news" }
+        var opened: [Int] = []
+        turn.onGleaningReady = { opened.append($0) }
+        let text = "There are no news articles from the last day yet. The collector fetches the feeds every 30 minutes."
+        backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, error: text, errorCode: "news_glean_empty")]
+        _ = await turn.glean()
+        await wait("notified") { !notices.notified.isEmpty }
+        XCTAssertEqual(notices.notified, [.gleanNothingNew])
+        XCTAssertEqual(notices.notifiedBodies, [text])
+        XCTAssertEqual(LocalNotice.gleanNothingNew.title, "Nothing new to glean")
+        XCTAssertEqual(notices.toasts, [text], "the toast too, for when the app is opened")
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertFalse(turn.isGleaning)
+        XCTAssertTrue(turn.canGlean)
+        XCTAssertFalse(audio.events.contains { $0.hasPrefix("speak: ") })
+    }
+
+    func testANewsRefusalWithoutWordsSaysThereIsNothingNew() async throws {
+        gleanSession(parentId: 7)
+        turn.gleanSource = { "news" }
+        backend.llmStatuses[900] = [try llm(900, "failed", tts: nil, errorCode: "news_glean_empty")]
+        _ = await turn.glean()
+        await wait("shown") { !notices.toasts.isEmpty }
+        XCTAssertEqual(notices.toasts, [GleanSources.nothingNewText])
     }
 
     // Review of #493: a Glean from the lock screen, Loore opened much later. The

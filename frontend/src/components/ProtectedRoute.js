@@ -21,9 +21,9 @@ function ProtectedRoute({ children }) {
     return <Navigate to={signInPath(here(location))} replace />;
   }
 
-  // If authenticated but not approved, redirect to alpha-thank-you
+  // If authenticated but not approved, redirect to beta-thank-you
   if (!user.approved) {
-    return <Navigate to="/alpha-thank-you" replace />;
+    return <Navigate to="/beta-thank-you" replace />;
   }
 
   // User is authenticated and approved, render children

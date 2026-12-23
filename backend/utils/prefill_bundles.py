@@ -116,11 +116,13 @@ def parse_time(value):
 # ── Configuration ─────────────────────────────────────────────────────────
 
 def configured_storage(config=None):
-    """The storage PREFILL_BUNDLE_LOCATION names, or None when unset."""
+    """The storage PREFILL_BUNDLE_LOCATION names, or None when unset. A
+    bucket is read with PREFILL_BUNDLE_KEY_B64 when it is set."""
     if config is None:
         from flask import current_app
         config = current_app.config
-    return storage_for(config.get("PREFILL_BUNDLE_LOCATION") or "")
+    return storage_for(config.get("PREFILL_BUNDLE_LOCATION") or "",
+                       key_b64=config.get("PREFILL_BUNDLE_KEY_B64"))
 
 
 def bundles_enabled(config=None):

@@ -2,7 +2,7 @@ import React from 'react';
 import { useUser } from '../contexts/UserContext';
 import CircleAudiencePicker from './CircleAudiencePicker';
 import { joinNames } from '../utils/circles';
-import { TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
+import { ACCOUNT_AI_OFF_TEXT, TRAIN_REFUSED_MESSAGE } from '../utils/aiUsage';
 
 /**
  * PrivacySelector component for selecting privacy level and AI usage permissions.
@@ -59,6 +59,10 @@ const PrivacySelector = ({
   // The entry has an original recording (the Circles panel says its
   // readers can play it).
   hasRecording = false,
+  // The account's Default AI usage is None: Chat and Train are not offered
+  // (an entry already marked so keeps and shows its mark, and nothing is
+  // sent while the account stays at None).
+  accountAiOff = false,
 }) => {
   // No provider in some tests and embeds: then Circles is off.
   const user = useUser()?.user;
@@ -227,8 +231,9 @@ const PrivacySelector = ({
           style={selectStyle}
         >
           <option value="private">🔒 Private · Only I can see this</option>
-          {/* Not selectable until Circles is on for the account; an entry
-              already saved with it keeps showing it. */}
+          {/* Not selectable until Circles is on for the account, as on the
+              Account page: /textmode/start refuses it. An entry already
+              saved with it keeps showing it. */}
           <option value="circles" disabled>👥 Circles · Shared with specific groups (coming soon)</option>
           <option value="public">🌐 Public · Anyone can see this</option>
         </select>
@@ -259,8 +264,10 @@ const PrivacySelector = ({
           style={selectStyle}
         >
           <option value="none">🚫 None · No AI access</option>
-          <option value="chat">💬 Chat · AI can use for responses</option>
-          {!trainRefused && (
+          {(!accountAiOff || aiUsage === 'chat') && (
+            <option value="chat">💬 Chat · AI can use for responses</option>
+          )}
+          {!trainRefused && (!accountAiOff || aiUsage === 'train') && (
             <option value="train">🧠 Train · AI can use for training</option>
           )}
         </select>
@@ -271,6 +278,9 @@ const PrivacySelector = ({
         </div>
         {trainRefused && (
           <div style={descStyle}>{TRAIN_REFUSED_MESSAGE}</div>
+        )}
+        {accountAiOff && (
+          <div style={descStyle}>{ACCOUNT_AI_OFF_TEXT}</div>
         )}
       </div>
     </div>

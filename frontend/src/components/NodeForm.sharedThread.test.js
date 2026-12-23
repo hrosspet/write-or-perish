@@ -81,8 +81,8 @@ test('a private entry keeps the stored Auto-generate', async () => {
 });
 
 test('a public entry shows Auto-generate off, disabled, and asks for no reply', async () => {
-  localStorage.setItem('loore_last_privacy_level', 'public');
   const { ref } = renderForm();
+  fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
   const button = autoGenerateButton();
   expect(button).toBeDisabled();
   expect(button).toHaveAttribute('aria-pressed', 'false');

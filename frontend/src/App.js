@@ -8,28 +8,38 @@ import SpendCapBanner from "./components/SpendCapBanner";
 import SubscriptionBanner from "./components/SubscriptionBanner";
 import DataDeletionBanner from "./components/DataDeletionBanner";
 import TermsModal from "./components/TermsModal";
+import ClipperPrivacyPage from "./pages/ClipperPrivacyPage";
+import { CLIPPER_PRIVACY_PATH } from "./utils/clipperConnect";
+import PricingPage from "./pages/PricingPage";
+import { PRICING_PATH } from "./utils/pricing";
 import SubscribePage from "./pages/SubscribePage";
 import InvitePage from "./pages/InvitePage";
 import InviteMismatchPage from "./pages/InviteMismatchPage";
+import SwitchAccountPage from "./pages/SwitchAccountPage";
+import ReviewSignInPage from "./pages/ReviewSignInPage";
 import { notLetIn } from "./utils/subscription";
 import AdminPanel from "./components/AdminPanel";
 import NodeDetailWrapper from "./components/NodeDetailWrapper";
+import EndedReflectionRoute from "./components/EndedReflectionRoute";
 import NodeOpeningSpinner from "./components/NodeOpeningSpinner";
 import useNodePrefetch from "./hooks/useNodePrefetch";
 import LoginPage from "./components/LoginPage";
 import ProtectedRoute from "./components/ProtectedRoute";
-import PendingDestination, { useRememberArrival } from "./components/PendingDestination";
+import PendingDestination, { ForgetArrivalHere, useRememberArrival } from "./components/PendingDestination";
 import VisionPage from "./pages/VisionPage";
 import WhyLoorePage from "./pages/WhyLoorePage";
 import HowToPage from "./pages/HowToPage";
+import LegalPage, { LEGAL_PATHS } from "./pages/LegalPage";
 import AlphaThankYouPage from "./pages/AlphaThankYouPage";
 import WelcomePage from "./pages/WelcomePage";
+import FirstReflectionPage from "./pages/FirstReflectionPage";
 import HomePage from "./pages/HomePage";
 import VoicePage from "./pages/VoicePage";
 import WritePage from "./pages/WritePage";
 import ProfilePage from "./pages/ProfilePage";
 import TodoPage from "./pages/TodoPage";
 import ImportPage from "./pages/ImportPage";
+import ClipperConnectPage from "./pages/ClipperConnectPage";
 import ReferencesPage from "./pages/ReferencesPage";
 import ReferenceDetailPage from "./pages/ReferenceDetailPage";
 import AccountPage from "./pages/AccountPage";
@@ -47,7 +57,15 @@ import ProfileGenerationWatcher from "./components/ProfileGenerationWatcher";
 import UpdatesModal from "./components/UpdatesModal";
 import CirclesPage from "./pages/CirclesPage";
 import SharedWithYouPage from "./pages/SharedWithYouPage";
+import InvitationPage from "./pages/InvitationPage";
+import CohortProfileBanner from "./components/cohort/CohortProfileBanner";
+import FreePeriodDialog from "./components/FreePeriodDialog";
+import FreePeriodAccount from "./components/FreePeriodAccount";
+import FreePeriodNotice from "./components/FreePeriodNotice";
+import useFreePeriodGate from "./hooks/useFreePeriodGate";
+import { freePeriodEnded } from "./utils/freePeriod";
 import BothProvidersDialog from "./components/BothProvidersDialog";
+import { AppDialogProvider } from "./contexts/AppDialogContext";
 import PromptsPage from "./pages/PromptsPage";
 import PromptDetailPage from "./pages/PromptDetailPage";
 import SearchModal from "./components/SearchModal";
@@ -103,7 +121,7 @@ function NodeRoute() {
 // app keeps from it, instead of an error. A sign-in's destination is
 // dropped there (#704).
 function WaitingScreen() {
-  return <Navigate to="/alpha-thank-you" replace />;
+  return <Navigate to="/beta-thank-you" replace />;
 }
 
 // Legacy /dashboard/<username> links (old public dashboard, now deleted)
@@ -129,13 +147,37 @@ function AtRoute() {
   return <PublicSharePage usernameOverride={username} />;
 }
 
+// Pages the Terms dialog stays off (#440): the legal pages, and the
+// signed-out pages of an account deletion (#269).
+export const TERMS_DIALOG_EXEMPT_PATHS = [
+  ...LEGAL_PATHS, "/confirm-account-deletion", "/account-deleted", "/account-restore",
+];
+
+// The Vision page too, inside the app's frame: anybody can read it signed
+// out, and an announcement read before the Terms links to it (2026-12-22).
+// The next page brings the dialog. Not for an account without
+// a subscription, which gets the subscribe page at this address. (The
+// prices, linked there as well, are shown before any dialog.)
+const TERMS_DIALOG_EXEMPT_IN_APP = [...TERMS_DIALOG_EXEMPT_PATHS, "/vision"];
+
 function RootRoute() {
   const { user, loading } = useUser();
   if (loading) return null;
   if (!user) return <Navigate to="/landing" replace />;
-  if (!user.approved) return <Navigate to="/alpha-thank-you" replace />;
+  if (!user.approved) return <Navigate to="/beta-thank-you" replace />;
   return <HomePage />;
 }
+
+// Where the terms dialog stands while the changelog is asked for before
+// it (A.226): its dimmed backdrop, without the dialog, over everything.
+const BEFORE_TERMS_COVER = {
+  position: "fixed",
+  top: 0, left: 0, right: 0, bottom: 0,
+  backgroundColor: "rgba(0, 0, 0, 0.7)",
+  backdropFilter: "blur(8px)",
+  WebkitBackdropFilter: "blur(8px)",
+  zIndex: 10000,
+};
 
 function App() {
   const [showNewEntry, setShowNewEntry] = useState(false);
@@ -144,8 +186,16 @@ function App() {
   // the modal opens so ⌘K searches whatever the page in front of you lists.
   const [searchScope, setSearchScope] = useState('archive');
   const nodeFormRef = useRef(null);
-  const [showTerms, setShowTerms] = useState(false);
-  const { user, setUser, markHasOwnEntries } = useUser();
+  const { user, setUser, markHasOwnEntries, reloadUser } = useUser();
+  // The terms dialog: for an account whose terms are not accepted or out
+  // of date. Not for an account the admin blocked (payments on, #697): it
+  // can use nothing the terms are for. Read from the user as it is now,
+  // not set by an effect after it changes: the letter's reflection cards
+  // agree to the terms and then open the thread or Voice at once, and
+  // the dialog must not show there for a moment (the first-visit stories,
+  // 2026-12-14). A letter's page and the public terms, privacy, pricing
+  // and clipper privacy pages show no dialog (below).
+  const showTerms = !!(user && !user.terms_up_to_date && !user.account_blocked);
   const navigate = useNavigate();
   // The page this load arrived on, kept for a new account's steps (#704).
   useRememberArrival();
@@ -165,38 +215,46 @@ function App() {
   // Payments on (#438): an account that never had a subscription sees
   // only the subscribe page; nothing else of the app loads for it.
   const noSubscription = notLetIn(user);
-  const [updates, clearUpdates] = useSessionUpdates(
-    noSubscription ? null : user, pathname);
+  // First letters (#849): a person whose free period has not started has
+  // their letter and their first reflection; any other page shows the
+  // dialog that starts the period instead (useFreePeriodGate).
+  const freePeriod = useFreePeriodGate(user, setUser, showTerms);
+  const quiet = noSubscription || freePeriod.notStarted;
+  const [updates, clearUpdates, waitingBeforeTerms] = useSessionUpdates(
+    quiet ? null : user, pathname);
+  // Before the terms (A.226; Peter, 2026-12-21): unread changelog sections
+  // first, in place of the terms dialog, which follows however they are
+  // closed. Until the ask for them answers, a plain cover stands there
+  // instead of either dialog. Either way nothing of the app can be used.
+  const changelogBeforeTerms = showTerms && !!(updates && updates.beforeTerms);
+  const termsWait = showTerms && (changelogBeforeTerms || !!waitingBeforeTerms);
+  const termsStayOff = TERMS_DIALOG_EXEMPT_IN_APP.includes(pathname);
   // The both-providers question (#599) on opening Loore: never over
   // another dialog, a recording, or a Voice or Text session.
   const [askProviders, closeAskProviders] = useBothProvidersQuestion(
-    noSubscription ? null : user, pathname,
+    quiet ? null : user, pathname,
     showTerms || !!updates || showNewEntry || showSearch || !!openingNode);
 
-  // When the user info is loaded, check if they have accepted the terms.
-  useEffect(() => {
-    if (user) {
-      // Show terms modal if not accepted or if terms version is outdated.
-      // Not for an account the admin blocked (payments on, #697): it can
-      // use nothing the terms are for.
-      if (!user.terms_up_to_date && !user.account_blocked) {
-        setShowTerms(true);
-      } else {
-        setShowTerms(false);
-      }
-    }
-  }, [user]);
+  // One of the dialogs above is open: a page's dialog that opens by itself
+  // (Home's empty-account notice) waits until none is (AppDialogContext).
+  const appDialogOpen = !!(showTerms || updates || askProviders || freePeriod.open
+    || showNewEntry || showSearch || openingNode);
 
   const openSearch = (scope) => {
     setSearchScope(scope);
     setShowSearch(true);
   };
 
-  // Cmd+K / Ctrl+K to open search
+  // Cmd+K / Ctrl+K to open search, on every system (utils/searchShortcut
+  // names the one the viewer presses). With Caps Lock on, the key arrives
+  // as "K"; Shift+K stays free. Not before the terms are accepted: the
+  // Vision page shows no dialog over it that would stop the search.
   useEffect(() => {
     const handleSearchShortcut = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey
+          && typeof e.key === 'string' && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (showTerms) return;
         setSearchScope(window.location.pathname.startsWith('/references')
           ? 'external' : 'archive');
         setShowSearch((prev) => !prev);
@@ -204,16 +262,81 @@ function App() {
     };
     window.addEventListener('keydown', handleSearchShortcut);
     return () => window.removeEventListener('keydown', handleSearchShortcut);
-  }, []);
+  }, [showTerms]);
+
+  // A letter's page (first letters, /invitation/<code>): a public page of
+  // its own, without the navigation bar or anything of the app around it,
+  // for everyone (signed out, not let in yet, or let in).
+  if (pathname.startsWith('/invitation/')) {
+    return (
+      <>
+        <ForgetArrivalHere />
+        <Routes>
+          <Route path="/invitation/:code" element={<InvitationPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </>
+    );
+  }
+
+  // A public page shown before anything of the app, under the app's
+  // navigation bar as the about pages are (Peter, 2026-12-22). The
+  // providers and the bar stand where the app's own frame has them, so
+  // what is playing goes on when the page opens from the menu. A person
+  // the subscribe page stands for has no bar there, nor here.
+  const publicPage = (page) => (noSubscription ? page(false) : (
+    <AudioProvider>
+      <AppDialogProvider value={false}>
+      <div>
+        <NavBar />
+        {page(true)}
+      </div>
+      </AppDialogProvider>
+    </AudioProvider>
+  ));
+
+  // The Terms and the Privacy Policy (#440): public pages for everyone,
+  // with no acceptance dialog over them (the dialog's links open them in a
+  // new tab, to be read before agreeing).
+  if (LEGAL_PATHS.includes(pathname)) {
+    return publicPage((underNavBar) => (
+      <LegalPage kind={pathname === '/privacy' ? 'privacy' : 'terms'} underNavBar={underNavBar} />
+    ));
+  }
+
+  // The Loore Clipper's privacy page (its Chrome Web Store listing links
+  // here): public as the terms are, in their frame.
+  if (pathname === CLIPPER_PRIVACY_PATH || pathname === `${CLIPPER_PRIVACY_PATH}/`) {
+    return <ClipperPrivacyPage />;
+  }
+
+  // The prices: a public page for everyone, as the terms are (the free
+  // period's dialog opens it in a new tab). While the Beta's rules are off
+  // (payments off, and no free periods before the payment provider is
+  // live) the server has no prices, and the page goes where an unknown
+  // address goes.
+  // As on a letter's page, an arrival here is forgotten here, so the next
+  // page load is not sent back to the prices.
+  if (pathname === PRICING_PATH || pathname === `${PRICING_PATH}/`) {
+    return publicPage((underNavBar) => (
+      <>
+        <ForgetArrivalHere />
+        <PricingPage underNavBar={underNavBar} />
+      </>
+    ));
+  }
 
   if (noSubscription) {
     return (
       <>
-        {showTerms && (
+        {showTerms && !TERMS_DIALOG_EXEMPT_PATHS.includes(pathname) && (
           <TermsModal
             onAccepted={() => {
               setUser({ ...user, terms_up_to_date: true });
-              setShowTerms(false);
+              // The server offers an account without a letter its free
+              // period only once the terms are accepted: read the user
+              // again, so the dialog comes instead of this page.
+              reloadUser();
             }}
           />
         )}
@@ -223,6 +346,15 @@ function App() {
           <Route path="/account-restore" element={<AccountRestorePage />} />
           {/* Connect X found the account prepared for this person (#714). */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* A sign-in link opened while signed in to another account (A.153). */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
+          {/* First letters (#849): after the free period ended, the first
+              reflection's thread stays readable ("You can read your letter
+              and your first reflection either way"); any other node
+              shows the subscribe page. */}
+          {freePeriodEnded(user) && (
+            <Route path="/node/:id" element={<EndedReflectionRoute />} />
+          )}
           <Route path="*" element={<SubscribePage />} />
         </Routes>
       </>
@@ -231,12 +363,21 @@ function App() {
 
   return (
     <AudioProvider>
+      <AppDialogProvider value={appDialogOpen}>
       <div>
-        <NavBar onNewEntryClick={() => setShowNewEntry(true)} />
+        <NavBar />
         <SpendCapBanner />
         <SubscriptionBanner />
         <div style={{ paddingTop: "60px" }}>
         <DataDeletionBanner />
+        {/* First letters: the prepared profile, asked about once. */}
+        <CohortProfileBanner />
+        {/* The free period ends soon (#849). */}
+        <FreePeriodNotice />
+        {/* Write new entry, from the Log's plus. Without craft mode
+            (Peter, 2026-12-11) the form leaves out privacy, AI usage,
+            Agentic Reply and Auto-generate; it still sends the values
+            those controls would show, prefilled as with craft mode. */}
         {showNewEntry && (
           <NodeFormModal
             title="Write New Entry"
@@ -245,6 +386,7 @@ function App() {
               ref: nodeFormRef,
               parentId: null,
               allowAgenticPrompt: true,
+              hidePowerFeatures: !(user && user.craft_mode),
               onSuccess: (data) => {
                 setShowNewEntry(false);
                 markHasOwnEntries();
@@ -263,15 +405,28 @@ function App() {
         <SearchModal scope={searchScope} onClose={() => setShowSearch(false)} onOpenNode={openThread} />
       )}
 
-      {/* Render the Terms Modal if the user hasn't accepted the terms yet */}
-      {showTerms && (
+      {/* Before the terms: the changelog, or the cover while it is asked
+          for (A.226). Not over the pages the Terms dialog leaves alone. */}
+      {changelogBeforeTerms && !termsStayOff && (
+        <UpdatesModal data={updates} onClose={clearUpdates} overTerms />
+      )}
+      {termsWait && !changelogBeforeTerms && !termsStayOff && (
+        <div data-testid="before-terms-cover" style={BEFORE_TERMS_COVER} />
+      )}
+
+      {/* Render the Terms Modal if the user hasn't accepted the terms yet.
+          Not over the pages of an account deletion started from the dialog
+          (#440), so a person who doesn't accept can confirm it from the
+          emailed link (/terms and /privacy are rendered above). */}
+      {showTerms && !termsWait && !termsStayOff && (
         <TermsModal
           onAccepted={() => {
             setUser({ ...user, terms_up_to_date: true });
-            setShowTerms(false);
-            // If user is not approved, redirect to alpha-thank-you page
+            // What the server offers once the terms are accepted.
+            reloadUser();
+            // If user is not approved, redirect to beta-thank-you page
             if (!user.approved) {
-              navigate('/alpha-thank-you');
+              navigate('/beta-thank-you');
             }
           }}
         />
@@ -285,22 +440,42 @@ function App() {
         <BothProvidersDialog onClose={closeAskProviders} />
       )}
 
+        {freePeriod.open && <FreePeriodDialog {...freePeriod.dialogProps} />}
         <ProfileGenerationWatcher />
         <PendingDestination />
-        <Routes>
+        {freePeriod.redirectTo ? (
+          // An uninvited person whose free period runs: the question first,
+          // until they answer or skip it (Peter, 2026-12-11).
+          <Navigate to={freePeriod.redirectTo} replace />
+        ) : freePeriod.hideRoutes ? (
+          // Outside the letter and the first reflection before the free
+          // period starts: the dialog alone, over the app's frame.
+          <div style={{ minHeight: '60vh' }} />
+        ) : (
+        <Routes key={freePeriod.routesKey}>
           <Route path="/" element={<RootRoute />} />
           <Route path="/landing" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
+          {/* A store's reviewer signs in to the review account (linked
+              from nowhere; shown only while the server's switch is on). */}
+          <Route path="/review-sign-in" element={<ReviewSignInPage />} />
           {/* An invite link (#439): keeps the code for the sign-in. */}
           <Route path="/invite/:code" element={<InvitePage />} />
           {/* A sign-in as someone the invite was not made for (#439). */}
           <Route path="/invite-mismatch" element={<InviteMismatchPage />} />
+          {/* A sign-in link opened while signed in to another account
+              (A.153): asks before switching. Not ProtectedRoute: a
+              waitlisted account is asked too. */}
+          <Route path="/switch-account" element={<SwitchAccountPage />} />
           {/* Public about pages */}
           <Route path="/vision" element={<VisionPage />} />
           <Route path="/why-loore" element={<WhyLoorePage />} />
           <Route path="/how-to" element={<HowToPage />} />
           {/* Alpha thank you - public (for unapproved users) */}
-          <Route path="/alpha-thank-you" element={<AlphaThankYouPage />} />
+          <Route path="/beta-thank-you" element={<AlphaThankYouPage />} />
+          {/* The page's address until December 2026: old links and old
+              iPhone builds still open it. */}
+          <Route path="/alpha-thank-you" element={<Navigate to="/beta-thank-you" replace />} />
           {/* Confirms a new sign-in email (#260). Not ProtectedRoute: waitlisted
               (unapproved) signups confirm theirs here, and it asks for sign-in itself. */}
           <Route path="/confirm-email" element={<ConfirmEmailPage />} />
@@ -311,6 +486,9 @@ function App() {
           {/* Connect X found the account prepared for this person (#714).
               Not ProtectedRoute: a waitlisted account answers it too. */}
           <Route path="/prepared-account" element={<PreparedAccountPage />} />
+          {/* An uninvited person's first question, once their free period
+              runs (Peter, 2026-12-11). */}
+          <Route path="/first-reflection" element={<ProtectedRoute><FirstReflectionPage /></ProtectedRoute>} />
           {/* Welcome - protected (for newly approved users) */}
           <Route path="/welcome" element={<ProtectedRoute><WelcomePage /></ProtectedRoute>} />
           {/* Workflow routes */}
@@ -324,7 +502,9 @@ function App() {
           <Route path="/artifacts/profile" element={<Navigate to="/profile" replace />} />
           <Route path="/todo" element={<ProtectedRoute><TodoPage /></ProtectedRoute>} />
           {/* Log (renamed from feed) */}
-          <Route path="/log" element={<ProtectedRoute><Log onSearchClick={() => openSearch('archive')} /></ProtectedRoute>} />
+          <Route path="/log" element={<ProtectedRoute>
+            <Log onSearchClick={() => openSearch('archive')} onNewEntryClick={() => setShowNewEntry(true)} />
+          </ProtectedRoute>} />
           {/* Backward compatibility redirects */}
           <Route path="/feed" element={<Navigate to="/log" replace />} />
           <Route path="/dashboard" element={<Navigate to="/profile" replace />} />
@@ -333,6 +513,9 @@ function App() {
           <Route path="/prompts" element={<ProtectedRoute><PromptsPage /></ProtectedRoute>} />
           <Route path="/prompts/:promptKey" element={<ProtectedRoute><PromptDetailPage /></ProtectedRoute>} />
           <Route path="/import" element={<ProtectedRoute><ImportPage /></ProtectedRoute>} />
+          {/* The Chrome clipper's Connect step (A.175): it asks a signed-out
+              person to sign in itself, so no ProtectedRoute. */}
+          <Route path="/clipper/connect" element={<ClipperConnectPage />} />
           <Route path="/references" element={<ProtectedRoute><ReferencesPage onSearchClick={() => openSearch('external')} /></ProtectedRoute>} />
           <Route path="/references/:id" element={<ProtectedRoute><ReferenceDetailPage /></ProtectedRoute>} />
           {/* AI preferences folded into the artifact model (#158 Slice 5);
@@ -342,19 +525,28 @@ function App() {
           <Route path="/artifacts/:kind" element={<ProtectedRoute><ArtifactsPage /></ProtectedRoute>} />
           <Route path="/share" element={<ProtectedRoute><SharePage /></ProtectedRoute>} />
           <Route path="/commons" element={<ProtectedRoute><CommonsPage /></ProtectedRoute>} />
-          <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
+          {/* Before the free period starts (#849): what is open of the
+              Account page (FreePeriodAccount). */}
+          <Route path="/account" element={<ProtectedRoute>
+            {freePeriod.notStarted
+              ? <FreePeriodAccount {...freePeriod.accountProps} /> : <AccountPage />}
+          </ProtectedRoute>} />
           {/* Circles (dark behind user.circles_enabled; the pages say
               "Not available" without it). */}
           <Route path="/circles" element={<ProtectedRoute><CirclesPage /></ProtectedRoute>} />
           <Route path="/shared" element={<ProtectedRoute><SharedWithYouPage /></ProtectedRoute>} />
           <Route path="/node/:id" element={<NodeRoute />} />
-          <Route path="/admin" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
+          {/* /admin/<tab>: each tab has its own address, so a reload stays
+              on it; the bare /admin shows the default tab (AdminPanel). */}
+          <Route path="/admin/:tab?" element={<ProtectedRoute><AdminPanel /></ProtectedRoute>} />
           <Route path="/:atName" element={<AtRoute />} />
           <Route path="/:atName/:slug" element={<AtRoute />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        )}
         </div>
       </div>
+      </AppDialogProvider>
     </AudioProvider>
   );
 }

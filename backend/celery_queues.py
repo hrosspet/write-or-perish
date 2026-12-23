@@ -88,7 +88,6 @@ TASK_QUEUES = {
     "backend.tasks.recent_context.check_pending_recent_context_updates": _B,
     "backend.tasks.recent_context.collect_recent_context_batches": _B,
     "backend.tasks.recent_context.generate_recent_context": _B,
-    "backend.tasks.intentions.infer_intentions": _B,
     "backend.tasks.external_digest.sweep_external_digests": _B,
     "backend.tasks.external_digest.collect_external_digest_batches": _B,
     "backend.tasks.external_digest.rebuild_external_digest": _B,
@@ -101,6 +100,10 @@ TASK_QUEUES = {
     # Beat (every minute): re-sends an import whose worker died (#546).
     "backend.tasks.chat_imports.resume_stalled_imports": _B,
     "backend.tasks.imports.import_twitter_archive": _B,
+    # The Import page's own tweets from the Community Archive: the read
+    # before the confirm dialog (a person waits, as for the References
+    # page's fetch below).
+    "backend.tasks.imports.analyze_own_community_archive": _B,
     "backend.tasks.imports.prefill_community_archive": _B,
     "backend.tasks.imports.prefill_x_api": _B,
     # Pre-fill bundles from the lab (#698): a load's runs, and the beat
@@ -110,6 +113,14 @@ TASK_QUEUES = {
     # be waiting for ("Preparing your starting point…"), at most 3 min.
     "backend.tasks.prefill_bundles.merge_prefill_profile": _B,
     "backend.tasks.prefill_bundles.resume_stalled_bundle_loads": _B,
+    # Before a person is asked whether to fill their account from their
+    # tweets (A.202): whether a bundle or the Community Archive has them
+    # (a manifest, a row of the cached export, or one API request). The
+    # flow waits for it a few seconds at most.
+    "backend.tasks.prefill_offer.check_prefill_material": _B,
+    # After their Yes, without a bundle: their tweets from the archive, a
+    # pre-fill a person waits for ("Preparing your starting point…").
+    "backend.tasks.prefill_offer.fill_from_archive": _B,
     "backend.tasks.imports.refresh_community_archive_snapshot": _B,
     "backend.tasks.external_sync.fetch_community_archive": _B,
     "backend.tasks.external_sync.sync_twitter_bookmarks": _B,
@@ -129,6 +140,33 @@ TASK_QUEUES = {
     "backend.tasks.anthropic_batch_deletion.sweep_anthropic_batches": _B,
     # An unused invite's end (#439).
     "backend.tasks.invites.expire_invites": _B,
+    # First letters (experiment): the founder's notice about someone who
+    # came through an invitation's link (nobody waits for it).
+    "backend.tasks.cohort_notices.notify_came_through": _B,
+    # The admin's email for each private feedback entry (ids only).
+    "backend.tasks.feedback_notices.notify_new_feedback": _B,
+    # First letters' letter screen: a draft's request (input assembled
+    # from the Community Archive, one batch submitted) and the beat that
+    # collects it and moves the steps on.
+    "backend.tasks.letter_drafts.generate_letter_draft": _B,
+    "backend.tasks.letter_drafts.poll_letter_drafts": _B,
+    # First letters' first message: the founder's "Draft it" (he waits for
+    # it) and the one a person waits for at their first reflection.
+    "backend.tasks.first_reflection.draft_first_message": _I,
+    "backend.tasks.first_reflection.draft_opening": _I,
+    # Intentions runs, read in windows (#846, A.167; the admin's Infer
+    # intentions and the letter screen's step 5): the task that renders
+    # and sends the windows of one run, and the beat that moves runs on.
+    "backend.tasks.intentions_windows.render_intentions_windows": _B,
+    "backend.tasks.intentions_windows.poll_intentions_runs": _B,
+    # The news collector (NEWS_GLEAN_V1, experimental): a GET per feed.
+    "backend.tasks.news.fetch_news_feeds": _B,
+    # The Sentinel monitor's digest (the World risks glean): two GETs.
+    "backend.tasks.news.fetch_sentinel_digest": _B,
+    # The Glean menu's tweet count: one scan of the cached export.
+    "backend.tasks.news.count_people_day": _B,
+    # Daily: the locked packages looked up in the OSV advisory database.
+    "backend.tasks.dependency_check.check_dependencies": _B,
 }
 
 # The queues each worker reads while the split is on.

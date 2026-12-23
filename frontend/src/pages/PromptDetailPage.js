@@ -158,7 +158,9 @@ export default function PromptDetailPage() {
   const formatDate = (iso) => formatDateShared(iso, { fallback: 'default' });
 
   const generatedByLabel = (g) => {
-    if (g === 'default') return 'default';
+    // 'cohort': the first letters' reflection prompt as Loore made it for
+    // the person (their letter and question filled in), their default.
+    if (g === 'default' || g === 'cohort') return 'default';
     if (g === 'user') return 'edited manually';
     if (g === 'revert') return 'reverted';
     return g;
@@ -209,12 +211,18 @@ export default function PromptDetailPage() {
         </h1>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {/* A prompt the server marks as not editable (the first
+              letters' reflection prompt for the founder, who reads the
+              template): read only, no way into edit mode. */}
           <button
+            disabled={prompt.editable === false}
             onClick={() => {
+              if (prompt.editable === false) return;
               if (editing) { handleSave(); } else { setEditing(true); setEditContent(prompt.content); }
             }}
             style={{
-              background: 'none', border: 'none', cursor: 'pointer', padding: 0,
+              background: 'none', border: 'none', padding: 0,
+              cursor: prompt.editable === false ? 'default' : 'pointer',
               fontFamily: 'var(--sans)', fontSize: '0.8rem', fontWeight: 300,
               color: 'var(--text-muted)',
               display: 'flex', alignItems: 'center', gap: '6px',
@@ -414,7 +422,7 @@ export default function PromptDetailPage() {
         onSelectVersion={handleSelectVersion}
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
-        onRevert={handleRevert}
+        onRevert={prompt.editable === false ? undefined : handleRevert}
       />
     </div>
   );

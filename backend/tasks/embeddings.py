@@ -11,7 +11,9 @@ still works). Nothing new is embedded for an owner whose account setting
 is 'none' (#346); their existing vectors are kept. The same holds for an
 owner who answered that their writing stays with their own provider when
 that is not the embedding model's (profile_providers.kept_from_embeddings).
-Deleted nodes' embeddings are removed.
+Saved references are embedded only while their owner has "External
+references" on (_candidate_external_items). Deleted nodes' embeddings are
+removed.
 
 One sweep runs at a time (a Redis lock, utils/run_locks), and a new row
 that another sweep wrote in the meantime is left as it is (INSERT ... ON
@@ -32,6 +34,7 @@ from backend.utils import run_locks, soft_limit
 from backend.utils.api_keys import get_openai_chat_key
 from backend.utils.embeddings import (
     EMBEDDING_MODEL, MAX_EMBED_CHARS, content_hash, embed_texts, pack_vector,
+    reference_index_filters,
 )
 from backend.utils.encryption import key_service_unavailable
 from backend.utils.error_privacy import describe_exception
@@ -201,21 +204,25 @@ def _candidate_query(limit, dialect=None):
 
 
 def _candidate_external_items(limit):
-    """Saved references without an embedding, whose owner's account
-    setting allows AI (#346) and who does not keep to a provider other
-    than the embedding model's."""
+    """Saved references without an embedding, whose owner has "External
+    references" on (Account page), whose account setting allows AI (#346)
+    and who does not keep to a provider other than the embedding model's.
+
+    With External references off nothing of the account's references is
+    sent; the vectors made before are kept, so the References page's
+    search still finds those pages. Turned on again, the account's
+    references without a vector are candidates again."""
     return (
         db.session.query(ExternalItem, ExternalItemEmbedding)
         .outerjoin(ExternalItemEmbedding,
                    ExternalItemEmbedding.item_id == ExternalItem.id)
         .join(User, User.id == ExternalItem.user_id)
         .filter(ExternalItemEmbedding.id.is_(None),
-                User.default_ai_usage.in_(AI_ALLOWED),
-                ~User.id.in_(account_on_hold_user_ids()),   # #269
-                ~kept_from_embeddings_clause(),
-                *_paid_features_filter(),
-                # A Read pick nobody saved is not a reference (#352).
-                ExternalItem.saved())
+                User.external_content_enabled.is_(True),
+                # AI allowed, not on hold, not kept from the embedding
+                # model's provider, background work allowed, a saved
+                # reference with text (utils/embeddings).
+                *reference_index_filters())
         .order_by(ExternalItem.id.desc())
         .limit(limit)
         .all()

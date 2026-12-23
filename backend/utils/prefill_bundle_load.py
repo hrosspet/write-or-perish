@@ -258,9 +258,22 @@ def own_writing_reason(user_id):
     profile version the person wrote; "unlabelled_tweets" for tweets
     with no provenance (pre-fills made before 2026-09-21 left it empty).
     Those cannot be told apart from an upload without guessing: PR
-    #691's labelling settles them. Metadata only."""
+    #691's labelling settles them. Metadata only.
+
+    Left out: a first letters' reflection made ahead, and the thread of
+    the question Loore asks a person without an invitation first
+    (signup_reflection.thread_node_ids, A.202), the person's answers in
+    it included. Loore asked for that writing at sign-up; counting it
+    refused every later Yes without a word."""
+    from backend.utils.cohort import made_ahead_node_ids
     from backend.utils.privacy import PREFILL_PROVENANCES
+    from backend.utils.signup_reflection import thread_node_ids
     own = (Node.deleted_at.is_(None), Node.node_type != "llm")
+    # A first letters' reflection made ahead is Loore's, not theirs, and
+    # so is the first question's thread.
+    made_ahead = sorted(made_ahead_node_ids(user_id) | thread_node_ids(user_id))
+    if made_ahead:
+        own += (Node.id.notin_(made_ahead),)
     unlabelled = (Node.origin == "twitter") & Node.provenance.is_(None)
     # Spelled out, not ~unlabelled: NOT of a NULL comparison (no origin)
     # would drop the row.
@@ -365,9 +378,12 @@ def let_in_when_ready(user):
 
     - Payments on (#697): #700's own ``approval.let_in``, as its gate does
       at a request, so its rules hold here too: the default "alpha" plan
-      becomes "free" (the trial step follows), and a deleted or system
-      account is never let in. The gate has usually let the person in at
-      their first request already; then this does nothing.
+      becomes "free" (the free period's step follows), and a deleted or
+      system account is never let in. The gate has usually let the person
+      in at their first request already; then this does nothing. With
+      COHORT_V1 on and UNINVITED_FREE_PERIOD off, an account without a
+      letter is not let in here either: it waits for the admin
+      (free_period.waits_without_letter; Peter, 2026-12-14).
     - Payments off: ``approval.let_in`` approves nobody (everyone waits
       for the admin then), so the account is approved here as the admin's
       Activate approves it: one never approved, and one the gate let in
@@ -378,12 +394,23 @@ def let_in_when_ready(user):
     if approval.approval_waived():
         if user.approved:
             return False
+        # UNINVITED_FREE_PERIOD off (Peter, 2026-12-14): a person without
+        # a letter waits for the admin, also when their material loads.
+        from backend.utils.free_period import waits_without_letter
+        if waits_without_letter(user):
+            return False
+        # The day's limit also holds for a person whose prepared material
+        # loads (A.202): an account not prepared in advance is let in by
+        # the request gate's own rule. One the admin prepared, as before.
+        from backend.utils.trial_alerts import prepared_ahead
+        if not prepared_ahead(user):
+            return approval.let_in_at_gate(user, now=_now())
         return approval.let_in(user, now=_now())
     if user.approved and not approval.waiting_again(user):
         return False
     user.approved = True
     user.approved_at = _now()
-    approval.approved_by_hand(user)
+    approval.approved_by_hand(user, by_admin=False)
     return True
 
 
@@ -424,12 +451,14 @@ def _new_account(x_id, handle):
     """An account for the bundle's X id under its handle (or a free
     variant of it), unapproved, as a whitelist opens one. Its owner's X
     sign-in finds it by the X id."""
+    from backend.utils.new_accounts import person_account
     from backend.utils.reserved_usernames import (
         derive_available_username, validate_username)
     base = pb.clean_handle(handle) or f"x{x_id}"
     username = base if validate_username(base) is None else \
         derive_available_username(base)
-    user = User(twitter_id=str(x_id), username=username, approved=False)
+    user = person_account(twitter_id=str(x_id), username=username,
+                          approved=False)
     db.session.add(user)
     try:
         db.session.commit()
@@ -660,13 +689,24 @@ def starting_point(user_id):
     """The state of the account's newest load, for the person's screen:
     None, or {"status": "checking" | "preparing" | "ready" | "failed",
     "done", "total"}. A refused or stopped load, one the spam hold
-    stopped, or no bundle, changes nothing for the person."""
-    load = PrefillBundleLoad.query.filter(
+    stopped, or no bundle, changes nothing for the person. (The screens
+    read utils/prefill_offer.starting_point, which adds a fetch of tweets
+    from the Community Archive, A.202.)"""
+    load = shown_load(user_id)
+    return load_point(load) if load is not None else None
+
+
+def shown_load(user_id):
+    """The account's newest load the person's screen follows (not one
+    refused, stopped or held by the spam hold), or None."""
+    return PrefillBundleLoad.query.filter(
         PrefillBundleLoad.user_id == user_id,
         PrefillBundleLoad.status.notin_(("refused", "stopped", HELD)),
     ).order_by(PrefillBundleLoad.id.desc()).first()
-    if load is None:
-        return None
+
+
+def load_point(load):
+    """starting_point's dict for *load*, or None."""
     if load.status in ACTIVE:
         status = "checking" if load.stage == "check" else "preparing"
     else:
@@ -914,23 +954,33 @@ def _load_header(load, user, header, token, x_api=False):
     version (#689): those then read as Chat at most however the load
     ends, a no or a failed part after the header included."""
     from backend.utils.intentions_versions import KIND as INTENTIONS, protected_version
+    from backend.utils.trial_alerts import prepared_ahead
     profiles, recents, artifacts = clean_header(header)
     uid = user.id
     if x_api or dump_rows.header_holds_x_api_input(header):
         dump_rows.record_x_api_posts(uid, "prefill_bundle")
+    # The person's own Yes into an account they made: not prepared in
+    # advance, so the day's limit also holds for them (utils/trial_alerts;
+    # A.202). An account the admin prepared keeps its marks, as before.
+    marks = load.origin != "self" or prepared_ahead(user)
     handle = pb.clean_handle(load.handle)
-    if handle and not user.prefilled_handle:
+    if marks and handle and not user.prefilled_handle:
         # The handle the tweets came from; the X id proved it is theirs.
         # It is also what makes an account nobody signed in to known to
         # the deletion of unclaimed pre-filled accounts (#685).
         user.prefilled_handle = handle
-    # As every pre-fill and load_user.py (#685): the account is made ready
-    # ahead of its owner now, on this server's clock, never a time in the
-    # bundle; the 90 days of an account nobody claims count from here,
-    # also when it is loaded again.
-    user.prefilled_at = _now()
-    # As load_user.py: no profile build of a loaded account crosses
-    # providers on its own (#589's public-only rule, #687).
+    if marks:
+        # As every pre-fill and load_user.py (#685): the account is made
+        # ready ahead of its owner now, on this server's clock, never a
+        # time in the bundle; the 90 days of an account nobody claims
+        # count from here, also when it is loaded again.
+        user.prefilled_at = _now()
+    # As load_user.py: the public-only rule (#589, #687) never counts a
+    # loaded account as public. While nobody has used the account, its
+    # builds take Peter's choice for prepared accounts anyway, Luna for
+    # the windows and Opus for the merges (profile_providers.
+    # prepared_and_unused, 2026-12-14); after the first sign-in the
+    # person's own rules apply: their provider, unless they agree to both.
     user.profile_private_read = True
     # As every pre-fill: a bootstrapped corpus is built on the Batch path.
     user.profile_force_batch = True

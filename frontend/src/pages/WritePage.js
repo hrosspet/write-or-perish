@@ -5,10 +5,11 @@ import NodeOpeningSpinner from '../components/NodeOpeningSpinner';
 import useNodePrefetch from '../hooks/useNodePrefetch';
 import { useUser } from '../contexts/UserContext';
 import { useToast } from '../contexts/ToastContext';
-import { isAiAllowed } from '../utils/aiUsage';
+import { ACCOUNT_AI_OFF_TEXT, accountAiOff, isAiAllowed } from '../utils/aiUsage';
 import api from '../api';
 import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
+import { GLEAN_QUESTION, chosenSource, gleanLine } from '../utils/gleanSources';
 
 export default function WritePage() {
   const navigate = useNavigate();
@@ -39,9 +40,10 @@ export default function WritePage() {
     // switch ai_usage to 'none' (or anything outside AI_ALLOWED) get a
     // graceful fallback to a plain entry instead of the agentic flow —
     // no LLM fires, the note is saved, user lands on the new node.
-    if (!isAiAllowed(ai_usage)) {
+    if (!isAiAllowed(ai_usage) || accountAiOff(user)) {
       addToast(
-        'Turning off auto-generate. AI usage on some nodes is turned off.',
+        accountAiOff(user) ? ACCOUNT_AI_OFF_TEXT
+          : 'Turning off auto-generate. AI usage on some nodes is turned off.',
         8000,
       );
       const res = streaming_session_id
@@ -83,9 +85,10 @@ export default function WritePage() {
   // here and sends them with the upload (#342). Same fallback as above
   // when AI usage is off.
   const uploadReplyOptions = ({ ai_usage, privacy_level }) => {
-    if (!isAiAllowed(ai_usage)) {
+    if (!isAiAllowed(ai_usage) || accountAiOff(user)) {
       addToast(
-        'Turning off auto-generate. AI usage on some nodes is turned off.',
+        accountAiOff(user) ? ACCOUNT_AI_OFF_TEXT
+          : 'Turning off auto-generate. AI usage on some nodes is turned off.',
         8000,
       );
       return {};
@@ -132,19 +135,32 @@ export default function WritePage() {
         fontSize: 'clamp(1.6rem, 3.5vw, 2.2rem)',
         fontWeight: 300,
         color: 'var(--text-primary)',
-        margin: '0 0 32px 0',
+        margin: glean ? '0 0 12px 0' : '0 0 32px 0',
         maxWidth: '760px',
         textAlign: 'center',
       }}>
-        {entryQuestion(user)}
+        {glean ? GLEAN_QUESTION : entryQuestion(user)}
       </h1>
+      {glean && (
+        <p style={{
+          fontFamily: 'var(--sans)',
+          fontSize: '0.9rem',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          lineHeight: 1.6,
+          margin: '0 0 32px 0',
+          maxWidth: '560px',
+          textAlign: 'center',
+        }}>
+          {gleanLine(chosenSource(user))}
+        </p>
+      )}
 
       <div style={{ width: '1170px', maxWidth: '90vw' }}>
         <NodeForm
           parentId={null}
           hidePowerFeatures={!craftMode}
           hideAudioUpload={!craftMode}
-          aiUsageFromGlobalDefault
           placeholder="Type what's on your mind…"
           onSubmitOverride={handleSubmit}
           uploadReplyOptions={uploadReplyOptions}

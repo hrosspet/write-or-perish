@@ -14,9 +14,22 @@ const PROVIDERS = [
  * The models a picker of this purpose may offer: the read models for
  * 'read', the chat models otherwise. A read-only model (`chat: false`)
  * is in the Read picker only. A missing `chat` counts as true.
+ *
+ * `read` is the person's own (Peter, 2026-12-21): the server flags every
+ * read model for an admin and only Luna and Haiku for everyone else.
  */
 export const offeredModels = (models, purpose) => models.filter(
   (m) => (purpose === 'read' ? m.read : m.chat !== false),
+);
+
+/**
+ * The name a picker of this purpose shows for a model: the Glean picker
+ * shows the server's `glean_name` ("Luna", "Haiku" for everyone but an
+ * admin; Peter, 2026-12-21), every other picker the model's name. A
+ * server without `glean_name` gets the name.
+ */
+export const modelName = (m, purpose) => (
+  purpose === 'read' && m.glean_name ? m.glean_name : m.name
 );
 
 /**
@@ -73,11 +86,15 @@ const MENU_MAX_HEIGHT = 320;
  * A thread predecessor overrides whatever was selected; otherwise the
  * default only fills an empty selection or replaces one this picker
  * cannot offer (a deprecated preference, a chat model in the Read picker,
- * a read-only model in a chat picker).
+ * a read-only model in a chat picker). The Glean picker ('read') shows
+ * the server's default whenever the person has not picked the selection
+ * in it, since that default is what a Glean without a pick runs on.
+ * `refreshKey` asks for the default again when it changes (the
+ * both-providers answer, which decides the Glean default).
  */
 const ModelSelector = ({
   nodeId, selectedModel, onModelChange, purpose = 'chat', disabled = false,
-  style: styleProp,
+  style: styleProp, refreshKey,
 }) => {
   const [loading, setLoading] = useState(true);
   const [models, setModels] = useState(null);
@@ -91,6 +108,8 @@ const ModelSelector = ({
   const triggerRef = useRef(null);
   const listRef = useRef(null);
   const appliedFor = useRef(null);
+  // The model the person picked in this picker, else null.
+  const pickedRef = useRef(null);
   const listId = useId();
   const optionDomId = (id) => `${listId}-${id}`;
 
@@ -110,27 +129,29 @@ const ModelSelector = ({
       .catch((error) => console.error('Error fetching model:', error))
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [nodeId, purpose]);
+  }, [nodeId, purpose, refreshKey]);
 
   // Apply the suggestion once per node, when both lists are in.
   useEffect(() => {
     if (!suggestion || !models) return;
-    const key = `${nodeId}:${purpose}`;
+    const key = `${nodeId}:${purpose}:${refreshKey}:${suggestion.suggested_model}`;
     if (appliedFor.current === key) return;
     appliedFor.current = key;
     const selectable = offeredModels(models, purpose).some((m) => m.id === selectedModel);
-    if (suggestion.source === 'predecessor' || !selectable) {
+    const unpickedGlean = purpose === 'read' && selectedModel !== pickedRef.current;
+    if (suggestion.source === 'predecessor' || !selectable || unpickedGlean) {
       if (suggestion.suggested_model !== selectedModel) {
         onModelChange(suggestion.suggested_model);
       }
     }
-  }, [suggestion, models, nodeId, purpose, selectedModel, onModelChange]);
+  }, [suggestion, models, nodeId, purpose, refreshKey, selectedModel, onModelChange]);
 
   const inactive = loading || disabled || !models;
   const options = pickerOptions(models || [], selectedModel, purpose, expanded);
   const rows = optionModels(options);
   const navIds = [...rows.map((m) => m.id), ...(options.more ? [MORE] : [])];
   const selected = (models || []).find((m) => m.id === selectedModel);
+  const selectedName = selected ? modelName(selected, purpose) : null;
   const label = purpose === 'read' ? 'Model for Glean' : 'Model';
 
   const closeMenu = (refocus = true) => {
@@ -164,6 +185,7 @@ const ModelSelector = ({
     // in by itself (the Account page asks the both-providers question
     // only after a pick, #599; the thread page names a model in its
     // reply requests only after one, #791).
+    pickedRef.current = id;
     if (id !== selectedModel) onModelChange(id, { picked: true });
     closeMenu();
   };
@@ -269,7 +291,7 @@ const ModelSelector = ({
       onClick={() => choose(m.id)}
       style={rowStyle(m.id)}
     >
-      <span>{m.name}</span>
+      <span>{modelName(m, purpose)}</span>
       {m.id === selectedModel && (
         <FaCheck aria-hidden="true" size={10} style={{ color: 'var(--accent)' }} />
       )}
@@ -285,7 +307,7 @@ const ModelSelector = ({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        aria-label={`${label}: ${selected ? selected.name : 'loading'}`}
+        aria-label={`${label}: ${selectedName || 'loading'}`}
         disabled={inactive}
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onTriggerKeyDown}
@@ -307,7 +329,7 @@ const ModelSelector = ({
         }}
       >
         {/* A name wider than a fixed-width trigger ends in "…" and keeps the arrow. */}
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selected ? selected.name : '…'}</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedName || '…'}</span>
         <FaChevronDown aria-hidden="true" size={10} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
       </button>
       {open && (

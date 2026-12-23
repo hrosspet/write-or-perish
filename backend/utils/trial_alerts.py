@@ -36,9 +36,18 @@ only the trials already started would let in any number of accounts in
 the minutes before their trials begin. An account that is let in is
 never put back: the count is taken once, at its first request.
 
-Never held: an account prepared in advance; an account that is approved
-already (by the admin, or let in earlier); anything while payments are
-off.
+Never held by the day's number: an account prepared in advance; an
+account that is approved already (by the admin, or let in earlier);
+anything while payments are off.
+
+With payments and COHORT_V1 on and UNINVITED_FREE_PERIOD off (Peter,
+2026-12-14: "with the switch off uninvited people should go to the
+waiting list"), every new account without a letter waits from its first
+request, a prepared one too (free_period.waits_without_letter; a prepared
+account the pre-fill approved ahead is held at its first sign-in,
+free_period.hold_prepared_at_sign_in). No card trial starts any more
+(no checkout carries trial days), so with the switch on the places are
+the accounts the gate let in.
 
 An alpha tester's free month reaches Stripe as a trial too; it is given
 by hand and is not counted.
@@ -175,6 +184,19 @@ def held_at_gate(user, now=None, config=None):
     user = getattr(user, "_get_current_object", lambda: user)()
     if waits_for_approval(user):
         return True
+    # UNINVITED_FREE_PERIOD off (Peter, 2026-12-14: "with the switch off
+    # uninvited people should go to the waiting list"): every account
+    # without a letter waits from the first sign-up, a prepared one too;
+    # no count, and not the waiting-list email (its text is about the
+    # day's number; the admin's "New signup" email asks for the approval).
+    from backend.utils.free_period import waits_without_letter
+    if waits_without_letter(user, config):
+        now = now or datetime.utcnow()
+        user.approval_hold_at = now
+        db.session.commit()
+        logger.info("New account %s without a letter waits for approval "
+                    "(UNINVITED_FREE_PERIOD off)", user.id)
+        return True
     limit = hold_from(config)
     if limit <= 0 or prepared_ahead(user):
         return False
@@ -260,13 +282,25 @@ def check_trials_started(config, now=None, send_email=None):
 
     `send_email` is injectable for tests; defaults to the real sender."""
     from backend.models import TrialAlert
-    if not config.get("PAYMENTS_ENABLED"):
+    # The Beta's rules (payments on, or before the payment provider is
+    # live): a protection of who is let in, read from Loore's own records.
+    from backend.utils.subscriptions import beta_rules_apply
+    if not beta_rules_apply(config):
         return {"status": "disabled"}
     above = email_above(config)
     if above <= 0:
         return {"status": "off"}
     now = now or datetime.utcnow()
     since = now - TRIALS_STARTED_WINDOW
+    from backend.utils.free_period import signup_enabled
+    if signup_enabled(config):
+        # The uninvited sign-up's free period (Peter, 2026-12-11: "an
+        # email to you above 10 new uninvited accounts a day"): such an
+        # account starts no trial at Stripe (its free period starts at its
+        # own Start, and nothing costs before it), so the email counts the
+        # new accounts let in, the places the waiting list counts: an upper
+        # bound of the periods that can start.
+        return _check_new_accounts(config, now, since, above, send_email)
     count = outside_trials_started_since(since)
     summary = {"status": "ok", "trials": count,
                "alert_above": above, "alerted": False}
@@ -297,6 +331,48 @@ def check_trials_started(config, now=None, send_email=None):
         db.session.commit()
     except IntegrityError:
         # Another run recorded the day a moment ago.
+        db.session.rollback()
+    summary["alerted"] = True
+    return summary
+
+
+def _check_new_accounts(config, now, since, above, send_email=None):
+    """check_trials_started while the uninvited sign-up's free period is
+    on (UNINVITED_FREE_PERIOD): more than OUTSIDE_TRIALS_EMAIL_PER_DAY
+    places taken in the last 24 hours (outside_places_since: accounts not
+    prepared in advance let in, or that started a trial) send the admin
+    one email that day, the same day's record as the trials' email.
+    Counts only."""
+    from backend.models import TrialAlert
+    count = outside_places_since(since)
+    summary = {"status": "ok", "accounts": count, "alert_above": above,
+               "alerted": False}
+    if count <= above:
+        return summary
+    day = now.strftime("%Y-%m-%d")
+    if TrialAlert.query.filter_by(
+            day=day, kind=KIND_TRIALS).first() is not None:
+        summary["status"] = "already_alerted"
+        return summary
+    if send_email is None:
+        from backend.utils.email import send_new_accounts_email
+        send_email = send_new_accounts_email
+    from backend.utils.spend import signup_limit_usd
+    try:
+        send_email(
+            to_email=config.get("SPEND_ALERT_EMAIL") or "signup@loore.org",
+            accounts=count, alert_above=above, hold_from=hold_from(config),
+            free_days=int(config.get("SUBSCRIPTION_TRIAL_DAYS") or 14),
+            limit_usd=signup_limit_usd(config),
+            trials=outside_trials_started_since(since))
+    except Exception:
+        logger.exception("Failed to send the new-accounts email")
+        summary["status"] = "email_failed"
+        return summary
+    db.session.add(TrialAlert(day=day, kind=KIND_TRIALS, trials=count))
+    try:
+        db.session.commit()
+    except IntegrityError:
         db.session.rollback()
     summary["alerted"] = True
     return summary

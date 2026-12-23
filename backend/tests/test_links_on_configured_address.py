@@ -38,7 +38,7 @@ def _link(sent, subject):
 @HEADER_SETS
 def test_the_sign_in_link_is_on_the_configured_address(real_app, mails, headers):
     r = _anonymous(real_app).post(
-        "/auth/magic-link/send", json={"email": "alice@example.com"},
+        "/auth/magic-link/send", buffered=True, json={"email": "alice@example.com"},
         headers={**PROXIED, **headers})
     assert r.status_code == 200
 

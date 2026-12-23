@@ -120,6 +120,13 @@ def world(tmp_path, monkeypatch):
     merges = []
     monkeypatch.setattr(pbm, "_dispatch",
                         lambda load_id, countdown=0: merges.append(load_id))
+    # The check before the question and the fetch of tweets (A.202):
+    # recorded, run by the tests that want them (test_prefill_offer.py).
+    from backend.utils import prefill_offer as po
+    checks, fills = [], []
+    monkeypatch.setattr(po, "_dispatch_check", checks.append)
+    monkeypatch.setattr(po, "_dispatch_fill",
+                        lambda offer_id, countdown=0: fills.append(offer_id))
     # Model calls: a stand-in that records each call and answers with a
     # profile; no test reaches a provider.
     import backend.llm_providers as lp
@@ -154,6 +161,8 @@ def world(tmp_path, monkeypatch):
     w.storage = LocalDirStorage(str(bucket))
     w.dispatched = dispatched
     w.merges = merges
+    w.checks = checks
+    w.fills = fills
     w.calls = calls
     w.state = world_state
     w.lab = _make_app(tmp_path / "lab.db", bucket)
@@ -511,6 +520,129 @@ def test_gcs_storage_turns_every_failure_into_a_storage_error(monkeypatch):
         GCSStorage("bkt", client=Slow()).read_range("x", 0, 1)
 
 
+# A stand-in service-account key file: the fields a real one has, no real
+# key in it.
+_KEY_INFO = {"type": "service_account", "project_id": "staging-project",
+             "private_key_id": "0" * 40, "private_key": "not a key",
+             "client_email": "bundles@staging-project.example",
+             "client_id": "1",
+             "token_uri": "https://oauth2.example.invalid/token"}
+
+
+def _b64(data):
+    import base64
+    if not isinstance(data, bytes):
+        data = json.dumps(data).encode()
+    return base64.b64encode(data).decode()
+
+
+@pytest.fixture
+def client_factory(monkeypatch):
+    """storage.Client stands in: ``made`` records how each client was
+    made, by the machine's default credentials or from a key."""
+    import google.cloud.storage as gcs_lib
+    made, client = [], _FakeClient()
+    client.store["pf/bundles/1/manifest.json"] = b"{}"
+
+    class StubClient:
+        def __new__(cls, *a, **k):
+            made.append(("default", a, k))
+            return client
+
+        @classmethod
+        def from_service_account_info(cls, info, *a, **k):
+            made.append(("key", info, k))
+            return client
+    monkeypatch.setattr(gcs_lib, "Client", StubClient)
+    return made
+
+
+def test_gcs_storage_uses_the_key_when_one_is_set(client_factory):
+    """PREFILL_BUNDLE_KEY_B64 set: the client is made from the key's info
+    (its project the key's), never from the machine's credentials. A
+    value wrapped over several lines, as `base64` wraps it, reads the
+    same."""
+    s = storage_for("gs://bkt/pf", key_b64=_b64(_KEY_INFO))
+    assert s.read_bytes("bundles/1/manifest.json") == b"{}"
+    assert s.exists("bundles/1/manifest.json") is True
+    assert client_factory == [("key", _KEY_INFO, {})]
+
+    client_factory.clear()
+    wrapped = _b64(_KEY_INFO)
+    wrapped = "\n".join(wrapped[i:i + 76] for i in range(0, len(wrapped), 76))
+    GCSStorage("bkt", "pf", key_b64=f"  {wrapped}\n").read_bytes("x")
+    assert client_factory == [("key", _KEY_INFO, {})]
+
+
+def test_a_real_key_makes_a_client_of_the_keys_project():
+    """With the real library and a key made for the test (no network:
+    making a client calls nothing): the client signs in as the key's
+    account, in the key's project."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()).decode()
+    s = GCSStorage("bkt", key_b64=_b64(dict(_KEY_INFO, private_key=pem)))
+    client = s._make_client()
+    assert client.project == "staging-project"
+    assert (client._credentials.service_account_email
+            == "bundles@staging-project.example")
+
+
+@pytest.mark.parametrize("key_b64", [None, "", "  \n"])
+def test_gcs_storage_without_a_key_uses_the_machine_credentials(
+        client_factory, key_b64):
+    """Unset or empty: storage.Client() with no arguments, as before."""
+    s = storage_for("gs://bkt/pf", key_b64=key_b64)
+    assert s.read_bytes("bundles/1/manifest.json") == b"{}"
+    assert client_factory == [("default", (), {})]
+
+
+def test_every_way_of_making_the_storage_passes_the_key(client_factory):
+    """The load, the admin's routes and the letters make their storage
+    with configured_storage; the script with its own _storage. Both read
+    PREFILL_BUNDLE_KEY_B64 beside the location."""
+    key = _b64(_KEY_INFO)
+    config = {"PREFILL_BUNDLE_LOCATION": "gs://bkt/pf",
+              "PREFILL_BUNDLE_KEY_B64": key}
+    pb.configured_storage(config).read_bytes("bundles/1/manifest.json")
+    app = Flask("script")
+    app.config.update(config)
+    with app.app_context():
+        cli._storage(None).read_bytes("bundles/1/manifest.json")
+    assert client_factory == [("key", _KEY_INFO, {}), ("key", _KEY_INFO, {})]
+    # A directory ignores the key.
+    assert isinstance(storage_for("/tmp/x", key_b64=key), LocalDirStorage)
+
+
+@pytest.mark.parametrize("key_b64", [
+    "not base64 at all!",
+    _b64(b"not json, the secret part"),
+    _b64(["a", "list"]),
+    # JSON, but not a key the library accepts (fields missing).
+    _b64({"type": "service_account", "private_key": "the secret part"}),
+    # Every field, but the private key is not one.
+    _b64(_KEY_INFO),
+])
+def test_a_key_that_is_not_one_is_a_storage_error_naming_the_setting(
+        key_b64):
+    """The real library reads the value (no network): every bad value is
+    the same StorageError, which names the setting and carries neither
+    the value nor what it decodes to, in its message or in any exception
+    it was raised from."""
+    import traceback
+    with pytest.raises(StorageError) as caught:
+        GCSStorage("bkt", key_b64=key_b64).read_bytes("bundles/1/manifest.json")
+    message = str(caught.value)
+    assert "PREFILL_BUNDLE_KEY_B64" in message
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    shown = "".join(traceback.format_exception(caught.value))
+    for secret in (key_b64, "the secret part", "not a key"):
+        assert secret not in shown
+
+
 # ── Export on the lab ─────────────────────────────────────────────────────
 
 def _seed_lab_population():
@@ -588,6 +720,18 @@ def test_a_real_sign_of_a_person_keeps_the_account_on_the_lab(world, monkeypatch
         db.session.commit()
     counts = _export(world, monkeypatch)
     assert counts.get("exported", 0) == 0 and counts["skipped_signed_in"] == 1
+
+
+def test_external_references_on_is_no_sign_of_a_person(world, monkeypatch):
+    """New accounts start with External references on while
+    EXTERNAL_REFERENCES_DEFAULT_ON is on, and `flask external-references-on`
+    switches it on for accounts nobody used: the switch says nothing about
+    a person (Peter, 2026-12-11)."""
+    with world.lab.app_context():
+        _seed_lab_member(email="alice@placeholder.invalid",
+                         external_content_enabled=True)
+    counts = _export(world, monkeypatch)
+    assert counts["exported"] == 1 and "skipped_signed_in" not in counts
 
 
 def test_a_real_export_names_its_archive_snapshot(world, monkeypatch):
@@ -1096,8 +1240,7 @@ def _person_signs(user):
         "profile models": bool(user.profile_both_providers)
         or user.profile_both_providers_answered_at is not None,
         "glean": user.glean_enabled is not None,
-        "settings": bool(user.craft_mode or user.public_sharing_enabled
-                         or user.external_content_enabled),
+        "settings": bool(user.craft_mode or user.public_sharing_enabled),
         "defaults": (user.default_ai_usage or "chat") != "chat"
         or (user.default_privacy_level or "private") != "private",
         "time zone": (user.timezone or "UTC") != "UTC",
@@ -1732,7 +1875,10 @@ def test_a_yes_loads_the_prepared_material_and_lets_the_person_in(world, monkeyp
         state = client.get("/api/dashboard/starting-point").get_json()
         assert state["starting_point"]["status"] == "ready" and state["approved"] is True
         user = db.session.get(User, user_id)
-        assert user.prefilled_handle == "alice" and user.plan == "alpha"
+        # The person's own account is not marked as prepared in advance
+        # (A.202): it stays in the day's count of new accounts.
+        assert user.prefilled_handle is None and user.prefilled_at is None
+        assert user.plan == "alpha"
         # The loaded window and final, and the final merged again (#698).
         assert UserProfile.query.filter_by(user_id=user_id).count() == 3
         assert len(world.calls) == 1
@@ -2170,6 +2316,72 @@ def test_an_openai_merge_sends_its_batch_requests_reasoning_effort(world, monkey
         assert call["model"] == "gpt-6.1-sol"
         assert call["kw"]["reasoning_effort"] == "high"
         assert call["kw"]["max_tokens"] == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_a_first_sign_in_before_the_merge_call_keeps_it_on_the_own_provider(
+        world, monkeypatch):
+    """Peter, 2026-12-14: an account the admin made ready that nobody has
+    used is merged by Opus 5.5, his choice, also on a server whose default
+    model is another provider's. When its first sign-in comes between the
+    choice of the model and the call, nothing goes to Anthropic: the
+    attempt is retried with the models of the person's own provider."""
+    from backend.tasks import profile_windows as pw
+    with world.lab.app_context():
+        u = _seed_lab_member()
+        final = UserProfile.query.filter_by(user_id=u.id, generation_type="integration").one()
+        final.generated_by = "gpt-6-luna"       # a small model's final
+        db.session.commit()
+    _export(world, monkeypatch)
+    _prod_mode(monkeypatch)
+    monkeypatch.setattr(pw, "pass_models",
+                        lambda user, state, base, cross: pw.profile_models_for(user, cross=cross))
+    prod = world.prod()
+    prod.config["DEFAULT_LLM_MODEL"] = "gpt-6.2-astra"
+    with prod.app_context():
+        load, _ = _start("alice", merge=True)
+        _to_the_merge(load.id)
+        user = db.session.get(User, load.user_id)
+        assert user.profile_private_read is True        # the load's mark
+        assert pw.prepared_and_unused(user) is True
+        real = pw.merge_over_cap
+
+        def sign_in_then_count(*a, **k):
+            db.session.execute(User.__table__.update().where(
+                User.__table__.c.id == load.user_id).values(
+                last_seen_at=datetime.utcnow()))
+            db.session.commit()
+            return real(*a, **k)
+        monkeypatch.setattr(pw, "merge_over_cap", sign_in_then_count)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "retry"
+        assert world.calls == []
+        monkeypatch.setattr(pw, "merge_over_cap", real)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "done"
+        (call,) = world.calls
+        assert call["model"] == "gpt-6.1-sol"
+
+
+def test_an_unused_account_is_merged_by_opus_whatever_the_default_model(
+        world, monkeypatch):
+    """The same account with nobody signing in: Opus 5.5 merges it, not
+    the merge model of the default model's provider."""
+    from backend.tasks import profile_windows as pw
+    with world.lab.app_context():
+        u = _seed_lab_member()
+        final = UserProfile.query.filter_by(user_id=u.id, generation_type="integration").one()
+        final.generated_by = "gpt-6-luna"
+        db.session.commit()
+    _export(world, monkeypatch)
+    _prod_mode(monkeypatch)
+    monkeypatch.setattr(pw, "pass_models",
+                        lambda user, state, base, cross: pw.profile_models_for(user, cross=cross))
+    prod = world.prod()
+    prod.config["DEFAULT_LLM_MODEL"] = "gpt-6.2-astra"
+    with prod.app_context():
+        load, _ = _start("alice", merge=True)
+        _to_the_merge(load.id)
+        assert pbm.run_merge(load.id, dispatch=lambda *a, **k: None) == "done"
+        (call,) = world.calls
+        assert call["model"] == "claude-opus-5.5"
 
 
 def _stop_account(user_id, how):

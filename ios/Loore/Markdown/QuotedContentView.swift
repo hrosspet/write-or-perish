@@ -25,22 +25,38 @@ struct QuotedContentView: View {
     var nodeId: Int?
     var style: MarkdownStyle = .focal
     var checklist: ChecklistActions?
+    /// When `content` is only a part of the text ticks edit (a thread's text
+    /// above a proposal card): that text and where `content` starts in it
+    /// (UTF-16), so ticks count over all of it.
+    var checklistText: String?
+    var checklistOffset = 0
     var onExternalReadChange: ((Int, Date?) -> Void)?
     var onExternalFeedbackChange: ((Int, String?) -> Void)?
     /// A gleaning pick's verdict on its intro changed (#502).
     var onExternalIntroVerdictChange: ((Int, String?) -> Void)?
+    /// A gleaning pick was saved to the references or taken back out (its bookmark).
+    var onExternalSavedChange: ((Int, Bool) -> Void)?
 
     @Environment(AppState.self) private var app
 
     var body: some View {
         let text = ContentSegmenter.applyGuidance(content, shareGuidance: contextArtifacts?.shareGuidance,
                                                   externalGuidance: contextArtifacts?.externalContentGuidance)
-        let segments = ContentSegmenter.segments(text)
+        // Ticks count checklist lines over the caller's whole text when
+        // `content` is a part of it, else over `text` (the guidance texts put
+        // in have no `- [ ]` lines); each piece gets where it starts. When a
+        // guidance text was put into a part, its offsets no longer match the
+        // caller's text, so the part counts alone.
+        let outer = text == content ? checklistText : nil
+        let whole = outer ?? text
+        let wholeOffset = outer == nil ? 0 : checklistOffset
+        let segments = ContentSegmenter.placedSegments(text)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, placed in
+                switch placed.segment {
                 case .text(let piece):
-                    MarkdownView(markdown: piece, style: style, checklist: checklist)
+                    MarkdownView(markdown: piece, style: style, checklist: checklist,
+                                 checklistText: whole, checklistOffset: wholeOffset + placed.start)
                 case .quote(let id):
                     InlineQuoteBubble(quote: quotes.quotes[id] ?? nil, loaded: quotes.loaded) { quoteId in
                         NodePrefetch.shared.openThread(quoteId, app: app)  // opens once the node is in
@@ -49,7 +65,8 @@ struct QuotedContentView: View {
                     ExternalQuoteBubble(quote: quotes.external[id] ?? nil, loaded: quotes.loaded, nodeId: nodeId,
                                         onReadChange: onExternalReadChange,
                                         onFeedbackChange: onExternalFeedbackChange,
-                                        onIntroVerdictChange: onExternalIntroVerdictChange)
+                                        onIntroVerdictChange: onExternalIntroVerdictChange,
+                                        onSavedChange: onExternalSavedChange)
                 case .artifact(let kind):
                     InlineArtifactSection(kind: kind, artifacts: contextArtifacts, forOwner: artifactsForOwner)
                 }
@@ -134,6 +151,14 @@ struct InlineQuoteBubble: View {
 /// `recommendation_kind` "read", #502) the card's actions have no verdict: the
 /// pick's own pair sits under the card (`PickVerdictView`), judging Loore's intro
 /// above the card and the tweet apart.
+///
+/// A news or World risks gleaning's pick (NEWS_GLEAN_V1, kinds "news" and
+/// "risk") is an article card: its title, the outlet (or Sentinel's source) as
+/// the byline, the date, "What Loore read" above the text, "Open original ↗",
+/// and "Discussion ↗" where Sentinel has one; its verdicts name "the article" or
+/// "the item". A gleaning's pick card also has the bookmark that saves the pick
+/// to the references (`PickSaveBookmark`), tweet picks included, for every Glean
+/// user (as on the web since #817).
 struct ExternalQuoteBubble: View {
     let quote: ResolvedQuotes.QuotedExternal?
     var loaded = true
@@ -141,6 +166,7 @@ struct ExternalQuoteBubble: View {
     var onReadChange: ((Int, Date?) -> Void)?
     var onFeedbackChange: ((Int, String?) -> Void)?
     var onIntroVerdictChange: ((Int, String?) -> Void)?
+    var onSavedChange: ((Int, Bool) -> Void)?
 
     @Environment(AppState.self) private var app
     @State private var readAt: Date?
@@ -148,6 +174,10 @@ struct ExternalQuoteBubble: View {
 
     /// Sources whose reference is a tweet: the card names its author.
     static let tweetSources: Set<String> = ["community_archive", "read_pick", "twitter_bookmark", "twitter_like"]
+    /// An article a news glean picked, or an item of Sentinel's digest a World
+    /// risks glean picked (NEWS_GLEAN_V1): its byline is the outlet or the
+    /// source (`author_name`), else the site.
+    static let articlePickSources: Set<String> = ["news_pick", "world_risk_pick"]
     /// The preview is cut here, with "…"; the reference page has the rest.
     static let previewChars = 500
 
@@ -162,8 +192,21 @@ struct ExternalQuoteBubble: View {
         if tweetSources.contains(quote.source ?? "") {
             return (nonEmpty(quote.authorName), "@\(nonEmpty(quote.authorHandle) ?? "unknown")")
         }
-        return (nonEmpty(quote.title), nonEmpty(quote.authorHandle) ?? quote.url.flatMap(ReferenceFooter.host))
+        let site = quote.url.flatMap(ReferenceFooter.host)
+        if articlePickSources.contains(quote.source ?? "") {
+            return (nonEmpty(quote.title), nonEmpty(quote.authorName) ?? site)
+        }
+        return (nonEmpty(quote.title), nonEmpty(quote.authorHandle) ?? site)
     }
+
+    /// The card is one of a gleaning's picks (#502): of tweets, news articles or
+    /// World risks items.
+    static func isPickKind(_ kind: String?) -> Bool { GleanSources.pickKinds.contains(kind ?? "") }
+
+    /// Where the card has the bookmark: on every gleaning's pick, tweet picks
+    /// included, for every Glean user, as on the web since #817 (Peter asked for
+    /// the bookmark on pick cards; it is not behind the experiment's switch).
+    static func showsSaveBookmark(kind: String?) -> Bool { isPickKind(kind) }
 
     var body: some View {
         if !loaded {
@@ -191,7 +234,7 @@ struct ExternalQuoteBubble: View {
 
     /// The card is one of this gleaning's picks, shown to its owner (#502).
     private func isGleaningPick(_ quote: ResolvedQuotes.QuotedExternal) -> Bool {
-        app.user?.id != nil && quote.userId == app.user?.id && quote.recommendationKind == "read"
+        app.user?.id != nil && quote.userId == app.user?.id && Self.isPickKind(quote.recommendationKind)
     }
 
     private func pickVerdict(_ quote: ResolvedQuotes.QuotedExternal, nodeId: Int) -> some View {
@@ -200,7 +243,8 @@ struct ExternalQuoteBubble: View {
             (verdict: verdict, at: rated?["at"]?.stringValue.flatMap(LooreDate.parse))
         }
         return PickVerdictView(nodeId: nodeId, itemId: quote.id, intro: quote.introVerdict, tweet: quote.feedback,
-                               tweetShared: quote.feedbackShared == true, ratedBefore: before) { answer, sent in
+                               tweetShared: quote.feedbackShared == true, ratedBefore: before,
+                               noun: GleanSources.pickNoun(kind: quote.recommendationKind)) { answer, sent in
             if sent.contains("tweet") { onFeedbackChange?(quote.id, answer.feedback) }
             if sent.contains("intro") { onIntroVerdictChange?(quote.id, answer.introVerdict) }
             if let answered = answer.readAt, readAt == nil {
@@ -214,6 +258,8 @@ struct ExternalQuoteBubble: View {
         let mine = app.user?.id != nil && quote.userId == app.user?.id
         let isTweet = Self.tweetSources.contains(quote.source ?? "")
         let byline = Self.byline(quote)
+        // What Loore read of a glean's pick of an article (NEWS_GLEAN_V1).
+        let looreRead = mine ? quote.looreRead : nil
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 FlowLayout(spacing: 8, lineSpacing: 2) {
@@ -232,6 +278,9 @@ struct ExternalQuoteBubble: View {
                             .font(LooreFont.sans(13.8, .light))
                             .foregroundStyle(LooreColor.textMuted)
                     }
+                }
+                if let looreRead {
+                    LooreReadLine(info: looreRead)
                 }
                 MarkdownView(markdown: Self.previewText(quote.content), style: .quote)
                     .readingTextTap(mine ? { openReference(quote) } : nil)
@@ -254,6 +303,18 @@ struct ExternalQuoteBubble: View {
                     .accessibilityHint(isTweet ? "Opens the tweet on Twitter" : "Opens the original")
                     .accessibilityIdentifier("quote.openOriginal")
                 }
+                if let discussion = looreRead?.discussionURL {
+                    Button { app.open(.external(discussion)) } label: {
+                        Text("Discussion ↗")
+                            .font(LooreFont.sans(12.8, .regular))
+                            .foregroundStyle(LooreColor.textMuted)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the discussion of it")
+                    .accessibilityIdentifier("quote.openDiscussion")
+                }
                 if mine && !pick {
                     ReferenceFeedbackControl(itemId: quote.id, feedback: quote.feedback, nodeId: nodeId,
                                              shared: quote.feedbackShared == true) { verdict, answeredReadAt in
@@ -270,6 +331,13 @@ struct ExternalQuoteBubble: View {
                         .font(LooreFont.sans(12.8, .regular))
                         .foregroundStyle(readAt != nil ? LooreColor.textMuted : LooreColor.accentDim)
                         .disabled(marking)
+                    if pick, Self.showsSaveBookmark(kind: quote.recommendationKind) {
+                        // Save the pick to the references, or take it back out:
+                        // its owner only, on a gleaning's pick card.
+                        PickSaveBookmark(itemId: quote.id, saved: quote.saved == true) { saved in
+                            onSavedChange?(quote.id, saved)
+                        }
+                    }
                     if !pick, let rated = quote.ratedBefore?.objectValue, quote.feedback == nil,
                        let verdict = rated["feedback"]?.stringValue {
                         let at = rated["at"]?.stringValue.flatMap(LooreDate.parse)

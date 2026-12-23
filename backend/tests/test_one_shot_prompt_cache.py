@@ -498,6 +498,7 @@ def test_the_flag_marks_exactly_the_gpt_5_6_and_later_models():
     takes = sorted(m for m, cfg in Config.SUPPORTED_MODELS.items()
                    if takes_prompt_cache_options(cfg))
     assert takes == sorted([
+        "gpt-6.3-astra",
         "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra",
         "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-luna"])
     for model_id in takes:
@@ -572,7 +573,6 @@ def test_batch_chat_usage_without_the_write_field_is_plain_input(
 ONE_SHOT_FILES = [
     "tasks/external_digest.py",      # nightly batch + direct rebuild
     "tasks/recent_context.py",       # batch + direct
-    "tasks/intentions.py",           # batch + synchronous
     "tasks/profile_windows.py",      # windows, group and final merges
     "tasks/profile_batch.py",        # chained steps, merge, integration
     "tasks/exports.py",              # synchronous build, merge, integration

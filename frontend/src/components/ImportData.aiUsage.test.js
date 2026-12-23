@@ -63,9 +63,11 @@ function renderImport(props = {}) {
   render(<MemoryRouter><ImportData inline {...props} /></MemoryRouter>);
 }
 
+// The dialog is an archive's (a zip of notes); one document is imported
+// without it (ImportData.singleDocument.test.js).
 async function openMarkdown() {
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
-    target: { files: [new File(['# a'], 'a.md', { type: 'text/markdown' })] },
+    target: { files: [new File(['zip'], 'notes.zip', { type: 'application/zip' })] },
   });
   await screen.findByText('Confirm Import', { selector: 'h3' });
 }
@@ -176,7 +178,7 @@ test('a pick holds for its dialog; the next dialog opens at the account setting 
   expect(confirmBody('/import/confirm').ai_usage).toBe('train');
 });
 
-test('a PDF still asks whose writing it is, with nothing preselected', async () => {
+test('a PDF opens the short dialog at the account setting and sends it', async () => {
   mockUser = { id: 1, username: 'u', default_ai_usage: 'chat' };
   const pdf = { ...mdAnalyzed.files[0], name: 'P.pdf', source_format: 'pdf', pages: 1, chapters: 1,
     reference: { title: 'P', author: null, date: null, truncated: false, char_cap: 100000 } };
@@ -187,8 +189,12 @@ test('a PDF still asks whose writing it is, with nothing preselected', async () 
   fireEvent.change(screen.getByLabelText(/Import Markdown, Word \(\.docx\) or PDF/), {
     target: { files: [new File(['%PDF-1.4'], 'P.pdf', { type: 'application/pdf' })] },
   });
-  await screen.findByText('Whose writing is this?');
-  expect(screen.getByLabelText(/^Mine: import it as my own entries/).checked).toBe(false);
-  expect(screen.getByLabelText(/^Someone else's: save it as a Reference/).checked).toBe(false);
-  expect(screen.getByRole('button', { name: 'Confirm Import' }).disabled).toBe(true);
+  await screen.findByText('Confirm Import', { selector: 'h3' });
+  expect(aiSelect().value).toBe('chat');
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm Import' }));
+  await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+  const body = confirmBody('/import/confirm');
+  expect(body.whose_writing).toBe('mine');
+  expect(body.ai_usage).toBe('chat');
+  expect(body).not.toHaveProperty('import_type');
 });

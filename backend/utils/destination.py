@@ -60,6 +60,8 @@ EXCLUDED_PATHS = (
     "/invite-mismatch",  # the choice after a sign-in an invite was not for
     "/account-restore",  # acts on a deleted account's restore offer
     "/account-deleted",  # shown once, after a deletion
+    "/switch-account",   # a sign-in link opened while another account
+                         # is signed in: acts on the sign-in it holds
 )
 
 # Query parameters of a return that completes a flow when opened: Stripe

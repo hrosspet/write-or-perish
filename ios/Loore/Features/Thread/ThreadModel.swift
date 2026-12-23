@@ -27,6 +27,11 @@ final class ThreadModel {
     let nodeId: Int
     @ObservationIgnored private let initialAwaitLLM: Int?
     @ObservationIgnored private weak var app: AppState?
+
+    /// The account's Default AI usage is None: no control here starts a request
+    /// (LLM Response, Glean, Auto-generate), whatever an entry is marked (Peter,
+    /// 2026-12-14). Speech already made still plays.
+    var accountAIOff: Bool { AccountAI.off(app?.user?.defaultAIUsage) }
     @ObservationIgnored private let log = Logger(subsystem: "org.loore.app", category: "thread")
 
     private(set) var node: NodeDetail?
@@ -72,6 +77,28 @@ final class ThreadModel {
     /// The Glean button's own model (read models only, #355): the picker beside
     /// it, for everyone who gleans (#435, Peter 2026-10-09); nil until it loads.
     var readModel: String?
+    /// The read model the person picked in that picker on this page, else nil.
+    private(set) var pickedReadModel: String?
+
+    /// The Glean picker's row was chosen (not the default it fills in by itself).
+    func readModelPicked(_ id: String) {
+        readModel = id
+        pickedReadModel = id
+    }
+
+    /// The model a Glean asked for on this page names: the one picked here, while
+    /// the picker still shows it. Otherwise none, and the server takes the default at
+    /// that moment (`resolve_read_model`), which follows the both-providers answer,
+    /// also one given after the page opened (second review of PR 960; LLM Response
+    /// does the same, #791).
+    var gleanRequestModel: String? {
+        guard let pickedReadModel, pickedReadModel == readModel else { return nil }
+        return pickedReadModel
+    }
+    /// The Glean source chosen in the list beside Glean on this page
+    /// (NEWS_GLEAN_V1); it is remembered on the server too. Nil: Glean's own
+    /// default here (the reply's source, else the user's choice).
+    private(set) var pickedSource: String?
     var toolActionsExpanded = false
     var replyTarget: NodeTarget?
     var editTarget: NodeTarget?
@@ -429,7 +456,7 @@ final class ThreadModel {
                 && !atThreadLimit
         }
         return isOwner && (craftMode || isSharedThread) && !autoGenerateActive(autoGenerate)
-            && node.aiUsage != .off && !atThreadLimit
+            && node.aiUsage != .off && !accountAIOff && !atThreadLimit
     }
 
     // MARK: Long threads (#648)
@@ -567,6 +594,14 @@ final class ThreadModel {
         guard let item = quotes.external[itemId] ?? nil else { return }
         var copy = item
         copy.introVerdict = verdict
+        quotes.external[itemId] = copy
+    }
+
+    /// A gleaning pick saved to the references or taken back out (its bookmark).
+    func updateExternalSaved(_ itemId: Int, saved: Bool) {
+        guard let item = quotes.external[itemId] ?? nil else { return }
+        var copy = item
+        copy.saved = saved
         quotes.external[itemId] = copy
     }
 
@@ -905,7 +940,7 @@ final class ThreadModel {
                 "content": .string(submission.content), "privacy_level": .string(submission.privacy.rawString),
                 "ai_usage": .string(submission.aiUsage.rawString),
             ]
-            if submission.aiUsage != .off {
+            if submission.aiUsage != .off && !accountAIOff {
                 body["agentic"] = .bool(true)
                 body["auto_generate"] = .bool(auto)
                 if let requestModel { body["model"] = .string(requestModel) }
@@ -913,11 +948,15 @@ final class ThreadModel {
             let answer: SaveAsNodeResponse = try await app.api.post(APIPath.streamingSaveAsNode(sid), json: .object(body))
             return NodeFormResult(id: answer.id, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                                   spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                                   subscriptionMessage: answer.subscriptionNotice,
                                   llmErrorCode: answer.llmErrorCode)
         }
-        if submission.aiUsage == .off {
+        // With the account at None a plain note too; it keeps the thread's
+        // setting, for when the account allows AI again (Peter, 2026-12-14).
+        if submission.aiUsage == .off || accountAIOff {
             let created: NodeCreateResponse = try await app.api.post(APIPath.nodes, json: .object([
                 "content": .string(submission.content), "parent_id": .int(nodeId),
                 "privacy_level": .string(submission.privacy.rawString), "ai_usage": .string(submission.aiUsage.rawString),
@@ -932,7 +971,9 @@ final class ThreadModel {
         let answer: TextmodeStartResponse = try await app.api.post(APIPath.textmodeFromNode(nodeId), json: .object(body))
         return NodeFormResult(id: answer.userNodeId, userNodeId: answer.userNodeId, llmNodeId: answer.llmNodeId,
                               promptNodeId: answer.promptNodeId, spendCapped: answer.spendCapped,
-                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment, llmError: answer.llmError,
+                                  spendCapLiftsWithPayment: answer.spendCapLiftsWithPayment,
+                                  spendCapLiftsOn: answer.spendCapLiftsOn,
+                                  spendCapFreePeriodMessage: answer.freePeriodCapMessage, llmError: answer.llmError,
                               subscriptionMessage: answer.subscriptionNotice,
                               llmErrorCode: answer.llmErrorCode)
     }
@@ -949,19 +990,77 @@ final class ThreadModel {
     static let gleanMenuLabel = "Glean for this reflection"
     static let gleaningsTitle = "Today's gleanings"
 
-    /// The label stays "Glean" after the first gleaning; the hint says what the next press does.
-    var readLabel: String { "Glean" }
-    var readTitle: String { readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle }
+    /// The label stays "Glean" after the first gleaning; the hint says what the
+    /// next press does. With several sources (NEWS_GLEAN_V1) it names the source.
+    var readLabel: String { GleanSources.label(sources: gleanSources, key: groupSource) }
+    var readTitle: String {
+        guard let source = groupSource, source != GleanSources.people else {
+            return readReplyAbove ? Self.gleanAgainTitle : Self.gleanTitle
+        }
+        return GleanSources.titles[source] ?? Self.gleanTitle
+    }
 
-    /// The rollout gate and the user's own switch (`glean_enabled`).
+    /// The rollout gate and the user's own switch (`glean_enabled`); with Glean's
+    /// sources, at least one enabled source.
     var gleanEnabled: Bool { app?.capabilities.gleanEnabled ?? false }
     /// The thread was started from the Glean card.
     var gleanThread: Bool { node?.gleanThread ?? false }
 
-    /// The Glean entry: the read prompt a glean attaches (shown as "Glean").
+    // MARK: Glean's sources (NEWS_GLEAN_V1, web NodeDetail + GleanSourceGroup)
+
+    /// The sources the Glean menus offer: People alone outside the experiment.
+    var gleanSources: [GleanSourceRow] { app?.capabilities.gleanSources ?? [] }
+    private var gleanKeys: [String] { gleanSources.map(\.key) }
+
+    /// The user's own source: the one chosen on this page, else the one
+    /// remembered for them. "Glean for this reflection" gleans it.
+    var userSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        return app?.capabilities.gleanSource
+    }
+
+    /// The node's own source: a glean's reply names it (`glean_source`), a glean's
+    /// entry by its prompt.
+    var nodeSource: String? {
+        guard let node else { return nil }
+        if let source = node.gleanSource { return source }
+        guard node.systemPrompt.isSystemPrompt, let key = node.systemPrompt.promptKey else { return nil }
+        return GleanSources.sourceOfPromptKey[key]
+    }
+
+    /// What Glean in the action row gleans: one chosen in its list here, else this
+    /// node's own when it is a glean's reply or entry ("Glean again" repeats it),
+    /// else the user's.
+    var groupSource: String? {
+        if let pickedSource, gleanKeys.contains(pickedSource) { return pickedSource }
+        if let nodeSource, gleanKeys.contains(nodeSource) { return nodeSource }
+        return userSource
+    }
+
+    /// A source chosen beside Glean or in the ⋯ menu: Glean here gleans it, and it
+    /// is remembered for the user (the home card and the next threads show it too).
+    func chooseGleanSource(_ key: String) {
+        guard let app, gleanKeys.contains(key) else { return }
+        pickedSource = key
+        app.setGleanSource(key)
+    }
+
+    /// A row of the list beside Glean. The row already checked changes nothing
+    /// (web `GleanSourceGroup.choose`): under an older People gleaning, whose
+    /// Glean reads People, tapping People to close the list must not make People
+    /// the user's source.
+    func gleanSourceListChose(_ key: String) {
+        guard key != groupSource else { return }
+        chooseGleanSource(key)
+    }
+
+    /// The Glean entry: the prompt a glean attaches (shown as "Glean"), while its
+    /// source is one the user has. With the experiment off a news entry is an
+    /// ordinary prompt, as before.
     var isGleanEntry: Bool {
-        guard let node, node.systemPrompt.isSystemPrompt else { return false }
-        return ["read", "read_thread"].contains(node.systemPrompt.promptKey ?? "")
+        guard let node, node.systemPrompt.isSystemPrompt,
+              let source = GleanSources.sourceOfPromptKey[node.systemPrompt.promptKey ?? ""] else { return false }
+        return gleanKeys.contains(source)
     }
 
     /// The Glean button (and its model picker) in the action row, for its owner,
@@ -972,7 +1071,7 @@ final class ThreadModel {
     func readActions(craftMode: Bool) -> Bool {
         guard let node else { return false }
         return isOwner && gleanEnabled && (gleanThread || isGleanEntry) && node.aiUsage != .off
-            && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
+            && !accountAIOff && !isLLMPending && (!node.systemPrompt.isSystemPrompt || isGleanEntry)
             && !atThreadLimit  // a glean reads the thread too (#648)
     }
 
@@ -992,6 +1091,7 @@ final class ThreadModel {
                            pending: Bool = false) -> Bool {
         Self.offersGleanInMenu(gleanEnabled: gleanEnabled, gleanThread: gleanThread, owned: owned,
                                deleted: deleted, isSystemPrompt: isSystemPrompt, aiUsage: aiUsage, pending: pending)
+            && !accountAIOff
     }
 
     /// Where a glean asked for on this page's node starts (#435 review): a
@@ -1005,22 +1105,34 @@ final class ThreadModel {
         return nodeId
     }
 
-    /// The action row's Glean: on the model picked beside it, from `gleanTarget`.
+    /// The action row's Glean: on the model picked beside it (none unpicked: the
+    /// server's default), from `gleanTarget`, of the source it names.
     func gleanHere() {
-        glean(under: gleanTarget, model: readModel)
+        glean(under: gleanTarget, model: gleanRequestModel, source: groupSource)
+    }
+
+    /// "Glean for this reflection" in an entry's ⋯ menu: the user's own source,
+    /// on the server's default model. With several sources the menu names one
+    /// (`source`): it is gleaned and becomes the user's choice, as one chosen in
+    /// the list beside Glean does.
+    func gleanFromMenu(under targetId: Int, source: String? = nil) {
+        if let source, source != userSource { chooseGleanSource(source) }
+        glean(under: targetId, source: source ?? userSource)
     }
 
     /// `POST /api/read/from-node/<id>` (billed, a live call): a glean under the
     /// node; the click is the request, so auto-generate does not apply. The menu
     /// entry sends no model: the server's default, a read model of the user's own
-    /// provider. Lands on the pending gleaning, which its page watches.
-    func glean(under targetId: Int, model: String? = nil) {
+    /// provider. Lands on the pending gleaning, which its page watches. `source`
+    /// (NEWS_GLEAN_V1) picks the route: People (the tweets, as above), News
+    /// (`/api/read/news/from-node/<id>`) or World risks (`…/world-risks/…`).
+    func glean(under targetId: Int, model: String? = nil, source: String? = nil) {
         guard let app, !readLoading, !NodePrefetch.shared.isPending else { return }
         readLoading = true
         pageError = nil
         Task {
             do {
-                let answer: GleanStartResponse = try await app.api.post(APIPath.readFromNode(targetId),
+                let answer: GleanStartResponse = try await app.api.post(GleanSources.path(source, nodeId: targetId),
                                                                         json: GleanRequest.body(model: model))
                 readLoading = false
                 if let id = answer.openId { openThread(id, awaitLLM: nil) }
@@ -1043,15 +1155,17 @@ final class ThreadModel {
         gleaningDone && node?.readWindow != nil && readPickIds.isEmpty && (node?.feedPicksCount ?? 0) <= 0
     }
 
-    /// "N tweets from today, chosen for what you said." once the picks are in.
+    /// "N tweets from today, chosen for what you said." once the picks are in; a
+    /// news or World risks gleaning names its articles or items (NEWS_GLEAN_V1).
     var gleaningsSubline: String? {
         guard gleaningDone else { return nil }
-        return Self.gleaningsSubline(picks: readPickIds.count)
+        return Self.gleaningsSubline(picks: readPickIds.count,
+                                     noun: GleanSources.pickNoun(source: node?.gleanSource))
     }
 
-    static func gleaningsSubline(picks: Int) -> String? {
+    static func gleaningsSubline(picks: Int, noun: String = "tweet") -> String? {
         guard picks > 0 else { return nil }
-        return "\(picks) \(picks == 1 ? "tweet" : "tweets") from today, chosen for what you said."
+        return "\(picks) \(picks == 1 ? noun : noun + "s") from today, chosen for what you said."
     }
 
     /// The empty day's small line, from the reply's `read_window.tweets`.
@@ -1166,16 +1280,21 @@ final class ThreadModel {
         ), failure: failure)
     }
 
-    func toggleCheckbox(_ itemText: String, checked: Bool) {
+    /// A tick on the line `line` names: which of the lines with that text was
+    /// tapped, so equal lines are not ticked together (`MarkdownEdits.LineRef`).
+    func toggleCheckbox(_ line: MarkdownEdits.LineRef, checked: Bool) {
         guard let content = node?.content, !content.isEmpty else { return }
-        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, itemText: itemText, currentChecked: checked) }) {
+        applyContentEdit({ MarkdownEdits.toggleCheckbox($0, line, currentChecked: checked) }) {
             "Couldn't save change — reverted (\($0))"
         }
     }
 
-    func insertTask(after itemText: String, _ newText: String) {
+    func insertTask(after line: MarkdownEdits.LineRef, _ newText: String) {
         guard node?.content != nil else { return }
-        applyContentEdit({ MarkdownEdits.insertItemAfter($0, afterItemText: itemText, newText: newText) }) {
+        applyContentEdit({
+            MarkdownEdits.insertItemAfter($0, afterItemText: line.key, newText: newText,
+                                          occurrence: line.occurrence, count: line.count)
+        }) {
             "Couldn't add task — reverted (\($0))"
         }
     }

@@ -35,6 +35,20 @@ test('the two answers look the same and name the user\'s provider', () => {
   expect(screen.getByText(/your writing can be read by OpenAI's and Anthropic's models\./)).toBeInTheDocument();
 });
 
+const OPENAI_PATHS = "Two things use OpenAI whichever you choose: turning recordings into text and reading text aloud. If you keep to Anthropic, Glean uses Anthropic's Haiku, and search by meaning is off, because search data is computed by OpenAI.";
+
+test('an Anthropic account is told what still uses OpenAI, after the replies note', () => {
+  renderWith(<BothProvidersDialog onClose={jest.fn()} />);
+  const note = screen.getByText(/Replies use your default model either way\./);
+  const paths = screen.getByText(OPENAI_PATHS);
+  expect(note.compareDocumentPosition(paths) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('an OpenAI account sees no such sentence', () => {
+  renderWith(<BothProvidersQuestion />, { profile_provider: 'openai' });
+  expect(screen.queryByText(OPENAI_PATHS)).toBeNull();
+});
+
 test('an OpenAI user keeps to OpenAI', () => {
   renderWith(<BothProvidersQuestion />, { profile_provider: 'openai' });
   expect(screen.getByRole('button', { name: 'Keep to OpenAI' })).toBeInTheDocument();

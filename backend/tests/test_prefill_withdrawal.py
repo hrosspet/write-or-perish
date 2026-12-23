@@ -114,15 +114,20 @@ class TestNoFromSettingsRefusesPrefillWork:
 
     def test_routes_follow_the_switch(self, app, users, monkeypatch):  # noqa: F811
         import importlib
+        from backend.tests.test_prefill_consent import patch_intentions_start
         tasks = {}
         for module, name in (("backend.tasks.imports", "prefill_community_archive"),
                              ("backend.tasks.imports", "prefill_x_api"),
-                             ("backend.tasks.intentions", "infer_intentions"),
+                             ("backend.utils.intentions_windows", "start_run"),
                              ("backend.tasks.profile_batch",
                               "seed_profile_batch_for_user")):
             task = MagicMock()
             task.delay.return_value.id = "task-1"
-            monkeypatch.setattr(importlib.import_module(module), name, task)
+            if name == "start_run":
+                patch_intentions_start(monkeypatch, task)
+            else:
+                monkeypatch.setattr(importlib.import_module(module), name,
+                                    task)
             tasks[name] = task
         me = app.test_client()
         _as(me, users["tw"].id)

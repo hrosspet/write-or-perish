@@ -199,11 +199,14 @@ private struct NotificationItemView: View {
         onDone()
     }
 
-    /// Looking is not acknowledging: record a skip. External URLs open over the
-    /// sheet and it stays; in-app paths close it and navigate.
+    /// Looking is not acknowledging: record a skip. External URLs and pages for
+    /// the phone's browser open over the sheet and it stays; in-app paths close
+    /// it and navigate.
     private func takeALook(_ link: String) {
         app.api.fireAndForget(APIRequest(.post, APIPath.notification(notification.id, action: "skip")))
-        if link.lowercased().hasPrefix("http://") || link.lowercased().hasPrefix("https://"),
+        if case .browserPage(let url) = AppRoute.parse(link, environment: app.environment) {
+            Router.openOutsideApp(url)
+        } else if link.lowercased().hasPrefix("http://") || link.lowercased().hasPrefix("https://"),
            case .external(let url) = AppRoute.parse(link, environment: app.environment) {
             Router.openOutsideApp(url)
         } else {
@@ -306,9 +309,10 @@ private struct ChangelogItemView: View {
     }
 
     /// Following a body link is not acknowledging: record a skip, close, navigate.
-    /// Outside links open in Safari or Mail; other schemes are ignored (#442).
+    /// Outside links and pages for the phone's browser open in Safari or Mail and
+    /// the sheet stays, unread; other schemes are ignored (#442).
     private func followLink(_ link: String) {
-        if case .external(let url) = AppRoute.parse(link, environment: app.environment) {
+        if let url = AppRoute.parse(link, environment: app.environment)?.outsideURL {
             Router.openOutsideApp(url)
             return
         }
@@ -344,6 +348,8 @@ private struct PollItemView: View {
 
     private var drafting: Bool { response?.status == "drafting" }
     private var draftModel: String { poll.draftTerms?.model ?? "the AI" }
+    /// The draft in the form names the model that wrote it (web `draftedBy`).
+    private var draftedBy: String { response?.draftedBy(fallback: draftModel) ?? draftModel }
     private var draftSource: String {
         Self.dataSourceLabels[poll.draftTerms?.dataSource ?? ""] ?? Self.dataSourceLabels["derived"]!
     }
@@ -367,7 +373,7 @@ private struct PollItemView: View {
             }
             if writing && !drafting {
                 if response?.generatedBy != nil && response?.content == text {
-                    note("Drafted by \(draftModel) from \(draftSource) — please review and edit before sending.")
+                    note("Drafted by \(draftedBy) from \(draftSource) — please review and edit before sending.")
                         .padding(.top, 10)
                 }
                 TextField("", text: $text, prompt: loorePrompt("Your answer…"), axis: .vertical)

@@ -37,7 +37,7 @@ from backend.utils.error_privacy import (
     REPLY_NOT_STARTED_TEXT, TRANSCRIPTION_FAILED_TEXT, describe_exception,
 )
 from backend.utils.recording_ai_usage import (
-    mark_not_transcribed, may_transcribe, voice_note_content,
+    mark_not_transcribed, node_may_transcribe, voice_note_content,
 )
 
 logger = get_task_logger(__name__)
@@ -73,6 +73,12 @@ UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT = (
     "Your entry is saved. Loore didn't reply because you've reached your "
     "usage limit, which lifts with your first payment."
 )
+# The same for a first-letters free period's ceiling (COHORT_V1), which no
+# payment lifts.
+UPLOAD_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD = (
+    "Your entry is saved. Loore didn't reply because you've reached the "
+    "usage limit of your free period."
+)
 # ...and whose reply AI usage refused (llm_nodes.reply_refusal).
 UPLOAD_REPLY_SKIPPED_AI_USAGE = (
     "Your entry is saved. Loore didn't reply because AI usage is set to "
@@ -86,18 +92,23 @@ def _start_upload_reply(node, tip, model_id):
     the reply was skipped: a spend-capped user, a refused placeholder, or
     any other failure. The reason is recorded on the entry, which is
     already committed and always kept."""
-    from backend.utils.spend import cap_lifts_with_payment, user_is_capped
+    from backend.utils.spend import (
+        cap_lifts_with_founder, cap_lifts_with_payment, user_is_capped)
     from backend.utils.task_warnings import record_task_warning
     if user_is_capped(node.user_id):
-        record_task_warning(
-            node, UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
-            if cap_lifts_with_payment(node.user_id)
-            else UPLOAD_REPLY_SKIPPED_SPEND_CAP)
+        if cap_lifts_with_payment(node.user_id):
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP_UNTIL_PAYMENT
+        elif cap_lifts_with_founder(node.user_id):
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP_FREE_PERIOD
+        else:
+            text = UPLOAD_REPLY_SKIPPED_SPEND_CAP
+        record_task_warning(node, text)
         return None
-    # Payments on and no AI replies for this account (#438).
+    # The Beta's rules on (payments on, or before the payment provider is
+    # live) and no AI replies for this account (#438).
     from backend.utils.subscriptions import (
-        ai_replies_allowed, payments_enabled, subscription_required_message)
-    if payments_enabled():
+        ai_replies_allowed, beta_rules_apply, subscription_required_message)
+    if beta_rules_apply():
         from backend.models import User
         owner = db.session.get(User, node.user_id)
         if not ai_replies_allowed(owner):
@@ -180,7 +191,7 @@ def transcribe_audio(self, node_id: int, audio_file_path: str, filename: str = N
         # No AI means no AI (#665): the entry may have been set to None
         # since this was queued. Asked here, right before the audio would
         # go to the provider; the audio stays with the entry.
-        if not may_transcribe(node.ai_usage):
+        if not node_may_transcribe(node):
             mark_not_transcribed(node, filename)
             db.session.commit()
             logger.info("Node %s: not transcribed, AI usage is None", node_id)

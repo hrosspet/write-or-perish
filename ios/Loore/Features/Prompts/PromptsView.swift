@@ -88,7 +88,9 @@ struct PromptDetailView: View {
 
     static func label(_ generatedBy: String?) -> String {
         switch generatedBy {
-        case "default": return "default"
+        // "cohort": the first letters' reflection prompt as Loore made it for
+        // the person (their letter and question filled in), their default.
+        case "default", "cohort": return "default"
         case "user": return "edited manually"
         case "revert": return "reverted"
         default: return generatedBy ?? ""
@@ -132,12 +134,17 @@ struct PromptDetailView: View {
 
         DocTitleRow(title: prompt.title) {
             HStack(spacing: 12) {
-                VersionChip(text: "v\(prompt.versionNumber) · \(LooreDateFormat.date(prompt.createdAt, fallback: "default"))") {
+                // A prompt the server marks as not editable (the web's
+                // `editable`) opens no editor.
+                VersionChip(text: "v\(prompt.versionNumber) · \(LooreDateFormat.date(prompt.createdAt, fallback: "default"))",
+                            accessibilityHint: prompt.editable ? "Edit" : "") {
+                    guard prompt.editable else { return }
                     if editing { save() } else {
                         editContent = prompt.content
                         editing = true
                     }
                 }
+                .disabled(!prompt.editable)
                 HistoryLink { showHistory = true }
             }
         }
@@ -262,7 +269,7 @@ struct PromptDetailView: View {
     private func historySource(_ prompt: PromptDoc) -> VersionHistorySource {
         let api = app.api
         let key = promptKey
-        return VersionHistorySource(
+        var source = VersionHistorySource(
             title: "\(prompt.title) History",
             loadVersions: { try await (api.get(APIPath.promptVersions(key)) as VersionList).versions },
             loadContent: { version in
@@ -280,6 +287,9 @@ struct PromptDetailView: View {
                 let envelope: PromptEnvelope = try await api.post(path)
                 await MainActor.run { adopt(envelope.prompt) }
             })
+        // Read only (the server's `editable`): no "Revert to this version".
+        if !prompt.editable { source.revert = nil }
+        return source
     }
 }
 

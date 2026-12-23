@@ -31,17 +31,25 @@ jest.mock('../hooks/useSSE', () => ({
 jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
 jest.mock('./NodeForm', () => () => null);
 jest.mock('./NodeFormModal', () => () => null);
-// The picker stands in as a button that picks another provider's model.
+// The picker stands in as a button that picks another provider's model,
+// and one that fills in a default the way the picker does by itself (no
+// pick: the page sends no model, second review of PR 960).
 jest.mock('./ModelSelector', () => ({ purpose, onModelChange }) => (
-  <button
-    type="button"
-    data-testid={`${purpose || 'chat'}-model-picker`}
-    onClick={() => onModelChange('gpt-6-luna')}
-  />
+  <>
+    <button
+      type="button"
+      data-testid={`${purpose || 'chat'}-model-picker`}
+      onClick={() => onModelChange('gpt-6-luna', { picked: true })}
+    />
+    <button
+      type="button"
+      data-testid={`${purpose || 'chat'}-model-default`}
+      onClick={() => onModelChange('gpt-5.6-luna')}
+    />
+  </>
 ));
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
-jest.mock('./SemanticNeighbors', () => () => null);
 jest.mock('./FeedPicks', () => () => null);
 jest.mock('./NodeFooter', () => ({ children }) => <div>{children}</div>);
 jest.mock('./QuotedContent', () => ({ content }) => <div>{content}</div>);
@@ -189,7 +197,28 @@ describe('a thread started from the Glean card', () => {
     await screen.findByText(/fork in the road/);
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(gleanButton());
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', { model: 'gpt-6-luna', model_picked: true });
+  });
+
+  test('a default the picker filled in by itself is not sent', async () => {
+    // The server takes the default at the time of the Glean, which follows
+    // the both-providers answer, also one given after the page opened.
+    routes['/nodes/30'] = reply({ glean_thread: true });
+    renderAt('/node/30');
+    await screen.findByText(/fork in the road/);
+    fireEvent.click(screen.getByTestId('read-model-default'));
+    fireEvent.click(gleanButton());
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', {});
+  });
+
+  test('a pick the picker no longer shows is not sent', async () => {
+    routes['/nodes/30'] = reply({ glean_thread: true });
+    renderAt('/node/30');
+    await screen.findByText(/fork in the road/);
+    fireEvent.click(screen.getByTestId('read-model-picker'));
+    fireEvent.click(screen.getByTestId('read-model-default'));
+    fireEvent.click(gleanButton());
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/30', {});
   });
 
   test('an admin gets the model picker beside it', async () => {
@@ -228,7 +257,7 @@ describe('the Glean entry (Peter, 2026-10-09)', () => {
     expect(screen.getByTestId('read-model-picker')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(gleanButton());
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/31', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/31', { model: 'gpt-6-luna', model_picked: true });
   });
 
   test("the thread's own Voice prompt has none: no reflection to glean from", async () => {
@@ -344,7 +373,7 @@ describe('a thread started from the Reflect card', () => {
     await screen.findByText(/fork in the road/);
     fireEvent.click(screen.getByTestId('read-model-picker'));
     fireEvent.click(screen.getByRole('button', { name: 'Glean' }));
-    expect(mockPost).toHaveBeenCalledWith('/read/from-node/20', { model: 'gpt-6-luna' });
+    expect(mockPost).toHaveBeenCalledWith('/read/from-node/20', { model: 'gpt-6-luna', model_picked: true });
   });
 
   // The focal node's real payload has user: {id} and no user_id.
@@ -450,6 +479,18 @@ describe('the gleaning', () => {
     expect(await screen.findByText("Today's gleanings")).toBeInTheDocument();
     expect(screen.getByText('2 tweets from today, chosen for what you said.')).toBeInTheDocument();
     expect(screen.queryByText('Nothing worth your time today.')).toBeNull();
+  });
+
+  test('a News or World risks gleaning names its picks as the iPhone does', async () => {
+    routes['/nodes/32'] = gleaning(2, { glean_source: 'news' });
+    renderAt('/node/32');
+    expect(await screen.findByText('2 articles from today, chosen for what you said.')).toBeInTheDocument();
+  });
+
+  test('a World risks gleaning of one pick says "1 item"', async () => {
+    routes['/nodes/32'] = gleaning(1, { glean_source: 'world_risks' });
+    renderAt('/node/32');
+    expect(await screen.findByText('1 item from today, chosen for what you said.')).toBeInTheDocument();
   });
 
   test('an empty day says so, with the count of tweets read', async () => {

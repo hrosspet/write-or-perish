@@ -39,6 +39,7 @@ import flask_login as _real_flask_login  # noqa: E402
 from backend.extensions import db as _db  # noqa: E402
 from backend.models import User  # noqa: E402
 import backend.models as _real_backend_models  # noqa: E402
+from backend.tests.session_ids import account_id, load_by_id  # noqa: E402
 
 FRONTEND_URL = "https://loore.test"
 
@@ -55,7 +56,7 @@ def _make_app():
 
     @login_manager.user_loader
     def load_user(user_id):
-        return User.query.get(int(user_id))
+        return load_by_id(User.query.get, user_id)
 
     from backend.routes.auth import auth_bp
     from backend.routes.dashboard import dashboard_bp
@@ -180,7 +181,7 @@ def _anonymous(app):
 
 def _session_user_id(client):
     with client.session_transaction() as sess:
-        return sess.get("_user_id")
+        return account_id(sess.get("_user_id"))
 
 
 def _token(mails):
@@ -281,7 +282,7 @@ def test_signing_in_on_the_way_to_a_confirmation_never_creates_an_account(app, m
     users_before = User.query.count()
 
     visitor = _anonymous(app)
-    r = visitor.post("/auth/magic-link/send",
+    r = visitor.post("/auth/magic-link/send", buffered=True,
                      json={"email": "me@example.com", "next_url": way_back})
     assert r.status_code == 200
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
@@ -307,7 +308,7 @@ def test_an_existing_account_signs_in_on_the_way_to_a_confirmation(app, mails):
     token, _ = _token(mails)
     way_back = f"/confirm-email?token={token}"
     visitor = _anonymous(app)
-    visitor.post("/auth/magic-link/send",
+    visitor.post("/auth/magic-link/send", buffered=True,
                  json={"email": "alice@example.com", "next_url": way_back})
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
     r = visitor.get(f"/auth/magic-link/verify?token={sign_in}")
@@ -323,7 +324,7 @@ def test_a_pending_change_does_not_keep_anyone_from_signing_up(app, mails):
     _request(_client(app, "alice"), "stranger@example.com")
     token, _ = _token(mails)
     visitor = _anonymous(app)
-    visitor.post("/auth/magic-link/send", json={"email": "stranger@example.com"})
+    visitor.post("/auth/magic-link/send", buffered=True, json={"email": "stranger@example.com"})
     sign_in = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
     r = visitor.get(f"/auth/magic-link/verify?token={sign_in}")
     assert r.headers["Location"] == f"{FRONTEND_URL}/dashboard"
@@ -599,7 +600,7 @@ def test_sign_in_links_and_change_links_do_not_cancel_each_other(app, mails):
     _request(c, "new@example.com")
     change_token, _ = _token(mails)
 
-    r = _anonymous(app).post("/auth/magic-link/send",
+    r = _anonymous(app).post("/auth/magic-link/send", buffered=True,
                              json={"email": "alice@example.com"})
     assert r.status_code == 200
     sign_in_token = re.search(r"verify\?token=(\S+)", mails[-1]["text"]).group(1)
@@ -615,7 +616,7 @@ def test_sign_in_links_and_change_links_do_not_cancel_each_other(app, mails):
     # ...and a sign-in link sent meanwhile leaves the change link alone.
     _request(c, "new@example.com")
     change_token, _ = _token(mails)
-    _anonymous(app).post("/auth/magic-link/send",
+    _anonymous(app).post("/auth/magic-link/send", buffered=True,
                          json={"email": "alice@example.com"})
     assert _confirm(c, change_token).status_code == 200
     _db.session.expire_all()
@@ -720,7 +721,7 @@ def test_a_json_body_that_is_not_an_object_is_a_400(app, mails):
 
 class TestWaitlistedAccountOnTheRealApp:
     """create_app() carries the approval gate. A waitlisted signup leaves
-    their address on /alpha-thank-you while still unapproved — and since
+    their address on /beta-thank-you while still unapproved — and since
     every whitelisted account starts unapproved, so does the owner of a
     placeholder. Activate & Welcome refuses an account without an email, so
     a 403 here leaves no way to reach them."""
@@ -784,7 +785,7 @@ class TestMails:
             def __exit__(self, *a):
                 return False
 
-            def starttls(self):
+            def starttls(self, *a, **k):
                 pass
 
             def login(self, *a):
@@ -821,3 +822,66 @@ class TestMails:
         m.send_email_changed_notice("old@example.com", "<b>x</b>@example.com")
         assert "<b>x</b>" not in mails[0]["html"]
         assert "&lt;b&gt;x&lt;/b&gt;@example.com" in mails[0]["html"]
+
+
+class TestMailTlsVerification:
+    def _send(self, app, **config):
+        import backend.utils.email as m
+        app.config.update(config)
+        seen = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def starttls(self, *a, **k):
+                seen.append(k.get("context"))
+
+            def login(self, *a):
+                pass
+
+            def sendmail(self, *a):
+                pass
+
+        with patch("smtplib.SMTP", FakeSMTP):
+            m.send_magic_link_email("a@example.com", "https://x/verify")
+        return seen
+
+    def test_the_relay_certificate_and_host_name_are_checked_by_default(self, app):
+        import ssl
+        seen = self._send(app, MAIL_USE_TLS=True)
+        assert len(seen) == 1
+        assert seen[0].verify_mode == ssl.CERT_REQUIRED
+        assert seen[0].check_hostname is True
+
+    def test_verification_is_off_only_when_configured(self, app):
+        import ssl
+        seen = self._send(app, MAIL_USE_TLS=True, MAIL_TLS_VERIFY=False)
+        assert seen[0].verify_mode == ssl.CERT_NONE
+        assert seen[0].check_hostname is False
+
+    def test_no_tls_skips_starttls(self, app):
+        assert self._send(app, MAIL_USE_TLS=False) == []
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, True), ("", True), ("true", True), ("TRUE ", True),
+    ("on", True), ("y", True), ("anything", True),
+    ("false", False), ("False", False), (" 0 ", False),
+    ("no", False), ("off", False),
+])
+def test_mail_tls_settings_are_on_unless_turned_off(monkeypatch, value, expected):
+    """MAIL_USE_TLS and MAIL_TLS_VERIFY: only an explicit off value
+    turns them off; unset, empty or mistyped means on."""
+    from backend.config import _on_unless_off
+    if value is None:
+        monkeypatch.delenv("MAIL_TLS_VERIFY", raising=False)
+    else:
+        monkeypatch.setenv("MAIL_TLS_VERIFY", value)
+    assert _on_unless_off("MAIL_TLS_VERIFY") is expected

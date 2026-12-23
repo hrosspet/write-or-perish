@@ -49,7 +49,7 @@ Sentry initialises only when `REACT_APP_SENTRY_DSN` is set at build time (`sendD
 - **Sign in with X:** full-page navigation to `{BACKEND}/auth/login?next={returnUrl}` → X OAuth → backend redirects to `{FRONTEND_URL}{next}` (default `/dashboard`). Errors come back as `/login?error=x_try_again`.
 - **Magic link:** `POST {BACKEND}/auth/magic-link/send` JSON `{email, next_url}` (plain `fetch`, not axios) → email → `GET /auth/magic-link/verify?token=…` (backend) → redirect `{FRONTEND_URL}{next}` or `/login?error=invalid_or_expired|link_already_used|confirm_needs_account`. Link expires in 15 min.
 - **Connect X to an email account:** full-page link `{BACKEND}/auth/x/connect` → back to `/account?x_login={linked|cancelled|failed|other_x|taken|taken_placeholder}#x`.
-- **X bookmarks OAuth:** link `{BACKEND}/api/external/twitter/connect` → back to `/import?x_connect=ok|failed` (the frontend ignores the param).
+- **X bookmarks OAuth:** link `{BACKEND}/api/external/twitter/connect` → back to `/references?x_connect=ok|failed` (since 2026-12-10; since 2026-12-16 the page opens the Save a reference dialog with "Add from other sources" unfolded at the X card, and otherwise ignores the value).
 - **Logout:** plain `<a href="{BACKEND}/auth/logout">` (optional `?next=`), full page load.
 - Every axios request carries header `X-Timezone: <IANA tz>`.
 - Every `402 {"error":"monthly_spend_limit_reached","message"}` response dispatches `window` event `loore:spend-capped` → SpendCapBanner. The call site still sees the rejection.
@@ -83,7 +83,7 @@ Guards: **Public** = no session needed. **Session** = any logged-in user, approv
 | 17 | `/dashboard/:username` | `DashboardRedirect → /@:username` | — | redirect | legacy public dashboard |
 | 18 | `/prompts` | `PromptsPage` | Approved | SECONDARY (craft) | List of the user's system prompts |
 | 19 | `/prompts/:promptKey` | `PromptDetailPage` | Approved | SECONDARY (craft) | View/edit/version one prompt |
-| 20 | `/import` | `ImportPage` | Approved | SECONDARY | Import archives (zip) + external references (CA, X bookmarks, clipper tokens) |
+| 20 | `/import` | `ImportPage` | Approved | SECONDARY | Import the person's own writing (archives, documents); external references moved to `/references` on 2026-12-10 |
 | 21 | `/references` | `ReferencesPage` | Approved | SECONDARY | Saved external references (tweets, bookmarks, clips) |
 | 22 | `/references/:id` | `ReferenceDetailPage` | Approved | SECONDARY | One reference, full text, embeds |
 | 23 | `/ai-preferences` | `Navigate → /artifacts/ai_preferences` | — | redirect | legacy |
@@ -112,7 +112,8 @@ Server-side rendering note: the backend (`public_pages.py`) also serves `/`, `/l
 | `/voice` | `resume={llmNodeId}`, `parent={nodeId}` (`fresh=1` is sent by NodeDetail but unused) | resume = open in `processing` phase for that LLM node; parent = continue under a node |
 | `/artifacts` | `create=1` | opens the create form; param stripped |
 | `/account` | `x_login={outcome}`, hash `#email` `#x` `#model` `#craft` `#references` | outcome message then param stripped; hash scrolls to row |
-| `/import` | hash `#x-bookmarks`, `x_connect` (ignored) | scroll to X card |
+| `/import` | hash `#x-bookmarks`, `x_connect` | redirect to `/references#x-bookmarks` (old links, since 2026-12-10) |
+| `/references` | hash `#sources` `#x-bookmarks` `#pdf` `#clipper`, `x_connect` | open the Save a reference dialog with "Add from other sources" unfolded, scrolled to the card (`#pdf`: focus on Choose a PDF); the anchor and `x_connect` then leave the address (since 2026-12-16; before, the page's own section opened) |
 | `/confirm-email` | `token` | POSTed once |
 | `/landing` | `alpha=1` (set by backend redirect for unapproved HTML requests; unused by the client) | — |
 
@@ -151,22 +152,23 @@ Link style: sans 300, .85rem, letter-spacing .02em, `text-muted`; active = `acce
 **⋮ overflow menu** (dropdown: `bg-card`, 1px border, radius 8, padding 6px 0, min-width 220, shadow `0 8px 32px rgba(0,0,0,.4)`, z 1001; items 10px 16px, sans 300 .85rem `text-muted`). Closes on outside mousedown and on route change.
 
 Approved users only:
-1. **Import data** → `/import`
-2. divider
-3. **Admin** → `/admin` (only `is_admin`)
-4. **Account** → `/account`
-5. **My public page** → `/@{username}` (only `share_v1_enabled`)
-6. **Light mode** toggle row: sun icon (light) / moon icon (dark) + label "Light mode" (same label in both states) + pill switch (32×18, radius 9, knob 14px `text-primary`; on = `accent`, off = `border`; .2s). Calls `toggleTheme()`.
-7. (divider when craft on)
-8. **Craft mode** toggle row with sliders icon (`CraftIcon`), title tooltip "Shows extra controls: privacy & AI usage per entry, auto-generate toggle, model picker, prompt editing, export." Turning ON opens `CraftModeDialog`; turning OFF flips immediately + toast "Craft mode off."
-9. Craft-only block (each with sliders icon; one-shot `.craft-glow` 2.4s after turning on):
+1. **References** → `/references` (`accent` text on `/references` and `/references/:id`; since 2026-12-09)
+2. **Import data** → `/import`
+3. divider
+4. **Admin** → `/admin` (only `is_admin`)
+5. **Account** → `/account`
+6. **My public page** → `/@{username}` (only `share_v1_enabled`)
+7. **Light mode** toggle row: sun icon (light) / moon icon (dark) + label "Light mode" (same label in both states) + pill switch (32×18, radius 9, knob 14px `text-primary`; on = `accent`, off = `border`; .2s). Calls `toggleTheme()`.
+8. (divider when craft on)
+9. **Craft mode** toggle row with sliders icon (`CraftIcon`), title tooltip "Shows extra controls: privacy & AI usage per entry, auto-generate toggle, model picker, prompt editing, export." Turning ON opens `CraftModeDialog`; turning OFF flips immediately + toast "Craft mode off."
+10. Craft-only block (each with sliders icon; one-shot `.craft-glow` 2.4s after turning on):
    - **Write new entry** → opens the global "Write New Entry" modal
    - **Export data** → `GET /export/threads` (blob) → downloads `loore-export-YYYY-MM-DD.txt`
    - **Prompts** → `/prompts`
 
 Everyone logged in:
-10. divider, "ABOUT" label (.7rem uppercase, letter-spacing .08em, opacity .6), Why Loore / Vision / How To
-11. divider, **Logout** → `{BACKEND}/auth/logout`
+11. divider, "ABOUT" label (.7rem uppercase, letter-spacing .08em, opacity .6), Why Loore / Vision / How To
+12. divider, **Logout** → `{BACKEND}/auth/logout`
 
 Unapproved users therefore see only ⋮ with the About links and Logout. Logged-out visitors cannot change the theme (it follows the OS unless stored).
 
@@ -179,13 +181,13 @@ Craft mode persistence: `PUT /dashboard/user {craft_mode}` → `setUser(res.data
 | Home `/` | brand logo, Reflect, `returnUrl=/` after login, catch-all |
 | Voice | Home "Voice" card; NodeDetail "Voice Mode" (→ `/voice?parent=` or `?resume=`) |
 | Text | Home "Text" card; VoicePage "Text Mode" button before any reply exists |
-| Log | NavBar Log; NodeDetail after deleting a private thread |
+| Log | NavBar Log; "Log" in the References header; NodeDetail after deleting a private thread |
 | Thread `/node/:id` | Log cards, search results, Home Read card, Text/Voice submit, Commons/Share/public-page cards, in-markdown node links (render as the target's title via `GET /nodes/titles?ids=`), notifications |
 | Profile | NavBar "Artifacts"; `/dashboard`; own-username links in node footers (`/dashboard` → `/profile`); default post-login target |
 | Todo / Artifacts | `ArtifactsNav` bubble row (on Profile, Todo, Artifacts); "Actions taken" links in threads; Account "AI Preferences → View" |
 | Prompts | ⋮ (craft) Prompts; NodeDetail prompt-edit confirm dialog link |
 | Import | ⋮ Import data; Account "External references" helper link; WelcomePage import card (opens the picker in place) |
-| References | **no nav item**: Import page "View references" button (only when something is imported), ReferenceDetail "All references", external search results |
+| References | ⋮ References (first item, since 2026-12-09); "References" in the Log header; the Import page's intro ("For things written by someone else, use References"), ReferenceDetail "All references", external search results |
 | Share | Home "Share" card (`share_v1_enabled`); Commons "Share →"; "Share page" link in thread actions |
 | Commons | NavBar Commons; Share "Commons →"; NodeDetail after deleting a public thread |
 | Account | ⋮ Account; ConfirmEmail "Back to your account"; X connect round trip |
@@ -206,7 +208,7 @@ Craft mode persistence: `PUT /dashboard/user {craft_mode}` → `setUser(res.data
 
 ## 3. Screens (medium depth)
 
-Common page chrome for app pages: centered column, `max-width` 720px (Log, References, Commons) or 800px (Profile, Todo, Artifacts, Share, Prompts); page title serif 300 2rem `text-primary`; under it a short accent rule (40px × 1px `accent` at .5 opacity) or a full-width `accent-dim` hairline at .3 opacity. Loading states are plain muted text ("Loading...", "Loading log...", "Loading node..."); errors are a line of `accent` text replacing the page.
+Common page chrome for app pages: centered column, `max-width` 720px (Log, References, Commons) or 800px (Profile, Todo, Artifacts, Share, Prompts); page title serif 300 2rem `text-primary` (Log and References: `RecordsHeader`, below); under it a short accent rule (40px × 1px `accent` at .5 opacity) or a full-width `accent-dim` hairline at .3 opacity. Loading states are plain muted text ("Loading...", "Loading log...", "Loading node..."); errors are a line of `accent` text replacing the page.
 
 ### 3.1 CORE
 
@@ -239,7 +241,7 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - API (medium): `POST /voice`, `POST /nodes/{llm}/tts`, `GET /nodes/{llm}/tts-status`, SSE `/api/sse/nodes/{id}/tts-stream`, streaming transcription (`/drafts/streaming/init|audio-chunk|finalize|status|save-as-node|discard`, SSE `/api/sse/drafts/{sid}/transcription-stream`), `POST /voice/timing`, `GET /voice/timing/clock`.
 
 #### Log `/log` — `components/Log.js`
-- Header: "Log" (serif 300 2rem) + magnifier button (aria "Search your entries", opens archive search) + 40px accent rule.
+- Header (`components/RecordsHeader.js`, shared with References since 2026-12-09): `<nav aria-label="Your records">` with "Log" then "References" on one baseline, gap 1.75rem, both serif 300 2rem, no wrap. The current page's name is the h2 (`text-primary`, `aria-current="page"`) with a 1px `accent` rule at .5 opacity the width of the name, .8rem below it; the other is a link (`text-muted`, `text-primary` on hover and keyboard focus, 2px `accent` focus ring). Magnifier on the right (here aria "Search your entries", opens archive search). The header also shows while loading and above the error line.
 - Data: `GET /log?per_page=20[&cursor=…]` → `{nodes, has_more, next_cursor}`. Cursor paging; dedupes ids. Auto-loads when within 300px of the bottom; "Load more..." fallback; page-2+ failure shows "Couldn't load more entries. Retry" without clearing cards.
 - Card = `Bubble`: title = `thread_name` or first line of `preview` (leading `# ` stripped, 120-char cut), body = rest (2-line clamp, 250-char cut), expand chevron when long; footer `NodeFooter` (username or model, "via {origin}", `yyyy/mm/dd HH:MM`, reply icon + count); tags (uppercase .65rem pills, `accent-dim` on `accent-subtle`): prompt label ("Read", "Textmode"…), "Pinned", "Voice Note".
 - Tap → `/node/{newest_node_id || id}`.
@@ -251,7 +253,7 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - Fetch: `GET /nodes/{id}`; 404/403 → "This entry isn't shared with you. It may be private, or it may have been deleted."; other → "Error fetching node details."; `GET /nodes/{id}/resolve-quotes` when content has `{quote:ID}`/`{quote_ext:ID}`. Scrolls to the focal node once.
 - Layout top→bottom:
   1. Row: H2 **"Thread"** + top-right controls column (owner, `ai_usage ≠ none`, not a public thread): **Voice Mode** (mic icon; `POST /voice/from-node/{id} {model}` → `/voice?resume=…&parent=…` or `/voice?parent=…`), **Relevant tweets / Read / Read further** (admin; `POST /read/from-node/{id}`), **Auto-generate** pill (craft only; `localStorage.loore_auto_generate`).
-  2. `SemanticNeighbors` (admin-only, fixed right panel on ≥1200px).
+  2. (The admin-only `SemanticNeighbors` right panel was removed on 2026-12-15, A.209.)
   3. Ancestors as `Bubble`s (left-aligned).
   4. Focal node card: `bg-card`, 1px border + **3px `accent` left border**, radius 10, padding 1.8rem 2rem; kebab (owner): Edit / Delete; system-prompt nodes show "{prompt_title} v{n} · Profile v{n} · TODO v{n}"; content via `MarkdownBody`/`QuotedContent`; `ProposalInline` for proposals; read-reply extras (`ReadWindowLine`, `FeedPicks`, `ReadReplyTail`); "▸ Actions taken (n)" expander listing tool calls with links (`/todo`, `/artifacts/{kind}`, `/share`, `/node/{ref}`).
   5. Footer: `NodeFooter` + pin (`POST|DELETE /nodes/{id}/pin`; tooltips "Pin to the top of your public page" etc.), `SpeakerIcon` (TTS), `DownloadAudioIcon`.
@@ -294,15 +296,15 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 - List: `GET /prompts/` → cards (title, dot if `default_updated`, "v{n} · {default|edited manually|reverted} · {date or 'default'}", preview). Subtitle "System prompts that power Loore's AI features".
 - Detail: "← All prompts", title, "● v{n} · {date}", history, banner "The default prompt has been updated." with **View new default** (`GET /prompts/{key}/default`), **Accept new default** (`POST /prompts/{key}/revert-to-default`), **Dismiss** (`POST /prompts/{key}/acknowledge-default`). Edit `PUT /prompts/{key} {content}` (error toast 10s). Versions `GET /prompts/{key}/versions[/{id}]`, revert `POST /prompts/{key}/revert/{id}`. "Prompt not found."
 
-#### Import `/import` — `pages/ImportPage.js` = `ImportData inline` + `ExternalImport`
-- "Import Data" (serif 1.4rem). Four file pickers (`.zip`): **Import Claude**, **Import ChatGPT** (both unzip client-side with JSZip and upload only `conversations.json`), **Import Markdown (e.g. Obsidian)**, **Import Tweets** (upload the whole zip). Flow per source: `POST /import/{…/}analyze` (multipart) → confirm modal (counts, tokens, import type, privacy/AI selectors) → `POST /import/{…/}confirm` → poll `GET /import/status/{taskId}` → "Import Finished" modal; "Previously Deleted Content" prompt. Stage labels "Extracting…", "Analyzing…", "Importing…".
-- "Import References": counts line; **View references** → `/references`; cards:
+#### Import `/import` — `pages/ImportPage.js` = intro + `ImportData inline` (own writing only since 2026-12-10)
+- "Import Data" (serif 1.4rem), then the intro "Bring in what you wrote elsewhere: notes, journals, documents you wrote, your tweets and your conversations with ChatGPT or Claude. Everything imported here becomes your entries, and Loore treats it as written by you (in imported conversations, the AI's replies stay AI replies). For things written by someone else, use [References]." A PDF goes in as the person's own (`whose_writing: mine`), with a line in the confirm step naming References for a PDF by someone else. Four file pickers (`.zip`): **Import Claude**, **Import ChatGPT** (both unzip client-side with JSZip and upload only `conversations.json`), **Import Markdown (e.g. Obsidian)**, **Import Tweets** (upload the whole zip). Flow per source: `POST /import/{…/}analyze` (multipart) → confirm modal (counts, tokens, import type, privacy/AI selectors) → `POST /import/{…/}confirm` → poll `GET /import/status/{taskId}` → "Import Finished" modal; "Previously Deleted Content" prompt. Stage labels "Extracting…", "Analyzing…", "Importing…".
+- Moved to References on 2026-12-10 ("Add from other sources", `ExternalImport` without its title, counts line and View references; plus the card "A PDF by someone else", `PdfReferenceUpload`). Since 2026-12-16 they are inside the Save a reference dialog of References' plus, under the folded "Add from other sources", after the PDF part; their state (status lines, polls, tokens, the new token) is held by the page (`hooks/useReferenceSources.js`), so closing the dialog stops no fetch or sync, and a result that lands while the cards are not shown is also a toast. Cards:
   - Community Archive: "@username" + **Fetch tweets** → `POST /external/community-archive/fetch {username}`, then polls counts every 5s ×12.
   - X Bookmarks: states revoked / connected / configured / unconfigured; **Connect X** / **Reconnect X** (full-page `{BACKEND}/api/external/twitter/connect`), **Sync bookmarks** (`POST /external/twitter/sync`, polls `GET /external/twitter/status` + `GET /external/items?per_page=1` every 3s ×20). JSON import (`POST /external/bookmarks/import`) when unconfigured or craft.
   - Chrome clipper (only `external_content_enabled`): tokens list (`GET /external/tokens`), **Create token** (`POST /external/tokens {name:'Chrome clipper'}` → `NewTokenDialog`), Revoke (`DELETE /external/tokens/{id}`).
 
 #### References `/references`, `/references/:id` — `pages/ReferencesPage.js`, `ReferenceDetailPage.js`
-- List: `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Magnifier → external search. Empty "Pages and tweets you save from elsewhere will appear here."
+- List: header = the Log's `RecordsHeader` with "References" current and "Log" the link (magnifier aria "Search your references" → external search); `GET /external/items?sort=saved&page=&per_page=20` → `{items, has_more}`; cards reuse `Bubble` with `ReferenceFooter` and tag "{Read · }{source}"; kebab Open source / Delete (`DELETE /external/items/{id}`, toast "Reference deleted"). Beside the "References" title, on References only (not on the Log), a "?" (aria "What is a reference?", `HelpPopover` via `RecordsHeader`'s `help`) opens on a click a popover under it with the intro "A reference is something written by someone else that you save here, such as a web page, a tweet or a PDF. You can read and search it next to your own writing (⌘K | Ctrl+K | the search icon above), and it stays out of your profile. For your own writing, use the [Import page]." (on the page under the header 2026-12-10 to 2026-12-16); Escape, a click outside or the focus leaving closes it. The header's plus opens Save a reference (`SaveReferenceModal`): "Paste a link" + Save, then, under a rule, "Add from other sources", folded each time the plus opens it, holding the PDF part ("Or save a PDF someone else wrote…", Choose a PDF) and the cards above. The page itself has no sources section since 2026-12-16. An empty list shows "Nothing saved yet. [Save a link or a PDF], or [add references from other sources]."; both open the dialog unfolded.
 - Detail: H2 "Reference" + "All references"; card with kebab (Open source, Edit → `NodeFormModal "Edit Reference"` + `ReferenceEditForm` → `PUT /external/items/{id} {title, content, regenerate_tts?}`, Delete); in the card (hairline border, no accent rail, since 2026-10-13): source line ("Tweet from the Community Archive"), byline, a page's title (serif), `MarkdownBody` in Newsreader (no tweet embed; a video's `YouTubeEmbed` with its description under "Show stored text"/"Hide stored text"), then `SpeakerIcon`, the link out ("Twitter ↗" / "Open page ↗" / "YouTube ↗"), ⊕/⊖ `ReferenceFeedback` (`POST /external/items/{id}/feedback`) and **Mark as read / Mark as unread** (`POST|DELETE /external/items/{id}/read`); under the card the stats line "Shown by Loore n× · last {date} · you read it {date} · edited {date}" or "Not yet shown by Loore in a conversation". Errors "This reference does not exist or was deleted." / "Error loading reference."
 
 #### Share `/share` — `pages/SharePage.js` (only `share_v1_enabled`)
@@ -339,16 +341,16 @@ Common page chrome for app pages: centered column, `max-width` 720px (Log, Refer
 
 #### Login `/login` — `components/LoginPage.js`
 - Card (max 400, radius 12, `bg-card`, shadow `0 16px 60px rgba(0,0,0,.3)`), wordmark above, grain + gradient backdrop, fade-in 1s.
-- "Welcome back" / "Sign in to continue your lore". Error line in `accent`. **Sign in with X** (X logo). Note: "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account." Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
+- "Sign in to Loore" / "With X, or with a link sent to your email." (PR 910, 2026-12-14; before: "Welcome back" / "Sign in to continue your lore"). Error line in `accent`. **Sign in with X** (X logo). Line "Trouble signing in?" (2026-12-15; before: the note itself), a button drawn as the letter's notes; hover, keyboard focus, a click or a tap opens the letter's note card (`LinkPreviews`) with "Sign in with X makes a new account unless your X is already connected to one. To add X to an email account, sign in with email, then use Connect X under Account."; Escape or a press elsewhere closes it. Divider "or". **Sign in with Email** → form "EMAIL ADDRESS" + input (`you@example.com`) + **Send Sign-in Link** ("Sending...") → "Check your inbox / We sent a sign-in link to {email}. It expires in 15 minutes." Errors: server `error` or "Network error. Please try again."
 
 #### Vision / Why Loore / How To — `pages/VisionPage.js`, `WhyLoorePage.js`, `HowToPage.js`
 - Static long-form content with `Fade` reveals and `CtaButton`s ("Join the Alpha →" to `/login?returnUrl=%2F`, "Read the full vision →"). Vision sections: Effortless *journaling*, AI that helps you *see yourself*, Your lore becomes an *offering*, Find your *people* (Intention Market). How To: "The Basics" tips (◇◈✦⬡◆▣ glyphs) + workflow cards (Daily prioritization, Walk-and-reflect, Chat with your archive, Import and discover) with step chips joined by →. No API calls.
 
 #### Alpha thank-you `/alpha-thank-you` — `pages/AlphaThankYouPage.js`
-- Logged out → `/landing`. "You're part of this now." + thank-you paragraph.
+- Logged out → `/landing`. "You are on the waiting list" + "Loore is open by invitation for now. We will write to you when a place opens." (no email address: "… Sign in again later to see whether a place has opened."; PR 883, 2026-12-14; before: "You're part of this now." + a thank-you paragraph).
 - Email card: form "GET NOTIFIED" (no email & nothing pending, or editing) → `POST /dashboard/email {email}` (one request at a time); pending card ("We sent a confirmation link to {pending}. Open it to finish — until then we have no way to reach you." / expired variant) with **Send it again** / **Send a new link** and **Use a different address** (+ "Keep {pending}"), hint "Nothing after a few minutes? Check the spelling. An address that already signs in to Loore can't be added here."
 - `PrefillConsentCard` ("WHILE YOU WAIT"): only X-login users with no answer; "Start from what you've already written?" + **Yes, seed from my tweets** / **Not now** → `PUT /dashboard/user {prefill_consent:'yes'|'no'}`.
-- "WHAT HAPPENS NEXT" 01/02/03 list; italic closing line; "Read the vision →".
+- "WHAT HAPPENS NEXT" 01/02 list (the step "We'll send you an email when your spot opens up. It shouldn't be long." removed by PR 883); italic closing line; "Read the vision →".
 
 #### Public page `/@username` — `pages/PublicSharePage.js`
 - `GET /share/public/{username}` → `{username, shares[] {id, public_node_id, permalink, share_type, content, published_at, pinned}, canonical}`. Shell max 640px. H1 username; cards (type eyebrow, markdown, date, pin icon); tap → thread. Empty "{username}'s public entries will appear here as they share thoughts with Loore." Not found "Nothing here."
@@ -403,7 +405,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 - **UserContext** `{user, loading, error, setUser}`. One `GET /dashboard?profile=0` on mount (the user without the profile); no refetch on focus, interval or after actions (pages merge server responses with `setUser`). After load: `markSpendBlocked()` if `spend_blocked`; `PATCH /dashboard/timezone {timezone}` when the browser tz differs, then patches `user.timezone`. No login/logout methods (both are full-page navigations).
   User fields (from `GET /dashboard` → `user`, same shape from `PUT /dashboard/user` → `user`): `id, username, accepted_terms_at, terms_up_to_date, approved, email, is_admin, plan, voice_mode_enabled, craft_mode, preferred_model, profile_generation_task_id, profile_batch_pending, default_privacy_level, default_ai_usage, twitter_login, twitter_handle, pending_email, pending_email_expired, prefill_consent, prefilled_handle, timezone, spend_blocked, share_v1_enabled, share_v1_available, public_sharing_enabled, external_content_available, external_content_enabled`. Without `profile=0` the response also carries `latest_profile` (ProfilePage requests it that way); since #481 it carries no thread cards. Email endpoints return `{email, pending_email, pending_email_expired}` merged via `utils/emailState`.
-  Feature gates keyed on user fields: `approved` (everything), `terms_up_to_date` (TermsModal), `is_admin` (Admin, Read card, Relevant tweets, SemanticNeighbors, keyword search, read rerun), `share_v1_enabled` (Commons, Share card, My public page, public-reply/sharing UI), `craft_mode` (power features), `voice_mode_enabled` (TTS speaker/download on private content), `external_content_enabled` (clipper card), `twitter_login` (PrefillConsentCard, Remove email).
+  Feature gates keyed on user fields: `approved` (everything), `terms_up_to_date` (TermsModal), `is_admin` (Admin, Read card, Relevant tweets, keyword search, read rerun), `share_v1_enabled` (Commons, Share card, My public page, public-reply/sharing UI), `craft_mode` (power features), `voice_mode_enabled` (TTS speaker/download on private content), `external_content_enabled` (clipper card), `twitter_login` (PrefillConsentCard, Remove email).
 - **ThemeContext** `{theme, setTheme, toggleTheme}`, `'dark'` default. Initial value from `<html data-theme>` set by a pre-paint script in `public/index.html`: `localStorage.loore_theme` if `light|dark`, else `prefers-color-scheme: light` → light. `setTheme` writes `localStorage` and the attribute. Tokens switch via `[data-theme="light"]`. No "system" option once the user toggles.
 - **ToastContext** — §4.2.
 - **AudioContext** — global playback (voice map covers it).
@@ -421,7 +423,7 @@ Shared dialog shell (Delete, Rename, CraftMode, NewToken, RegenerateTts, ApplyTo
 
 ### 4.5 Client-side persisted preferences (per device, not synced)
 
-`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_last_privacy_level`, `loore_last_ai_usage`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`).
+`loore_theme` (light/dark), `loore_craft_mode` (fallback only; server is authoritative), `loore_auto_generate` (default true; Home Read, Text mode, NodeDetail toggle, NodeForm), `loore_agentic_reply`, `loore_public_reply_ack`. Drafts are server-side (`/drafts/`). `loore_last_privacy_level` and `loore_last_ai_usage` are retired (2026-12-14: a new entry starts from the account's defaults) and removed at each load.
 
 ---
 
@@ -475,7 +477,7 @@ Literal colours outside the tokens: overlays `rgba(0,0,0,0.7)` (dialogs), `rgba(
 - CTA (`CtaButton`): outline `accent`, square corners, padding 14px 36px, .95rem 400, tracking .06em, trailing "→" that shifts 3px on hover; hover `accent-subtle` + `0 0 30px accent-glow`, lift 1px.
 - Shadows: dropdown `0 8px 32px rgba(0,0,0,.4)`; toast/player `0 4px 20px rgba(0,0,0,.3)`; search `0 24px 80px rgba(0,0,0,.5)`; login card `0 16px 60px rgba(0,0,0,.3)`; hovered Home card `0 12px 48px rgba(0,0,0,.35), 0 0 40px accent-glow`; hovered Bubble `0 4px 24px rgba(0,0,0,.3)`.
 - Z-order: nav 1000, nav dropdown 1001, dialogs 1000–1100, search 1100, drawer 1100/1101, floating player 9998, toasts & spend banner 9999, Terms 10000.
-- Breakpoints: 640 (`useIsMobile`, Landing), 480 (login card padding, feed picks), 412 and 340 (NavBar squeeze), 1200 (SemanticNeighbors panel).
+- Breakpoints: 640 (`useIsMobile`, Landing), 480 (login card padding, feed picks), 412 and 340 (NavBar squeeze).
 - Brand assets in `public/`: `loore-logo-transparent.svg` (nav, Voice card), `loore-logo.svg/png`, `apple-touch-icon.png`, `android-chrome-192/512`, `og-image.png`.
 
 ### 5.4 Motion
@@ -513,29 +515,29 @@ Literal colours outside the tokens: overlays `rgba(0,0,0,0.7)` (dialogs), `rgba(
 | `utils/date.test.js` | `yyyy/mm/dd` padding; "Mon D, YYYY"; "today"; `yyyy/mm/dd HH:MM`; fallback. |
 | `utils/diff.test.js` | Line diff, collapse of unchanged runs, word-level refinement rules (version history drawer). |
 | `utils/intentions.test.js` | Intentions artifact parsing (Endorsed/Inferred, name/status/body/notes). |
-| `utils/markdown.test.js` | Link-bearing checklist items toggle/insert by stripped label. |
+| `utils/markdown.test.js` | Link-bearing checklist items toggle/insert by stripped label; of several equal labels only the named line (key, occurrence, count) changes. |
 | `utils/nodeLinks.test.js` | Node-link recognition (loore.org, www, staging, same origin, relative); batched, cached title lookups; failures not cached. |
 | `utils/references.test.js` | YouTube URL parsing (watch, youtu.be, shorts, live, embed, start time); source labels; `bodyWithoutTitle`. |
 | `utils/spendCap.test.js` | Reset date = first of next UTC month; toast names the refused action; only the spend-cap 402 is recognised. |
 | `utils/voiceTiming.test.js` | Voice turn timing sent once per turn keyed by first reply node; ignores other nodes, cancelled turns, non-first chunks. |
 
-Screens with no tests: Home, Log, NodeDetail, Voice, Write, Profile, Todo, Artifacts, Share, Commons, public pages, NavBar, modals other than those above.
+Screens with no tests: Home, NodeDetail, Voice, Write, Profile, Todo, Artifacts, Share, Commons, public pages, NavBar, modals other than those above.
 
 ---
 
 ## 7. Surprises worth knowing
 
 1. **No mobile navigation design.** NavBar has identical items on phone and desktop; `useIsMobile` is used only by `GlobalAudioPlayer` and `UpdatesModal`. Everything secondary lives in the ⋮ menu.
-2. **Several screens have no navigation entry**: References (only via Import's "View references" when counts > 0, search, or its detail page), Search (⌘K or the Log/References magnifier), Todo (only via the ArtifactsNav bubble row), Share (Home card / Commons link).
+2. **Several screens have no navigation entry**: Search (⌘K or the Log/References magnifier), Todo (only via the ArtifactsNav bubble row), Share (Home card / Commons link).
 3. The NavBar item labelled **"Artifacts" opens `/profile`**.
 4. **Default post-login destination is Profile**, not Home: LoginPage's default `returnUrl` and the backend's default `next` are both `/dashboard`, which redirects to `/profile`. The explicit Login/CTA links pass `returnUrl=/`.
 5. **Terms text is hard-coded in `TermsModal`** (v2.0, 2026-02-09); the backend only knows whether the accepted version is current.
 6. Search snippets are server-generated **HTML with `<mark>`**, injected raw.
 7. The page glow `rgba(196,149,106,0.06)` is the dark accent hard-coded in light mode too.
 8. Unapproved users get a ⋮ menu with only About + Logout, and cannot switch theme.
-9. Vestigial bits: `loore_profile_started` has listeners but no dispatcher; `?fresh=1` on `/voice` and `?x_connect=` on `/import` are ignored; the PermalinkRoute comment still says `/u/:username/:slug`.
+9. Vestigial bits: `loore_profile_started` has listeners but no dispatcher; `?fresh=1` on `/voice` is ignored, and `?x_connect=` on `/references` only opens the X card; the PermalinkRoute comment still says `/u/:username/:slug`.
 10. The Commons nav link and Share card are gated on `share_v1_enabled` (env flag AND user opt-in); Share and Commons render "Not available." for users without it.
-11. Read / "Relevant tweets" / SemanticNeighbors / keyword search are admin-only surfaces inside core screens.
+11. Read / "Relevant tweets" / keyword search are admin-only surfaces inside core screens.
 
 ## 8. Main risks for a native port (this area)
 

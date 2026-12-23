@@ -27,8 +27,20 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Search by meaning is off because the account keeps its writing with this
     /// provider and the search model is another one's (web `search_kept_to_provider`).
     var searchKeptToProvider: String?
+    /// The answer to the both-providers question (#599): true (Anthropic and
+    /// OpenAI), false (the provider of the default model only), nil (never
+    /// answered: "we don't know", not "no"). Account's "Background tasks".
+    var profileBothProviders: Bool?
+    /// The provider of the user's default model, "anthropic" or "openai": the
+    /// one a no keeps their writing with (web `ownProviderName`).
+    var profileProvider: String?
     var twitterLogin: Bool
     var twitterHandle: String?
+    /// The X account Loore knows is the person's (an X sign-in, Connect X or
+    /// the X bookmarks connection; A.184): Import shows "Your tweets from the
+    /// Community Archive" for it, and References asks before saving its tweets
+    /// as references. Nil: neither.
+    var ownTweetsHandle: String?
     var pendingEmail: String?
     var pendingEmailExpired: Bool
     var prefillConsent: PrefillConsent?
@@ -39,11 +51,20 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// only the first payment lifts, not the month (`spend_cap_lifts_with_payment`,
     /// sent only then).
     var spendCapLiftsWithPayment: Bool
+    /// A capped account's day the limit resets (`spend_cap_lifts_on`,
+    /// "YYYY-MM-DD", UTC); nil when not capped or the first payment lifts it.
+    var spendCapLiftsOn: Date?
+    /// First letters: the cap is the free period's (`spend_cap_lifts_with_founder`),
+    /// and `spend_cap_message` is the server's sentence for it.
+    var spendCapLiftsWithFounder: Bool
+    var spendCapMessage: String?
     var shareV1Enabled: Bool
     var shareV1Available: Bool
     var publicSharingEnabled: Bool
     var externalContentAvailable: Bool
     var externalContentEnabled: Bool
+    /// The clipper's Chrome Web Store page (`clipper_web_store_url`); "" while it is not in the store.
+    var clipperWebStoreUrl: String
     /// Deleting the account (#269); nil when the server has no account deletion.
     var accountDeletion: AccountDeletionInfo?
     /// "Delete all my content" (#268), which an account deletion replaces.
@@ -56,16 +77,47 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Circles: every Circles screen and the Circles choice in the pickers
     /// show only when this is true. Absent (an older server): off.
     var circlesEnabled: Bool
+    /// Glean's sources (NEWS_GLEAN_V1, experimental): sent only inside the
+    /// experiment; nil means the one source is People, as before. The enabled
+    /// sources in order, the one the Glean button gleans, and Account's switches.
+    var gleanSources: [GleanSourceRow]?
+    var gleanSource: String?
+    var gleanSourceChoices: [GleanSourceChoice]?
     /// A load of the material Loore prepared for the person's X account
-    /// (#698), after their Yes on "Start from your tweets"; nil when none.
+    /// (#698), or the fetch of their tweets from the Community Archive
+    /// (A.202), after their Yes; nil when none.
     var startingPoint: StartingPoint?
-    /// Payments (#438): true only while the server has them on; `subscription`
-    /// is sent with it. Settings shows the state; the app sells nothing.
+    /// Whether to ask "Your public tweets are in the Community Archive", and
+    /// with which words (A.202): nil, "checking" for a few seconds, or "ask".
+    var prefillOffer: PrefillOffer?
+    /// A Yes that brought nothing in, and why: "own_writing", "nothing_found".
+    var prefillRefused: String?
+    /// Home tells an account with no entries at all, once, that it is new and
+    /// empty and where to import what the person already wrote (A.202).
+    var emptyAccountNotice: Bool
+    /// Home tells an account Loore prepared ahead of its owner, whose owner got
+    /// no letter, once, that Loore started it from their public tweets (Peter,
+    /// 2026-12-15): nil, or what Loore drafted from them, which picks the words.
+    var preparedAccountNotice: PreparedNotice?
+    /// Payments (#438): true only while the server has the Beta's rules on
+    /// (payments on, or the Beta before the payment provider is live: the
+    /// server keeps the key's name); `subscription` is sent with it. Settings
+    /// shows the state; the app sells nothing.
     var paymentsEnabled: Bool
+    /// A payment can be taken now (`payments_open`). False before the payment
+    /// provider is live: Account and the notice say that subscriptions are not
+    /// open yet. A server without the key: as `paymentsEnabled`.
+    var paymentsOpen: Bool
     var subscription: SubscriptionState?
     /// Payments on (#697): the admin blocked this account. Nobody else waits for
     /// approval then, so it gets `AccountNotActiveView`, not the waitlist.
     var accountBlocked: Bool
+    /// First letters (#849): the free period the person starts in a dialog;
+    /// nil when it does not apply (or from a server without it).
+    var freePeriod: FreePeriodState?
+    /// The Beta's wording (`beta_wording`, the server's BETA_WORDING): the
+    /// Welcome screen says Beta instead of alpha. False from a server without it.
+    var betaWording: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, username, email, plan, timezone
@@ -82,28 +134,45 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case defaultPrivacyLevel = "default_privacy_level"
         case defaultAIUsage = "default_ai_usage"
         case searchKeptToProvider = "search_kept_to_provider"
+        case profileBothProviders = "profile_both_providers"
+        case profileProvider = "profile_provider"
         case twitterLogin = "twitter_login"
         case twitterHandle = "twitter_handle"
+        case ownTweetsHandle = "own_tweets_handle"
         case pendingEmail = "pending_email"
         case pendingEmailExpired = "pending_email_expired"
         case prefillConsent = "prefill_consent"
         case prefilledHandle = "prefilled_handle"
         case spendBlocked = "spend_blocked"
         case spendCapLiftsWithPayment = "spend_cap_lifts_with_payment"
+        case spendCapLiftsOn = "spend_cap_lifts_on"
+        case spendCapLiftsWithFounder = "spend_cap_lifts_with_founder"
+        case spendCapMessage = "spend_cap_message"
         case shareV1Enabled = "share_v1_enabled"
         case shareV1Available = "share_v1_available"
         case publicSharingEnabled = "public_sharing_enabled"
         case externalContentAvailable = "external_content_available"
         case externalContentEnabled = "external_content_enabled"
+        case clipperWebStoreUrl = "clipper_web_store_url"
         case accountDeletion = "account_deletion"
         case dataDeletion = "data_deletion"
         case gleanAvailable = "glean_available"
         case gleanEnabled = "glean_enabled"
         case circlesEnabled = "circles_enabled"
+        case gleanSources = "glean_sources"
+        case gleanSource = "glean_source"
+        case gleanSourceChoices = "glean_source_choices"
         case startingPoint = "starting_point"
+        case prefillOffer = "prefill_offer"
+        case prefillRefused = "prefill_refused"
+        case emptyAccountNotice = "empty_account_notice"
+        case preparedAccountNotice = "prepared_account_notice"
         case paymentsEnabled = "payments_enabled"
+        case paymentsOpen = "payments_open"
         case subscription
         case accountBlocked = "account_blocked"
+        case freePeriod = "free_period"
+        case betaWording = "beta_wording"
     }
 
     init(from decoder: Decoder) throws {
@@ -125,8 +194,11 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         defaultPrivacyLevel = c.tolerant(.defaultPrivacyLevel, default: .private)
         defaultAIUsage = c.tolerant(.defaultAIUsage, default: .chat)
         searchKeptToProvider = c.tolerant(.searchKeptToProvider)
+        profileBothProviders = c.tolerant(.profileBothProviders)
+        profileProvider = c.tolerant(.profileProvider)
         twitterLogin = c.tolerant(.twitterLogin, default: false)
         twitterHandle = c.tolerant(.twitterHandle)
+        ownTweetsHandle = c.tolerant(.ownTweetsHandle)
         pendingEmail = c.tolerant(.pendingEmail)
         pendingEmailExpired = c.tolerant(.pendingEmailExpired, default: false)
         prefillConsent = c.tolerant(.prefillConsent)
@@ -134,20 +206,34 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         timezone = c.tolerant(.timezone, default: "UTC")
         spendBlocked = c.tolerant(.spendBlocked, default: false)
         spendCapLiftsWithPayment = c.tolerant(.spendCapLiftsWithPayment, default: false)
+        spendCapLiftsOn = c.tolerant(.spendCapLiftsOn)
+        spendCapLiftsWithFounder = c.tolerant(.spendCapLiftsWithFounder, default: false)
+        spendCapMessage = c.tolerant(.spendCapMessage)
         shareV1Enabled = c.tolerant(.shareV1Enabled, default: false)
         shareV1Available = c.tolerant(.shareV1Available, default: false)
         publicSharingEnabled = c.tolerant(.publicSharingEnabled, default: false)
         externalContentAvailable = c.tolerant(.externalContentAvailable, default: false)
         externalContentEnabled = c.tolerant(.externalContentEnabled, default: false)
+        clipperWebStoreUrl = c.tolerant(.clipperWebStoreUrl, default: "")
         accountDeletion = c.tolerant(.accountDeletion)
         dataDeletion = c.tolerant(.dataDeletion)
         gleanAvailable = c.tolerant(.gleanAvailable, default: false)
         gleanEnabled = c.tolerant(.gleanEnabled, default: false)
         circlesEnabled = c.tolerant(.circlesEnabled, default: false)
+        gleanSources = c.tolerant(.gleanSources)
+        gleanSource = c.tolerant(.gleanSource)
+        gleanSourceChoices = c.tolerant(.gleanSourceChoices)
         startingPoint = c.tolerant(.startingPoint)
+        prefillOffer = c.tolerant(.prefillOffer)
+        prefillRefused = c.tolerant(.prefillRefused)
+        emptyAccountNotice = c.tolerant(.emptyAccountNotice, default: false)
+        preparedAccountNotice = c.tolerant(.preparedAccountNotice)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
+        paymentsOpen = c.tolerant(.paymentsOpen, default: paymentsEnabled)
         subscription = c.tolerant(.subscription)
         accountBlocked = c.tolerant(.accountBlocked, default: false)
+        freePeriod = c.tolerant(.freePeriod)
+        betaWording = c.tolerant(.betaWording, default: false)
     }
 
     /// Payments on and no AI replies on this account (#438): Voice refuses a
@@ -157,6 +243,11 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Payments on and the account never had a subscription (or its first
     /// payment failed): it is not let in, and gets `NoSubscriptionView` only.
     var notLetIn: Bool { approved && paymentsEnabled && subscription?.state == "none" }
+
+    /// First letters (#849): offered a free period and not started it. The
+    /// server opens only the letter and the first reflection (both on the
+    /// web) until the person starts it; the app shows `FreePeriodView`.
+    var freePeriodNotStarted: Bool { freePeriod?.notStarted == true }
 
     /// Payments on, a payment failed on an account that paid before: it keeps
     /// its writing, and the app says so on load (no way to pay here).
@@ -192,10 +283,20 @@ struct UserCapabilities: Equatable, Sendable {
     var twitterLogin = false
     var spendBlocked = false
     /// Glean (#475): the Reflect / Glean home cards, the Glean buttons and
-    /// "Glean for this reflection". Off: today's app.
+    /// "Glean for this reflection". Off: today's app. With Glean's sources
+    /// (NEWS_GLEAN_V1) the user gleans while one is enabled; without them this
+    /// is `glean_enabled`, as before (web `gleanSourcesOf(user).length > 0`).
     var gleanEnabled = false
     /// Circles: sharing with chosen people, "Your circles", "Shared with you".
     var circlesEnabled = false
+    /// The sources the Glean menus offer (People alone outside the experiment).
+    var gleanSources: [GleanSourceRow] = []
+    /// The source the Glean button gleans; nil without Glean.
+    var gleanSource: String?
+
+    /// More than one source: the home card's row of sources and the thread's
+    /// list next to Glean. With one, Glean looks as it always did.
+    var choosesGleanSource: Bool { gleanSources.count > 1 }
 
     init() {}
 
@@ -214,8 +315,10 @@ struct UserCapabilities: Equatable, Sendable {
         externalContentAvailable = user.externalContentAvailable
         twitterLogin = user.twitterLogin
         spendBlocked = user.spendBlocked
-        gleanEnabled = user.gleanEnabled
         circlesEnabled = user.circlesEnabled
+        gleanSources = GleanSources.sources(sent: user.gleanSources, gleanEnabled: user.gleanEnabled)
+        gleanEnabled = !gleanSources.isEmpty
+        gleanSource = GleanSources.chosen(user.gleanSource, among: gleanSources)
     }
 
     /// Commons tab and Share card (map A §2.1: approved and `share_v1_enabled`).
@@ -321,6 +424,37 @@ struct EmailState: Decodable, Equatable, Sendable {
     }
 }
 
+/// `DELETE /api/dashboard/x` answer (#494): whether X confirmed that Loore
+/// has no access left, and what became of the X bookmarks connection
+/// (nil: the account had none). Servers before #494 send neither.
+struct DisconnectXAnswer: Decodable, Equatable, Sendable {
+    enum BookmarkSync: String, Decodable, Sendable {
+        /// Its tokens were revoked at X and the connection deleted.
+        case ended
+        /// It stays, so X still lists Loore.
+        case kept
+    }
+
+    var xAccessRemoved: Bool
+    var bookmarkSync: BookmarkSync?
+
+    enum CodingKeys: String, CodingKey {
+        case xAccessRemoved = "x_access_removed"
+        case bookmarkSync = "bookmark_sync"
+    }
+
+    init(xAccessRemoved: Bool = false, bookmarkSync: BookmarkSync? = nil) {
+        self.xAccessRemoved = xAccessRemoved
+        self.bookmarkSync = bookmarkSync
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        xAccessRemoved = c.tolerant(.xAccessRemoved, default: false)
+        bookmarkSync = c.tolerant(.bookmarkSync)
+    }
+}
+
 /// `POST /api/terms/accept` answer.
 struct TermsAcceptResponse: Decodable, Sendable {
     var message: String?
@@ -345,32 +479,123 @@ struct MessageResponse: Decodable, Sendable {
 }
 
 
-/// `starting_point` in the user and `GET /api/dashboard/starting-point` (#698):
-/// the state of the load of the material Loore prepared for the person's X
-/// account (their public tweets and the profile drafted from them).
-struct StartingPoint: Decodable, Equatable, Sendable {
+/// `starting_point` in the user and `GET /api/dashboard/starting-point` (#698,
+/// A.202): the state of the load of the material Loore prepared for the
+/// person's X account (their public tweets and the profile drafted from them;
+/// kind "bundle"), or of the fetch of their tweets alone from the Community
+/// Archive (kind "tweets").
+struct StartingPoint: Equatable, Sendable {
     /// "checking" (is there material?), "preparing" (loading it), "ready",
     /// "failed"; any other value reads as nothing to show.
     var status: String
     var done: Int?
     var total: Int?
+    /// "bundle", "tweets", or nil (still looking).
+    var kind: String? = nil
+    /// The person has waited the server's limit: they go on, and it continues.
+    var waitedOut: Bool = false
+    /// The tweets are in and the profile is being drafted from them.
+    var profileLater: Bool = false
 
     var isUnderWay: Bool { status == "checking" || status == "preparing" }
+    /// Under way and still to be waited for.
+    var keepsWaiting: Bool { isUnderWay && !waitedOut }
+}
+
+extension StartingPoint: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case status, done, total, kind
+        case waitedOut = "waited_out"
+        case profileLater = "profile_later"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decode(String.self, forKey: .status)
+        done = c.flexibleInt(.done)
+        total = c.flexibleInt(.total)
+        kind = c.tolerant(.kind)
+        waitedOut = c.tolerant(.waitedOut, default: false)
+        profileLater = c.tolerant(.profileLater, default: false)
+    }
+}
+
+/// `prepared_account_notice` (Peter, 2026-12-15): what Loore drafted from the
+/// tweets of an account it prepared ahead of its owner.
+struct PreparedNotice: Decodable, Equatable, Sendable {
+    var profile: Bool = false
+    var intentions: Bool = false
+
+    enum CodingKeys: String, CodingKey { case profile, intentions }
+
+    init(profile: Bool = false, intentions: Bool = false) {
+        self.profile = profile
+        self.intentions = intentions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = c.tolerant(.profile, default: false)
+        intentions = c.tolerant(.intentions, default: false)
+    }
+}
+
+/// `prefill_offer` in the user (A.202): asked only when Loore found the
+/// person's tweets. `state` "checking" (still looking, a few seconds) or
+/// "ask", with what a Yes brings in: kind "bundle" (with a profile, perhaps
+/// intentions) or "tweets" (`hasProfile`: the account has a profile already,
+/// which takes the tweets in when it is next updated).
+struct PrefillOffer: Decodable, Equatable, Sendable {
+    var state: String
+    var kind: String? = nil
+    var profile: Bool = false
+    var intentions: Bool = false
+    var hasProfile: Bool = false
+
+    var asks: Bool { state == "ask" }
+    var checking: Bool { state == "checking" }
+
+    enum CodingKeys: String, CodingKey {
+        case state, kind, profile, intentions
+        case hasProfile = "has_profile"
+    }
+
+    init(state: String, kind: String? = nil, profile: Bool = false, intentions: Bool = false,
+         hasProfile: Bool = false) {
+        self.state = state
+        self.kind = kind
+        self.profile = profile
+        self.intentions = intentions
+        self.hasProfile = hasProfile
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try c.decode(String.self, forKey: .state)
+        kind = c.tolerant(.kind)
+        profile = c.tolerant(.profile, default: false)
+        intentions = c.tolerant(.intentions, default: false)
+        hasProfile = c.tolerant(.hasProfile, default: false)
+    }
 }
 
 /// `GET /api/dashboard/starting-point` (#698).
 struct StartingPointResponse: Decodable, Sendable {
     var startingPoint: StartingPoint?
     var approved: Bool
+    /// A Yes that brought nothing in (A.202): "own_writing", "nothing_found".
+    var prefillRefused: String?
 
     enum CodingKeys: String, CodingKey {
         case startingPoint = "starting_point"
         case approved
+        case prefillRefused = "prefill_refused"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         startingPoint = c.tolerant(.startingPoint)
         approved = c.tolerant(.approved, default: false)
+        prefillRefused = c.tolerant(.prefillRefused)
     }
 }

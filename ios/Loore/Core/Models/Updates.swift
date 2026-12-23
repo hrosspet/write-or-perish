@@ -178,20 +178,34 @@ struct PollResponse: Decodable, Hashable, Sendable {
     var content: String
     /// Model id when the text is the AI draft verbatim.
     var generatedBy: String?
+    /// That model's name as the apps show it (the server's
+    /// `generated_by_name`, 2026-12-14); nil from a server without it.
+    var generatedByName: String?
     var draftRequestedAt: Date?
     var sentAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case status, content
         case generatedBy = "generated_by"
+        case generatedByName = "generated_by_name"
         case draftRequestedAt = "draft_requested_at"
         case sentAt = "sent_at"
     }
 
-    init(status: String, content: String, generatedBy: String? = nil) {
+    init(status: String, content: String, generatedBy: String? = nil, generatedByName: String? = nil) {
         self.status = status
         self.content = content
         self.generatedBy = generatedBy
+        self.generatedByName = generatedByName
+    }
+
+    /// The "Drafted by" line's model: the one that wrote the draft, else (a
+    /// server without `generated_by_name`) the one a new draft would use.
+    func draftedBy(fallback: String) -> String {
+        guard let name = generatedByName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return fallback
+        }
+        return name
     }
 
     init(from decoder: Decoder) throws {
@@ -199,6 +213,7 @@ struct PollResponse: Decodable, Hashable, Sendable {
         status = c.tolerant(.status, default: "")
         content = c.tolerant(.content, default: "")
         generatedBy = c.tolerant(.generatedBy)
+        generatedByName = c.tolerant(.generatedByName)
         draftRequestedAt = c.tolerant(.draftRequestedAt)
         sentAt = c.tolerant(.sentAt)
     }

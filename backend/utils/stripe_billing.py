@@ -477,17 +477,19 @@ def checkout_session_params(user, level, price_id, config=None,
     if code_id is not None:
         meta["loore_code_id"] = str(code_id)
     subscription_data = {"metadata": dict(meta)}
-    trial_days = int(cfg.get("SUBSCRIPTION_TRIAL_DAYS") or 0)
+    # No card trial (Peter, 2026-12-14: "we decided against card before
+    # the free period"): a checkout never carries trial days. The free
+    # days are the free period, with no card (utils/free_period; "the
+    # free period is the trial", 2026-11-30), so the first payment is due
+    # at checkout, except for an alpha tester during their free month.
     if user.is_alpha_tester:
-        # The free month is an alpha tester's trial: no 14 days on top.
-        # Subscribing during it, the first payment is due when it ends.
+        # The free month is an alpha tester's trial. Subscribing during
+        # it, the first payment is due when it ends.
         from backend.utils.subscriptions import alpha_checkout_trial_end
         trial_end = alpha_checkout_trial_end(user, cfg)
         if trial_end is not None:
             subscription_data["trial_end"] = int(
                 trial_end.replace(tzinfo=timezone.utc).timestamp())
-    elif trial_days > 0 and not user.subscription_trial_used:
-        subscription_data["trial_period_days"] = trial_days
     return {
         "mode": "subscription",
         "managed_payments": {"enabled": True},
@@ -522,8 +524,9 @@ def expire_session(gateway, row):
 
 def create_checkout(gateway, user, level, config=None, code=None):
     """A Stripe-hosted Checkout Session for *user* at *level* (*code*: the
-    discount code that opened it), with the trial when the account has not
-    had one. The account's earlier open session is expired first, so only
+    discount code that opened it), with no trial days (an alpha tester's
+    free month aside: checkout_session_params). The account's earlier open
+    session is expired first, so only
     one can ever be completed; raises CheckoutAlreadyCompleted when it was
     completed already. Returns the session (its ``url`` is where the
     browser goes). Commits."""

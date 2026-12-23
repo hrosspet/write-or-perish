@@ -7,13 +7,16 @@ import api from "../api";
 import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { emailState } from "../utils/emailState";
 import DeleteWritingDialog from "../components/DeleteWritingDialog";
-import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import DeleteAccountDialog, { deleteAccountSectionText } from "../components/DeleteAccountDialog";
 import DisconnectXDialog from "../components/DisconnectXDialog";
+import SignOutEverywhereDialog from "../components/SignOutEverywhereDialog";
 import SubscriptionSection from "../components/SubscriptionSection";
 import InviteSection from "../components/InviteSection";
-import BothProvidersDialog, { ownProviderName } from "../components/BothProvidersDialog";
+import BothProvidersDialog, { ownProviderName, openaiPathsNote } from "../components/BothProvidersDialog";
 import { noteBothProvidersLater } from "../hooks/useBothProvidersQuestion";
-import { showsTweetSeed, tweetSeedHelp } from "../utils/tweetSeed";
+import {
+  TWEET_SEED_LABEL, prefillRefusedText, showsTweetSeed, tweetSeedHelp,
+} from "../utils/tweetSeed";
 import StartingPointProgress from "../components/StartingPointProgress";
 import {
   formatDeletionDate, reloadUser, restoreWriting, writingRestorable,
@@ -21,6 +24,8 @@ import {
 } from "../utils/dataDeletion";
 // Where Connect X (#311) comes back to: /account?x_login=<outcome>#x.
 import { X_LOGIN_MESSAGES } from "../utils/xLogin";
+import Switch from "../components/Switch";
+import { isReviewAccount, REVIEW_ACCOUNT_TEXT } from "../utils/reviewAccount";
 
 const backendUrl = process.env.REACT_APP_BACKEND_URL || "";
 
@@ -41,6 +46,18 @@ export function disconnectXMessage(data) {
     : `X may still list Loore as an app with access to your account. To remove it: ${X_REMOVE_ACCESS_STEPS}`);
   return parts.join(" ");
 }
+
+// Width of every on/off row on this page (the settings and the "What
+// Glean reads" sources): the name on the left, the track on the right, so
+// all tracks stand in one column. Wide enough for the longest name
+// ("External references", about 7.5rem) plus a gap and the track, and no
+// wider, so a short name ("News") does not stand far from its switch.
+const SWITCH_ROW_WIDTH = "12rem";
+// Glean and its sources stand in one bordered panel, set in by this much
+// (plus the 1px border); their rows are that much narrower, so their
+// tracks stand in the same column as every other switch on the page.
+const GROUP_INSET = "0.875rem";
+const GROUPED_SWITCH_WIDTH = `calc(${SWITCH_ROW_WIDTH} - ${GROUP_INSET} - 1px)`;
 
 export default function AccountPage() {
   const { user, setUser } = useUser();
@@ -91,6 +108,43 @@ export default function AccountPage() {
     }
   };
   const closeDisconnectX = useCallback(() => setDisconnectXOpen(false), []);
+
+  // Sign out everywhere (A.153): every sign-in of the account ends, this
+  // browser's too, so it is asked first. Logout in the menu ends only this
+  // browser's.
+  const [signOutAllOpen, setSignOutAllOpen] = useState(false);
+  const [signOutAllBusy, setSignOutAllBusy] = useState(false);
+  const [signOutAllError, setSignOutAllError] = useState(null);
+  const closeSignOutAll = useCallback(() => {
+    setSignOutAllOpen(false);
+    setSignOutAllError(null);
+  }, []);
+  const signOutEverywhere = async () => {
+    setSignOutAllBusy(true);
+    setSignOutAllError(null);
+    try {
+      const res = await fetch(`${backendUrl}/auth/sign-out-everywhere`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: "{}",
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = {};
+      }
+      if (res.ok) {
+        window.location.href = data.redirect || "/";
+        return;
+      }
+      setSignOutAllError(data.error || "Could not sign out everywhere. Please try again.");
+    } catch (e) {
+      setSignOutAllError("Could not sign out everywhere. Please try again.");
+    }
+    setSignOutAllBusy(false);
+  };
 
   // Deep-link anchors (e.g. /account#model from the changelog): scroll
   // the target row into view on arrival. BrowserRouter doesn't handle
@@ -281,6 +335,7 @@ export default function AccountPage() {
   const [publicSideSaving, setPublicSideSaving] = useState(false);
   const [externalContentSaving, setExternalContentSaving] = useState(false);
   const [gleanSaving, setGleanSaving] = useState(false);
+  const [gleanSourcesSaving, setGleanSourcesSaving] = useState(false);
   const [aiUsageSaving, setAiUsageSaving] = useState(false);
   const [craftSaving, setCraftSaving] = useState(false);
   const [providersSaving, setProvidersSaving] = useState(false);
@@ -403,6 +458,9 @@ export default function AccountPage() {
     marginBottom: "4px",
   };
 
+  // The name of an on/off setting, left of its switch on the same line.
+  const switchNameStyle = { ...labelStyle, marginBottom: 0 };
+
   const helperStyle = {
     fontFamily: "var(--sans)",
     fontWeight: 300,
@@ -440,6 +498,12 @@ export default function AccountPage() {
   };
 
   if (!user) return null;
+  // A review account (the level "test"): the server refuses what it may
+  // not change; its controls are disabled or hidden here.
+  const review = isReviewAccount(user);
+  // The Glean sources list is shown (NEWS_GLEAN_V1, Glean on).
+  const gleanGrouped = !!user.glean_enabled
+    && Array.isArray(user.glean_source_choices);
 
   return (
     <div
@@ -461,6 +525,12 @@ export default function AccountPage() {
         Account
       </h2>
 
+      {review && (
+        <div role="note" style={{ ...helperStyle, fontSize: "0.85rem", marginTop: 0, marginBottom: "1.25rem" }}>
+          {REVIEW_ACCOUNT_TEXT.notice}
+        </div>
+      )}
+
       {/* ─── Account info ─── */}
 
       <div style={rowStyle}>
@@ -474,13 +544,15 @@ export default function AccountPage() {
               setUsernameMsg(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") saveUsername();
+              if (e.key === "Enter" && !review) saveUsername();
             }}
+            disabled={review}
+            aria-label="Username"
             style={{ ...inputStyle, flex: 1 }}
           />
           <button
             onClick={saveUsername}
-            disabled={usernameSaving || username.trim() === user.username}
+            disabled={review || usernameSaving || username.trim() === user.username}
             style={{
               padding: "8px 16px",
               borderRadius: "6px",
@@ -531,13 +603,14 @@ export default function AccountPage() {
               setEmailMsg(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) sendEmailLink(emailInput);
+              if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !review) sendEmailLink(emailInput);
             }}
+            disabled={review}
             style={{ ...inputStyle, flex: 1 }}
           />
           <button
             onClick={() => sendEmailLink(emailInput)}
-            disabled={emailSaving || !emailInput.trim()}
+            disabled={review || emailSaving || !emailInput.trim()}
             style={{
               padding: "8px 16px",
               borderRadius: "6px",
@@ -596,7 +669,7 @@ export default function AccountPage() {
           {user.email
             ? "The new address becomes yours once you confirm it from the link we send to it."
             : "You currently sign in with X only."}
-          {user.email && user.twitter_login && (
+          {user.email && user.twitter_login && !review && (
             <>
               {" "}
               <button
@@ -631,6 +704,8 @@ export default function AccountPage() {
           >
             {user.twitter_handle ? `Connected as @${user.twitter_handle}` : "Connected"}
           </div>
+        ) : review ? (
+          <div style={{ ...helperStyle, marginTop: 0 }}>{REVIEW_ACCOUNT_TEXT.x}</div>
         ) : (
           <a
             href={`${backendUrl}/auth/x/connect`}
@@ -689,6 +764,30 @@ export default function AccountPage() {
         />
       </div>
 
+      {/* Sign out everywhere (A.153), beside the ways to sign in. Anchor:
+          /account#sign-out-everywhere */}
+      <div id="sign-out-everywhere" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Signed-in devices</div>
+        <button
+          type="button"
+          onClick={() => setSignOutAllOpen(true)}
+          style={{ ...quietButtonStyle, color: "var(--text-primary)" }}
+        >
+          Sign out everywhere…
+        </button>
+        <div style={helperStyle}>
+          Signs you out on every browser and phone, this one too. Logout in
+          the menu signs out only this browser.
+        </div>
+        <SignOutEverywhereDialog
+          open={signOutAllOpen}
+          busy={signOutAllBusy}
+          error={signOutAllError}
+          onConfirm={signOutEverywhere}
+          onClose={closeSignOutAll}
+        />
+      </div>
+
       {/* Payments (#438): the Subscription section takes the Plan row's
           place only while the server has payments on. */}
       {user.payments_enabled ? (
@@ -712,7 +811,7 @@ export default function AccountPage() {
 
       {/* Referrals (#439): one personal invite a month, only while the
           server has them on. No counts, no reminders. */}
-      {user.referrals_enabled && <InviteSection />}
+      {user.referrals_enabled && !review && <InviteSection />}
 
       {/* ─── Settings ─── */}
 
@@ -781,13 +880,17 @@ export default function AccountPage() {
           {user.profile_both_providers == null
             ? ", as it does until you answer." : "."}
         </div>
+        {openaiPathsNote(ownProviderName(user)) && (
+          <div style={helperStyle}>{openaiPathsNote(ownProviderName(user))}</div>
+        )}
       </div>
 
       <div style={rowStyle}>
         <div style={labelStyle}>Default privacy</div>
         <select
+          aria-label="Default privacy"
           value={user.default_privacy_level || "private"}
-          disabled={privacySaving}
+          disabled={privacySaving || review}
           onChange={(e) =>
             saveField("default_privacy_level", e.target.value, setPrivacySaving)
           }
@@ -803,6 +906,31 @@ export default function AccountPage() {
         </select>
         <div style={helperStyle}>
           Default visibility for new entries.
+        </div>
+      </div>
+
+      {/* Right under Default privacy: the two defaults of a new entry
+          stand together, Glean after them (Peter, 2026-12-15). Anchor for
+          deep links: /account#ai-usage (the Voice screen links here when
+          AI usage keeps Voice mode from recording). */}
+      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
+        <div style={labelStyle}>Default AI usage</div>
+        <select
+          aria-label="Default AI usage"
+          value={user.default_ai_usage || "chat"}
+          disabled={aiUsageSaving || review}
+          onChange={(e) =>
+            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
+          }
+          style={selectStyle}
+        >
+          <option value="none">None</option>
+          <option value="chat">Chat</option>
+          <option value="train">Train</option>
+        </select>
+        <div style={helperStyle}>
+          {review ? REVIEW_ACCOUNT_TEXT.aiUsage
+            : "Controls how AI can use your new entries by default."}
         </div>
       </div>
 
@@ -830,70 +958,136 @@ export default function AccountPage() {
           gate. Without a choice it is on for accounts with Community
           Archive or X data; the server says which (glean_enabled). */}
       {user.glean_available && (
-        <div id="glean" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Glean</div>
-          <select
-            value={user.glean_enabled ? "on" : "off"}
+        <div id="glean" style={{
+          ...rowStyle, scrollMarginTop: "72px",
+          // With its sources shown, Glean and "What Glean reads" are one
+          // setting in two parts: both stand in one panel (the look of
+          // the page's input boxes), the sources below a hairline.
+          ...(gleanGrouped ? {
+            background: "var(--bg-input)", border: "1px solid var(--border)",
+            borderRadius: "6px", padding: `0.75rem ${GROUP_INSET}`,
+          } : null),
+        }}>
+          <Switch
+            checked={!!user.glean_enabled}
             disabled={gleanSaving}
-            onChange={(e) =>
-              saveField("glean_enabled", e.target.value === "on", setGleanSaving)
-            }
-            style={selectStyle}
+            labelFirst
+            width={gleanGrouped ? GROUPED_SWITCH_WIDTH : SWITCH_ROW_WIDTH}
+            onChange={(on) => saveField("glean_enabled", on, setGleanSaving)}
           >
-            <option value="off">Off</option>
-            <option value="on">On</option>
-          </select>
+            <span style={switchNameStyle}>Glean</span>
+          </Switch>
+          {/* With its sources shown, Glean may read news too (and for an
+              account without X data, only news): the helper names the
+              sources below instead of the tweets. */}
           <div style={helperStyle}>
-            When you ask, Loore reads the day's tweets in the Community
-            Archive against what you said and shows you the few worth
-            your time. With Glean off, Loore shows no Glean card or button.
+            {gleanGrouped ? (
+              "When you ask, Loore reads the sources below against what you "
+              + "said and shows you the few items worth your time. With Glean "
+              + "off, Loore shows no Glean card or button."
+            ) : (
+              "When you ask, Loore reads the day's tweets in the Community "
+              + "Archive against what you said and shows you the few worth "
+              + "your time. With Glean off, Loore shows no Glean card or button."
+            )}
           </div>
+          {/* What Glean reads (NEWS_GLEAN_V1, experimental): one switch
+              per source, sent only inside the experiment. A source that
+              is off is absent from the Glean menus; one Loore cannot
+              offer yet is shown greyed with the reason. */}
+          {user.glean_enabled && Array.isArray(user.glean_source_choices) && (
+            <fieldset style={{
+              border: "none", borderTop: "1px solid var(--border)",
+              margin: "0.75rem 0 0", padding: "0.6rem 0 0", minWidth: 0,
+            }}>
+              <legend style={{
+                ...labelStyle, padding: "0 0.5rem 0 0", marginBottom: 0,
+                fontSize: "0.78rem", color: "var(--text-muted)",
+              }}>What Glean reads</legend>
+              {user.glean_source_choices.map((c) => {
+                // The last source that is on and that Loore can offer stays on while
+                // Glean is on: Glean with nothing to glean is Glean off.
+                const lastOne = c.ticked && c.available
+                  && user.glean_source_choices.filter(
+                    (o) => o.ticked && o.available).length === 1;
+                return (
+                <div key={c.key} style={{ marginTop: "6px" }}>
+                  <div style={{
+                    fontFamily: "var(--sans)", fontSize: "0.85rem", fontWeight: 300,
+                    color: c.available ? "var(--text-secondary)" : "var(--text-muted)",
+                  }}>
+                    <Switch
+                      checked={!!c.ticked}
+                      disabled={!c.available || gleanSourcesSaving || lastOne}
+                      dimmed={!c.available}
+                      labelFirst
+                      width={GROUPED_SWITCH_WIDTH}
+                      title={lastOne ? "At least one source stays on while Glean is on. To stop gleaning, turn Glean off." : undefined}
+                      onChange={(on) => {
+                        const ticked = user.glean_source_choices
+                          .filter((o) => (o.key === c.key ? on : o.ticked))
+                          .map((o) => o.key);
+                        saveField("glean_sources", ticked, setGleanSourcesSaving);
+                      }}
+                    >
+                      {c.name}
+                    </Switch>
+                  </div>
+                  {c.note && (
+                    <div style={{ ...helperStyle, marginTop: "2px" }}>
+                      {c.note}
+                    </div>
+                  )}
+                </div>
+                );
+              })}
+            </fieldset>
+          )}
         </div>
       )}
 
       {user.external_content_available && (
         <div id="references" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>External references</div>
-          <select
-            value={user.external_content_enabled ? "on" : "off"}
+          <Switch
+            checked={!!user.external_content_enabled}
             disabled={externalContentSaving}
-            onChange={(e) =>
-              saveField("external_content_enabled", e.target.value === "on",
-                setExternalContentSaving)
+            labelFirst
+            width={SWITCH_ROW_WIDTH}
+            onChange={(on) =>
+              saveField("external_content_enabled", on, setExternalContentSaving)
             }
-            style={selectStyle}
           >
-            <option value="off">Off</option>
-            <option value="on">On (experimental)</option>
-          </select>
+            <span style={switchNameStyle}>External references</span>
+          </Switch>
           <div style={helperStyle}>
             Let Loore also search your saved external references (imported
             tweets, bookmarks and clipped web pages) during conversations,
             and quote what it finds. Your own archive is always searchable;
-            this switch only adds references. Import bookmarks or set up
+            this switch only adds references. When it is off, the Chrome
+            clipper does not save pages, and Loore does not index your
+            saved references or read them for its nightly digest; they stay
+            on your References page. Add bookmarks or set up
             the Chrome clipper on the{" "}
-            <Link to="/import" style={{ color: "var(--accent)" }}>
-              Import page
-            </Link>. Experimental.
+            <Link to="/references#sources" style={{ color: "var(--accent)" }}>
+              References page
+            </Link>.
           </div>
         </div>
       )}
 
       {user.share_v1_available && (
         <div style={rowStyle}>
-          <div style={labelStyle}>Public sharing</div>
-          <select
-            value={user.public_sharing_enabled ? "on" : "off"}
-            disabled={publicSideSaving}
-            onChange={(e) =>
-              saveField("public_sharing_enabled", e.target.value === "on",
-                setPublicSideSaving)
+          <Switch
+            checked={!!user.public_sharing_enabled}
+            disabled={publicSideSaving || review}
+            labelFirst
+            width={SWITCH_ROW_WIDTH}
+            onChange={(on) =>
+              saveField("public_sharing_enabled", on, setPublicSideSaving)
             }
-            style={selectStyle}
           >
-            <option value="off">Off</option>
-            <option value="on">On (experimental)</option>
-          </select>
+            <span style={switchNameStyle}>Public sharing</span>
+          </Switch>
           <div style={helperStyle}>
             The public side of Loore: publish shares to your public page
             and the Commons, and respond in public threads. Experimental.
@@ -904,36 +1098,16 @@ export default function AccountPage() {
         </div>
       )}
 
-      {/* Anchor for deep links: /account#ai-usage (the Voice screen links
-          here when AI usage keeps Voice mode from recording). */}
-      <div id="ai-usage" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-        <div style={labelStyle}>Default AI usage</div>
-        <select
-          value={user.default_ai_usage || "chat"}
-          disabled={aiUsageSaving}
-          onChange={(e) =>
-            saveField("default_ai_usage", e.target.value, setAiUsageSaving)
-          }
-          style={selectStyle}
-        >
-          <option value="none">None</option>
-          <option value="chat">Chat</option>
-          <option value="train">Train</option>
-        </select>
-        <div style={helperStyle}>
-          Controls how AI can use your new entries by default.
-        </div>
-      </div>
-
-      {/* Start from your tweets (#662): the card's question
-          (PrefillConsentCard), changed here both ways. Until the user
-          answers, no option is selected: no answer is not a no. Anchor
+      {/* Fill your account from your tweets (#662, A.202): the card's
+          question (PrefillConsentCard), changed here both ways. Until the
+          user answers, no option is selected: no answer is not a no. A
+          Yes that brought nothing in says why (prefill_refused). Anchor
           for deep links: /account#tweets */}
       {showsTweetSeed(user) && (
         <div id="tweets" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-          <div style={labelStyle}>Start from your tweets</div>
+          <div style={labelStyle}>{TWEET_SEED_LABEL}</div>
           <select
-            aria-label="Start from your tweets"
+            aria-label={TWEET_SEED_LABEL}
             value={user.prefill_consent || ""}
             disabled={tweetSeedSaving}
             onChange={(e) => saveTweetSeed(e.target.value)}
@@ -951,6 +1125,11 @@ export default function AccountPage() {
             </div>
           )}
           <div style={helperStyle}>{tweetSeedHelp(user)}</div>
+          {user.prefill_consent === "yes" && prefillRefusedText(user.prefill_refused) && (
+            <div role="status" style={{ ...helperStyle, color: "var(--text-primary)" }}>
+              {prefillRefusedText(user.prefill_refused)}
+            </div>
+          )}
           {user.starting_point && ["checking", "preparing"].includes(user.starting_point.status) && (
             // After a Yes the server looks for material Loore prepared for
             // this X account (#698): nothing shows while it looks; if it
@@ -958,6 +1137,7 @@ export default function AccountPage() {
             <StartingPointProgress
               key={user.starting_point.status}
               initial={user.starting_point.status}
+              kind={user.starting_point.kind}
               style={{ marginTop: "0.8rem", maxWidth: "none" }}
             />
           )}
@@ -968,20 +1148,17 @@ export default function AccountPage() {
           place a user who turned it on and forgot can find out what it
           does and switch it off. Anchor for deep links: /account#craft */}
       <div id="craft" style={{ ...rowStyle, scrollMarginTop: "72px" }}>
-        <div style={{ ...labelStyle, display: "flex", alignItems: "center", gap: "8px" }}>
-          <CraftIcon />Craft mode
-        </div>
-        <select
-          value={user.craft_mode ? "on" : "off"}
+        <Switch
+          checked={!!user.craft_mode}
           disabled={craftSaving}
-          onChange={(e) =>
-            saveField("craft_mode", e.target.value === "on", setCraftSaving)
-          }
-          style={selectStyle}
+          labelFirst
+          width={SWITCH_ROW_WIDTH}
+          onChange={(on) => saveField("craft_mode", on, setCraftSaving)}
         >
-          <option value="off">Off</option>
-          <option value="on">On</option>
-        </select>
+          <span style={{ ...switchNameStyle, display: "flex", alignItems: "center", gap: "8px" }}>
+            <CraftIcon />Craft mode
+          </span>
+        </Switch>
         <div style={helperStyle}>
           Shows extra controls for people who want to steer the details:
           privacy and AI usage on each entry, the auto-generate switch and
@@ -1025,6 +1202,11 @@ export default function AccountPage() {
         }} />
       )}
 
+      {review ? (
+        <div style={{ ...rowStyle, marginTop: "2rem" }}>
+          <div style={helperStyle}>{REVIEW_ACCOUNT_TEXT.deletion}</div>
+        </div>
+      ) : (<>
       <DeleteWritingSection
         id="delete-data"
         deletion={user.data_deletion}
@@ -1065,6 +1247,17 @@ export default function AccountPage() {
         onConfirm={requestAccountDeletion}
         onClose={closeAccountDialog}
       />
+
+      {/* ─── Terms and privacy (#440). Anchor: /account#legal ─── */}
+      <div id="legal" style={{ scrollMarginTop: "72px" }}>
+        <h3 style={sectionTitleStyle}>Terms and privacy</h3>
+        <p style={{ ...helperStyle, fontSize: "0.85rem", lineHeight: 1.6, marginTop: 0 }}>
+          The <Link to="/terms" style={{ color: "var(--accent)" }}>Terms of Service</Link> and
+          the <Link to="/privacy" style={{ color: "var(--accent)" }}>Privacy Policy</Link> say
+          what Loore keeps, who it shares it with, and how to use your rights.
+        </p>
+      </div>
+      </>)}
     </div>
   );
 }
@@ -1086,9 +1279,7 @@ function DeleteAccountSection({ id, info, email, linkSent, onOpen, labelStyle, h
       ) : (
         <>
           <p style={bodyStyle}>
-            Deletes your account at once and signs you out everywhere. If you change{" "}
-            your mind, you can still restore it by signing in within {days}{" "}
-            days; after that it is deleted forever, with everything in it.
+            {deleteAccountSectionText(!!info?.confirm_by_email, days)}
           </p>
           {refusal ? (
             <p style={bodyStyle}>{refusal.message}</p>

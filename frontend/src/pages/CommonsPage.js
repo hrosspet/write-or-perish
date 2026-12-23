@@ -58,7 +58,7 @@ function CommonsPage() {
   }, [fetchPage]);
 
   // cmd/ctrl-click opens the thread in a new tab; a plain click navigates
-  // in place (mirrors SemanticNeighbors / Cmd+K results). In place it goes
+  // in place (mirrors the Cmd+K results). In place it goes
   // through /node/<id>, which shows the permalink once the thread is open:
   // the permalink route would resolve the slug first, without the node.
   const openNode = (e, item) => {

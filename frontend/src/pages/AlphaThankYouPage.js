@@ -1,11 +1,26 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import Fade from "../utils/Fade";
 import { useUser } from "../contexts/UserContext";
 import api from "../api";
 import PrefillConsentCard from "../components/PrefillConsentCard";
 import { emailState } from "../utils/emailState";
-import DeleteAccountDialog from "../components/DeleteAccountDialog";
+import DeleteAccountBlock from "../components/DeleteAccountBlock";
+import { forgetCohortOnSignOut } from "../utils/cohort";
+import InvitationForSomeoneElse from "../components/cohort/InvitationForSomeoneElse";
+
+// The waiting list's words (Peter, 2026-12-14). Every person without a
+// letter waits here while the server's UNINVITED_FREE_PERIOD is off, and
+// from the day's number while it is on; the admin lets them in.
+export const WAITING_TITLE = "You are on the waiting list";
+export const WAITING_OPEN_BY_INVITATION = "Loore is open by invitation for now.";
+export const WAITING_WE_WILL_WRITE = "We will write to you when a place opens.";
+// No address to write to (an X sign-in without one).
+export const WAITING_SIGN_IN_AGAIN = "Sign in again later to see whether a place has opened.";
+
+export function waitingBody(hasEmail) {
+  return `${WAITING_OPEN_BY_INVITATION} ${hasEmail ? WAITING_WE_WILL_WRITE : WAITING_SIGN_IN_AGAIN}`;
+}
 
 export default function AlphaThankYouPage() {
   const { user, setUser, loading: userLoading } = useUser();
@@ -107,7 +122,7 @@ export default function AlphaThankYouPage() {
           fontSize: "clamp(2rem, 5vw, 3.2rem)", lineHeight: 1.2,
           color: "var(--text-primary)", maxWidth: 600, marginBottom: "1.5rem",
         }}>
-          You're part of this now.
+          {WAITING_TITLE}
         </h1>
       </Fade>
       <Fade delay={0.2}>
@@ -116,11 +131,14 @@ export default function AlphaThankYouPage() {
           lineHeight: 1.8, color: "var(--text-secondary)", maxWidth: 480,
           marginBottom: "3rem",
         }}>
-          Thank you for signing up for the Loore Beta. We're letting people in
-          gradually — to keep things intimate and to give each person the attention
-          they deserve as they begin.
+          {waitingBody(!!hasEmail)}
         </p>
       </Fade>
+
+      {/* The first cohort: sent here from a letter written for someone
+          else. Said once, over the page; no card on the page itself
+          (Peter, 2026-12-07). */}
+      <InvitationForSomeoneElse />
 
       {/* Email form for users without email */}
       {showForm && (
@@ -244,9 +262,12 @@ export default function AlphaThankYouPage() {
           </div>
         </Fade>
       )}
-      {/* Opt-in: seed the account from the user's own public tweets. Asked
-          here because it's dead time — the signup is already done, so a
-          hesitation costs nothing. Renders null unless X-login + unanswered. */}
+      {/* Opt-in: fill the account from the user's own public tweets (A.202:
+          "Your public tweets are in the Community Archive"). Asked here
+          because it's dead time — the signup is already done, so a
+          hesitation costs nothing; what a Yes loads is ready when the
+          person is let in. Renders null unless Loore found the tweets for
+          an X sign-in that has not answered. */}
       <Fade delay={0.26}>
         <PrefillConsentCard style={{ marginBottom: "2rem" }} />
       </Fade>
@@ -265,9 +286,8 @@ export default function AlphaThankYouPage() {
 
           <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
             {[
-              { num: "01", text: "We'll send you an email when your spot opens up. It shouldn't be long." },
-              { num: "02", text: "You'll get a warm welcome with everything you need to begin." },
-              { num: "03", text: "Start journaling — by text or voice — and let your lore unfold." },
+              { num: "01", text: "You'll get a warm welcome with everything you need to begin." },
+              { num: "02", text: "Start journaling — by text or voice — and let your lore unfold." },
             ].map(({ num, text }) => (
               <div key={num} style={{ display: "flex", gap: "1rem", alignItems: "flex-start" }}>
                 <span style={{
@@ -317,7 +337,10 @@ export default function AlphaThankYouPage() {
       </Fade>
 
       <Fade delay={0.48}>
-        <WaitlistDeleteAccount user={user} />
+        {/* "Delete my account" for a waitlisted account (#269): every
+            account can delete itself, and this is the only page an
+            unapproved account reaches. */}
+        <DeleteAccountBlock user={user} style={{ maxWidth: 420, marginTop: "3rem" }} />
       </Fade>
     </div>
   );
@@ -398,71 +421,15 @@ function AccountNotActive({ user }) {
             Manage or cancel your subscription
           </button>
         )}
-        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}>
+        <a href={`${process.env.REACT_APP_BACKEND_URL || ""}/auth/logout`} style={action}
+          onClick={forgetCohortOnSignOut}>
           Sign out
         </a>
       </div>
       {problem && (
         <p role="alert" style={{ ...deleteTextStyle, marginTop: "1rem" }}>{problem}</p>
       )}
-      <WaitlistDeleteAccount user={user} />
-    </div>
-  );
-}
-
-// "Delete my account" for a waitlisted account (#269): every account can
-// delete itself, and this is the only page an unapproved account reaches.
-// The same dialog and request as the Account page.
-function WaitlistDeleteAccount({ user }) {
-  const [open, setOpen] = useState(false);
-  const [linkSent, setLinkSent] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const info = user.account_deletion;
-  if (!info) return null;
-
-  const requestDeletion = async (typed) => {
-    const res = await api.post("/account/delete", { confirm: typed });
-    setOpen(false);
-    if (res.data.status === "scheduled") {
-      // Signed out on the server: a full load drops the app's state.
-      window.location.assign(
-        `/account-deleted?on=${encodeURIComponent(res.data.delete_on || "")}`);
-      return;
-    }
-    setLinkSent(true);
-  };
-
-  const days = info.grace_days || 30;
-  const minutes = Math.round((info.link_expires_in || 3600) / 60);
-  return (
-    <div style={{ maxWidth: 420, marginTop: "3rem" }}>
-      <p style={deleteTextStyle}>
-        {linkSent
-          ? `Check your email: Loore sent a confirmation link to ${user.email}. `
-            + "Nothing changes until you open it and confirm there. "
-            + `The link works for ${minutes} minutes.`
-          : "Deletes your account at once and signs you out everywhere. If "
-            + "you change your mind, you can still restore it by signing in "
-            + `within ${days} days; after that it is deleted forever, with `
-            + "everything in it."}
-      </p>
-      {!linkSent && (info.refusal ? (
-        <p style={deleteTextStyle}>{info.refusal.message}</p>
-      ) : (
-        <button type="button" onClick={() => setOpen(true)} style={deleteButtonStyle}>
-          Delete my account…
-        </button>
-      ))}
-      <DeleteAccountDialog
-        open={open}
-        username={user.username}
-        email={user.email}
-        info={info}
-        xConnected={!!user.data_deletion?.x_connected}
-        writingDeletionAt={user.data_deletion?.status === "scheduled" ? user.data_deletion.purge_at : null}
-        onConfirm={requestDeletion}
-        onClose={close}
-      />
+      <DeleteAccountBlock user={user} style={{ maxWidth: 420, marginTop: "3rem" }} />
     </div>
   );
 }
@@ -470,12 +437,6 @@ function WaitlistDeleteAccount({ user }) {
 const deleteTextStyle = {
   fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.82rem",
   lineHeight: 1.6, color: "var(--text-muted)", marginBottom: "0.8rem",
-};
-
-const deleteButtonStyle = {
-  padding: "8px 16px", borderRadius: "6px", border: "1px solid var(--border)",
-  background: "none", color: "var(--error)", cursor: "pointer",
-  fontFamily: "var(--sans)", fontWeight: 300, fontSize: "0.85rem",
 };
 
 // The answer to a request never says whether the address already belongs to

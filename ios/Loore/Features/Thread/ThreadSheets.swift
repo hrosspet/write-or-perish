@@ -117,43 +117,64 @@ struct NodeFormSheet: View {
         return config
     }
 
+    /// The form's action row above the keyboard while its text has focus.
+    @State private var pinnedActions = PinnedFormActions()
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(title)
-                        .font(LooreFont.serif(22.4, .light, relativeTo: .title2))
-                        .foregroundStyle(LooreColor.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Button(action: onClose) {
-                        Text("×").font(LooreFont.sans(24, .light)).foregroundStyle(LooreColor.textMuted)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
-                    .keyboardShortcut(.cancelAction)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    SheetTitleBar(title: title, onClose: onClose)
+                    NodeFormView(config: sheetConfig, onSuccess: onSuccess)
                 }
-                NodeFormView(config: sheetConfig, onSuccess: onSuccess)
+                .padding(LooreSpacing.lg)
             }
-            .padding(LooreSpacing.lg)
+            .scrollDismissesKeyboard(.interactively)
+            .pinsNodeFormActions(pinnedActions, proxy: proxy, horizontalPadding: LooreSpacing.lg,
+                                 background: LooreColor.bgCard)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(LooreColor.bgCard.ignoresSafeArea())
         .presentationDragIndicator(.visible)
     }
 }
 
+/// The title row of the app's form sheets (web modal header): serif title, ×.
+struct SheetTitleBar: View {
+    let title: String
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(LooreFont.serif(22.4, .light, relativeTo: .title2))
+                .foregroundStyle(LooreColor.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button(action: onClose) {
+                Text("×").font(LooreFont.sans(24, .light)).foregroundStyle(LooreColor.textMuted)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
 /// The focal footer's speaker (listen) and download buttons (web `SpeakerIcon` +
-/// `DownloadAudioIcon`, M3): shown with voice mode or on a public node, at 35 %
-/// and inert when AI usage is none; audio plays in the global mini-player.
+/// `DownloadAudioIcon`, M3): shown with voice mode or on a public node; at 35 %
+/// and inert only where no new speech may be made and nothing is stored (speech
+/// or a recording already made plays, Peter 2026-12-14); audio plays in the
+/// global mini-player.
 struct NodeAudioControls: View {
     let nodeId: Int
     let content: String
     let isPublic: Bool
     let aiUsage: AIUsage
     let hasTTS: Bool
+    /// A recording of it is stored (`has_original_audio`).
+    var hasRecording = false
     /// New TTS was generated from the speaker (web sets `has_tts` on the node).
     var onTtsGenerated: (() -> Void)?
     /// The user's own recording, playable without voice mode (#438).
@@ -161,7 +182,9 @@ struct NodeAudioControls: View {
 
     var body: some View {
         SpeakerButton(target: .node(nodeId), content: content, isPublic: isPublic, aiUsage: aiUsage,
-                      ownRecording: ownRecording, onTtsGenerated: onTtsGenerated)
-        DownloadAudioButton(nodeId: nodeId, isPublic: isPublic, aiUsage: aiUsage, ownRecording: ownRecording)
+                      ownRecording: ownRecording, hasTTS: hasTTS, hasRecording: hasRecording,
+                      onTtsGenerated: onTtsGenerated)
+        DownloadAudioButton(nodeId: nodeId, isPublic: isPublic, aiUsage: aiUsage, hasTTS: hasTTS,
+                            hasRecording: hasRecording, ownRecording: ownRecording)
     }
 }

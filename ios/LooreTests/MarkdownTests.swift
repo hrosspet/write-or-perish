@@ -109,15 +109,21 @@ final class MarkdownParserTests: XCTestCase {
                                                     currentChecked: false), list(" ", "x", " "))
     }
 
-    // The "+" input state lives above the rows, keyed by the row's text, so a
-    // re-render with new content keeps a half-typed item.
+    // The "+" input state lives above the rows, keyed by the row's line (which
+    // of the lines with its text it is, and the text), so a re-render with new
+    // content keeps a half-typed item.
     @MainActor
     func testAddItemStateSurvivesAReparse() {
         let state = ChecklistEditState()
-        state.addingAfter = "one"
+        state.addingAfter = "0:one"
         state.draft = "half typed"
-        guard case .list(let list) = parse("- [ ] one\n- [ ] two")[0].kind else { return XCTFail("not a list") }
-        XCTAssertTrue(list.items.contains { $0.plainText == state.addingAfter })
+        let text = "- [ ] one\n- [ ] two"
+        guard case .list(let list) = parse(text)[0].kind else { return XCTFail("not a list") }
+        let lines = MarkdownEdits.checklistRefs(rendered: text, text: text, whole: text)
+        XCTAssertTrue(list.items.contains {
+            guard let ref = $0.checklistLine(in: lines)?.ref else { return false }
+            return "\(ref.occurrence ?? 0):\(ref.key)" == state.addingAfter
+        })
         XCTAssertEqual(state.draft, "half typed")
     }
 

@@ -675,3 +675,43 @@ test("a refused audio request from the last turn leaves the next reply's continu
   expect(result.current.phase).toBe('playback');
   expect(mockPlayErrorSound).not.toHaveBeenCalled();
 });
+
+// Text Mode (review of PR 931): a failed reply stayed the turn's reply, and
+// Record did not clear it, so Text Mode opened the failed reply during the
+// next turn. It never names a failed reply; the next one once it is named.
+test('a failed reply is never the reply Text Mode opens, also after Record', async () => {
+  server.llm = { status: 'processing' };
+  const { result, rerender } = renderWaiting();
+  await flush();
+  expect(result.current.replyNodeId).toBe(42);
+
+  server.llm = { status: 'failed', error: 'The provider failed.' };
+  await nextPoll();
+  expect(result.current.phase).toBe('ready');
+  expect(result.current.replyNodeId).toBeNull();
+
+  act(() => result.current.handleStart());
+  rerender();
+  await flush();
+  expect(result.current.phase).toBe('recording');
+  expect(result.current.replyNodeId).toBeNull();
+
+  // The server names the next reply, still being written.
+  await act(async () => {
+    await mockStreamingOptions.onComplete({ sessionId: 's2', content: 'again', llmNodeId: 43 });
+  });
+  await flush();
+  expect(result.current.replyNodeId).toBe(43);
+});
+
+test('Record after a finished reply leaves Text Mode to the last reply', async () => {
+  const { result, rerender } = renderWaiting();
+  await flush();
+  expect(result.current.replyNodeId).toBe(42);
+
+  act(() => result.current.handleStart());
+  rerender();
+  await flush();
+  // VoicePage falls back to the last finished reply (onLLMComplete's).
+  expect(result.current.replyNodeId).toBeNull();
+});

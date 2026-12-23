@@ -1,9 +1,8 @@
 import XCTest
 @testable import Loore
 
-/// Choices the phone remembers (last privacy level and AI usage, the
-/// public-reply "don't show again", the reply switches) stay with the account
-/// that made them.
+/// Choices the phone remembers (the public-reply "don't show again", the reply
+/// switches) stay with the account that made them.
 @MainActor
 final class DeviceChoicesTests: StubbedAppTestCase {
     private func user(id: Int, name: String) throws -> CurrentUser {
@@ -14,8 +13,6 @@ final class DeviceChoicesTests: StubbedAppTestCase {
     }
 
     private func makeChoices() {
-        defaults.set("public", forKey: DefaultsKey.lastPrivacyLevel)
-        defaults.set("train", forKey: DefaultsKey.lastAIUsage)
         defaults.set("true", forKey: DefaultsKey.publicReplyAck)
         defaults.set(false, forKey: DefaultsKey.agenticReply)
         defaults.set(false, forKey: DefaultsKey.autoGenerate)
@@ -25,22 +22,24 @@ final class DeviceChoicesTests: StubbedAppTestCase {
         DeviceChoices.keys.filter { defaults.object(forKey: $0) != nil }
     }
 
-    /// A new top-level entry, as the Write page opens it.
+    /// A new top-level entry, as the Log's "+" opens it with craft mode on.
     private func newEntryForm() -> NodeFormModel {
-        NodeFormModel(config: NodeFormConfig(), app: app, defaults: defaults)
+        NodeFormModel(config: WriteNewEntrySheet.config(craftMode: true), app: app, defaults: defaults)
     }
 
     func testADifferentAccountStartsFromItsOwnDefaults() async throws {
         app.didLoad(try user(id: 5, name: "ann"))
         makeChoices()
         defaults.set("light", forKey: DefaultsKey.theme)
-        XCTAssertEqual(newEntryForm().privacy, .public)
+        XCTAssertFalse(newEntryForm().useAgenticPrompt)
 
         await app.signOutLocally()
         app.didLoad(try user(id: 6, name: "ben"))
 
         XCTAssertEqual(choicesLeft, [])
         let form = newEntryForm()
+        XCTAssertTrue(form.useAgenticPrompt)
+        XCTAssertTrue(form.useAutoGenerate)
         XCTAssertEqual(form.privacy, .private)
         XCTAssertEqual(form.aiUsage, .chat)
         XCTAssertEqual(defaults.string(forKey: DefaultsKey.theme), "light", "not an account's choice")
@@ -55,7 +54,7 @@ final class DeviceChoicesTests: StubbedAppTestCase {
         app.didLoad(try user(id: 5, name: "ann"))
 
         XCTAssertEqual(choicesLeft, DeviceChoices.keys)
-        XCTAssertEqual(newEntryForm().privacy, .public)
+        XCTAssertFalse(newEntryForm().useAgenticPrompt)
     }
 
     // Choices stored by a build that did not record their owner.
@@ -81,5 +80,39 @@ final class DeviceChoicesTests: StubbedAppTestCase {
         let signedOut = AppState(launch: LaunchOptions(), secureStore: InMemorySecureStore(), defaults: defaults)
         await signedOut.start()
         XCTAssertEqual(choicesLeft, DeviceChoices.keys)
+    }
+
+    // A new entry's last privacy level and AI usage are no longer kept (Peter,
+    // 2026-12-14: a new entry starts from the account's defaults); what an
+    // earlier build left on the phone goes at the next launch, and the other
+    // choices stay (the web's `RETIRED_KEYS`).
+
+    private func retire() {
+        defaults.set("public", forKey: "loore_last_privacy_level")
+        defaults.set("train", forKey: "loore_last_ai_usage")
+    }
+
+    private var retiredLeft: [String] {
+        DeviceChoices.retiredKeys.filter { defaults.object(forKey: $0) != nil }
+    }
+
+    func testTheRetiredValuesAreRemovedAtLaunch() async {
+        defaults.set(5, forKey: DeviceChoices.ownerKey)
+        makeChoices()
+        retire()
+        let launched = AppState(launch: LaunchOptions(), secureStore: InMemorySecureStore(), defaults: defaults)
+        await launched.start()
+        XCTAssertEqual(retiredLeft, [])
+        XCTAssertEqual(choicesLeft, DeviceChoices.keys)
+    }
+
+    func testRemovingTheRetiredValuesLeavesTheOtherChoices() {
+        makeChoices()
+        retire()
+        DeviceChoices.removeRetired(defaults: defaults)
+        XCTAssertEqual(retiredLeft, [])
+        XCTAssertEqual(choicesLeft, DeviceChoices.keys)
+        XCTAssertEqual(DeviceChoices.retiredKeys, ["loore_last_privacy_level", "loore_last_ai_usage"],
+                       "the web's names, which earlier builds wrote")
     }
 }

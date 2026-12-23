@@ -59,7 +59,7 @@ def test_an_account_in_use_keeps_its_address(real_app, mails):  # noqa: F811
     assert _user("alice").email == "alice@example.com"
     # A sign-in link asked for the other address opens no session as alice.
     outsider = _anonymous(real_app)
-    assert outsider.post("/auth/magic-link/send", json={
+    assert outsider.post("/auth/magic-link/send", buffered=True, json={
         "email": "someone.else@example.com"}).status_code == 200
     for mail in [m for m in mails if m["to"] == "someone.else@example.com"]:
         token = re.search(r"verify\?token=(\S+)", mail["text"]).group(1)
