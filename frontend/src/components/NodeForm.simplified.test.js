@@ -24,9 +24,13 @@ jest.mock('../api', () => ({
 }));
 
 import React, { createRef } from 'react';
-import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT, ENTRY_WILL_BE_PUBLIC } from './NodeForm';
+import NodeForm, { AUDIO_NEEDS_AI_ACCOUNT } from './NodeForm';
+import {
+  ACCOUNT_AI_NONE, AI_NONE, AI_TRAIN, ENTRY_WILL_BE_PRIVATE, ENTRY_WILL_BE_PUBLIC,
+  REPLY_WILL_BE_PRIVATE, REPLY_WILL_BE_PUBLIC,
+} from '../utils/whoReads';
 
 beforeEach(() => {
   localStorage.clear();
@@ -263,9 +267,10 @@ describe('why Record and Upload are off, in the simplified form', () => {
   });
 });
 
-// "This entry will be public." above Send when the privacy control is
-// hidden (Peter, 2026-12-11: "yes pls" to one line when it is not Private).
-describe('the line that says a new entry will be public', () => {
+// Who can read what will be saved, above Send when the privacy control is
+// hidden: "This entry will be public." (Peter, 2026-12-11), the same for
+// private, and AI usage None or Train (A.242).
+describe('the line that says who can read the entry', () => {
   const line = () => screen.queryByTestId('entry-privacy-line');
   const form = (props) => (
     <MemoryRouter>
@@ -282,20 +287,32 @@ describe('the line that says a new entry will be public', () => {
     expect(line().compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  test('simplified form, Public chosen in an earlier full form: not carried over, no line', () => {
+  test('simplified form, Public chosen in an earlier full form: not carried over', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     render(form({ hidePowerFeatures: false }));
     fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
     cleanup();
     localStorage.setItem('loore_last_privacy_level', 'public');
     render(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
+    expect(line().textContent).toBe('This entry will be private. No other user can read it.');
   });
 
-  test('Private: no line', () => {
+  test('Private: no other user, nothing about Loore\'s reply, and the field is described by it', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     render(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
+    expect(line().textContent).toBe('This entry will be private. No other user can read it.');
+    expect(screen.getByRole('textbox')).toHaveAccessibleDescription('This entry will be private. No other user can read it.');
+  });
+
+  test.each([
+    ['private', 'none', `${ENTRY_WILL_BE_PRIVATE} ${ACCOUNT_AI_NONE}`],
+    ['private', 'train', `${ENTRY_WILL_BE_PRIVATE} ${AI_TRAIN}`],
+    ['public', 'none', `${ENTRY_WILL_BE_PUBLIC} ${ACCOUNT_AI_NONE}`],
+    ['public', 'train', `${ENTRY_WILL_BE_PUBLIC} ${AI_TRAIN}`],
+  ])('account %s and %s: it says both', (privacy, ai, text) => {
+    mockUser = { id: 1, username: 'u', default_ai_usage: ai, default_privacy_level: privacy };
+    render(form({ hidePowerFeatures: true }));
+    expect(line().textContent).toBe(text);
   });
 
   test('the full form shows its selector, no line', () => {
@@ -307,7 +324,7 @@ describe('the line that says a new entry will be public', () => {
   test('it follows the value while the form is open (craft mode switched while writing)', () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
     const { rerender } = render(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
+    expect(line().textContent).toBe(ENTRY_WILL_BE_PRIVATE);
     rerender(form({ hidePowerFeatures: false }));
     fireEvent.change(screen.getByDisplayValue(/Private · Only I can see this/), { target: { value: 'public' } });
     rerender(form({ hidePowerFeatures: true }));
@@ -315,7 +332,7 @@ describe('the line that says a new entry will be public', () => {
     rerender(form({ hidePowerFeatures: false }));
     fireEvent.change(screen.getByDisplayValue(/Public · Anyone can see this/), { target: { value: 'private' } });
     rerender(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
+    expect(line().textContent).toBe(ENTRY_WILL_BE_PRIVATE);
   });
 
   test('Text mode without craft mode (the same form, a new entry) shows it too', () => {
@@ -329,16 +346,101 @@ describe('the line that says a new entry will be public', () => {
     expect(line()).toHaveTextContent('This entry will be public.');
   });
 
-  test('not on a reply or an edit (a reply under a public node has its own dialog)', () => {
-    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'public' };
-    mockGet.mockResolvedValue({ data: { privacy_level: 'public', user: { id: 1 } } });
-    render(
+  describe('a reply', () => {
+    const reply = (props) => render(
       <MemoryRouter>
-        <NodeForm parentId={5} parentPrivacyLevel="public" hidePowerFeatures onSuccess={jest.fn()} />
+        <NodeForm parentId={5} hidePowerFeatures onSuccess={jest.fn()} {...props} />
       </MemoryRouter>,
     );
-    expect(line()).toBeNull();
-    cleanup();
+    const parentIs = (data) => mockGet.mockImplementation((url) => (url === '/nodes/5'
+      ? Promise.resolve({ data }) : Promise.reject({ response: { status: 404 } })));
+
+    test('says what the thread makes of it, once that is known, whatever the account starts at', async () => {
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'train', default_privacy_level: 'public' };
+      let answer;
+      mockGet.mockImplementation((url) => (url === '/nodes/5'
+        ? new Promise((resolve) => { answer = resolve; }) : Promise.reject({ response: { status: 404 } })));
+      reply();
+      expect(line()).toBeNull();
+      await act(async () => {
+        answer({ data: { privacy_level: 'private', user: { id: 1 }, reply_ai_usage: 'chat' } });
+      });
+      expect(line().textContent).toBe(REPLY_WILL_BE_PRIVATE);
+    });
+
+    test('the level the page holds is said at once, AI usage only when the parent answered', async () => {
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+      let answer;
+      mockGet.mockImplementation((url) => (url === '/nodes/5'
+        ? new Promise((resolve) => { answer = resolve; }) : Promise.reject({ response: { status: 404 } })));
+      reply({ parentPrivacyLevel: 'private', parentOwnedByViewer: true });
+      expect(line().textContent).toBe(REPLY_WILL_BE_PRIVATE);
+      await act(async () => {
+        answer({ data: { privacy_level: 'private', user: { id: 1 }, reply_ai_usage: 'none' } });
+      });
+      expect(line().textContent).toBe(`${REPLY_WILL_BE_PRIVATE} ${AI_NONE}`);
+    });
+
+    test("under somebody else's public entry", async () => {
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+      parentIs({ privacy_level: 'public', user: { id: 2 }, reply_ai_usage: 'chat' });
+      reply();
+      await waitFor(() => expect(line()).not.toBeNull());
+      expect(line().textContent).toBe(REPLY_WILL_BE_PUBLIC);
+      expect(REPLY_WILL_BE_PUBLIC).toBe('This reply will be public.');
+    });
+
+    // The dialog can be silenced for good; the line can not.
+    test.each([
+      ["somebody else's", 2, {}],
+      ["somebody else's, known to the page", 2, { parentPrivacyLevel: 'public', parentOwnedByViewer: false }],
+      ["one's own", 1, {}],
+      ["one's own, known to the page", 1, { parentPrivacyLevel: 'public', parentOwnedByViewer: true }],
+    ])("account Private, under a public entry (%s), the dialog silenced: said, and sent so", async (_, owner, props) => {
+      localStorage.setItem('loore_public_reply_ack', 'true');
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+      parentIs({ privacy_level: 'public', user: { id: owner }, reply_ai_usage: 'chat' });
+      mockPost.mockResolvedValue({ data: { id: 9 } });
+      reply(props);
+      if (props.parentPrivacyLevel) expect(line().textContent).toBe(REPLY_WILL_BE_PUBLIC);
+      await act(async () => {});
+      expect(line().textContent).toBe(REPLY_WILL_BE_PUBLIC);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'So do I.' } });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+      expect(mockPost).toHaveBeenCalledWith('/nodes/', expect.objectContaining({
+        parent_id: 5, privacy_level: 'public',
+      }));
+      localStorage.removeItem('loore_public_reply_ack');
+    });
+
+    test('the parent could not be read: what the form then sends', async () => {
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'train', default_privacy_level: 'public' };
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      mockGet.mockRejectedValue({ response: { status: 500 } });
+      mockPost.mockResolvedValue({ data: { id: 9 } });
+      reply();
+      expect(line()).toBeNull();
+      await act(async () => {});
+      expect(line().textContent).toBe(`${REPLY_WILL_BE_PUBLIC} ${AI_TRAIN}`);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'So do I.' } });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+      expect(mockPost).toHaveBeenCalledWith('/nodes/', expect.objectContaining({
+        privacy_level: 'public', ai_usage: 'train',
+      }));
+      console.error.mockRestore();
+    });
+
+    test('nothing for Circles', async () => {
+      mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'private' };
+      parentIs({ privacy_level: 'circles', user: { id: 1 }, reply_ai_usage: 'chat' });
+      reply();
+      await act(async () => {});
+      expect(line()).toBeNull();
+    });
+  });
+
+  test('not on an edit', () => {
+    mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'public' };
     render(
       <MemoryRouter>
         <NodeForm editMode nodeId={7} initialContent="Old" initialPrivacyLevel="public"
@@ -348,10 +450,10 @@ describe('the line that says a new entry will be public', () => {
     expect(line()).toBeNull();
   });
 
-  test('an account default the Account page cannot set (Circles) starts Private: no line, sent Private', async () => {
+  test('an account default the Account page cannot set (Circles) starts Private: said and sent', async () => {
     mockUser = { id: 1, username: 'u', default_ai_usage: 'chat', default_privacy_level: 'circles' };
     render(form({ hidePowerFeatures: true }));
-    expect(line()).toBeNull();
+    expect(line().textContent).toBe(ENTRY_WILL_BE_PRIVATE);
     cleanup();
     const { calls } = await sendEntry(true);
     expect(calls).toEqual([['/textmode/start', expect.objectContaining({ privacy_level: 'private' })]]);

@@ -442,6 +442,9 @@ describe('a thread started from the Reflect card', () => {
   });
 
   test('an earlier entry of the thread has it in its own menu; a system prompt does not', async () => {
+    // With craft mode the prompt is a card with a menu; without it, one
+    // line without one (NodeDetail.sessionInstructions.test.js).
+    mockUser = { ...USER, craft_mode: true };
     routes['/nodes/30'] = reply();
     renderAt('/node/30');
     await screen.findByText(/fork in the road/);

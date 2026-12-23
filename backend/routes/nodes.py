@@ -267,7 +267,7 @@ def _system_prompt_fields(n, viewer_id):
         # The read prompts are shown under Glean's name (#435), also on
         # prompt versions saved under the earlier titles.
         from backend.utils.ca_feed import READ_PROMPT_KEYS
-        from backend.utils.prompts import PROMPT_DEFAULTS
+        from backend.utils.prompts import PROMPT_DEFAULTS, is_loores_prompt
         title = prompt.title
         if prompt.prompt_key in READ_PROMPT_KEYS:
             title = PROMPT_DEFAULTS[prompt.prompt_key]["title"]
@@ -277,6 +277,10 @@ def _system_prompt_fields(n, viewer_id):
             "prompt_key": prompt.prompt_key,
             "user_prompt_id": prompt.id,
             "prompt_version_number": _prompt_version_number(prompt),
+            # Whose text it is: a version the person wrote is linked in the
+            # same way (A.242).
+            "instructions_by_loore": is_loores_prompt(
+                prompt.prompt_key, prompt),
             "context_artifacts": _context_artifact_fields(n, viewer_id),
         }
     # No linked prompt version. A root whose per-thread edit detached the
@@ -284,7 +288,13 @@ def _system_prompt_fields(n, viewer_id):
     # (mode badge, Log preview), just with no title/version to show. Its
     # other context artifacts (pinned profile etc.) may still exist too.
     artifacts = _context_artifact_fields(n, viewer_id)
+    by_loore = {}
+    if n.is_system_prompt and n.deleted_at is None:
+        from backend.utils.prompts import is_loores_prompt
+        by_loore = {"instructions_by_loore": is_loores_prompt(
+            n.get_prompt_key(), text=n.get_content())}
     return {
+        **by_loore,
         "is_system_prompt": n.is_system_prompt,
         "prompt_title": None,
         "prompt_key": n.get_prompt_key(),
@@ -4073,6 +4083,10 @@ def delete_impact(node_id):
     }), 200
 
 
+# DELETE's 409 for instructions that exist in their entry alone.
+INSTRUCTIONS_CHANGED_CODE = "instructions_changed"
+
+
 @nodes_bp.route("/<int:node_id>", methods=["DELETE"])
 @login_required
 def delete_node(node_id):
@@ -4084,7 +4098,12 @@ def delete_node(node_id):
 
     Flags (query string or JSON body): `delete_descendants`, and
     `delete_orphaned_prompt` — also tombstone the thread's system-prompt
-    root if this delete leaves nothing alive under it.
+    root if this delete leaves nothing alive under it. With the value
+    "unchanged" the user was not asked, because the page they delete from
+    shows the instructions as a prompt version, which stays under Prompts:
+    a root whose text was changed for this thread alone is then not taken.
+    Where it would be, nothing is deleted: 409 ``{"error", "code":
+    "instructions_changed"}``, and the page asks.
     """
     from backend.constants import SOFT_DELETE_GRACE_DAYS
     from backend.utils.node_deletion import (
@@ -4102,7 +4121,10 @@ def delete_node(node_id):
     # here under the root's row lock rather than trusted from the
     # delete-impact call: an entry added between that call and this one
     # (another device, the Voice chain) keeps the session.
-    delete_orphaned_prompt = flag("delete_orphaned_prompt")
+    prompt_unasked = "unchanged" == (
+        request.args.get("delete_orphaned_prompt")
+        or body.get("delete_orphaned_prompt"))
+    delete_orphaned_prompt = prompt_unasked or flag("delete_orphaned_prompt")
 
     # Pre-lock 403 short-circuit — cheap and avoids holding a row lock to
     # tell an unauthorized client they can't delete.
@@ -4136,6 +4158,12 @@ def delete_node(node_id):
             if prompt_root is not None else None
         )
         if session_gone is not None:
+            if prompt_unasked and prompt_root.get_artifact("prompt") is None:
+                db.session.rollback()
+                return jsonify({
+                    "error": "The instructions were changed for this "
+                             "session. Nothing was deleted.",
+                    "code": INSTRUCTIONS_CHANGED_CODE}), 409
             orphaned_prompt_deleted = prompt_root.id
             gone_ids += session_gone.ids
             pinned_ids += session_gone.pinned_ids

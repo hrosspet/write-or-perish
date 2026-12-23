@@ -79,7 +79,10 @@ const buttonBaseStyle = {
  *     whether to delete the prompt as well. `listedIn` names where the
  *     session would then be listed by the prompt's text: the Log for a
  *     private session, the public page for a public one (the Log
- *     doesn't list alive public roots).
+ *     doesn't list alive public roots). `promptName`: what the page
+ *     calls the prompt, "system prompt", or without craft mode, where
+ *     it is one line in the thread, "Loore's instructions" or "your
+ *     instructions".
  *
  * onConfirm receives { withDescendants: boolean }, or for "prompt"
  * { includePrompt: boolean }.
@@ -90,6 +93,7 @@ function DeleteConfirmDialog({
   hasChildren = false,
   listedIn = "your Log",
   itemTitle = "",
+  promptName = "system prompt",
   onClose,
   onConfirm,
 }) {
@@ -109,13 +113,15 @@ function DeleteConfirmDialog({
   let buttons;
 
   if (mode === "prompt") {
-    title = "Delete the system prompt too?";
+    const own = promptName !== "system prompt";
+    const the = own ? promptName : `the ${promptName}`;
+    title = `Delete ${the} too?`;
     // The confirmed delete may be one entry, an AI reply, or a node with
     // all your replies under it; the copy names none of them.
     body = (
       <>
-        After this, nothing is left in the session but its system prompt,
-        and {listedIn} would list the session by the prompt's text.
+        After this, nothing is left in the session but {own ? promptName : `its ${promptName}`},
+        and {listedIn} would list the session by {own ? "their" : "the prompt's"} text.
       </>
     );
     buttons = (
@@ -124,7 +130,7 @@ function DeleteConfirmDialog({
           onClick={() => onConfirm({ includePrompt: true })}
           style={{ ...buttonBaseStyle, color: "var(--accent)" }}
         >
-          <div style={{ fontWeight: 500 }}>Also delete the system prompt</div>
+          <div style={{ fontWeight: 500 }}>Also delete {the}</div>
           <div style={{
             fontSize: "0.82rem", color: "var(--text-muted)",
             fontWeight: 300, marginTop: "2px",
@@ -136,12 +142,12 @@ function DeleteConfirmDialog({
           onClick={() => onConfirm({ includePrompt: false })}
           style={{ ...buttonBaseStyle, color: "var(--text-primary)" }}
         >
-          <div style={{ fontWeight: 500 }}>Keep the system prompt</div>
+          <div style={{ fontWeight: 500 }}>Keep {the}</div>
           <div style={{
             fontSize: "0.82rem", color: "var(--text-muted)",
             fontWeight: 300, marginTop: "2px",
           }}>
-            You can continue the session from it.
+            You can continue the session from {own ? "them" : "it"}.
           </div>
         </button>
         <button

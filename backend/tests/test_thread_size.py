@@ -530,13 +530,14 @@ class TestVoice:
         _root, _reply_, entry = _thread(alice, measured=8_800)
         data = _client(limited, alice).get(
             f"/api/voice/availability?parent={entry.id}").get_json()
-        assert data == {"allowed": True, "thread_length": "notice"}
+        assert data == {"allowed": True, "ai_usage": "chat",
+                        "thread_length": "notice"}
 
     def test_a_fresh_voice_thread_is_never_too_long(self, limited):
         alice = _user()
         _db.session.commit()
         data = _client(limited, alice).get("/api/voice/availability").get_json()
-        assert data == {"allowed": True}
+        assert data == {"allowed": True, "ai_usage": "chat"}
 
     def test_streaming_init_refused_no_draft(self, limited):
         alice = _user()

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { FaChevronDown, FaChevronUp } from 'react-icons/fa';
 import NodeFooter from './NodeFooter';
-import { ONLY_YOU_SEE_REPLY } from "../utils/sharedThread";
+import { ONLY_YOU_SEE_REPLY, saysPublic } from "../utils/sharedThread";
 import MarkdownBody from './MarkdownBody';
 import BubbleKebabMenu from './BubbleKebabMenu';
 import { gleanPromptTag, gleanSourcesOf } from '../utils/gleanSources';
@@ -68,6 +68,8 @@ const Bubble = ({
   // The People glean's tag names its source only for a viewer who has
   // several sources to tell apart (gleanPromptTag).
   const { user: viewer } = useUser() || {};
+  // The viewer's own public entry: "Public" in the footer.
+  const ownPublic = saysPublic(node, viewer);
   const severalSources = gleanSourcesOf(viewer).length > 1;
   // Detect voice notes via backend-provided has_original_audio flag
   const isVoiceNote = !!node.has_original_audio;
@@ -261,6 +263,9 @@ const Bubble = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          // With "Public" in it a phone's card has no room for the tag
+          // beside the footer: it goes below.
+          ...(ownPublic && { flexWrap: "wrap", rowGap: "6px" }),
         }}>
           {footer || (
             <NodeFooter
@@ -272,6 +277,7 @@ const Bubble = ({
               byLoore={!!node.by_loore}
               origin={node.origin}
               publicPage={node.privacy_level === 'public'}
+              ownPublic={ownPublic}
               onReplyClick={
                 !isPlaceholder && Array.isArray(actions)
                   ? (actions.find((a) => a.kind === 'reply') || {}).action || null
@@ -280,7 +286,11 @@ const Bubble = ({
             />
           )}
           {!isPlaceholder && (
-            <div style={{ display: "flex", alignItems: "center" }}>
+            <div style={{
+              display: "flex", alignItems: "center",
+              // Below the footer the tag starts where the text does.
+              ...(ownPublic && { marginLeft: "-8px" }),
+            }}>
               {privateNote && (
                 <span style={{
                   ...tagStyle,

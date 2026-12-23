@@ -20,6 +20,7 @@ import { useToast } from '../contexts/ToastContext';
 import { isSpendBlocked, notifySpendBlocked, spendCapToastMessage } from '../utils/spendCap';
 import { isSubscriptionRequired, notifySubscriptionRequired } from '../utils/subscription';
 import { isAiAllowed } from '../utils/aiUsage';
+import WhoReadsLine from '../components/WhoReadsLine';
 import {
   THREAD_LIMIT_TEXT, THREAD_NOTICE_TEXT, THREAD_TOO_LONG_CODE,
 } from '../utils/threadLength';
@@ -441,7 +442,10 @@ function fetchVoiceAvailability(parent) {
     .then((res) => {
       const data = res.data || {};
       if (data.allowed !== false) {
-        return { refusal: null, threadLength: data.thread_length || null };
+        return {
+          refusal: null, threadLength: data.thread_length || null,
+          aiUsage: data.ai_usage || null,
+        };
       }
       if (data.code === THREAD_TOO_LONG_CODE) {
         return {
@@ -478,6 +482,9 @@ export default function VoicePage() {
   const [refusal, setRefusal] = useState(threadId ? undefined : null);
   // "notice" when the thread is getting long (#648): a line on the screen.
   const [threadNotice, setThreadNotice] = useState(null);
+  // The AI usage a turn in the continued thread is saved with, as the
+  // server says; null while not known.
+  const [threadAiUsage, setThreadAiUsage] = useState(null);
   // The server's text for the limit (the thread's length, or an entry or
   // what it quotes too large), when it sent one.
   const [limitMessage, setLimitMessage] = useState(null);
@@ -496,10 +503,12 @@ export default function VoicePage() {
     }
     let cancelled = false;
     setRefusal(undefined);
+    setThreadAiUsage(null);
     fetchVoiceAvailability(threadId)
-      .then(({ refusal: scope, threadLength, message }) => {
+      .then(({ refusal: scope, threadLength, message, aiUsage }) => {
         if (cancelled) return;
         setRefusal(scope);
+        setThreadAiUsage(aiUsage || null);
         setThreadNotice(threadLength === 'notice' ? 'notice' : null);
         setLimitMessage(message || null);
       })
@@ -543,6 +552,7 @@ export default function VoicePage() {
       blocked={shown || null}
       threadId={threadId}
       threadNotice={threadNotice}
+      turnAiUsage={threadId ? threadAiUsage : user?.default_ai_usage}
       onThreadNotice={setThreadNotice}
       limitMessage={limitMessage}
       onLimitMessage={setLimitMessage}
@@ -588,7 +598,7 @@ function useFinishRefusal(draft, pageParentId) {
 // interrupted recording; its ready phase then shows the block, never the
 // record button, and a ?resume= reply is not played.
 function VoiceSession({
-  recovery, blocked, threadId, threadNotice, onThreadNotice,
+  recovery, blocked, threadId, threadNotice, turnAiUsage, onThreadNotice,
   limitMessage, onLimitMessage,
   onAiUsageRefused, onFinishInterrupted, onNewThread,
 }) {
@@ -1224,6 +1234,15 @@ function VoiceSession({
               <circle cx="12" cy="12" r="8" />
             </svg>
           </button>
+        )}
+
+        {/* A Voice turn is always saved private, whatever the account's
+            default is (useVoiceSession, routes/voice.py). */}
+        {phase === 'ready' && (
+          <WhoReadsLine
+            voice privacy="private" aiUsage={turnAiUsage}
+            style={{ margin: '24px 0 0', maxWidth: '380px', textAlign: 'center' }}
+          />
         )}
 
         {phase === 'ready' && waitingLine}
