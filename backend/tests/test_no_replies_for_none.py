@@ -509,7 +509,7 @@ class TestVoiceAvailability:
         alice = _user()
         _db.session.commit()
         data = _client(app, alice).get("/api/voice/availability").get_json()
-        assert data == {"allowed": True}
+        assert data == {"allowed": True, "ai_usage": "chat"}
 
     def test_thread_decides_when_continuing(self, app):
         alice = _user()
@@ -521,7 +521,7 @@ class TestVoiceAvailability:
         c = _client(app, alice)
         data = c.get(f"/api/voice/availability?parent={chat_reply.id}"
                      ).get_json()
-        assert data == {"allowed": True}
+        assert data == {"allowed": True, "ai_usage": "chat"}
         data = c.get(f"/api/voice/availability?parent={none_leaf.id}"
                      ).get_json()
         assert data["allowed"] is False
@@ -533,6 +533,18 @@ class TestVoiceAvailability:
             f"/api/voice/availability?parent={chat_reply.id}").get_json()
         assert data["allowed"] is False
         assert data["scope"] == "account"
+
+    def test_it_names_the_setting_the_turn_is_saved_with(self, app):
+        """The thread's, not the account's: the screen says it before the
+        recording (A.242)."""
+        alice = _user()
+        root = _prompt_root(alice, "voice")
+        entry = _node(alice, root, ai_usage="train")
+        reply = _reply(entry, alice, ai_usage="train")
+        _db.session.commit()
+        data = _client(app, alice).get(
+            f"/api/voice/availability?parent={reply.id}").get_json()
+        assert data == {"allowed": True, "ai_usage": "train"}
 
     def test_a_node_the_user_cannot_see_is_404(self, app):
         alice = _user()

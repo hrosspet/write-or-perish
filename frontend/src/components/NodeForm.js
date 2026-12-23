@@ -1,4 +1,4 @@
-import React, { useState, useRef, forwardRef, useImperativeHandle, useEffect, useCallback } from "react";
+import React, { useState, useRef, forwardRef, useImperativeHandle, useEffect, useCallback, useId } from "react";
 import { useAsyncTaskPolling } from "../hooks/useAsyncTaskPolling";
 import { useDraft } from "../hooks/useDraft";
 import usePersistedToggle from "../hooks/usePersistedToggle";
@@ -28,6 +28,8 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { whoReads } from "../utils/whoReads";
+import WhoReadsLine from "./WhoReadsLine";
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -38,18 +40,6 @@ const NEW_ENTRY_PRIVACY = ["private", "public"];
 // the AI usage control (no craft mode): the place the person can change it.
 export const AUDIO_NEEDS_AI_ACCOUNT =
   "Set Default AI usage on the Account page to Chat or Train to record or upload audio — transcription needs AI access.";
-// Above Send when the privacy control is hidden and the new entry will be
-// public (Peter, 2026-12-11: "yes pls"). A new entry starts Private or
-// Public only, so this is the one sentence; Private gets none.
-export const ENTRY_WILL_BE_PUBLIC = "This entry will be public.";
-const privacyLineStyle = {
-  fontFamily: "var(--sans)",
-  fontWeight: 300,
-  fontSize: "0.85rem",
-  lineHeight: 1.5,
-  color: "var(--text-secondary)",
-  margin: "8px 0 0",
-};
 
 const NodeForm = forwardRef(
   (
@@ -301,9 +291,21 @@ const NodeForm = forwardRef(
     // A public (or circles) entry gets no automatic reply (Peter,
     // 2026-11-12): the toggle shows off and can't be turned on, and the
     // stored preference is left as the user set it for private entries.
-    const autoGenerateLocked = isSharedPrivacy(
-      publicParentLock ? "public" : privacyLevel);
+    const sentPrivacy = publicParentLock ? "public" : privacyLevel;
+    const autoGenerateLocked = isSharedPrivacy(sentPrivacy);
     const autoGenerateOn = useAutoGenerate && !autoGenerateLocked;
+
+    // The line in place of the hidden controls. A reply says nothing about
+    // its privacy until the parent's is known (from the page or the form's
+    // request) and nothing about AI usage before that request answered; if
+    // it fails, it claims nothing.
+    const readers = hidePowerFeatures && !editMode ? {
+      reply: !!parentId,
+      privacy: !parentId || parentPrivacy ? sentPrivacy : null,
+      aiUsage: !parentId || parentOwnerId !== undefined ? aiUsage : null,
+      accountOff,
+    } : null;
+    const readersId = useId();
 
     // Auto-populate form with draft when loaded
     useEffect(() => {
@@ -1052,6 +1054,7 @@ const NodeForm = forwardRef(
             resize: "vertical",
           }}
           placeholder={placeholder || "What's present for you right now..."}
+          aria-describedby={readers && whoReads(readers) ? readersId : undefined}
           disabled={!editMode && uploadedFile}
         />
 
@@ -1069,7 +1072,7 @@ const NodeForm = forwardRef(
         {/* Privacy Settings */}
         {!hidePowerFeatures && (
           <PrivacySelector
-            privacyLevel={publicParentLock ? "public" : privacyLevel}
+            privacyLevel={sentPrivacy}
             aiUsage={aiUsage}
             onPrivacyChange={choosePrivacy}
             onAIUsageChange={chooseAiUsage}
@@ -1317,14 +1320,11 @@ const NodeForm = forwardRef(
           </div>
         )}
 
-        {/* Without the privacy control (no craft mode), a new entry that
-            will be public says so above Send (Peter, 2026-12-11). Read
-            from the form's state, so it follows any change while open. */}
-        {hidePowerFeatures && !editMode && !parentId && privacyLevel === "public" && (
-          <p data-testid="entry-privacy-line" style={privacyLineStyle}>
-            {ENTRY_WILL_BE_PUBLIC}
-          </p>
-        )}
+        {/* Without the privacy control (no craft mode) the form says above
+            Send who can read what it will save: the public sentence since
+            2026-12-11 (Peter), the private one and AI usage None or Train
+            with A.242. */}
+        {readers && <WhoReadsLine id={readersId} {...readers} />}
 
         {!hideSubmit && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
