@@ -24,11 +24,11 @@ import {
 import { isSpendCapError } from '../utils/spendCap';
 import { onPageReturn } from '../utils/pageReturn';
 import { playErrorSound } from '../utils/errorSound';
+import isIOS from '../utils/isIOS';
 
 // iOS devices can't autoplay audio regardless of warmup, and playing silent audio
 // while the mic stream is active crashes Bluetooth headphones on multi-device setups.
-const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// (utils/isIOS)
 
 // #242 REST recovery pacing. iOS Safari suspends/kills in-flight XHRs and
 // EventSources when the app backgrounds or the screen locks — often without

@@ -121,8 +121,17 @@ test('an account not let in reaches the legal pages, without the terms dialog', 
 
 // The search shortcut works on every system (the pages name "⌘K" on Apple
 // systems and "Ctrl+K" elsewhere, utils/searchShortcut), also with Caps
-// Lock on; Shift+K is left alone.
+// Lock on; Shift+K is left alone. Only once the terms are accepted.
 describe('the search shortcut', () => {
+  beforeEach(() => { mockUser = { ...APPROVED, terms_up_to_date: true }; });
+
+  test('not before the terms are accepted', () => {
+    mockUser = APPROVED;
+    renderAt('/profile');
+    fireEvent.keyDown(window, { metaKey: true, key: 'k' });
+    expect(screen.queryByTestId('search')).toBeNull();
+  });
+
   test.each([
     ['Cmd+K', { metaKey: true, key: 'k' }],
     ['Ctrl+K', { ctrlKey: true, key: 'k' }],

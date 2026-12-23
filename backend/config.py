@@ -204,8 +204,8 @@ class Config:
     # has (AI usage None, the spend ceiling and the subscription rules,
     # the account's Glean switch and its source switches, the Glean model
     # rule). Glean is then on by default for an account without X or
-    # Community Archive data too (utils/glean.glean_default_on); People
-    # stays ticked by default only with that data. World risks has its
+    # Community Archive data too (utils/glean.glean_default_on), with
+    # every offered source ticked, People included. World risks has its
     # own switch, separate from News. Both default off, so a merge
     # changes nothing; the owner switches them on.
     NEWS_GLEAN_FOR_ALL = os.environ.get(

@@ -177,7 +177,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user: currentUser, setUser } = useUser();
+  const { user: currentUser, setUser, markHasOwnEntries } = useUser();
   const { addToast } = useToast();
   const craftMode = !!currentUser?.craft_mode;
   // Opened from another node: its data was fetched before this page opened
@@ -1102,6 +1102,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const handleInlineSuccess = async (data) => {
     const newNodeId = data?.tip_id || data?.id;
     if (!newNodeId) return;
+    // An answer to an uninvited person's first question is their first
+    // entry: Home is the everyday one from now on.
+    if (markHasOwnEntries) markHasOwnEntries();
     setError("");
     try {
       const chain = [node, ...(node.ancestors || [])];

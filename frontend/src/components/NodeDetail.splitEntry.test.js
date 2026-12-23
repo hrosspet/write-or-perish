@@ -15,7 +15,10 @@ jest.mock('../api', () => ({
 }));
 
 let mockUser;
-jest.mock('../contexts/UserContext', () => ({ useUser: () => ({ user: mockUser }) }));
+const mockMarkOwn = jest.fn();
+jest.mock('../contexts/UserContext', () => ({
+  useUser: () => ({ user: mockUser, markHasOwnEntries: mockMarkOwn }),
+}));
 jest.mock('../contexts/ToastContext', () => ({
   useToast: () => ({ addToast: () => {}, removeToast: () => {} }),
 }));
@@ -138,6 +141,8 @@ describe('an entry sent inline that was split into parts', () => {
 
     expect(mockPost).not.toHaveBeenCalled();
     expect(visited.at(-1)).toBe('/node/72');
+    // Home asks the everyday question from now on.
+    expect(mockMarkOwn).toHaveBeenCalled();
   });
 
   test('an entry that was not split is answered under itself', async () => {

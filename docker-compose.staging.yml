@@ -30,6 +30,8 @@ services:
       # encryption, and says so (the app does not start otherwise).
       - ENCRYPTION_DISABLED=true
       - FRONTEND_URL=${FRONTEND_URL:-https://staging.loore.org}
+      # The clipper's public store page, as production links it.
+      - CLIPPER_WEB_STORE_URL=${CLIPPER_WEB_STORE_URL:-https://chromewebstore.google.com/detail/loore-clipper/bnpodlppgfeghdmoobdnflajleeibgem}
       # Dark features live on staging by design.
       - SHARE_V1=true
       - STREAMING_VOICE_TTS=true

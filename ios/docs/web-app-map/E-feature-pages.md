@@ -653,7 +653,7 @@ Until 2026-12-10: header "Import References" on the Import page. Help text: "Con
 
 **Card "Chrome clipper"** (only if `external_content_enabled`):
 - Explainer: "Save any open tab into your references with one key press. The extension reads the page in your browser, sends the text to Loore, and closes the tab. Clips are references, not your writing: they are searchable and quotable, and never enter your profile."
-- Install text: "open `chrome://extensions` (tap to copy; "Copied" tip for 1.5 s), turn on Developer mode, choose "Load unpacked" and pick the `extension/` folder of the Loore repository. Then paste a token below into the extension's options. A token can only add references; it cannot read anything."
+- Install: the link "Install the clipper from the Chrome Web Store" to the payload's `clipper_web_store_url`, then how it connects to Loore; an empty address says "The clipper is not in the Chrome Web Store yet." The install from the repository's folder went on 2026-12-22.
 - Token rows: name, `loore_{prefix}…`, "created YYYY-MM-DD", "last used YYYY-MM-DD" or "never used", and **Revoke** → `DELETE /api/external/tokens/<id>`.
 - **Create token** → `POST /api/external/tokens {name:'Chrome clipper'}` → 201 `{…, token}`. The plaintext is returned once. Errors: 403 "Turn on external content under Account first."; 400 "You already have 10 active tokens; revoke one first.".
 - Page messages: "Could not create a token." / "Could not revoke the token.".

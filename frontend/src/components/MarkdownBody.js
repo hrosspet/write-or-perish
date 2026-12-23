@@ -399,36 +399,19 @@ function MarkdownImage({ node, src, alt, ...props }) {
 }
 
 function MarkdownLink({ node, children, href, ...props }) {
-  const { onInternalLinkClick, inRouter, guestLinks } = React.useContext(MarkdownContext);
+  const { newTabHref, inRouter, guestLinks } = React.useContext(MarkdownContext);
   const nodeId = href ? parseNodeLink(href) : null;
-  if (nodeId !== null && isBareUrlLink(children, href)) {
+  if (nodeId !== null && !newTabHref && isBareUrlLink(children, href)) {
     // Keyed on the target: the link component now survives re-renders, so an
     // edit that points this position at another node must reset its title.
-    if (onInternalLinkClick) {
-      return <NodeLink key={nodeId} nodeId={nodeId} href={href} onNavigate={onInternalLinkClick} {...props}>{children}</NodeLink>;
-    }
     if (inRouter) {
       return <RoutedNodeLink key={nodeId} nodeId={nodeId} href={href} {...props}>{children}</RoutedNodeLink>;
     }
     return <NodeLink key={nodeId} nodeId={nodeId} href={href} onNavigate={(to) => { window.location.assign(to); }} {...props}>{children}</NodeLink>;
   }
-  if (onInternalLinkClick && href && href.startsWith('/')) {
-    return (
-      <a
-        href={href}
-        style={{ color: 'var(--accent)', textDecoration: 'underline' }}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onInternalLinkClick(href);
-        }}
-        {...props}
-      ><InsideLinkContext.Provider value>{children}</InsideLinkContext.Provider></a>
-    );
-  }
   return (
     <a
-      href={href}
+      href={newTabHref && href ? newTabHref(href) : href}
       style={{ color: 'var(--accent)', textDecoration: 'underline' }}
       target="_blank"
       rel={guestLinks ? 'noopener noreferrer nofollow ugc' : 'noopener noreferrer'}
@@ -502,12 +485,10 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
  *     text that ticks edit (QuotedContent's pieces between quotes), that
  *     text and where the piece starts in it, so occurrences count its lines
  *     above the piece too
- *   onInternalLinkClick: optional callback(href) for app-internal links
- *     (href starting with "/"). When set, those links suppress the default
- *     new-tab behavior and hand navigation to the caller — e.g. the updates
- *     modal closes itself and navigates in-tab, since a new tab would just
- *     show the same unread modal again. External links keep opening in a
- *     new tab regardless.
+ *   newTabHref: optional function(href) returning the address a link
+ *     opens. When set, every link opens in a new tab at that address, a
+ *     bare link to a node too (elsewhere that one shows the node's title
+ *     and opens in place) — the updates modal's changelog sections.
  *   guestLinks: the text is a reply under another person's public piece;
  *     its outside links tell search engines not to follow them, as the
  *     server-rendered public page does (backend/utils/public_html.py).
@@ -524,7 +505,7 @@ const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsCode];
 // rehypePlugins: extra rehype plugins (the first letters' letter page
 // wraps its words to write them out one by one, and turns its notes into
 // spans).
-const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, onInternalLinkClick, guestLinks = false, rehypePlugins, checklistText, checklistOffset = 0 }) => {
+const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText = false, inline = false, onCheckboxToggle, onAddTask, newTabHref, guestLinks = false, rehypePlugins, checklistText, checklistOffset = 0 }) => {
   const [addingAfter, setAddingAfter] = React.useState(null);
   // MarkdownBody renders inside the app's BrowserRouter, but unit tests and
   // any future router-less host must not crash on useNavigate.
@@ -542,10 +523,10 @@ const MarkdownBody = ({ children, style, paragraphMargin = '0.5em 0', flowText =
   );
   const context = React.useMemo(
     () => ({
-      onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, setAddingAfter, guestLinks,
+      onCheckboxToggle, onAddTask, newTabHref, inRouter, addingAfter, setAddingAfter, guestLinks,
       checklistRefs: refs,
     }),
-    [onCheckboxToggle, onAddTask, onInternalLinkClick, inRouter, addingAfter, guestLinks, refs],
+    [onCheckboxToggle, onAddTask, newTabHref, inRouter, addingAfter, guestLinks, refs],
   );
   // Memoized on the layout props only: everything that changes from render
   // to render reaches `li` and `a` through MarkdownContext (see above).

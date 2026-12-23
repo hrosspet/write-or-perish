@@ -125,6 +125,7 @@ The web NavBar has the same items on phone and desktop (A §2.1). The app maps i
 | `/profile`, `/todo`, `/artifacts[/:kind]`, `/references[/:id]`, `/prompts[/:key]`, `/account`, `/import`, `/share`, `/commons`, `/welcome`, `/confirm-email`, `/alpha-thank-you`, Search, Updates modal, Terms modal | **Native** (M4, onboarding pieces in M1) |
 | `/admin` | **Web view** (`SFSafariViewController` does not share the app's cookies, so use a `WKWebView` with the session cookies injected, as cookies of the backend's host only; the page stays on Loore's hosts and the Stripe and X pages a flow it starts goes through, and other links open in the browser) |
 | `/landing`, `/vision`, `/why-loore`, `/how-to`, `/@user`, `/@user/:slug`, public thread pages | **Web view** (`SFSafariViewController`, public pages need no cookie) |
+| `/pricing` | **The phone's browser** (a link to it leaves the app; the screen or sheet it was tapped in stays) |
 | `/login` | Native sign-in screen (§4) |
 | Connect X (`/auth/x/connect`), X bookmarks connect (`/api/external/twitter/connect`) | **Web view** with cookies injected; detect the final frontend URL and read its `x_login=` / `x_connect=` outcome (B §4.1 C) |
 | Chrome clipper token card (Import page) | Native (it only creates/lists tokens); the clipper itself stays a desktop feature |

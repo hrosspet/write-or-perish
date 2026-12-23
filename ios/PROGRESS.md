@@ -1753,6 +1753,9 @@ already.
     scroll target is the box with an 8-point margin above and below it, so a scroll leaves its border clear of the top
     bar and the pinned row. `ComposerLayoutTests` draws the four forms with a long text and finds the box's bottom
     border in the pixels.
+  - 2026-12-22: that greatest height is a frame, and it centred a text shorter than the box: since A.216 the hint and
+    the first lines stood about 90 points too low in Text mode and the form sheets (seen on the running app). It is
+    aligned to the top now; `ComposerLayoutTests` also checks an empty and a two-line text.
   - When the visible part changes (the keyboard; never a scroll of the content), the text gains focus or changes
     height, and the text is not wholly in view, the scroll view brings it in (`editorScroll`, `scrollTo` the text's id,
     no animation under Reduce Motion). The text's frame is kept outside SwiftUI's state (`EditorGeometry`), so a scroll
@@ -1949,3 +1952,12 @@ closes it. The same sentences as before, in the same order (`helpNotes`). Tests:
 `SignInHelpTests` (draws closed and open, light and dark, to
 `TEST_RUNNER_LOORE_SNAPSHOT_DIR`), `AppRouteTests`, and the UI test
 `M5ParityUITests.testSignedOutSignInHelpOpensItsCard` (signed out, no input needed).
+
+## A link to /pricing opens in Safari (2026-12-22)
+
+`AppRoute` did not know `/pricing`, so a tapped link (the Beta announcement's) closed the changelog and opened
+Home. It is now `AppRoute.browserPage(URL)`, absolute and relative, with its query and hash: the phone's own browser
+gets the address (`Router.openInBrowser`), not a page inside the app, and the changelog sheet stays open and unread,
+before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
+The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
+`AppRouteTests`.

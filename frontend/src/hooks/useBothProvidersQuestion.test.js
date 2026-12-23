@@ -4,6 +4,7 @@
 // without an answer holds it for the rest of the visit.
 import { renderHook, act } from '@testing-library/react';
 import { useBothProvidersQuestion, LATER_FLAG } from './useBothProvidersQuestion';
+import { takeChangelogMark } from '../utils/fromChangelog';
 import { setRecordingActive } from '../utils/recordingActivity';
 
 const ASK = {
@@ -58,6 +59,16 @@ test('a visit that starts on /welcome does not ask', () => {
   const { result, rerender } = renderAt('/welcome');
   rerender({ u: ASK, p: '/', b: false });
   expect(result.current[0]).toBe(false);
+});
+
+test('a tab opened by a link in a changelog section does not ask', () => {
+  window.history.replaceState(null, '', '/vision?from=changelog');
+  takeChangelogMark();
+  const { result, rerender } = renderAt('/vision');
+  rerender({ u: ASK, p: '/', b: false });
+  expect(result.current[0]).toBe(false);
+  window.history.replaceState(null, '', '/');
+  takeChangelogMark();
 });
 
 test('a close without an answer holds it for the visit', () => {

@@ -35,8 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.loore.app.designsystem.HairlineDivider
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreRadius
@@ -55,8 +53,8 @@ import org.loore.core.state.AppState
 /**
  * The Updates sheet (`UpdatesSheet.swift`), a modal bottom sheet: shown once
  * per launch when something is unread; closes itself when nothing is left.
- * In-app links close the sheet, wait 0.35 s and open the route; outside links
- * open in the browser and the sheet stays.
+ * In-app links close the sheet and open the route; outside links and pages for
+ * the phone's browser open there and the sheet stays.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,20 +62,18 @@ fun UpdatesSheet(app: AppState, model: UpdatesModel, onClose: () -> Unit) {
     val c = Loore.colors
     val items by model.items.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = !model.startsHalfHeight)
-    val scope = rememberCoroutineScope()
     LaunchedEffect(items.totalCount) { if (items.isEmpty) onClose() }
 
     fun closeAndOpen(link: String) {
         val route = AppRoute.parse(link, app.environment) ?: return
-        if (route is AppRoute.External) {
+        if (route.opensOutside) {
             app.open(route)
             return
         }
+        // At once: the sheet leaves with its own coroutine scope, so an opening
+        // that waited in it for the sheet to go never happened (2026-12-22).
         onClose()
-        scope.launch {
-            delay(350)
-            app.open(route)
-        }
+        app.open(route)
     }
 
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheetState, containerColor = c.bgCard) {
@@ -103,7 +99,7 @@ fun UpdatesSheet(app: AppState, model: UpdatesModel, onClose: () -> Unit) {
             items.changelog.forEach { section ->
                 ChangelogItem(section, model) { link ->
                     val route = AppRoute.parse(link, app.environment)
-                    if (route is AppRoute.External) {
+                    if (route?.opensOutside == true) {
                         app.open(route)
                     } else {
                         model.followedChangelogLink(section)

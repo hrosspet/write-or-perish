@@ -27,6 +27,12 @@ jobs:
             backend:
               - 'backend/**'
               - 'migrations/**'
+              # backend/tests/test_launch_date.py and test_terms_version.py
+              # read these.
+              - 'frontend/src/legal/**'
+              - 'docs/RUNBOOKS.md'
+              - 'ios/**/TermsText.swift'
+              - 'android/**/TermsText.kt'
             frontend:
               - 'frontend/**'
 
