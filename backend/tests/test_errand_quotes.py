@@ -214,6 +214,42 @@ def test_details_stand_before_the_sources_line_by_line():
     assert "detail" not in et.result_entry(et.read_result(json.dumps(RESULT)))
 
 
+def test_a_list_ends_where_it_ends():
+    lines = "Yours:\n- the gap\n  between the two\nNot yours:\n- the rest"
+    entry = et.result_entry(et.read_result(json.dumps({
+        "answer": "A.", "details": lines, "draft": lines})))
+    assert ("Yours:  \n- the gap  \nbetween the two  \n\nNot yours:  \n"
+            "- the rest") in entry
+    assert "> between the two  \n>\n> Not yours:" in entry
+
+
+def test_what_was_found_is_said_once():
+    """Eight times the same sentence under eight sources is not read.
+    One that isn't there always has its own line."""
+    def entry(*found):
+        return et.result_entry({"answer": "A.", "findings": [
+            {"claim": f"C{i}.", "url": LAW, "title": "T", "sentence": "S.",
+             "found": state} for i, state in enumerate(found)]})
+    once = entry(eq.THERE, eq.THERE)
+    assert once.count("stand") == 1
+    assert "every quoted sentence stands there." in once
+    mixed = entry(eq.THERE, eq.NOT_THERE, eq.THERE)
+    assert "except where it says otherwise" in mixed
+    assert mixed.count(et.FOUND_WORDS[eq.NOT_THERE]) == 1
+    assert et.FOUND_WORDS[eq.THERE] not in mixed
+    alone = entry(eq.THERE, eq.UNREAD)
+    assert et.FOUND_WORDS[eq.THERE] in alone
+    assert et.FOUND_WORDS[eq.UNREAD] in alone
+
+
+def test_a_numbered_wish_has_a_line_for_each_point():
+    text = et.note_text({"want": "W?", "bring": "1. The answer. 2. A list "
+                         "of 3 towns. 3. A letter.", "know": ["Germany"]})
+    assert text == ("W?\n\n1. The answer.\n2. A list of 3 towns.\n"
+                    "3. A letter.\n\n- Germany")
+    assert "since 2. May" in et.note_text({"want": "W since 2. May"})
+
+
 def test_a_page_can_put_nothing_into_the_entry_but_words():
     result = et.read_result(json.dumps({
         "answer": "See {quote:12} ![x](https://evil.example/p.png) <img>",

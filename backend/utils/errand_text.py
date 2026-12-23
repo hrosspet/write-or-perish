@@ -99,7 +99,10 @@ def note_text(note):
     """The parts of the note as one text the person can edit: what is to
     be found out, what to bring back, what has to be known for it."""
     know = _texts(note.get("know"), 20)
-    parts = [_text(note.get("want")), _text(note.get("bring")),
+    bring = _text(note.get("bring"))
+    if re.match(r"1[.)]\s", bring):     # "1. ... 2. ..." in one line
+        bring = re.sub(r"\s+(?=[2-9][.)]\s)", "\n", bring)
+    parts = [_text(note.get("want")), bring,
              "\n".join(f"- {line}" for line in know)]
     return "\n\n".join(p for p in parts if p)
 
@@ -212,17 +215,27 @@ def result_entry(result):
         parts.append("**How sure this is.** " + _plain(result["sure"]))
     if result.get("details"):
         parts.append("**In more detail**\n\n" + "\n".join(
-            _escaped_line(line).rstrip("\n")
-            for line in result["details"].splitlines()))
+            _escaped_lines(result["details"])))
     if result.get("findings"):
         parts.append("**What it rests on**")
+        # Said once for all of them; a sentence that isn't there, or that
+        # couldn't be checked, always has its own line.
+        there = sum(f.get("found") == THERE for f in result["findings"])
+        if there > 1:
+            parts.append("Loore opened these pages: " + (
+                "every quoted sentence stands there."
+                if there == len(result["findings"]) else
+                "the quoted sentences stand there, except where it says "
+                "otherwise."))
         for number, f in enumerate(result["findings"], 1):
             lines = [f"{number}. {_plain(f['claim'])}"]
             if f.get("sentence"):
                 lines.append(f"“{_plain(f['sentence'])}”")
             if f.get("url"):
                 lines.append(_link(f))
-            if f.get("sentence") or not f.get("url"):
+            if there > 1 and f.get("found") == THERE:
+                pass
+            elif f.get("sentence") or not f.get("url"):
                 lines.append(f"*{FOUND_WORDS[f.get('found', '')]}*")
             parts.append("\n\n   ".join(lines))
     if result.get("not_found"):
@@ -230,20 +243,31 @@ def result_entry(result):
             f"- {_plain(t)}" for t in result["not_found"]))
     if result.get("draft"):
         parts.append("**A draft**\n\n" + "\n".join(
-            ("> " + _escaped_line(line)).rstrip()
-            for line in result["draft"].splitlines()))
+            "> " + line if line else ">"
+            for line in _escaped_lines(result["draft"])))
     if result.get("next"):
         parts.append("**Now yours.** " + _plain(result["next"]))
     return "\n\n".join(parts)
 
 
-def _escaped_line(line):
-    """One line of a text that has lines: a list stays one, a line of
+_LIST_ITEM = re.compile(r"(-|\d+[.)])\s")
+
+
+def _escaped_lines(text):
+    """A text that has lines, line by line: a list stays one and ends
+    where it ends (the next line would run on in its last item), a line of
     dashes doesn't turn the line above it into a heading."""
-    line = _plain(line)
-    if re.fullmatch(r"[-=\s]+", line):
-        line = "\\" + line
-    return line + ("  " if line else "")
+    lines, in_list = [], False
+    for raw in text.splitlines():
+        line = _plain(raw)
+        if re.fullmatch(r"[-=\s]+", line):
+            line = "\\" + line
+        item = _LIST_ITEM.match(line) is not None
+        if in_list and line and not item and not raw[0].isspace():
+            lines.append("")
+        in_list = item or (in_list and bool(line) and raw[0].isspace())
+        lines.append(line + ("  " if line else ""))
+    return lines
 
 
 def result_for_model(result):
