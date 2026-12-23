@@ -1480,6 +1480,20 @@ final class ThreadModel {
         }
     }
 
+    /// The switch in the banner of a thread of two: whether Home has a line for
+    /// the user when the other person writes there. False when it did not work.
+    func setTells(_ on: Bool) async -> Bool {
+        guard let app, let audience else { return false }
+        do {
+            let answer = try await app.api.put(APIPath.circlesTells(audience.entryId), json: .object(["on": .bool(on)]),
+                                               as: ThreadTellsAnswer.self)
+            node?.audience?.tells = answer.tells
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func performDelete(_ targetId: Int, withDescendants: Bool, includePrompt: Bool) {
         guard let app, let node else { return }
         let wasFocal = targetId == node.id

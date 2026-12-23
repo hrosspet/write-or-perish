@@ -225,6 +225,8 @@ NOT_A_PERSON = {
         "the AI model's account an imported conversation names",
     ("utils/system_accounts.py", "_get_or_create_system_user"):
         "a system account (poll costs, erased users' costs)",
+    ("utils/thread_of_two.py", "introductions_user"):
+        "a system account (the openings of threads of two)",
     ("scripts/load_user.py", "_author_id"):
         "an author a dump names other than its owner (an AI model)",
     ("scripts/seed_staging_from_fixture.py", "_user_id"):

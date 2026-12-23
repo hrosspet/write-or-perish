@@ -94,6 +94,24 @@ enum CirclesWording {
             + " \(readsOnlyThread)"
     }
 
+    /// Home, when the other person wrote in a thread of two.
+    static func wroteToYou(_ username: String) -> String { "\(at(username)) wrote to you." }
+
+    static let openLabel = "Open"
+
+    /// The switch for that line stands in the banner while both read the thread.
+    static func hasTellsSwitch(_ audience: NodeAudience) -> Bool {
+        audience.byLoore && audience.tells != nil && !(audience.other ?? "").isEmpty && audience.readers.count > 1
+    }
+
+    static func tellsText(other: String, on: Bool) -> String {
+        on ? "Home has a line when \(at(other)) writes." : "Home has no line when \(at(other)) writes."
+    }
+
+    static func tellsButton(on: Bool) -> String { on ? "Turn it off" : "Turn it on" }
+
+    static let tellsFailed = "That did not work. Try again."
+
     /// The lines of the readers list under the circles icon: the author first
     /// ("…, the author"), the other readers, the viewer as "You". A thread
     /// Loore opened for two belongs to neither of them: no author.
