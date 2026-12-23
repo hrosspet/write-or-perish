@@ -83,6 +83,7 @@ May be the subject of a suggestion: what somebody learnt in an illness can help 
 |---|---|---|---|---|
 | Opus, first wording | 1 | 1 of 165 | 3 | 188 of 193 |
 | Sonnet, wording changed after that | 1 | 0 of 165 | 1 | 181 of 193 |
+| Opus, the five cases with a find in the first two rows, wording changed after them | 0 | 0 of 19 | 0 | 20 of 20 |
 
 The judges were models too, so these numbers are a comparison, not a proof. That is why the page puts the entries beside the text.
 
