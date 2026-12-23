@@ -214,7 +214,7 @@ export function leavePersonBody(name) {
 
 export function leaveEntryNote(preview) {
   return preview?.by_loore
-    ? 'Your replies stay, with your name. In your Log you can still take one back to Only me.'
+    ? 'Your replies stay, with your name. If one should not stay, delete it before you leave.'
     : leaveNote(preview?.author);
 }
 
