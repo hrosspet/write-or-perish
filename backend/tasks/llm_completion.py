@@ -1205,7 +1205,8 @@ def _carries_circle_text(node_chain, llm_node=None):
                and n.audience_root_id is not None for n in node_chain)
 
 
-def _load_node_chain(parent_node, user_id, in_shared_thread=False):
+def _load_node_chain(parent_node, user_id, in_shared_thread=False,
+                     go_past=frozenset()):
     """Root-first ancestor chain ending at *parent_node*, with every
     node's DEK unwrapped in one concurrent batch. The message builder
     decrypts each node of the chain; on a cold Celery worker a 120-deep
@@ -1234,7 +1235,9 @@ def _load_node_chain(parent_node, user_id, in_shared_thread=False):
     below another person's circle-shared node. A reply written in a
     shared thread (*in_shared_thread*: the reply points at the thread's
     entry) reads what its requester reads there, as a reply in a private
-    thread reads the thread (still without the nodes marked 'none')."""
+    thread reads the thread (still without the nodes marked 'none').
+    *go_past*: entries that don't end the walk when the requester may not
+    read them (privacy.reply_context_nodes)."""
     from backend.utils.encryption import prefetch_deks
     from backend.utils.privacy import reply_context_nodes, shown_as_deleted
     if user_id is None:
@@ -1245,7 +1248,8 @@ def _load_node_chain(parent_node, user_id, in_shared_thread=False):
     # left out there, and the walk goes on above it
     # (utils/public_threads.passes_through).
     visible = reply_context_nodes(
-        parent_node, user_id, in_shared_thread=in_shared_thread)
+        parent_node, user_id, in_shared_thread=in_shared_thread,
+        go_past=go_past)
     if not visible:
         raise ValueError(
             f"Node {getattr(parent_node, 'id', None)} is not visible to "
@@ -1399,6 +1403,13 @@ ONLY_THIS_THREAD_NOTE = (
     "nobody's profile, memory, documents or other entries, and no tools. "
     "Do not guess what they might say. If an answer needs something that "
     "is not here, say what is missing.]")
+
+
+# In the place of an entry of such a thread that the asker may not read any
+# more, or of several in a row.
+TAKEN_BACK_NOTICE = (
+    "[Between the entry above and the one below, something was written that "
+    "its writer has taken back. Its text was not given to you.]")
 
 
 def _turn_still_readable(node_ids, placeholder_ids=()):
@@ -4805,21 +4816,29 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
             # the requester is in the chain like any node they read,
             # and is filled with the requester's own artifacts
             # (shared_prompt_ids).
-            node_chain = _load_node_chain(
-                parent_node, user_id,
-                in_shared_thread=llm_node.audience_root_id is not None)
             # Circles: "Loore reads only this thread". The chain is cut to
             # the thread, without any prompt node, and below nothing is
             # filled in, no tool is offered and a quote resolves only when
-            # everybody in the thread can read it.
+            # everybody in the thread can read it. An entry in between that
+            # its writer took back is left out, and the request says that
+            # it was there (TAKEN_BACK_NOTICE).
             from backend.utils import circles as _cz
             from backend.utils.thread_of_two import is_opening
             thread_only = _cz.reply_reads_only_thread(llm_node)
+            node_chain = _load_node_chain(
+                parent_node, user_id,
+                in_shared_thread=llm_node.audience_root_id is not None,
+                go_past=(_cz.part_of_thread(
+                    parent_node.id, llm_node.audience_root_id) or ())
+                if thread_only else ())
+            below_taken_back = frozenset()
             if thread_only:
                 node_chain = _cz.thread_only_chain(
                     node_chain, llm_node.audience_root_id)
                 if not node_chain:
                     raise UserMessageError(_cz.THREAD_CHANGED)
+                below_taken_back = _cz.taken_back_above(
+                    node_chain, llm_node.audience_root_id, user_id)
             # The nodes read as "deleted" notices, without their text
             # (#269): a continuation's re-check (_turn_still_readable)
             # does not count their owners' deletion again.
@@ -6314,6 +6333,12 @@ def generate_llm_response(self, parent_node_id: int, llm_node_id: int, model_id:
                 replay_known = set(inline_shown)
                 for node in node_chain:
                     msg_start[node.id] = len(messages)
+                    if node.id in below_taken_back:
+                        messages.append({
+                            "role": "user",
+                            "content": [{"type": "text",
+                                         "text": TAKEN_BACK_NOTICE}],
+                        })
                     author = node.user.username if node.user else "Unknown"
                     if thread_only and is_opening(node):
                         author = "Loore"

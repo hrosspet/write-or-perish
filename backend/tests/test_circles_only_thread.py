@@ -87,7 +87,9 @@ def test_a_prompt_a_reader_writes_into_the_thread_fills_nothing():
     assert "TYPED [] [] [] []" in sent
     assert "MY-PROMPT" not in sent and "BENS-PROFILE" not in sent
     assert not _ScriptedProvider.calls[0]["tools"]
-    assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+    # What he typed under his own prompt is his alone until he shares it.
+    assert cz.written_with_line(node) == (
+        "Loore wrote this with one of your private entries in view.")
 
 
 def test_a_quote_resolves_only_when_everybody_can_read_it():
@@ -435,7 +437,9 @@ def test_two_strangers_and_whatever_prompt_somebody_puts_there(
         call = _ScriptedProvider.calls[0]
         assert not call["tools"]
         assert "sk-train" not in call["api_keys"].values()
-        assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+        # The question is the asker's alone until they share it.
+        assert cz.written_with_line(node) == (
+            "Loore wrote this with one of your private entries in view.")
         assert node.privacy_level == "private"
 
 
@@ -485,3 +489,146 @@ def test_a_thread_closed_to_the_asker_says_so():
     _db.session.expire_all()
     refused = reply_refusal(w["his"], w["ben"].id, "chat")
     assert refused.message == CIRCLE_CLOSED_MESSAGE
+
+
+# ── A reply in between was taken back ───────────────────────────────────
+
+def _taken_back(node):
+    node.privacy_level = "private"
+    _db.session.commit()
+    _db.session.expire_all()
+
+
+def test_below_a_reply_the_other_took_back_loore_answers_from_the_rest():
+    """anna wrote under ben's reply, and he takes his back: asked under
+    hers, Loore reads the opening, her replies and nothing of his, and is
+    told that something was there. As often as she asks."""
+    w = _two()
+    mine = _node(w["anna"], w["his"], "ANNA-LATER", privacy="circles",
+                 ai_usage="train")
+    _taken_back(w["his"])
+    for _ in range(2):
+        node = _ask(w["anna"], mine)
+        assert node.llm_task_status == "completed", node.llm_task_error
+        sent = _sent()
+        assert "BEN-ANSWERS" not in sent
+        at = [sent.index(t) for t in (
+            "FOR-ANNA", "ANNA-ANSWERS", _llm_task_mod.TAKEN_BACK_NOTICE,
+            "ANNA-LATER")]
+        assert at == sorted(at)
+        assert sent.count(_llm_task_mod.TAKEN_BACK_NOTICE) == 1
+        assert "SECRET" not in sent
+        assert w["his"].id not in cz.written_with(node)["nodes"]
+        assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+    # For him, who still reads what he took back, it is no gap.
+    _ask(w["ben"], mine)
+    assert "BEN-ANSWERS" in _sent()
+    assert _llm_task_mod.TAKEN_BACK_NOTICE not in _sent()
+
+
+def test_two_gaps_and_one_right_below_the_opening():
+    w = _two()
+    first = _node(w["ben"], w["entry"], "BEN-ONE", privacy="circles")
+    second = _node(w["ben"], first, "BEN-TWO", privacy="circles")
+    mine = _node(w["anna"], second, "ANNA-ONE", privacy="circles")
+    third = _node(w["ben"], mine, "BEN-THREE", privacy="circles")
+    last = _node(w["anna"], third, "ANNA-TWO", privacy="circles")
+    for n in (first, second, third):
+        _taken_back(n)
+    assert _ask(w["anna"], last).llm_task_status == "completed"
+    sent = _sent()
+    assert "FOR-BEN" in sent and "ANNA-ONE" in sent and "ANNA-TWO" in sent
+    assert "BEN-ONE" not in sent and "BEN-T" not in sent
+    # Two in a row are one gap.
+    assert sent.count(_llm_task_mod.TAKEN_BACK_NOTICE) == 2
+
+
+def test_her_own_question_below_a_gap_is_still_asked_in_the_thread():
+    """What she wrote for herself there has no pointer to the thread; the
+    rules of the thread hold all the same: chat keys, None of either."""
+    from backend.utils.llm_nodes import (
+        in_others_shared_thread, reply_refusal)
+    from backend.utils.thread_of_two import ONE_KEEPS_AI_OUT
+    w = _two()
+    mine = _node(w["anna"], w["his"], "ANNA-LATER", ai_usage="train")
+    under = _node(w["anna"], mine, "ANNA-QUESTION", ai_usage="train")
+    _taken_back(w["his"])
+    assert in_others_shared_thread(under, w["anna"].id)
+    node = _ask(w["anna"], under)
+    assert node.llm_task_status == "completed", node.llm_task_error
+    assert node.audience_root_id == w["entry"].id and node.ai_usage == "chat"
+    assert "FOR-ANNA" in _sent() and "BEN-ANSWERS" not in _sent()
+    w["ben"].default_ai_usage = "none"
+    _db.session.commit()
+    assert reply_refusal(
+        under, w["anna"].id, "chat").message == ONE_KEEPS_AI_OUT
+
+
+def test_a_reply_set_to_none_above_a_gap_is_left_out():
+    w = _two()
+    mine = _node(w["anna"], w["his"], "ANNA-LATER", privacy="circles")
+    _set(w["hers"], ai_usage="none")
+    _taken_back(w["his"])
+    assert _ask(w["anna"], mine).llm_task_status == "completed"
+    assert "ANNA-ANSWERS" not in _sent()
+    assert "FOR-ANNA" in _sent()
+
+
+def test_in_the_discussion_above_the_entry_too():
+    """The author shared what led up to her entry: a question under that
+    part, beside the entry, is answered from what was shared of it."""
+    w = _world()
+    for n in (w["root"], w["her_ai"]):
+        n.privacy_level = "circles"
+        n.audience_root_id = w["entry"].id
+    beside = _node(w["ben"], w["her_ai"], "BEN BESIDE", privacy="circles")
+    beside.audience_root_id = w["entry"].id
+    _only_thread(w["entry"])
+    node = _ask(w["ben"], beside)
+    assert node.llm_task_status == "completed", node.llm_task_error
+    sent = _sent()
+    assert "ANNA PRIVATE ROOT" in sent and "BEN BESIDE" in sent
+    assert "ANNA SHARED ENTRY" not in sent
+    # What is not shared above it stays out, with everything above that.
+    _taken_back(w["her_ai"])
+    assert _ask(w["ben"], beside).llm_task_status == "completed"
+    assert "ANNA PRIVATE" not in _sent() and "BEN BESIDE" in _sent()
+
+
+# ── "from this thread only" is said only where it is so ─────────────────
+
+def test_an_own_reply_taken_back_is_named_where_the_answer_is_shared():
+    """ben takes his first reply back and asks under his second: Loore read
+    the first too, which anna can't."""
+    w = _two()
+    second = _node(w["ben"], w["his"], "BEN SAYS THIS", privacy="circles")
+    _taken_back(w["his"])
+    node = _ask(w["ben"], second)
+    assert "BEN-ANSWERS" in _sent()
+    assert cz.written_with_line(node) == (
+        "Loore wrote this with one of your private entries in view.")
+    # Shared again, it is the thread's.
+    w["his"].privacy_level = "circles"
+    _db.session.commit()
+    assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+
+
+def test_a_reply_taken_back_after_the_answer_is_named_too():
+    w = _two()
+    node = _ask(w["anna"], w["his"])
+    assert cz.written_with_line(node) == cz.WRITTEN_WITH_THREAD
+    _taken_back(w["his"])
+    assert cz.written_with_line(node) == (
+        "Loore wrote this with an entry in view that not everybody here "
+        "can read.")
+
+
+def test_a_public_entry_quoted_from_elsewhere_is_not_this_thread():
+    w = _two()
+    public = _node(w["ben"], None, "BEN IN PUBLIC", privacy="public")
+    asks = _node(w["ben"], w["his"], "See {quote:%d}" % public.id,
+                 privacy="circles")
+    _db.session.commit()
+    node = _ask(w["ben"], asks)
+    assert "BEN IN PUBLIC" in _sent()
+    assert cz.written_with_line(node) == cz.WRITTEN_WITH_NOTHING_PRIVATE

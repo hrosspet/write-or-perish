@@ -870,7 +870,17 @@ def in_others_shared_thread(parent_node, user_id, chain=None):
             and audience_entry_owner(pointer) != user_id):
         return True
     chain = chain or _Chain(parent_node)
-    return chain.foreign_shared(user_id) is not None
+    if chain.foreign_shared(user_id) is not None:
+        return True
+    # What the user wrote for themselves in a thread Loore reads alone,
+    # below an entry its writer took back: Loore still reads the thread
+    # above that one (thread_only_part).
+    if not any(n.audience_root_id is not None for n in chain.nodes):
+        return False
+    from backend.utils.circles import (
+        entry_owner_id, reads_only_thread, reply_thread_entry)
+    entry = reply_thread_entry(parent_node, user_id)
+    return reads_only_thread(entry) and entry_owner_id(entry) != user_id
 
 
 def account_allows_requests(user_or_id):
@@ -947,16 +957,20 @@ def reply_refusal(parent_node, user_id, ai_usage=None, chain=None):
 def thread_only_part(chain, parent_node, user_id):
     """*chain* cut to what an AI reply under *parent_node* for *user_id* is
     written from when it is in a thread where Loore reads only the thread
-    (circles.LOORE_READS_THREAD); else *chain* as it is."""
+    (circles.LOORE_READS_THREAD); else *chain* as it is. An entry of the
+    thread the user may not read (its writer took it back) is left out,
+    and what is above it stays, as in the task."""
     from backend.utils.circles import (
-        reads_only_thread, reply_thread_entry, thread_only_chain)
+        part_of_thread, reads_only_thread, reply_thread_entry,
+        thread_only_chain)
+    from backend.utils.privacy import reply_context_nodes
     entry = reply_thread_entry(parent_node, user_id)
     if not reads_only_thread(entry):
         return chain
-    nodes = {n.id: n for n in Node.query.filter(
-        Node.id.in_([n.id for n in chain.nodes]))}
     return chain.only(thread_only_chain(
-        [nodes[n.id] for n in reversed(chain.nodes) if n.id in nodes],
+        reply_context_nodes(
+            parent_node, user_id, in_shared_thread=True,
+            go_past=part_of_thread(parent_node.id, entry.id) or ()),
         entry.id))
 
 
