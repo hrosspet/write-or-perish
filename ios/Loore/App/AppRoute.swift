@@ -42,6 +42,8 @@ enum AppRoute: Hashable, Sendable {
     /// `fromNode`: the reply whose quote card opened it; the page logs its
     /// open mark against that reply (#352). nil from the list or search.
     case reference(id: Int, fromNode: Int? = nil)
+    /// One errand's own screen (`/errands/<id>`, A.240).
+    case errand(id: Int)
     case prompts
     case prompt(key: String)
     /// `anchor` is the web hash: email, x, model, references, ai-usage, craft.
@@ -132,6 +134,9 @@ enum AppRoute: Hashable, Sendable {
         case ("references", 2):
             if let id = Int(parts[1]) { return .reference(id: id) }
             return .references(anchor: nil)
+        case ("errands", 2):
+            if let id = Int(parts[1]) { return .errand(id: id) }
+            return .home
         case ("prompts", 1): return .prompts
         case ("prompts", 2): return .prompt(key: parts[1])
         case ("account", 1): return .account(anchor: anchor)
@@ -164,7 +169,7 @@ enum AppRoute: Hashable, Sendable {
     }
 
     /// The tab a route belongs to when opened from outside a stack.
-    /// `nil` = keep the current tab (threads are pushed where they were opened).
+    /// `nil` = keep the current tab (threads and errands are pushed where they were opened).
     var preferredTab: AppTab? {
         switch self {
         case .home, .voice, .textMode, .welcome, .share: return .reflect
@@ -174,7 +179,7 @@ enum AppRoute: Hashable, Sendable {
         case .account, .importData, .references, .reference, .prompts, .prompt, .admin, .confirmEmail,
              .confirmAccountDeletion:
             return .more
-        case .thread: return nil
+        case .thread, .errand: return nil
         case .waitlist, .webPage, .browserPage, .external: return nil
         }
     }

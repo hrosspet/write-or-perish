@@ -244,6 +244,31 @@ final class ThreadModel {
         return isOwner && (me?.shareV1Enabled ?? false) && ProposalParser.hasShareBlocks(node.content)
     }
 
+    // MARK: Errands (A.240, web NodeDetail)
+
+    /// An offer of an errand stands under the reply, not in its text.
+    var hasErrandOffer: Bool {
+        guard let node, isLLMNode, !isLLMPending, ErrandText.offer(node.toolCallsMeta) != nil else { return false }
+        return !ErrandText.splitOffer(node.content).line.isEmpty
+    }
+
+    /// The errand this entry came back from, for its owner.
+    var errandOfResult: Int? { isOwner && !isLLMPending ? ErrandText.errandOfResult(node?.toolCallsMeta) : nil }
+
+    /// Of what an errand brought back the answer stands in the entry's text; Loore's
+    /// words on it and the rest follow under it (`ErrandUnderResult`).
+    var errandParts: ErrandText.ResultParts? {
+        guard let node, errandOfResult != nil else { return nil }
+        return ErrandText.resultParts(node.toolCallsMeta, content: node.content)
+    }
+
+    /// The entry's text without what stands under it.
+    var replyText: String {
+        guard let node else { return "" }
+        if hasErrandOffer { return ErrandText.splitOffer(node.content).rest }
+        return errandParts?.lead ?? node.content
+    }
+
     /// LLM Response: in craft mode, and in every shared thread, where it is the
     /// only way to a reply (auto-generate is off there). Not where the thread is
     /// too long for another reply (#648): the form offers a new thread instead.
@@ -1161,7 +1186,8 @@ final class ThreadModel {
             let n = result.descendantsUpdated
             app.toasts.show("Applied to \(n) repl\(n == 1 ? "y" : "ies") too")
         }
-        if let kept = PrivacySelectorView.keptFromTrainRepliesNote(result.keptFromTrain) {
+        if let kept = PrivacySelectorView.keptFromTrainRepliesNote(result.keptFromTrain,
+                                                                    reason: result.keptFromTrainMessage) {
             app.toasts.show(kept)
         }
         if !wasFocal {

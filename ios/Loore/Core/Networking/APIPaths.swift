@@ -116,6 +116,15 @@ enum APIPath {
     static let feedbackSubmit = "/api/feedback/submit"
     static let shareSaveProposal = "/api/share/save-proposal"
 
+    // MARK: Errands (ERRANDS_V1, A.240): 404 while they are off for the person
+    /// "Write the note" under an offer (`{node_id}`).
+    static let errands = "/api/errands"
+    /// "Not now" under an offer (`{node_id}`).
+    static let errandsAside = "/api/errands/aside"
+    static func errand(_ id: Int) -> String { "/api/errands/\(id)" }
+    /// `answers`, `send`, `stop`, `retry`, `again`, `fine`.
+    static func errand(_ id: Int, _ action: String) -> String { "/api/errands/\(id)/\(action)" }
+
     // MARK: Read (admin feature)
     static let readStart = "/api/read/start"
     static func readFromNode(_ id: Int) -> String { "/api/read/from-node/\(id)" }
@@ -243,7 +252,7 @@ enum APIPath {
     ]
 
     /// Registered as `""`: a trailing slash is a 404.
-    static let noSlashRoots: Set<String> = ["/api/updates", "/api/share", "/api/tool-approvals"]
+    static let noSlashRoots: Set<String> = ["/api/updates", "/api/share", "/api/tool-approvals", "/api/errands"]
 
     /// Returns the canonical form of `path` (query string untouched).
     static func canonical(_ path: String) -> String {

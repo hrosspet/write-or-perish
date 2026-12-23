@@ -58,6 +58,7 @@ extension AppRoute {
         case .newArtifact: return "New artifact"
         case .references: return "References"
         case .reference: return "Reference"
+        case .errand: return "Errand"
         case .prompts: return "Prompts"
         case .prompt: return "Prompt"
         case .account: return "Account"
@@ -104,6 +105,7 @@ extension AppRoute {
         case .newArtifact: return "/artifacts?create=1"
         case .references(let anchor): return "/references" + (anchor.map { "#\($0)" } ?? "")
         case .reference(let id, _): return "/references/\(id)"
+        case .errand(let id): return "/errands/\(id)"
         case .prompts: return "/prompts"
         case .prompt(let key): return "/prompts/\(key)"
         case .account(let anchor): return "/account" + (anchor.map { "#\($0)" } ?? "")

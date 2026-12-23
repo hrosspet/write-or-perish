@@ -90,6 +90,8 @@ final class AppState {
     let nodeTitles = NodeTitleStore()
     /// The ArtifactsNav bubble list (M4).
     let artifacts = ArtifactsStore()
+    /// What this phone holds of errands' pages until sign-out (A.240).
+    let errands = ErrandDesk()
     /// App-wide profile-generation poller (M4, web `ProfileGenerationWatcher`).
     let profileWatcher = ProfileGenerationWatcher()
     /// The share sheet's token, held while signed in (A.171).
@@ -816,6 +818,7 @@ final class AppState {
         toasts.clear()
         nodeTitles.reset()
         artifacts.reset()
+        errands.reset()
         profileWatcher.stop()
     }
 

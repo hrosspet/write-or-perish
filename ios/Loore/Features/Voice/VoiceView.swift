@@ -241,6 +241,8 @@ struct VoiceView: View {
                               onContentChange: { voice.setReplyContent($0) },
                               currentContent: { voice.replyContent },
                               onApplied: { voice.updateToolMeta($0, $1) })
+            VoiceErrandSlot(content: voice.replyContent, nodeId: voice.lastReplyNodeId,
+                            toolCallsMeta: voice.toolCallsMeta)
             Spacer().frame(height: 32)
             OfflineNotice()
             if let block = voice.aiBlock, block.isThreadTooLong {

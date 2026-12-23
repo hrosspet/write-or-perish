@@ -605,6 +605,14 @@ private struct FocalCard: View {
                 WorldRisksWindowLine(window: window)
             }
             content
+            // An offer of an errand stands under the reply; under what an errand brought
+            // back, Loore's words on it and the rest (A.240).
+            if model.hasErrandOffer {
+                ErrandOfferView(nodeId: node.id, content: node.content, toolCallsMeta: node.toolCallsMeta)
+            }
+            if let errandId = model.errandOfResult {
+                ErrandUnderResult(errandId: errandId, sections: model.errandParts?.sections ?? [])
+            }
             if model.isReadReply && node.llmTaskStatus == .cancelled {
                 ReadCancelledLine(reason: node.llmTaskError)
             }
@@ -630,6 +638,7 @@ private struct FocalCard: View {
             UnevenRoundedRectangle(topLeadingRadius: LooreRadius.card, bottomLeadingRadius: LooreRadius.card)
                 .fill(LooreColor.accent).frame(width: 3)
         }
+        .accessibilityElement(children: .contain) // its parts keep their own identifiers
         .accessibilityIdentifier("thread.focal")
     }
 
@@ -655,10 +664,11 @@ private struct FocalCard: View {
                                : "To try again, choose “\(ThreadModel.gleanMenuLabel)” in your entry's ⋯ menu.")
         } else {
             let showProposal = model.showProposal
-            let split = showProposal ? ProposalParser.splitProposalText(node.content, shareOnly: !model.isLLMNode) : nil
-            let display = split?.before ?? node.content
-            // A tick above the card edits the whole entry, so it counts over it.
-            let displayOffset = split.flatMap { ProposalParser.beforeOffset($0.before, in: node.content) }
+            let text = model.replyText
+            let split = showProposal ? ProposalParser.splitProposalText(text, shareOnly: !model.isLLMNode) : nil
+            let display = split?.before ?? text
+            // A tick above the card (or an errand's parts) edits the whole entry, so it counts over it.
+            let displayOffset = display == node.content ? nil : ProposalParser.beforeOffset(display, in: node.content)
             if !showProposal || !display.isEmpty {
                 QuotedContentView(
                     content: display, quotes: model.quotes, contextArtifacts: node.systemPrompt.contextArtifacts,
@@ -866,6 +876,12 @@ private struct ToolCallsDisclosure: View {
             Text("Feedback proposed" + (apply == "completed" ? " (sent)" : apply == "failed" ? " (failed)" : ""))
         case "propose_share":
             Text("Share proposed" + (apply == "completed" ? " (saved as draft)" : apply == "failed" ? " (failed)" : ""))
+        case ErrandText.offerTool:
+            errandLabel("Errand offered", tc, after: apply == "dismissed" ? " (set aside)" : "")
+        case ErrandText.applyTool:
+            if tc.status == "success" { errandLabel("Note for the errand", tc) } else {
+                Text("Note for the errand not written")
+            }
         case "apply_todo_changes":
             Text(tc.status != "success" ? "Todo apply failed"
                  : apply == "completed" ? "Todo changes applied"
@@ -930,6 +946,18 @@ private struct ToolCallsDisclosure: View {
         }
     }
 
+    private func errandLabel(_ text: String, _ tc: ToolCallMeta, after: String = "") -> some View {
+        HStack(spacing: 0) {
+            if let id = tc["errand_id"]?.intValue {
+                Text(text + ", ")
+                linkButton("open it") { app.open(.errand(id: id)) }
+            } else {
+                Text(text)
+            }
+            Text(after)
+        }
+    }
+
     private func linkButton(_ title: String, mono: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -952,6 +980,8 @@ extension ToolCallMeta {
         case "propose_github_issue": return "Issue proposed"
         case "propose_feedback": return "Feedback proposed"
         case "propose_share": return "Share proposed"
+        case ErrandText.offerTool: return "Errand offered"
+        case ErrandText.applyTool: return ok ? "Note for the errand" : "Note for the errand not written"
         case "apply_todo_changes": return ok ? "Todo changes confirmed" : "Todo apply failed"
         case "apply_github_issue": return ok ? "Issue creation confirmed" : "Issue creation failed"
         case "apply_feedback": return ok ? "Feedback sent" : "Feedback send failed"

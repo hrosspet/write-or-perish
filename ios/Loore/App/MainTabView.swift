@@ -107,6 +107,8 @@ struct RouteDestination: View {
             ReferencesView(anchor: anchor)
         case .reference(let id, let fromNode):
             ReferenceDetailView(itemId: id, fromNode: fromNode)
+        case .errand(let id):
+            ErrandView(errandId: id).id(id)
         case .prompts:
             PromptsView()
         case .prompt(let key):
