@@ -108,6 +108,11 @@ Every request has its row in `api_cost_log` before it goes out. While it runs, t
 
 `ERRANDS_V1=true` for admins and `ERRANDS_USER_IDS`; `ERRANDS_FOR_ALL=true` for everybody. Needs the beat task `poll-errands` (every minute: errands nobody has worked on for 90 seconds are sent again, after twelve hours they end). Errands run in the background queue, the note in the interactive one.
 
+Still to be done first:
+
+- Before anybody gets it: the privacy page says what an errand sends to whom, and that Loore's server opens the quoted pages. The proposed text stands in the description of pull request 996; it goes live together with the setting.
+- Before other people get it: somebody who didn't build it tests from outside that the two halves stay apart.
+
 ## The code
 
 `backend/utils/errands.py` (what a person can do in which state, what the page is told), `backend/tasks/errands.py` (one step a task), `backend/utils/web_requests.py` (the two providers' requests and streams), `errand_private.py`, `errand_text.py`, `errand_quotes.py`, `errand_pdf.py`, `errand_reread.py`, `backend/routes/errands.py`, `backend/prompts/errand_*.txt`; `frontend/src/pages/ErrandPage.js`, `components/ErrandOffer.js`, `components/ErrandJudgement.js`, `errand.css`. Tests: `backend/tests/test_errand_*.py` with `fake_web_provider.py`, which plays both providers' streams; `ErrandPage.test.js`, `NodeDetail.errand.test.js`, `VoicePage.errand.test.js`.
