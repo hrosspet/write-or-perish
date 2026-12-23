@@ -6,7 +6,7 @@ Give each candidate four numbers from 0 to 4:
 - "helps": would a particular kind of person be glad of it, in a situation you can name? 4: it saves them weeks or a mistake. 1: a tip.
 - "rare": is it more than what they find in five minutes? 4: only somebody who has done it knows this.
 - "own": does it rest on what the writer did, measured or built? 0: only read or heard.
-- "clean": can it be told without anybody else in it, and without money trouble, a quarrel, or something told in confidence? 4: easily. 0: that is its heart. The writer's own illness, grief or love may be what it is about, and lowers this number only when it cannot be told without somebody else's.
+- "clean": can it be told without anybody else in it, and without a quarrel, trouble with the law or at work, or something told in confidence? 4: easily. 0: that is its heart. The writer's own illness, grief, love or money trouble may be what it is about, and lowers this number only when it cannot be told without somebody else's.
 
 # Never again
 

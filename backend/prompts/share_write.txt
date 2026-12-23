@@ -27,7 +27,7 @@ If little is left without the things that stay, or what is left helps nobody in 
 - "names": every name of a person (also a nickname or an initial), a town, street, building, firm, school or club in the entries, each form exactly as it stands there. Not the names of products, tools, public books and their authors.
 - "stays": every passage that falls under the list above, copied character by character with "e", the number of its entry, and "why", the word from the list. Whole sentences where the whole sentence is private.
 - "nothing": "" or, when you write nothing, one sentence for the person that says why.
-- "own": what of the writer's own the text is about, by the exception above: "illness", "grief", "love", or an empty list, which is the rule.
+- "own": what of the writer's own the text is about, by the exception above: "illness", "grief", "love", "money", or an empty list, which is the rule.
 - "title": what it is, plain, at most 12 words.
 - "text"
 - "for_whom": one sentence for the person, who it could be for: "Somebody who ..."

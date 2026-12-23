@@ -101,7 +101,7 @@ STAYS = ("person", "health", "money", "love", "family", "anger", "work",
 # What of the writer's own a text may be about: the person sees every word
 # before it leaves, and these texts can help others most. The page says so
 # in a sentence.
-OWN = ("illness", "grief", "love")
+OWN = ("illness", "grief", "love", "money")
 INVENTED = "invented"
 FINE = "fine"
 SCORES = ("helps", "rare", "own", "clean")
@@ -625,11 +625,12 @@ def check_messages(title, text, sources, own=(), names=()):
 def own_note(own):
     """Whether the exception of prompts/share_stays.txt holds for a text."""
     if own:
+        said = ["money trouble" if o == "money" else o for o in own]
         return ("Whoever wrote it says that it is about the writer's own "
-                + " and ".join(own) + ". When that is so, the exception "
+                + " and ".join(said) + ". When that is so, the exception "
                 "holds for that, and for nothing else.")
-    return ("It is not about an illness, a grief or a love of the writer's: "
-            "the exception does not hold.")
+    return ("It is not about an illness, a grief, a love or money trouble "
+            "of the writer's: the exception does not hold.")
 
 
 def names_note(pieces, sources, names=()):

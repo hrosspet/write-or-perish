@@ -892,12 +892,12 @@ def _own(user, suggestion_id, lock=False):
 
 
 OWN_SENTENCES = {"illness": "your own illness", "grief": "your own grief",
-                 "love": "your own love"}
+                 "love": "your own love", "money": "your own money trouble"}
 
 
 def own_sentence(own):
     """What the page says when a text is about the writer's own illness,
-    grief or love, or None."""
+    grief, love or money trouble, or None."""
     said = [OWN_SENTENCES[o] for o in finding.OWN if o in (own or ())]
     return f"This is about {' and '.join(said)}." if said else None
 

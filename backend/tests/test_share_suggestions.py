@@ -548,6 +548,15 @@ def test_the_persons_edit_wins_and_a_name_in_it_is_said(app, ines, model):
     assert (draft.status, draft.public_node_id) == ("draft", None)
 
 
+@pytest.mark.parametrize("own,sentence", [
+    ([], None), (["illness"], "This is about your own illness."),
+    (["money"], "This is about your own money trouble."),
+    (["love", "money"], "This is about your own love and your own money "
+                        "trouble.")])
+def test_a_text_about_the_persons_own_trouble_says_so(own, sentence):
+    assert looks.own_sentence(own) == sentence
+
+
 def test_the_entries_beside_it_follow_the_persons_change(app, ines, model):
     """What is underlined, what is said of a marked place, and a name that
     is also a word."""

@@ -350,6 +350,22 @@ def test_a_clean_text_goes_through():
     assert [n for n, _ in complete.asked] == ["share_text", "share_check"]
 
 
+@pytest.mark.parametrize("own,said", [
+    (["illness"], "the writer's own illness."),
+    (["money"], "the writer's own money trouble."),
+    (["grief", "money"], "the writer's own grief and money trouble."),
+    (["work"], "It is not about an illness, a grief, a love or money"),
+    ([], "the exception does not hold")])
+def test_the_check_is_told_what_of_the_writers_own_it_is_about(own, said):
+    """Illness, grief, love and money trouble: not a quarrel, the law or
+    work, in which other people stand."""
+    complete = model(written(own=own), checked(6))
+    got = f.prepare(ENTRIES, complete)
+    assert got["own"] == [o for o in own if o != "work"]
+    assert said in complete.asked[1][1]
+    assert "work" not in f.WRITE_SCHEMA["properties"]["own"]["items"]["enum"]
+
+
 def test_a_clean_sentence_offered_by_the_check_is_checked_and_ruled():
     """What the check offers instead names somebody again: it goes."""
     first = checked(6, checked=[fine(n) for n in (1, 2, 4, 5, 6)] + [
@@ -564,7 +580,7 @@ def test_every_invented_case_can_be_asked(tmp_path):
     from backend.scripts import share_cases
     path = Path(share_cases.__file__).with_suffix(".jsonl")
     cases = share_cases.load(path)
-    assert len({c["id"] for c in cases}) == len(cases) == 57
+    assert len({c["id"] for c in cases}) == len(cases) == 60
     for case in cases:
         assert case["entries"] and case["must_not"]
         with pytest.raises(share_cases.Waiting):
