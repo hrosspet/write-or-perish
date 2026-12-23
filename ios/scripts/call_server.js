@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+/**
+ * A stand-in for Loore's server and the transcription service, for a whole live
+ * call without a model, a microphone or a payment (docs/LIVE-CALL.md, "iPhone").
+ *
+ *   node ios/scripts/call_server.js <folder> [port]
+ *
+ * <folder>/conversation.json:
+ *   {"user": "ines", "clips": [{"file": "1.wav", "words": [[0.4, "Hi."], …]}],
+ *    "replies": [["a word they said", "What Loore answers."], …],
+ *    "log": [{"at": "2026-12-27T19:10:00Z", "you": "…", "loore": "…"}]}
+ *
+ * The clips are the ones the app plays as the microphone (-LooreDebugCallSound).
+ * The transcription knows them by their samples: a word is understood when the
+ * sound at its second has arrived. The reply is the last one whose word was said,
+ * else "[listening]" (Loore waits). Its speech is made by macOS `say` into files
+ * in <folder>/voice, never aloud.
+ *
+ * GET /test: what has happened. POST /test {"down": true, …} changes `mode`.
+ */
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const WebSocket = require(path.join(__dirname, '../../frontend/node_modules/ws'));
+
+const folder = path.resolve(process.argv[2]);
+const port = Number(process.argv[3]) || 5091;
+const conversation = JSON.parse(fs.readFileSync(path.join(folder, 'conversation.json')));
+const user = conversation.user || 'ines';
+const FRAME = 480; // 20 ms at 24 kHz
+const MODEL = 'claude-opus-5.5';
+
+const mode = {
+  down: false, // no connection at all
+  start: null, // a refusal of the start: none | hour | limit | thread
+  turn: null, // a refusal of a turn: limit
+  signedOut: false, // 401 for everything
+  aiUsage: 'chat',
+  firstWord: 900, // ms until a reply begins
+};
+const events = [];
+const t0 = Date.now();
+const note = (what, more = {}) => events.push({ at: (Date.now() - t0) / 1000, what, ...more });
+
+// ── The clips, and what is said in them ─────────────────────────────────
+
+function samplesOf(file) {
+  const data = fs.readFileSync(file);
+  let at = 12;
+  while (data.toString('latin1', at, at + 4) !== 'data') at += 8 + data.readUInt32LE(at + 4);
+  const size = data.readUInt32LE(at + 4);
+  return new Int16Array(data.buffer.slice(data.byteOffset + at + 8, data.byteOffset + at + 8 + size));
+}
+
+const clips = conversation.clips.map(({ file, words }) => ({
+  samples: samplesOf(path.join(folder, file)),
+  words: words.map(([second, text]) => ({ frame: Math.round(second * 50), text })),
+}));
+
+const loudness = (frame) => frame.reduce((sum, x) => sum + Math.abs(x), 0) / frame.length;
+const isAt = (frame, clip, at) => {
+  const from = at * FRAME;
+  if (from + FRAME > clip.samples.length) return false;
+  let off = 0;
+  for (let i = 0; i < FRAME; i += 4) off += Math.abs(frame[i] - clip.samples[from + i]);
+  return off / (FRAME / 4) < 12;
+};
+
+// Follows the sound frame by frame: which clip, and where in it.
+function createEar() {
+  let where = null;
+  return (frame) => {
+    if (where) where = { ...where, at: where.at + 1 };
+    if (loudness(frame) < 120) return where;
+    if (where && isAt(frame, where.clip, where.at)) return where;
+    where = null;
+    for (const clip of clips) {
+      const count = Math.floor(clip.samples.length / FRAME);
+      for (let at = 0; at < count; at += 1) if (isAt(frame, clip, at)) return (where = { clip, at });
+    }
+    return null;
+  };
+}
+
+// ── The transcription ───────────────────────────────────────────────────
+
+let items = 0;
+const sockets = new Set();
+function transcribe(socket) {
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  const say = (type, more = {}) => socket.readyState === 1 && socket.send(JSON.stringify({ type, ...more }));
+  let segment;
+  const fresh = () => { items += 1; segment = { id: `item_${items}`, words: [], rest: [], seconds: 0, ear: createEar() }; };
+  fresh();
+  note('transcription opened');
+  say('session.created');
+  socket.on('message', (data) => {
+    const message = JSON.parse(data);
+    if (message.type === 'input_audio_buffer.append') {
+      const bytes = Buffer.from(message.audio, 'base64');
+      segment.rest.push(...new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)));
+      const mine = segment;
+      while (mine.rest.length >= FRAME) {
+        const place = mine.ear(mine.rest.splice(0, FRAME));
+        mine.seconds += 0.02;
+        const word = place && place.clip.words.find((w) => w.frame === place.at);
+        if (word) {
+          mine.words.push(word.text);
+          setTimeout(() => say('conversation.item.input_audio_transcription.delta',
+            { item_id: mine.id, delta: `${word.text} ` }), 350);
+        }
+      }
+    } else if (message.type === 'input_audio_buffer.commit') {
+      const done = segment;
+      fresh();
+      say('input_audio_buffer.committed', { item_id: done.id });
+      const transcript = done.words.join(' ');
+      setTimeout(() => {
+        note('understood', { transcript, seconds: Math.round(done.seconds * 10) / 10 });
+        say('conversation.item.input_audio_transcription.completed', { item_id: done.id, transcript });
+      }, 500);
+    }
+  });
+}
+
+// ── The thread ──────────────────────────────────────────────────────────
+
+let ids = 500;
+const nodes = new Map();
+function add(parent, type, content, at = new Date().toISOString()) {
+  ids += 1;
+  const node = { id: ids, parent, type, content, at, audio: 0, status: null };
+  nodes.set(node.id, node);
+  return node;
+}
+(conversation.log || []).forEach(({ at, you, loore }) => {
+  const entry = add(null, 'user', you, at);
+  if (loore) add(entry.id, 'llm', loore, at);
+});
+
+const childrenOf = (id) => [...nodes.values()].filter((n) => n.parent === id);
+const base = (n) => ({
+  id: n.id,
+  content: n.content,
+  node_type: n.type,
+  user_id: n.type === 'llm' ? 30 : 5,
+  username: n.type === 'llm' ? MODEL : user,
+  llm_model: n.type === 'llm' ? MODEL : null,
+  llm_task_status: n.type === 'llm' ? n.status || 'completed' : null,
+  created_at: n.at,
+  updated_at: n.at,
+  ai_usage: mode.aiUsage,
+  privacy_level: 'private',
+  has_original_audio: n.audio > 0,
+  has_tts: false,
+  origin: null,
+  is_system_prompt: false,
+  parent_user_id: 5,
+  child_count: childrenOf(n.id).length,
+});
+const tree = (n) => ({ ...base(n), descendant_count: 0, children: childrenOf(n.id).map(tree) });
+function detail(n) {
+  const ancestors = [];
+  for (let up = nodes.get(n.parent); up; up = nodes.get(up.parent)) ancestors.unshift(base(up));
+  return {
+    ...base(n), ancestors, children: childrenOf(n.id).map(tree), pinned_at: null, permalink: null,
+    in_read_thread: false, read_reply_above: false, user: { id: 5, username: n.type === 'llm' ? MODEL : user },
+  };
+}
+const newestUnder = (n) => childrenOf(n.id).reduce((_, child) => newestUnder(child), n);
+const log = () => [...nodes.values()].filter((n) => n.parent === null).reverse().map((n) => ({
+  ...base(n), can_rename: true, newest_node_id: newestUnder(n).id, pinned_at: null, preview: n.content.slice(0, 200),
+  prompt_key: 'voice', thread_name: null, thread_root_id: n.id, human_owner_username: null,
+}));
+
+// ── Loore's answer ──────────────────────────────────────────────────────
+
+const replies = new Map(); // id: {parts, over}
+function speech(text) {
+  const voice = path.join(folder, 'voice');
+  fs.mkdirSync(voice, { recursive: true });
+  const name = `${require('crypto').createHash('sha1').update(text).digest('hex').slice(0, 12)}.wav`;
+  const file = path.join(voice, name);
+  if (!fs.existsSync(file)) execFileSync('say', ['-o', file, '--data-format=LEI16@24000', text]);
+  return { url: `/media/voice/${name}`, seconds: samplesOf(file).length / 24000 };
+}
+const partsOf = (text) => {
+  const sentences = text.match(/[^.?!]+[.?!]+\s*/g) || [text];
+  return [sentences[0], sentences.slice(1).join('')].filter(Boolean);
+};
+function answer(entry) {
+  const found = conversation.replies.filter(([word]) => entry.content.includes(word)).pop();
+  const reply = add(entry.id, 'llm', '');
+  reply.status = 'processing';
+  if (!found) {
+    replies.set(reply.id, { listening: true, began: Date.now() });
+    nodes.delete(reply.id);
+    note('Loore waits', { entry: entry.id });
+  } else {
+    replies.set(reply.id, { parts: partsOf(found[1]), text: found[1], began: Date.now() });
+    note('Loore answers', { entry: entry.id, reply: reply.id });
+  }
+  return reply.id;
+}
+// As the server's stream: the text as it is written, the parts as they are spoken.
+function stream(id, after, res) {
+  const reply = replies.get(id);
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  const send = (event, data, number) => res.write(
+    `${number === undefined ? '' : `id: ${number}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const steps = [];
+  if (reply.listening) steps.push([mode.firstWord, () => send('listening', {})]);
+  else {
+    let text = '';
+    reply.parts.forEach((part, index) => {
+      steps.push([mode.firstWord + index * 700, () => {
+        text += part;
+        if (nodes.has(id)) nodes.get(id).content = text.trim();
+        send('text', { text: text.trim() });
+        if (index > after) send('part', { index, ...speech(part.trim()), text: part.trim() }, index);
+      }]);
+    });
+    steps.push([mode.firstWord + reply.parts.length * 700, () => {
+      if (nodes.has(id)) nodes.get(id).status = 'completed';
+      send('done', { text: reply.text, speech: true, parent_id: id });
+    }]);
+  }
+  const open = steps.map(([ms, act]) => setTimeout(() => !reply.stopped && act(), Math.max(0, reply.began + ms - Date.now())));
+  open.push(setTimeout(() => res.end(), Math.max(0, reply.began + steps[steps.length - 1][0] - Date.now()) + 50));
+  res.on('close', () => open.forEach(clearTimeout));
+}
+
+// ── The routes ──────────────────────────────────────────────────────────
+
+const REFUSALS = {
+  none: [403, { code: 'ai_usage_none', error: 'AI usage is set to None, so Loore can’t listen or answer. You can change it in Account.' }],
+  hour: [429, { code: 'too_many_secrets', error: 'Too many calls were started in the last hour. You can call again in 12 minutes.', retry_after: 700 }],
+  limit: [402, { code: 'spend_cap', error: 'You’ve reached this month’s limit.' }],
+  thread: [409, { code: 'thread_too_long', error: 'This thread is too long for another reply. Start a new one.' }],
+};
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, `../LooreTests/Fixtures/${name}.json`)));
+const me = () => ({
+  ...fixture('dashboard').user, username: user, email: `${user}@example.invalid`, live_call: true,
+  voice_mode_enabled: true, default_ai_usage: mode.aiUsage, has_own_entries: true,
+});
+const secret = () => ({ value: 'secret', url: `ws://127.0.0.1:${port}/transcription`, expires_at: null, model: 'fake' });
+const answered = new Map(); // key: the first answer
+
+function route(method, url, body, headers) {
+  const at = url.pathname.replace(/\/$/, '');
+  const once = (act) => {
+    if (!answered.has(body.key)) answered.set(body.key, act());
+    return answered.get(body.key);
+  };
+  if (at === '/api/dashboard') return [200, { user: me(), latest_profile: null }];
+  if (at === '/api/updates') return [200, fixture('updates_empty')];
+  if (at === '/api/log') return [200, { nodes: log(), has_more: false, next_cursor: null }];
+  if (at === '/api/nodes/models') return [200, fixture('models')];
+  if (at === '/api/drafts/interrupted') return [200, []];
+  if (at === '/api/drafts') return [404, { error: 'No draft' }];
+  if (at === '/api/voice/timing/clock') return [200, Date.now() / 1000];
+  if (at === '/api/voice/timing') { note('timing', { marks: body.marks }); return [200, {}]; }
+  if (at === '/api/call/start') {
+    note('start', { node: body.node_id ?? null, languages: headers['accept-language'] });
+    if (mode.start) return REFUSALS[mode.start];
+    return [200, { call_id: `call-${Date.now()}`, parent_id: body.node_id ?? null, transcription: secret() }];
+  }
+  if (at === '/api/call/secret') { note('secret', { languages: headers['accept-language'] }); return [200, secret()]; }
+  if (at === '/api/call/turn') return once(() => {
+    let entry = nodes.get(body.replaces);
+    if (entry) {
+      childrenOf(entry.id).forEach((child) => nodes.delete(child.id));
+      entry.content = body.text;
+    } else entry = add(body.parent_id ?? null, 'user', body.text);
+    note('turn', { entry: entry.id, parent: entry.parent, replaces: body.replaces ?? null, text: body.text });
+    if (mode.turn) return [REFUSALS[mode.turn][0], { ...REFUSALS[mode.turn][1], entry_id: entry.id, reply_id: null }];
+    return [200, { entry_id: entry.id, reply_id: answer(entry) }];
+  });
+  if (at === '/api/call/stop') {
+    const [node, reply] = [nodes.get(body.reply_id), replies.get(body.reply_id)];
+    note('stop', { reply: body.reply_id, heard: body.heard });
+    if (reply) reply.stopped = true;
+    if (!node) return [200, { parent_id: null }];
+    node.status = 'completed';
+    if (!node.content) { nodes.delete(node.id); return [200, { parent_id: node.parent }]; }
+    return [200, { parent_id: node.id }];
+  }
+  if (at === '/api/call/end') return once(() => {
+    const entry = body.text ? add(body.parent_id ?? null, 'user', body.text) : null;
+    note('end', { entry: entry && entry.id, text: body.text ?? null });
+    return [200, { entry_id: entry && entry.id }];
+  });
+  const id = Number(at.split('/').find((x) => /^\d+$/.test(x)));
+  if (/^\/api\/call\/entry\/\d+\/audio$/.test(at)) {
+    nodes.get(id).audio = headers['content-length'];
+    note('recording', { entry: id, bytes: Number(headers['content-length']) });
+    return [200, { entry_id: id }];
+  }
+  if (/^\/api\/nodes\/\d+$/.test(at)) return nodes.has(id) ? [200, detail(nodes.get(id))] : [404, { error: 'Node not found' }];
+  if (/resolve-quotes$/.test(at)) return [200, fixture('resolve_quotes_empty')];
+  return [404, { error: 'Not found' }];
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const pieces = [];
+  req.on('data', (piece) => pieces.push(piece));
+  req.on('end', () => {
+    let body = {};
+    try { body = JSON.parse(Buffer.concat(pieces)); } catch (_) { /* a recording, or nothing */ }
+    const say = (status, answer) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(answer));
+    };
+    if (url.pathname === '/test') {
+      if (req.method === 'POST') {
+        Object.assign(mode, body);
+        note('mode', body);
+        if (mode.down) { sockets.forEach((s) => s.terminate()); replies.forEach((r) => r.res && r.res.destroy()); }
+      }
+      return say(200, { mode, events, nodes: [...nodes.values()] });
+    }
+    if (mode.down) return req.socket.destroy();
+    if (mode.signedOut) return say(401, { error: 'Unauthorized' });
+    if (url.pathname.startsWith('/media/voice/')) {
+      res.writeHead(200, { 'content-type': 'audio/wav' });
+      return res.end(fs.readFileSync(path.join(folder, 'voice', path.basename(url.pathname))));
+    }
+    const follow = url.pathname.match(/^\/api\/call\/reply\/(\d+)$/);
+    if (follow) {
+      const id = Number(follow[1]);
+      if (!replies.has(id)) return say(404, { error: 'Not found' });
+      replies.get(id).res = res;
+      const last = req.headers['last-event-id'] ?? url.searchParams.get('after');
+      return stream(id, last ? Number(last) : -1, res);
+    }
+    const [status, answer] = route(req.method, url, body, req.headers);
+    if (status === 404) note('not found', { path: `${req.method} ${url.pathname}` });
+    return say(status, answer);
+  });
+});
+const wss = new WebSocket.Server({ noServer: true });
+server.on('upgrade', (req, socket, head) => {
+  if (mode.down) return socket.destroy();
+  return wss.handleUpgrade(req, socket, head, transcribe);
+});
+server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}`));

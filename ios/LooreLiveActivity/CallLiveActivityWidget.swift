@@ -4,12 +4,12 @@ import SwiftUI
 import WidgetKit
 
 /// A live call on the lock screen and in the Dynamic Island: what Loore is
-/// doing in a word, and "Mute", "End", and, while the microphone is gone,
+/// doing in a word, and "Mute", "End", and, while another app has the sound,
 /// "Continue". Never the words that are said (docs/LIVE-CALL.md, "iPhone").
 struct CallLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CallActivityAttributes.self) { context in
-            CallLockScreenView(state: context.state)
+            CallLockScreenView(state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(Palette.background)
                 .activitySystemActionForegroundColor(Palette.accent)
         } dynamicIsland: { context in
@@ -18,13 +18,15 @@ struct CallLiveActivityWidget: Widget {
                     LooreMark(size: 30).padding(.leading, 6).padding(.top, 6)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(callTitle(context.state))
+                    Text(context.isStale ? staleTitle : callTitle(context.state))
                         .font(.system(.headline, weight: .medium))
                         .foregroundStyle(Palette.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    CallControls(state: context.state, size: 40).padding(.trailing, 4)
+                    if !context.isStale {
+                        CallControls(state: context.state, size: 40).padding(.trailing, 4)
+                    }
                 }
             } compactLeading: {
                 LooreMark(size: 20)
@@ -38,21 +40,24 @@ struct CallLiveActivityWidget: Widget {
     }
 }
 
+/// iOS closed the app, and nothing has told the lock screen for minutes.
+private let staleTitle = "The call is over"
+
 private func callTitle(_ state: CallActivityAttributes.ContentState) -> String {
     switch state.phase {
-    case .connecting: return "Calling…"
+    case .connecting: return "Starting"
     case .listening: return state.muted ? "Muted" : "Listening"
     case .thinking: return "Thinking"
-    case .speaking: return "Loore speaking"
+    case .speaking: return "Speaking"
     case .reconnecting: return "Reconnecting"
-    case .noMicrophone: return "No microphone"
+    case .noMicrophone, .held: return "No microphone"
     case .ending: return "Ending"
     }
 }
 
 private func callSymbol(_ state: CallActivityAttributes.ContentState) -> String {
     switch state.phase {
-    case .noMicrophone: return "mic.slash.fill"
+    case .noMicrophone, .held: return "mic.slash.fill"
     case .speaking: return "waveform"
     default: return state.muted ? "mic.slash.fill" : "phone.fill"
     }
@@ -60,6 +65,7 @@ private func callSymbol(_ state: CallActivityAttributes.ContentState) -> String 
 
 private struct CallLockScreenView: View {
     let state: CallActivityAttributes.ContentState
+    let isStale: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -68,12 +74,12 @@ private struct CallLockScreenView: View {
                 Text("Call with Loore")
                     .font(.system(.headline, weight: .medium))
                     .foregroundStyle(Palette.text)
-                Text(callTitle(state))
+                Text(isStale ? staleTitle : callTitle(state))
                     .font(.system(.subheadline))
                     .foregroundStyle(Palette.textSecondary)
             }
             Spacer(minLength: 8)
-            CallControls(state: state, size: 46)
+            if !isStale { CallControls(state: state, size: 46) }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
@@ -86,7 +92,7 @@ private struct CallControls: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if state.phase == .noMicrophone {
+            if state.phase == .held {
                 CallRoundButton(intent: ContinueCallIntent(), symbol: "mic.fill", label: "Continue",
                                 filled: true, size: size)
             } else if state.phase != .ending {

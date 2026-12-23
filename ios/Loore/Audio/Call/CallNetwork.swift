@@ -8,8 +8,11 @@ struct CallFailure: Error, Equatable {
 
     var entryId: Int? { body["entry_id"]?.intValue }
 
+    static let signedOutText = "You are signed out. Sign in again to call Loore."
+
     /// The server's own words, when it sent a sentence.
     var text: String? {
+        if status == 401 { return Self.signedOutText }
         if let error = body["error"]?.stringValue, error.contains(" ") { return error }
         return body["message"]?.stringValue
     }
@@ -83,6 +86,7 @@ protocol CallNetwork: AnyObject {
 }
 
 enum CallPath {
+    /// The two that ask for a key to the transcription service.
     static let start = "/api/call/start"
     static let secret = "/api/call/secret"
     static let turn = "/api/call/turn"

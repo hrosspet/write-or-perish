@@ -312,18 +312,27 @@ struct VoiceView: View {
         }
     }
 
-    /// Quiet and underlined (`docs/LIVE-CALL.md`): only where the account may
-    /// call, and only where a call could start now.
+    /// A live call in this thread, or a new one (`docs/LIVE-CALL.md`). The press
+    /// starts it, once a call has been explained. Off where Record is.
     @ViewBuilder private var startCallLink: some View {
-        if app.capabilities.liveCall, online, !voice.isGleaning, !voice.approvalWaiting, aiBlock == nil {
-            Button("Start a call") {
-                app.open(.call(nodeId: voice.threadParentId ?? routeThreadId))
+        if app.capabilities.liveCall {
+            let isOff = !online || voice.isGleaning || voice.approvalWaiting
+            Button {
+                app.audio.call.press()
+                app.open(.call(nodeId: voice.lastReplyNodeId ?? voice.threadParentId ?? routeThreadId))
+            } label: {
+                Text("Start a call")
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.textSecondary)
+                    .underline(color: LooreColor.borderHover)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 12)
+                    .contentShape(Rectangle())
             }
-            .font(LooreFont.sans(14.4, .light))
-            .foregroundStyle(LooreColor.textSecondary)
-            .underline()
-            .frame(minHeight: 44)
-            .padding(.top, 10)
+            .buttonStyle(.plain)
+            .disabled(isOff)
+            .opacity(isOff ? 0.5 : 1)
+            .padding(.top, 20)
             .accessibilityIdentifier("voice.startCall")
         }
     }

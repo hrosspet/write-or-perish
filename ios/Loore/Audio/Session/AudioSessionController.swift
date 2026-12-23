@@ -15,6 +15,8 @@ import os
 /// - At Stop: the still-active session switches to `.playback` / `.spokenAudio`
 ///   so the reply plays over A2DP rather than narrowband HFP.
 /// - Listening outside voice mode: `.playback` / `.spokenAudio`.
+/// - A live call: `.playAndRecord` / `.voiceChat` with voice processing (`call`),
+///   from its start to its end; nothing else gets the session meanwhile.
 /// - Deactivated with `.notifyOthersOnDeactivation` when audio ends.
 @MainActor
 final class AudioSessionController {
@@ -115,55 +117,56 @@ final class AudioSessionController {
         })
     }
 
-    // MARK: A live call
+    // MARK: A live call (docs/LIVE-CALL.md, "iPhone")
 
-    /// `true`: the sound goes to a headset, so putting it on the loudspeaker is
-    /// the person's own choice (`chooseCallPlace`).
-    private(set) var callPlaceChosen = false
+    /// Something else asks for the session while a call has it.
+    struct InCall: Error {}
 
+    /// The call's session, on a headset that is there, else on the loudspeaker.
     func activateForCall() throws {
         recordingLog.begin("call")
+        keepsHeadsetInput = false
         do {
-            try session.setCategory(Self.call.category, mode: Self.call.mode, options: Self.call.options)
-            try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
-            try session.setActive(true)
+            try startCallSession()
         } catch {
             recordingLog.end("call activation failed: \(Self.describe(error))")
             throw error
         }
-        mode = .call
-        callPlaceChosen = false
-        if CallPlace.current(AudioRoute(session.currentRoute)).kind != .headset {
-            try? session.overrideOutputAudioPort(.speaker)
-        }
+        if currentCallPlace().kind != .headset { apply(.speaker) }
         recordingLog.note("call session: \(AudioRoute(session.currentRoute).summary)")
     }
 
-    /// Re-activates after an interruption, on the place that was chosen (or
-    /// found) before it.
-    func reactivateForCall() throws {
+    private func startCallSession() throws {
+        try session.setCategory(Self.call.category, mode: Self.call.mode, options: Self.call.options)
+        try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
         try session.setActive(true)
-        if callPlaceChosen { applyCallPlace(CallPlace.current(AudioRoute(session.currentRoute))) }
+        mode = .call
     }
 
-    /// The person chose where the sound goes: the loudspeaker, the phone at the
-    /// ear, or a headset.
-    func chooseCallPlace(_ place: CallPlace) {
-        callPlaceChosen = true
-        applyCallPlace(place)
+    /// After an interruption, or when iOS has started its sound services anew:
+    /// the whole session again, on the `place` the call had. A headset that has
+    /// gone meanwhile leaves the earpiece, not the loudspeaker.
+    func reactivateForCall(on place: CallPlace) throws {
+        try startCallSession()
+        let isThere = place.kind != .headset || callPlaces().contains { $0.uid == place.uid }
+        apply(isThere ? place : .phone)
+        recordingLog.note("call session again: \(AudioRoute(session.currentRoute).summary)")
     }
 
-    private func applyCallPlace(_ place: CallPlace) {
+    /// The loudspeaker, the phone at the ear, or a headset (with its microphone).
+    func apply(_ place: CallPlace) {
+        let inputs = session.availableInputs ?? []
         switch place.kind {
         case .speaker:
             try? session.setPreferredInput(nil)
             try? session.overrideOutputAudioPort(.speaker)
         case .phone:
-            try? session.setPreferredInput(nil)
             try? session.overrideOutputAudioPort(.none)
+            // By name: a headset that is connected would take over otherwise.
+            try? session.setPreferredInput(inputs.first { $0.portType == .builtInMic })
         case .headset:
             try? session.overrideOutputAudioPort(.none)
-            if let uid = place.uid, let input = session.availableInputs?.first(where: { $0.uid == uid }) {
+            if let uid = place.uid, let input = inputs.first(where: { $0.uid == uid }) {
                 try? session.setPreferredInput(input)
             }
         }
@@ -176,15 +179,20 @@ final class AudioSessionController {
                       available: (session.availableInputs ?? []).map(AudioRoute.Port.init))
     }
 
+    /// After the call's last sound: nothing of its settings stays for a recording,
+    /// and music that played before goes on.
     func deactivateCall() {
         guard mode == .call else { return }
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         try? session.setPreferredInput(nil)
         try? session.overrideOutputAudioPort(.none)
         recordingLog.end("call ended")
-        do { try session.setActive(false, options: .notifyOthersOnDeactivation) } catch { log.info("deactivate call: busy") }
+        do {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            log.info("deactivate: session busy")
+        }
         mode = .inactive
-        callPlaceChosen = false
     }
 
     /// At the record tap (foreground).
@@ -192,6 +200,7 @@ final class AudioSessionController {
     ///   no input: in the simulator a `.playAndRecord` session opens the Mac's
     ///   microphone and waits on macOS's consent prompt.
     func activateForRecording(microphone: Bool = true) throws {
+        guard mode != .call else { throw InCall() }
         recordingLog.begin(microphone ? "recording" : "recording (debug audio file)")
         do {
             if microphone {
@@ -285,6 +294,7 @@ final class AudioSessionController {
     /// At Stop, on the still-active session: the reply over A2DP (design §9.1).
     /// Falls back to staying in `.playAndRecord` if the switch is refused.
     func switchToPlaybackAfterRecording() {
+        guard mode != .call else { return }
         keepsHeadsetInput = false
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         clearPreferredInput()
@@ -300,7 +310,7 @@ final class AudioSessionController {
 
     /// Listening outside voice mode, or a replay after the turn ended.
     func activateForPlayback() {
-        guard mode != .playback else { return }
+        guard mode != .playback, mode != .call else { return }
         do {
             if mode != .recording {
                 clearPreferredInput()
@@ -326,7 +336,7 @@ final class AudioSessionController {
 
     func deactivate() {
         keepsHeadsetInput = false
-        guard mode != .inactive else { return }
+        guard mode != .inactive, mode != .call else { return }
         try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
         clearPreferredInput()
         recordingLog.end("session deactivated")

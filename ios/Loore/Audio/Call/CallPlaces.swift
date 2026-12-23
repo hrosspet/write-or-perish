@@ -3,7 +3,7 @@ import AVFoundation
 /// Where a call's sound goes: the loudspeaker, the phone at the ear, or a
 /// headset. One of them is chosen with its microphone (`docs/LIVE-CALL.md`,
 /// "iPhone").
-struct CallPlace: Equatable, Identifiable, Sendable {
+struct CallPlace: Hashable, Identifiable, Sendable {
     enum Kind: String, Sendable { case speaker, phone, headset }
 
     var kind: Kind

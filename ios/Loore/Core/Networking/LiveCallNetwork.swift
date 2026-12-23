@@ -8,9 +8,12 @@ import os
 @MainActor
 final class LiveCallNetwork: CallNetwork {
     private let api: APIClient
-    private let log = Logger(subsystem: "org.loore.app", category: "call")
-    /// No Loore cookies, no cache: only the transcription secret.
-    private let transcriptionSession: URLSession
+    /// What is not Loore's server: no cookies, and nothing written to the phone.
+    private let outside: URLSession
+    /// iOS is closing the app: what is sent now has to be waited for.
+    var appCloses = false
+    /// INTRODUCED: iOS gives a closing app about five seconds.
+    private static let closingWait = 3.0
 
     init(api: APIClient) {
         self.api = api
@@ -18,35 +21,65 @@ final class LiveCallNetwork: CallNetwork {
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
-        transcriptionSession = URLSession(configuration: config)
+        outside = URLSession(configuration: config)
+    }
+
+    deinit { outside.invalidateAndCancel() }
+
+    /// The phone's languages, best first and without the country: a hint for the
+    /// transcription, as the browser's are (`live_call.hint_languages`).
+    static func languages(_ preferred: [String] = Locale.preferredLanguages) -> String {
+        var codes: [String] = []
+        for tag in preferred {
+            let code = String(tag.prefix { $0 != "-" && $0 != "_" }).lowercased()
+            if !code.isEmpty, !codes.contains(code) { codes.append(code) }
+        }
+        return codes.prefix(4).enumerated().map { $0 == 0 ? $1 : "\($1);q=0.\(10 - $0)" }.joined(separator: ", ")
+    }
+
+    private func request(_ path: String, _ body: [String: JSONValue], timeout: TimeInterval) -> APIRequest {
+        var request = APIRequest.json(.post, path, .object(body))
+        request.timeout = timeout
+        if path == CallPath.start || path == CallPath.secret {
+            request.extraHeaders["Accept-Language"] = Self.languages()
+        }
+        return request
+    }
+
+    func ask(_ path: String, _ body: [String: JSONValue]) async -> CallAnswer {
+        await send(request(path, body, timeout: 60))
     }
 
     func post(_ path: String, _ body: [String: JSONValue], timeout: TimeInterval,
               _ done: @escaping @MainActor (CallAnswer) -> Void) {
-        Task {
-            var request = APIRequest.json(.post, path, .object(body))
-            request.timeout = timeout
-            done(await self.send(request))
-        }
+        Task { done(await self.send(self.request(path, body, timeout: timeout))) }
     }
 
-    /// Sent now, for as long as it may take; no answer is waited for. A
-    /// background task keeps the phone from suspending it on a lock.
+    /// Sent now, for as long as it may take; its answer changes nothing.
     func postLast(_ path: String, _ body: [String: JSONValue]) {
+        guard !appCloses else {
+            // Waited for here, on the main thread: the app is gone when this returns.
+            let isSent = DispatchSemaphore(value: 0)
+            api.session.dataTask(with: api.urlRequest(for: request(path, body, timeout: Self.closingWait))) { _, _, _ in
+                isSent.signal()
+            }.resume()
+            _ = isSent.wait(timeout: .now() + Self.closingWait)
+            return
+        }
+        // A locked phone keeps the app running for it.
         final class Token { var id = UIBackgroundTaskIdentifier.invalid }
         let token = Token()
-        token.id = UIApplication.shared.beginBackgroundTask(withName: "loore.call.last") {
+        func finished() {
+            guard token.id != .invalid else { return }
             UIApplication.shared.endBackgroundTask(token.id)
             token.id = .invalid
         }
+        token.id = UIApplication.shared.beginBackgroundTask(withName: "loore.call.end") {
+            MainActor.assumeIsolated { finished() }
+        }
         Task {
-            var request = APIRequest.json(.post, path, .object(body))
-            request.timeout = 25
-            _ = await self.send(request)
-            if token.id != .invalid {
-                UIApplication.shared.endBackgroundTask(token.id)
-                token.id = .invalid
-            }
+            _ = await self.send(self.request(path, body, timeout: 25))
+            finished()
         }
     }
 
@@ -87,9 +120,9 @@ final class LiveCallNetwork: CallNetwork {
             if url.hasPrefix("/") {
                 (data, http) = try await api.answer(for: APIRequest(.get, url))
             } else {
-                // Its own host (a CDN): no Loore cookies.
+                // Its own host: without Loore's cookies.
                 guard let address = URL(string: url) else { return .failed(mayPass: false) }
-                let (body, response) = try await URLSession.shared.data(from: address)
+                let (body, response) = try await outside.data(from: address)
                 guard let response = response as? HTTPURLResponse else { return .failed(mayPass: true) }
                 (data, http) = (body, response)
             }
@@ -110,7 +143,7 @@ final class LiveCallNetwork: CallNetwork {
     }
 
     func socket(url: String, secret: String) -> CallSocket {
-        LiveCallSocket(session: transcriptionSession, url: url, secret: secret)
+        LiveCallSocket(session: outside, url: url, secret: secret)
     }
 }
 
@@ -206,6 +239,9 @@ private final class LiveCallSocket: CallSocket {
         isOpen = false
         task?.cancel(with: .normalClosure, reason: nil)
     }
+
+    /// Nobody holds it any more: an open connection costs money.
+    deinit { task?.cancel() }
 
     private func closeNow() {
         guard !closed else { return }

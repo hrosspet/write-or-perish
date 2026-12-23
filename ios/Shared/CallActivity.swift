@@ -7,12 +7,12 @@ import Foundation
 // this is its own activity, with its own buttons.
 
 /// A live call on the lock screen and in the Dynamic Island: the state in a
-/// word, and "Mute", "End", and, while the microphone is gone, "Continue".
+/// word, and "Mute", "End", and, while another app has the sound, "Continue".
 /// No words of the conversation, and no clock (docs/LIVE-CALL.md, "iPhone").
 struct CallActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         enum Phase: String, Codable, Hashable {
-            case connecting, listening, thinking, speaking, reconnecting, noMicrophone, ending
+            case connecting, listening, thinking, speaking, reconnecting, noMicrophone, held, ending
         }
 
         var phase: Phase

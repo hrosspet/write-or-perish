@@ -372,6 +372,7 @@ final class CallSession {
         isClosing = true
         unsent = nil
         close()
+        onSettled?()
     }
 
     private func close() {

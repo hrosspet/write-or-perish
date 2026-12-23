@@ -10,30 +10,55 @@ final class CallLiveActivity {
     typealias State = CallActivityAttributes.ContentState
 
     private var activity: Activity<CallActivityAttributes>?
+    private var state: State?
+    private var refreshing: Task<Void, Never>?
     private let log = Logger(subsystem: "org.loore.app", category: "call-activity")
 
-    var isShowing: Bool { activity != nil }
+    // INTRODUCED HEURISTICS: an app that iOS has closed can't take its activity away.
+    // It says "The call is over" when nothing has come from the app for this long.
+    private static let staleAfter = 5.0 * 60
+    private static let refreshEvery: UInt64 = 60
+
+    private func content(_ state: State) -> ActivityContent<State> {
+        ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter))
+    }
 
     func start(_ state: State) {
         guard #available(iOS 18.0, *), activity == nil,
               ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         do {
-            activity = try Activity.request(attributes: CallActivityAttributes(),
-                                            content: ActivityContent(state: state, staleDate: nil))
+            activity = try Activity.request(attributes: CallActivityAttributes(), content: content(state))
+            self.state = state
+            refreshing = Task { [weak self] in
+                while true {
+                    try? await Task.sleep(nanoseconds: Self.refreshEvery * 1_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.update()
+                }
+            }
         } catch {
             log.error("Live Activity request failed: \(String(describing: error), privacy: .public)")
         }
     }
 
+    /// Only what has changed: iOS counts the updates.
     func sync(_ state: State) {
-        guard #available(iOS 18.0, *), let activity else { return }
-        Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+        guard activity != nil, state != self.state else { return }
+        self.state = state
+        update()
+    }
+
+    private func update() {
+        guard #available(iOS 18.0, *), let activity, let state else { return }
+        let content = content(state)
+        Task { await activity.update(content) }
     }
 
     func end() {
         guard #available(iOS 18.0, *) else { return }
         guard let current = activity else { return }
         activity = nil
+        refreshing?.cancel()
         Task { await current.end(nil, dismissalPolicy: .immediate) }
     }
 

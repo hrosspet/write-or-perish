@@ -16,7 +16,8 @@ protocol CallSound: AnyObject {
     func hold()
     func goOn() throws
     /// The call ends: the microphone goes off at once, Loore's voice fades out.
-    func stop()
+    /// `then`: nothing of the phone's sound is in use any more.
+    func stop(_ then: @escaping @MainActor () -> Void)
 }
 
 /// The parts of `AVAudioEngine` a call uses. A seam: the tests drive the
@@ -265,7 +266,9 @@ final class PhoneCallSound: CallSound {
     }
 
     private func lookForFrames() {
-        guard !isStopped, !isHeld, retry == nil, time.now - lastFrameAt > Self.stalledAfter else { return }
+        // Muted, the system may bring nothing at all.
+        guard !isStopped, !isHeld, !isMuted, retry == nil,
+              time.now - lastFrameAt > Self.stalledAfter else { return }
         recordingLog.note("call: no sound from the microphone")
         lost()
         restart()
@@ -290,6 +293,7 @@ final class PhoneCallSound: CallSound {
 
     func mute(_ on: Bool) {
         isMuted = on
+        lastFrameAt = time.now
         engine?.mute(on)
     }
 
@@ -309,14 +313,17 @@ final class PhoneCallSound: CallSound {
         isHeld = false
     }
 
-    func stop() {
+    func stop(_ then: @escaping @MainActor () -> Void) {
         guard !isStopped else { return }
         isStopped = true
         retry?.cancel()
         watch?.cancel()
         engine?.stopTap()
         // Loore's voice fades out first. Held strongly until then.
-        time.after(Self.fadeOut) { self.stopEngine() }
+        time.after(Self.fadeOut) {
+            self.stopEngine()
+            then()
+        }
     }
 }
 
@@ -431,7 +438,7 @@ final class FileCallSound: CallSound {
     func hold() { isHeld = true; onLost?() }
     func goOn() throws { isHeld = false; onBack?() }
 
-    func stop() {
+    func stop(_ then: @escaping @MainActor () -> Void) {
         guard timer != nil else { return }
         timer?.cancel()
         timer = nil
@@ -441,6 +448,7 @@ final class FileCallSound: CallSound {
         withUnsafeBytes(of: UInt32(CallVoice.rate * 4).littleEndian) { file.replaceSubrange(28..<32, with: $0) }
         file.replaceSubrange(32..<34, with: [4, 0])
         try? file.write(to: folder.appendingPathComponent("call.wav"))
+        time.after(0, then)
     }
 }
 #endif

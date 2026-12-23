@@ -99,10 +99,15 @@ What the person sees: the Voice page, with the sound itself where its pulse and 
 
 - The rules (`CallEngine`, `CallWords`, `CallVoice`, `CallWave`) are ported line by line from `engine.js`, `words.js`, `voice.js` and `wave.js`: same names, same numbers. `frontend/src/call/conformance/*.json`, recorded by the web's own tests, is replayed by `CallConformanceTests`: a change to the web's rules that isn't ported fails the app's tests, and a port that drifts fails the web's.
 - `CallSession`, `CallTranscriber`, `CallServer`, `CallRecordings` around them use one injected clock and callbacks (no `async`), so `CallSimulationTests` runs whole calls, with the network breaking, a phone call taking the microphone, and the screen going away mid-call, in simulated time.
-- Sound: `AVAudioSession` mode `voiceChat` (the system's echo cancellation, noise suppression and gain control) only while a call is on; ordinary recordings keep mode `default`, unchanged. `CallMixer` (Loore's voice) knows to the sample what was heard, through a new route or an interruption. A headset that connects takes over; one that goes away hands over to the earpiece, never the loudspeaker, so nothing private is ever said aloud by surprise. A menu ("Speaker", "Phone", the headset's name) changes this mid-call.
-- A phone call or another app taking the microphone pauses the call; it goes on by itself where iOS allows it, else the call screen and the lock screen show "Continue".
-- Locked phone: the call goes on (`UIBackgroundModes: audio`), its Live Activity shows the state and "Mute"/"End" (iOS 18).
-- `ios/README.md` has the debug launch arguments for running a whole call without a microphone, a loudspeaker or the network.
+- Sound: `AVAudioSession` mode `voiceChat` (the system's echo cancellation, noise suppression and gain control) from the start of a call to its end; ordinary recordings keep mode `default`, unchanged (#423). While a call has the session, nothing else gets it: other sound pauses, a recording can't start, and a call doesn't start while a recording runs. `CallMixer` (Loore's voice) knows to the sample what was heard, through a new route or an interruption.
+- Places: the loudspeaker, or a headset that is there. A headset that connects takes over; one that goes away hands over to the earpiece, never to the loudspeaker, so that nothing is said aloud by surprise. A menu ("Speaker", "Phone", the headset's name) changes it during a call. At the ear the screen goes dark.
+- A phone call or another app takes the microphone: the call waits. It goes on by itself where iOS allows it, else the screen and the lock screen show "Continue", until it has worked.
+- Locked phone: the call goes on (`UIBackgroundModes: audio`). Its Live Activity shows the state and "Mute", "End", "Continue" (iOS 18). The app tells it once a minute that it is there; an activity that a closed app left behind says "The call is over" after five minutes.
+- End: the microphone goes off at once, also while the last words are still on their way. iOS is asked for time to send them and the recordings (about half a minute on a locked phone). An app that iOS closes sends the last words before it goes. Text and sound of a call are never written to the phone's storage.
+- The sign-in can end during a call (401). The call ends by its next answer and shows the words that are not saved; the app signs out when the person leaves the page.
+- The transcription's hint is the phone's own languages (`Accept-Language` of the two requests that make a key).
+- Only the press on "Start a call" starts a call. A link to `/call` shows the page with its button.
+- `ios/scripts/call_server.js` with `ios/LooreUITests/CallUITests.swift` walks through whole calls in the simulator, without a model, a microphone or a loudspeaker (`ios/README.md`).
 
 ## Not in the first version
 
