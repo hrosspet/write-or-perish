@@ -240,3 +240,96 @@ def test_the_same_bytes_up_to_the_replys_last_mark(
     assert len([key for key in kept.store
                 if key.startswith(prompt_cache._KEY_PREFIX + f"{top.id}:")
                 ]) == 1
+
+
+def own_prompt(ines, text, **columns):  # noqa: F811
+    prompt = UserPrompt(user_id=ines.id, prompt_key="textmode",
+                        title="Mine", generated_by="user")
+    prompt.set_content(text)
+    _db.session.add(prompt)
+    _db.session.flush()
+    top = entry(ines, text, **columns)
+    attach_context_artifacts(top.id, ines.id, prompt_record=prompt)
+    _db.session.commit()
+    return top
+
+
+def saved(ines, text):  # noqa: F811
+    from backend.models import ExternalItem
+    item = ExternalItem(user_id=ines.id, source="web_clip",
+                        external_id="clip", author_handle="a page")
+    item.set_content(text)
+    _db.session.add(item)
+    _db.session.commit()
+    return item
+
+
+def key_of(request):
+    return {k.lower(): v for k, v in request["headers"].items()}["x-api-key"]
+
+
+def test_a_prompt_of_ones_own_quotes_what_the_reply_quotes(
+        ines, session, play):  # noqa: F811
+    """What a person's own prompt quotes stands in the errand's request as
+    in the reply's; what is closed to AI stands in neither."""
+    model, kind = "claude-opus-5.6", {"ai_usage": "train"}
+    said = entry(ines, "The hall is ours on Fridays.", **kind)
+    closed = entry(ines, "Nobody may read this.", ai_usage="none")
+    item = saved(ines, "Rooms are let for a year.")
+    top = own_prompt(ines, PROMPT + (
+        f"\n{{quote:{said.id}}}\n{{quote:{closed.id}}}"
+        f"\n{{quote_ext:{item.id}}}"), **kind)
+    fake = play(says("Yes."), says(NOTE))
+    answer = reply(ines, entry(ines, DIARY, top, **kind), model)
+    assert asked(ines, answer, model)
+    before, after = (r["body"]["messages"] for r in fake.requests)
+    assert bare(after)[:2] == bare(before)[:2]
+    text = after[0]["content"][0]["text"]
+    assert "The hall is ours on Fridays." in text
+    assert "Rooms are let for a year." in text
+    assert "Nobody may read this." not in json.dumps(after)
+    assert "{quote" not in text
+
+
+@pytest.mark.parametrize("usage, key", [
+    ("train", "k-train"), ("chat", "k-chat")])
+def test_a_quoted_entry_has_its_say_about_the_key(
+        ines, session, play, usage, key):  # noqa: F811
+    said = entry(ines, "The hall is ours on Fridays.", ai_usage=usage)
+    top = own_prompt(ines, f"You are Loore. {{quote:{said.id}}}",
+                     ai_usage="train")
+    fake = play(says(NOTE))
+    model = "claude-opus-5.6"
+    asked(ines, entry(ines, "Yes.", entry(
+        ines, DIARY, top, ai_usage="train"), model, ai_usage="train"), model)
+    assert key_of(fake.requests[0]) == key
+
+
+def test_a_quoted_entry_closed_meanwhile_is_read_again(
+        ines, session, play):  # noqa: F811
+    said = entry(ines, "The hall is ours on Fridays.")
+    top = own_prompt(ines, f"You are Loore. {{quote:{said.id}}}")
+    looks = []
+
+    def look():
+        looks.append(1)
+        if len(looks) == 2:     # read, not yet sent
+            said.ai_usage = "none"
+            _db.session.commit()
+    fake = play(says(NOTE))
+    model = "claude-opus-5.6"
+    asked(ines, entry(ines, "Yes.", entry(ines, DIARY, top), model), model,
+          look)
+    assert len(looks) == 4
+    assert "The hall is ours" not in json.dumps(fake.requests[0]["body"])
+
+
+def test_an_archive_is_named_as_missing(ines, session, play):  # noqa: F811
+    entry(ines, "An evening long ago.")
+    top = own_prompt(ines, "You are Loore. {user_export?days=30}")
+    fake = play(says(NOTE))
+    model = "claude-opus-5.6"
+    asked(ines, entry(ines, "Yes.", entry(ines, DIARY, top), model), model)
+    text = json.dumps(fake.requests[0]["body"]["messages"][0])
+    assert "(the archive is not part of this request)" in text
+    assert "user_export" not in text and "long ago" not in text
