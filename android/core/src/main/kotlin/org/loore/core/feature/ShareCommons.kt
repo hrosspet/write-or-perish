@@ -58,7 +58,7 @@ data class ShareItem(
 
 /**
  * Share (port of `ShareView`, the web's `SharePage`): drafts of writing to
- * give outward, grouped Published / Drafts / Revoked. Nothing is public until
+ * give outward, grouped Drafts / Published / Revoked. Nothing is public until
  * "Publish to Loore" in the inline confirmation, and publishing can be
  * revoked. Calls are expected on one thread.
  */
@@ -72,8 +72,9 @@ class ShareModel(private val api: ApiClient) {
         get() {
             val shares = _state.value.shares
             return listOf(
-                "Published" to shares.filter { it.status == "published" },
+                // Drafts first: what was just saved is what the person came for (A.241).
                 "Drafts" to shares.filter { it.status == "draft" },
+                "Published" to shares.filter { it.status == "published" },
                 "Revoked" to shares.filter { it.status == "revoked" },
             )
         }

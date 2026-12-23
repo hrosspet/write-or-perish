@@ -21,7 +21,7 @@ class ShareCommonsTest : StubbedAppTest() {
         backend.stub { json(200, list) }
         val model = ShareModel(app.api)
         model.fetch()
-        assertEquals(listOf("Published" to listOf(9), "Drafts" to listOf(8), "Revoked" to listOf(10)), model.groups.map { (t, items) -> t to items.map { it.id } })
+        assertEquals(listOf("Drafts" to listOf(8), "Published" to listOf(9), "Revoked" to listOf(10)), model.groups.map { (t, items) -> t to items.map { it.id } })
         val (draft, published, revoked) = model.state.value.shares
         assertNull(draft.threadId)
         assertEquals(40, published.threadId)
