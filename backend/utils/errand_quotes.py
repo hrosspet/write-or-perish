@@ -13,13 +13,13 @@ one errand somebody sent, not a crawl. Unlike there, the whole text of the
 page counts, menus and footnotes included, and a PDF is read too: what
 matters is only whether the sentence is there. A page that was cut never
 leads to "not found"."""
+import html
 import io
 import logging
 import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from backend.utils import news_text as nt
@@ -36,45 +36,65 @@ PDF = ("application/pdf", "application/x-pdf")
 PAGE_SECONDS = 20
 MAX_REDIRECTS = 5
 # A country's whole civil code on one page has about 3 MB; a law gazette's
-# PDF seldom more than ten.
-MAX_BYTES = 12 * 1024 * 1024
+# PDF seldom more than ten. A longer page is one that couldn't be read.
+MAX_BYTES = 5 * 1024 * 1024
+MAX_PDF_BYTES = 12 * 1024 * 1024
+# Taking a page apart. The work grows with the page's length only, whatever
+# is in it (no regular expression and no parser goes back over what it has
+# read), and the clock is asked between small pieces of it. A PDF is read
+# by a process of its own with its own limits (utils/pdf_import).
 PARSE_SECONDS = 5
+PIECE_CHARS = 1000
 # Less text than this is a sign-in wall or a page that a browser fills in.
 MIN_CHARS = 200
-PAGES_AT_ONCE = 4
+# Each takes a few times its size in memory while it is compared.
+PAGES_AT_ONCE = 2
 
-_DROPPED = {"script", "style", "noscript", "template"}
+# What stands inside these is no text of the page.
+_DROPPED = {name: re.compile(f"</{name}", re.I)
+            for name in ("script", "style", "noscript", "template")}
 
 
-class _AllText(HTMLParser):
-    """Every text of a page except its scripts and styles."""
+class _Clock:
+    """Raises when a page has taken PARSE_SECONDS; asked at every piece."""
 
     def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts, self.inside = [], 0
+        self.until, self.asked = time.monotonic() + PARSE_SECONDS, 0
 
-    def handle_starttag(self, tag, attrs):
-        if tag in _DROPPED:
-            self.inside += 1
-
-    def handle_endtag(self, tag):
-        if tag in _DROPPED and self.inside:
-            self.inside -= 1
-
-    def handle_data(self, data):
-        if not self.inside:
-            self.parts.append(data)
+    def look(self):
+        self.asked += 1
+        if self.asked % 256 == 0 and time.monotonic() > self.until:
+            raise TimeoutError()
 
 
 def html_text(body, encoding=None):
-    parser, until = _AllText(), time.monotonic() + PARSE_SECONDS
-    text = nt._decode(body, encoding)
-    for start in range(0, len(text), 65536):
-        if time.monotonic() > until:
-            raise TimeoutError()
-        parser.feed(text[start:start + 65536])
-    parser.close()
-    return "".join(parser.parts)
+    """Every text of a page except its scripts and styles: whatever stands
+    outside "<...>", read once from the front to the end."""
+    text, parts, at, clock = nt._decode(body, encoding), [], 0, _Clock()
+    while True:
+        clock.look()
+        tag = text.find("<", at)
+        if tag == -1:
+            parts.append(text[at:])
+            break
+        parts.append(text[at:tag])
+        name = text[tag + 1:tag + 10]
+        if name.startswith("!--"):
+            end = text.find("-->", tag + 4)
+            at = end + 3
+        elif name[:1].isalpha() or name[:1] in ("/", "!", "?"):
+            end = text.find(">", tag)
+            at = end + 1
+            name = re.match("[a-z]*", name.lower()).group()
+            if end != -1 and name in _DROPPED:
+                closing = _DROPPED[name].search(text, at)
+                end = at = closing.start() if closing else -1
+        else:
+            parts.append("<")       # "a < b"
+            end, at = tag, tag + 1
+        if end == -1:
+            break                   # never closed: nothing more is text
+    return html.unescape("".join(parts))
 
 
 def _body_text(body, content_type, encoding):
@@ -94,8 +114,8 @@ def _get(url, checked, deadline):
 
 
 def page_text(url, get=None, check=None):
-    """The whole text of the page at *url*, or None when it couldn't be
-    read whole. *get* and *check*: the tests' own."""
+    """The whole text of the page at *url* as ``bare`` compares it, or None
+    when it couldn't be read whole. *get* and *check*: the tests' own."""
     deadline = time.monotonic() + PAGE_SECONDS
     get = get or _get
     check = check or (lambda u: nt.check_url(u, deadline=deadline))
@@ -110,21 +130,21 @@ def page_text(url, get=None, check=None):
                     if resp.status_code != 200:
                         return None
                     kind = resp.headers.get("Content-Type") or ""
+                    short = kind.split(";")[0].strip().lower()
+                    most = MAX_PDF_BYTES if short in PDF else MAX_BYTES
                     chunks, size = [], 0
                     for chunk in resp.iter_content(chunk_size=65536):
                         nt._time_left(deadline)
                         chunks.append(chunk)
                         size += len(chunk)
-                        if size > MAX_BYTES:
+                        if size > most:
                             return None     # cut: nothing may be said
                     encoding = (getattr(resp, "encoding", None)
                                 if "charset" in kind.lower() else None)
                 finally:
                     nt.close_response(resp)
-                text = _body_text(b"".join(chunks),
-                                  kind.split(";")[0].strip().lower(),
-                                  encoding)
-                return text if len(text.strip()) >= MIN_CHARS else None
+                text = bare(_body_text(b"".join(chunks), short, encoding))
+                return text if len(text) >= MIN_CHARS else None
     except Exception as e:  # noqa: BLE001 - a page that can't be read
         logger.info("errand: a quoted page couldn't be read (%s)",
                     type(e).__name__)
@@ -146,9 +166,16 @@ def bare(text):
     """*text* as it is compared: without spaces, line breaks, invisible
     characters and the hyphens inside words (a PDF splits words with them),
     one kind of quotation mark and dash, small letters. Words, figures and
-    punctuation stay."""
-    text = unicodedata.normalize("NFKC", text or "").translate(_SAME)
-    text = re.sub(r"\s+", "", text)
+    punctuation stay. Raises TimeoutError when it takes PARSE_SECONDS: the
+    normal form of a long run of accents alone could take for ever, so it is
+    made for one piece at a time."""
+    words, clock = [], _Clock()
+    for word in (text or "").split():
+        for start in range(0, len(word), PIECE_CHARS):
+            clock.look()
+            words.append(unicodedata.normalize(
+                "NFKC", word[start:start + PIECE_CHARS]))
+    text = "".join("".join(words).translate(_SAME).split())
     return re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", "", text).casefold()
 
 
@@ -159,17 +186,15 @@ def look_up(findings, read=page_text):
     if urls:
         with ThreadPoolExecutor(PAGES_AT_ONCE,
                                 thread_name_prefix="errand") as pool:
-            pages = {url: text if text is None else bare(text)
-                     for url, text in zip(urls, pool.map(read, urls))}
-    return [{**f, "found": _found(f, pages) if f.get("url") else ""}
-            for f in findings]
+            pages = dict(zip(urls, pool.map(read, urls)))
+    return [{**f, "found": _found(f, pages)} for f in findings]
 
 
 def _found(finding, pages):
     sentence = bare(finding.get("sentence"))
     if not sentence:
         return ""
-    page = pages[finding["url"]]
-    if page is None:
+    page = pages.get(finding.get("url"))
+    if page is None:        # also an address that is none (errand_text)
         return UNREAD
     return THERE if sentence in page else NOT_THERE

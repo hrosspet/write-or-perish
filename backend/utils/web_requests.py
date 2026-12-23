@@ -62,7 +62,8 @@ class Answer:
 
     ended: "done"; "paused" (the provider wants to be asked to go on);
     "cut" (at the output limit); "refused"; and for a stream that did not
-    reach its end "broken", "stopped" or "late", with what came until then.
+    reach its end "broken", "stopped", "late" or "limit" (*on_step* said
+    that this step is one too many), with what came until then.
     """
     ended: str
     blocks: list = field(default_factory=list)
@@ -73,6 +74,9 @@ class Answer:
     sources: dict = field(default_factory=dict)
     # A search or page the provider refused because the limit was reached.
     at_limit: bool = False
+    # Whether the provider had begun to answer: without that, nothing is
+    # paid.
+    started: bool = False
     # As llm_cost_log_fields reads it. ``estimated``: the stream did not
     # reach the provider's own count.
     usage: dict = field(default_factory=dict)
@@ -95,7 +99,8 @@ def ask(model_id, system, turns, api_keys, *, user_id, searches, pages,
         no_tools=False):
     """Send one request and collect its stream. *searches* and *pages*: how
     many the model may use (Anthropic counts them over a turn that was
-    paused, so they stay the same when it goes on). *deadline*: a
+    paused, so they stay the same when it goes on). *on_step* gets each
+    Step and ends the stream by returning True. *deadline*: a
     time.monotonic() value. *no_tools*: the model may only write."""
     cfg = current_app.config["SUPPORTED_MODELS"][model_id]
     provider = cfg["provider"]
@@ -139,7 +144,8 @@ def _collected(call, name, cfg, kwargs, api_key, watch, user_id):
         logger.warning("%s: an errand's stream broke off (%s)", name,
                        type(e).__name__)
         so_far.ended = "broken"
-    _estimate(so_far, kwargs)
+    if so_far.started:
+        _estimate(so_far, kwargs)
     return so_far
 
 
@@ -157,10 +163,14 @@ class _Watch:
     """Asked at every event of a stream."""
 
     def __init__(self, on_step, should_stop, deadline):
-        self.on_step = on_step or (lambda step: None)
+        self._on_step = on_step or (lambda step: None)
         self.should_stop = should_stop or (lambda: False)
         self.deadline = deadline
         self.asked_at = time.monotonic()
+
+    def step(self, step):
+        if self._on_step(step):
+            raise _Stop("limit")
 
     def look(self):
         now = time.monotonic()
@@ -229,6 +239,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
         for event in stream:
             watch.look()
             if event.type == "message_start":
+                so_far.started = True
                 so_far.usage["input_tokens"] = (
                     event.message.usage.input_tokens or 0)
                 for name in ("cache_read_input_tokens",
@@ -242,7 +253,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
             if block["type"] == "text":
                 line = _last_line(block.get("text")) or line
             elif block["type"] == "server_tool_use":
-                watch.on_step(_anthropic_step(block, line))
+                watch.step(_anthropic_step(block, line))
                 line = ""
             else:
                 _count_result(block, so_far)
@@ -360,6 +371,7 @@ def _openai(kwargs, api_key, watch, so_far):
         client = openai.OpenAI(api_key=api_key, http_client=http_client)
         with client.responses.create(**kwargs, stream=True) as stream:
             for event in stream:
+                so_far.started = True
                 watch.look()
                 if event.type == "response.output_item.done":
                     item = event.item
@@ -370,7 +382,7 @@ def _openai(kwargs, api_key, watch, so_far):
                     elif item.type == "web_search_call":
                         step = _openai_step(item, line, so_far)
                         if step is not None:
-                            watch.on_step(step)
+                            watch.step(step)
                             line = ""
                 elif event.type in ("response.completed",
                                     "response.incomplete"):

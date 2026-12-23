@@ -4,6 +4,8 @@ reads. Only words: nothing here asks a model or the database."""
 import json
 import os
 import re
+import unicodedata
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from backend.utils.errand_quotes import NOT_THERE, THERE, UNREAD
 
@@ -109,6 +111,38 @@ def with_missing(text, missing):
 
 # ── The result ──────────────────────────────────────────────────────────
 
+# A host by name, from the first to the last character: letters, figures,
+# hyphens and points, a letter after the last point (no bare number), a port.
+_HOST = re.compile(r"([^\W_](?:[\w-]|\.(?=\w))*\.[\w-]*[^\W\d_][\w-]*)"
+                   r"(:\d{1,5})?")
+
+
+def address(value):
+    """*value* as the address of a page, in the characters an address may
+    have (everything else encoded, so it can end no link and begin no
+    line), or "" when the whole of it isn't one. The finding stays then,
+    and its sentence counts as one that couldn't be checked."""
+    if not isinstance(value, str) or len(value) > MAX_TEXT_CHARS:
+        return ""
+    value = value.strip(" ")
+    if any(c.isspace() or c == "\\" or unicodedata.category(c) in
+           ("Cc", "Cf", "Cs", "Zl", "Zp") for c in value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        host_port = _HOST.fullmatch(parts.netloc)
+        if parts.scheme.lower() not in ("http", "https") or not host_port:
+            return ""
+        netloc = (host_port.group(1).encode("idna").decode("ascii")
+                  + (host_port.group(2) or ""))
+    except (ValueError, UnicodeError):
+        return ""
+    # Brackets, quotation marks, braces, semicolons (they end an entity in
+    # Markdown) and letters outside ASCII are encoded; what is encoded
+    # already stays.
+    rest = [quote(part, safe="%/:?@!$&'*+,=~-._") for part in parts[2:]]
+    return urlunsplit((parts.scheme.lower(), netloc, *rest))
+
 def read_result(answer):
     """The result as data, or None when *answer* holds none."""
     data = json_in(answer)
@@ -118,14 +152,10 @@ def read_result(answer):
     for item in data.get("findings") or []:
         if not isinstance(item, dict) or not _text(item.get("claim")):
             continue
-        url = _text(item.get("url"))
-        if not re.match(r"https?://[^\s/]+", url, re.I):
-            url = ""
         findings.append({
-            "claim": _text(item.get("claim")), "url": url,
-            "title": _text(item.get("title"), 300) if url else "",
-            "sentence": (_text(item.get("sentence"), MAX_SENTENCE_CHARS)
-                         if url else "")})
+            "claim": _text(item.get("claim")), "url": address(item.get("url")),
+            "title": _text(item.get("title"), 300),
+            "sentence": _text(item.get("sentence"), MAX_SENTENCE_CHARS)})
     return {"answer": _text(data["answer"]), "sure": _text(data.get("sure")),
             "findings": findings[:MAX_FINDINGS],
             "not_found": _texts(data.get("not_found"), MAX_FINDINGS),
@@ -147,22 +177,21 @@ def _one_line(text):
 
 
 def _plain(text):
-    """Text of a model or a page inside Markdown: it draws no picture,
-    makes no link and quotes no entry of the person's."""
-    text = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", _one_line(text))
-    # {quote:12} and the like are Loore's own markers.
-    return text.replace("{", "(").replace("}", ")")
+    """Text of a model or a page as one line of Markdown that is only
+    words: every character that could begin a link, a picture, a heading,
+    code or an entity is escaped, and {quote:12} and the like, Loore's own
+    markers, lose their braces."""
+    text = _one_line(text).replace("{", "(").replace("}", ")")
+    return re.sub(r"([\\`*_\[\]<>|&~#])", r"\\\1", text)
 
 
 def _link(finding):
-    url = finding["url"].replace("(", "%28").replace(")", "%29")
-    url = url.replace("<", "%3C").replace(">", "%3E").replace("{", "%7B")
-    url = url.replace("}", "%7D")
-    return f"[{_plain(finding['title'] or host(finding['url']))}]({url})"
+    """A link the code builds: to an ``address``, with escaped words."""
+    title = _plain(finding["title"]) or _plain(host(finding["url"]))
+    return f"[{title}]({finding['url']})"
 
 
 def host(url):
-    from urllib.parse import urlsplit
     try:
         name = urlsplit(url).hostname or url
     except ValueError:
@@ -218,14 +247,25 @@ def result_for_model(result):
     return json.dumps(shown, ensure_ascii=False, indent=1)
 
 
-def only_known_links(text, result):
-    """*text* without links that aren't the result's own: Loore's words
-    about it add no address of their own."""
-    known = {f["url"] for f in result.get("findings") or [] if f.get("url")}
+def loores_words(answer):
+    """The second entry from the answer of the request that knows the
+    person: words only. It is the one text in which the diary and pages of
+    the web come together, so nothing in it may lead anywhere. No link,
+    picture or address of the model survives, known or not: every word that
+    could be one is left out, and all Markdown is escaped. The result with
+    its links stands right above it."""
+    paragraphs = []
+    for paragraph in re.split(r"\n\s*\n", (answer or "")[:MAX_DRAFT_CHARS]):
+        words = [w for w in _one_line(paragraph).split(" ")
+                 if not _may_be_address(w)]
+        if words:
+            paragraphs.append(_plain(" ".join(words)))
+    return "\n\n".join(p for p in paragraphs if p)
 
-    def keep(match):
-        return match.group(0) if match.group(2) in known else match.group(1)
-    text = re.sub(r"!?\[([^\]]*)\]\(\s*<?([^)\s>]+)>?[^)]*\)", keep, text)
-    bare = re.compile(r"(?<![(\w\"'])<?(https?://[^\s<>)]+)>?")
-    return bare.sub(lambda m: m.group(0) if m.group(1).rstrip(".,;")
-                    in known else "", text).strip()
+
+def _may_be_address(word):
+    """Whether an app could make a link of *word*: "https://...",
+    "//...", "www...", "mailto:...", a mail address."""
+    word = unicodedata.normalize("NFKC", word).casefold()
+    return ("//" in word or "www." in word or "@" in word
+            or re.search(r"[a-z][a-z0-9+.-]*:[^\s]", word) is not None)

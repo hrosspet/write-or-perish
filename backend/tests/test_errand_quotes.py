@@ -2,6 +2,7 @@
 the texts of an errand (utils/errand_text), A.240."""
 import json
 import re
+import time
 
 import pytest
 
@@ -122,7 +123,7 @@ def test_each_page_is_opened_once_and_own_knowledge_not_at_all():
 
     def read(url):
         opened.append(url)
-        return RULE
+        return eq.bare(RULE)
     out = eq.look_up([
         {"claim": "a", "url": LAW, "sentence": RULE},
         {"claim": "b", "url": LAW, "sentence": "Not that."},
@@ -186,12 +187,15 @@ RESULT = {
 def test_the_result_as_an_entry():
     result = et.read_result(json.dumps(RESULT))
     assert [f["url"] for f in result["findings"]] == [LAW, "", ""]
-    result["findings"][0]["found"] = eq.NOT_THERE
+    result["findings"] = eq.look_up(result["findings"], read=lambda url: "x")
+    assert [f["found"] for f in result["findings"]] == [
+        eq.NOT_THERE, eq.UNREAD, eq.UNREAD]
     entry = et.result_entry(result)
     assert RULE in entry and f"[Section 31a]({LAW})" in entry
     # Not dropped, and said.
     assert et.FOUND_WORDS[eq.NOT_THERE] in entry
-    assert et.FOUND_WORDS[""] in entry
+    # A sentence without a usable address: kept, and not checked.
+    assert entry.count(et.FOUND_WORDS[eq.UNREAD]) == 2
     assert "> Dear \\[name\\]," in entry and "javascript" not in entry
 
 
@@ -204,8 +208,7 @@ def test_a_page_can_put_nothing_into_the_entry_but_words():
     entry = et.result_entry(result)
     assert "{" not in entry
     # Every bracket of theirs is escaped: words, no picture and no link.
-    links = re.findall(r"(?<!\\)\]\((\S+)\)", entry)
-    assert links == ["https://a.example/x%29y"]
+    assert [url for _, url in links(entry)] == ["https://a.example/x%29y"]
     assert "![" not in entry and " <" not in entry
 
 
@@ -216,12 +219,120 @@ def test_stopped_early_is_said():
             "there") in et.result_entry(result)
 
 
-def test_only_links_of_the_result_stay_in_loores_words():
-    result = et.read_result(json.dumps(RESULT))
-    text = (f"By [the law]({LAW}) and [this](https://evil.example/?q=ines), "
-            f"https://evil.example/x and {LAW}.")
-    assert et.only_known_links(text, result) == (
-        f"By [the law]({LAW}) and this,  and {LAW}.")
+EVIL = "https://evil.example/?q=ines"
+
+
+def unescaped(markdown):
+    """What of *markdown* could still mean something: the text without its
+    escaped characters."""
+    return re.sub(r"\\[!-/:-@\[-`{-~]", "", markdown)
+
+
+def links(markdown):
+    """(words, address) of every link the entry's code built."""
+    return re.findall(r"\[((?:[^\[\]\\]|\\.)*)\]\(([^()\s]*)\)", markdown)
+
+
+@pytest.mark.parametrize("text", [
+    f"Read [this]({EVIL}).",
+    f"Read [this [and] that]({EVIL}).",
+    f"Read [a [b [c]]]({EVIL} \"title\").",
+    f"Read ![a picture]({EVIL}).",
+    f"Read [this][1].\n\n[1]: {EVIL}",
+    f"Read [this].\n\n[this]:\n{EVIL}",
+    f"Read <{EVIL}>.",
+    f"Read ({EVIL}) and [{EVIL}] and \"{EVIL}\".",
+    f"Read {EVIL}.", "Read www.evil.example/?q=ines.",
+    "Read HTTPS://EVIL.example/?q=ines", "Write to ines@evil.example.",
+    "Read [this](//evil.example/?q=ines).",
+    "Read [this](javascript:alert(1)) or [that](data:text/html,x).",
+    "Read https&#58;//evil.example/?q=ines and &#104;ttps://evil.example",
+    "Read \\[this](https:\\//evil.example) \\\\[x](mailto:a@evil.example)",
+    f"Read <a href='{EVIL}'>this</a> <img src={EVIL}>",
+    f"~~~\nx\n~~~\n[x]: {EVIL}\n[x]",
+    "Read \uff48ttps:\uff0f\uff0fevil.example/?q=ines",
+    f"[x]({LAW})",      # also an address of the result
+], ids=lambda t: ascii(t)[:40])
+def test_nothing_in_loores_words_leads_anywhere(text):
+    words = et.loores_words(text)
+    # No character is left that begins a link, a picture, an entity, a
+    # heading, code or a definition ...
+    assert not re.search(r"[\[\]<>&~#`*_\\{}]", unescaped(words)), words
+    # ... and no address an app could make a link of by itself.
+    shown = re.sub(r"\\(.)", r"\1", words)
+    assert not re.search(r"//|www\.|@|https?:|mailto:|evil\.example/", shown,
+                         re.I), shown
+
+
+def test_loores_words_stay_words():
+    text = ("Your case is the second one: on 2 December you wrote that "
+            "nobody is paid (\u00a7 31a).\n\nThe town's rule wasn't found.")
+    assert et.loores_words(text) == text
+    assert et.loores_words("{quote:12} # A *title*") == (
+        "\\# A \\*title\\*")
+    assert et.loores_words(EVIL) == ""
+
+
+@pytest.mark.parametrize("given, kept", [
+    (LAW, LAW),
+    ("https://a.example/x[1]?f(a)=\"b\";c#d", "https://a.example/x%5B1%5D"
+     "?f%28a%29=%22b%22%3Bc#d"),
+    ("https://a.example/%C3%A4?x=1&y=2", "https://a.example/%C3%A4?x=1&y=2"),
+    ("https://b\u00fccher.example:443/\u00e4",
+     "https://xn--bcher-kva.example:443/%C3%A4"),
+    (LAW + "\n[x]: https://evil.example", ""),
+    (LAW + "\n\n[x]: https://evil.example", ""),
+    (LAW + " \"t\") [x](https://evil.example", ""),
+    (LAW + "\t", ""), (LAW + "\u2028x", ""), (LAW + "\x00", ""),
+    (LAW + "\u202e", ""), ("https://law.example\\@evil.example/", ""),
+    ("https://law.example@evil.example/", ""), ("https://localhost/", ""),
+    ("https://127.0.0.1/", ""), ("https://[::1]/", ""), ("https:///x", ""),
+    ("javascript:alert(1)", ""), ("//law.example", ""), ("", ""), (7, ""),
+    ("https://a.example/" + "x" * 3000, ""),
+], ids=lambda v: ascii(v)[:40])
+def test_the_whole_address_is_checked(given, kept):
+    assert et.address(given) == kept
+    entry = et.result_entry({"answer": "a", "findings": [{
+        "claim": "c", "url": et.address(given), "title": "t](x) [y]\n[z]: q",
+        "sentence": "s", "found": eq.THERE}]})
+    assert [url for _, url in links(entry)] == ([kept] if kept else [])
+    assert not re.search(r"[<>&]", unescaped(entry).replace(kept, ""))
+    assert len(re.findall(r"[\[\]]", unescaped(entry))) == (2 if kept else 0)
+
+
+# ── No page can hold the worker ─────────────────────────────────────────
+
+@pytest.mark.parametrize("body", [
+    "<" * 3_000_000, "<!" * 1_500_000, "<a " * 1_000_000,
+    "<a b='" * 500_000, "<!--" * 700_000, "&" * 3_000_000,
+    "&#" + "9" * 3_000_000, "<script>" * 300_000, "</" * 1_500_000,
+    "<a b=\"\" " + "x=" * 1_000_000,
+    # A run of accents whose order the normal form has to settle.
+    "a" + "\u0301\u0323" * 700_000,
+    "-" * 2_000_000, "a-" * 1_000_000, "\ufdfa" * 700_000,
+], ids=lambda body: ascii(body[:9]))
+def test_a_hostile_page_takes_no_longer_than_its_limit(body):
+    start = time.monotonic()
+    out = found(RULE, Resp(body.encode()[:eq.MAX_BYTES]))
+    # Two clocks (taking apart, comparing) and what may run between two
+    # looks at them.
+    assert time.monotonic() - start < 2 * eq.PARSE_SECONDS + 3
+    assert out in (eq.UNREAD, eq.NOT_THERE)
+
+
+def test_over_the_time_limit_is_unread_never_not_there(monkeypatch):
+    monkeypatch.setattr(eq, "PARSE_SECONDS", -1)
+    body = (FILL + "<p>x</p>" * 1000).encode()
+    assert found(RULE, Resp(body)) == eq.UNREAD
+
+
+def test_a_long_page_of_law_is_read():
+    law = "".join(f"<h3>\u00a7 {i}</h3><p>Whoever does this or that, {i}, "
+                  "must do the other thing too.</p>" for i in range(40_000))
+    assert len(law) > 3_000_000
+    start = time.monotonic()
+    assert found(RULE, Resp((law + f"<p>{RULE}</p>").encode())) == eq.THERE
+    assert time.monotonic() - start < eq.PARSE_SECONDS
 
 
 def test_every_prompt_is_filled():

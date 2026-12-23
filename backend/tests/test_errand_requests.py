@@ -229,3 +229,28 @@ def test_nothing_of_the_note_is_logged(app, play, caplog):
     text = json.dumps([r.getMessage() for r in ours])
     for word in ("liable", "liability volunteers", "law.example"):
         assert word not in text
+
+
+@pytest.mark.parametrize("model", [CLAUDE, GPT])
+def test_a_step_too_many_ends_the_stream(app, play, model):
+    play(ROUND * 3)
+    steps = []
+
+    def on_step(step):
+        steps.append(step)
+        return len(steps) > 2
+    answer = ask(model, on_step=on_step)
+    assert answer.ended == "limit" and len(steps) == 3
+    if model == CLAUDE:
+        kept = wr.without_loose_end(answer.blocks)
+        assert [b["type"] for b in kept if "tool" in b["type"]] == [
+            "server_tool_use", "web_search_tool_result",
+            "server_tool_use", "web_fetch_tool_result"]
+
+
+def test_a_request_never_begun_costs_nothing(app, play, monkeypatch):
+    play(lambda request: 500)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    answer = ask(GPT)
+    assert answer.ended == "broken" and not answer.started
+    assert wr.cost_fields(GPT, answer)["cost_microdollars"] == 0
