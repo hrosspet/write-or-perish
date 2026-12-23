@@ -4380,6 +4380,151 @@ class FirstMessageDraft(db.Model):
         return decrypt_content(self.text) if self.text else ""
 
 
+class FixRequest(db.Model):
+    """What a person asked for: one issue they filed from Loore
+    (FIX_REQUESTS_V1; docs/FIX-COPIES.md, utils/fix_requests). Written in
+    the same commit that notes the issue on the reply that proposed it, so
+    the account comes from the act of filing and never from a name.
+
+    ``user_id`` is NULL for an issue filed before this table existed and
+    put here by ``flask fix-requests import-old``: the account that filed
+    it ties it to itself on its next visit, by its own reply's record
+    (utils/fix_requests.tie_old).
+
+    ``issue_number`` is the issue the work happens under. It differs from
+    ``filed_issue_number`` when the same thing was asked for before
+    (``same-as``): both people then follow one issue."""
+    __tablename__ = "fix_request"
+    # heard -> building -> ready -> accepted -> released -> live, or
+    # declined. "Not yet" leads from ready back to building.
+    STATES = ("heard", "building", "ready", "accepted", "released", "live",
+              "declined")
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True,
+                        index=True)
+    issue_number = db.Column(db.Integer, nullable=False, index=True)
+    filed_issue_number = db.Column(db.Integer, nullable=False, unique=True)
+    # The issue's title as filed: public on GitHub from that moment.
+    title = db.Column(db.Text, nullable=False)
+    # The AI reply that proposed the issue. The words the person said are
+    # read from the entry above it when they open the page, and never
+    # copied here. No foreign key: the entry may be deleted before this.
+    node_id = db.Column(db.Integer, nullable=True)
+    # 'ios' or 'web', the app it was filed from; NULL when unknown.
+    platform = db.Column(db.String(8), nullable=True)
+    state = db.Column(db.String(16), nullable=False, default="heard",
+                      index=True)
+    state_at = db.Column(db.DateTime, default=datetime.utcnow,
+                         nullable=False)
+    # The issue names the account that filed it: then no sentence about
+    # the trial is written there.
+    shows_name = db.Column(db.Boolean, nullable=False, default=False)
+    # Why it is not being built, in the builder's words for the person.
+    reason = db.Column(db.Text, nullable=True)
+    asked_at = db.Column(db.DateTime, default=datetime.utcnow,
+                         nullable=False)
+
+    user = db.relationship("User", backref="fix_requests")
+
+
+class FixVersion(db.Model):
+    """One version of a fix, offered to everybody who asked for it
+    (``flask fix-requests offer``). The texts are written by the builder
+    for the people who asked and hold nothing any of them wrote."""
+    __tablename__ = "fix_version"
+    id = db.Column(db.Integer, primary_key=True)
+    issue_number = db.Column(db.Integer, nullable=False, index=True)
+    number = db.Column(db.Integer, nullable=False)
+    commit = db.Column(db.String(40), nullable=False)
+    # The commit the second review passed. The offer is refused unless it
+    # is the same one, and the service of the copies checks it again.
+    reviewed_commit = db.Column(db.String(40), nullable=False)
+    pull_number = db.Column(db.Integer, nullable=True)
+    changed = db.Column(db.Text, nullable=False)
+    look_at = db.Column(db.Text, nullable=False)
+    # What the copy starts with for this fix ('empty', 'sample', 'own'),
+    # chosen beforehand on the page, and one sentence why.
+    suggested_seed = db.Column(db.String(8), nullable=False,
+                               default="sample")
+    suggested_why = db.Column(db.Text, nullable=True)
+    # The page the copy opens at, for this fix.
+    path = db.Column(db.String(255), nullable=False, default="/")
+    # Whether the copy may use the microphone (the frame's permission).
+    needs_microphone = db.Column(db.Boolean, nullable=False, default=False)
+    # checking (the service builds it; nobody is told yet) -> offered, or
+    # failed; withdrawn: the builder took it back.
+    state = db.Column(db.String(16), nullable=False, default="checking")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+    offered_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("issue_number", "number",
+                            name="uq_fix_version_issue_number"),
+    )
+
+
+class FixAnswer(db.Model):
+    """What a person said about a version: "works" or "not_yet", with
+    their words (encrypted). They send it to the people who build Loore,
+    who read it with ``flask fix-requests answers``. Nothing of it goes to
+    GitHub but one fixed sentence (utils/fix_requests.PUBLIC_SENTENCES)."""
+    __tablename__ = "fix_answer"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
+                        index=True)
+    request_id = db.Column(db.Integer, db.ForeignKey("fix_request.id"),
+                           nullable=False, index=True)
+    version_id = db.Column(db.Integer, db.ForeignKey("fix_version.id"),
+                           nullable=False, index=True)
+    answer = db.Column(db.String(16), nullable=False)
+    content = db.Column(db.Text, nullable=True)
+    # The fixed sentence on GitHub: pending, posted, none (not for this
+    # request), failed.
+    public_state = db.Column(db.String(16), nullable=False,
+                             default="pending")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+
+    request = db.relationship("FixRequest", backref="answers")
+    version = db.relationship("FixVersion")
+
+    def set_content(self, plaintext):
+        self.content = encrypt_content(plaintext) if plaintext else None
+
+    def get_content(self):
+        return decrypt_content(self.content) if self.content else ""
+
+
+class FixCopy(db.Model):
+    """A private copy of Loore a person tries a version in. The copy
+    itself is made and removed by the service in deploy/copies; this row
+    says whose it is. No content."""
+    __tablename__ = "fix_copy"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False,
+                        index=True)
+    request_id = db.Column(db.Integer, db.ForeignKey("fix_request.id"),
+                           nullable=False, index=True)
+    version_id = db.Column(db.Integer, db.ForeignKey("fix_version.id"),
+                           nullable=False, index=True)
+    seed = db.Column(db.String(8), nullable=False)
+    # making, ready, failed, erasing, gone: as the service last said.
+    state = db.Column(db.String(16), nullable=False, default="making")
+    # Its name at the service, never used twice, not even after a copy is
+    # gone or this database was made anew: the row's id and four random
+    # characters.
+    service_id = db.Column(db.String(20), nullable=True, unique=True)
+    until = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False)
+    ended_at = db.Column(db.DateTime, nullable=True)
+
+    request = db.relationship("FixRequest")
+    version = db.relationship("FixVersion")
+
+
 # The per-user tables whose rows a waiting "Delete all my content" hides
 # (UserDataPurgeHidden): every ORM query leaves them out until a restore
 # or the purge. Nodes are hidden by deleted_at instead, so a thread keeps
@@ -4387,7 +4532,7 @@ class FirstMessageDraft(db.Model):
 HIDDEN_ROW_TABLES = (
     UserProfile, UserRecentContext, UserTodo, UserArtifact, Draft,
     ShareDraft, ExternalItem, UserPrompt, PollResponse, FeedPick,
-    ReferenceAction, UserFeedback,
+    ReferenceAction, UserFeedback, FixRequest, FixAnswer,
 )
 
 from backend.utils.hidden_rows import install as _install_hidden_rows  # noqa: E402

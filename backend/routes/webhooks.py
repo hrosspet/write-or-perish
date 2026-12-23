@@ -72,10 +72,19 @@ def github_webhook():
         return jsonify({"status": "ignored", "reason": "event"})
 
     payload = request.get_json(silent=True) or {}
+    issue = payload.get("issue") or {}
+    from backend.utils import fix_requests
+    if payload.get("action") == "reopened":
+        fix_requests.issue_reopened(issue.get("number"))
     if payload.get("action") != "closed":
         return jsonify({"status": "ignored", "reason": "action"})
 
-    issue = payload.get("issue") or {}
+    # An issue somebody follows under What you asked for (FIX_REQUESTS_V1)
+    # is told there; False while off, or when nobody is tied to it yet.
+    if fix_requests.issue_closed(
+            issue.get("number"), issue.get("state_reason"),
+            {label.get("name") for label in issue.get("labels") or []}):
+        return jsonify({"status": "noted"})
     username = _submitter_from_labels(issue.get("labels"))
     if not username:
         return jsonify({"status": "ignored", "reason": "not a loore issue"})

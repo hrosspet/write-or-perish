@@ -445,6 +445,9 @@ def schedule_account_deletion(user, *, requested_by_id, source, at=None):
     # purge cancels whatever still runs.
     from backend.utils.stripe_billing import stop_renewal_for_deletion
     stop_renewal_for_deletion(user)
+    # Their private copies go now (FIX_REQUESTS_V1).
+    from backend.utils.fix_requests import erase_all
+    erase_all(user.id)
     logger.warning("Account deletion of user %s scheduled for %s (job %s, "
                    "%s by %s)", user.id, due, job.id, source, requested_by_id)
     return job

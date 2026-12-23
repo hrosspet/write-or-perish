@@ -1,0 +1,147 @@
+"""What the signed-in person asked for (FIX_REQUESTS_V1, 404 while off;
+docs/FIX-COPIES.md, "What people see"): the list, one request, the private
+copy to try a version in, and the answer.
+
+Every route finds the request by the signed-in account, so another
+person's is not found, for an admin too.
+"""
+from flask import Blueprint, abort, current_app, jsonify, request
+from flask_login import current_user, login_required
+
+from backend.models import FixRequest
+from backend.utils import fix_copies, fix_requests
+from backend.utils.fix_copies import CopiesError
+from backend.utils.fix_requests import Refused
+
+fix_requests_bp = Blueprint("fix_requests_bp", __name__)
+
+
+@fix_requests_bp.before_request
+def _only_while_on():
+    if not fix_requests.enabled():
+        abort(404)
+
+
+@fix_requests_bp.errorhandler(Refused)
+def _refused(e):
+    return jsonify({"error": str(e), "code": e.code, **e.extra}), e.status
+
+
+def _own(request_id):
+    row = fix_requests.own_request(current_user, request_id)
+    if row is None:
+        abort(404)
+    return row
+
+
+@fix_requests_bp.route("", methods=["GET"])
+@login_required
+def list_requests():
+    fix_requests.visit(current_user)
+    rows = FixRequest.query.filter_by(user_id=current_user.id).order_by(
+        FixRequest.state_at.desc(), FixRequest.id.desc()).all()
+    return jsonify({"requests": [fix_requests.summary(r) for r in rows]})
+
+
+@fix_requests_bp.route("/<int:request_id>", methods=["GET"])
+@login_required
+def get_request(request_id):
+    fix_requests.visit(current_user)
+    return jsonify({"request": fix_requests.detail(_own(request_id))})
+
+
+def _copy_payload(row, copy, said):
+    """The person's copy for *row* as the service last described it, with
+    what the page around it needs."""
+    from backend.utils.timefmt import iso_utc
+    said = said or {}
+    return {
+        "id": copy.id,
+        "version_id": copy.version_id,
+        "seed": copy.seed,
+        "state": copy.state,
+        "step": said.get("step"),
+        "own": said.get("own"),
+        "ai": said.get("ai"),
+        "ended": said.get("reason") if copy.state == "gone" else None,
+        "until": iso_utc(copy.until),
+    }
+
+
+@fix_requests_bp.route("/<int:request_id>/copy", methods=["GET"])
+@login_required
+def get_copy(request_id):
+    """The person's copy for this request, and whether one can be made
+    now. ``possible`` false: the service does not answer."""
+    row = _own(request_id)
+    copy = fix_requests.copy_of(current_user.id, row.id)
+    answer = {"copy": None, "possible": True, "room": None,
+              "frame_src": current_app.config.get("FIX_COPIES_FRAME_SRC"),
+              # The one company the copy can reach.
+              "provider": fix_requests.provider_of(current_user)}
+    try:
+        if copy is not None:
+            answer["copy"] = _copy_payload(row, copy, fix_requests.look(copy))
+        if request.args.get("room") != "0":
+            answer["room"] = fix_copies.room(timeout=4)
+    except CopiesError as e:
+        current_app.logger.warning("Copies not reachable: %s", e.code)
+        answer["possible"] = False
+    return jsonify(answer)
+
+
+@fix_requests_bp.route("/<int:request_id>/copy", methods=["POST"])
+@login_required
+def make_copy(request_id):
+    row = _own(request_id)
+    data = request.get_json(silent=True) or {}
+    copy, said = fix_requests.make_copy(
+        current_user, row, data.get("version_id"), data.get("seed"))
+    return jsonify({"copy": _copy_payload(row, copy, said)}), 202
+
+
+@fix_requests_bp.route("/<int:request_id>/copy", methods=["DELETE"])
+@login_required
+def erase_copy(request_id):
+    copy = fix_requests.copy_of(current_user.id, _own(request_id).id)
+    if copy is not None and not fix_requests.erase(copy):
+        raise Refused("The copy couldn't be reached to erase it. Try again; "
+                      "it is erased by itself when its time is up.", 503,
+                      "unreachable")
+    return jsonify({"copy": None})
+
+
+@fix_requests_bp.route("/<int:request_id>/copy/ticket", methods=["POST"])
+@login_required
+def copy_ticket(request_id):
+    """A way in for one use: to enter the copy, or to bring one's own
+    entries (``{"for": "enter" | "bring"}``)."""
+    copy = fix_requests.copy_of(current_user.id, _own(request_id).id)
+    purpose = (request.get_json(silent=True) or {}).get("for")
+    if purpose not in ("enter", "bring"):
+        raise Refused("Unknown ticket.", 400, "for")
+    if copy is None:
+        raise Refused("This copy has been erased.", 410, "gone")
+    if purpose == "bring" and copy.seed != "own":
+        raise Refused("This copy takes no entries.", 409, "seed")
+    try:
+        ticket = fix_copies.ticket(copy.service_id, purpose,
+                                   copy.version.path)
+    except CopiesError as e:
+        if e.code in ("gone", "unknown"):
+            raise Refused("This copy has been erased.", 410, "gone")
+        if e.code == "not_ready":
+            raise Refused("The copy isn't ready yet.", 409, "not_ready")
+        raise fix_requests.refusal_of(e)
+    return jsonify({"url": ticket["url"]})
+
+
+@fix_requests_bp.route("/<int:request_id>/answer", methods=["POST"])
+@login_required
+def answer(request_id):
+    row = _own(request_id)
+    data = request.get_json(silent=True) or {}
+    text = data.get("text")
+    fix_requests.answer(row, data.get("version_id"), data.get("answer"),
+                        text if isinstance(text, str) else "")
+    return jsonify({"request": fix_requests.detail(row)})

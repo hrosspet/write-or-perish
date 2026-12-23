@@ -159,6 +159,12 @@ def get_updates():
             "changelog": changelog, "notifications": [], "polls": [],
         }), 200
 
+    # What the person asked for (FIX_REQUESTS_V1): what is live now.
+    from backend.utils import fix_requests
+    from backend.utils.client_platform import request_client
+    fix_requests.visit(current_user)
+    client = request_client()
+
     unread = UserNotification.query.filter_by(
         user_id=current_user.id, status="unread"
     ).order_by(UserNotification.created_at.desc()).limit(20).all()
@@ -175,8 +181,8 @@ def get_updates():
             "id": n.id,
             "type": n.type,
             "title": n.title,
-            "body": n.body,
-            "link": n.link,
+            **dict(zip(("body", "link"),
+                       fix_requests.for_client(n, client))),
             "created_at": iso_utc(n.created_at),
             "meta": profile_meta if n.type == "profile_ready" else None,
         }

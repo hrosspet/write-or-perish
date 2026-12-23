@@ -952,9 +952,18 @@ def gated_voice_tools(config):
         dropped.add("read_full")
     if not config.get("SHARE_V1", False):
         dropped.add("apply_share")
+    tools = VOICE_TOOLS
+    if config.get("FIX_REQUESTS_V1"):
+        # An issue is then filed without the person's username: the tool
+        # says so, as the prompts do.
+        from backend.utils.prompts import issue_notice_as_filed
+        tools = [{**t, "description": issue_notice_as_filed(
+                     t["description"], on=True)}
+                 if t.get("name") == "apply_github_issue" else t
+                 for t in tools]
     if not dropped:
-        return VOICE_TOOLS
-    return [t for t in VOICE_TOOLS if t.get("name") not in dropped]
+        return tools
+    return [t for t in tools if t.get("name") not in dropped]
 
 
 _ARTIFACT_KIND_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,47}$')

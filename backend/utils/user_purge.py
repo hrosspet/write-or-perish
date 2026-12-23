@@ -80,7 +80,7 @@ from backend.extensions import db
 from backend.models import (
     HIDDEN_ROW_TABLES, APICostLog, ArtifactView, Draft, ExternalAccount,
     ExternalDigestBatchJob, ExternalItem, ExternalItemEmbedding, FeedPick,
-    FeedRender, FirstMessageDraft, IntentionsRun, LetterDraft, NewsRender,
+    FeedRender, FirstMessageDraft, FixAnswer, FixCopy, FixRequest, IntentionsRun, LetterDraft, NewsRender,
     Node,
     NodeContextArtifact,
     NodeEmbedding,
@@ -106,6 +106,7 @@ _DATED_USER_TABLES = {
     ArtifactView: ArtifactView.viewed_at,
     ProfileBlockedRange: ProfileBlockedRange.created_at,
     IntentionsRun: IntentionsRun.started_at,
+    FixCopy: FixCopy.created_at,
 }
 
 # ── Heuristics (see the PR for why each value) ──────────────────────────
@@ -1154,6 +1155,12 @@ _USER_TABLES = (
     # ids, dates, counts, model ids and sentences; their batches were
     # withdrawn by stop_in_flight.
     (IntentionsRun, "intentions_run"),
+    # What the person asked for (FIX_REQUESTS_V1): their copies' rows (the
+    # copies themselves are erased at the request, _after_hiding), what
+    # they said about each version, and the requests.
+    (FixCopy, "fix_copy"),
+    (FixAnswer, "fix_answer"),
+    (FixRequest, "fix_request"),
 )
 
 # Columns of other users' rows that point at a deleted node and are set
@@ -1834,6 +1841,10 @@ def _after_hiding(user, job):
     soft-deleted discards its text (the completion task's own check)."""
     _settle_request(user, job)
     _drop_public_pages(user)
+    # A private copy to try a fix in may hold the person's entries: erased
+    # now (FIX_REQUESTS_V1; nothing to do without one).
+    from backend.utils.fix_requests import erase_all
+    erase_all(user.id)
     try:
         _dispatch_batch_cancel(user.id, job.id, job.requested_at)
     except Exception as e:  # noqa: BLE001 - the collectors drop the rest

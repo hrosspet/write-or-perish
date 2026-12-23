@@ -21,6 +21,25 @@ class GitHubAPIError(RuntimeError):
         self.status_code = status_code
 
 
+def comment(number, text):
+    """Write *text* under issue or pull request *number*. Raises
+    ValueError without configuration, GitHubAPIError when refused."""
+    token = current_app.config.get("GITHUB_TOKEN")
+    repo = current_app.config.get("GITHUB_REPO")
+    if not token or not repo:
+        raise ValueError("GITHUB_TOKEN or GITHUB_REPO is not configured")
+    response = requests.post(
+        f"https://api.github.com/repos/{repo}/issues/{int(number)}/comments",
+        headers={
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github.v3+json",
+        },
+        json={"body": text}, timeout=15)
+    if response.status_code not in (200, 201):
+        raise GitHubAPIError(f"GitHub API error {response.status_code}",
+                             response.status_code)
+
+
 def create_github_issue(title, description, category, username,
                         platform=None):
     """Create a GitHub issue with auto-applied labels.
@@ -29,7 +48,8 @@ def create_github_issue(title, description, category, username,
         title: Issue title.
         description: Issue body (markdown).
         category: One of 'bug', 'feature', 'enhancement'.
-        username: Loore username for per-user label.
+        username: Loore username for per-user label; None: no such label
+            (FIX_REQUESTS_V1, where the request itself says whose it is).
         platform: 'ios' or 'web' adds that label; anything else (None, an
             unknown value) adds none.
 
@@ -48,7 +68,9 @@ def create_github_issue(title, description, category, username,
     if not repo:
         raise ValueError("GITHUB_REPO is not configured")
 
-    labels = ["loore", category, f"loore:{username}"]
+    labels = ["loore", category]
+    if username:
+        labels.append(f"loore:{username}")
     if platform in PLATFORM_LABELS:
         labels.append(platform)
 
