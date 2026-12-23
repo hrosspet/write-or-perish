@@ -16,9 +16,8 @@ import org.loore.core.model.UserCapabilities
 
 /**
  * Account's "What Glean reads" (web AccountPage, iPhone AccountView): a switch
- * per source the server lists in `glean_source_choices`. With News open to
- * everyone (NEWS_GLEAN_FOR_ALL, Peter 2026-12-16) an account without X data
- * gleans News only, and its Account page lists People and News.
+ * per source the server lists in `glean_source_choices`. The account here has
+ * People switched off and gleans News only.
  */
 class AccountGleanSourcesTest : StubbedAppTest() {
     private val newsOnlyJSON = """{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,

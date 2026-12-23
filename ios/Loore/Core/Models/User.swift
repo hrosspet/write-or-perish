@@ -92,6 +92,10 @@ struct CurrentUser: Decodable, Equatable, Sendable {
     /// Home tells an account with no entries at all, once, that it is new and
     /// empty and where to import what the person already wrote (A.202).
     var emptyAccountNotice: Bool
+    /// The person has written something in Loore (imports do not count); nil
+    /// from a server without it. Home asks an uninvited person their first
+    /// question while it is false (`firstQuestionWaits`).
+    var hasOwnEntries: Bool?
     /// Home tells an account Loore prepared ahead of its owner, whose owner got
     /// no letter, once, that Loore started it from their public tweets (Peter,
     /// 2026-12-15): nil, or what Loore drafted from them, which picks the words.
@@ -162,6 +166,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         case prefillOffer = "prefill_offer"
         case prefillRefused = "prefill_refused"
         case emptyAccountNotice = "empty_account_notice"
+        case hasOwnEntries = "has_own_entries"
         case preparedAccountNotice = "prepared_account_notice"
         case paymentsEnabled = "payments_enabled"
         case paymentsOpen = "payments_open"
@@ -222,6 +227,7 @@ struct CurrentUser: Decodable, Equatable, Sendable {
         prefillOffer = c.tolerant(.prefillOffer)
         prefillRefused = c.tolerant(.prefillRefused)
         emptyAccountNotice = c.tolerant(.emptyAccountNotice, default: false)
+        hasOwnEntries = c.tolerant(.hasOwnEntries)
         preparedAccountNotice = c.tolerant(.preparedAccountNotice)
         paymentsEnabled = c.tolerant(.paymentsEnabled, default: false)
         paymentsOpen = c.tolerant(.paymentsOpen, default: paymentsEnabled)

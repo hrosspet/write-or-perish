@@ -249,7 +249,7 @@ class OnboardingTest : StubbedAppTest() {
         )
     }
 
-    /** A.202: in the flow before the first question the wait ends at ready, at the server's limit, or at nothing; the user is read again and nothing opens. */
+    /** A.202: in the step before Home the wait ends at ready, at the server's limit, or at nothing; the user is read again and nothing opens. */
     @Test
     fun inTheFlowTheWaitEndsAndTheUserIsReadAgain() = test {
         signIn(mapOf("starting_point" to buildJsonObject { put("status", "preparing"); put("kind", "bundle") }))
@@ -275,7 +275,7 @@ class OnboardingTest : StubbedAppTest() {
         assertEquals("no profile opens", WorkspaceDocument.Todo, app.router.workspace.value)
         assertEquals(
             "Your starting point is still being prepared. It will appear when it is ready.",
-            PrefillText.afterWait(app.user.value?.startingPoint),
+            PrefillText.afterWait(app.user.value),
         )
         assertEquals(
             "Your public tweets and the profile drafted from them are on their way into your Loore. This can take a few minutes.",
@@ -293,7 +293,7 @@ class OnboardingTest : StubbedAppTest() {
         assertEquals("none", model.state.value.status)
     }
 
-    /** A.202 review: a check that has not answered within the limit lets the person on; a Yes that found nothing says so above the question. */
+    /** A.202 review: a check that has not answered within the limit lets the person on; a Yes that found nothing says so on Home. */
     @Test
     fun afterTheWaitTheLineThatFits() {
         signIn(
@@ -304,31 +304,31 @@ class OnboardingTest : StubbedAppTest() {
         )
         assertEquals(
             "Your starting point is still being prepared. It will appear when it is ready.",
-            PrefillText.afterWait(app.user.value?.startingPoint, app.user.value),
+            PrefillText.afterWait(app.user.value),
         )
         assertFalse(app.user.value?.startingPoint?.keepsWaiting == true)
-        assertFalse(FirstQuestionModel.prefillFirst(app.user.value))
+        assertFalse(app.user.value!!.asksOrFillsFromTweets)
         signIn(mapOf("prefill_consent" to JsonPrimitive("yes"), "prefill_refused" to JsonPrimitive("nothing_found")))
         assertEquals(
             "Loore did not find your tweets in the Community Archive. To bring them in, upload your X archive on the Import page.",
-            PrefillText.afterWait(app.user.value?.startingPoint, app.user.value),
+            PrefillText.afterWait(app.user.value),
         )
         signIn(mapOf("prefill_consent" to JsonPrimitive("no"), "prefill_refused" to JsonPrimitive("nothing_found")))
-        assertNull(PrefillText.afterWait(app.user.value?.startingPoint, app.user.value))
+        assertNull(PrefillText.afterWait(app.user.value))
         signIn(mapOf("starting_point" to buildJsonObject { put("status", "failed") }))
-        assertEquals(PrefillText.FAILED_LINE, PrefillText.afterWait(app.user.value?.startingPoint))
+        assertEquals(PrefillText.FAILED_LINE, PrefillText.afterWait(app.user.value))
     }
 
-    /** What the first question's screen shows first: the question about the tweets, the wait after a Yes, or the looking line. */
+    /** What the step before Home shows: the question about the tweets, the wait after a Yes, or the looking line. */
     @Test
-    fun theFlowBeforeTheFirstQuestion() = test {
+    fun theStepBeforeHome() = test {
         signIn(mapOf("prefill_offer" to offer("ask", "tweets")))
-        assertTrue(FirstQuestionModel.prefillFirst(app.user.value))
+        assertTrue(app.user.value!!.asksOrFillsFromTweets)
         signIn(mapOf("starting_point" to buildJsonObject { put("status", "preparing") }))
-        assertTrue(FirstQuestionModel.prefillFirst(app.user.value))
+        assertTrue(app.user.value!!.asksOrFillsFromTweets)
         signIn(mapOf("prefill_offer" to offer("checking")))
-        assertFalse(FirstQuestionModel.prefillFirst(app.user.value))
-        assertTrue(FirstQuestionModel.looking(app.user.value))
+        assertFalse(app.user.value!!.asksOrFillsFromTweets)
+        assertTrue(app.user.value!!.prefillOffer!!.checking)
         // Looking reads the user again until the server no longer says "checking".
         var reads = 0
         backend.stub {
@@ -340,10 +340,9 @@ class OnboardingTest : StubbedAppTest() {
         LookingForTweets.run(app)
         assertEquals(2, reads)
         assertTrue("every 2 s", System.currentTimeMillis() - started >= 2 * LookingForTweets.POLL_MS)
-        assertFalse(FirstQuestionModel.looking(app.user.value))
+        assertNull(app.user.value!!.prefillOffer)
         signIn()
-        assertFalse(FirstQuestionModel.prefillFirst(app.user.value))
-        assertFalse(FirstQuestionModel.looking(app.user.value))
+        assertFalse(app.user.value!!.asksOrFillsFromTweets)
     }
 
     /** Peter, 2026-12-15: the prepared account's sentence is the web's (`PreparedAccountNotice.test.js`). */
@@ -395,7 +394,7 @@ class OnboardingTest : StubbedAppTest() {
         backend.stub { r -> if (r.path == "/api/dashboard/") json(200, empty) else json(200, """{"user":{"id":5,"username":"seowriter","approved":true}}""") }
         signIn(mapOf("empty_account_notice" to JsonPrimitive(true)))
         assertFalse(EmptyAccountNotice.seenHere(5, prefs))
-        assertTrue(EmptyAccountNotice.decide(app))
+        assertEquals(true, EmptyAccountNotice.decide(app))
         assertEquals("read again before it is shown", listOf("GET /api/dashboard/"), calls)
         // Decided while the Terms (or another modal) are showing: not marked, server not told.
         assertFalse(EmptyAccountNotice.seenHere(5, prefs))
@@ -406,10 +405,10 @@ class OnboardingTest : StubbedAppTest() {
         assertTrue(EmptyAccountNotice.seenHere(5, prefs))
         assertEquals(1, calls.count { it == "POST /api/dashboard/empty-notice" })
         assertFalse(EmptyAccountNotice.seenHere(8, prefs))
-        assertFalse("Home built again before the user is read again", EmptyAccountNotice.decide(app))
+        assertEquals("Home built again before the user is read again", false, EmptyAccountNotice.decide(app))
         assertEquals("seen: not read again", 1, calls.count { it == "GET /api/dashboard/" })
         signIn()
-        assertFalse("the server does not say so", EmptyAccountNotice.decide(app))
+        assertEquals("the server does not say so", false, EmptyAccountNotice.decide(app))
         assertEquals("nothing to read again", 1, calls.count { it == "GET /api/dashboard/" })
         backend.stub { json(500, "{}") }
         EmptyAccountNotice.tellServer(app) // offline or refused: nothing thrown
@@ -455,7 +454,7 @@ class OnboardingTest : StubbedAppTest() {
             CurrentUser.from(
                 org.loore.core.json.LooreJson.parseObject(
                     """{"id":5,"username":"seowriter","approved":true,"terms_up_to_date":true,"timezone":"UTC",
-                       "empty_account_notice":true,"free_period":$running}""",
+                       "empty_account_notice":true,"has_own_entries":false,"free_period":$running}""",
                 ),
             ),
         )
@@ -475,14 +474,17 @@ class OnboardingTest : StubbedAppTest() {
                 else -> json(404, """{"error":"No draft"}""")
             }
         }
-        FirstQuestionModel(app).answer(byVoice = false)
+        FirstQuestionModel(app).reflect(byVoice = false, org.loore.core.nav.AppRoute.TextMode())
+        assertTrue(app.user.value!!.firstQuestionWaits)
         assertTrue("the app still holds the old answer", app.user.value!!.emptyAccountNotice)
         val reply = NodeFormModel(NodeFormConfig(parentId = 12), app, scope)
         reply.start()
         reply.content = "My first answer."
         reply.submit()
         assertTrue(eventually { wrote })
-        assertFalse("Home: no notice", EmptyAccountNotice.decide(app))
+        assertTrue("answered: Home's cards open as always", eventually { !app.user.value!!.firstQuestionWaits })
+        assertEquals("What's on your mind?", app.user.value!!.homeQuestion)
+        assertEquals("Home: no notice", false, EmptyAccountNotice.decide(app))
         assertFalse(EmptyAccountNotice.seenHere(5, prefs))
         assertFalse(calls.contains("POST /api/dashboard/empty-notice"))
         assertFalse(app.user.value!!.emptyAccountNotice)

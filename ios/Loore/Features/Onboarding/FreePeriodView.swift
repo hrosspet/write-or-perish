@@ -6,14 +6,15 @@ import SwiftUI
 /// (both are on the web, at the link in the letter). Opening the app shows the
 /// dialog at once; "Not now" (or a tap beside it) leaves this plain screen:
 /// where the first reflection continues (or that it is complete), "Open your
-/// letter" (in Safari), the way back to the dialog, and what every account
-/// can always do (sign out, download its data, delete itself).
+/// letter" (in Safari), a button that starts the period at once (Peter,
+/// 2026-12-22: "Only one click should be needed"), and what every account can
+/// always do (sign out, download its data, delete itself).
 /// The app names no price, whatever the server's `price` says (the App Store
 /// rule `NoSubscriptionView` keeps): the design's variant without the price.
 /// A person who signed up uninvited (Peter, 2026-12-11) has no letter and no
 /// first reflection before the start: the same dialog right after sign-up, in
-/// words without them; once they start, the question Loore prepares for them
-/// (FirstQuestionView), as on the web, until they answer or skip it.
+/// words without them; once they start, Home, which asks them their first
+/// question (`HomeView`), as on the web.
 struct FreePeriodView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openURL) private var openURL
@@ -54,10 +55,18 @@ struct FreePeriodView: View {
                         .multilineTextAlignment(.center)
                         .lineSpacing(5)
                         .padding(.bottom, 28)
-                    // Opens the dialog again: the period starts there (D1).
-                    Button(FreePeriodText.startLabel(days: days)) { dialogShown = true }
+                    // Starts the period, without the dialog again.
+                    Button(FreePeriodText.startButton(days: days, starting: starting), action: start)
                         .buttonStyle(.looreFilled)
+                        .disabled(starting)
                         .accessibilityIdentifier("freePeriod.screenStart")
+                    Text(FreePeriodText.startNote(days: days))
+                        .font(LooreFont.meta)
+                        .foregroundStyle(LooreColor.textMuted)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(4)
+                        .padding(.top, 14)
+                        .accessibilityIdentifier("freePeriod.startNote")
                     // The letter is on the web (the app has no letter page and
                     // takes over no loore.org link): Safari, where the person
                     // read it, opens it.
@@ -72,6 +81,7 @@ struct FreePeriodView: View {
                             .font(LooreFont.meta)
                             .foregroundStyle(LooreColor.error)
                             .padding(.top, 12)
+                            .accessibilityIdentifier("freePeriod.screenError")
                     }
                     Button("Sign out") { app.requestSignOut(question: $signOutQuestion) }
                         .buttonStyle(.looreLink)
@@ -131,8 +141,13 @@ struct FreePeriodView: View {
             do {
                 try await app.startFreePeriod()
                 // Started: the user read again opens the app (RootView); the
-                // dialog closes with it.
-                if app.user?.freePeriodNotStarted != true { dialogShown = false }
+                // dialog closes with it. Still not started: the user could not
+                // be read, and a second press reads them (the web's own line).
+                if app.user?.freePeriodNotStarted == true {
+                    startError = FreePeriodText.startFailed
+                } else {
+                    dialogShown = false
+                }
             } catch {
                 startError = FreePeriodText.startFailed
             }
@@ -193,7 +208,7 @@ struct FreePeriodDialog: View {
             .padding(.vertical, 4)
             DialogBodyText(text: FreePeriodText.afterwards)
             VStack(spacing: 8) {
-                ChoiceButton(title: starting ? "Starting…" : FreePeriodText.startLabel(days: days),
+                ChoiceButton(title: FreePeriodText.startButton(days: days, starting: starting),
                              tone: .accent, action: onStart)
                     .disabled(starting)
                     .accessibilityIdentifier("freePeriod.start")

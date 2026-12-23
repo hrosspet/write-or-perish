@@ -72,7 +72,7 @@ private fun Eyebrow(text: String) =
  * Loore knows what it has for the person's X account (the server's
  * `prefill_offer`), never when it found nothing. Two equal-weight buttons,
  * nothing preselected. On the waiting, not-let-in and welcome screens it is
- * one card the person can leave; in the flow before the first question
+ * one card the person can leave; in the step before Home
  * ([inFlow]) it is that step, with no label, and [onDone] follows the wait.
  * After a Yes, while the server brings the material in, the card follows it
  * (#698), also after a relaunch.

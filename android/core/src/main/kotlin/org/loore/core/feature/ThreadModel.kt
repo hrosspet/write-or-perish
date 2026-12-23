@@ -797,8 +797,13 @@ class ThreadModel(
     val gleanRequestModel: String?
         get() = pickedReadModel?.takeIf { it == readModel.value }
 
-    /** A source chosen in the list beside Glean on this page. */
-    private var pickedSource: String? = null
+    /**
+     * A source chosen in the list beside Glean on this page. The screen watches
+     * it: choosing the source the person already has changes nothing else.
+     */
+    val pickedGleanSource: StateFlow<String?> get() = _pickedGleanSource.asStateFlow()
+    private val _pickedGleanSource = MutableStateFlow<String?>(null)
+    private val pickedSource: String? get() = _pickedGleanSource.value
 
     val gleanEnabled: Boolean get() = app.capabilities.gleanEnabled
     val gleanThread: Boolean get() = node?.gleanThread ?: false
@@ -835,7 +840,7 @@ class ThreadModel(
     /** A source chosen beside Glean: Glean here gleans it, and it is remembered for the user. */
     fun chooseGleanSource(key: String) {
         if (key !in gleanKeys || key == groupSource) return
-        pickedSource = key
+        _pickedGleanSource.value = key
         app.setGleanSource(key)
     }
 

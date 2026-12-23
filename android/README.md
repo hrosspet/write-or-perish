@@ -294,11 +294,13 @@ the emulator"). The list for the first device run (the iPhone's list in
   after the end without a Subscription link, each dismissed on its own;
   Account's "Subscriptions are not open yet."
 - Signing up without an invitation (`UNINVITED_FREE_PERIOD` on): the terms,
-  the dialog in its words without a letter, Start, then the first question's
-  page; Listen (once its audio exists), Answer by voice (Voice shows the
-  question), Answer in text, Not now, a refusal with the account set to
-  None, Account and Back. With tweets Loore knows: the question about them
-  first, Yes (the wait, then the line above the question) and Not now;
+  the dialog in its words without a letter, "Not now" and Start on the screen
+  (one press), then Home with the question's first sentence; Voice (Loore
+  says the question, then the record button, nothing of it written), back
+  without an answer and Voice again (the same thread), Text and an answer
+  (Home asks "What's on your mind?" again); with the account set to None the
+  cards open as always. With tweets Loore knows: the question about them
+  first, Yes (the wait, then the line on Home) and Not now;
   "Looking for your public tweets…" while the server looks. The empty
   account's notice on Home, once, Import and ×.
 - An account set to None: stored speech and a recording play and download,

@@ -20,8 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.loore.app.designsystem.LooreTheme
 import org.loore.app.designsystem.ThemeChoice
-import org.loore.app.feature.gates.FirstQuestionScreen
 import org.loore.app.feature.gates.PrefillConsentCard
+import org.loore.app.feature.gates.StepBeforeHomeScreen
 import org.loore.app.feature.home.HomeScreen
 import org.loore.app.navigation.FreePeriodNoticeBar
 import org.loore.core.auth.AuthService
@@ -46,8 +46,8 @@ import java.time.Instant
 /**
  * What the web and the iPhone got on 14 December 2026, on Android's screens
  * under Robolectric (structure and texts, not looks): the notice before
- * payments are possible (PR 916), the question about the tweets, the first
- * question's page and the empty-account notice (PR 883, PR 918).
+ * payments are possible (PR 916), the question about the tweets, Home's first
+ * question and the empty-account notice (PR 883, PR 918).
  */
 @RunWith(AndroidJUnit4::class)
 class FirstVisitScreensTest {
@@ -101,50 +101,74 @@ class FirstVisitScreensTest {
         compose.onNodeWithText("WHILE YOU WAIT").assertExists()
     }
 
-    /** The first question's page: the question, its answers, Not now and the ways out. */
+    private val lead = "What brought you here, at this point in your life?"
+    private val waiting = FreePeriodState(
+        state = "running", source = "signup",
+        question = FirstQuestion("$lead Take a moment to look back.", lead = lead, pending = true),
+    )
+
+    /**
+     * After the start: the usual Home, whose heading is the first sentence of
+     * the question (Peter, 2026-12-22). A failure to open its thread is said there.
+     */
     @Test
-    fun theFirstQuestionPageAsksTheServersQuestion() {
-        val question = "What would you like to understand better about your life right now?"
-        val app = app(
-            base.copy(
-                voiceModeEnabled = true,
-                freePeriod = FreePeriodState(state = "running", source = "signup", question = FirstQuestion(question, pending = true)),
-            ),
-        )
-        compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
-        compose.onNodeWithTag("firstQuestion.question").assertTextContains(question)
-        compose.onNodeWithText(FirstQuestionText.ANSWER_BY_VOICE).assertExists()
-        compose.onNodeWithText(FirstQuestionText.ANSWER_IN_TEXT).assertExists()
-        compose.onNodeWithText(FirstQuestionText.PRIVATE_NOTE).assertExists()
-        compose.onNodeWithTag("firstQuestion.notNow").assertExists()
-        compose.onNodeWithTag("firstQuestion.account").assertExists()
-        compose.onNodeWithTag("firstQuestion.signOut").assertExists()
-        // No audio made yet: no Listen.
-        compose.onNodeWithTag("firstQuestion.listen").assertDoesNotExist()
-        // Account opens over it; Back returns.
-        compose.onNodeWithTag("firstQuestion.account").performScrollTo().performClick()
-        compose.onNodeWithTag("account").assertExists()
-        compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithTag("firstQuestion.question").assertExists()
+    fun homeAsksTheFirstQuestionUntilThePersonHasWritten() {
+        val user = base.copy(voiceModeEnabled = true, freePeriod = waiting, hasOwnEntries = false)
+        val app = app(user)
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.question").assertTextContains(lead)
+        compose.onNodeWithTag("home.afterWait").assertDoesNotExist()
+        // A closed port here: the thread does not open, and Home says so.
+        compose.onNodeWithTag("home.text").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("home.questionError").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("home.questionError").assertTextContains(FirstQuestionText.OPEN_FAILED)
+        assertTrue(app.router.paths.value.values.flatten().isEmpty())
+        // What the wait for the tweets left to say stands above the greeting.
+        app.useForTesting(user.copy(startingPoint = org.loore.core.model.StartingPoint("ready", kind = "tweets", profileLater = true)))
+        compose.waitForIdle()
+        compose.onNodeWithTag("home.afterWait").assertTextContains(PrefillText.PROFILE_LATER)
+        // Written: the everyday Home, whose cards open as always.
+        app.markHasOwnEntries()
+        compose.waitForIdle()
+        compose.onNodeWithTag("home.question").assertTextContains("What's on your mind?")
+        compose.onNodeWithTag("home.afterWait").assertDoesNotExist()
+        compose.onNodeWithTag("home.text").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(app.router.paths.value.values.flatten().any { it is AppRoute.TextMode })
     }
 
-    /** Before the question: the question about the tweets with its way out; while Loore looks, the looking line. */
+    /** With Glean the Reflect card opens the question's thread; the Glean card stays as it is. */
     @Test
-    fun theTweetsQuestionComesBeforeTheFirstQuestion() {
-        val period = FreePeriodState(state = "running", source = "signup", question = FirstQuestion("Q?", pending = true))
-        val app = app(base.copy(freePeriod = period, prefillOffer = PrefillOffer("ask", "tweets")))
-        compose.setContent { LooreTheme(ThemeChoice.DARK) { FirstQuestionScreen(app, audio = null) } }
+    fun forAPersonWhoGleansTheReflectCardOpensTheQuestion() {
+        val app = app(base.copy(freePeriod = waiting, hasOwnEntries = false, gleanAvailable = true, gleanEnabled = true))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { HomeScreen(app) } }
+        compose.onNodeWithTag("home.question").assertTextContains(lead)
+        compose.onNodeWithTag("home.reflect").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("home.questionError").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(app.router.paths.value.values.flatten().isEmpty())
+        compose.onNodeWithTag("home.glean").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(app.router.paths.value.values.flatten().any { it == AppRoute.Voice(glean = true) })
+    }
+
+    /** Before Home: the question about the tweets with its way out; while Loore looks, the looking line. */
+    @Test
+    fun theTweetsQuestionComesBeforeHome() {
+        val app = app(base.copy(freePeriod = waiting, prefillOffer = PrefillOffer("ask", "tweets")))
+        compose.setContent { LooreTheme(ThemeChoice.DARK) { StepBeforeHomeScreen(app) } }
         compose.onNodeWithTag("prefill.heading").assertExists()
         compose.onNodeWithText("WHILE YOU WAIT").assertDoesNotExist()
-        compose.onNodeWithTag("prefill.account").assertExists()
         compose.onNodeWithTag("prefill.signOut").assertExists()
-        compose.onNodeWithTag("firstQuestion.question").assertDoesNotExist()
-        app.useForTesting(base.copy(freePeriod = period, prefillOffer = PrefillOffer("checking")))
+        // Account opens over it; Back returns.
+        compose.onNodeWithTag("prefill.account").performScrollTo().performClick()
+        compose.onNodeWithTag("account").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithTag("prefill.heading").assertExists()
+        app.useForTesting(base.copy(freePeriod = waiting, prefillOffer = PrefillOffer("checking")))
         compose.waitForIdle()
         compose.onNodeWithTag("prefill.looking").assertTextContains(PrefillText.LOOKING)
-        app.useForTesting(base.copy(freePeriod = period))
-        compose.waitForIdle()
-        compose.onNodeWithTag("firstQuestion.question").assertTextContains("Q?")
+        // Home comes next, without the empty-account notice over it.
+        assertTrue(app.takeHomeAfterStart())
     }
 
     /**

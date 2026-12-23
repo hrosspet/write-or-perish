@@ -7,9 +7,17 @@ import SwiftUI
 /// Text, Share (flag). The admin-only Read card is gone, as on the web (#474).
 /// With more than one Glean source (NEWS_GLEAN_V1) the Glean card has a row of
 /// small words under its switch that chooses what Glean reads (`HomeSourceRow`).
+///
+/// A person who signed up uninvited and has written nothing yet (Peter,
+/// 2026-12-22; web `useFirstQuestion`): the heading is the first sentence of the
+/// question Loore prepares for them, and Voice and Text, or the Reflect card,
+/// open the thread that holds it (`AppState.openFirstQuestion`).
 struct HomeView: View {
     @Environment(AppState.self) private var app
     @State private var greeting = LooreDateFormat.greeting()
+    /// The first question's thread is being opened: a second tap waits.
+    @State private var openingQuestion = false
+    @State private var questionError: String?
 
     var body: some View {
         let gleans = app.capabilities.gleanEnabled
@@ -21,18 +29,29 @@ struct HomeView: View {
                 // 2026-12-15). Never together with the empty-account dialog
                 // (below): this one needs entries, that one none.
                 PreparedAccountNotice()
+                if let line = Self.afterWait(app.user) {
+                    Text(line)
+                        .font(LooreFont.meta)
+                        .foregroundStyle(LooreColor.textMuted)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(4)
+                        .frame(maxWidth: 520)
+                        .padding(.bottom, 32)
+                        .accessibilityIdentifier("home.afterWait")
+                }
                 Text(greeting)
                     .font(LooreFont.serif(20, .light, relativeTo: .title3))
                     .foregroundStyle(LooreColor.textMuted)
                     .padding(.bottom, 8)
                     .looreFadeIn(delay: 0, offset: 12)
-                Text("What's on your mind?")
+                Text(app.user?.homeQuestion ?? CurrentUser.everydayQuestion)
                     .font(LooreFont.hero)
                     .foregroundStyle(LooreColor.textPrimary)
                     .multilineTextAlignment(.center)
                     .padding(.bottom, gleans ? 28 : 40)
                     .looreFadeIn(delay: 0.2, offset: 12)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("home.question")
 
                 if gleans {
                     purposeCards
@@ -43,6 +62,14 @@ struct HomeView: View {
                         VStack(spacing: 16) { cards }
                     }
                     .frame(maxWidth: 900)
+                }
+                if let questionError {
+                    Text(questionError)
+                        .font(LooreFont.meta)
+                        .foregroundStyle(LooreColor.error)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 24)
+                        .accessibilityIdentifier("home.questionError")
                 }
             }
             .padding(.horizontal, LooreSpacing.gutter)
@@ -57,18 +84,44 @@ struct HomeView: View {
         .modifier(EmptyAccountNotice())
     }
 
+    /// What the wait for the person's tweets left to say (A.202), until they
+    /// have written something.
+    static func afterWait(_ user: CurrentUser?) -> String? {
+        user?.firstQuestionWaits == true ? PrefillText.afterWait(user) : nil
+    }
+
+    /// Voice, Text or the Reflect card: the thread that asks an uninvited person
+    /// their first question while it waits, else `route`. A failure is said here.
+    private func reflect(byVoice: Bool, else route: AppRoute) {
+        guard app.user?.firstQuestionWaits == true else {
+            app.open(route)
+            return
+        }
+        guard !openingQuestion else { return }
+        openingQuestion = true
+        questionError = nil
+        Task {
+            defer { openingQuestion = false }
+            do {
+                try await app.openFirstQuestion(byVoice: byVoice)
+            } catch {
+                questionError = FirstQuestionText.refusal(error)
+            }
+        }
+    }
+
     /// Without Glean: today's mode cards.
     @ViewBuilder private var cards: some View {
         WorkflowCard(title: "Voice", description: "Speak what's present.", delay: 0.4) {
             LooreLogo(size: 42)
         } action: {
-            app.open(.voice(parentId: nil, resumeLLMId: nil))
+            reflect(byVoice: true, else: .voice(parentId: nil, resumeLLMId: nil))
         }
         .accessibilityIdentifier("home.voice")
         WorkflowCard(title: "Text", description: "Type what's on your mind.", delay: 0.52) {
             HomeIcons.text
         } action: {
-            app.open(.textMode())
+            reflect(byVoice: false, else: .textMode())
         }
         .accessibilityIdentifier("home.text")
         if app.capabilities.shareEnabled { shareCard(delay: 0.64) }
@@ -109,7 +162,11 @@ struct HomeView: View {
             PurposeCard(purpose: purpose, delay: 0.3 + Double(index) * 0.12,
                         sources: sources, source: caps.gleanSource,
                         onSourceChange: { key in app.setGleanSource(key) }) { mode in
-                app.open(purpose.route(mode))
+                if purpose == .reflect {
+                    reflect(byVoice: mode == .voice, else: purpose.route(mode))
+                } else {
+                    app.open(purpose.route(mode))
+                }
             }
         }
     }

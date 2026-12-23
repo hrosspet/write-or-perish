@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +63,13 @@ import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.app.feature.listen.Glyphs
+import org.loore.app.feature.thread.GleanSourceArrow
 import org.loore.app.feature.thread.ToolApprovalDialog
+import org.loore.app.feature.write.GleanLine
 import org.loore.core.audio.AudioTimeFormat
 import org.loore.core.audio.ChunkQueue
 import org.loore.core.feature.ProposalParser
+import org.loore.core.model.GleanSourceRow
 import org.loore.core.model.ThreadLength
 import org.loore.core.model.ToolCallMeta
 import org.loore.core.voice.ChapterTitle
@@ -89,6 +94,11 @@ data class VoiceScreenState(
     val canGlean: Boolean,
     val gleanLabel: String,
     val gleanHint: String,
+    /** With more than one, the Glean button has an arrow that opens the list of them. */
+    val gleanSources: List<GleanSourceRow> = emptyList(),
+    val gleanSource: String? = null,
+    /** What is waiting in each source, by key; null until the server has said. */
+    val gleanWaiting: Map<String, String>? = null,
     val player: ChunkQueue.Snapshot,
     /** Where each chapter starts, in seconds of the whole queue. */
     val chapterStarts: List<Double> = emptyList(),
@@ -119,6 +129,7 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
     val player by model.player.state.collectAsState()
     val level by inputLevel.collectAsState()
     val approvals by model.approvals.model.state.collectAsState()
+    val gleanWaiting by model.gleanWaiting.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(model) {
@@ -138,6 +149,9 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         canGlean = turn.canGlean(gleans),
         gleanLabel = model.gleanLabel,
         gleanHint = model.gleanHint(turn),
+        gleanSources = model.gleanSources,
+        gleanSource = model.gleanSource,
+        gleanWaiting = gleanWaiting,
         player = player,
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
@@ -206,15 +220,18 @@ private fun RecordingPhase(state: VoiceScreenState, model: VoiceScreenModel, lev
     val c = Loore.colors
     val turn = state.turn
     val recording = turn.phase == Phase.RECORDING
-    // Under a first question without an invitation, that question (PR 883).
     val user by model.user.collectAsState()
-    Text(
-        VoiceScreenModel.prompt(user?.freePeriod?.question, model.parentId),
-        style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
-        color = c.textMuted,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(bottom = 40.dp).semantics { heading() },
-    )
+    remember(turn, user) { model.prompt(turn) }?.let { prompt ->
+        Text(
+            prompt.text,
+            style = LooreType.serif(19.2f, FontWeight.Light, italic = true),
+            color = c.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = if (prompt.gleanLine == null) 40.dp else 12.dp)
+                .semantics { heading() }.testTag("voice.prompt"),
+        )
+        prompt.gleanLine?.let { GleanLine(it, Modifier.padding(bottom = 40.dp)) }
+    }
     key(recording) {
         EcgView(active = recording && !turn.isPaused, showScanline = recording && !turn.isPaused, dim = !recording)
     }
@@ -539,23 +556,36 @@ private fun GleanButton(state: VoiceScreenState, model: VoiceScreenModel) {
     val c = Loore.colors
     val enabled = state.canGlean && state.online
     val gleaning = state.turn.isGleaning
+    val several = state.gleanSources.size > 1
     Row(
         Modifier
             .padding(top = 22.dp)
             .alpha(if (enabled) 1f else 0.5f)
-            .widthIn(min = 150.dp)
-            .heightIn(min = 44.dp)
+            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(50))
             .background(c.accentSubtle)
-            .border(1.dp, c.accent, RoundedCornerShape(50))
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = state.gleanHint, onClick = model::gleanPressed)
-            .padding(horizontal = 24.dp)
-            .testTag("voice.glean"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .border(1.dp, c.accent, RoundedCornerShape(50)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (gleaning) CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 1.5.dp)
-        Text(if (gleaning) "Gleaning" else state.gleanLabel, style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent)
+        Row(
+            Modifier
+                .widthIn(min = if (several) 106.dp else 150.dp)
+                .heightIn(min = 44.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = state.gleanHint, onClick = model::gleanPressed)
+                .padding(start = 24.dp, end = if (several) 6.dp else 24.dp)
+                .testTag("voice.glean"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (gleaning) CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 1.5.dp)
+            Text(if (gleaning) "Gleaning" else state.gleanLabel, style = LooreType.sans(15.2f, FontWeight.Normal), color = c.accent)
+        }
+        if (several) {
+            GleanSourceArrow(
+                state.gleanSources, state.gleanSource, state.gleanWaiting, enabled,
+                model::refreshGleanWaiting, model::chooseGleanSource, Modifier.width(48.dp).testTag("voice.gleanSource"),
+            )
+        }
     }
 }
 

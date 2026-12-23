@@ -23,8 +23,6 @@ final class AudioCenter {
     /// A refused Voice turn's sentence (#651): its clip, else the device's speech.
     @ObservationIgnored let refusalVoice = RefusalVoice()
     @ObservationIgnored private let refusalClips = ClipSpeaker()
-    /// An uninvited person's first question, as its one file (Peter, 2026-12-11).
-    @ObservationIgnored private let questionClip = ClipSpeaker()
 
     /// The Voice screen is on screen (the mini-player hides there).
     var voiceScreenVisible = false
@@ -40,6 +38,8 @@ final class AudioCenter {
     var appState: AppState? { app }
     /// The writing form's recorder while it runs (interruptions go to it).
     @ObservationIgnored weak var activeDictation: DictationController?
+    /// The system's permission prompts at a record press (tests set their own).
+    @ObservationIgnored var permissions = RecordingPermissions()
     /// The recordings' upload queue (tests set their own).
     @ObservationIgnored var uploader: ChunkUploader = .shared
     @ObservationIgnored private var voiceController: VoiceTurnController?
@@ -182,6 +182,7 @@ final class AudioCenter {
         // Account's Glean switch, read live: Glean off takes the button away.
         controller.userGleans = { [weak self] in self?.app?.capabilities.gleanEnabled ?? false }
         controller.onGleaningReady = { [weak self] id in self?.openGleaning(id) }
+        controller.onEntrySaved = { [weak self] in self?.app?.markHasOwnEntries() }
         controller.appIsActive = { UIApplication.shared.applicationState == .active }
         controller.onApprovalsListed = { [weak self] node, items in
             guard let model = self?.makeVoiceApprovals() else { return }
@@ -487,6 +488,45 @@ final class AudioCenter {
     }
 }
 
+// MARK: The Voice screen's record presses
+
+/// What the system asks at a record press.
+@MainActor
+struct RecordingPermissions {
+    var microphone: () -> AVAudioApplication.recordPermission = { AudioSessionController.recordPermission }
+    var requestMicrophone: () async -> Bool = { await AudioSessionController.requestRecordPermission() }
+    /// Asked once, before recording starts (`LocalNotifier`).
+    var requestNotifications: () async -> Void = { await LocalNotifier.requestAuthorizationIfNeeded() }
+}
+
+extension AudioCenter {
+    /// Record, and Continue over a reply: the microphone first, then the turn.
+    /// Continue asks too, since Loore may have spoken before the person ever
+    /// recorded (the first question, `/voice?resume=`). Refused, nothing starts
+    /// and a reply plays on.
+    func startTurnFromScreen(_ voice: VoiceTurnController) async {
+        if !usesDebugAudioFile {
+            guard await ensureMicrophone() else { return }
+            await permissions.requestNotifications()
+        }
+        if voice.phase == .playback { voice.continueConversation() } else { voice.start() }
+    }
+
+    /// Asks for the microphone when it was not asked yet; refused, says where to
+    /// turn it on.
+    func ensureMicrophone() async -> Bool {
+        switch permissions.microphone() {
+        case .granted: return true
+        case .undetermined:
+            if await permissions.requestMicrophone() { return true }
+        default: break
+        }
+        app?.toasts.show("Microphone access is off for Loore. Turn it on in Settings → Loore → Microphone, then try again.",
+                         duration: 8)
+        return false
+    }
+}
+
 // MARK: Live Activity buttons
 
 extension AudioCenter {
@@ -692,21 +732,6 @@ extension AudioCenter: VoiceAudio {
               !data.isEmpty else { return nil }
         return data
     }
-
-    /// Plays the question an uninvited person's first reflection opens with
-    /// (`GET /api/free-period/question.mp3`, one file made once for everyone);
-    /// false when it could not be fetched or played. Never asks for speech.
-    func playFirstQuestion() async -> Bool {
-        guard let api = app?.api else { return false }
-        var request = APIRequest(.get, APIPath.freePeriodQuestionAudio)
-        request.timeout = 20
-        guard let (data, http) = try? await api.data(for: request), http.statusCode == 200,
-              !data.isEmpty else { return false }
-        session.activateForPlayback()
-        return await questionClip.play(data)
-    }
-
-    func stopFirstQuestion() { questionClip.stop() }
 
     func playInterruptionAlert() { sounds.playInterruptionAlert() }
     func playLongRecordingWarning() { sounds.playLongRecordingWarning() }

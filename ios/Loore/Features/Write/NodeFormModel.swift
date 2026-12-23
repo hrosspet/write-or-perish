@@ -714,6 +714,7 @@ final class NodeFormModel {
         do {
             if let result = try await send(regenerateTts: regenerateTts, applyToReplies: applyToReplies) {
                 loading = false
+                if !config.isEdit { app.markHasOwnEntries() }
                 onSuccess(result)
             }
         } catch {
@@ -1001,6 +1002,7 @@ final class NodeFormModel {
             // An uploaded entry's reply (#342): the entry opens waiting for it,
             // as a typed or recorded one; or the server says why it was skipped.
             for warning in status.warnings { app.toasts.show(warning, duration: 10) }
+            app.markHasOwnEntries()
             onSuccess(NodeFormResult(id: status.nodeId ?? nodeId, awaitLLM: status.llmNodeId, tipId: status.tipId,
                                      privacy: privacy))
         } else if case .finished(let status) = outcome {

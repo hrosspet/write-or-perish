@@ -16,11 +16,12 @@ import org.loore.core.state.AppState
  * iPhone's `FreePeriodView` and `FreePeriodScreenModel`). Opening the app
  * shows the dialog at once; "Not now" leaves the plain screen: where the
  * first reflection continues (or that it is complete), "Open your letter"
- * (in the browser), the way back to the dialog, and what every account can
+ * (in the browser), a button that starts the period at once (Peter,
+ * 2026-12-22: "Only one click should be needed"), and what every account can
  * always do. The app names no price, whatever the server's `price` says.
  * A person who signed up without an invitation meets the same dialog right
  * after the terms, in words without a letter ([uninvited]); once the period
- * runs, the question Loore prepares for them ([FirstQuestionModel]).
+ * runs, Home, which asks them their first question ([FirstQuestionModel]).
  */
 class FreePeriodStartModel(private val app: AppState) {
     data class State(
@@ -67,8 +68,6 @@ class FreePeriodStartModel(private val app: AppState) {
     val letterUrl: String?
         get() = letterUrl(app.user.value?.freePeriod?.letterPath ?: _state.value.serverLetterPath, app.environment)
 
-    fun showDialog() = _state.update { it.copy(dialogShown = true) }
-
     /** "Not now", or a tap beside the dialog: the dialog closes, the screen stays. */
     fun notNow() = _state.update { it.copy(dialogShown = false) }
 
@@ -82,13 +81,19 @@ class FreePeriodStartModel(private val app: AppState) {
         _state.update { it.copy(reflectionComplete = info.reflectionComplete, serverLetterPath = info.letterPath) }
     }
 
-    /** "Start the N days": started, the user read again opens the app and the dialog closes with it. */
+    /**
+     * "Start the N days", in the dialog or on the screen: started, the user
+     * read again opens the app and the dialog closes with it. Still not
+     * started: the user could not be read, and a second press reads them.
+     */
     suspend fun start() {
         if (_state.value.starting) return
         _state.update { it.copy(starting = true, error = null) }
         try {
             app.startFreePeriod()
-            if (app.user.value?.freePeriodNotStarted != true) _state.update { it.copy(dialogShown = false) }
+            _state.update {
+                if (app.user.value?.freePeriodNotStarted == true) it.copy(error = FreePeriodText.START_FAILED) else it.copy(dialogShown = false)
+            }
         } catch (e: ApiError) {
             _state.update { it.copy(error = FreePeriodText.START_FAILED) }
         } finally {

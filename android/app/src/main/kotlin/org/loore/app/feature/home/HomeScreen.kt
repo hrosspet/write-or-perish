@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.loore.app.designsystem.ChoiceButton
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreDialog
@@ -41,9 +42,11 @@ import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreSpacing
 import org.loore.app.designsystem.LooreType
 import org.loore.core.feature.EmptyAccountNotice
+import org.loore.core.feature.FirstQuestionModel
 import org.loore.core.feature.HomePurpose
 import org.loore.core.feature.PrefillText
 import org.loore.core.feature.PreparedAccountNotice
+import org.loore.core.model.CurrentUser
 import org.loore.core.model.PreparedNotice
 import org.loore.core.nav.AppRoute
 import org.loore.core.state.AppState
@@ -53,13 +56,22 @@ import org.loore.core.text.LooreDateFormat
  * Home (port of `HomeView.swift`, the web's `HomePage`): the greeting, "What's
  * on your mind?", and the cards. With Glean: Reflect and Glean, each with a
  * Voice / Text switch remembered per card, then Share; without: Voice, Text,
- * Share. Voice mode is not built on Android yet: it opens the placeholder.
+ * Share.
+ *
+ * A person who signed up without an invitation and has written nothing yet:
+ * the heading is their first question's first sentence, and Voice and Text, or
+ * the Reflect card, open the thread that holds it ([FirstQuestionModel]).
  */
 @Composable
 fun HomeScreen(app: AppState) {
     val c = Loore.colors
     val caps = app.capabilities
     val greeting = remember { LooreDateFormat.greeting() }
+    val user by app.user.collectAsState()
+    val question = remember { FirstQuestionModel(app) }
+    val asked by question.state.collectAsState()
+    val session = org.loore.app.state.rememberSessionScope()
+    val reflect: (Boolean, AppRoute) -> Unit = { byVoice, route -> session.launch { question.reflect(byVoice, route) } }
     Box(Modifier.fillMaxSize().background(c.bgDeep), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 900.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -73,19 +85,32 @@ fun HomeScreen(app: AppState) {
             // 2026-12-15). Never together with the empty-account dialog
             // (below): this one needs entries, that one none.
             PreparedAccountNoticeCard(app)
+            FirstQuestionModel.afterWait(user)?.let { line ->
+                Text(
+                    line, style = LooreType.meta, color = c.textMuted, textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 520.dp).padding(bottom = 16.dp).testTag("home.afterWait"),
+                )
+            }
             Text(greeting, style = LooreType.serif(20f), color = c.textMuted)
             Text(
-                HomePurpose.HEADING, style = LooreType.hero, color = c.textPrimary, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = if (caps.gleanEnabled) 12.dp else 24.dp).semantics { heading() },
+                user?.homeQuestion ?: CurrentUser.EVERYDAY_QUESTION, style = LooreType.hero, color = c.textPrimary, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = if (caps.gleanEnabled) 12.dp else 24.dp).semantics { heading() }
+                    .testTag("home.question"),
             )
             if (caps.gleanEnabled) {
-                PurposeCard(app, HomePurpose.REFLECT)
-                PurposeCard(app, HomePurpose.GLEAN)
+                PurposeCard(app, HomePurpose.REFLECT) { mode -> reflect(mode == HomePurpose.Mode.VOICE, HomePurpose.REFLECT.route(mode)) }
+                PurposeCard(app, HomePurpose.GLEAN) { mode -> app.open(HomePurpose.GLEAN.route(mode)) }
             } else {
-                WorkflowCard("Voice", "Speak what's present.", "home.voice") { app.open(AppRoute.Voice()) }
-                WorkflowCard("Text", "Type what's on your mind.", "home.text") { app.open(AppRoute.TextMode()) }
+                WorkflowCard("Voice", "Speak what's present.", "home.voice") { reflect(true, AppRoute.Voice()) }
+                WorkflowCard("Text", "Type what's on your mind.", "home.text") { reflect(false, AppRoute.TextMode()) }
             }
             if (caps.shareEnabled) WorkflowCard("Share", "Give something outward.", "home.share") { app.open(AppRoute.Share) }
+            asked.error?.let {
+                Text(
+                    it, style = LooreType.meta, color = c.error, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp).testTag("home.questionError"),
+                )
+            }
         }
         // A new account with no entries at all, once (A.202): a dialog over
         // Home, after any other modal of the app.
@@ -107,7 +132,7 @@ fun HomeScreen(app: AppState) {
 @Composable
 private fun EmptyAccountNoticeDialog(app: AppState) {
     val c = Loore.colors
-    // Decided when Home first shows: the server stops saying so once it is shown.
+    // Decided when Home first shows (after the start, at the next visit): the server stops saying so once it is shown.
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         if (open == null) {
@@ -215,11 +240,11 @@ private fun WorkflowCard(title: String, description: String, tag: String, onClic
 
 /** A card by purpose: a tap opens the mode its switch remembers. */
 @Composable
-private fun PurposeCard(app: AppState, purpose: HomePurpose) {
+private fun PurposeCard(app: AppState, purpose: HomePurpose, onOpen: (HomePurpose.Mode) -> Unit) {
     val c = Loore.colors
     var mode by remember { mutableStateOf(purpose.mode(app.prefs)) }
     val tag = "home.${purpose.name.lowercase()}"
-    Column(cardModifier(tag, purpose.openLabel(mode)) { app.open(purpose.route(mode)) }, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(cardModifier(tag, purpose.openLabel(mode)) { onOpen(mode) }, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(purpose.title, style = LooreType.cardTitle, color = c.textPrimary)
         Spacer(Modifier.height(6.dp))
         Text(purpose.description, style = LooreType.sans(14.4f), color = c.textMuted, textAlign = TextAlign.Center)

@@ -187,25 +187,6 @@ class LiveVoiceBackend(
             }
         }
 
-    /**
-     * The question a first reflection without an invitation opens with (PR 883,
-     * `GET /api/free-period/question.mp3`, one file made once for everyone), or
-     * null: offline, not there (404), or slower than 20 s. Never asks for speech.
-     */
-    suspend fun firstQuestionClip(): ByteArray? =
-        withTimeoutOrNull(FIRST_QUESTION_WAIT_MS) {
-            val client = api()
-            val request = ApiRequest("GET", ApiPath.FREE_PERIOD_QUESTION_AUDIO, accept = "audio/mpeg")
-            try {
-                client.clientFor(request).newCall(client.buildRequest(request)).await().use { response ->
-                    if (response.code != 200) return@use null
-                    withContext(Dispatchers.IO) { response.body.bytes() }.takeIf { it.isNotEmpty() }
-                }
-            } catch (e: IOException) {
-                null
-            }
-        }
-
     /** `POST …/release` for a recording this phone left mid-way (#753), with its device key. */
     fun streamingRelease(sessionId: String): ApiRequest =
         ApiRequest.json("POST", ApiPath.streamingRelease(sessionId), buildJsonObject { put("device_key", deviceKey()) })
@@ -224,9 +205,6 @@ class LiveVoiceBackend(
     companion object {
         /** `finalize` waits up to two minutes (the server assembles the session). */
         const val FINALIZE_TIMEOUT_SECONDS = 120L
-
-        /** The first question's audio waits at most this long (the iPhone's request timeout, 20 s). */
-        const val FIRST_QUESTION_WAIT_MS = 20_000L
 
         /**
          * A release waits at most this long (`AudioCenter.releaseTimeout`): a
