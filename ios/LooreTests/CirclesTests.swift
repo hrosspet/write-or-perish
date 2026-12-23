@@ -194,6 +194,24 @@ final class CirclesModelTests: XCTestCase {
         XCTAssertNil(try decode(NodeAudienceAnswer.self, #"{"audience":null,"written_with":null}"#).writtenWith)
     }
 
+    /// Home's line about a thread of two, and its switch.
+    func testTheLineOnHomeDecodes() throws {
+        let some = try decode(LineOnHomeAnswer.self, #"{"line":{"entry_id":50,"node_id":77,"username":"matis"}}"#)
+        XCTAssertEqual(some.line, LineOnHomeAnswer.Line(entryId: 50, nodeId: 77, username: "matis"))
+        XCTAssertNil(try decode(LineOnHomeAnswer.self, #"{"line":null}"#).line)
+        XCTAssertNil(try decode(LineOnHomeAnswer.self, #"{"line":{"entry_id":50}}"#).line)
+        XCTAssertEqual(try decode(ThreadTellsAnswer.self, #"{"tells":false}"#).tells, false)
+
+        // `tells` is there in a thread of two only: absent or null elsewhere.
+        XCTAssertEqual(try decode(NodeAudience.self, #"{"entry_id":50,"by_loore":true,"other":"matis","tells":true}"#).tells, true)
+        XCTAssertEqual(try decode(NodeAudience.self, #"{"entry_id":50,"by_loore":true,"other":"matis","tells":false}"#).tells, false)
+        XCTAssertNil(try decode(NodeAudience.self, #"{"entry_id":4,"author":"anna","tells":null}"#).tells)
+        XCTAssertNil(try decode(NodeAudience.self, #"{"entry_id":4,"author":"anna"}"#).tells)
+
+        XCTAssertEqual(APIPath.canonical(APIPath.circlesLineOnHome), "/api/circles/line-on-home")
+        XCTAssertEqual(APIPath.canonical(APIPath.circlesTells(50)), "/api/circles/threads/50/tells")
+    }
+
     func testSharedWithYouStandsUnderTheOtherPersonOrLoore() throws {
         let page = try decode(SharedWithMe.self, """
         {"people":[{"username":"anna","entries":[{"id":5,"title":"@anna and @ben","by_loore":true}]},
@@ -344,6 +362,30 @@ final class CirclesWordingTests: XCTestCase {
         let hers = CircleLeavePlan(author: "anna", closes: 2)
         XCTAssertEqual(CirclesWording.leaveThreadBody(hers), CirclesWording.leaveThreadBody(author: "anna", closes: 2))
         XCTAssertEqual(CirclesWording.leaveThreadNote(hers), CirclesWording.leaveNote(author: "anna"))
+    }
+
+    /// The line on Home and its switch: the web's sentences, word for word.
+    func testTheLineOnHomeAndItsSwitch() {
+        XCTAssertEqual(CirclesWording.wroteToYou("matis"), "@matis wrote to you.")
+        XCTAssertEqual(CirclesWording.openLabel, "Open")
+        XCTAssertEqual(CirclesWording.tellsText(other: "matis", on: true), "Home has a line when @matis writes.")
+        XCTAssertEqual(CirclesWording.tellsText(other: "matis", on: false), "Home has no line when @matis writes.")
+        XCTAssertEqual(CirclesWording.tellsButton(on: true), "Turn it off")
+        XCTAssertEqual(CirclesWording.tellsButton(on: false), "Turn it on")
+        XCTAssertEqual(CirclesWording.tellsFailed, "That did not work. Try again.")
+
+        func audience(byLoore: Bool = true, other: String? = "matis", readers: [String] = ["matis", "me"],
+                      tells: Bool? = true) -> NodeAudience {
+            NodeAudience(entryId: 50, author: byLoore ? "" : "anna", isAuthor: false, readers: readers,
+                         byLoore: byLoore, other: other, tells: tells)
+        }
+        XCTAssertTrue(CirclesWording.hasTellsSwitch(audience()))
+        XCTAssertTrue(CirclesWording.hasTellsSwitch(audience(tells: false)))
+        // An ordinary shared entry, an older server, a thread one of the two has left, a deleted account.
+        XCTAssertFalse(CirclesWording.hasTellsSwitch(audience(byLoore: false)))
+        XCTAssertFalse(CirclesWording.hasTellsSwitch(audience(tells: nil)))
+        XCTAssertFalse(CirclesWording.hasTellsSwitch(audience(readers: ["me"])))
+        XCTAssertFalse(CirclesWording.hasTellsSwitch(audience(other: nil)))
     }
 
     func testTheReadersListMarksTheAuthorAndTheViewer() {
@@ -632,6 +674,30 @@ final class CirclesFormTests: StubbedAppTestCase {
         await model.confirmLeave()
         XCTAssertEqual(body(of: "POST /api/circles/leave")?["entry_id"] as? Int, 31)
         XCTAssertNil(model.leavePlan)
+    }
+
+    /// The switch for the line on Home: the server's answer is what the banner
+    /// shows; without one it stays as it was.
+    func testTheLineOnHomeIsTurnedOffAndOnInTheBanner() async {
+        let opened = sharedParent
+            .replacingOccurrences(of: #""author": "anna""#, with: #""author": null, "by_loore": true, "other": "ben", "tells": true"#)
+            .replacingOccurrences(of: #""readers": ["ben", "chidi", "seowriter"]"#, with: #""readers": ["ben", "seowriter"]"#)
+        let model = await thread(opened)
+        XCTAssertEqual(model.audience.map(CirclesWording.hasTellsSwitch), true)
+        StubURLProtocol.install { [self] request in
+            path(request) == "/api/circles/threads/31/tells" ? .json(200, #"{"tells":false}"#) : .json(200, "{}")
+        }
+        let off = await model.setTells(false)
+        XCTAssertTrue(off)
+        XCTAssertEqual(calls, ["PUT /api/circles/threads/31/tells"])
+        XCTAssertEqual(body(of: "PUT /api/circles/threads/31/tells")?["on"] as? Bool, false)
+        XCTAssertEqual(model.audience?.tells, false)
+
+        StubURLProtocol.install { _ in .json(404, #"{"error":"Not found"}"#) }
+        let on = await model.setTells(true)
+        XCTAssertFalse(on)
+        XCTAssertEqual(body(of: "PUT /api/circles/threads/31/tells")?["on"] as? Bool, true)
+        XCTAssertEqual(model.audience?.tells, false)
     }
 
     func testNothingToLeaveOpensNoDialog() async {
@@ -1667,6 +1733,8 @@ final class CirclesRenderingTests: StubbedAppTestCase {
             switch request.url?.path(percentEncoded: true) ?? "" {
             case "/api/circles": return .json(200, circles)
             case "/api/circles/audience-preview": return .json(200, #"{"readers":["anna","ben"]}"#)
+            case "/api/circles/line-on-home":
+                return .json(200, #"{"line":{"entry_id":50,"node_id":77,"username":"matis"}}"#)
             case "/api/circles/shared-with-me": return .json(200, """
                 {"people":[{"username":"anna","entries":[
                    {"id":5,"title":"@anna and @seowriter","preview":"What @anna read","created_at":"2025-10-28T09:00:00Z","by_loore":true},
@@ -1727,5 +1795,27 @@ final class CirclesRenderingTests: StubbedAppTestCase {
         .padding(20)
         .loorePageBackground()))
         try draw("circles-shared-with-you", AnyView(NavigationStack { SharedWithYouView() }))
+    }
+
+    func testTheLineOnHomeAndItsSwitch() throws {
+        let home = AnyView(NavigationStack { HomeView() }.environment(\.scenePhase, .active))
+        try draw("circles-home", home)
+        try draw("circles-home-ax3", home, typeSize: .accessibility3)
+        func banner(tells: Bool) -> SharedEntryBanner {
+            SharedEntryBanner(audience: NodeAudience(entryId: 50, author: "", isAuthor: false,
+                                                     readers: ["matis", "seowriter"], readsOnlyThread: true,
+                                                     byLoore: true, other: "matis", tells: tells),
+                              onLeave: {}, onTells: { _ in true })
+        }
+        let banners = AnyView(ScrollView {
+            VStack(spacing: 16) {
+                banner(tells: true)
+                banner(tells: false)
+            }
+            .padding(24)
+        }
+        .loorePageBackground())
+        try draw("circles-tells", banners)
+        try draw("circles-tells-ax3", banners, typeSize: .accessibility3)
     }
 }

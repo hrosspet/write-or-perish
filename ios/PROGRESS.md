@@ -1251,6 +1251,12 @@ privacy select is greyed out (`SelectField.unavailable`), as on the web.
   the entry stands under the other person ("Loore" once that account is gone) with "Opened by Loore, <date>",
   and "Stop showing …" only beside an entry of the person's own. The entry's footer says "Loore" and links to
   nobody's page (`NodeFooterText.linksToAuthor`).
+- **The line on Home (2026-12-23)**: "@matis wrote to you." and "Open" above the greeting
+  (`HomeThreadLine`, `home.threadLine.text` / `.open`) when the other person wrote in a thread Loore opened,
+  until that thread was opened. `GET /circles/line-on-home`, asked while `circles_enabled` when Home comes on
+  the screen and when the app comes back; an error changes nothing. The server marks the thread as opened when
+  the node is fetched. The banner has the switch (`ThreadTellsSwitch`, `thread.tells`) while both read the
+  thread: `audience.tells`, `PUT /circles/threads/<id>/tells`. Tests: `HomeThreadLineTests`, `CirclesTests`.
 
 ## Long threads: a notice, then no AI reply (#648, Peter 2026-11-12)
 

@@ -246,10 +246,12 @@ struct CircleReadersButton: View {
 }
 
 /// The banner over a shared entry, for a reader. `onLeave`: the quiet "Leave"
-/// under the sentence (Peter, 2026-11-23); nil shows none.
+/// under the sentence (Peter, 2026-11-23); nil shows none. `onTells`: the
+/// switch of a thread of two (`ThreadTellsSwitch`).
 struct SharedEntryBanner: View {
     let audience: NodeAudience
     var onLeave: (() -> Void)?
+    var onTells: ((Bool) async -> Bool)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -261,6 +263,9 @@ struct SharedEntryBanner: View {
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("thread.sharedBannerText")
+                if let onTells, CirclesWording.hasTellsSwitch(audience) {
+                    ThreadTellsSwitch(other: audience.other ?? "", on: audience.tells ?? false, onChange: onTells)
+                }
                 if let onLeave {
                     Button(action: onLeave) {
                         Text(CirclesWording.leaveLabel)
@@ -283,5 +288,54 @@ struct SharedEntryBanner: View {
         .overlay(RoundedRectangle(cornerRadius: LooreRadius.small).strokeBorder(LooreColor.borderHover))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread.sharedBanner")
+    }
+}
+
+/// In the banner of a thread of two: whether Home has a line for the viewer
+/// when the other person writes there (web `ThreadTellsSwitch`). Theirs alone;
+/// the other person is not told. `onChange` answers whether it worked.
+struct ThreadTellsSwitch: View {
+    let other: String
+    let on: Bool
+    let onChange: (Bool) async -> Bool
+    @State private var busy = false
+    @State var failed = false
+
+    var body: some View {
+        FlowLayout(spacing: 6, lineSpacing: 0) {
+            Text(CirclesWording.tellsText(other: other, on: on))
+                .font(LooreFont.sans(12.8, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("thread.tellsText")
+            Button(action: change) {
+                Text(CirclesWording.tellsButton(on: on))
+                    .font(LooreFont.sans(12.8, .light))
+                    .foregroundStyle(LooreColor.accent)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityIdentifier("thread.tells")
+            if failed {
+                Text(CirclesWording.tellsFailed)
+                    .font(LooreFont.sans(12.8, .light))
+                    .foregroundStyle(LooreColor.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("thread.tellsFailed")
+            }
+        }
+    }
+
+    private func change() {
+        guard !busy else { return }
+        busy = true
+        failed = false
+        Task {
+            failed = !(await onChange(!on))
+            busy = false
+            if failed { AccessibilityNotification.Announcement(CirclesWording.tellsFailed).post() }
+        }
     }
 }

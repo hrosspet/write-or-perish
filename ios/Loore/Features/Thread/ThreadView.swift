@@ -73,7 +73,7 @@ private struct ThreadContent: View {
                         if model.isForeignShared, let audience = model.audience {
                             SharedEntryBanner(audience: audience, onLeave: {
                                 Task { await model.beginLeave() }
-                            })
+                            }, onTells: { on in await model.setTells(on) })
                             .padding(.bottom, 14)
                         }
                         header(node)

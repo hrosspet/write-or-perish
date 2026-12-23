@@ -202,6 +202,10 @@ enum APIPath {
     /// The preview says what leaving would close and changes nothing.
     static let circlesLeavePreview = "/api/circles/leave/preview"
     static let circlesLeave = "/api/circles/leave"
+    /// Whether somebody wrote in a thread of two since the user opened it.
+    static let circlesLineOnHome = "/api/circles/line-on-home"
+    /// `{"on"}`: whether Home says so for this thread.
+    static func circlesTells(_ entryId: Int) -> String { "/api/circles/threads/\(entryId)/tells" }
     static let commonsFeed = "/api/commons/feed"
     static func commonsPermalink(username: String, slug: String) -> String {
         "/api/commons/permalink/\(escape(username))/\(escape(slug))"

@@ -143,9 +143,12 @@ struct NodeAudience: Decodable, Hashable, Sendable {
     /// (nil once that account is deleted).
     var byLoore: Bool
     var other: String?
+    /// In such a thread: whether Home has a line for the viewer when the
+    /// other person writes there. nil everywhere else.
+    var tells: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case author, readers, usernames, other
+        case author, readers, usernames, other, tells
         case readsOnlyThread = "reads_only_thread"
         case byLoore = "by_loore"
         case aiReads = "ai_reads"
@@ -161,10 +164,11 @@ struct NodeAudience: Decodable, Hashable, Sendable {
     init(entryId: Int, author: String, isAuthor: Bool, readers: [String], isEntry: Bool = true,
          entryAIUsage: AIUsage = .chat, circleIds: [Int]? = nil, usernames: [String]? = nil,
          aiReads: [String] = [], aiReadsKey: String = "", aiReadsOlderDefault: Bool = false,
-         readsOnlyThread: Bool = false, byLoore: Bool = false, other: String? = nil) {
+         readsOnlyThread: Bool = false, byLoore: Bool = false, other: String? = nil, tells: Bool? = nil) {
         self.readsOnlyThread = readsOnlyThread
         self.byLoore = byLoore
         self.other = other
+        self.tells = tells
         self.entryId = entryId
         self.author = author
         self.isAuthor = isAuthor
@@ -194,7 +198,38 @@ struct NodeAudience: Decodable, Hashable, Sendable {
         readsOnlyThread = c.tolerant(.readsOnlyThread, default: false)
         byLoore = c.tolerant(.byLoore, default: false)
         other = c.tolerant(.other)
+        tells = c.tolerant(.tells)
     }
+}
+
+/// `GET /api/circles/line-on-home`: the newest entry the other person wrote in
+/// a thread of two since the user last opened it, or null. No count.
+struct LineOnHomeAnswer: Decodable, Sendable {
+    struct Line: Decodable, Equatable, Sendable {
+        var entryId: Int
+        var nodeId: Int
+        var username: String
+
+        enum CodingKeys: String, CodingKey {
+            case username
+            case entryId = "entry_id"
+            case nodeId = "node_id"
+        }
+    }
+
+    var line: Line?
+
+    enum CodingKeys: String, CodingKey { case line }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        line = c.tolerant(.line)
+    }
+}
+
+/// `PUT /api/circles/threads/<entry_id>/tells`.
+struct ThreadTellsAnswer: Decodable, Sendable {
+    var tells: Bool
 }
 
 /// `thread_ai_reads` of a node (Circles): the viewer's own Only-me node in a
