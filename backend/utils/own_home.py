@@ -13,21 +13,17 @@ What this module holds true:
   and nothing else of the person's (``messages``): no entry, no intention,
   no profile, no name, nothing of what they typed on the page
   (OwnHome.memory). So nothing marked AI usage None can be in it.
-* A page is code only, so an entry that is deleted or set to None later
-  leaves nothing behind in it. The one way a person's sentence could get
-  in is the wish; ``own_words_in`` compares such a page with everything
-  they have in writing, and it is not offered when it holds a piece of it
-  or when that can't be found out.
+* A page holds what the person asked for in the wish and nothing else of
+  theirs: what it shows is read when it opens, so an entry that is
+  deleted or set to None later is gone from it too.
 * A page may read only what its first line names, and only what the person
   agreed to (``OwnHome.agreed_reads``).
 * A question a page asks stands in its code word for word
   (``question_stands_in``): a page can't pass the person's writing to a
   model by putting it into a question.
 """
-import html
 import pathlib
 import re
-import unicodedata
 
 from backend.extensions import db
 from backend.models import OwnHome, OwnHomeProposal, UserArtifact
@@ -45,20 +41,12 @@ MAX_WISH_CHARS = 6_000
 MAX_SAYS_CHARS = 1_500
 MAX_MEMORY_CHARS = 8_000
 MAX_QUESTION_CHARS = 300
-# How many words in a row make a piece of the person's writing: five
-# happen by chance ("what did you hear today"), six rarely do.
-OWN_WORDS_IN_A_ROW = 6
-# The same for writing without spaces between words (Chinese, Japanese,
-# Thai): this many characters in a row.
-OWN_SIGNS_IN_A_ROW = 15
-# Entries read at a time while a page is compared with them.
-OWN_WORDS_CHUNK = 200
 # A writing job that has not finished by then was lost (a restart).
 WRITING_LOST_AFTER_SECONDS = 15 * 60
 
 # Why a proposal has no page. The clients hold the sentences.
-FAILURES = ("not_written", "own_words", "not_checked", "too_long",
-            "provider", "interrupted", "usage")
+FAILURES = ("not_written", "too_long", "provider", "interrupted",
+            "usage")
 
 PROMPT_PATH = (pathlib.Path(__file__).resolve().parents[1]
                / "prompts" / "own_home.txt")
@@ -100,12 +88,11 @@ _PAGE = re.compile(
 
 class PageRefused(Exception):
     """The page is not one Loore can run. ``code``: one of FAILURES;
-    ``hint``: what the model is told (never anything of the person's);
-    ``detail``: what the person is told besides the code's sentence."""
+    ``hint``: what the model is told."""
 
-    def __init__(self, code, hint=None, detail=None):
+    def __init__(self, code, hint=None):
         super().__init__(code)
-        self.code, self.hint, self.detail = code, hint, detail
+        self.code, self.hint = code, hint
 
 
 def parse_page(code):
@@ -125,6 +112,10 @@ def parse_page(code):
         raise PageRefused("not_written", hint=(
             "The style and the script must not contain <script, </script, "
             "<style, </style or <!-- anywhere, also not in a text."))
+    if re.search(r"source\s*(?:mapping)?\s*url\s*=", css + js, re.I):
+        # The browser's developer tools would ask for that address.
+        raise PageRefused("not_written", hint=(
+            "The page must not contain sourceURL or sourceMappingURL."))
     reads = names.split()
     unknown = [n for n in reads if n not in READS]
     if unknown:
@@ -225,7 +216,8 @@ def messages(wish, base_code=None, repair_of=None):
     if repair_of:
         parts.append(
             "This page did not run on the person's Home: "
-            f"{repair_sentence(repair_of)} Find the mistake and repair it; "
+            f"{repair_sentence(repair_of, base_code)} Find the mistake and "
+            "repair it; "
             "change nothing else. In <say>, tell them in one sentence that "
             "it is repaired and what was wrong, in words that someone who "
             "doesn't write programs understands.\n\nThe wish it was "
@@ -262,11 +254,17 @@ def valid_repair(value):
     return isinstance(value, str) and bool(_REPAIR.match(value))
 
 
-def repair_sentence(value):
-    """What went wrong, for the model: the kind and the line of the
-    script. Never an error's text: it can quote the person's writing."""
+def repair_sentence(value, code):
+    """What went wrong, for the model: the kind, and the line of the
+    script as it stands in the code. Never an error's text: it can quote
+    the person's writing."""
     kind, line = _REPAIR.match(value).groups()
-    where = f" at line {line} of the script" if line else ""
+    where = ""
+    if line:
+        lines = parse_page(code)["js"].split("\n")
+        text = lines[int(line) - 1].strip() if int(line) <= len(lines) else ""
+        where = f" at line {line} of the script" + (
+            f" (`{text[:200]}`)" if text else "")
     return {
         "error": f"it stopped with an error{where}.",
         "hang": "its script ran without end and was stopped.",
@@ -278,14 +276,8 @@ def repair_sentence(value):
     }[kind]
 
 
-# ── The person's own words ──────────────────────────────────────────────
+# ── A page's own texts ──────────────────────────────────────────────────
 
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
-_JOINED = re.compile(r"""(['"`])\s*\+\s*(['"`])""")
-_TAG = re.compile(r"</?[a-zA-Z][^<>]{0,300}>")
-_UNSPACED = re.compile(
-    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff"
-    r"\U00020000-\U0003ffff]")
 _ESCAPED = re.compile(r"\\(?:u\{?([0-9a-fA-F]{4,6})\}?|x([0-9a-fA-F]{2})|"
                       r"([nrt])|(.))", re.S)
 
@@ -302,93 +294,6 @@ def _plain(js):
                 return " "
         return " " if m.group(3) else m.group(4)
     return _ESCAPED.sub(letter, js)
-
-
-def _code_runs(code):
-    """The runs of the texts in a page's code: as they stand, with texts
-    put together from parts joined, and without the tags between words."""
-    joined = _plain(_JOINED.sub("", code or ""))
-    return (_runs(_plain(code or "")) | _runs(joined)
-            | _runs(_TAG.sub(" ", joined)))
-
-
-def _letters(text):
-    """*text* as its bare letters: HTML's names for characters resolved,
-    typographic forms and accents made one, invisible characters gone."""
-    text = unicodedata.normalize("NFKC", html.unescape(text or ""))
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    # An apostrophe joins: "that's" is one word however it is typed.
-    return re.sub(r"(?<=\w)['\u2019\u02bc](?=\w)", "", text).casefold()
-
-
-def _runs(text):
-    """Every six words in a row of *text*, and every fifteen characters
-    in a row of writing that has no spaces."""
-    text = _letters(text)
-    words = _WORD.findall(text)
-    n, m = OWN_WORDS_IN_A_ROW, OWN_SIGNS_IN_A_ROW
-    signs = "".join(_UNSPACED.findall(text))
-    return ({tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
-            | {signs[i:i + m] for i in range(len(signs) - m + 1)})
-
-
-def _own_texts(user_id):
-    """(where, date, text) of everything the person has in writing here:
-    intentions, to-do list, profile, artifacts, then every entry and
-    reply, the newest first, whatever its AI usage and wherever it came
-    from. Compared here, on the server; it goes nowhere else."""
-    from backend.models import Node, UserProfile, UserTodo
-    from backend.utils.encryption import prefetch_deks
-    for kind, row in UserArtifact.latest_per_kind(user_id).items():
-        yield ("intentions" if kind == "intentions" else "artifact", None,
-               row.get_content() or "")
-    for model, where in ((UserTodo, "todo"), (UserProfile, "profile")):
-        row = model.query.filter_by(user_id=user_id).order_by(
-            model.created_at.desc(), model.id.desc()).first()
-        if row is not None:
-            yield where, None, row.get_content() or ""
-    below = None
-    while True:
-        # Not a session's prompt. A question that a page asked stands in
-        # its session as Loore's message and is the page's, not theirs.
-        rows = Node.query.filter(
-            db.or_(Node.user_id == user_id, Node.human_owner_id == user_id),
-            Node.deleted_at.is_(None), Node.prompt_key.is_(None),
-            Node.content.isnot(None))
-        if below is not None:
-            rows = rows.filter(Node.id < below)
-        rows = rows.order_by(Node.id.desc()).limit(OWN_WORDS_CHUNK).all()
-        if not rows:
-            return
-        below = rows[-1].id
-        prefetch_deks([n.content for n in rows])
-        for node in rows:
-            text = node.get_content() or ""
-            if text and not is_question(node):
-                yield "entry", node.created_at, text
-
-
-def own_words_in(user_id, code, wish, base_code=None):
-    """Where six words in a row of *code* stand in the person's writing:
-    (where, date or None), else None.
-
-    The model gets the wish and the present page and nothing else, so
-    whatever of the person's writing is in a new page came with the wish:
-    a sentence they pasted or said. Those words are looked for, in
-    everything, not only in the latest; mostly there are none and nothing
-    is read. A text that can't be read raises: then nobody knows, and the
-    page is not offered (tasks/own_home)."""
-    runs = _code_runs(code) & _runs(wish)
-    if base_code:
-        runs -= _code_runs(base_code)
-    if not runs:
-        return None
-    for where, date, text in _own_texts(user_id):
-        if text.startswith("ENC:v"):
-            raise ValueError("a text could not be decrypted")
-        if runs & _runs(text):
-            return where, date
-    return None
 
 
 def question_stands_in(question, code):

@@ -91,24 +91,6 @@ def _write(proposal_id, wish, base, repair_of):
         return own_home.read_answer(answer, base)
 
 
-def _compare(user_id, code, wish, base):
-    """PageRefused when the page holds words of the person's writing, or
-    when that can't be found out. Told to the person only. The model is
-    not asked again: that a sentence stands in an entry would itself say
-    something about the entry, also one marked None."""
-    try:
-        found = own_home.own_words_in(user_id, code, wish, base)
-    except Exception as e:  # noqa: BLE001
-        db.session.rollback()
-        logger.error("Own home: the page could not be compared (user %s): "
-                     "%s", user_id, describe_exception(e))
-        raise own_home.PageRefused("not_checked") from None
-    if found is not None:
-        where, date = found
-        raise own_home.PageRefused(
-            "own_words", detail=date.date().isoformat() if date else where)
-
-
 def run(proposal_id):
     """The job, inside an app context."""
     row = db.session.get(OwnHomeProposal, proposal_id)
@@ -118,14 +100,11 @@ def run(proposal_id):
     wish, base = row.text("wish"), row.text("base_code")
     try:
         says, code = _write(proposal_id, wish, base, repair_of)
-        if code is not None:
-            _compare(user_id, code, wish, base)
     except Stopped as stopped:
         _finish(proposal_id, status="failed", failure=str(stopped))
         return
     except own_home.PageRefused as refused:
-        _finish(proposal_id, status="failed", failure=refused.code,
-                failure_detail=refused.detail)
+        _finish(proposal_id, status="failed", failure=refused.code)
         logger.info("Own home: no page (user %s, %s)", user_id, refused.code)
         return
     except Exception as e:  # noqa: BLE001

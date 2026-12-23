@@ -1,10 +1,10 @@
 """A person's own Home page (OWN_HOME_V1, A.234; docs/OWN-HOME.md).
 
-What is held here: the request that writes a page holds none of the
-person's writing, a page that carries their words is not offered, a page
-reads only what it names and what was agreed to, a question must stand in
-the code, the page stays out of every prompt and list, and nothing exists
-while the setting is off. No model is called.
+What is held here: the request that writes a page holds the wish and
+nothing else of the person's, a page reads only what it names and what was
+agreed to, a question must stand in the code, the page stays out of every
+prompt and list, and nothing exists while the setting is off. No model is
+called.
 """
 import json
 import os
@@ -291,6 +291,8 @@ def test_the_page_is_in_no_prompt_and_no_list(app, client, model):
     page(js="loore.show('</scr' + 'ipt>'); // </script><script>1"),
     page(css="</style><script>1</script><style>"),
     page(js=" "),
+    page().replace("start();", "//# sourceMappingURL=https://a.example/x"),
+    page(css="p {} /*# sourceMappingURL=https://a.example/x */"),
     page(js="const a = 1;"),
     page(reads="intentions", js="loore.show(''); loore.todo()"),
     page(reads="entries", js="loore.show(''); loore . entry (3)"),
@@ -339,78 +341,19 @@ def test_a_failed_request_says_so_and_keeps_the_page(client, model):
     assert now["page"]["id"] == before and now["active"]
 
 
-# ── The person's words ──────────────────────────────────────────────────
-
-SENTENCE = "I find out what the river is for, or I stop."
-
-
-@pytest.mark.parametrize("ai_usage", ["chat", "none"])
-def test_a_page_with_words_of_an_entry_is_refused(client, model, ai_usage):
-    """The only way such words can come in: they pasted or said them. An
-    old entry counts like the last one."""
-    entry("The list. " + SENTENCE, ai_usage, datetime(2026, 1, 3, 21))
-    for i in range(own_home.OWN_WORDS_CHUNK + 5):
-        _db.session.add(Node(user_id=user().id, human_owner_id=user().id,
-                             node_type="user", ai_usage="chat",
-                             privacy_level="private", content="A short one."))
-    _db.session.commit()
-    code = page(js="loore.show('<h1>I find\\u00a0out what the r\\u00ad' + "
-                   "'iver is&nbsp;<em>for</em>, or I stop.</h1>')")
-    model.answers.append(answer(code))
-    made = wish(client, model, f"Show my sentence: {SENTENCE}")
-    assert (made["status"], made["failure"], made["failure_detail"]) == (
-        "failed", "own_words", "2026-01-03")
-    # The model is not asked again and is told nothing.
-    assert len(model.requests) == 1
-    assert OwnHomeProposal.query.one().code is None
-
-
-@pytest.mark.parametrize("theirs, where", [
-    ("In February the caf\u00e9 opens without me", "intentions"),
-    ("\u6cb3\u306e\u305f\u3081\u306b\u4f55\u304c\u3067\u304d\u308b\u304b"
-     "\u898b\u3064\u3051\u305f\u3044\u3068\u601d\u3046", "intentions")])
-def test_words_of_the_intentions(client, model, theirs, where):
-    intentions("## " + theirs)
-    model.answers.append(answer(page(js=f"loore.show('{theirs}')")))
-    made = wish(client, model, theirs + " at the top")
-    assert made["failure_detail"] == where
-
-
-def test_what_cannot_be_read_counts_as_theirs(client, model, monkeypatch):
-    entry("Something else.")
-    monkeypatch.setattr(Node, "get_content", MagicMock(
-        side_effect=RuntimeError("no key")))
-    model.answers.append(answer(page(js=f"loore.show('{SENTENCE}')")))
-    made = wish(client, model, SENTENCE)
-    assert (made["status"], made["failure"]) == ("failed", "not_checked")
-
-
-def test_a_wish_that_quotes_nothing_reads_no_entry(client, model,
-                                                   monkeypatch):
-    entry("Something else.")
-    read = MagicMock(side_effect=AssertionError)
-    monkeypatch.setattr(own_home, "_own_texts", read)
-    model.answers.append(answer(page()))
-    assert wish(client, model)["status"] == "ready"
-
-
-def test_a_question_of_the_page_is_not_the_persons_writing(client, model):
-    """Loore's own message in a thread, the words the page had before, and
-    five words that happen to agree are all fine."""
-    long = "What did you hear at the river today, and where?"
-    js = f"loore.show(''); const q = '{long}'"
-    keep(client, model, page(reads="", js=js), reads=())
-    entry(f"{long} Nothing.")
-    model.answers.append(answer(page(reads="", js=js + ";\n//")))
-    assert wish(client, model, f"Larger: {long}",
-                start="page")["status"] == "ready"
-
-
-def test_the_words_of_somebody_else_are_not_looked_at(client, model):
-    entry(SENTENCE, name="other")
-    model.answers.append(answer(page(
-        reads="", js=f"loore.show('{SENTENCE}')")))
-    assert wish(client, model, SENTENCE)["status"] == "ready"
+def test_a_sentence_of_the_wish_may_stand_on_the_page(client, model):
+    """They wrote it for their page. No entry is read to find out where it
+    comes from."""
+    sentence = "I find out what the river is for, or I stop."
+    entry("The list. " + sentence, ai_usage="none")
+    reads = MagicMock(side_effect=AssertionError)
+    model.answers.append(answer(page(js=f"loore.show('{sentence}')")))
+    real, Node.get_content = Node.get_content, reads
+    try:
+        made = wish(client, model, f"Put this at the top: {sentence}")
+    finally:
+        Node.get_content = real
+    assert made["status"] == "ready" and sentence in made["code"]
 
 
 # ── Keeping, going back ─────────────────────────────────────────────────

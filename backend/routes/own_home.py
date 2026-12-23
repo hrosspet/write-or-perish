@@ -32,6 +32,16 @@ def _body():
     return data if isinstance(data, dict) else {}
 
 
+def _parts(code):
+    """A page as the client runs it: its styles, its script, what it
+    reads. All None for a proposal without a page."""
+    if not code:
+        return {"code": None, "css": None, "js": None, "reads": []}
+    parts = own_home.parse_page(code)
+    return {"code": code, "css": parts["css"], "js": parts["js"],
+            "reads": parts["reads"]}
+
+
 def _version_json(row, number, with_code=False):
     out = {"id": row.id, "number": number,
            "created_at": iso_utc(row.created_at),
@@ -39,8 +49,7 @@ def _version_json(row, number, with_code=False):
            "wish": row.description or "",
            "reverted": row.generated_by == "revert"}
     if with_code:
-        code = row.get_content() or ""
-        out.update(code=code, reads=own_home.reads_of(code))
+        out.update(_parts(row.get_content() or ""))
     return out
 
 
@@ -52,13 +61,11 @@ def _proposal_json(row):
             seconds=own_home.WRITING_LOST_AFTER_SECONDS):
         status, failure = "failed", "interrupted"
     out = {"id": row.id, "status": status, "wish": row.text("wish"),
-           "failure": failure, "failure_detail": row.failure_detail,
+           "failure": failure,
            "repair": bool(row.repair_of),
            "created_at": iso_utc(row.created_at)}
     if status == "ready":
-        code = row.text("code")
-        out.update(says=row.text("says") or "", code=code,
-                   reads=own_home.reads_of(code) if code else [])
+        out.update(_parts(row.text("code")), says=row.text("says") or "")
     return out
 
 

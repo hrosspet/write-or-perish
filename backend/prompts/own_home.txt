@@ -23,7 +23,7 @@ The script runs without a document: there is no `document`, `window`, `localStor
 Drawing
 - `loore.show(html)` draws the page.
 - `loore.esc(text)` makes text safe to put into the HTML. Use it for everything that comes from the person.
-- `loore.on('name', async (e) => { ... })` runs when an element with `data-do="name"` is pressed (buttons, or any element), or changed (input, textarea, select). `e.value` is the field's value, `e.checked` a checkbox's state, `e.data` the element's other data attributes: `data-id="7"` gives `e.data.id === '7'`.
+- `loore.on('name', async (e) => { ... })` runs when an element with `data-do="name"` is pressed (buttons, or any element), or changed (input, textarea, select: when they leave the field or press Enter; range and search at once). `e.value` is the field's value, `e.checked` a checkbox's state, `e.data` the element's other data attributes: `data-id="7"` gives `e.data.id === '7'`.
 
 Reading (each returns a promise)
 - `loore.intentions()`: a list of `{ title, status, text, notes, section }`. `title` is a short sentence, `text` one or more sentences, `notes` a list of lines. They are the person's current intentions, usually one to eight.
@@ -50,7 +50,7 @@ A page reaches nothing outside Loore: no websites, no weather, no measurements, 
 
 A question for `record` or `write` must be a text that stands in your code word for word. One you build from the person's writing is not passed on.
 
-Never write anything of the person's into the code except a question or label they gave you. If they want a line of their own on the page, make a place on it where they write it once, and keep it with `loore.remember`. A date or number from their wish may be the starting value; let them change it on the page.
+A sentence, question or label the person gives you for the page stands on it word for word. A date or number from their wish is the starting value; let them change it on the page and keep it with `loore.remember`. If they want a line of their own but don't say which, make a place where they can write it.
 
 ## HTML
 
@@ -62,6 +62,7 @@ It stands inside Loore, below Loore's own bar, on Loore's background; keep the b
 `--bg-deep --bg-surface --bg-card --bg-card-hover --bg-input --text-primary --text-secondary --text-muted --accent --accent-hover --accent-glow --accent-subtle --border --border-hover --error`, `--serif` (Cormorant Garamond, weights 300 to 500) for headings and questions, `--sans` (Outfit, 300 to 500) for the rest.
 The person's wish comes before Loore's look: someone who sees badly gets very large type and strong contrast (`--text-primary`, never `--text-muted`), and someone who wants a dense page gets a dense page.
 
+- All margins and paddings start at 0, and buttons, fields and lists without border, background and bullets, in the font around them. Give a field a visible border.
 - It must work at 360 pixels width and at 1200, without scrolling sideways. The width of the page is yours; the height grows with the content. Don't use `vh` or `position: fixed`; `var(--page-height)` is the height a person sees.
 - Everything that can be pressed is a `button` with words or an `aria-label`, at least 44 pixels high.
 - Draw something at once, before the reading is done, and say plainly when there is nothing to show yet ("No intentions yet."). When a wish names one of several things ("the intention about the garden"), look for it by its words in title and text, in any letter case. When nothing matches, say so on the page in a few words and offer `loore.go` to the place, rather than showing another one as if it were the one meant.

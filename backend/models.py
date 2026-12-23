@@ -2173,8 +2173,8 @@ class OwnHome(db.Model):
     """A person's own Home page (OWN_HOME_V1, utils/own_home.py): whether
     Home shows it, what they agreed that it reads, and the small memory
     the page keeps for itself. The page's versions are UserArtifact rows
-    of the kind ``own_home``: code only. What the person typed on the
-    page is here, encrypted, and never goes to a model."""
+    of the kind ``own_home``. What the person typed on the page is here,
+    encrypted, and never goes to a model."""
     __tablename__ = "own_home"
     id = db.Column(db.Integer, primary_key=True)
     # One row per person, the newest (own_home.row_of). Not a unique key:
@@ -2221,10 +2221,8 @@ class OwnHomeProposal(db.Model):
     # without code: nothing of the wish can be done.
     says = db.Column(db.Text, nullable=True)
     code = db.Column(db.Text, nullable=True)
-    # A failed one: a code of own_home.FAILURES, and its detail (the date
-    # of the entry whose words the page carried).
+    # A failed one: a code of own_home.FAILURES.
     failure = db.Column(db.String(32), nullable=True)
-    failure_detail = db.Column(db.String(64), nullable=True)
     # A repair of a page that did not run: the kind of failure and the
     # line, never an error's text, which could hold the person's words.
     repair_of = db.Column(db.String(32), nullable=True)
