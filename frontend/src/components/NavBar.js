@@ -368,14 +368,19 @@ function NavBar() {
             invited them. */}
 
         {/* Back to this page after signing in (#704), except from the
-            pages that introduce Loore. */}
-        {!user && (
+            pages that introduce Loore. Not while the session is still
+            loading (as About above): the ⋮ menu's width stays free
+            instead, so the links stand still when the menu comes. */}
+        {!user && !userLoading && (
           <Link
             to={signInPathFrom(location)}
             style={linkStyle("/login")}
           >
             Login
           </Link>
+        )}
+        {!user && userLoading && (
+          <span aria-hidden="true" style={{ width: "11px" }} />
         )}
 
         {/* Three-dot overflow menu */}
