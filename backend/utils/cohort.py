@@ -1181,6 +1181,9 @@ ACCOUNT_COLUMNS = {
     "trial_card.user_id": OWN,
     "user_feedback.user_id": OWN,
     "user_todo.user_id": OWN,
+    # Your year (YEAR_V1): made only at the person's press, with their
+    # corrections in it.
+    "year_review.user_id": OWN,
     "node.user_id": RULE,
     "node.human_owner_id": RULE,
     "user_artifact.user_id": RULE,
