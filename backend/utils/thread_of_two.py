@@ -23,7 +23,9 @@ Home tells each of the two, in one line, when the other has written there
 (``line_on_home``), until they open the thread; for an ordinary shared entry
 nobody is told of replies.
 
-The table ThreadOfTwo names the two for as long as the entry exists; the
+The table ThreadOfTwo names the two for as long as both accounts exist, also
+after both have left and the entry is purged (``forget_entry``): Loore
+doesn't introduce them to each other again (``met_in_a_thread``). The
 readers' rows alone would forget a person who left before deleting their
 account.
 """
@@ -211,7 +213,7 @@ def _open_between(a_id, b_id):
                 ThreadOfTwo.second_user_id == a_id))).order_by(
         ThreadOfTwo.id.desc())
     for row in rows:
-        node = db.session.get(Node, row.node_id)
+        node = db.session.get(Node, row.node_id) if row.node_id else None
         if (node is not None and node.deleted_at is None
                 and is_shared_entry(node)
                 and reader_ids(node.id) == {a_id, b_id}):
@@ -262,10 +264,12 @@ def open_thread_of_two(first, second, first_text, second_text):
     if any(has_quotes(t) or has_ext_quotes(t)
            for t in (first_text, second_text)):
         raise CannotOpen("a text quotes an entry")
-    # Both rows, in one order: two calls at once make one thread.
+    # Both rows, in one order: two calls at once make one thread. (With
+    # key_share, as introduction_jobs.lock_accounts: a full lock would wait
+    # for whoever is saving a row for one of the two.)
     people = {u.id: u for u in User.query.filter(
         User.id.in_([first.id, second.id])).order_by(
-        User.id).with_for_update().populate_existing()}
+        User.id).with_for_update(key_share=True).populate_existing()}
     for person, other in ((first, second), (second, first)):
         now = people.get(person.id)
         if (now is None or now.deleted_at is not None
@@ -309,6 +313,20 @@ def after_leaving(entry):
         forget_circle_access()
 
 
+def forget_entry(node_id):
+    """The opening *node_id* is purged; that the two have met stays."""
+    ThreadOfTwo.query.filter_by(node_id=node_id).update(
+        {"node_id": None}, synchronize_session=False)
+
+
+def met_in_a_thread(user_id):
+    """The ids of the people Loore opened a thread of two with for
+    *user_id*, whatever has become of it."""
+    return {i for pair in db.session.query(
+        ThreadOfTwo.first_user_id, ThreadOfTwo.second_user_id).filter(
+        naming(user_id)) for i in pair} - {user_id}
+
+
 def forget_person(user_id):
     """The account *user_id* is purged: the openings made for it are wiped
     now and closed to the other person too, and nothing names the account
@@ -319,7 +337,7 @@ def forget_person(user_id):
     from backend.utils.circles import node_rows_filters
     rows = ThreadOfTwo.query.filter(naming(user_id)).all()
     for row in rows:
-        node = db.session.get(Node, row.node_id)
+        node = db.session.get(Node, row.node_id) if row.node_id else None
         if node is not None:
             _wipe_content_and_versions(node)
             node.set_privacy_level(PrivacyLevel.PRIVATE.value)
@@ -327,8 +345,7 @@ def forget_person(user_id):
             NodeEmbedding.query.filter_by(node_id=node.id).delete(
                 synchronize_session=False)
             for model, cond in node_rows_filters([node.id]):
-                if model is not ThreadOfTwo:
-                    model.query.filter(cond).delete(synchronize_session=False)
+                model.query.filter(cond).delete(synchronize_session=False)
         db.session.delete(row)
     forget_circle_access()
     return len(rows)

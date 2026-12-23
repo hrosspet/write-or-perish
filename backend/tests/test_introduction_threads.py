@@ -219,6 +219,34 @@ def test_one_leaves_and_then_the_other(pair):
     assert matching.others(pair.ines) == matching.others(pair.daniel) == []
 
 
+@pytest.mark.parametrize("left", [(), ("ines",), ("daniel",),
+                                  ("daniel", "ines")])
+def test_who_met_is_not_found_again_without_the_introduction(pair, left):
+    """Ines deletes all her content: the introduction goes, the thread
+    stays, or somebody has left it, or both have and the entry is purged.
+    They have met all the same."""
+    from backend.models import IntroductionSearch
+    from backend.tasks.node_cleanup import _full_purge
+    node_id = _met(pair)["thread"]["id"]
+    for who in left:
+        _leave(pair, who, node_id)
+    requests.forget_account(pair.ines.id)
+    Introduction.query.filter_by(user_id=pair.ines.id).delete()
+    IntroductionSearch.query.delete()
+    _db.session.commit()
+    if len(left) == 2:
+        _full_purge(_db.session.get(Node, node_id))
+        _db.session.commit()
+        assert _db.session.get(Node, node_id) is None
+    assert matching.others(pair.ines) == matching.others(pair.daniel) == []
+    assert matching.others_count(pair.ines) == 0
+    # A deleted account leaves nothing of it.
+    from backend.utils.thread_of_two import forget_person
+    assert forget_person(pair.daniel.id) == 1
+    _db.session.commit()
+    assert ThreadOfTwo.query.count() == 0
+
+
 @pytest.mark.parametrize("change", ["revoked", "none"])
 def test_an_intention_taken_back_after_the_yes(pair, change):
     """Both have read the introduction: the thread stays."""
@@ -275,10 +303,11 @@ def test_hidden_after_the_request_no_thread_opens(pair):
     _db.session.add(CircleMute(user_id=pair.ines.id,
                                muted_user_id=pair.daniel.id))
     _db.session.commit()
-    refused = pair.call("daniel", "POST", "/answer", status=409, kind="yes")
-    # Which of the two it was is not said.
-    assert refused["code"] == "no_thread" and "hid" not in refused["error"]
-    assert pair.page("daniel")["requests"][0]["state"] == "open"
+    refused = pair.call("daniel", "POST", "/answer", status=404, kind="yes")
+    # Which of the two it was is not said, nor that somebody hid anybody.
+    assert refused["code"] == "gone" and "hid" not in refused["error"]
+    assert pair.page("daniel")["requests"] == []
+    assert ThreadOfTwo.query.count() == 0
 
 
 @pytest.mark.parametrize("name, shown", [

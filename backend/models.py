@@ -1637,12 +1637,15 @@ class NodeReader(db.Model):
 
 class ThreadOfTwo(db.Model):
     """A shared entry Loore opened for two people
-    (utils/thread_of_two): who they are, also after one of them left."""
+    (utils/thread_of_two): who they are, also after one of them left.
+    ``node_id`` is NULL once both have left and the entry is purged: the
+    two are not introduced to each other again. The row goes with either
+    account."""
     __tablename__ = "thread_of_two"
     id = db.Column(db.Integer, primary_key=True)
     node_id = db.Column(
-        db.Integer, db.ForeignKey("node.id", ondelete="CASCADE"),
-        nullable=False, unique=True)
+        db.Integer, db.ForeignKey("node.id", ondelete="SET NULL"),
+        nullable=True, unique=True)
     first_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),
                               nullable=False, index=True)
     second_user_id = db.Column(db.Integer, db.ForeignKey("user.id"),

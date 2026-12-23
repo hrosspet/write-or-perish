@@ -30,7 +30,7 @@ from sqlalchemy import and_, func, or_, select
 from backend.extensions import db
 from backend.models import (
     Circle, CircleMember, CircleMute, Node, NodeCircle, NodeReader,
-    ThreadOfTwo, User, UserNotification,
+    User, UserNotification,
 )
 from backend.utils.privacy import (
     PrivacyLevel, circles_enabled_for, forget_circle_access,
@@ -1855,7 +1855,6 @@ def node_rows_filters(node_ids):
         (NodeCircle, NodeCircle.node_id.in_(node_ids)),
         (NodeReader, NodeReader.node_id.in_(node_ids)),
         (UserNotification, UserNotification.node_id.in_(node_ids)),
-        (ThreadOfTwo, ThreadOfTwo.node_id.in_(node_ids)),
     )
 
 

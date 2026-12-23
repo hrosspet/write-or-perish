@@ -120,11 +120,22 @@ def own(user):
         ShareDraft.user_id == user.id)))
 
 
+def hid(user_id):
+    """The ids of the accounts where one of the two hid what the other one
+    shares (Circles), either way round."""
+    hidden = db.session.query(CircleMute.muted_user_id).filter_by(
+        user_id=user_id)
+    by = db.session.query(CircleMute.user_id).filter_by(
+        muted_user_id=user_id)
+    return {i for q in (hidden, by) for (i,) in q}
+
+
 def met_already(user_id):
     """The ids of the accounts a user is not shown again: whoever was
     shown to them, whoever asked to be introduced to them, whoever said of
-    them "Not for me", and, either way round, whoever hid what the other
-    one shares (Circles): with those nothing can come about."""
+    them "Not for me", whoever Loore opened a thread for the two with (one
+    of them may have deleted the introduction since), and ``hid``: with
+    those nothing can come about."""
     mine = db.session.query(Introduction.other_user_id).filter(
         Introduction.user_id == user_id,
         Introduction.other_user_id.isnot(None))
@@ -132,11 +143,9 @@ def met_already(user_id):
         Introduction.other_user_id == user_id,
         db.or_(Introduction.asked_at.isnot(None),
                Introduction.state == "set_aside"))
-    hid = db.session.query(CircleMute.muted_user_id).filter_by(
-        user_id=user_id)
-    hidden_by = db.session.query(CircleMute.user_id).filter_by(
-        muted_user_id=user_id)
-    return {i for q in (mine, theirs, hid, hidden_by) for (i,) in q}
+    from backend.utils.thread_of_two import met_in_a_thread
+    return ({i for q in (mine, theirs) for (i,) in q}
+            | met_in_a_thread(user_id) | hid(user_id))
 
 
 def _others(user):
@@ -228,6 +237,10 @@ class Now:
         } if shares and publishing.switched_on() else {}
         self.accounts = {u.id: u for u in query(User.query.filter(
             User.id.in_(accounts)))} if accounts else {}
+        self._hid = {frozenset(pair) for pair in db.session.query(
+            CircleMute.user_id, CircleMute.muted_user_id).filter(
+            CircleMute.user_id.in_(accounts),
+            CircleMute.muted_user_id.in_(accounts))} if accounts else set()
         people = {r.public_person_id for r in rows
                   if r.public_person_id is not None}
         self._have_accounts = {i for (i,) in db.session.query(
@@ -236,6 +249,10 @@ class Now:
 
     def account(self, user_id):
         return self.accounts.get(user_id)
+
+    def hidden(self, row):
+        """Whether one of the two hid what the other one shares."""
+        return frozenset((row.user_id, row.other_user_id)) in self._hid
 
     def readable(self, user_id, share_id):
         """The published intention, while everybody can read it."""

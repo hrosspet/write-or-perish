@@ -449,3 +449,42 @@ def test_deleting_all_while_the_other_one_writes_about_it(
     assert "id" in thought, repr(thought)
     with pg_app.app_context():
         assert _copies() == [f"*By Loore*\n\n{notes.FORGOTTEN}"]
+
+
+def test_a_yes_while_the_same_person_writes_something_else(
+        pg_app, monkeypatch):
+    """Ben's other request has saved an entry (its row checks that his
+    account exists) and then changes his account, while his yes opens the
+    thread. The yes takes no stronger lock on the accounts than it has:
+    neither request stops the other for good."""
+    from backend.models import Node
+    pg_app.config.update(CIRCLES_V1=True, CIRCLES_USER_IDS=set())
+    with pg_app.app_context():
+        ids, search_id, _ = _two(pg_app)
+        first, _ = _introduced(ids, search_id)
+        requests.ask(_db.session.get(User, ids[0]), first)
+        _db.session.remove()
+    meet = requests._meet
+
+    def slow(*args):
+        time.sleep(PAUSE)
+        return meet(*args)
+    monkeypatch.setattr(requests, "_meet", slow)
+
+    def write():
+        _db.session.add(Node(
+            user_id=ids[1], human_owner_id=ids[1], node_type="user",
+            privacy_level="private", ai_usage="none"))
+        _db.session.flush()
+        time.sleep(PAUSE * 2)
+        User.query.filter_by(id=ids[1]).update(
+            {"last_seen_at": requests._now()})
+        _db.session.commit()
+        return "written"
+    try:
+        out = _run(pg_app, (0.1, lambda: requests.answer(
+            _db.session.get(User, ids[1]), first, "yes")["state"]),
+            (0, write))
+    finally:
+        pg_app.config.update(CIRCLES_V1=False)
+    assert out == ["met", "written"], out
