@@ -2266,13 +2266,15 @@ def resolve_node_quotes(node_id):
 NODE_TITLES_MAX_IDS = 50
 
 
-def node_link_title(node):
-    """The text a link to *node* should show: the user-given thread name
-    when the node is a named thread's root, else the first line of its
-    content stripped of markdown markers (the same rule the Log card and
-    the public article page use)."""
+def node_link_title(node, viewer_id=None):
+    """The text a link to *node* should show *viewer_id*: the name they
+    gave the thread for their Log, when the node is its root and theirs;
+    else the first line of its content stripped of markdown markers (the
+    same rule the Log card and the public article page use), as anybody
+    else sees the thread."""
     from backend.utils.public_html import split_title
-    thread = getattr(node, "thread", None)
+    thread = (getattr(node, "thread", None)
+              if is_node_owner(node, viewer_id) else None)
     if thread is not None:
         name = (thread.get_name() or "").strip()
         if name:
@@ -2318,7 +2320,8 @@ def get_node_titles():
     threads = {
         t.root_node_id: t
         for t in Thread.query.filter(
-            Thread.root_node_id.in_([n.id for n in visible])
+            Thread.root_node_id.in_([
+                n.id for n in visible if is_node_owner(n, current_user.id)])
         ).all()
     } if visible else {}
     prefetch_deks(
@@ -2334,7 +2337,8 @@ def get_node_titles():
         if node is None or node not in visible:
             titles[str(i)] = None
             continue
-        titles[str(i)] = {"id": i, "title": node_link_title(node)}
+        titles[str(i)] = {"id": i, "title": node_link_title(
+            node, current_user.id)}
     return jsonify({"titles": titles}), 200
 
 

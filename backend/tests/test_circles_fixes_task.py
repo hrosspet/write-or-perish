@@ -273,6 +273,25 @@ def test_each_persons_corpus_holds_their_own_nodes_of_a_shared_thread(
     assert can_user_access_node(w["c"], w["ben"].id)
 
 
+def test_a_readers_prompt_in_the_thread_is_theirs_too(
+        app, circles):  # noqa: F811
+    """A prompt ben attached to his reply is his writing like the reply:
+    not in the download of the thread's author or of another reader."""
+    from backend.models import NodeContextArtifact, UserPrompt
+    w = _discussion()
+    prompt = UserPrompt(user_id=w["ben"].id, prompt_key="my_own",
+                        title="Mine", generated_by="user")
+    prompt.set_content("BENS OWN PROMPT")
+    _db.session.add(prompt)
+    _db.session.flush()
+    w["b"].prompt_key = "my_own"
+    _db.session.add(NodeContextArtifact(
+        node_id=w["b"].id, artifact_type="prompt", artifact_id=prompt.id))
+    _db.session.commit()
+    for text in _corpora(w["anna"]) + _corpora(w["chidi"]):
+        assert "BENS OWN PROMPT" not in text
+
+
 # ── 8. The cascade costs what it costs without Circles ──────────────────
 
 def _count_statements():
