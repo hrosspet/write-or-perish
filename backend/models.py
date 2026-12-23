@@ -4793,6 +4793,11 @@ class Introduction(db.Model):
     asked_at = db.Column(db.DateTime, nullable=True)
     contact = db.Column(db.Text, nullable=True)
     other_contact = db.Column(db.Text, nullable=True)
+    # Where the two met after both said yes: the opening of their thread
+    # (utils/thread_of_two), instead of contacts, when both have Circles.
+    # A plain number like the two above: a thread that is deleted is one
+    # nobody can read, which is all that is asked of it.
+    thread_node_id = db.Column(db.Integer, nullable=True)
     # "yes", "no" or "leave_out" (from a page only), and what they wrote
     # with it on a page.
     answer = db.Column(db.String(16), nullable=True)

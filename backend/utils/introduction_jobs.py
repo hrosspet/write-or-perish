@@ -1390,6 +1390,7 @@ def iter_export_part(user):
 
 
 def _export_parts(row, now, number, found):
+    from backend.utils.introduction_requests import thread_part
     data = introduction_json(row, now)
     heading = f"## Introduction {number}" + (
         f": {data['title']}" if data.get("title") else "")
@@ -1410,6 +1411,7 @@ def _export_parts(row, now, number, found):
                          f"{data['intention']['text']}")
         if data["contact"]:
             parts.append(f"Their contact: {data['contact']}")
+        parts += thread_part(data["thread"])
     else:
         parts.append(f"With: {name} (@{person['handle']} on X, not on "
                      "Loore)")

@@ -15,7 +15,11 @@ What each of the two learns:
   the same one thing, that it did not come about, and always at the end of
   the same ASK_DAYS (``outcome``). An earlier word would tell a "no" from
   silence.
-* Both, after a yes: the contact the other one gave for this.
+* Both, after a yes: where they meet. When both have Circles, Loore opens a
+  thread that only the two can read (utils/thread_of_two), which starts
+  with both texts of the introduction, each under the name of the person
+  it was written for. Else the contact the other one gave for this
+  (``meet_in_thread``).
 
 What they read of each other is what the other one made for others: the
 published intention, and the name and the sentence of their card
@@ -35,13 +39,19 @@ own row is an answer to the other one's request, now or later, and "No" to
 a request sets one's own row aside: one answer, wherever it is given
 (``mark``, ``answer``).
 """
+import logging
+import re
 from datetime import datetime, timedelta
 
 from backend.extensions import db
-from backend.models import Introduction, IntroductionCard, UserNotification
+from backend.models import (
+    Introduction, IntroductionCard, User, UserNotification,
+)
 from backend.utils import intention_matching as matching
 from backend.utils import introductions as pipeline
 from backend.utils.timefmt import iso_utc
+
+log = logging.getLogger(__name__)
 
 # The other person's time to answer (the design, 2026-12-22).
 ASK_DAYS = 14
@@ -70,7 +80,11 @@ TIME_OVER = ("The two weeks for this request are over, so Loore can't ask "
              "them again.")
 NOT_ASKED = "This can't be taken back any more."
 TAKE_BACK_FIRST = "You asked to be introduced to this person."
-ANSWERED = "You said yes already, and both of you have the other's contact."
+ANSWERED = "You said yes already."
+# A thread that can't be opened: Circles was switched off since the asker
+# asked, or one of the two hid what the other shares.
+NO_THREAD = ("Loore can't open a thread for the two of you right now, so "
+             "your answer isn't saved. Please try again later.")
 
 
 def _now():
@@ -85,17 +99,29 @@ def card_of(user_id):
     return {k: card.get(k) or "" for k in ("name", "about", "contact")}
 
 
+def meet_in_thread(one, other):
+    """Whether the two would meet in a thread of their own: both have
+    Circles. Else each gives a contact, as before Circles."""
+    from backend.utils.circles import circles_enabled
+    return circles_enabled(one) and circles_enabled(other)
+
+
 def name_of(user):
     return card_of(user.id)["name"] or user.username
 
 
 def card_json(user):
-    """The card for its owner. ``suggested_contact``: their X account when
-    Loore knows it, to accept or to replace; it is not given to anybody
-    until they save it."""
+    """The card for its owner. ``saved``: they have seen and saved it
+    once. ``contact_used``: an introduction can still need the contact
+    (without Circles). ``suggested_contact``: their X account when Loore
+    knows it, to accept or to replace; it is not given to anybody until
+    they save it."""
+    from backend.utils.circles import circles_enabled
     from backend.utils.own_tweets import verified_x_account
     account = verified_x_account(user)
-    return {**card_of(user.id), "username": user.username,
+    saved = IntroductionCard.query.filter_by(user_id=user.id).count() > 0
+    return {**card_of(user.id), "username": user.username, "saved": saved,
+            "contact_used": not circles_enabled(user),
             "suggested_contact": (f"@{account['handle']} on X"
                                   if account else "")}
 
@@ -104,7 +130,8 @@ def save_card(user, card):
     """The three texts, as the person wrote them. A new contact also goes
     with what they asked for and nobody answered yes to so far; an emptied
     one takes that back, because a yes would hand over a contact the
-    person has removed. Commits."""
+    person has removed. What was asked for without a contact, to meet in a
+    thread, is left alone. Commits."""
     from backend.utils.hidden_rows import drop_hidden_introduction_card
     from backend.utils.introduction_jobs import lock_accounts
     db.session.commit()
@@ -119,7 +146,8 @@ def save_card(user, card):
     for asked in Introduction.query.filter_by(
             user_id=user.id, state="asked").order_by(
             Introduction.id).with_for_update(of=Introduction):
-        if asked.answer == "yes" or asked.content is None:
+        if (asked.answer == "yes" or asked.content is None
+                or asked.contact is None):
             continue
         asked.set_text("contact", card["contact"])
         if not card["contact"] and outcome(asked) == "asked":
@@ -183,6 +211,21 @@ def person_json(account):
             "url": f"/@{account.username}"}
 
 
+def _thread_json(row, user_id):
+    """Where the two met, for one of them: {"id": the thread's entry, or
+    None when it isn't open to this person now: they left it, or Circles
+    is off}. None when they never had a thread."""
+    from backend.models import Node
+    from backend.utils.privacy import (
+        can_user_access_node, circles_enabled_for)
+    if row.thread_node_id is None:
+        return None
+    node = db.session.get(Node, row.thread_node_id)
+    there = (node is not None and circles_enabled_for(user_id)
+             and can_user_access_node(node, user_id))
+    return {"id": node.id if there else None}
+
+
 def _sides(row):
     """The texts for the asker, and for the other person."""
     content = row.get_json("content")
@@ -206,7 +249,8 @@ def own_side(row, now):
            "ask_until": (iso_utc(until(row))
                          if row.asked_at is not None and not asked
                          else None),
-           "contact": None, "their_side": None}
+           "contact": None, "thread": None, "in_thread": False,
+           "their_side": None}
     other = now.account(row.other_user_id)
     if (state == "over" or row.content is None or other is None
             or other.deleted_at is not None):
@@ -231,6 +275,8 @@ def own_side(row, now):
             "intention": intention_json(now, row.other_user_id,
                                         row.other_share_id),
             "contact": row.get_text("other_contact") if met else None,
+            "thread": _thread_json(row, row.user_id) if met else None,
+            "in_thread": meet_in_thread(asker, other),
             # Word for word what the other person reads if asked.
             "their_side": (None if out["asked"] and out["asked"][
                 "ended_by_you"] else pipeline.named(theirs, name_of(asker)))}
@@ -256,7 +302,11 @@ def other_side(row, now):
             "asked": {"at": iso_utc(row.asked_at),
                       "until": iso_utc(until(row)),
                       "contact": row.get_text("other_contact")},
-            "contact": row.get_text("contact") if met else None}
+            "contact": (row.get_text("contact")
+                        if met and row.thread_node_id is None else None),
+            "thread": _thread_json(row, row.other_user_id) if met else None,
+            "in_thread": meet_in_thread(
+                asker, now.account(row.other_user_id))}
 
 
 def _asked_of(user):
@@ -355,9 +405,12 @@ def ask(user, introduction_id):
     theirs = _other_way(row)
     if theirs is not None and theirs.state == "asked":
         _refuse_asked(theirs)
-    contact = card_of(user.id)["contact"]
-    if not contact:
-        raise jobs.IntroductionError(CONTACT_MISSING, 409, "contact_missing")
+    contact = None
+    if not meet_in_thread(user, db.session.get(User, row.other_user_id)):
+        contact = card_of(user.id)["contact"]
+        if not contact:
+            raise jobs.IntroductionError(
+                CONTACT_MISSING, 409, "contact_missing")
     row.state, row.state_at = "asked", _now()
     row.asked_at = row.asked_at or _now()
     row.set_text("contact", contact)
@@ -440,11 +493,7 @@ def answer(user, introduction_id, kind):
             return side
         raise jobs.IntroductionError(ANSWERED, 409, "answered")
     if kind == "yes":
-        contact = card_of(user.id)["contact"]
-        if not contact:
-            raise jobs.IntroductionError(
-                CONTACT_MISSING, 409, "contact_missing")
-        row.set_text("other_contact", contact)
+        _meet(row, user)
         _notify(row.user_id, MADE, row)
     row.answer, row.answered_at = kind, _now()
     own = _other_way(row)
@@ -456,6 +505,46 @@ def answer(user, introduction_id, kind):
         {"status": "read", "read_at": _now()}, synchronize_session=False)
     db.session.commit()
     return other_side(row, matching.Now([row]))
+
+
+def _meet(row, user):
+    """What a yes of *user* gives both: the thread, or the contacts. An
+    introduction that was asked for without a contact can only end in a
+    thread: when none can be opened, the yes is refused, and said to be."""
+    from backend.utils import introduction_jobs as jobs
+    from backend.utils.thread_of_two import CannotOpen, open_thread_of_two
+    asker = db.session.get(User, row.user_id)
+    if not meet_in_thread(asker, user):
+        if row.contact is None:
+            raise jobs.IntroductionError(NO_THREAD, 409, "no_thread")
+        contact = card_of(user.id)["contact"]
+        if not contact:
+            raise jobs.IntroductionError(
+                CONTACT_MISSING, 409, "contact_missing")
+        row.set_text("other_contact", contact)
+        return
+    ours, theirs = _sides(row)
+    try:
+        entry = open_thread_of_two(
+            asker, user, _thread_text(ours, name_of(user)),
+            _thread_text(theirs, name_of(asker)))
+    except CannotOpen as e:
+        log.warning("Introduction %s: no thread (%s)", row.id, e)
+        raise jobs.IntroductionError(NO_THREAD, 409, "no_thread")
+    row.thread_node_id = entry.id
+
+
+# What a name could do in a text that is shown as Markdown.
+_MARKDOWN = re.compile(r"([\\`*_\[\]<>#~|])")
+
+
+def _thread_text(texts, name):
+    """The introduction as one of the two read it, for the top of their
+    thread. The name is the other person's own words: it stays a name."""
+    from backend.utils.introduction_jobs import text_parts
+    name = _MARKDOWN.sub(r"\\\1", name.translate({
+        ord("{"): "(", ord("}"): ")"}))
+    return "\n\n".join([f"**{texts['title']}**", *text_parts(texts, name)])
 
 
 # ── The notices ─────────────────────────────────────────────────────────
@@ -501,10 +590,10 @@ def _day(moment):
 
 def notices(user, unread):
     """What *user*'s unread notices of introductions say now: {notice id:
-    {"title", "body"} or None, when it is not theirs to read: taken back,
-    over, or one of the two stopped taking part}. None too for the phone
-    apps, which have no page the notice could lead to: it stays unread and
-    waits for them on the web."""
+    {"title", "body", perhaps "link"} or None, when it is not theirs to
+    read: taken back, over, or one of the two stopped taking part}. None
+    too for the phone apps, which have no page the notice could lead to: it
+    stays unread and waits for them on the web."""
     from backend.utils.client_platform import from_phone_app
     from backend.utils.introduction_jobs import introductions_available
     mine = [n for n in unread if n.type in NOTICES]
@@ -521,6 +610,22 @@ def notices(user, unread):
             for n in mine}
 
 
+def _made_notice(row, name):
+    """It leads to the thread, which starts with the introduction."""
+    title = f"{name} said yes"
+    thread = _thread_json(row, row.user_id)
+    if thread is None:
+        return {"title": title,
+                "body": "You can now read how to reach them, and they can "
+                        "read how to reach you."}
+    if thread["id"] is None:
+        return None
+    return {"title": title,
+            "body": "There is a thread now that only the two of you can "
+                    "read.",
+            "link": f"/node/{thread['id']}"}
+
+
 def _notice(user, kind, row, now):
     if row is None:
         return None
@@ -530,9 +635,7 @@ def _notice(user, kind, row, now):
         person = own_side(row, now)["person"]
         if person is None:
             return None
-        return {"title": f"{person['name']} said yes",
-                "body": "You can now read how to reach them, and they can "
-                        "read how to reach you."}
+        return _made_notice(row, person["name"])
     side = other_side(row, now) if row.other_user_id == user.id else None
     if side is None or side["state"] != "open":
         return None
@@ -589,6 +692,16 @@ def forget_account(user_id, before=None):
     return len(rows)
 
 
+def thread_part(thread):
+    """Where the two met, for the download: [one line], or [] without a
+    thread that is open to the person."""
+    from backend.utils.public_html import base_url
+    if not thread or thread["id"] is None:
+        return []
+    return ["The thread of the two of you: "
+            f"{base_url()}/node/{thread['id']}"]
+
+
 def _to_download(user):
     """[(request, said no at)], the newest first: the request as the user
     reads it now, or None when it is no longer theirs to read. Their "no"
@@ -633,7 +746,8 @@ def iter_export_part(user):
         if side["intention"]:
             parts.append("Their published intention: "
                          f"{side['intention']['text']}")
-        if side["state"] == "met":
+        if side["contact"]:
             parts += [f"Their contact: {side['contact']}",
                       f"The contact you gave: {side['asked']['contact']}"]
+        parts += thread_part(side["thread"])
         yield "\n\n".join(parts) + "\n\n---\n\n"

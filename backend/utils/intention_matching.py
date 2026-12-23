@@ -28,7 +28,8 @@ answer is closed (``Now.stands``).
 """
 from backend.extensions import db
 from backend.models import (
-    ExternalAccount, Introduction, Node, PublicPerson, ShareDraft, User,
+    CircleMute, ExternalAccount, Introduction, Node, PublicPerson, ShareDraft,
+    User,
 )
 from backend.utils import intention_publishing as publishing
 
@@ -121,8 +122,9 @@ def own(user):
 
 def met_already(user_id):
     """The ids of the accounts a user is not shown again: whoever was
-    shown to them, whoever asked to be introduced to them, and whoever
-    said of them "Not for me", with whom nothing can come about."""
+    shown to them, whoever asked to be introduced to them, whoever said of
+    them "Not for me", and, either way round, whoever hid what the other
+    one shares (Circles): with those nothing can come about."""
     mine = db.session.query(Introduction.other_user_id).filter(
         Introduction.user_id == user_id,
         Introduction.other_user_id.isnot(None))
@@ -130,7 +132,11 @@ def met_already(user_id):
         Introduction.other_user_id == user_id,
         db.or_(Introduction.asked_at.isnot(None),
                Introduction.state == "set_aside"))
-    return {i for (i,) in mine} | {i for (i,) in theirs}
+    hid = db.session.query(CircleMute.muted_user_id).filter_by(
+        user_id=user_id)
+    hidden_by = db.session.query(CircleMute.user_id).filter_by(
+        muted_user_id=user_id)
+    return {i for q in (mine, theirs, hid, hidden_by) for (i,) in q}
 
 
 def _others(user):

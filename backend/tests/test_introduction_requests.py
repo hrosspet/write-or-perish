@@ -119,7 +119,8 @@ def test_ines_reads_it_first(two, model):  # noqa: F811
         "intention": {"id": share.id, "text": HUT,
                       "url": shown["intention"]["url"]},
         "own": {"id": two.cafe.id, "text": CAFE, "url": shown["own"]["url"]},
-        "asked": None, "ask_until": None, "contact": None,
+        "asked": None, "ask_until": None, "contact": None, "thread": None,
+        "in_thread": False,
         "their_side": {**{k: f"their {k}" for k in pipeline.TEXT_FIELDS},
                        "why": "their why of ines"}}
     assert "/@daniel/" in shown["intention"]["url"]
@@ -147,6 +148,7 @@ def test_daniel_hears_of_nothing_before_he_is_asked(two):
 def test_introduce_us_needs_a_contact(two):
     assert two.page("ines")["card"] == {
         "name": "", "about": "", "contact": "", "username": "ines",
+        "saved": False, "contact_used": True,
         "suggested_contact": "@ines_x on X"}
     refused = two.call("ines", "POST", "/ask", status=409)
     assert refused["code"] == "contact_missing"
