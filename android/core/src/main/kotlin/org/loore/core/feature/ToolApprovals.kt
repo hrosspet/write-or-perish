@@ -119,7 +119,10 @@ data class ToolApprovalGroup(val turnNodeId: Int, val items: List<ToolApproval>)
 
         /** Why Loore asks, naming the kinds of text the person did not write. */
         fun reason(kinds: List<String>): String {
-            val names = listOf("other_user" to "another person's writing", "saved_reference" to "a saved reference", "glean" to "tweets from Glean")
+            val names = listOf(
+                "other_user" to "another person's writing", "saved_reference" to "a saved reference", "glean" to "tweets from Glean",
+                "errand" to "what an errand brought back",
+            )
             val present = names.filter { it.first in kinds }.map { it.second }
             val list = when (present.size) {
                 0 -> ""

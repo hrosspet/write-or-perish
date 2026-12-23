@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -314,6 +315,24 @@ class VoiceScreenTest {
         compose.onNodeWithText("II").assertIsDisplayed()
         compose.onNodeWithText("The answer").assertIsDisplayed()
         compose.onNodeWithTag("voice.continue").assertIsDisplayed().assertIsEnabled()
+    }
+
+    /** An errand's offer (A.240) stands between the player and Continue, for the reply that was just heard. */
+    @Test
+    fun anErrandsOfferStandsUnderThePlayer() {
+        val turn = VoiceTurnController.Snapshot(state = State.DONE, lastReplyNodeId = 101, replyContent = "Yes.\n\n### Errand\nI could look.")
+        compose.setContent {
+            LooreTheme(ThemeChoice.DARK) {
+                VoiceScreenContent(
+                    state(turn = turn), model(), level = 0f,
+                    proposal = { _, _, _ -> error("the reply has no proposal") },
+                    errand = { content, nodeId, _ -> androidx.compose.material3.Text("offer of $nodeId: ${content.substringAfterLast('\n')}") },
+                )
+            }
+        }
+        val offer = compose.onNodeWithText("offer of 101: I could look.").fetchSemanticsNode().positionInRoot.y
+        assertTrue(offer > compose.onNodeWithTag("voice.playPause").fetchSemanticsNode().positionInRoot.y)
+        assertTrue(offer < compose.onNodeWithTag("voice.continue").fetchSemanticsNode().positionInRoot.y)
     }
 
     @Test

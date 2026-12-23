@@ -13,6 +13,7 @@ object BubblePreview {
     data class Display(val heading: String, val body: String)
 
     private val headingMarker = Regex("^#${JsText.WS}+")
+    private val errandHeading = Regex("^### (Errand${JsText.WS}+|(?=What came back\\n))", RegexOption.MULTILINE)
     private val quoteMarker = Regex("[ \\t]*\\{quote(?:_ext)?:[0-9]+\\}[ \\t]*")
     private val spacesBeforeNewline = Regex(" +\\n")
     private val manyNewlines = Regex("\\n{3,}")
@@ -47,6 +48,13 @@ object BubblePreview {
         s = manyNewlines.replace(s, "\n\n")
         return JsText.trim(s)
     }
+
+    /**
+     * On a card of an AI reply the heading over an errand's offer, and the
+     * one over what an errand brought back, are left out; their text stays
+     * (web `Bubble`, A.240).
+     */
+    fun withoutErrandHeading(text: String): String = errandHeading.replaceFirst(text, "")
 
     /** Whether the collapsed card hides something (title > 120, body > 250, > 2 lines). */
     fun canExpand(content: String?, text: String?): Boolean {

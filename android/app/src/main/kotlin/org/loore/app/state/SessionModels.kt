@@ -87,6 +87,12 @@ class SessionModels(
         kept.remove(key)
     }
 
+    /** The offers of errands under replies (A.240), and each errand's page: an unsaved note stays on its sheet. */
+    val errandOffers = org.loore.core.feature.ErrandOffers(app, scope)
+
+    fun errand(id: Int): org.loore.core.feature.ErrandModel =
+        keep("errand/$id") { org.loore.core.feature.ErrandModel(id, app, scope, errandOffers, prefetch) }
+
     /** The artifact list behind the workspace's bubbles, kept for the session. */
     val artifacts = org.loore.core.feature.ArtifactsStore(app.api)
 

@@ -64,7 +64,10 @@ data class BubbleData(
     /** "Only you see this reply": the owner's private AI reply under a node others can read. */
     val privateReplyNote: Boolean = false,
 ) {
-    val text: String? get() = (content ?: preview)?.let(BubblePreview::stripQuoteMarkers)
+    val text: String?
+        get() = (content ?: preview)?.let(BubblePreview::stripQuoteMarkers)
+            // An errand's heading over its offer or its result (A.240): the sentence stays.
+            ?.let { if (llmModel.isNullOrEmpty()) it else BubblePreview.withoutErrandHeading(it) }
     val isPlaceholder: Boolean get() = deleted || inaccessible
 
     /** Model id for AI replies; "model · via human" on public nodes. A message Loore prepared is "Loore". */

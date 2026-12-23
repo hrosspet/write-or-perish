@@ -89,14 +89,17 @@ data class NodeCreateResponse(
 data class NodeUpdateResponse(
     val node: NodeDetail,
     val descendantsUpdated: Int = 0,
-    /** Replies "apply to my replies" left at Chat: written from X posts (#689). */
+    /** Replies "apply to my replies" left at Chat: written from X posts (#689) or an errand's pages (A.240). */
     val keptFromTrain: Int = 0,
+    /** The server's sentence about why they were left there. */
+    val keptFromTrainMessage: String? = null,
 ) {
     companion object {
         fun from(o: JsonObject) = NodeUpdateResponse(
             node = NodeDetail.from(o.obj("node") ?: throw IllegalArgumentException("missing node")),
             descendantsUpdated = o.int("descendants_updated", 0),
             keptFromTrain = o.int("kept_from_train", 0),
+            keptFromTrainMessage = o.string("kept_from_train_message"),
         )
     }
 }

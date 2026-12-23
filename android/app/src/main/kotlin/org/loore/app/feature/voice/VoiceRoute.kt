@@ -97,6 +97,9 @@ fun VoiceRoute(route: AppRoute.Voice, container: AppContainer, models: SessionMo
     LaunchedEffect(model) { model.load() }
     VoiceScreen(model, audio.inputLevel, proposal = { content, nodeId, meta ->
         VoiceProposal(container, models, audio.voice, content, nodeId, meta)
+    }, errand = { content, nodeId, meta ->
+        // The session goes on: the note is a link, not the next page (A.240).
+        org.loore.app.feature.errand.ErrandOffer(nodeId, content, meta, container.app, models, stay = true)
     })
 }
 
