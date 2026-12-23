@@ -129,7 +129,7 @@ struct AccountView: View {
 /// under Default privacy, Glean right after it; the others kept their order.
 /// A setting the account does not have shows nothing in its place.
 enum AccountSetting: CaseIterable {
-    case model, backgroundTasks, privacy, aiUsage, glean, externalReferences, publicSharing, tweetSeed, craftMode,
+    case model, backgroundTasks, privacy, aiUsage, circles, glean, externalReferences, publicSharing, tweetSeed, craftMode,
          aiPreferences
 
     static let order: [AccountSetting] = allCases
@@ -207,6 +207,25 @@ private struct AccountForm: View {
                       options: [("none", "None"), ("chat", "Chat"), ("train", "Train")],
                       value: user.defaultAIUsage.rawString) { .string($0) }
                 .id(VoiceAIBlock.accountAnchor)
+        case .circles:
+            // Circles: the user's lists of people, and what others share with
+            // them. Shown only where Circles is on for the account.
+            if user.circlesEnabled {
+                AccountRow(label: "Circles",
+                           helper: "Share an entry with people you choose, under \"Who can read this\" when you write or edit it.") {
+                    HStack(spacing: 18) {
+                        Button("Your circles") { app.open(.circles) }
+                            .accessibilityIdentifier("account.circles")
+                        Button("Shared with you") { app.open(.sharedWithYou) }
+                            .accessibilityIdentifier("account.sharedWithYou")
+                    }
+                    .buttonStyle(.plain)
+                    .font(LooreFont.sans(14.4, .light))
+                    .foregroundStyle(LooreColor.accent)
+                    .frame(minHeight: 36)
+                }
+                .id("circles")
+            }
         case .glean:
             if model.showsGlean {
                 Group {

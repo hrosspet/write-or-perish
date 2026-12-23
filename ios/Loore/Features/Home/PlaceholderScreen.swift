@@ -64,12 +64,14 @@ extension AppRoute {
         case .importData: return "Import Data"
         case .share: return "Share"
         case .commons: return "Commons"
+        case .circles: return "Your circles"
+        case .sharedWithYou: return "Shared with you"
         case .admin: return "Admin"
         case .welcome: return "Welcome"
         case .confirmEmail: return "Confirm email"
         case .confirmAccountDeletion: return "Delete my account"
         case .waitlist: return "Loore"
-        case .webPage: return "Loore"
+        case .webPage, .browserPage: return "Loore"
         case .external(let url): return url.host ?? "Link"
         }
     }
@@ -110,6 +112,8 @@ extension AppRoute {
         case .importData: return "/import"
         case .share: return "/share"
         case .commons: return "/commons"
+        case .circles: return "/circles"
+        case .sharedWithYou: return "/shared"
         case .admin: return "/admin"
         case .welcome: return "/welcome"
         case .confirmEmail(let token): return "/confirm-email" + (token.map { "?token=\($0)" } ?? "")
@@ -117,7 +121,7 @@ extension AppRoute {
             return "/confirm-account-deletion" + (token.map { "?token=\($0)" } ?? "")
         case .waitlist: return "/beta-thank-you"
         case .webPage(let path): return path
-        case .external: return nil
+        case .browserPage, .external: return nil
         }
     }
 }

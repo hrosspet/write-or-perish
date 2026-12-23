@@ -22,19 +22,24 @@ utils/free_period D8).
   Loore is open for it
   (no first reflection either): the clients show the dialog that starts
   the period, and Account.
-* The question (pending): once the period runs, the person is shown the
-  question Loore prepares for everyone, QUESTION, once, until they answer
-  it or skip it. Answering (open_reflection) makes an ordinary thread, as
-  Text mode or Voice makes one (session_helpers.create_agentic_root under
-  the person's own prompt for the mode), with Loore's first message being
-  the question: no model call, no speech. From there it is like any of
-  their threads, inside the period, its cost counted toward the period's
-  ceiling. An account set to No AI is not shown the question.
-* The question's audio: one file, made once and played to everyone
-  (question_audio_path; never made here, see the PR's "Needs Peter"). The
-  web's question page plays it, and the question node's own speech is
-  that file (routes/nodes), never a speech request. Without the file the
-  question is text only.
+* The question (pending): once the period runs, the person lands on the
+  usual Home page, whose heading is the question's first sentence
+  (QUESTION_LEAD) while they have written nothing (Peter, 2026-12-22:
+  "Normal Loore home page should be displayed, with this text inside the
+  reflection. Possibly the first part of it also displayed directly as
+  text on the homepage?"). Choosing Voice or Text there (open_reflection)
+  makes an ordinary thread, as Text mode or Voice makes one
+  (session_helpers.create_agentic_root under the person's own prompt for
+  the mode), with Loore's first message being the question: no model
+  call, no speech request. From there it is like any of their threads,
+  inside the period, its cost counted toward the period's ceiling. An
+  account set to No AI is not asked it.
+* The question's audio: one file in the repository, made once with the
+  replies' voice and played to everyone (question_audio_path; a new
+  wording needs a new file, tests/test_signup_free_period says so). It is
+  the question node's own speech (routes/nodes), never a speech request:
+  Voice opens on it and says it as Loore's first message (Peter,
+  2026-12-22: "It should be read out loud as Loore's first message").
 
 The record (models.SignupReflection) keeps ids and times only.
 """
@@ -52,18 +57,22 @@ logger = logging.getLogger(__name__)
 # One place: the web and the iPhone read it from the who-am-I
 # (free_period.payload), and the audio file's name is keyed on it (a new
 # wording plays no old audio).
-QUESTION = (
-    "What brought you here, at this point in your life? Take a moment to "
-    "look back at the choices you made, and at the lucky and unlucky "
-    "events without which you would not be here now.")
+# Its first sentence is what Home shows.
+QUESTION_LEAD = "What brought you here, at this point in your life?"
+QUESTION = QUESTION_LEAD + (
+    " Take a moment to look back at the choices you made, and at the lucky "
+    "and unlucky events without which you would not be here now.")
 
-# The web's question page (frontend/src/pages/FirstReflectionPage).
+# The web's page before Home (frontend/src/pages/FirstReflectionPage).
 QUESTION_PATH = "/first-reflection"
 # Where the question's audio is served (routes/free_period).
 AUDIO_ROUTE = "/api/free-period/question.mp3"
 # The prompt an answer's thread is made under, per mode: Text mode's and
 # Voice's own (routes/textmode.PROMPT_KEY, routes/voice.PROMPT_KEY).
 PROMPT_KEYS = {"text": "textmode", "voice": "voice"}
+
+AUDIO_DIR = pathlib.Path(__file__).resolve().parents[1] / "assets" / \
+    "first-reflection"
 
 AI_OFF = ("Your account is set to No AI, so Loore can't hold this "
           "conversation.")
@@ -82,21 +91,10 @@ def audio_key(text=None):
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def audio_dir():
-    """Under the folder every stored audio file of the server is in
-    (utils/audio_storage.AUDIO_STORAGE_ROOT: AUDIO_STORAGE_PATH made
-    absolute once, when the app starts), so a command run with the app's
-    environment and working directory looks where the server looks."""
-    from backend.utils import audio_storage
-    return pathlib.Path(audio_storage.AUDIO_STORAGE_ROOT) / "shared" / \
-        "first-reflection"
-
-
 def question_audio_path():
-    """``<AUDIO_STORAGE_ROOT>/shared/first-reflection/question-<key>.mp3``,
-    an absolute path: where the file is looked for (it is placed there by
-    hand, see the PR)."""
-    return audio_dir() / f"question-{audio_key()}.mp3"
+    """The file, in the repository beside the server's code
+    (``backend/assets/first-reflection/question-<key>.mp3``)."""
+    return AUDIO_DIR / f"question-{audio_key()}.mp3"
 
 
 def question_audio_url():
@@ -169,12 +167,13 @@ def pending(user):
 
 
 def question_json(user=None):
-    """The question, its audio (None without the file), whether it is
+    """The question, its first sentence (``lead``, Home's heading), its
+    audio (None without the file), whether it is
     still to be shown (pending), and, once the person's thread exists, the
     node that holds it (Voice opened under it shows it in place of its
     everyday question)."""
-    out = {"text": QUESTION, "audio": question_audio_url(), "node_id": None,
-           "pending": False}
+    out = {"text": QUESTION, "lead": QUESTION_LEAD,
+           "audio": question_audio_url(), "node_id": None, "pending": False}
     if user is not None:
         record = record_of(getattr(user, "id", None))
         node = question_node(record)
@@ -272,13 +271,15 @@ def tip_of(root, user_id):
 
 def open_paths(record, root, tip):
     """Where the web opens the thread: at its tip, as any thread
-    (routes/cohort._open_paths), except at the question itself, where
-    Voice opens at the record button (the question's audio is the page's,
-    never a speech request)."""
+    (routes/cohort._open_paths). At the question itself Voice says it as
+    Loore's first message (``resume``), then waits at the record button;
+    without the audio file it opens at the record button."""
     if tip is None:
         return None
     if record is not None and tip.id == record.reflection_question_node_id:
-        return {"text": f"/node/{tip.id}", "voice": f"/voice?parent={tip.id}"}
+        voice = f"/voice?resume={tip.id}&parent={tip.id}" \
+            if question_audio_url() else f"/voice?parent={tip.id}"
+        return {"text": f"/node/{tip.id}", "voice": voice}
     from backend.routes.cohort import _open_paths
     return _open_paths(tip, root)
 

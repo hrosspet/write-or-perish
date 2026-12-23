@@ -1508,6 +1508,13 @@ code {
   .nav-brand { font-size: 1rem !important; letter-spacing: 0.12em !important; gap: 6px !important; }
   .nav-links { margin-left: 0.6rem !important; gap: 0.45rem !important; }
 }
+/* Before the free days start, "First reflection" stands in the bar beside
+   the usual links; on a narrow screen it is in the menu instead. */
+.nav-first-reflection-menu { display: none !important; }
+@media (max-width: 640px) {
+  .nav-first-reflection { display: none !important; }
+  .nav-first-reflection-menu { display: block !important; }
+}
 /* 320px-class (iPhone SE 1st gen): the mark goes, the wordmark stays. */
 @media (max-width: 340px) {
   .nav-brand img { display: none !important; }

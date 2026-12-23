@@ -712,8 +712,8 @@ def test_a_prepared_account_counts_from_its_acceptance(
     mara = _named("mara")
     mara.created_at = datetime.utcnow() - timedelta(days=10)
     _db.session.commit()
-    # Not accepted yet: as any account, from the day it was made.
-    assert _unread(mara, path) == ["d5", "d3", "d0"]
+    # Not accepted yet: it has never used Loore, so none.
+    assert _unread(mara, path) == []
     assert _claim(app, "mara", code).status_code == 200
     assert _unread(mara, path) == []
     # Accepted five days ago: only what came after that day.
@@ -742,6 +742,47 @@ def test_an_alpha_tester_keeps_todays_rule(app, tmp_path):  # noqa: F811
     eve.created_at = datetime.utcnow() - timedelta(days=1)
     _db.session.commit()
     assert _unread(eve, path) == ["d1", "d0"]
+
+
+def test_a_new_person_without_an_invitation_sees_no_earlier_announcement(
+        app, tmp_path, monkeypatch):  # noqa: F811
+    """Peter, 2026-12-22, after signing up on the Beta's opening day: "New
+    users shouldn't be shown this". Not before the terms (A.226), not
+    before the start, and after it only what is dated after that day,
+    however long ago the account was made and waited for the approval."""
+    from backend.tests.test_cohort import _client as _as
+    from backend.utils import changelog
+    _rules_on(app)
+    path = _changelog(tmp_path, 30, 1, 0, -1)
+    monkeypatch.setattr(changelog, "CHANGELOG_PATH", path)
+    for days_ago in (0, 60):
+        eve = _named("eve")
+        eve.plan = "free"
+        eve.approved = True
+        eve.created_at = datetime.utcnow() - timedelta(days=days_ago)
+        eve.accepted_terms_at = eve.accepted_terms_version = None
+        eve.free_period_source = eve.free_period_days = None
+        eve.free_period_started_at = eve.free_period_ends_at = None
+        _db.session.commit()
+        r = _get(app, "eve", "/api/updates")
+        assert (r.get_json() or {}).get("changelog", []) == []
+        assert _unread(eve, path) == []
+        eve = _fresh(eve)
+        eve.accepted_terms_at = datetime.utcnow()
+        eve.accepted_terms_version = TERMS
+        _db.session.commit()
+        _get(app, "eve", "/api/dashboard")
+        assert _fresh(eve).free_period_source == "signup"
+        assert _unread(eve, path) == []
+        r = _as(app, "eve").post("/api/free-period/start", json={})
+        assert r.status_code == 200, r.get_json()
+        r = _get(app, "eve", "/api/updates")
+        assert [s["id"] for s in r.get_json()["changelog"]] == ["d-1"]
+    # Started two days ago: what came since.
+    eve = _fresh(eve)
+    eve.free_period_started_at = datetime.utcnow() - timedelta(days=2)
+    _db.session.commit()
+    assert _unread(eve, path) == ["d1", "d0", "d-1"]
 
 
 # ── Review of PR 961 ────────────────────────────────────────────────────

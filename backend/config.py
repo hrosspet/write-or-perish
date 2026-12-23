@@ -204,8 +204,8 @@ class Config:
     # has (AI usage None, the spend ceiling and the subscription rules,
     # the account's Glean switch and its source switches, the Glean model
     # rule). Glean is then on by default for an account without X or
-    # Community Archive data too (utils/glean.glean_default_on); People
-    # stays ticked by default only with that data. World risks has its
+    # Community Archive data too (utils/glean.glean_default_on), with
+    # every offered source ticked, People included. World risks has its
     # own switch, separate from News. Both default off, so a merge
     # changes nothing; the owner switches them on.
     NEWS_GLEAN_FOR_ALL = os.environ.get(
@@ -757,6 +757,21 @@ class Config:
     # toggle itself) without a deploy.
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
+
+    # --- Circles: entries shared with people the author chose ---
+    # Ships dark, the GLEAN_FOR_ALL / GLEAN_USER_IDS pattern: everyone
+    # when CIRCLES_V1 is on, else the user ids in CIRCLES_USER_IDS
+    # (comma-separated). Both default off. With the flag off for a user
+    # they see no Circles screens, cannot be added to a circle, and read
+    # nothing shared (a "circles" entry is private, as before the
+    # feature), so switching both off closes every shared entry at once.
+    CIRCLES_V1 = os.environ.get(
+        "CIRCLES_V1", "false").lower() in ("1", "true", "yes")
+    CIRCLES_USER_IDS = {
+        int(x) for x in
+        os.environ.get("CIRCLES_USER_IDS", "").replace(" ", "").split(",")
+        if x
+    }
 
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and

@@ -33,6 +33,7 @@ from backend.utils.user_purge import deletion_status
 from backend.utils.account_deletion import account_deletion_info
 from backend.utils.glean import glean_user_fields
 from backend.utils.introduction_jobs import introductions_user_fields
+from backend.utils.circles import circles_user_fields
 from backend.utils.cohort import user_fields as cohort_user_fields
 from backend.utils.free_period import user_fields as free_period_user_fields
 from backend.utils.news_glean import news_glean_available
@@ -187,6 +188,9 @@ def _serialize_current_user():
         # Introductions (INTRODUCTIONS_V1): whether the account has them;
         # no key while the switch is off.
         **introductions_user_fields(current_user),
+        # Circles: every Circles screen and the Circles choice in the
+        # pickers key off this (dark: CIRCLES_V1 / CIRCLES_USER_IDS).
+        **circles_user_fields(current_user),
         # The news glean (NEWS_GLEAN_V1): true where the switch is on, for
         # an admin, and with NEWS_GLEAN_FOR_ALL for every account inside
         # Glean's rollout gate (news_glean.source_granted).

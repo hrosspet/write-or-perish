@@ -59,6 +59,13 @@ export function prefillChecking(user) {
   return !!(offer && offer.state === "checking");
 }
 
+// After a Yes: the material is still coming in, and the server's wait
+// limit has not passed.
+export function waitsForStartingPoint(sp) {
+  return !!(sp && (sp.status === "checking" || sp.status === "preparing")
+    && !sp.waited_out);
+}
+
 const START = "Loore can start from them. Your tweets come into your account as private entries that only you can read";
 const ASK = "Should Loore fill your account with them?";
 
@@ -143,3 +150,24 @@ export function preparedNoticeText(notice) {
 
 export const PREPARED_NOTICE_LINK = "Account";
 export const PREPARED_NOTICE_DISMISS = "Got it";
+
+// What that wait left to say on Home, until the person has written
+// something; with no starting point, why a Yes brought nothing in (the
+// server's `prefill_refused`).
+export function afterWaitLine(user) {
+  const sp = user && user.starting_point;
+  if (!sp) {
+    return user && user.prefill_consent === "yes"
+      ? prefillRefusedText(user.prefill_refused) : null;
+  }
+  if ((sp.status === "checking" || sp.status === "preparing") && sp.waited_out) {
+    return STILL_PREPARING;
+  }
+  if (sp.status === "ready" && sp.kind === "tweets" && sp.profile_later) {
+    return PROFILE_LATER;
+  }
+  if (sp.status === "failed") {
+    return "Your starting point isn't ready yet. Something went wrong while bringing it in. We've been alerted and will set it up for you.";
+  }
+  return null;
+}

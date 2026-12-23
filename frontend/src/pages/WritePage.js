@@ -11,6 +11,7 @@ import { isSharedPrivacy } from "../utils/sharedThread";
 import { entryQuestion } from '../utils/entryPrompt';
 import { TEXT as INTRODUCTIONS } from '../utils/introductions';
 import AttachedIntroduction from '../components/introductions/AttachedIntroduction';
+import { GLEAN_QUESTION, chosenSource, gleanLine } from '../utils/gleanSources';
 
 export default function WritePage() {
   const navigate = useNavigate();
@@ -155,11 +156,11 @@ export default function WritePage() {
         fontSize: 'clamp(1.6rem, 3.5vw, 2.2rem)',
         fontWeight: 300,
         color: 'var(--text-primary)',
-        margin: introduction === null ? '0 0 32px 0' : '0 0 14px 0',
+        margin: introduction !== null ? '0 0 14px 0' : glean ? '0 0 12px 0' : '0 0 32px 0',
         maxWidth: '760px',
         textAlign: 'center',
       }}>
-        {introduction === null ? entryQuestion(user) : INTRODUCTIONS.thinkTitle}
+        {introduction !== null ? INTRODUCTIONS.thinkTitle : glean ? GLEAN_QUESTION : entryQuestion(user)}
       </h1>
       {introduction !== null && (
         <p style={{
@@ -167,6 +168,20 @@ export default function WritePage() {
           fontFamily: 'var(--sans)', fontWeight: 300, lineHeight: 1.6, color: 'var(--text-secondary)',
         }}>
           {accountAiOff(user) ? INTRODUCTIONS.thinkNoteAiOff : INTRODUCTIONS.thinkNote}
+        </p>
+      )}
+      {introduction === null && glean && (
+        <p style={{
+          fontFamily: 'var(--sans)',
+          fontSize: '0.9rem',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          lineHeight: 1.6,
+          margin: '0 0 32px 0',
+          maxWidth: '560px',
+          textAlign: 'center',
+        }}>
+          {gleanLine(chosenSource(user))}
         </p>
       )}
 

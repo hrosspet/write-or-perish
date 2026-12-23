@@ -382,6 +382,14 @@ def _voice_approval_skip(user_id, parent_id):
     return None
 
 
+def _reads_only_thread(user_id, parent_id):
+    """The turn answers in a shared thread where Loore reads only the
+    thread (Circles): its request carries no prompt, so none is warmed."""
+    from backend.utils.circles import reads_only_thread, reply_thread_entry
+    return parent_id is not None and reads_only_thread(
+        reply_thread_entry(db.session.get(Node, parent_id), user_id))
+
+
 def _voice_reply_refusal(user_id, parent_id, draft):
     """Why a finished Voice recording gets no reply (an AIUsageRefused),
     or None: the rule streaming init applied when it started
@@ -1580,6 +1588,7 @@ def finalize_draft_streaming(self, session_id: str, total_chunks: int,
                 and _ai_replies_allowed(user_id, parent_id)
                 and _voice_reply_refusal(user_id, parent_id, draft) is None
                 and _voice_approval_skip(user_id, parent_id) is None
+                and not _reads_only_thread(user_id, parent_id)
                 and not _voice_thread_too_long(user_id, parent_id, model)):
             try:
                 model_cfg = flask_app.config["SUPPORTED_MODELS"].get(model)

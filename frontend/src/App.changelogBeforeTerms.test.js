@@ -55,20 +55,19 @@ jest.mock('./components/TermsModal', () => ({ onAccepted }) => (
     <button type="button" onClick={onAccepted}>I Agree</button>
   </div>
 ));
-// The changelog body: one internal link, as the announcement has.
-jest.mock('./components/MarkdownBody', () => ({ onInternalLinkClick }) => (
-  <button type="button" onClick={() => onInternalLinkClick('/vision')}>a link inside</button>
-));
 jest.mock('./components/Log', () => () => <div>log-page</div>);
 jest.mock('./pages/HomePage', () => () => <div>home-page</div>);
-jest.mock('./pages/VisionPage', () => () => <div>vision-page</div>);
+jest.mock('./pages/VisionPage', () => () => {
+  const { Link } = jest.requireActual('react-router-dom');
+  return <div>vision-page <Link to="/log">to the log</Link></div>;
+});
 jest.mock('./pages/WelcomePage', () => () => <div>welcome-page</div>);
 jest.mock('./pages/AlphaThankYouPage', () => () => <div>waiting-page</div>);
 jest.mock('./pages/PricingPage', () => () => <div>pricing-page</div>);
 jest.mock('./components/NavBar', () => () => null);
 jest.mock('./components/SpendCapBanner', () => () => null);
 jest.mock('./components/DataDeletionBanner', () => () => null);
-jest.mock('./components/SearchModal', () => () => null);
+jest.mock('./components/SearchModal', () => () => <div>search-window</div>);
 jest.mock('./components/NodeFormModal', () => () => null);
 jest.mock('./components/ProfileGenerationWatcher', () => () => null);
 
@@ -77,10 +76,12 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import App from './App';
 import { BEFORE_TERMS_TIMEOUT_MS } from './hooks/useSessionUpdates';
+import { takeChangelogMark } from './utils/fromChangelog';
 
 const BETA = {
   id: 'beta-starts', title: 'Loore enters its Beta', date: '2026-12-21',
-  body: 'Why new terms follow.',
+  body: 'Why new terms follow. The [vision](/vision#find-your-people), the [prices](/pricing), '
+    + 'the [clipper](https://chromewebstore.google.com/detail/x).',
 };
 const UNREAD = {
   changelog: [BETA],
@@ -164,11 +165,99 @@ test('a click beside the window leads to the terms', async () => {
   expect(termsDialog()).toBeInTheDocument();
 });
 
-test('a link inside the announcement: the page it leads to, with the terms over it', async () => {
+test('the links inside the announcement open in a new tab; it stays open, and nothing is recorded', async () => {
   await changelogFirst();
-  fireEvent.click(screen.getByRole('button', { name: 'a link inside' }));
-  expect(screen.getByText('vision-page')).toBeInTheDocument();
+  [
+    ['vision', '/vision?from=changelog#find-your-people'],
+    ['prices', '/pricing?from=changelog'],
+    ['clipper', 'https://chromewebstore.google.com/detail/x'],
+  ].forEach(([name, href]) => {
+    const link = screen.getByRole('link', { name });
+    expect(link).toHaveAttribute('href', href);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(link);
+  });
+  expect(mockPost).not.toHaveBeenCalled();
+  expect(changelogWindow()).toBeInTheDocument();
+  expect(screen.getByText('log-page')).toBeInTheDocument();
+  expect(termsDialog()).toBeNull();
+});
+
+describe('the new tab', () => {
+  const openTab = (address) => {
+    window.history.replaceState(null, '', address);
+    takeChangelogMark();
+    renderAt(window.location.pathname + window.location.search + window.location.hash);
+  };
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    takeChangelogMark();
+  });
+
+  test('/vision before the terms: the page alone; the page after it brings the terms, not the changelog', async () => {
+    mockUser = member();
+    openTab('/vision?from=changelog#find-your-people');
+    await act(async () => {});
+    expect(screen.getByText(/vision-page/)).toBeInTheDocument();
+    expect(screen.queryByTestId('before-terms-cover')).toBeNull();
+    expect(changelogWindow()).toBeNull();
+    expect(termsDialog()).toBeNull();
+    // Search stays closed until the terms are accepted.
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(screen.queryByText('search-window')).toBeNull();
+
+    fireEvent.click(screen.getByRole('link', { name: 'to the log' }));
+    expect(termsDialog()).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'I Agree' }));
+    });
+    expect(termsDialog()).toBeNull();
+    expect(changelogWindow()).toBeNull();
+    expect(updatesCalls()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(screen.getByText('search-window')).toBeInTheDocument();
+  });
+
+  test('/pricing before the terms: the page alone', async () => {
+    mockUser = member();
+    openTab('/pricing?from=changelog');
+    await act(async () => {});
+    expect(screen.getByText('pricing-page')).toBeInTheDocument();
+    expect(changelogWindow()).toBeNull();
+    expect(termsDialog()).toBeNull();
+    expect(updatesCalls()).toHaveLength(0);
+  });
+
+  test('terms current: the page without the window over it', async () => {
+    mockUser = member({ terms_up_to_date: true });
+    openTab('/vision?from=changelog');
+    await act(async () => {});
+    expect(screen.getByText(/vision-page/)).toBeInTheDocument();
+    expect(changelogWindow()).toBeNull();
+    expect(updatesCalls()).toHaveLength(0);
+  });
+});
+
+test('/vision opened any other way before the terms: the page; the changelog and the terms on the next one', async () => {
+  mockUser = member();
+  renderAt('/vision');
+  await act(async () => {});
+  expect(screen.getByText(/vision-page/)).toBeInTheDocument();
+  expect(screen.queryByTestId('before-terms-cover')).toBeNull();
   expect(changelogWindow()).toBeNull();
+  expect(termsDialog()).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: 'to the log' }));
+  expect(changelogWindow()).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+  expect(termsDialog()).toBeInTheDocument();
+});
+
+test('not let in, at /vision: the subscribe page there keeps the terms over it', async () => {
+  mockUser = member({ payments_enabled: true, subscription: { state: 'none', ai_replies: false } });
+  renderAt('/vision');
+  await act(async () => {});
+  expect(screen.queryByText(/vision-page/)).toBeNull();
   expect(termsDialog()).toBeInTheDocument();
 });
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { INTRODUCTION_PAGE_PREFIX } from '../utils/introductions';
+import { openedFromChangelog } from '../utils/fromChangelog';
 
 // The page a newly activated user lands on (the approval email links
 // here). The updates modal never opens over it (#392).
@@ -73,6 +74,11 @@ function asksBeforeTerms(user) {
  * The same holds for a session that starts on one of QUIET_PATHS (account
  * deletion confirmation, account restore): no ask there, and none on the
  * page it leads to, even after a full reload (restore signs in that way).
+ *
+ * Nor does a tab opened by a link in a changelog section ask
+ * (2026-12-22): the window with that section is still open, unread, in the
+ * tab the link was in. Terms not accepted yet follow on the first page
+ * that needs them, without the changelog before them.
  */
 export function useSessionUpdates(user, pathname) {
   const [updates, setUpdates] = useState(null);
@@ -93,13 +99,15 @@ export function useSessionUpdates(user, pathname) {
         // The page after a quiet one: consume the flag, stay silent.
         asked.current = true;
         storage((s) => s.removeItem(QUIET_FLAG));
+      } else if (openedFromChangelog()) {
+        asked.current = true;
       }
     }
     if (asksBeforeTerms(user)) {
       if (askedBeforeTerms.current) return;
       askedBeforeTerms.current = true;
-      // A quiet session, /welcome or a letter's page: no ask, before the
-      // terms or after them, as before (#392).
+      // A quiet session (a tab opened from the changelog too), /welcome or
+      // a letter's page: no ask, before the terms or after them (#392).
       if (asked.current || pathname === WELCOME_PATH || isLetterPath(pathname)) {
         asked.current = true;
         setBeforeTermsDone(true);

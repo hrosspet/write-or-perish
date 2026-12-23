@@ -91,3 +91,33 @@ test('once the period runs, Voice never asks', async () => {
   });
   expect(freePeriodAsks).toBe(0);
 });
+
+const FIRST = {
+  text: 'What brought you here, at this point in your life? Take a moment to look back.',
+  lead: 'What brought you here, at this point in your life?',
+  audio: '/api/free-period/question.mp3?v=k', node_id: 42, pending: false,
+};
+const firstQuestionUser = (over = {}) => {
+  mockUserCtx.user.has_own_entries = false;
+  mockUserCtx.user.free_period = { state: 'running', days: 14, source: 'signup',
+    question: { ...FIRST, ...over } };
+};
+
+test('under the first question, which Loore says aloud, the screen writes nothing', async () => {
+  firstQuestionUser();
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/voice?resume=42&parent=42']}><VoicePage /></MemoryRouter>);
+  });
+  // Played as any reply Voice opens on.
+  expect(mockSessionOptions.initialLlmNodeId).toBe(42);
+  expect(screen.queryByText(/What brought you here/)).toBeNull();
+  expect(screen.queryByText("What's on your mind?")).toBeNull();
+});
+
+test('without its audio, the question is written there', async () => {
+  firstQuestionUser({ audio: null });
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/voice?parent=42']}><VoicePage /></MemoryRouter>);
+  });
+  expect(screen.getByText(FIRST.text)).toBeInTheDocument();
+});

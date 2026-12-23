@@ -10,6 +10,7 @@ import { renderHook, waitFor, act } from '@testing-library/react';
 import {
   useSessionUpdates, skipUpdatesOnce, QUIET_FLAG, BEFORE_TERMS_TIMEOUT_MS,
 } from './useSessionUpdates';
+import { changelogLinkHref, takeChangelogMark } from '../utils/fromChangelog';
 
 const READY = { id: 1, approved: true, terms_up_to_date: true };
 const UNREAD = {
@@ -232,6 +233,40 @@ test('restore: the full reload onto the landing page stays silent, then asks aga
   // The next visit asks as usual.
   renderAt('/');
   expect(mockGet).toHaveBeenCalledTimes(1);
+});
+
+describe('a tab opened by a link in a changelog section', () => {
+  const loadAt = (address) => {
+    window.history.replaceState(null, '', address);
+    takeChangelogMark();
+  };
+  afterEach(() => loadAt('/'));
+
+  test('asks nothing there, nor on the pages after it; the next load asks', async () => {
+    loadAt(changelogLinkHref('/vision'));
+    const { result, rerender, unmount } = renderAt('/vision');
+    rerender({ u: READY, path: '/' });
+    await act(async () => {});
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(result.current[0]).toBeNull();
+    unmount();
+    // A reload: the mark is off the address.
+    loadAt(window.location.href);
+    renderAt('/vision');
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
+  test('before the terms: nothing to wait for, no changelog, and no ask after them', async () => {
+    loadAt(changelogLinkHref('/vision'));
+    const { result, rerender } = renderAt('/vision', NOT_ACCEPTED);
+    await waitFor(() => expect(result.current[2]).toBe(false));
+    rerender({ u: NOT_ACCEPTED, path: '/log' });
+    expect(result.current[2]).toBe(false);
+    rerender({ u: READY, path: '/log' });
+    await act(async () => {});
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(result.current[0]).toBeNull();
+  });
 });
 
 test('skipUpdatesOnce: the next load does not ask, the one after does', async () => {

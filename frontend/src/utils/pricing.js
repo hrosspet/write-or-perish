@@ -116,8 +116,7 @@ export const REDUCED_NAME = 'Reduced';
 export const REDUCED_LINE = 'The same Loore as Standard, with the same limits.';
 export const REDUCED_LINK = 'write to us';
 export const REDUCED_ITEMS = [
-  'Loore exists to help people find and realise their own potential',
-  'That should not depend on what you can afford',
+  'Loore exists to help people find and realise their own potential, and that should not depend on what you can afford',
   { before: 'If the Standard price is too much for you, ', link: REDUCED_LINK,
     after: ' for a code', mail: true },
   'No proof needed',

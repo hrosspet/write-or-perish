@@ -1224,7 +1224,7 @@ web app in `GET /api/dashboard` (`clipper_web_store_url`).
 
 | Setting | Default | What it does |
 |---|---|---|
-| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. The developer install steps stay under "For developers" either way |
+| `CLIPPER_WEB_STORE_URL` | empty | Empty: the card says "The clipper is not in the Chrome Web Store yet." Set: the card links "Install the clipper from the Chrome Web Store" to this address, followed by the step that connects the clipper to Loore. |
 
 Anything but an https address with a host stops the app at boot
 (`validate_clipper_settings` in `backend/__init__.py`), so a typo shows as
