@@ -423,11 +423,6 @@ def get_log():
             "child_count": child_counts.get(display_node.id, 0),
             "created_at": iso_utc(display_node.created_at),
             "pinned_at": iso_utc(node.pinned_at),
-            # For the card of the user's own entry only: a deleted root may
-            # be shown by somebody else's public reply.
-            **({"privacy_level": display_node.privacy_level}
-               if current_user.id in (display_node.user_id,
-                                      display_node.human_owner_id) else {}),
             "username": username_of.get(display_node.user_id, "Unknown"),
             "human_owner_username": human_owner_username,
             "llm_model": display_node.llm_model,

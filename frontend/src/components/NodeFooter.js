@@ -4,7 +4,7 @@ import { FaRegCommentDots } from 'react-icons/fa';
 import { useUser } from '../contexts/UserContext';
 import { formatDateTime } from '../utils/date';
 
-const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, llmModel, byLoore = false, origin, onReplyClick, publicPage = false, ownPublic = false, children }) => {
+const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, llmModel, byLoore = false, origin, onReplyClick, publicPage = false, children }) => {
   const { user } = useUser();
 
   // LLM nodes: private threads show just the model — whose thread it is
@@ -54,14 +54,6 @@ const NodeFooter = ({ username, createdAt, childrenCount, humanOwnerUsername, ll
       )}
       {(displayUsername || origin) && <span style={{ color: "var(--border)" }}>&middot;</span>}
       <span>{formattedDateTime}</span>
-      {/* The viewer's own entry that everybody can read, for somebody
-          without craft mode (utils/sharedThread saysPublic, #990). */}
-      {ownPublic && (
-        <>
-          <span style={{ color: "var(--border)" }}>&middot;</span>
-          <span>Public</span>
-        </>
-      )}
       <span style={{ color: "var(--border)" }}>&middot;</span>
       {onReplyClick ? (
         <button

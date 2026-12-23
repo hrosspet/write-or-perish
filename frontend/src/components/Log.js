@@ -5,8 +5,6 @@ import Bubble, { splitPreview } from "./Bubble";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
-import { useUser } from "../contexts/UserContext";
-import { saysPublic } from "../utils/sharedThread";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
 import useNodePrefetch from "../hooks/useNodePrefetch";
 import RecordsHeader from "./RecordsHeader";
@@ -28,7 +26,6 @@ function Log({ onSearchClick, onNewEntryClick }) {
   const [renameTarget, setRenameTarget] = useState(null);
   const [renaming, setRenaming] = useState(false);
   const { addToast } = useToast();
-  const { user } = useUser() || {};
   const navigate = useNavigate();
   // A thread's page opens once its node is in, with a spinner here
   // meanwhile, instead of a "Loading node..." page.
@@ -223,8 +220,6 @@ function Log({ onSearchClick, onNewEntryClick }) {
               key={node.id}
               node={node}
               onClick={handleBubbleClick}
-              // The server names the level of the user's own entries only.
-              ownPublic={saysPublic(node, true, user?.craft_mode)}
               actions={[
                 // Only a thread root the user owns can be named; a reply
                 // pinned in someone else's thread has no rename.

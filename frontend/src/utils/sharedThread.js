@@ -20,14 +20,6 @@ export const onlyYouSeeReply = (n, parentPrivacy, ownedByViewer) =>
   !!ownedByViewer && isLlmNode(n) && !n.deleted && !n.inaccessible
   && n.privacy_level === 'private' && isSharedPrivacy(parentPrivacy);
 
-// One's own public entry says "Public" in its footer (#990): without craft
-// mode no form shows the setting, and an entry can be public without a
-// choice on it (the account's default, a reply under a public entry). A
-// private one says nothing. With craft mode as before: the forms show it.
-export const saysPublic = (n, ownedByViewer, craftMode) =>
-  !craftMode && !!ownedByViewer && !!n && !n.deleted && !n.inaccessible
-  && n.privacy_level === 'public';
-
 // The server's refusal of an automatic reply under a shared node (409).
 export const isAutoGenerateOff = (err) =>
   err?.response?.status === 409

@@ -664,8 +664,6 @@ def test_log_surfaces_deleted_root_with_alive_descendants(app, alice, bob):
     assert cards[0]["id"] == bob_reply.id
     assert cards[0]["preview"] == "bob reply"
     assert cards[0]["username"] == "bob"
-    # Whether an entry is public is said of the user's own ones only (#990).
-    assert "privacy_level" not in cards[0]
 
 
 def test_log_hides_deleted_public_root_with_alive_public_reply(app, alice, bob):

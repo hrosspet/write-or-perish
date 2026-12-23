@@ -64,9 +64,6 @@ const Bubble = ({
   // (utils/sharedThread onlyYouSeeReply): a small "Only you see this
   // reply" tag.
   privateNote = false,
-  // The viewer's own public entry (utils/sharedThread saysPublic):
-  // "Public" in the footer.
-  ownPublic = false,
 }) => {
   // The People glean's tag names its source only for a viewer who has
   // several sources to tell apart (gleanPromptTag).
@@ -264,9 +261,6 @@ const Bubble = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          // With "Public" in it a phone's card has no room for the tag
-          // beside the footer: it goes below.
-          ...(ownPublic && { flexWrap: "wrap", rowGap: "6px" }),
         }}>
           {footer || (
             <NodeFooter
@@ -278,7 +272,6 @@ const Bubble = ({
               byLoore={!!node.by_loore}
               origin={node.origin}
               publicPage={node.privacy_level === 'public'}
-              ownPublic={ownPublic}
               onReplyClick={
                 !isPlaceholder && Array.isArray(actions)
                   ? (actions.find((a) => a.kind === 'reply') || {}).action || null
@@ -287,11 +280,7 @@ const Bubble = ({
             />
           )}
           {!isPlaceholder && (
-            <div style={{
-              display: "flex", alignItems: "center",
-              // Below the footer the tag starts where the text does.
-              ...(ownPublic && { marginLeft: "-8px" }),
-            }}>
+            <div style={{ display: "flex", alignItems: "center" }}>
               {privateNote && (
                 <span style={{
                   ...tagStyle,

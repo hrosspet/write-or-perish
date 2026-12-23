@@ -14,7 +14,7 @@ import { useLlmTextStream } from "../hooks/useSSE";
 import { peekPrefetchedNode, takePrefetchedNode } from "../hooks/useNodePrefetch";
 import api from "../api";
 import {
-  AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff, saysPublic,
+  AUTO_GENERATE_OFF_HINT, ONLY_YOU_SEE_REPLY, isAutoGenerateOff,
   isSharedPrivacy, onlyYouSeeReply,
 } from "../utils/sharedThread";
 import {
@@ -39,7 +39,6 @@ import QuotedContent from "./QuotedContent";
 import FeedPicks from "./FeedPicks";
 import GleanSourceGroup from "./GleanSourceGroup";
 import ToolActionsTaken from "./ToolActionsTaken";
-import LooreChanges from "./LooreChanges";
 import ToolApprovalDialog from "./ToolApprovalDialog";
 import { useToolApprovals } from "../hooks/useToolApprovals";
 import {
@@ -93,10 +92,7 @@ function findInSubtree(node, targetId) {
 // Recursive component to render children nodes.
 // `asLine(node)`: an entry drawn as one line instead of a card (Loore's
 // instructions for a session, for somebody without craft mode).
-// `changedPages(node)`: what Loore changed in a reply, under its card.
-function RenderChildTree({
-  nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, ownPublic, asLine, changedPages,
-}) {
+function RenderChildTree({ nodes, onBubbleClick, buildActions, parentPrivacy, privateNoteFor, asLine }) {
   return (
     <div>
       {nodes.map((child, index) => {
@@ -116,10 +112,8 @@ function RenderChildTree({
                   leftAlign={true}
                   actions={buildActions ? buildActions(child) : null}
                   privateNote={!!privateNoteFor && privateNoteFor(child, parentPrivacy)}
-                  ownPublic={!!ownPublic && ownPublic(child)}
                 />
               )}
-              {changedPages && changedPages(child)}
               {child.children && child.children.length > 0 &&
                 <RenderChildTree
                   nodes={child.children}
@@ -127,9 +121,7 @@ function RenderChildTree({
                   buildActions={buildActions}
                   parentPrivacy={child.privacy_level}
                   privateNoteFor={privateNoteFor}
-                  ownPublic={ownPublic}
                   asLine={asLine}
-                  changedPages={changedPages}
                 />
               }
             </div>
@@ -873,8 +865,6 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const privateNoteFor = (n, parentPrivacy) => onlyYouSeeReply(
     n, parentPrivacy, ownedByMe(n));
 
-  const ownPublic = (n) => saysPublic(n, ownedByMe(n), craftMode);
-
   const isOwner = node.user && currentUser && (
     node.user.id === currentUser.id ||
     (node.node_type === "llm" && node.parent_user_id === currentUser.id)
@@ -1364,44 +1354,20 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       });
   };
 
-  // The replies here whose owner is the viewer and that changed one of
-  // their pages (LOORE_CHANGES_V1; no list while it is off): the change
-  // stands under the reply's card.
-  const changedPages = (n) => (node.loore_changes?.includes(n.id) ? (
-    // As wide as the card's own text (Bubble).
-    <LooreChanges
-      nodeId={n.id}
-      style={{
-        margin: '4px 0 14px 1.8rem', boxSizing: 'border-box',
-        width: 'calc(min(1000px, 100% - 30px) - 3.6rem)',
-      }}
-    />
-  ) : null);
-  // The reply this page showed while it was written: the list came before
-  // it was finished, its record with the finished text.
-  const focalChangedPages = Array.isArray(node.loore_changes) && isOwner
-    && (node.loore_changes.includes(node.id)
-      || (node.llm_task_status === 'completed' && Array.isArray(node.tool_calls_meta)
-        && node.tool_calls_meta.some((tc) => tc?.name === 'update_artifact'
-          && tc.status === 'success' && !tc.approval)));
-
   // Ancestors section rendered as a list of bubbles.
   const ancestorsSection = node.ancestors && node.ancestors.length > 0 && (
     <div style={{ display: "flex", flexDirection: "column", marginBottom: "10px" }}>
       {node.ancestors.map((ancestor, i) => (instructionsAsLine(ancestor) ? (
         <SessionInstructionsLine key={ancestor.id} node={ancestor} onOpen={handleBubbleClick} />
       ) : (
-        <React.Fragment key={ancestor.id}>
-          <Bubble
-            node={ancestor}
-            onClick={handleBubbleClick}
-            leftAlign={true}
-            actions={buildActions(ancestor)}
-            privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
-            ownPublic={ownPublic(ancestor)}
-          />
-          {changedPages(ancestor)}
-        </React.Fragment>
+        <Bubble
+          key={ancestor.id}
+          node={ancestor}
+          onClick={handleBubbleClick}
+          leftAlign={true}
+          actions={buildActions(ancestor)}
+          privateNote={privateNoteFor(ancestor, node.ancestors[i - 1]?.privacy_level)}
+        />
       )))}
     </div>
   );
@@ -2097,11 +2063,6 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             onMarkedAll={handlePicksMarkedAll}
           />
         )}
-        {focalChangedPages && (
-          <LooreChanges
-            key={node.llm_task_status} nodeId={node.id} style={{ marginTop: '14px' }}
-          />
-        )}
         <ToolActionsTaken
           toolCallsMeta={node.tool_calls_meta}
           detailed={!!isOwner}
@@ -2147,7 +2108,6 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
             || (!!isOwner && instructionsAsLine(node) && !!node.instructions_by_loore)}
           origin={node.origin}
           publicPage={node.privacy_level === 'public'}
-          ownPublic={saysPublic(node, isOwner, craftMode)}
         >
           <button
             onClick={canPin ? handlePin : undefined}
@@ -2298,11 +2258,9 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
           nodes={node.children}
           parentPrivacy={node.privacy_level}
           privateNoteFor={privateNoteFor}
-          ownPublic={ownPublic}
           onBubbleClick={handleBubbleClick}
           buildActions={buildActions}
           asLine={instructionsAsLine}
-          changedPages={changedPages}
         />
       )}
     </div>
