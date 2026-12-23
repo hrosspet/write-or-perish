@@ -199,7 +199,7 @@ function Change({ change, onAct }) {
     said = <>Loore changed <PageName change={change} /> here. It has changed again since.</>;
   } else if (state === 'taken_out') {
     said = type === 'added'
-      ? <>Taken out of <PageName change={change} />.</>
+      ? <>Taken out of <PageName change={change} />. The page's history still has it.</>
       : <>Put back in <PageName change={change} />.</>;
   } else if (state === 'changed') {
     said = <>Changed by you in <PageName change={change} />{readers}</>;

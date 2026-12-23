@@ -49,7 +49,7 @@ test('take it out, and undo', async () => {
   mockPost.mockResolvedValueOnce({ data: { changes: [{ ...added, state: 'taken_out', can_undo: true }] } });
   await press('Take it out');
   expect(mockPost).toHaveBeenCalledWith('/loore-changes/5/77/0', { action: 'take_out' });
-  expect(label()).toBe('Taken out of Intentions.');
+  expect(label()).toBe("Taken out of Intentions. The page's history still has it.");
   expect(screen.queryByText(/asked for the van/)).toBeNull();
   expect(heard).toHaveBeenCalled();
   mockPost.mockResolvedValueOnce({ data: { changes: [added] } });
