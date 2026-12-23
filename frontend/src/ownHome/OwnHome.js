@@ -157,6 +157,17 @@ function Change({ own, onAsked, onBack }) {
   const sessions = useRef([]);
   const from = fresh ? 'nothing' : base;
 
+  // The field grows with a long wish, so that what was said can be read
+  // whole before it is sent. It never shrinks under a hand that made it
+  // larger.
+  const field = useRef(null);
+  useEffect(() => {
+    const e = field.current;
+    if (e && e.scrollHeight > e.clientHeight) {
+      e.style.height = `${e.scrollHeight + e.offsetHeight - e.clientHeight}px`;
+    }
+  }, [wish]);
+
   // A finished recording's text begins with the title an entry would get
   // ("# <time> Voice note"). A wish has no title.
   const join = (said) => [
@@ -211,6 +222,7 @@ function Change({ own, onAsked, onBack }) {
         </p>
       )}
       <textarea
+        ref={field}
         aria-label={from === 'nothing' ? 'What you would rather meet here'
           : 'What should be different'}
         value={wish}
