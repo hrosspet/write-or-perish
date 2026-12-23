@@ -3,7 +3,8 @@
 Invented people lived in the app for two weeks (December 2026) and said what
 they did not understand. This file says how the things they named on the page of an
 ordinary session are drawn now, and why. All of it is for
-somebody **without craft mode**; with craft mode the pages are as they were.
+somebody **without craft mode**; with craft mode the pages are as they were, but for
+the draft at the end.
 
 ## 1. Loore's instructions are one line
 
@@ -68,3 +69,35 @@ entries only: a deleted entry may be shown there by somebody else's reply.
 Instructions: `utils/sessionInstructions`, `components/SessionInstructionsLine`,
 `utils/prompts.is_loores_prompt`. Readers: `utils/whoReads`, `components/WhoReadsLine`,
 `GET /api/voice/availability`.
+
+## What Loore changed, under the reply that announces it (draft)
+
+Behind `LOORE_CHANGES_V1`, off by default. Off: the change stands in "Actions
+taken" on the reply's page only, and `/api/loore-changes` answers 404.
+
+Loore writes to memory, intentions and pages without asking, by design (Peter,
+2026-11-06: the difference on demand, in "Actions taken"). With the setting on, a
+reply that did so shows the change under its card and on its own page:
+
+- One line: the changed text as it stands in the page now, cut where the line
+  ends; a press opens all of it. Above it "Added to Intentions, which no other user
+  can read" with a link to the page; below it "Take it out" and "Change". A change
+  of a line offers "Put the old words back", a removed line "Put it back". Of
+  several changes the first, and "2 more".
+- "Take it out" and "Change" save the person's own next version of the page and
+  touch only the lines of that change. "Undo" while that version is the newest.
+  The page's history keeps the older versions, and the line says so.
+- If the lines are not in the page any more as Loore wrote them, nothing is changed
+  (409 `content_changed`) and it says so, with the link.
+- What the person did is kept with the reply's record (`person` in the
+  `update_artifact` entry of `tool_calls_meta`), and later turns of the same thread
+  are told, so that the model does not write it again.
+- Left out: writes approved in the approval dialog (seen before they were saved),
+  the digest of references (a job rebuilds it), pages deleted since.
+- `GET /api/nodes/<id>` lists the replies that have changes (names only, nothing is
+  decrypted); the words come from `GET /api/loore-changes/<reply>` when the card
+  comes near the window. Only the reply's owner gets either.
+- Voice reads nothing more aloud and shows nothing of it.
+
+Code: `utils/loore_changes.py`, `routes/loore_changes.py`,
+`components/LooreChanges.js`.

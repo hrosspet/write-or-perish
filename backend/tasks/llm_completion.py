@@ -90,6 +90,7 @@ from backend.utils.artifact_versions import (
     artifact_diff, parse_version, stored_version, version_number,
 )
 from backend.utils.artifact_copies import ArtifactCopies, edit_stamp
+from backend.utils.loore_changes import person_note
 from backend.utils.privacy import (
     AI_ALLOWED, X_API_INPUT, account_allows_ai, chat_at_most,
 )
@@ -2004,9 +2005,10 @@ def _replayed_write_blocks(node, writes, user_id, licence=None,
         calls.append({"type": "tool_use", "id": call_id,
                       "name": "update_artifact", "input": shown})
         result = {"type": "tool_result", "tool_use_id": call_id,
+                  # ...and what the user did with it since (A.242).
                   "content": _artifact_write_report(
                       entry, user_id, licence=licence, numbers=numbers,
-                      known=known)}
+                      known=known) + person_note(entry, user_id)}
         if entry.get("status") not in ("success", "pending_approval",
                                        "rejected"):
             result["is_error"] = True

@@ -885,6 +885,12 @@ def create_app():
     from backend.routes.artifacts import artifacts_bp
     app.register_blueprint(artifacts_bp, url_prefix="/api/artifacts")
 
+    # What Loore changed by itself in a reply, to take out or change (A.242;
+    # 404 unless LOORE_CHANGES_V1).
+    from backend.routes.loore_changes import loore_changes_bp
+    app.register_blueprint(loore_changes_bp,
+                           url_prefix="/api/loore-changes")
+
     # Write tool calls waiting for the user's approval (Peter, 2026-11-12).
     from backend.routes.tool_approvals import tool_approvals_bp
     app.register_blueprint(tool_approvals_bp,
