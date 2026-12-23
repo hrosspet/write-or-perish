@@ -13,6 +13,8 @@ import ffmpeg
 from flask import current_app
 
 from backend.utils.recording_limits import MAX_UPLOAD_TRANSCRIBED_SECONDS
+from backend.utils.spoken_length import (
+    SENTENCE_ENDS, clause_or_space, past_wide_end, reach, spoken_length)
 from backend.utils.webm_utils import AUDIO_INPUT_FORMATS, INPUT_FORMAT_ARGS
 
 # OpenAI API limits
@@ -194,9 +196,10 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
     Never splits mid-sentence. Returns the number of characters to include.
 
     Looks for sentence-ending punctuation (.!?) followed by whitespace or
-    end-of-string. Always finds a sentence boundary — only falls back to
-    max_chars if the entire text within the limit is a single sentence
-    (no sentence boundary found at all).
+    end-of-string, or for the full-width marks of Chinese and Japanese,
+    which no space follows. Always finds a sentence boundary — only falls
+    back to max_chars if the entire text within the limit is a single
+    sentence (no sentence boundary found at all).
     """
     if len(text) <= max_chars:
         return len(text)
@@ -207,7 +210,10 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
     # Search from the end backwards for the best split point
     best = -1
     for i in range(len(chunk) - 1, 0, -1):
-        if chunk[i] in '.!?' and (i + 1 >= len(chunk) or chunk[i + 1] in ' \n\r\t'):
+        best = past_wide_end(text, i)
+        if best:
+            return best
+        if chunk[i] in SENTENCE_ENDS and (i + 1 >= len(chunk) or chunk[i + 1] in ' \n\r\t'):
             best = i + 1  # Include the punctuation
             break
 
@@ -219,9 +225,9 @@ def _split_at_sentence(text: str, max_chars: int) -> int:
 
     # No sentence boundary found — this is one very long sentence.
     # Fall back to word boundary as last resort to avoid splitting a word.
-    split_point = chunk.rfind(' ')
-    if split_point > 0:
-        return split_point
+    split_point = clause_or_space(text, max_chars)
+    if split_point > 1:
+        return split_point - (text[split_point - 1] == ' ')
 
     return max_chars
 
@@ -469,7 +475,10 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
     adaptive_level=False splits at h1/h2 only (see split_sections).
 
     *rates* is the speech engine's timing model (speech_rates; by
-    default the configured engine's, #848).
+    default the configured engine's, #848). Its characters are Latin
+    letters: a character of a script that takes longer to say counts for
+    more (spoken_length), so a part in Chinese holds fewer characters and
+    lasts as long.
 
     Sections whose body is empty (e.g. a heading directly followed by
     another heading) are skipped — they'd produce zero-length audio.
@@ -514,9 +523,9 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
         else:
             remaining = body
         while remaining:
-            budget = _budget()
+            budget = reach(remaining, _budget())
             if len(remaining) <= budget:
-                _account(len(remaining))
+                _account(spoken_length(remaining))
                 out.append((remaining, title, section_index))
                 break
             split_point = _split_at_sentence(remaining, budget)
@@ -526,7 +535,7 @@ def section_aware_chunk_text(text, first_chunk_gen_secs: float = 3.0,
                 split_point = _split_at_word(remaining, budget)
             chunk = remaining[:split_point].strip()
             if chunk:
-                _account(len(chunk))
+                _account(spoken_length(chunk))
                 out.append((chunk, title, section_index))
             remaining = remaining[split_point:].strip()
     return out
@@ -536,11 +545,8 @@ def _split_at_word(text, max_chars):
     """Last word boundary within max_chars (never mid-word)."""
     if len(text) <= max_chars:
         return len(text)
-    chunk = text[:max_chars]
-    best = chunk.rfind(' ')
-    for sep in ('\n', '\t'):
-        best = max(best, chunk.rfind(sep))
-    return best + 1 if best > 0 else max_chars
+    best = clause_or_space(text, max_chars, spaces=" \n\t")
+    return best if best > 1 else max_chars
 
 
 def tts_chapters(chunks):

@@ -42,6 +42,7 @@ content never goes to logs. Messages carry lengths, ratios and counts.
 """
 import base64
 import difflib
+import functools
 import io
 import json
 import logging
@@ -52,6 +53,10 @@ import unicodedata
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+
+from backend.utils.spoken_length import (
+    SENTENCE_ENDS, UNSPACED, WIDE_SENTENCE_ENDS, extra_letters, letters_of,
+    spoken_length, without_points)
 
 logger = logging.getLogger(__name__)
 
@@ -133,30 +138,43 @@ first second third fourth fifth sixth seventh eighth ninth tenth eleventh
 twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth
 nineteenth twentieth thirtieth hundredth thousandth
 """.split())
+# The same in Chinese and Japanese, where each character is compared on
+# its own (``words``).
+_NUMBER_CHARS = frozenset("〇零一二三四五六七八九十百千万萬亿億两兩")
 # Joining words inside a spoken number: "three hundred and five",
-# "three point five".
-_NUMBER_JOINERS = frozenset(("and", "point"))
+# "three point five", "十点四十".
+_NUMBER_JOINERS = frozenset(("and", "point", "点", "點"))
 _DIGITS = re.compile(r"^\d+(?:st|nd|rd|th|s)?$")
 # Symbols a reader says as a word.
 _SYMBOL_WORDS = {"%": " percent ", "&": " and ", "+": " plus ",
                  "=": " equals ", "@": " at ", "€": " euro ",
                  "$": " dollar ", "£": " pound "}
 _WORD = re.compile(r"[^\W_]+")
+# A word in a script that divides its words by spaces, or one character of
+# a script that does not.
+_UNIT = re.compile(rf"{UNSPACED.pattern}|(?:(?!{UNSPACED.pattern})[^\W_])+")
 
 
 def words(text):
     """*text* as the checks compare it: case-folded words without accents,
     punctuation or markdown; apostrophes dropped ("can't" is "cant");
     symbols as their spoken word; every number, in digits or in words, as
-    one "#"."""
+    one "#". Chinese, Japanese, Korean and Thai are compared character by
+    character: their words are not divided, or not by everybody in the
+    same way, and one clause would be one word (``_in_words`` says what
+    such a character is worth)."""
     t = unicodedata.normalize("NFKD", (text or "").casefold())
-    t = "".join(c for c in t if not unicodedata.combining(c))
+    # Accents, and the vowel signs of Hindi or Thai, which are no letters
+    # to a pattern and would divide a word.
+    t = unicodedata.normalize("NFC", "".join(
+        c for c in t if not unicodedata.category(c).startswith("M")))
     for symbol, word in _SYMBOL_WORDS.items():
         t = t.replace(symbol, word)
     t = t.replace("'", "").replace("’", "")
     out = []
-    for w in _WORD.findall(t):
-        out.append("#" if (_DIGITS.match(w) or w in _NUMBER_WORDS) else w)
+    for w in _UNIT.findall(t):
+        out.append("#" if (_DIGITS.match(w) or w in _NUMBER_WORDS
+                           or w in _NUMBER_CHARS) else w)
     merged = []
     for i, w in enumerate(out):
         if (w in _NUMBER_JOINERS and merged and merged[-1] == "#"
@@ -168,15 +186,111 @@ def words(text):
     return merged
 
 
+# An English word and its space, in letters: what one word is worth.
+_LETTERS_PER_WORD = 6
+
+
+def _in_words(units):
+    """How many words *units* (of ``words``) are worth: one each, but for
+    the characters of a script compared character by character, which
+    count by how long they take to say. The limits of the checks are
+    numbers of words."""
+    return round(sum(letters_of(u) / _LETTERS_PER_WORD
+                     if len(u) == 1 and UNSPACED.match(u) else 1
+                     for u in units), 3)
+
+
+def _first(units, room):
+    """The first of *units*, until they are worth *room* words."""
+    worth = 0
+    for n, unit in enumerate(units):
+        if worth >= room:
+            return units[:n]
+        worth += _in_words([unit])
+    return units
+
+
+@functools.lru_cache(maxsize=8192)
+def _chinese_script(char):
+    """1 for a character only the traditional script has, -1 for one only
+    the simplified has, 0 for one of both (or of neither). Told by the
+    character sets made for the two."""
+    def has(charset):
+        try:
+            char.encode(charset)
+        except UnicodeEncodeError:
+            return False
+        return True
+    return has("big5") - has("gb2312") if char > "\u2e80" else 0
+
+
+def _in_one_script(expected, heard):
+    """The two unit lists, comparable when one is written in traditional
+    Chinese and the other in simplified (as the transcriber wrote a
+    reading of a traditional text): then the characters that only one of
+    the scripts has count as the same. Everything else, Japanese too,
+    stays as it is."""
+    sides = [sum(_chinese_script(u) for u in units if len(u) == 1)
+             for units in (expected, heard)]
+    if sides[0] * sides[1] >= 0:
+        return expected, heard
+    return tuple([("繁" if len(u) == 1 and _chinese_script(u) else u)
+                  for u in units] for units in (expected, heard))
+
+
 def speakable_chars(text):
     """The length of *text*'s words joined by single spaces: the part a
-    reader says. Markdown, table rules and emoji do not count."""
-    found = _WORD.findall(text or "")
-    return sum(len(w) for w in found) + max(len(found) - 1, 0)
+    reader says. Markdown, table rules and emoji do not count. In Latin
+    letters: a character of a script that takes longer to say counts for
+    more (utils/spoken_length.py)."""
+    text = without_points(unicodedata.normalize("NFC", text or ""))
+    found = _WORD.findall(text)
+    return (sum(len(w) for w in found) + max(len(found) - 1, 0)
+            + extra_letters("".join(found)))
 
 
 def digit_count(text):
     return sum(c.isdigit() for c in (text or ""))
+
+
+# A number written in groups, "1,234,567" or "1 234 567" (the space may be
+# a narrow or a no-break one).
+_GROUPED = re.compile(
+    "(?<![\\d.,])\\d{1,3}(?:[.,'’ \u00a0\u202f]\\d{3})+(?!\\d)")
+_NUMBER = re.compile(r"\d+")
+
+
+def _grouped_digits(text):
+    return sum(digit_count(n) for n in _GROUPED.findall(text or ""))
+
+
+def _silent_zeros(text):
+    """The zeros at the end of *text*'s numbers: "2,000,000" is said in
+    two words."""
+    text = _GROUPED.sub(
+        lambda m: re.sub(r"\D", "", m.group()), text or "")
+    return sum(len(n) - len(n.rstrip("0")) for n in _NUMBER.findall(text))
+
+
+# Where a reader makes a pause: the end of a line, of a sentence (not
+# after the number of a list's item, "1. ").
+_PAUSE = re.compile(
+    rf"\n\s*(?=\S)|(?<!\d)[{re.escape(SENTENCE_ENDS)}](?=[ \t]+\S)"
+    rf"|[{WIDE_SENTENCE_ENDS}](?=[^\s{WIDE_SENTENCE_ENDS}])")
+# INTRODUCED HEURISTIC. The pace was measured on prose, which has a
+# sentence end about every LETTERS_PER_PAUSE letters (the pauses are in
+# it). A list or a row of very short sentences has more of them: each
+# further one takes 0.6 s in a list (six lines like "- Tea" and "- Two
+# lamps": 5.9 s, 2.7 s by their letters alone) and up to PAUSE_SECS
+# between questions ("Why? Why not? Why now?").
+LETTERS_PER_PAUSE = 60
+PAUSE_SECS = 1.2
+
+
+def _pause_seconds(text):
+    pauses = len(_PAUSE.findall(text or ""))
+    return max(pauses - speakable_chars(text) / LETTERS_PER_PAUSE,
+               0) * PAUSE_SECS
 
 
 # ── Check results ───────────────────────────────────────────────────────
@@ -200,6 +314,7 @@ class CheckSettings:
     transcript_max_run: int = 6
     secs_per_char: float = 0.0665
     digit_extra_chars: float = 4.0
+    grouped_digit_extra_chars: float = 7.0
     min_fraction: float = 0.6
     max_multiple: float = 1.8
     floor_secs: float = 8.0
@@ -297,13 +412,14 @@ def transcript_check(sent, transcript, settings):
     expected = words(sent)
     if transcript is None:
         return CheckResult("transcript", False, {"transcript": "missing"})
-    heard = words(transcript)
+    expected, heard = _in_one_script(expected, words(transcript))
     matcher = difflib.SequenceMatcher(None, expected, heard, autojunk=False)
     ratio = matcher.ratio() if (expected or heard) else 1.0
     longest = 0
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag != "equal":
-            longest = max(longest, i2 - i1, j2 - j1)
+            longest = max(longest, _in_words(expected[i1:i2]),
+                          _in_words(heard[j1:j2]))
     passed = (ratio >= settings.transcript_min_ratio
               and longest < settings.transcript_max_run)
     return CheckResult("transcript", passed, {
@@ -313,8 +429,9 @@ def transcript_check(sent, transcript, settings):
 
 def expected_seconds(sent, settings):
     """How long a reading of *sent* lasts at the measured pace: speakable
-    characters, each digit counting ``digit_extra_chars`` more (numbers
-    take longer to say than to write), times ``secs_per_char``."""
+    characters (in Latin letters, whatever the script), each digit
+    counting ``digit_extra_chars`` more (numbers take longer to say than
+    to write), times ``secs_per_char``."""
     chars = speakable_chars(sent) + settings.digit_extra_chars * digit_count(sent)
     return chars * settings.secs_per_char
 
@@ -322,11 +439,17 @@ def expected_seconds(sent, settings):
 def duration_bounds(sent, settings):
     """(shortest, longest) seconds a reading of *sent* may last. Short
     texts are read much slower per character, hence the floor in seconds
-    on top of the multiple."""
+    on top of the multiple. The two ends are not one estimate: the zeros
+    of a round number take no time ("2,000,000"), the digits of one with
+    all its places take more than a digit alone ("1,234,567" is said in
+    75 letters), and a list has a pause after every line."""
     expected = expected_seconds(sent, settings)
-    longest = max(expected * settings.max_multiple,
-                  expected + settings.floor_secs)
-    return expected * settings.min_fraction, longest
+    least = expected - (_silent_zeros(sent) * settings.digit_extra_chars
+                        * settings.secs_per_char)
+    most = expected + (_grouped_digits(sent) * settings.secs_per_char * (
+        settings.grouped_digit_extra_chars - settings.digit_extra_chars))
+    longest = max(most * settings.max_multiple, most + settings.floor_secs)
+    return least * settings.min_fraction, longest + _pause_seconds(sent)
 
 
 def duration_check(sent, seconds, settings):
@@ -340,12 +463,14 @@ def duration_check(sent, seconds, settings):
 def max_output_tokens(sent, settings):
     """The response's token cap: the audio of the longest allowed reading
     at 20 tokens a second, plus its text (the transcript and the
-    model's reasoning: at most 0.67 tokens a character measured, one
-    allowed) and 400 to spare. "inf" when that is above the API's limit
-    of 4096: then only the length guard on the arriving audio stops a
-    reading that runs on."""
+    model's reasoning: at most 0.67 tokens a character measured, about
+    1.6 in Chinese; one a letter allowed, spoken_length) and 400 to
+    spare. "inf" when that is above the API's limit of 4096: then only
+    the length guard on the arriving audio stops a reading that runs
+    on."""
     _, longest = duration_bounds(sent, settings)
-    cap = math.ceil(AUDIO_TOKENS_PER_SEC * longest + len(sent) + 400)
+    cap = math.ceil(AUDIO_TOKENS_PER_SEC * longest + spoken_length(sent)
+                    + 400)
     return cap if cap <= MAX_OUTPUT_TOKENS_LIMIT else "inf"
 
 
@@ -386,20 +511,33 @@ def _edge_compare(heard, expected, settings, at_end):
     to find), and the share of the heard words (up to ``edge_words``)
     found among the text's first words. At the end the same, counted
     from the last word."""
+    expected, heard = _in_one_script(expected, heard)
     if at_end:
         heard, expected = heard[::-1], expected[::-1]
-    n = min(len(heard), settings.edge_words)
-    head = [w[:EDGE_WORD_LETTERS] for w in heard[:n]]
-    window = [w[:EDGE_WORD_LETTERS] for w in
-              expected[:n + settings.edge_max_extra + EDGE_WINDOW_SLACK]]
+    head = [w[:EDGE_WORD_LETTERS] for w in _first(heard, settings.edge_words)]
+    window = [w[:EDGE_WORD_LETTERS] for w in _first(
+        expected, min(_in_words(head), settings.edge_words)
+        + settings.edge_max_extra + EDGE_WINDOW_SLACK)]
     matcher = difflib.SequenceMatcher(None, head, window, autojunk=False)
-    blocks = [b for b in matcher.get_matching_blocks() if b.size]
+    # A single character of a script compared by characters is in any two
+    # texts: only a word's worth in a row is a place in the text.
+    blocks = [b for b in matcher.get_matching_blocks()
+              if b.size and _in_words(head[b.a:b.a + b.size]) >= 1]
     if not head:
-        return {"extra": 0, "skipped": len(window), "match": 0.0}
+        return {"extra": 0, "skipped": _in_words(window), "match": 0.0}
     if not blocks:
-        return {"extra": len(head), "skipped": len(window), "match": 0.0}
-    return {"extra": blocks[0].a, "skipped": blocks[0].b,
-            "match": round(sum(b.size for b in blocks) / len(head), 3)}
+        return {"extra": _in_words(head), "skipped": _in_words(window),
+                "match": 0.0}
+    return {"extra": _in_words(head[:blocks[0].a]),
+            "skipped": _in_words(window[:blocks[0].b]),
+            "match": round(sum(_in_words(head[b.a:b.a + b.size])
+                               for b in blocks) / _in_words(head), 3)}
+
+
+def _without_cut_word(units):
+    """*units* of a clip without the first word, which the clip's
+    boundary cut."""
+    return units[len(_first(units, 1)):]
 
 
 class EdgeCheck:
@@ -470,7 +608,7 @@ class _EdgeRun:
 
     def finish(self, pcm, timeout=20.0):
         s = self._settings
-        if len(self._expected_words) < s.edge_min_words:
+        if _in_words(self._expected_words) < s.edge_min_words:
             return CheckResult("edge", True, {"skipped": "short text"})
         pcm = bytes(pcm)
         whole = len(pcm) <= 2 * self._clip_bytes + int(
@@ -485,8 +623,10 @@ class _EdgeRun:
                 end = self._submit(pcm[-self._clip_bytes:])
                 # The clip boundaries cut a word: the last word of the
                 # start clip and the first of the end clip are dropped.
-                start_words = words(self._start.result(timeout=timeout))[:-1]
-                end_words = words(end.result(timeout=timeout))[1:]
+                start_words = _without_cut_word(words(
+                    self._start.result(timeout=timeout))[::-1])[::-1]
+                end_words = _without_cut_word(
+                    words(end.result(timeout=timeout)))
         except Exception as e:  # noqa: BLE001 - the check is unavailable
             logger.warning("Speech edge check unavailable (%s); the reading "
                            "is kept on the other checks", type(e).__name__)
@@ -503,7 +643,7 @@ class _EdgeRun:
             if (at_end and ends_quiet
                     and m["skipped"] > s.edge_tail_max_skipped):
                 return False
-            if not whole and len(heard) < EDGE_MIN_HEARD:
+            if not whole and _in_words(heard) < EDGE_MIN_HEARD:
                 return True
             return (m["extra"] <= s.edge_max_extra
                     and m["match"] >= s.edge_min_match)

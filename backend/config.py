@@ -876,7 +876,10 @@ class Config:
     #   0.0549-0.0873). A reading shorter than 0.6 x expected, or longer
     #   than the larger of 1.8 x expected and expected + 8 s (short texts
     #   and counted lists are read slowly), is made again; a reading
-    #   that runs past that is stopped while it arrives.
+    #   that runs past that is stopped while it arrives. Characters are
+    #   Latin letters: one of a script that takes longer to say counts
+    #   for more (utils/spoken_length.py), and lists, round numbers and
+    #   grouped numbers have their own allowance (duration_bounds).
     TTS_READ_CHECK_SECS_PER_CHAR = float_from_env(
         "TTS_READ_CHECK_SECS_PER_CHAR", 0.0665)
     TTS_READ_CHECK_MIN_FRACTION = float_from_env(
