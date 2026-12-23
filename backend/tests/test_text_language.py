@@ -1,0 +1,95 @@
+"""Which language a text is in (A.238, utils/text_language.py): what a
+speech engine is told, found without sending the text anywhere.
+
+Three answers matter: the right one; none, when the text does not say it;
+and never a wrong one that sounds sure.
+"""
+import time
+
+import pytest
+
+from backend.utils import text_language as tl
+
+SAID = [
+    ("en-US", "I hear you. What made it feel different this time?"),
+    ("en-US", "Got it."),
+    ("cs-CZ", "Ta procházka podél řeky po dešti zní, jako by ti dala prostor "
+              "se pořádně nadechnout."),
+    ("cs-CZ", "Jasně, rozumím."),
+    ("cs-CZ", "Meeting byl fajn, ale projekt je pořád po deadlinu."),
+    # Without its marks, as many people write in a hurry.
+    ("cs-CZ", "Dnes jsem byla na vystave a vubec se mi to nelibilo, protoze "
+              "prselo."),
+    ("sk-SK", "Tá prechádzka popri rieke po daždi znie, akoby ti dala "
+              "priestor poriadne sa nadýchnuť."),
+    ("sk-SK", "Jasné, rozumiem."),
+    ("de-DE", "Das klingt nach einem schweren Tag."),
+    ("nl-NL", "Vandaag heb ik gewandeld en ik voel me beter."),
+    ("fr-FR", "Qu'est-ce qui t'a aidé à dormir après cette journée ?"),
+    ("es-ES", "Hoy salí a caminar y me sentí mejor."),
+    ("pt-BR", "Hoje eu fui caminhar e me senti melhor."),
+    ("it-IT", "Oggi ho fatto una passeggiata e mi sento meglio."),
+    ("pl-PL", "Dzisiaj poszłam na spacer i czuję się lepiej."),
+    ("hu-HU", "Ez nehéz napnak hangzik. Mi segített neked?"),
+    ("sv-SE", "Det låter som en tung dag. Vad hjälpte dig?"),
+    ("da-DK", "Det lyder som en hård dag. Hvad hjalp dig?"),
+    ("nb-NO", "Det høres ut som en tung dag. Hva hjalp deg?"),
+    ("fi-FI", "Se kuulostaa raskaalta päivältä. Mikä auttoi sinua?"),
+    ("ru-RU", "Сегодня я гулял у реки, и мне стало легче."),
+    ("uk-UA", "Сьогодні я гуляв біля річки, і мені стало легше."),
+    ("ja-JP", "今日は川沿いを散歩して、少し楽になった。"),
+    ("zh-CN", "今天我去河边散步，说了很多话。"),
+    ("zh-TW", "今天我們去河邊散步，說了很多話。"),
+    ("ko-KR", "오늘은 강가를 산책했어요."),
+    ("el-GR", "Σήμερα περπάτησα δίπλα στο ποτάμι."),
+    ("he-IL", "היום הלכתי ליד הנהר."),
+    ("th-TH", "วันนี้ฉันเดินเล่นริมแม่น้ำ"),
+    ("ar-EG", "اليوم مشيت بجانب النهر وشعرت أن كل شيء هادئ."),
+    ("hi-IN", "आज मैं नदी के किनारे टहलने गया और अच्छा लगा।"),
+    # A text in one language may hold words in another script.
+    ("ja-JP", "Looreで書いたnoteを、もう一度ゆっくり読み返してみました。"),
+    ("cs-CZ", "Učím se psát 川 a 山, ale pořád se mi to plete."),
+]
+
+
+@pytest.mark.parametrize("locale, text", SAID)
+def test_a_sentence_shows_its_language(locale, text):
+    assert tl.language_of(text) == locale
+
+
+@pytest.mark.parametrize("text", [
+    "", None, "   ", "OK.", "Ano.", "2026 – 12", "🙂🙂", "Loore", "Marit",
+    # The same words in Czech and in Slovak.
+    "Loore ti to uloží.",
+    # Languages this list does not know: better none than a wrong one.
+    "Gaur ibaian zehar ibili naiz eta hobeto sentitzen naiz orain.",
+    "Hodiaŭ mi promenis apud la rivero kaj mi sentas min pli bone.",
+    "आज मी नदीकाठी चाललो आणि मला बरे वाटले, पण ते सोपे नाही आहे.",
+])
+def test_a_text_that_does_not_say_it_gets_no_answer(text):
+    assert tl.language_of(text) is None
+
+
+def test_names_do_not_change_the_language():
+    names = "Vlasta Šimková and Jiří Dvořák at the café in Ústí"
+    # Nearly nothing but names: no answer, then the reply's language counts.
+    assert tl.language_of(f"I met {names}.") is None
+    assert tl.language_of(
+        f"I met {names}, and we talked about what the summer was like for "
+        "them.") == "en-US"
+
+
+def test_the_language_most_of_a_text_is_in_decides():
+    czech = "Dnes jsem dlouho přemýšlela, proč mě ta věta tak zasáhla. "
+    assert tl.language_of(czech * 3 + "She said: you can stop now.") == "cs-CZ"
+    assert tl.language_of("She wrote about the river and the rain. " * 3
+                          + czech) == "en-US"
+
+
+@pytest.mark.parametrize("text", [
+    "a" * 200_000, "a'" * 100_000, "ř" * 200_000, "川" * 200_000,
+    "' " * 100_000, "आ" * 200_000, " " * 200_000])
+def test_a_long_or_strange_text_takes_no_time(text):
+    started = time.perf_counter()
+    tl.language_of(text)
+    assert time.perf_counter() - started < 1.0
