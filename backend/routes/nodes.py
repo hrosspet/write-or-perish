@@ -4083,6 +4083,10 @@ def delete_impact(node_id):
     }), 200
 
 
+# DELETE's 409 for instructions that exist in their entry alone.
+INSTRUCTIONS_CHANGED_CODE = "instructions_changed"
+
+
 @nodes_bp.route("/<int:node_id>", methods=["DELETE"])
 @login_required
 def delete_node(node_id):
@@ -4094,7 +4098,12 @@ def delete_node(node_id):
 
     Flags (query string or JSON body): `delete_descendants`, and
     `delete_orphaned_prompt` — also tombstone the thread's system-prompt
-    root if this delete leaves nothing alive under it.
+    root if this delete leaves nothing alive under it. With the value
+    "unchanged" the user was not asked, because the page they delete from
+    shows the instructions as a prompt version, which stays under Prompts:
+    a root whose text was changed for this thread alone is then not taken.
+    Where it would be, nothing is deleted: 409 ``{"error", "code":
+    "instructions_changed"}``, and the page asks.
     """
     from backend.constants import SOFT_DELETE_GRACE_DAYS
     from backend.utils.node_deletion import (
@@ -4112,7 +4121,10 @@ def delete_node(node_id):
     # here under the root's row lock rather than trusted from the
     # delete-impact call: an entry added between that call and this one
     # (another device, the Voice chain) keeps the session.
-    delete_orphaned_prompt = flag("delete_orphaned_prompt")
+    prompt_unasked = "unchanged" == (
+        request.args.get("delete_orphaned_prompt")
+        or body.get("delete_orphaned_prompt"))
+    delete_orphaned_prompt = prompt_unasked or flag("delete_orphaned_prompt")
 
     # Pre-lock 403 short-circuit — cheap and avoids holding a row lock to
     # tell an unauthorized client they can't delete.
@@ -4146,6 +4158,12 @@ def delete_node(node_id):
             if prompt_root is not None else None
         )
         if session_gone is not None:
+            if prompt_unasked and prompt_root.get_artifact("prompt") is None:
+                db.session.rollback()
+                return jsonify({
+                    "error": "The instructions were changed for this "
+                             "session. Nothing was deleted.",
+                    "code": INSTRUCTIONS_CHANGED_CODE}), 409
             orphaned_prompt_deleted = prompt_root.id
             gone_ids += session_gone.ids
             pinned_ids += session_gone.pinned_ids

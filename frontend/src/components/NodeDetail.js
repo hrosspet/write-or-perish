@@ -916,9 +916,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     // without a question about a text the person may never have opened:
     // the version it shows stays under Prompts. The server takes it only
     // when nothing else is left. One changed for this thread exists here
-    // alone, so it is asked about below.
+    // alone, so it is asked about below; the server refuses "unchanged" for
+    // one that was changed since this page was read.
     if (instructionsAsLine(threadRoot) && !isChangedInstructions(threadRoot)) {
-      performDelete(targetId, withDescendants, true);
+      performDelete(targetId, withDescendants, 'unchanged');
       return;
     }
     api
@@ -1025,6 +1026,15 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         // No alive ancestor (deleted a root).
         leaveThread(node);
         return undefined;
+      })
+      .catch((err) => {
+        if (err.response?.data?.code !== 'instructions_changed') throw err;
+        // Nothing was deleted. The page reads what the instructions are now
+        // and asks about them.
+        return api.get(`/nodes/${id}`).then((r) => {
+          setNode(r.data);
+          setPendingPromptDelete({ targetId, withDescendants });
+        });
       })
       .catch((err) => {
         console.error(err);

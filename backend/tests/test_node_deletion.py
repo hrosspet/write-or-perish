@@ -1283,6 +1283,61 @@ def test_delete_with_orphaned_prompt_flag_takes_the_prompt_too(app, alice):
     assert Node.query.get(only.id).deleted_at is not None
 
 
+def _linked_prompt_session(alice):
+    """A session whose instructions are a prompt version, with one entry."""
+    from backend.models import NodeContextArtifact, UserPrompt
+    prompt = UserPrompt(user_id=alice.id, prompt_key="textmode", title="t",
+                        generated_by="user")
+    prompt.set_content("prompt")
+    _db.session.add(prompt)
+    _db.session.flush()
+    root = _make_node(alice, content="")
+    root.prompt_key = "textmode"
+    _db.session.add(NodeContextArtifact(
+        node_id=root.id, artifact_type="prompt", artifact_id=prompt.id))
+    _db.session.commit()
+    return root, _make_node(alice, parent=root, content="the only entry")
+
+
+def test_unasked_the_prompt_goes_while_it_is_a_prompt_version(app, alice):
+    """A page that shows the instructions as one line doesn't ask about
+    them: their text stays under Prompts (A.242)."""
+    root, only = _linked_prompt_session(alice)
+    client = app.test_client()
+    _login(client, alice)
+    r = client.delete(f"/nodes/{only.id}", query_string={
+        "delete_orphaned_prompt": "unchanged"})
+    assert r.status_code == 200, r.json
+    assert r.json["orphaned_prompt_deleted"] == root.id
+
+
+def test_unasked_a_prompt_changed_for_this_thread_is_not_taken(app, alice):
+    """The page doesn't know of a change made in another tab, and the text
+    exists in this entry alone: nothing is deleted until the user is
+    asked. With another entry left there is nothing to ask."""
+    root, only = _linked_prompt_session(alice)
+    client = app.test_client()
+    _login(client, alice)
+    r = client.put(f"/nodes/{root.id}", json={
+        "content": "My own words, only here", "detach_prompt": True})
+    assert r.status_code == 200, r.json
+
+    url, unasked = f"/nodes/{only.id}", {"delete_orphaned_prompt": "unchanged"}
+    r = client.delete(url, query_string=unasked)
+    assert (r.status_code, r.json["code"]) == (409, "instructions_changed")
+    _db.session.expire_all()
+    assert Node.query.get(only.id).deleted_at is None
+    assert Node.query.get(root.id).deleted_at is None
+
+    other = _make_node(alice, parent=root, content="another entry")
+    r = client.delete(f"/nodes/{other.id}", query_string=unasked)
+    assert r.status_code == 200 and r.json["orphaned_prompt_deleted"] is None
+
+    # The answer to the question decides, as before.
+    r = client.delete(url, query_string={"delete_orphaned_prompt": "true"})
+    assert r.status_code == 200 and r.json["orphaned_prompt_deleted"] == root.id
+
+
 def test_orphaned_prompt_that_was_pinned_is_listed_as_a_pinned_delete(app, alice):
     """`deleted_pinned_ids` tells the Log which pinned cards a delete
     took. A pinned prompt root that goes with its last entry is one of

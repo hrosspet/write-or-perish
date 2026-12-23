@@ -162,7 +162,7 @@ test('the last entry takes the instructions along, without a second question', a
   mockDelete.mockResolvedValue({ data: { scheduled: 2, orphaned_prompt_deleted: 1 } });
   await deleteTheEntry();
   expect(mockDelete).toHaveBeenCalledWith('/nodes/2', {
-    params: { delete_descendants: false, delete_orphaned_prompt: true },
+    params: { delete_descendants: false, delete_orphaned_prompt: 'unchanged' },
   });
   expect(mockGet).not.toHaveBeenCalledWith('/nodes/2/delete-impact', expect.anything());
   expect(await screen.findByText('the log')).toBeInTheDocument();
@@ -192,6 +192,27 @@ test('instructions changed for this thread are asked about by the name on the pa
   await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('/nodes/2', {
     params: { delete_descendants: false, delete_orphaned_prompt: false },
   }));
+});
+
+test('instructions changed in another tab meanwhile are asked about, before anything is deleted', async () => {
+  const changed = { ...prompt, prompt_title: null, user_prompt_id: null, instructions_by_loore: false };
+  await open(entry);
+  mockGet.mockImplementation((url) => (url === '/nodes/2'
+    ? Promise.resolve({ data: { ...entry, ancestors: [changed] } })
+    : Promise.reject(new Error(`unexpected GET ${url}`))));
+  mockDelete.mockRejectedValueOnce(
+    { response: { status: 409, data: { code: 'instructions_changed' } } });
+  await deleteTheEntry();
+  expect(await screen.findByText('Delete your instructions too?')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Your instructions for this session' })).toBeInTheDocument();
+  expect(mockToast).not.toHaveBeenCalled();
+  mockDelete.mockResolvedValue({ data: { scheduled: 2, orphaned_prompt_deleted: 1 } });
+  await act(async () => { fireEvent.click(screen.getByText('Also delete your instructions')); });
+  expect(mockDelete).toHaveBeenLastCalledWith('/nodes/2', {
+    params: { delete_descendants: false, delete_orphaned_prompt: true },
+  });
+  expect(mockToast).toHaveBeenCalledWith(
+    'Deleted 1 node and your instructions for the session', 3000);
 });
 
 test('with craft mode the question about the system prompt stays', async () => {
