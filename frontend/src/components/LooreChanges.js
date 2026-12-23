@@ -84,6 +84,10 @@ function ChangeForm({ change, saving, onSave, onCancel }) {
   useEscapeKey(onCancel, !saving);
   useEffect(() => {
     const el = fieldRef.current;
+    // As high as the text, on a phone too, up to about ten lines.
+    if (el.scrollHeight > el.clientHeight) {
+      el.style.height = `${Math.min(el.scrollHeight + 2, 260)}px`;
+    }
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
@@ -94,7 +98,7 @@ function ChangeForm({ change, saving, onSave, onCancel }) {
         aria-label={`Change this in ${change.title}`}
         value={text}
         onChange={(e) => setText(e.target.value)}
-        rows={Math.min(8, Math.max(2, Math.ceil(text.length / 70)))}
+        rows={2}
         style={{
           ...lineText, width: '100%', boxSizing: 'border-box', margin: '4px 0',
           padding: '8px 10px', borderRadius: '6px', color: 'var(--text-primary)',
