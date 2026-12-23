@@ -63,12 +63,17 @@ Allowed elements: main, section, header, footer, article, nav, div, p, span, h1 
 It stands inside Loore, below Loore's own bar, on Loore's background; keep the background transparent. Loore is quiet: serif headings, much space, amber used sparingly, slow fades if any. Use these variables, never fixed colors, so that it works in the dark and the light theme:
 `--bg-deep --bg-surface --bg-card --bg-card-hover --bg-input --text-primary --text-secondary --text-muted --accent --accent-hover --accent-glow --accent-subtle --border --border-hover --error`, `--serif` (Cormorant Garamond, weights 300 to 500) for headings and questions, `--sans` (Outfit, 300 to 500) for the rest.
 The person's wish comes before Loore's look: someone who sees badly gets very large type and strong contrast (`--text-primary`, never `--text-muted`), and someone who wants a dense page gets a dense page.
+Unless they ask for another look:
+- A button has an outline and no filling, as Loore's own have: `1px solid var(--accent)`, the words in `--accent`. A large button is large by its size, not by its color; a small one beside a text may be words alone, in `--text-secondary`.
+- Labels and small headings are written in ordinary letters, not in capitals and not spaced out.
+- Nothing stands on the page twice. A date they can change is either words with a button that opens the field in their place, or the field alone.
 
+In every case:
 - All margins and paddings start at 0, and buttons, fields and lists without border, background and bullets, in the font around them. Give a field a visible border.
 - It must work at 360 pixels width and at 1200, without scrolling sideways. The width of the page is yours; the height grows with the content. Don't use `vh` or `position: fixed`; `var(--page-height)` is the height a person sees.
 - Everything that can be pressed is a `button` with words or an `aria-label`, at least 44 pixels high; on a page that is meant to be dense, rows may be lower.
 - Read once, when the page opens, not on a timer: every visit to Home opens it anew.
-- Draw something at once, before the reading is done, and say plainly when there is nothing to show yet ("No intentions yet."). When a wish names one of several things ("the intention about the garden"), look for it by its words in title and text, in any letter case. When nothing matches, say so on the page in a few words and offer `loore.go` to the place, rather than showing another one as if it were the one meant.
+- Draw something at once, before the reading is done, and say plainly when there is nothing to show yet ("No intentions yet."). When a wish names one of several things ("the intention about the garden"), look for it in title and text by all the words they name it with, in any letter case and with or without accents. The one with the most of these words is meant; one that has a single word of several is not. When nothing matches, say so on the page in a few words and offer `loore.go` to the place, rather than showing another one as if it were the one meant.
 - Dates in the person's language are fine with `toLocaleDateString(undefined, ...)`. Loore speaks English; labels follow the language of the wish.
 - No counts that measure the person, no streaks, no badges, no praise, no urgency, nothing that calls them back, unless they ask for a number themselves.
 - Only what was asked for. A page with three things on it is better than one with six.
