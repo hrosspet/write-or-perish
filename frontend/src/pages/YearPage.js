@@ -34,8 +34,33 @@ export function dayOf(iso) {
 }
 
 function errorText(err) {
-  const data = err && err.response && err.response.data;
+  if (!err || !err.response) return 'Loore did not answer. Try again in a moment.';
+  const data = err.response.data;
   return (data && (data.message || data.error)) || 'That did not work. Try again.';
+}
+
+/** A press and its answer: until the answer is there a second press does
+ * nothing (*busy* switches the buttons off), and when it did not work, or
+ * no answer came, *problem* says so. */
+function usePress() {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const waits = useRef(false);
+  const press = async (request) => {
+    if (waits.current) return;
+    waits.current = true;
+    setBusy(true);
+    setProblem('');
+    try {
+      await request();
+    } catch (err) {
+      setProblem(errorText(err));
+    } finally {
+      waits.current = false;
+      setBusy(false);
+    }
+  };
+  return { busy, problem, press };
 }
 
 const Day = ({ quote }) => (
@@ -60,8 +85,7 @@ const Quote = ({ quote, wish = false }) => (
 function Answer({ passage, edit }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
+  const { busy, problem, press } = usePress();
   const field = useRef(null);
 
   const { onWriting } = edit;
@@ -71,18 +95,10 @@ function Answer({ passage, edit }) {
     return () => onWriting(-1);
   }, [open, onWriting]);
 
-  const change = async (body) => {
-    setBusy(true);
-    setProblem('');
-    try {
-      await edit.onChange(passage.id, body);
-      setOpen(false);
-    } catch (err) {
-      setProblem(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const change = (body) => press(async () => {
+    await edit.onChange(passage.id, body);
+    setOpen(false);
+  });
   const save = () => change({ own: text });
   useSubmitShortcut(field, save, open && !!text.trim() && !busy);
   useEffect(() => { if (open && field.current) field.current.focus(); }, [open]);
@@ -255,21 +271,13 @@ function Start({ page, onStart, busy }) {
 
 function Question({ review, canVoice, aiOff }) {
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
+  const { busy, problem, press } = usePress();
   const goOn = !!review.session;
 
-  const open = async (mode) => {
-    setBusy(true);
-    setProblem('');
-    try {
-      const res = await api.post(`/year/reviews/${review.id}/session`, { mode });
-      navigate(res.data.open[mode]);
-    } catch (err) {
-      setProblem(errorText(err));
-      setBusy(false);
-    }
-  };
+  const open = (mode) => press(async () => {
+    const res = await api.post(`/year/reviews/${review.id}/session`, { mode });
+    navigate(res.data.open[mode]);
+  });
 
   return (
     <section className="year-question">
@@ -390,6 +398,21 @@ function Foot({ page, review, onStart, onDelete, busy, running }) {
   );
 }
 
+/** A passage the person took out, and the way back. */
+function TakenOut({ passage, onChange }) {
+  const { busy, problem, press } = usePress();
+  return (
+    <li>
+      {passage.name || (passage.lead && passage.lead.words) || passage.own || 'A passage whose entry is gone'}{' '}
+      <button type="button" className="year-link" disabled={busy}
+              onClick={() => press(() => onChange(passage.id, { out: false }))}>
+        Put it back
+      </button>
+      {problem && <p role="alert">{problem}</p>}
+    </li>
+  );
+}
+
 function Review({ page, review, edit }) {
   const change = review.latest ? edit : null;
   const stays = review.passages.filter((p) => !p.out);
@@ -422,14 +445,7 @@ function Review({ page, review, edit }) {
         <details className="year-foot">
           <summary>What you took out</summary>
           <ul className="year-outs">
-            {out.map((p) => (
-              <li key={p.id}>
-                {p.name || (p.lead && p.lead.words) || p.own || 'A passage whose entry is gone'}{' '}
-                <button type="button" className="year-link" onClick={() => change.onChange(p.id, { out: false }).catch(() => {})}>
-                  Put it back
-                </button>
-              </li>
-            ))}
+            {out.map((p) => <TakenOut key={`${review.id} ${p.id}`} passage={p} onChange={change.onChange} />)}
           </ul>
         </details>
       )}
@@ -458,9 +474,8 @@ export default function YearPage() {
   const version = new URLSearchParams(search).get('version');
   const [page, setPage] = useState(null);
   const [missing, setMissing] = useState(false);
-  const [problem, setProblem] = useState('');
+  const { busy, problem, press } = usePress();
   const [offline, setOffline] = useState(false);
-  const [busy, setBusy] = useState(false);
   // Only the newest request's answer is shown: one asked for before a
   // press may arrive after it.
   const asked = useRef(0);
@@ -515,30 +530,27 @@ export default function YearPage() {
     return () => document.removeEventListener('visibilitychange', again);
   }, [load]);
 
-  const act = async (request) => {
-    setBusy(true);
-    setProblem('');
-    try {
-      const res = await request();
-      asked.current += 1;
-      setPage(res.data);
-      window.scrollTo(0, 0);
-    } catch (err) {
-      setProblem(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const act = (request) => press(async () => {
+    const res = await request();
+    asked.current += 1;
+    setPage(res.data);
+    window.scrollTo(0, 0);
+  });
   const onStart = () => act(() => api.post(`/year/${year}/start`));
   const onDelete = () => act(() => api.delete(`/year/${year}`));
-  const onChange = (id, body) => api.put(
-    `/year/reviews/${page.review.id}/passages/${id}`, body,
-  ).then((res) => {
+  const changed = useRef(0);
+  const onChange = async (id, body) => {
+    const mine = ++changed.current;
+    const res = await api.put(`/year/reviews/${page.review.id}/passages/${id}`, body);
     asked.current += 1;
+    // Another passage was changed meanwhile: its answer may have been here
+    // first, and this one may not know of it.
+    if (mine !== changed.current) return load();
     // Saved in the version it was written under, and carried into a newer.
     const { latest, ...review } = res.data.review;
     setPage((p) => ({ ...p, review: { ...review, latest: true }, newer: !latest }));
-  });
+    return undefined;
+  };
   const onClose = () => act(() => api.delete(`/year/${year}/failed`));
 
   if (missing || !/^\d{4}$/.test(year) || (user && !user.year_v1_enabled)) {

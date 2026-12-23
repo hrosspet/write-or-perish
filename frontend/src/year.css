@@ -161,7 +161,9 @@
   cursor: pointer;
 }
 .year-button:hover:not(:disabled) { background: var(--accent-subtle); }
-.year-button:disabled { opacity: 0.5; cursor: default; }
+.year-button:disabled,
+.year-link:disabled,
+.year-line button:disabled { opacity: 0.5; cursor: default; }
 .year-button-quiet { color: var(--text-secondary); border-color: var(--border-hover); }
 .year-page :is(button, a, summary):focus-visible {
   outline: 2px solid var(--accent);

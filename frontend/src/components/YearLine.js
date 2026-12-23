@@ -21,12 +21,15 @@ export default function YearLine() {
 
 function Line({ line, closed, setClosed, setUser }) {
   const { addToast } = useToast();
+  const [busy, setBusy] = useState(false);
 
   const change = (close) => {
+    setBusy(true);
     Promise.resolve(api.put("/year/line", { closed: close })).then((res) => {
       setClosed(close ? line : null);
       if (setUser) setUser((u) => ({ ...u, ...res.data }));
-    }).catch(() => addToast("That did not work. Try again."));
+    }).catch(() => addToast("That did not work. Try again."))
+      .finally(() => setBusy(false));
   };
 
   return (
@@ -34,14 +37,14 @@ function Line({ line, closed, setClosed, setUser }) {
       {closed ? (
         <>
           <span>This line will not come back. Your year stays in the menu.</span>
-          <button type="button" onClick={() => change(false)}>Undo</button>
+          <button type="button" disabled={busy} onClick={() => change(false)}>Undo</button>
         </>
       ) : (
         <>
           <Link to={`/year/${line.year}`}>
             {line.made ? `Your look back on ${line.year}` : `Look back on ${line.year}`}
           </Link>
-          <button type="button" className="year-line-close" aria-label="Close this line for good"
+          <button type="button" className="year-line-close" disabled={busy} aria-label="Close this line for good"
                   title="Close this line for good" onClick={() => change(true)}>
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor"
                  strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">

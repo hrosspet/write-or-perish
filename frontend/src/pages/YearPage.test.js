@@ -194,6 +194,64 @@ test('a passage is taken out and can be put back', async () => {
   expect(screen.getByText('It was already running.')).toBeInTheDocument();
 });
 
+/** An answer that comes when the test says so. */
+function later() {
+  const wait = {};
+  wait.promise = new Promise((resolve, reject) => { Object.assign(wait, { resolve, reject }); });
+  return wait;
+}
+
+const OUT = { ...FIND, out: true };
+test.each([
+  ['Put it back', page({ review: review({ passages: [OUT] }) }), 'put',
+    { review: review({ passages: [FIND] }) }],
+  ["Show Loore's words again", page({ review: review({ passages: [{ ...FIND, own: 'Wenzel opened.' }] }) }), 'put',
+    { review: review({ passages: [FIND] }) }],
+  ['Look back on 2026', page(), 'post', page({ run: { state: 'waiting', step: null } })],
+  ['Answer in text', page({ review: review() }), 'post', { open: { text: '/node/12' } }],
+])('%s: a second press waits for the first one\'s answer', async (name, data, verb, answer) => {
+  await open(data);
+  const button = screen.getByText(name);
+  const wait = later();
+  api[verb].mockReturnValue(wait.promise);
+  // Both before the page is drawn again, and once more after it.
+  await act(async () => { button.click(); button.click(); });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(api[verb]).toHaveBeenCalledTimes(1);
+  await act(async () => { wait.resolve({ data: answer }); });
+  expect(screen.queryByText(name)).toBeNull();
+});
+
+test('when no answer comes it is said, and the button can be pressed again', async () => {
+  await open(page({ review: review({ passages: [OUT] }) }));
+  api.put.mockRejectedValueOnce(new Error('timeout'));
+  await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
+  expect(screen.getByRole('alert')).toHaveTextContent('Loore did not answer. Try again in a moment.');
+  expect(screen.getByText('Put it back')).toBeEnabled();
+  api.put.mockRejectedValueOnce({ response: { status: 503, data: { error: 'Your year is busy.' } } });
+  await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
+  expect(screen.getByRole('alert')).toHaveTextContent('Your year is busy.');
+  api.put.mockResolvedValueOnce({ data: { review: review({ passages: [FIND] }) } });
+  await act(async () => { fireEvent.click(screen.getByText('Put it back')); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('It was already running.')).toBeInTheDocument();
+});
+
+test('two passages put back at once are both back, whichever answer comes first', async () => {
+  const wish = passage({ out: true });
+  await open(page({ review: review({ passages: [wish, OUT] }) }));
+  const [first, second] = [later(), later()];
+  api.put.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const [one, two] = screen.getAllByText('Put it back');
+  await act(async () => { one.click(); two.click(); });
+  const both = review({ passages: [passage(), FIND] });
+  api.get.mockResolvedValue({ data: page({ review: both }) });
+  await act(async () => { second.resolve({ data: { review: both } }); });
+  await act(async () => { first.resolve({ data: { review: review({ passages: [passage(), OUT] }) } }); });
+  expect(screen.queryByText('Put it back')).toBeNull();
+});
+
 test('of a long year it says that something can be missing', async () => {
   await open(page({ review: review({ in_part: true }) }));
   expect(screen.getByText(/something can be missing here/)).toBeInTheDocument();
@@ -238,8 +296,11 @@ test("Home's line closes for good, with an Undo", async () => {
   useUser.mockImplementation(() => ({ user, setUser }));
   render(<ToastProvider><MemoryRouter><YearLine /></MemoryRouter></ToastProvider>);
   expect(screen.getByRole('link', { name: 'Look back on 2026' })).toHaveAttribute('href', '/year/2026');
-  api.put.mockResolvedValue({ data: { year_line: null } });
+  const wait = later();
+  api.put.mockReturnValue(wait.promise);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /for good/ })); });
+  expect(screen.getByRole('button', { name: /for good/ })).toBeDisabled();
+  await act(async () => { wait.resolve({ data: { year_line: null } }); });
   expect(api.put).toHaveBeenCalledWith('/year/line', { closed: true });
   expect(screen.queryByRole('link')).toBeNull();
   api.put.mockResolvedValue({ data: { year_line: { year: 2026, made: false } } });
