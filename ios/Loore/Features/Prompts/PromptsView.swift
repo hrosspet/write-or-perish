@@ -271,6 +271,7 @@ struct PromptDetailView: View {
         let key = promptKey
         var source = VersionHistorySource(
             title: "\(prompt.title) History",
+            documentName: "prompt",
             loadVersions: { try await (api.get(APIPath.promptVersions(key)) as VersionList).versions },
             loadContent: { version in
                 switch version.id {

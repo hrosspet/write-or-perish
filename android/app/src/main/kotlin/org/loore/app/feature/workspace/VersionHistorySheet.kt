@@ -45,12 +45,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.loore.app.designsystem.ButtonKind
+import org.loore.app.designsystem.ChoiceButton
+import org.loore.app.designsystem.DialogBodyText
 import org.loore.app.designsystem.ErrorLine
 import org.loore.app.designsystem.LoadingLine
 import org.loore.app.designsystem.Loore
 import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreColors
+import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreType
+import org.loore.core.feature.RevertQuestion
 import org.loore.core.feature.VersionHistorySource
 import org.loore.core.feature.VersionLabels
 import org.loore.core.feature.VersionSummary
@@ -141,6 +145,7 @@ private fun VersionDetail(app: AppState, source: VersionHistorySource, versions:
     var diff by remember(version) { mutableStateOf<VersionDiff?>(null) }
     var full by remember(version) { mutableStateOf(false) }
     var reverting by remember { mutableStateOf(false) }
+    var asking by remember(version) { mutableStateOf(false) }
     LaunchedEffect(version) {
         val mine = async { runCatching { source.loadContent(version) }.getOrNull() }
         val theirs = async { older?.let { o -> runCatching { source.loadContent(o) }.getOrNull() } }
@@ -167,7 +172,24 @@ private fun VersionDetail(app: AppState, source: VersionHistorySource, versions:
             Spacer(Modifier.weight(1f))
             if (revertable && revert != null) {
                 LooreButton(if (reverting) "Reverting…" else "Revert to this version", {
-                    if (reverting) return@LooreButton
+                    if (!reverting) asking = true
+                }, enabled = !reverting, modifier = Modifier.testTag("versionHistory.revert"))
+            }
+        }
+    }
+    if (asking && revert != null) {
+        val question = RevertQuestion.of(version, source.documentName, source.title)
+        LooreDialog(
+            question.title, onDismiss = { asking = false }, tag = "revertQuestion",
+            // Lining figures: the serif's old figures make "v1" read as "vi".
+            titleStyle = LooreType.dialogTitle.copy(fontFeatureSettings = "lnum"),
+        ) {
+            DialogBodyText(question.message)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceButton(RevertQuestion.CONFIRM, accent = true) {
+                    // One yes, one revert: a second press finds the question closed.
+                    if (!asking || reverting) return@ChoiceButton
+                    asking = false
                     reverting = true
                     scope.launch {
                         try {
@@ -178,7 +200,8 @@ private fun VersionDetail(app: AppState, source: VersionHistorySource, versions:
                         }
                         reverting = false
                     }
-                }, enabled = !reverting, modifier = Modifier.testTag("versionHistory.revert"))
+                }
+                ChoiceButton(RevertQuestion.CANCEL) { asking = false }
             }
         }
     }

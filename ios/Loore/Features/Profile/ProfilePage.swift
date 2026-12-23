@@ -294,6 +294,7 @@ struct ProfilePage: View {
         let api = app.api
         return VersionHistorySource(
             title: "Profile History",
+            documentName: "profile",
             loadVersions: { try await (api.get(APIPath.profileVersions) as VersionList).versions },
             loadContent: { version in
                 guard let id = version.id.rowId else { return "" }

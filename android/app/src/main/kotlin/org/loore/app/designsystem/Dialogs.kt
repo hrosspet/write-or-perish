@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -37,6 +38,7 @@ fun LooreDialog(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
     tag: String = "dialog",
+    titleStyle: TextStyle = LooreType.dialogTitle,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -56,7 +58,7 @@ fun LooreDialog(
                 .testTag(tag),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(title, style = LooreType.dialogTitle, color = Loore.colors.textPrimary, modifier = Modifier.semantics { heading() })
+            Text(title, style = titleStyle, color = Loore.colors.textPrimary, modifier = Modifier.semantics { heading() })
             content()
         }
     }

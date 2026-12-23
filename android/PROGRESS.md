@@ -1993,6 +1993,13 @@ model kept for the sign-in session (`SessionModels.keep`, `rememberKept`,
   6), for the same account only, without Voice, Glean screens, the confirm
   pages or web pages.
 
+## "Revert to this version" asks first (2026-12-23, #893)
+
+As on the web and the iPhone: `VersionHistorySheet` asks in a `LooreDialog` with two `ChoiceButton`s and the
+same words (`RevertQuestion` in `:core`) before any revert. "Cancel", Back and a tap outside leave the history
+as it was. `LooreDialog` takes a title style: this title uses lining figures. Tests: `RevertQuestionTest`,
+`RevertQuestionScreenTest`.
+
 ## Known gaps (later milestones)
 
 - **Not built:** audio file upload from the writing form (craft mode; the

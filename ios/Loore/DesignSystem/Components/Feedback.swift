@@ -51,6 +51,7 @@ extension ToggleStyle where Self == LoorePillToggleStyle {
 struct LooreDialogCard<Content: View>: View {
     var title: String?
     var icon: AnyView?
+    var titleFont: Font = LooreFont.dialogTitle
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -60,7 +61,7 @@ struct LooreDialogCard<Content: View>: View {
                     HStack(spacing: 10) {
                         if let icon { icon }
                         Text(title)
-                            .font(LooreFont.dialogTitle)
+                            .font(titleFont)
                             .foregroundStyle(LooreColor.textPrimary)
                             .accessibilityAddTraits(.isHeader)
                     }
