@@ -8,9 +8,11 @@ export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const timersRef = useRef({});
 
+  // *duration* null: it stays until it is pressed or removed.
   const addToast = useCallback((message, duration = 3000) => {
     const id = ++toastId;
     setToasts(prev => [...prev, { id, message }]);
+    if (duration === null) return id;
     timersRef.current[id] = setTimeout(() => {
       setToasts(prev => prev.filter(t => t.id !== id));
       delete timersRef.current[id];

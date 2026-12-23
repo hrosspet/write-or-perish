@@ -9,6 +9,7 @@ import NodeForm from "./NodeForm";
 import ProposalInline, { hasProposalSections, hasShareBlocks, splitProposalText } from "./ProposalInline";
 import { useUser } from "../contexts/UserContext";
 import { useToast } from "../contexts/ToastContext";
+import useSameMatter from "../hooks/useSameMatter";
 import { useAsyncTaskPolling } from "../hooks/useAsyncTaskPolling";
 import { useLlmTextStream } from "../hooks/useSSE";
 import { peekPrefetchedNode, takePrefetchedNode } from "../hooks/useNodePrefetch";
@@ -191,6 +192,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user: currentUser, setUser, markHasOwnEntries } = useUser();
   const { addToast } = useToast();
+  const offerSameMatter = useSameMatter();
   const craftMode = !!currentUser?.craft_mode;
   const instructionsAsLine = (n) => showsInstructionsAsLine(n, currentUser);
   // Opened from another node: its data was fetched before this page opened
@@ -969,9 +971,10 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         // Instructions that went along are named, not counted.
         const took = !!data.orphaned_prompt_deleted;
         const replies = (data.scheduled || 1) - 1 - (took ? 1 : 0);
-        addToast(deletedNote(replies, took && (instructionsAsLine(threadRoot)
+        const note = deletedNote(replies, took && (instructionsAsLine(threadRoot)
           ? `${instructionsName(threadRoot, currentUser)
-            .replace(/^Your/, 'your')} for the session` : "the system prompt")), 3000);
+            .replace(/^Your/, 'your')} for the session` : "the system prompt"));
+        offerSameMatter(data, targetId, note, addToast(note, 3000));
         // Where to land when nothing of this thread is left to show:
         // public roots live in the Commons, everything else in the Log.
         // `listed` is the node whose privacy says which of the two.
@@ -1242,6 +1245,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
         3000,
       );
     }
+    offerSameMatter(data, editTarget?.id, `Loore no longer reads this ${
+      isLooreReply(editTarget) ? "reply" : "entry"}.`);
     // Replies written from posts fetched from X stay off Train (#689).
     const keptNote = keptFromTrainRepliesNote(data?.kept_from_train);
     if (keptNote) addToast(keptNote, 8000);

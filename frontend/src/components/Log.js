@@ -8,6 +8,7 @@ import RenameThreadDialog from "./RenameThreadDialog";
 import { useToast } from "../contexts/ToastContext";
 import NodeOpeningSpinner from "./NodeOpeningSpinner";
 import useNodePrefetch from "../hooks/useNodePrefetch";
+import useSameMatter from "../hooks/useSameMatter";
 import RecordsHeader from "./RecordsHeader";
 
 // `onNewEntryClick` opens Write new entry (App's modal) from the header's
@@ -27,6 +28,7 @@ function Log({ onSearchClick, onNewEntryClick }) {
   const [renameTarget, setRenameTarget] = useState(null);
   const [renaming, setRenaming] = useState(false);
   const { addToast } = useToast();
+  const offerSameMatter = useSameMatter();
   const navigate = useNavigate();
   // A thread's page opens once its node is in, with a spinner here
   // meanwhile, instead of a "Loading node..." page.
@@ -156,7 +158,8 @@ function Log({ onSearchClick, onNewEntryClick }) {
     })
       .then(response => {
         const data = response.data || {};
-        addToast(pinnedElsewhere(deleteTarget) ? "Deleted." : "Thread deleted.", 3000);
+        const note = pinnedElsewhere(deleteTarget) ? "Deleted." : "Thread deleted.";
+        offerSameMatter(data, targetId, note, addToast(note, 3000));
         // Every card of the thread goes, and so does every card of a
         // pinned node the cascade took (a reply of ours pinned deeper in
         // someone else's thread is its own card, keyed by itself).

@@ -736,6 +736,15 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- Other entries about the same, after one was deleted or set to AI
+    # usage None (A.243, docs/TAKING-BACK.md) ---
+    # Default off; /api/same-matter answers 404. SPEAKS_OF_IT_LIMIT is the
+    # similarity from which an entry counts. It has no value until it is
+    # measured, and without one nothing is ever found.
+    SPEAKS_OF_IT_V1 = os.environ.get(
+        "SPEAKS_OF_IT_V1", "false").lower() in ("1", "true", "yes")
+    SPEAKS_OF_IT_LIMIT = float_from_env("SPEAKS_OF_IT_LIMIT", None)
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment

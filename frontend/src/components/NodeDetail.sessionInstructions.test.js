@@ -25,7 +25,11 @@ jest.mock('../hooks/useSSE', () => ({
 }));
 jest.mock('./NodeForm', () => () => <div data-testid="reply-form" />);
 jest.mock('./MarkdownBody', () => ({ children }) => <div>{children}</div>);
-jest.mock('./NodeFormModal', () => () => null);
+let mockForm = null;
+jest.mock('./NodeFormModal', () => ({ nodeFormProps }) => {
+  mockForm = nodeFormProps;
+  return null;
+});
 jest.mock('./ModelSelector', () => () => null);
 jest.mock('./SpeakerIcon', () => () => null);
 jest.mock('./DownloadAudioIcon', () => () => null);
@@ -233,4 +237,29 @@ test('a deletion the server refuses leaves the page as it is and says so', async
   await deleteTheEntry();
   expect(mockToast).toHaveBeenCalledWith('This could not be deleted. Please try again.', 8000);
   expect(screen.getByText('Nets again tomorrow.')).toBeInTheDocument();
+});
+
+// Which other entries seem to be about the same (A.243): the line itself is
+// tested in SameMatterNote.test.js.
+const lineAfter = (words) => expect(mockToast).toHaveBeenLastCalledWith(
+  expect.objectContaining({ props: expect.objectContaining({ done: words, takenBack: 2 }) }),
+  null);
+
+test('after a deletion the server is asked about other entries', async () => {
+  const found = { '/same-matter/2': { ids: [9], replies: 0, more: false } };
+  await open(entry, user(), found);
+  mockDelete.mockResolvedValue({
+    data: { scheduled: 2, orphaned_prompt_deleted: 1, ask_same_matter: true } });
+  await deleteTheEntry();
+  lineAfter("Deleted, with Loore's instructions for the session.");
+});
+
+test('after AI usage None', async () => {
+  await open(entry, user(), {
+    '/same-matter/2': { ids: [9], replies: 0, more: false } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'More actions' }).pop());
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Edit' })); });
+  await act(async () => mockForm.onSuccess(
+    { node: { ai_usage: 'none' }, ask_same_matter: true }));
+  lineAfter('Loore no longer reads this entry.');
 });

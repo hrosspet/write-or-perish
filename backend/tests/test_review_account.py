@@ -354,6 +354,8 @@ ALLOWED = {
         "prompts.revert_prompt", "prompts.revert_to_default",
         "prompts.acknowledge_default", "textmode.start_conversation",
         "textmode.add_message", "textmode.continue_from_node",
+        # Reads its own entries; the ids stand in the body (A.243).
+        "same_matter.look",
     },
     # AI, recording and speech: refused by account_allows_ai (and Voice
     # mode, which a review account never has).

@@ -1191,7 +1191,26 @@ def update_node(node_id):
         from backend.utils.privacy import TRAIN_REFUSED_MESSAGE
         body["kept_from_train"] = len(kept_from_train)
         body["kept_from_train_message"] = TRAIN_REFUSED_MESSAGE
+    if ai_usage_changed and node.ai_usage == "none":
+        body.update(_ask_same_matter())
     return jsonify(body), 200
+
+
+def _ask_same_matter():
+    """The key that tells the client to ask, after an entry was taken back,
+    which other entries seem to be about the same (A.243,
+    utils/same_matter); nothing while the switch is off. What was asked for
+    is committed by then, so a failure here never becomes the answer."""
+    from backend.utils import same_matter
+    try:
+        worth = same_matter.worth_asking(current_user)
+    except Exception as e:  # noqa: BLE001
+        db.session.rollback()
+        current_app.logger.warning("same matter not offered: %s",
+                                   describe_exception(e))
+        worth = False
+    return {"ask_same_matter": True} if worth else {}
+
 
 # Retrieve a node with its full content (the highlighted node) plus previews of its children.
 _ARTIFACT_MODELS = {
@@ -4205,6 +4224,7 @@ def delete_node(node_id):
         # else's thread; the prompt root when it was pinned), so the
         # Log drops those cards too.
         "deleted_pinned_ids": pinned_ids,
+        **_ask_same_matter(),
     }), 200
 
 
