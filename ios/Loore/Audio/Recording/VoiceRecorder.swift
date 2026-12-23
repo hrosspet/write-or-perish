@@ -19,6 +19,7 @@ final class VoiceRecorder: VoiceRecording {
     var onSourceEnded: (() -> Void)?
     var onFatal: ((String) -> Void)?
     var onLimit: ((String) -> Void)?
+    var onRefused: (() -> Void)?
     var onSourceFailed: (() -> Void)?
     /// Sees every chunk in order (dictation keeps a local copy for "Save audio").
     var chunkObserver: ((RecordedChunk) -> Void)?
@@ -116,6 +117,11 @@ final class VoiceRecorder: VoiceRecording {
         uploader.onLimit = { [weak self] sid, message in
             guard let self, sid == self.sessionId else { return }
             self.onLimit?(message)
+        }
+        uploader.onRefusedRecording = { [weak self] sid in
+            guard let self, sid == self.sessionId, self.ownerToken != nil else { return false }
+            if self.isRecording { self.onRefused?() }
+            return true
         }
         if !holdChunks {
             indexShift = uploader.open(sessionId: sessionId, uploadURL: uploadURL, firstIndex: firstChunkIndex)

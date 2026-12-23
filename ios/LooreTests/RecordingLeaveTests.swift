@@ -478,6 +478,33 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertTrue(stored.isEmpty, "held until the account signs in again")
     }
 
+    // #755: the server refuses the first piece. The dictation stops at once with
+    // the server's sentence, nothing is finalized, and everything said stays on
+    // the phone.
+    func testARefusedFirstPieceStopsTheDictationInTheServersWords() async throws {
+        let words = "You have several recordings that are not finished. Save, finish or discard one of them, then start a new one."
+        uploader.transport = { request, _ in
+            (Data(#"{"error":"\#(words)","code":"too_many_recordings"}"#.utf8),
+             HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+        }
+        var toasts: [String] = []
+        uploader.onRefused = { _, message in toasts.append(message) }
+        let (dictation, _) = start()
+        var failure: String?
+        dictation.callbacks.failed = { message, _ in failure = message }
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+
+        // A call takes the microphone: the first piece is cut and sent now.
+        dictation.systemInterruptionBegan()
+
+        await wait("stopped") { dictation.state == .error }
+        XCTAssertEqual(failure, words)
+        XCTAssertEqual(toasts, [], "said once")
+        XCTAssertFalse(calls.contains { $0.hasSuffix("/finalize") || $0.hasSuffix("/discard") })
+        XCTAssertTrue(uploader.holdsUnsentAudio(account: nil), "the audio stays on the phone")
+        XCTAssertTrue(dictation.hasRecording, "and can be saved")
+    }
+
     func testLeavingAnIdleFormDoesNothing() {
         let dictation = DictationController(app: app, uploader: uploader)
         XCTAssertNil(dictation.leave())

@@ -513,6 +513,7 @@ class VoiceTurnController(
         recorder.onSourceEnded = { stop() }
         recorder.onFatal = { uploadFailedFatally(it) }
         recorder.onLimit = { reachedLimit(it) }
+        recorder.onRefused = { stop() }
         recorder.onSourceFailed = { microphoneFailed() }
     }
 
@@ -951,7 +952,16 @@ class VoiceTurnController(
             if (outcome.failed.isNotEmpty()) {
                 // Finalizing now would leave those chunks out of the transcript
                 // (B1). They stay queued on the phone; the draft stays on the server.
-                endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                val refusal = outcome.refusal
+                if (refusal != null) {
+                    // The server refused them (#755): in its words, which stay until
+                    // dismissed, with a notification, as at the recording's limit (#736).
+                    notices.lastingToast(refusal)
+                    notices.notify(LocalNotice.RECORDING_STOPPED, refusal)
+                    endTurnWithError(null, sound = true)
+                } else {
+                    endTurnWithError(MISSING_CHUNKS_MESSAGE, sound = true)
+                }
                 return@launch
             }
             val finalized = attempt {

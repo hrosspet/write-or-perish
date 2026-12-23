@@ -328,6 +328,7 @@ final class VoiceTurnController {
         recorder.onSourceEnded = { [weak self] in self?.stop() }
         recorder.onFatal = { [weak self] message in self?.uploadFailedFatally(message) }
         recorder.onLimit = { [weak self] message in self?.reachedLimit(message) }
+        recorder.onRefused = { [weak self] in self?.stop() }
         recorder.onSourceFailed = { [weak self] in self?.microphoneFailed() }
     }
 
@@ -740,7 +741,15 @@ final class VoiceTurnController {
             if !outcome.failed.isEmpty {
                 // Finalizing now would leave those chunks out of the transcript (B1).
                 // They stay queued on the phone; the draft stays on the server.
-                self.endTurnWithError(Self.missingChunksMessage, sound: true)
+                if let refusal = outcome.refusal {
+                    // The server refused them (#755): in its words, which stay until
+                    // dismissed, with a notification, as at the recording's limit (#736).
+                    self.notices.lastingToast(refusal)
+                    self.notices.notify(.recordingStopped, body: refusal)
+                    self.endTurnWithError(nil, sound: true)
+                } else {
+                    self.endTurnWithError(Self.missingChunksMessage, sound: true)
+                }
                 return
             }
             do {

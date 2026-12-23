@@ -271,6 +271,13 @@ class ChunkUploader(
     /** Called once per session when the server refuses its audio for the usage limit or open recordings (402, 429). */
     var onRefused: ((String, String) -> Unit)? = null
 
+    /**
+     * Asked before [onRefused] (#755): a recorder that records the session, or
+     * is stopping it, returns true. It stops, and its [settle] reports the
+     * words ([UploadOutcome.refusal]).
+     */
+    var onRefusedRecording: ((String) -> Boolean)? = null
+
     /** Called once per session when a chunk is refused as past what one recording may hold. */
     var onLimit: ((String, String) -> Unit)? = null
 
@@ -294,6 +301,9 @@ class ChunkUploader(
 
     private val heldSessions = mutableSetOf<String>()
     private val refusalsSaid = mutableSetOf<String>()
+
+    /** Each session's last refusal, until the server stores a chunk of it. */
+    private val refusals = mutableMapOf<String, String>()
     private val limitsSaid = mutableSetOf<String>()
     private val manifests = mutableMapOf<String, Manifest>()
     private val workers = mutableMapOf<String, Job>()
@@ -404,13 +414,15 @@ class ChunkUploader(
     fun outcome(sessionId: String): UploadOutcome {
         val chunks = manifests[sessionId]?.chunks?.values?.toList() ?: emptyList()
         val fatal = chunks.any { it.status == ChunkStatus.FATAL }
+        val failed = chunks.filter { it.status != ChunkStatus.STORED && it.status != ChunkStatus.BEYOND }.map { it.index }.sorted()
         return UploadOutcome(
             produced = chunks.size,
             stored = chunks.count { it.status == ChunkStatus.STORED },
-            failed = chunks.filter { it.status != ChunkStatus.STORED && it.status != ChunkStatus.BEYOND }.map { it.index }.sorted(),
+            failed = failed,
             fatalMessage = if (fatal) fatalMessages[sessionId] else null,
             prior = manifests[sessionId]?.priorCount ?: 0,
             beyond = chunks.count { it.status == ChunkStatus.BEYOND },
+            refusal = if (failed.isEmpty()) null else refusals[sessionId],
         )
     }
 
@@ -426,6 +438,7 @@ class ChunkUploader(
     private fun dropFromMemory(sessionId: String) {
         manifests.remove(sessionId)
         fatalMessages.remove(sessionId)
+        refusals.remove(sessionId)
         degraded.remove(sessionId)
         limitsSaid.remove(sessionId)
         heldSessions.remove(sessionId)
@@ -509,6 +522,7 @@ class ChunkUploader(
         manifests.clear()
         fatalMessages.clear()
         refusalsSaid.clear()
+        refusals.clear()
         limitsSaid.clear()
         degraded.clear()
         heldSessions.clear()
@@ -707,7 +721,9 @@ class ChunkUploader(
     }
 
     private fun sayRefusal(sessionId: String, message: String) {
-        if (!refusalsSaid.add(sessionId)) return
+        refusals[sessionId] = message
+        val recorderSays = onRefusedRecording?.invoke(sessionId) == true
+        if (!refusalsSaid.add(sessionId) || recorderSays) return
         onRefused?.invoke(sessionId, message)
     }
 
@@ -776,6 +792,7 @@ class ChunkUploader(
                 AttemptResult.Dropped -> drop(sessionId, index)
                 AttemptResult.NotFound -> if (sessionNotFound(sessionId, index) || isInit) return
                 AttemptResult.GiveUp, AttemptResult.Retry, is AttemptResult.Refused -> {
+                    if (result is AttemptResult.Refused) refusals[sessionId] = result.message
                     mark(sessionId, index, ChunkStatus.FAILED)
                     if (isInit) return
                 }
@@ -829,6 +846,7 @@ class ChunkUploader(
 
     private fun mark(sessionId: String, index: Int, status: ChunkStatus) {
         manifests[sessionId]?.chunks?.get(index)?.status = status
+        if (status == ChunkStatus.STORED) refusals.remove(sessionId)
         persist(sessionId)
     }
 

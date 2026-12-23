@@ -634,7 +634,7 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
         override fun playErrorSound() = sounds.playError()
         override fun playInterruptionAlert() = sounds.playInterruption()
         override fun playLongRecordingWarning() = sounds.playLongRecordingWarning()
-        override fun postNotice(notice: LocalNotice) = this@AudioCenter.notify(notice)
+        override fun postNotice(notice: LocalNotice, body: String?) = this@AudioCenter.notify(notice, body)
         override fun withdrawNotice(notice: LocalNotice) = this@AudioCenter.withdraw(notice)
 
         override fun dictationRecording(dictation: DictationController) {

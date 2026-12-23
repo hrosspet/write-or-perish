@@ -112,6 +112,7 @@ final class RecordingLimitsTests: StubbedAppTestCase {
             XCTAssertEqual(outcome.failed.sorted(), [3, 4], "status \(status)")
             XCTAssertLessThanOrEqual(attempts, 4, "status \(status): one attempt each, one more at Stop")
             XCTAssertEqual(said, [words], "status \(status)")
+            XCTAssertEqual(outcome.refusal, words, "status \(status): what Stop says (#755)")
             let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("s").path)
             XCTAssertTrue(kept.count > 1, "the audio stays on the phone")
         }

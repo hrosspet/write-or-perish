@@ -136,6 +136,9 @@ final class ChunkUploader: NSObject {
         /// Chunks refused as past what one recording may hold: never sent, and
         /// not counted at finalize.
         var beyond = 0
+        /// The server's words when it refused a chunk that is still missing
+        /// (402, 429; `onRefused`): why Stop cannot finalize (#755).
+        var refusal: String?
 
         /// `total_chunks` for finalize: the session's chunk count, counting only
         /// the stored ones when some were given up (otherwise the server waits
@@ -166,6 +169,12 @@ final class ChunkUploader: NSObject {
     /// again later (a relaunch, the next chunk of a continued recording).
     var onRefused: ((String, String) -> Void)?
     private var refusalsSaid: Set<String> = []
+    /// Asked before `onRefused` (#755): a recorder that records the session, or
+    /// is stopping it, returns true. It stops, and its `settle` reports the
+    /// words (`Outcome.refusal`).
+    var onRefusedRecording: ((String) -> Bool)?
+    /// Each session's last refusal, until the server stores a chunk of it.
+    private var refusals: [String: String] = [:]
     /// Called once per session when the server refuses a chunk as past what one
     /// recording may hold, with its words (session id, message). The chunks
     /// before it are on the server; the caller stops and finalizes.
@@ -358,13 +367,14 @@ final class ChunkUploader: NSObject {
     func outcome(_ sessionId: String) -> Outcome {
         let chunks = manifests[sessionId]?.chunks.values.map { $0 } ?? []
         let fatal = chunks.contains { $0.status == .fatal }
+        let failed = chunks.filter { $0.status != .stored && $0.status != .beyond }.map(\.index).sorted()
         return Outcome(produced: chunks.count,
                        stored: chunks.filter { $0.status == .stored }.count,
-                       failed: chunks.filter { $0.status != .stored && $0.status != .beyond }
-                           .map(\.index).sorted(),
+                       failed: failed,
                        fatalMessage: fatal ? fatalMessages[sessionId] : nil,
                        prior: manifests[sessionId]?.priorCount ?? 0,
-                       beyond: chunks.filter { $0.status == .beyond }.count)
+                       beyond: chunks.filter { $0.status == .beyond }.count,
+                       refusal: failed.isEmpty ? nil : refusals[sessionId])
     }
 
     /// Forgets a session and deletes its files (after finalize, or on discard).
@@ -379,6 +389,7 @@ final class ChunkUploader: NSObject {
     private func dropFromMemory(_ sessionId: String) {
         manifests[sessionId] = nil
         fatalMessages[sessionId] = nil
+        refusals[sessionId] = nil
         degraded.remove(sessionId)
         limitsSaid.remove(sessionId)
         heldSessions.remove(sessionId)
@@ -506,6 +517,7 @@ final class ChunkUploader: NSObject {
         manifests = [:]
         fatalMessages = [:]
         refusalsSaid = []
+        refusals = [:]
         limitsSaid = []
         degraded = []
         heldSessions = []
@@ -689,8 +701,9 @@ final class ChunkUploader: NSObject {
     }
 
     private func sayRefusal(_ sessionId: String, _ message: String) {
-        guard !refusalsSaid.contains(sessionId) else { return }
-        refusalsSaid.insert(sessionId)
+        refusals[sessionId] = message
+        let recorderSays = onRefusedRecording?(sessionId) == true
+        guard refusalsSaid.insert(sessionId).inserted, !recorderSays else { return }
         onRefused?(sessionId, message)
     }
 
@@ -780,7 +793,11 @@ final class ChunkUploader: NSObject {
                 drop(sessionId, index)
             case .notFound:
                 if sessionNotFound(sessionId, index) || isInit { return }
-            case .giveUp, .retry, .refused:
+            case .refused(let message):
+                refusals[sessionId] = message
+                mark(sessionId, index, .failed)
+                if isInit { return }
+            case .giveUp, .retry:
                 mark(sessionId, index, .failed)
                 if isInit { return }
             }
@@ -901,6 +918,7 @@ final class ChunkUploader: NSObject {
 
     private func mark(_ sessionId: String, _ index: Int, _ status: ChunkStatus) {
         manifests[sessionId]?.chunks[index]?.status = status
+        if status == .stored { refusals[sessionId] = nil }
         persist(sessionId)
     }
 
