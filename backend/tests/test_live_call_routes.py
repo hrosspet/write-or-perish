@@ -154,6 +154,37 @@ class TestStart:
         assert sent["headers"]["OpenAI-Safety-Identifier"].startswith("loore")
         assert "alice" not in json.dumps(sent["json"])
 
+    def test_the_browsers_languages_are_a_hint(self, call_app, alice):
+        def asked(header):
+            response = _client(call_app, alice).post(
+                "/api/call/start", json={},
+                headers={"Accept-Language": header} if header else {})
+            assert response.status_code == 200
+            return call_app.sent[-1][1]["json"]["session"]["audio"][
+                "input"]["transcription"].get("languages")
+        assert asked("cs-CZ,cs;q=0.9,en;q=0.8") == ["cs", "en"]
+        # Norwegian has another name there; Latin would be refused.
+        assert asked("la,nb-NO;q=0.9,*;q=0.1") == ["no"]
+        assert asked("de,fr;q=0.9,es;q=0.8,it;q=0.7,pt;q=0.6") == [
+            "de", "fr", "es", "it"]
+        assert asked(None) is None
+
+    def test_a_refused_hint_is_left_out(self, call_app, alice, monkeypatch):
+        def post(url, **kwargs):
+            call_app.sent.append((url, kwargs))
+            hint = "languages" in kwargs["json"]["session"]["audio"][
+                "input"]["transcription"]
+            return types.SimpleNamespace(
+                status_code=400 if hint else 200,
+                json=lambda: {"value": SECRET, "expires_at": 99})
+        monkeypatch.setattr(live_call.httpx, "post", post)
+        response = _client(call_app, alice).post(
+            "/api/call/start", json={}, headers={"Accept-Language": "cs"})
+        assert response.get_json()["transcription"]["value"] == SECRET
+        assert len(call_app.sent) == 2
+        # Charged once.
+        assert APICostLog.query.count() == 1
+
     def test_under_an_own_node(self, call_app, alice):
         root = _prompt_root(alice)
         entry = _node(alice, root)
