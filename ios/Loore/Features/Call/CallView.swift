@@ -53,6 +53,8 @@ struct CallView: View {
             }
         }
         .toolbar(.hidden, for: .tabBar)
+        // The page's glow goes on under the bar, without an edge.
+        .toolbarBackground(.hidden, for: .navigationBar)
         .onAppear { call.appeared(nodeId: nodeId) }
         .onDisappear { call.closed() }
     }
@@ -120,6 +122,7 @@ private struct CallAbove<Content: View>: View {
     private var words: some View {
         VStack(spacing: 16) { content() }
             .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true) // whole, or scrolled; never cut
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
             .padding(.top, 8)
@@ -300,7 +303,8 @@ private struct CallStateText: View {
             .multilineTextAlignment(.center)
             .minimumScaleFactor(0.6)
             .lineLimit(isWord ? 1 : 2)
-            .frame(minHeight: 50, alignment: .top)
+            .frame(minHeight: 40, alignment: .top)
+            .padding(.bottom, 10)
     }
 }
 
@@ -320,9 +324,9 @@ private struct CallRing<Icon: View>: View {
             Text(name)
                 .font(LooreFont.sans(13.6, .light))
                 .foregroundStyle(LooreColor.textSecondary)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(2) // a headset's name
                 .minimumScaleFactor(0.8)
-                .truncationMode(.tail)
         }
         // Three stand side by side at every text size.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
