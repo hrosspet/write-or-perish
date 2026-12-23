@@ -84,6 +84,11 @@ final class CallController {
 
     func appeared(nodeId: Int?) {
         screenIsShowing = true
+        if phase == .over { // an earlier, finished call: this is a new visit
+            phase = .before
+            problem = nil
+            over = nil
+        }
         self.nodeId = nodeId
         if phase == .before, !needsExplaining {
             // Come from "Start a call": the press was the start.
