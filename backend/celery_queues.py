@@ -57,6 +57,8 @@ TASK_QUEUES = {
     "backend.tasks.streaming_transcription.transcribe_chunk_batch": _I,
     "backend.tasks.streaming_transcription.finalize_draft_streaming": _I,
     "backend.tasks.voice_todo_merge.apply_voice_todo": _I,
+    # A person's own Home page: they wait for it.
+    "backend.tasks.own_home.write_own_home": _I,
 
     # Text to speech: a reply, a profile or a saved reference the user
     # asked to hear.

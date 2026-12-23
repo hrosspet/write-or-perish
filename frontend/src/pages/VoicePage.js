@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useId } from 'react';
-import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { FaPlay, FaPause, FaUndo, FaRedo, FaKeyboard } from 'react-icons/fa';
 import { useVoiceSession } from '../hooks/useVoiceSession';
 import { useAsyncTaskPolling } from '../hooks/useAsyncTaskPolling';
@@ -596,6 +596,19 @@ function VoiceSession({
   const [searchParams] = useSearchParams();
   const resumeId = searchParams.get('resume');
   const parentId = searchParams.get('parent');
+  // Opened by a press on the person's own Home page (OWN_HOME_V1,
+  // src/ownHome): its question stands on the screen until it is answered,
+  // and recording starts by itself, once. The history entry forgets it at
+  // once, so Back or a reload never switches the microphone on.
+  const location = useLocation();
+  const [fromOwnHome] = useState(
+    location.state?.record ? { question: location.state.question || null } : null);
+  const startByItselfRef = useRef(!!location.state?.record);
+  useEffect(() => {
+    if (location.state?.record) {
+      navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+    }
+  }, [location, navigate]);
 
   const {
     interruptedDraft, checked: recoveryChecked,
@@ -1006,6 +1019,29 @@ function VoiceSession({
     </button>
   ) : null;
   const canRecord = isOnline && !gleaning && !recordBlocked;
+  const startRecording = () => {
+    // Block before any recording starts — a long recording stopped
+    // only at the end would be lost work (issue #85).
+    if (isSpendBlocked()) {
+      notifySpendBlocked();
+      addToast(spendCapToastMessage('record'), 8000);
+      // ...and says it (#651): the user may not be looking.
+      refuseForUsageLimit();
+      return;
+    }
+    // Payments on, no AI replies (#438): Voice mode is paused.
+    if (isSubscriptionRequired()) {
+      notifySubscriptionRequired();
+      return;
+    }
+    handleStart();
+  };
+  // The press was on their Home page: this screen is its answer.
+  useEffect(() => {
+    if (!startByItselfRef.current || phase !== 'ready' || !recoveryChecked) return;
+    startByItselfRef.current = false;
+    if (canRecord && !blockedHere && !interruptedDraft) startRecording();
+  });
   const recordTitle = recordBlocked
     ? 'Approve or reject the waiting change first' : undefined;
 
@@ -1094,6 +1130,7 @@ function VoiceSession({
     const gleanAsks = gleanMode && !hasMessage;
     let question = entryQuestion(user);
     if (gleanAsks) question = GLEAN_QUESTION;
+    else if (fromOwnHome?.question && !lastLlmNodeIdRef.current) question = fromOwnHome.question;
     else if (threadId) question = questionUnder(getThreadParentId?.() || threadId);
     return (
       <div style={containerStyle}>
@@ -1190,23 +1227,7 @@ function VoiceSession({
 
         {phase === 'ready' && (
           <button
-            onClick={() => {
-              // Block before any recording starts — a long recording stopped
-              // only at the end would be lost work (issue #85).
-              if (isSpendBlocked()) {
-                notifySpendBlocked();
-                addToast(spendCapToastMessage('record'), 8000);
-                // ...and says it (#651): the user may not be looking.
-                refuseForUsageLimit();
-                return;
-              }
-              // Payments on, no AI replies (#438): Voice mode is paused.
-              if (isSubscriptionRequired()) {
-                notifySubscriptionRequired();
-                return;
-              }
-              handleStart();
-            }}
+            onClick={startRecording}
             disabled={!canRecord}
             title={recordTitle}
             aria-label="Record"

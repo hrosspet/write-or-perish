@@ -355,6 +355,14 @@ ALLOWED = {
         "prompts.acknowledge_default", "textmode.start_conversation",
         "textmode.add_message", "textmode.continue_from_node",
     },
+    # Its own Home page (OWN_HOME_V1): it isn't offered one, and asking a
+    # model for a page is refused, so there is none these could act on.
+    "own Home page": {
+        "own_home.drop_proposal", "own_home.drop_proposals",
+        "own_home.keep_proposal", "own_home.agree",
+        "own_home.show", "own_home.keep_memory",
+        "own_home.use_version", "own_home.ask_question",
+    },
     # AI, recording and speech: refused by account_allows_ai (and Voice
     # mode, which a review account never has).
     "AI, refused by the account's rule": {

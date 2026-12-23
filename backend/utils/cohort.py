@@ -1172,6 +1172,9 @@ ACCOUNT_COLUMNS = {
     "feed_pick.user_id": OWN,
     "invite.inviter_id": OWN,
     "node.pinned_by": OWN,
+    # Their own Home page: what it keeps, and one asked for.
+    "own_home.user_id": OWN,
+    "own_home_proposal.user_id": OWN,
     "poll.created_by": OWN,
     "poll_response.user_id": OWN,
     # Read marks, opens and verdicts on references.
@@ -1399,6 +1402,10 @@ def by_loore_fields(node):
     if node is None or node.node_type != "llm" or not node.human_owner_id:
         return {}
     if node.id in loore_message_ids(node.human_owner_id):
+        return {"by_loore": True}
+    # The question a thread from the person's own Home page opens with.
+    from backend.utils.own_home import is_question
+    if is_question(node):
         return {"by_loore": True}
     return {}
 

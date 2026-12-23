@@ -276,6 +276,11 @@ def get_log():
     ]
     newest_map = {}
     first_alive_map = {}
+    # A thread that a question of the person's own Home page opened
+    # (utils/own_home): its card is the answer they gave, not the question,
+    # which would be the same words day after day; the question only while
+    # nobody has answered it.
+    asked_root_ids = [n.id for n in items if n.started_from == "own_home"]
     if root_ids:
         walk = subtree_walk(root_ids, current_user.id)
         ranked = db.session.query(
@@ -289,6 +294,9 @@ def get_log():
                 partition_by=walk.c.root_id,
                 order_by=(
                     case((walk.c.depth == 0, 1), else_=0).asc(),
+                    case((and_(walk.c.depth == 1,
+                               walk.c.root_id.in_(asked_root_ids)), 1),
+                         else_=0).asc(),
                     walk.c.depth.asc(), walk.c.created_at.asc(), walk.c.id.asc(),
                 ),
             ).label("rn_first"),

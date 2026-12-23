@@ -204,6 +204,8 @@ REFUSED = {
     # archive too, and the confirm imports only what that fetch read.
     "import_bp.analyze_own_community_archive": (None, "fetch"),
     "import_bp.confirm_own_community_archive": (None, "fetch"),
+    # A page of its own on Home, which a model writes (OWN_HOME_V1).
+    "own_home.ask_for_page": (None, "ai_usage"),
 }
 
 # Import routes: a review account's request body may be at most
