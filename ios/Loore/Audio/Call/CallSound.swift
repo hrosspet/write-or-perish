@@ -1,0 +1,446 @@
+import AVFoundation
+import os
+
+/// The sound of a call: the microphone's frames in, Loore's voice (`CallMixer`)
+/// out. The phone's (`PhoneCallSound`), or in Debug builds files (`FileCallSound`).
+@MainActor
+protocol CallSound: AnyObject {
+    /// 20 ms of the person's sound (`CallVoice.frame` samples at 24 kHz).
+    var onFrame: (([Int16]) -> Void)? { get set }
+    /// The microphone is gone for the moment, and back.
+    var onLost: (() -> Void)? { get set }
+    var onBack: (() -> Void)? { get set }
+    func start(_ mixer: CallMixer) throws
+    func mute(_ on: Bool)
+    /// Another app has the sound (a phone call); and it is over.
+    func hold()
+    func goOn() throws
+    /// The call ends: the microphone goes off at once, Loore's voice fades out.
+    func stop()
+}
+
+/// The parts of `AVAudioEngine` a call uses. A seam: the tests drive the
+/// restarts without a device.
+protocol CallSoundEngine: AnyObject {
+    /// The object `AVAudioEngineConfigurationChange` is posted for.
+    var notificationObject: AnyObject { get }
+    var isRunning: Bool { get }
+    /// Microphone and loudspeaker with the phone's voice processing (echo
+    /// cancellation, noise suppression, gain control).
+    func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
+               tap: @escaping (AVAudioPCMBuffer) -> Void) throws
+    func mute(_ on: Bool)
+    func stopTap()
+    func stop()
+}
+
+/// `AVAudioEngine` with voice processing. AVFAudio answers what it cannot do with
+/// Objective-C exceptions; they become errors here.
+final class AVCallSoundEngine: CallSoundEngine {
+    private let engine = AVAudioEngine()
+    private var source: AVAudioSourceNode?
+    private var isTapped = false
+
+    var notificationObject: AnyObject { engine }
+    var isRunning: Bool { engine.isRunning }
+
+    private func attempt(_ act: () throws -> Void) throws {
+        var failed: Error?
+        try ObjCException.catching {
+            do { try act() } catch { failed = error }
+        }
+        if let failed { throw failed }
+    }
+
+    func start(render: @escaping (UnsafeMutablePointer<Float>, Int) -> Void,
+               tap: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        try attempt {
+            let input = engine.inputNode
+            try input.setVoiceProcessingEnabled(true)
+            // Loore's own voice is not "other audio" to be turned down.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false,
+                                                                         duckingLevel: .min)
+            guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: CallMixer.rate,
+                                             channels: 1, interleaved: false) else {
+                throw MicrophoneSource.SourceError.noInput
+            }
+            let source = AVAudioSourceNode(format: format) { _, _, count, list in
+                let buffers = UnsafeMutableAudioBufferListPointer(list)
+                guard let out = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+                render(out, Int(count))
+                return noErr
+            }
+            self.source = source
+            engine.attach(source)
+            engine.connect(source, to: engine.mainMixerNode, format: format)
+            let heard = input.outputFormat(forBus: 0)
+            guard heard.sampleRate > 0, heard.channelCount > 0 else { throw MicrophoneSource.SourceError.noInput }
+            // About 100 ms, the least a tap gives.
+            input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(heard.sampleRate / 10), format: nil) { buffer, _ in
+                tap(buffer)
+            }
+            isTapped = true
+            engine.prepare()
+            try engine.start()
+        }
+    }
+
+    func mute(_ on: Bool) {
+        try? ObjCException.catching { engine.inputNode.isVoiceProcessingInputMuted = on }
+    }
+
+    func stopTap() {
+        guard isTapped else { return }
+        isTapped = false
+        try? ObjCException.catching { engine.inputNode.removeTap(onBus: 0) }
+    }
+
+    func stop() {
+        stopTap()
+        try? ObjCException.catching { engine.stop() }
+    }
+}
+
+/// A tap's buffers as frames of 20 ms at 24 kHz, 16 bit, one channel. Used on the
+/// tap's thread only.
+final class CallFrames {
+    private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: CallMixer.rate,
+                                       channels: 1, interleaved: true)!
+    private var converter: AVAudioConverter?
+    private var rest: [Int16] = []
+
+    func take(_ buffer: AVAudioPCMBuffer) -> [[Int16]] {
+        guard let mono = Self.firstChannel(buffer) else { return [] }
+        if converter?.inputFormat != mono.format { converter = AVAudioConverter(from: mono.format, to: format) }
+        let capacity = AVAudioFrameCount(Double(mono.frameLength) * CallMixer.rate / mono.format.sampleRate) + 64
+        guard let converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return [] }
+        var given = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            status.pointee = given ? .noDataNow : .haveData
+            defer { given = true }
+            return given ? nil : mono
+        }
+        guard error == nil, let samples = out.int16ChannelData?[0] else { return [] }
+        rest.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(out.frameLength)))
+        var frames: [[Int16]] = []
+        var at = 0
+        while at + CallVoice.frame <= rest.count {
+            frames.append(Array(rest[at..<at + CallVoice.frame]))
+            at += CallVoice.frame
+        }
+        rest.removeFirst(at)
+        return frames
+    }
+
+    /// With voice processing iPhones hand over up to nine channels; the voice is in
+    /// the first, and mixing them would add the raw microphones to it.
+    static func firstChannel(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let count = Int(buffer.frameLength)
+        guard count > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                                    sampleRate: buffer.format.sampleRate, channels: 1,
+                                                    interleaved: false),
+              let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+              let out = mono.floatChannelData?[0] else { return nil }
+        mono.frameLength = buffer.frameLength
+        let step = buffer.format.isInterleaved ? Int(buffer.format.channelCount) : 1
+        if let samples = buffer.floatChannelData?[0] {
+            for i in 0..<count { out[i] = samples[i * step] }
+        } else if let samples = buffer.int16ChannelData?[0] {
+            for i in 0..<count { out[i] = Float(samples[i * step]) / 32768 }
+        } else {
+            return nil
+        }
+        return mono
+    }
+}
+
+/// The phone's microphone and loudspeaker. After every change of the route a new
+/// engine is made (as the ordinary recording's microphone does since #423), and
+/// Loore's voice goes on in it where it stopped. A microphone that brings nothing
+/// is started again, too.
+@MainActor
+final class PhoneCallSound: CallSound {
+    var onFrame: (([Int16]) -> Void)?
+    var onLost: (() -> Void)?
+    var onBack: (() -> Void)?
+
+    // INTRODUCED HEURISTICS: the waits between tries after a new route (Bluetooth
+    // needs a moment), and from then on; no sound for this long is a dead microphone.
+    static let restartDelays = [500.0, 1000, 2000]
+    static let againEvery = 3000.0
+    static let stalledAfter = 2000.0
+    /// Silence is over by then (`CallMixer.fadeSeconds`).
+    static let fadeOut = 120.0
+
+    private let time: CallTime
+    private let makeEngine: () -> CallSoundEngine
+    private let latency: () -> Double
+    private let recordingLog: RecordingLog
+    private var engine: CallSoundEngine?
+    private var mixer: CallMixer?
+    private var frames = CallFrames()
+    private var isMuted = false
+    private var isHeld = false
+    private var isStopped = false
+    private var isLost = false
+    private var generation = 0 // of the engine: what an old one still sends is ignored
+    private var retry: CallTimer?
+    private var watch: CallTimer?
+    private var lastFrameAt = 0.0
+    private var observer: NSObjectProtocol?
+
+    init(time: CallTime, recordingLog: RecordingLog = .shared,
+         latency: @escaping () -> Double = {
+             AVAudioSession.sharedInstance().outputLatency + AVAudioSession.sharedInstance().ioBufferDuration
+         },
+         makeEngine: @escaping () -> CallSoundEngine = { AVCallSoundEngine() }) {
+        self.time = time
+        self.recordingLog = recordingLog
+        self.latency = latency
+        self.makeEngine = makeEngine
+    }
+
+    func start(_ mixer: CallMixer) throws {
+        self.mixer = mixer
+        try startEngine()
+        watch = time.every(500) { [weak self] in self?.lookForFrames() }
+    }
+
+    private func startEngine() throws {
+        guard let mixer else { return }
+        stopEngine()
+        generation += 1
+        let number = generation
+        let engine = makeEngine()
+        self.engine = engine
+        let frames = CallFrames()
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine.notificationObject, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.changed(number) }
+        }
+        do {
+            try engine.start(render: { mixer.render($0, $1) }, tap: { [weak self] buffer in
+                let taken = frames.take(buffer)
+                guard !taken.isEmpty else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.take(taken, number) }
+                }
+            })
+        } catch {
+            recordingLog.note("call: the sound did not start: \(AudioSessionController.describe(error))")
+            stopEngine()
+            throw error
+        }
+        if isMuted { engine.mute(true) }
+        mixer.latency = latency()
+        lastFrameAt = time.now
+        recordingLog.note("call: sound started")
+    }
+
+    private func stopEngine() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        engine?.stop()
+        engine = nil
+    }
+
+    private func take(_ taken: [[Int16]], _ number: Int) {
+        guard number == generation, !isStopped, !isHeld else { return }
+        lastFrameAt = time.now
+        if isLost {
+            isLost = false
+            onBack?()
+        }
+        taken.forEach { onFrame?($0) }
+    }
+
+    /// The route or its format has changed. iOS stops the engine then; one that
+    /// still runs (voice processing announces its own start) is left alone.
+    private func changed(_ number: Int) {
+        guard number == generation, !isStopped, !isHeld, engine?.isRunning != true else { return }
+        recordingLog.note("call: the sound's configuration changed")
+        restart()
+    }
+
+    private func lookForFrames() {
+        guard !isStopped, !isHeld, retry == nil, time.now - lastFrameAt > Self.stalledAfter else { return }
+        recordingLog.note("call: no sound from the microphone")
+        lost()
+        restart()
+    }
+
+    private func lost() {
+        guard !isLost else { return }
+        isLost = true
+        onLost?()
+    }
+
+    private func restart(_ attempt: Int = 0) {
+        retry?.cancel()
+        retry = nil
+        guard !isStopped, !isHeld else { return }
+        if (try? startEngine()) != nil { return }
+        if attempt > 0 { lost() }
+        retry = time.after(attempt < Self.restartDelays.count ? Self.restartDelays[attempt] : Self.againEvery) {
+            [weak self] in self?.restart(attempt + 1)
+        }
+    }
+
+    func mute(_ on: Bool) {
+        isMuted = on
+        engine?.mute(on)
+    }
+
+    func hold() {
+        guard !isStopped else { return }
+        isHeld = true
+        isLost = true
+        retry?.cancel()
+        retry = nil
+        stopEngine()
+        onLost?()
+    }
+
+    func goOn() throws {
+        guard !isStopped, isHeld else { return }
+        try startEngine()
+        isHeld = false
+    }
+
+    func stop() {
+        guard !isStopped else { return }
+        isStopped = true
+        retry?.cancel()
+        watch?.cancel()
+        engine?.stopTap()
+        // Loore's voice fades out first. Held strongly until then.
+        time.after(Self.fadeOut) { self.stopEngine() }
+    }
+}
+
+#if DEBUG
+/// Debug builds with `-LooreDebugCallSound <folder>`: the person is a folder of
+/// sound files, and Loore's voice goes into one, so that a whole call runs in the
+/// simulator without a microphone, a loudspeaker or an audio session.
+///
+/// The files are said in the order of their names, each when Loore has finished
+/// (`1.wav`), or over it, so many tenths of a second after it began
+/// (`2-over-25.wav`). What both said is written to `call.wav` in the folder when
+/// the call ends: the person left, Loore right.
+@MainActor
+final class FileCallSound: CallSound {
+    var onFrame: (([Int16]) -> Void)?
+    var onLost: (() -> Void)?
+    var onBack: (() -> Void)?
+
+    private struct Clip {
+        var samples: [Int16]
+        /// Seconds after Loore began, or nil: when it has finished.
+        var over: Double?
+    }
+
+    /// INTRODUCED (for tests only): a person thinks this long before they answer.
+    private static let pause = 1.4
+
+    private let folder: URL
+    private let time: CallTime
+    private var clips: [Clip] = []
+    private var mixer: CallMixer?
+    private var timer: CallTimer?
+    private var now: Clip?
+    private var at = 0
+    private var isMuted = false
+    private var isHeld = false
+    private var clock = 0.0 // seconds
+    private var quietSince = 0.0
+    private var looreSince: Double?
+    private var hasAnswered = true // the first one waits for nothing
+    private var due = 0.0
+    private var heard: [Int16] = []
+
+    init(folder: URL, time: CallTime) {
+        self.folder = folder
+        self.time = time
+    }
+
+    func start(_ mixer: CallMixer) throws {
+        self.mixer = mixer
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "wav" && $0.lastPathComponent != "call.wav" }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedAscending }
+        clips = files.compactMap { url in
+            guard let data = try? Data(contentsOf: url), let samples = CallSoundFile.samples(data) else { return nil }
+            let name = url.deletingPathExtension().lastPathComponent
+            let over = name.range(of: "-over-").flatMap { Double(name[$0.upperBound...]) }
+            return Clip(samples: samples.map { Int16(max(-1, min(1, $0)) * 32767) }, over: over.map { $0 / 10 })
+        }
+        due = time.now
+        next()
+    }
+
+    private func next() {
+        due += 20
+        timer = time.after(max(0, due - time.now)) { [weak self] in
+            self?.step()
+            self?.next()
+        }
+    }
+
+    /// 20 ms: Loore's voice out, the person's in.
+    private func step() {
+        guard !isHeld, let mixer else { return }
+        clock += CallVoice.frameMs / 1000
+        var loore = [Float](repeating: 0, count: CallVoice.frame)
+        loore.withUnsafeMutableBufferPointer { mixer.render($0.baseAddress!, $0.count) }
+        let isLoud = loore.contains { abs($0) > CallSoundFile.silentBelow }
+        if isLoud {
+            quietSince = clock
+            if looreSince == nil { looreSince = clock; hasAnswered = true }
+        } else if clock - quietSince > 1 {
+            looreSince = nil
+        }
+        if now == nil, let clip = clips.first {
+            let isTime = clip.over.map { over in looreSince.map { clock - $0 >= over } ?? false }
+                ?? (hasAnswered && clock - quietSince > Self.pause)
+            if isTime {
+                now = clips.removeFirst()
+                at = 0
+                hasAnswered = false
+            }
+        }
+        var frame = [Int16](repeating: 0, count: CallVoice.frame)
+        if let clip = now, !isMuted {
+            let piece = clip.samples[at..<min(at + CallVoice.frame, clip.samples.count)]
+            frame.replaceSubrange(0..<piece.count, with: piece)
+            at += CallVoice.frame
+            quietSince = clock
+            if at >= clip.samples.count { now = nil }
+        }
+        // A room is never quite silent.
+        for i in frame.indices { frame[i] = frame[i] &+ Int16.random(in: -9...9) }
+        for i in frame.indices {
+            heard.append(frame[i])
+            heard.append(Int16(max(-1, min(1, loore[i])) * 32767))
+        }
+        onFrame?(frame)
+    }
+
+    func mute(_ on: Bool) { isMuted = on }
+    func hold() { isHeld = true; onLost?() }
+    func goOn() throws { isHeld = false; onBack?() }
+
+    func stop() {
+        guard timer != nil else { return }
+        timer?.cancel()
+        timer = nil
+        var file = CallPCM.wav(heard, rate: CallVoice.rate)
+        // Two channels.
+        file.replaceSubrange(22..<24, with: [2, 0])
+        withUnsafeBytes(of: UInt32(CallVoice.rate * 4).littleEndian) { file.replaceSubrange(28..<32, with: $0) }
+        file.replaceSubrange(32..<34, with: [4, 0])
+        try? file.write(to: folder.appendingPathComponent("call.wav"))
+    }
+}
+#endif
