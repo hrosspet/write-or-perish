@@ -1,0 +1,68 @@
+// What the person asked for, in words (FIX_REQUESTS_V1;
+// docs/FIX-COPIES.md, "What people see").
+import { formatDate, formatLongDate, parseTimestamp } from './date';
+
+export const COMPANY = { anthropic: 'Anthropic', openai: 'OpenAI' };
+
+const on = (iso) => {
+  const day = formatDate(iso);
+  if (day === 'today' || day === 'yesterday') return day;
+  return `on ${formatLongDate(iso)}`;
+};
+
+/** One line on where a request stands. */
+export function whereItStands(request) {
+  const { state, reason, tried_before: triedBefore, platform } = request;
+  switch (state) {
+    case 'heard': return 'Heard. Nobody is building it yet.';
+    case 'building': return triedBefore
+      ? 'Being built again, with what you said about the last version.'
+      : 'Being built.';
+    case 'ready': return triedBefore ? 'A new version is ready to try.' : 'Ready to try.';
+    case 'accepted': return 'You said it works. It goes into Loore with one of the '
+      + 'next updates, if Peter, who makes Loore, agrees.';
+    case 'released': return platform === 'ios'
+      ? 'Released. The next version of the iPhone app has it.'
+      : 'Released. It is being put into Loore now.';
+    case 'live': return platform === 'ios'
+      ? `Released ${on(request.state_at)}. The next version of the iPhone app has it.`
+      : `Live since ${formatDate(request.state_at, { relative: false })}.`;
+    case 'declined': return reason ? `Not being built. ${reason}`
+      : 'Not being built. No reason was given.';
+    default: return '';
+  }
+}
+
+/** "Thursday, December 25, 4:10 AM", when a copy ends. */
+export function formatEnd(iso) {
+  const d = iso ? parseTimestamp(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-US', {
+    weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+}
+
+/** The server's sentence for a refused request, or *fallback*. */
+export const errorText = (err, fallback) => (
+  (err && err.response && err.response.data && err.response.data.error) || fallback);
+
+export const errorCode = (err) => (
+  (err && err.response && err.response.data && err.response.data.code) || '');
+
+const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+/** What goes into a copy with one's own entries, from ownSize(). */
+export function whatComesAlong(size) {
+  const lines = [
+    `${plural(size.entries, 'entry', 'entries')} with the replies in their sessions, and `
+    + 'every version of your profile, intentions, todo list and artifacts.',
+  ];
+  if (size.no_ai) {
+    lines.push(`${plural(size.no_ai, 'of them is', 'of them are')} marked AI usage None `
+      + 'and stay so in the copy: no model reads them there either.');
+  }
+  lines.push(size.recordings
+    ? `Your ${plural(size.recordings, 'recording', 'recordings')}, your drafts and your email address stay out of the copy.`
+    : 'Your drafts and your email address stay out of the copy.');
+  return lines;
+}

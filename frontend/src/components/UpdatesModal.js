@@ -158,6 +158,15 @@ const NOTIFICATION_EYEBROWS = {
   fix_ready: "Your issue has been fixed",
   issue_declined: "Your issue — closed without a fix",
   x_disconnected: "Action needed",
+  fix_ready_to_try: "What you asked for is ready to try",
+  fix_live: "What you asked for is live",
+  fix_declined: "What you asked for is not being built",
+};
+// What the person asked for (docs/FIX-COPIES.md) is told once: shown is
+// read, whichever way the window closes. The page What you asked for keeps
+// it. Only the first of them asks for anything, so only it has "Not now".
+const TOLD_ONCE = {
+  fix_ready_to_try: "Not now", fix_live: "Got it", fix_declined: "Got it",
 };
 
 // What the item is announcing, stamped: "v7 · Aug 9, 2026", in the same
@@ -174,6 +183,11 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
   const navigate = useNavigate();
   const eyebrow = NOTIFICATION_EYEBROWS[notification.type];
   const stamp = metaLine(notification.meta);
+  const putAway = TOLD_ONCE[notification.type];
+  const { id } = notification;
+  useEffect(() => {
+    if (putAway) api.post(`/updates/notifications/${id}/read`).catch(() => {});
+  }, [putAway, id]);
   const mark = (action) => {
     api.post(`/updates/notifications/${notification.id}/${action}`)
       .catch(() => {});
@@ -212,6 +226,19 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
           {notification.body}
         </p>
       )}
+      {putAway ? (
+        <div style={buttonRowStyle}>
+          <button style={ghostButtonStyle} onClick={onDone}>{putAway}</button>
+          {notification.link && (
+            <button
+              style={accentButtonStyle}
+              onClick={() => { onCloseModal(); navigate(notification.link); }}
+            >
+              Take a look
+            </button>
+          )}
+        </div>
+      ) : (
       <div style={buttonRowStyle}>
         <button style={ghostButtonStyle} onClick={() => mark("skip")}>
           Later
@@ -225,6 +252,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
           Got it
         </button>
       </div>
+      )}
     </div>
   );
 }

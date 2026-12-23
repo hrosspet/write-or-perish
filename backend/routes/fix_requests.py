@@ -108,7 +108,9 @@ def erase_copy(request_id):
         raise Refused("The copy couldn't be reached to erase it. Try again; "
                       "it is erased by itself when its time is up.", 503,
                       "unreachable")
-    return jsonify({"copy": None})
+    # "erased" is said only once the service has looked and found nothing.
+    return jsonify({"erased": copy is None or fix_requests.wait_until_gone(
+        copy, seconds=8)})
 
 
 @fix_requests_bp.route("/<int:request_id>/copy/ticket", methods=["POST"])

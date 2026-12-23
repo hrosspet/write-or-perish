@@ -437,6 +437,21 @@ function NavBar() {
                     <Link to="/import" onClick={() => setOverflowOpen(false)} style={dropdownItemStyle}>
                       Import data
                     </Link>
+                    {/* Only for a person who asked for something
+                        (FIX_REQUESTS_V1). */}
+                    {user.fix_requests_enabled && user.has_fix_requests && (
+                      <Link
+                        to="/requests"
+                        onClick={() => setOverflowOpen(false)}
+                        aria-current={currentPath === "/requests" ? "page" : undefined}
+                        style={{
+                          ...dropdownItemStyle,
+                          color: currentPath.startsWith("/requests") ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      >
+                        What you asked for
+                      </Link>
+                    )}
 
                     {/* Bottom section */}
                     <div style={{ borderTop: "1px solid var(--border)", margin: "4px 0" }} />

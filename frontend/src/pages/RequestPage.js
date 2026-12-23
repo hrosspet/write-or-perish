@@ -1,0 +1,278 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import api from '../api';
+import { ownSize } from '../utils/bringToCopy';
+import {
+  COMPANY, errorText, formatEnd, whatComesAlong, whereItStands,
+} from '../utils/fixRequests';
+import { formatDate } from '../utils/date';
+import '../components/fixRequests/requests.css';
+
+// The copy's page is opened and left by loading it (window.location): its
+// policy on frames holds for one document (TryCopyPage).
+export const openTryPage = (id) => window.location.assign(`/requests/${id}/try`);
+
+const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+const PROTECTED = (company) => 'This version passed a second check, but Peter, who makes Loore, '
+  + 'has not approved it yet. Whatever it does, it can do only inside the copy: '
+  + `the copy has no connection to anything but ${company}, whose model answers you, `
+  + 'and it is erased with everything in it.';
+
+/** The three starts of a copy, the one that suits the fix first. */
+function Starts({ version, seed, setSeed, size, company }) {
+  const starts = [
+    {
+      key: 'sample',
+      name: 'A sample person',
+      text: 'Loore with the entries of Ines, a person we made up: a few weeks of '
+        + 'sessions, a todo list, intentions and their earlier versions.',
+    },
+    {
+      key: 'own',
+      name: 'Your own entries',
+      text: 'Loore with a copy of what you wrote. Your browser hands it to the copy '
+        + 'directly. Nothing you do in the copy changes your real Loore.',
+    },
+    { key: 'empty', name: 'An empty Loore', text: 'As on the first day, with nothing in it.' },
+  ];
+  starts.sort((a, b) => (b.key === version.suggested_seed) - (a.key === version.suggested_seed));
+  return (
+    <fieldset className="asked-starts">
+      <legend>What should your copy of Loore start with?</legend>
+      {starts.map(({ key, name, text }) => (
+        <label className="asked-start" key={key}>
+          <input
+            type="radio"
+            name="start"
+            value={key}
+            checked={seed === key}
+            onChange={() => setSeed(key)}
+          />
+          <span className="asked-start-name">{name}</span>
+          <div className="asked-start-more">
+            <p>{text}</p>
+            {key === version.suggested_seed && version.suggested_why && (
+              <p>Suits this one: {version.suggested_why}</p>
+            )}
+            {key === 'own' && seed === 'own' && (
+              <>
+                {size === 'failed' ? (
+                  <p role="alert">
+                    What would go into the copy couldn&apos;t be counted. Load the page again.
+                  </p>
+                ) : size && (
+                  <ul aria-label="What goes into the copy">
+                    {whatComesAlong(size).map((line) => <li key={line}>{line}</li>)}
+                  </ul>
+                )}
+                <p>{PROTECTED(company)}</p>
+              </>
+            )}
+          </div>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+// `offered`: this version can be tried now. After "not yet" it can't, and a
+// copy made before is still here to open or to erase.
+function TryIt({ request, version, offered }) {
+  const { id } = request;
+  const [copies, setCopies] = useState(null);
+  const [seed, setSeed] = useState(version.suggested_seed);
+  const [size, setSize] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(() => (
+    api.get(`/fix-requests/${id}/copy`)
+      .then((res) => setCopies(res.data))
+      .catch(() => setCopies({ copy: null, possible: false }))
+  ), [id]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (seed === 'own' && size === null) {
+      ownSize().then(setSize).catch(() => setSize('failed'));
+    }
+  }, [seed, size]);
+
+  const make = () => {
+    setBusy('make');
+    setError('');
+    api.post(`/fix-requests/${id}/copy`, { version_id: version.id, seed })
+      .then(() => openTryPage(id))
+      .catch((err) => {
+        setBusy('');
+        setError(errorText(err, "The copy couldn't be made. Try again."));
+      });
+  };
+  const erase = () => {
+    setBusy('erase');
+    setError('');
+    api.delete(`/fix-requests/${id}/copy`)
+      .then(load)
+      .catch((err) => setError(errorText(err, "The copy couldn't be erased. Try again.")))
+      .finally(() => setBusy(''));
+  };
+
+  if (!copies) return null;
+  const company = COMPANY[copies.provider] || 'one company';
+  const { copy } = copies;
+  const mine = copy && ['making', 'ready'].includes(copy.state);
+  if (mine) {
+    return (
+      <section className="asked-part">
+        <h2>Your copy</h2>
+        <p>
+          {copy.version_id === version.id ? 'It is open until ' : 'It has an earlier version. It is open until '}
+          {formatEnd(copy.until)}, then it is erased.
+        </p>
+        <div className="asked-row">
+          <button type="button" className="btn-main" onClick={() => openTryPage(id)}>
+            Open my copy
+          </button>
+          <button type="button" className="btn-plain" onClick={erase} disabled={!!busy}>
+            {busy === 'erase' ? 'Erasing…' : 'Erase it now'}
+          </button>
+        </div>
+        {error && <p className="asked-error" role="alert">{error}</p>}
+      </section>
+    );
+  }
+  if (!offered) return null;
+  if (!copies.possible) {
+    return (
+      <section className="asked-part">
+        <h2>Try it</h2>
+        <p>
+          Copies can&apos;t be made at the moment. This page keeps the version for you;
+          come back later.
+        </p>
+      </section>
+    );
+  }
+  const waitsForSize = seed === 'own' && (!size || size === 'failed');
+  return (
+    <section className="asked-part">
+      <h2>Try it</h2>
+      <p>
+        You get a private copy of Loore with this change in it, for two days. You can
+        do anything there.
+      </p>
+      <Starts {...{ version, seed, setSeed, size, company }} />
+      <p className="asked-small">
+        Only you can open the copy. It is erased after two days, or when you press
+        Erase it now. This version was checked a second time and is not released yet.
+        {version.needs_microphone && ' It can hear you while you try it: this change '
+          + 'needs the microphone.'}
+      </p>
+      <div className="asked-row">
+        <button
+          type="button"
+          className="btn-main"
+          onClick={make}
+          disabled={!!busy || waitsForSize}
+        >
+          {seed === 'own' ? 'Make my copy with my entries' : 'Make my copy'}
+        </button>
+        {busy === 'make' && <span role="status">One moment…</span>}
+      </div>
+      {error && <p className="asked-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+const SAID = { works: 'You said it works.', not_yet: 'You said: not yet.' };
+
+function Thread({ request }) {
+  return (
+    <section className="asked-part">
+      <h2>What happened so far</h2>
+      <ol className="asked-thread">
+        <li className="is-mine">
+          <div className="asked-when">You asked, {formatDate(request.asked_at)}</div>
+          {request.words ? (
+            <>
+              <p className="asked-text">{request.words.text}</p>
+              <p className="asked-quiet">
+                Only you see these words here. <Link to={`/node/${request.words.node_id}`}>Open the session</Link>
+              </p>
+            </>
+          ) : <p>{request.title}</p>}
+        </li>
+        {request.versions.map((v, i) => (
+          <React.Fragment key={v.id}>
+            <li>
+              <div className="asked-when">
+                {i === 0 ? 'The first version' : 'A new version'}, {formatDate(v.offered_at)}
+              </div>
+              <p>{v.changed}</p>
+            </li>
+            {v.answers.map((a) => (
+              <li key={a.created_at + a.answer} className="is-mine">
+                <div className="asked-when">{SAID[a.answer]} {upper(formatDate(a.created_at))}.</div>
+                {a.text && <p className="asked-text">{a.text}</p>}
+              </li>
+            ))}
+          </React.Fragment>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** One request: where it stands, the version to try, and what happened. */
+export default function RequestPage() {
+  const { id } = useParams();
+  const [request, setRequest] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    document.title = 'What you asked for — Loore';
+    setRequest(null);
+    setError('');
+    api.get(`/fix-requests/${id}`)
+      .then((res) => setRequest(res.data.request))
+      .catch((err) => setError(err.response && err.response.status === 404
+        ? 'There is nothing here that you asked for.'
+        : "This couldn't be loaded. Load the page again."));
+    return () => { document.title = 'Loore'; };
+  }, [id]);
+
+  const version = request && (request.versions.find((v) => v.current)
+    || request.versions[request.versions.length - 1]);
+  const offered = !!version && version.current
+    && ['ready', 'accepted'].includes(request.state);
+  return (
+    <main className="asked">
+      <Link className="asked-back" to="/requests">What you asked for</Link>
+      {error && <p className="asked-error" role="alert">{error}</p>}
+      {request && (
+        <>
+          <h1>{request.title}</h1>
+          <p className={`asked-now${request.state === 'ready' ? ' is-ready' : ''}`}>
+            {whereItStands(request)}
+          </p>
+          {offered && (
+            <>
+              <section className="asked-part">
+                <h2>What was changed</h2>
+                <p className="asked-text">{version.changed}</p>
+              </section>
+              <section className="asked-part">
+                <h2>What to look at</h2>
+                <p className="asked-text">{version.look_at}</p>
+              </section>
+            </>
+          )}
+          {version && (
+            <TryIt key={version.id} request={request} version={version} offered={offered} />
+          )}
+          <Thread request={request} />
+        </>
+      )}
+    </main>
+  );
+}

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../api';
 import MarkdownBody from './MarkdownBody';
 import CopyButton from './CopyButton';
+import { useUser } from '../contexts/UserContext';
 import { NEWER_ENTRY_MESSAGE, insertItemAfter, useChecklistEdits } from '../utils/markdown';
 
 export function stripInlineMarkdown(text) {
@@ -524,6 +525,10 @@ function sizeStyles(size) {
 // Shown on every issue card before "Create issue": the issue is filed in the
 // public repository with the person's Loore username as a label.
 export const ISSUE_PUBLIC_NOTICE = 'This issue will be public on GitHub and will show your Loore username. Check that the text has nothing private in it.';
+// While FIX_REQUESTS_V1 is on an issue is filed without the username.
+export const issuePublicNotice = (user) => (user && user.fix_requests_enabled
+  ? 'This issue will be public on GitHub, without your name. Check that the text has nothing private in it.'
+  : ISSUE_PUBLIC_NOTICE);
 
 // A single "New Tasks" proposal row with a hover "+" that opens an inline
 // input to insert a sibling task right below it (Voice + Text modes share
@@ -657,6 +662,7 @@ export default function ProposalInline({
   const [shareErrors, setShareErrors] = useState({});
   const [metaSavedShares, setMetaSavedShares] = useState(null);
   const mergePollingRef = useRef(null);
+  const { user, setUser } = useUser() || {};
   const styles = sizeStyles(size);
   const toggleable = typeof onContentChange === 'function'
     && applyStatus !== 'completed'
@@ -712,7 +718,7 @@ export default function ProposalInline({
     const applyIssueCall = toolCallsMeta.find(tc => tc.name === 'apply_github_issue');
     const filedFromMeta = {};
     for (const f of (issueEntry?.filed || [])) {
-      filedFromMeta[f.index] = { issue_url: f.issue_url, issue_number: f.issue_number };
+      filedFromMeta[f.index] = { issue_url: f.issue_url, issue_number: f.issue_number, followed: f.followed };
     }
     if (issueEntry?.apply_status === 'completed' && !issueEntry.filed?.length) {
       // Filed before issues were tracked one by one: that was the LAST
@@ -817,7 +823,11 @@ export default function ProposalInline({
       setIssueResults(r => ({
         ...r,
         ...Object.fromEntries(filed.map(f => [f.index, {
-          issue_url: f.issue_url, issue_number: f.issue_number }])) }));
+          issue_url: f.issue_url, issue_number: f.issue_number, followed: f.followed }])) }));
+      // The menu then has What you asked for, without a reload.
+      if (filed.some(f => f.followed)) {
+        setUser?.((prev) => (prev ? { ...prev, has_fix_requests: true } : prev));
+      }
       onApplied?.('propose_github_issue', {
         apply_status: res.data?.status || 'completed',
         issue_url: res.data?.issue_url,
@@ -827,14 +837,15 @@ export default function ProposalInline({
           ...metaFiledIssues, ...issueResults,
           ...Object.fromEntries(filed.map(f => [f.index, f])),
         }).filter(([index]) => index !== 'last').map(([index, f]) => ({
-          index: Number(index), issue_url: f.issue_url, issue_number: f.issue_number })),
+          index: Number(index), issue_url: f.issue_url, issue_number: f.issue_number,
+          ...(f.followed && { followed: true }) })),
       });
     } catch (err) {
       const msg = err?.response?.data?.error || 'Issue creation failed';
       setAll(setIssueStates, 'error');
       setAll(setIssueErrors, msg);
     }
-  }, [nodeId, onApplied, issueBlocks, issueStates, issueResults, metaFiledIssues]);
+  }, [nodeId, onApplied, issueBlocks, issueStates, issueResults, metaFiledIssues, setUser]);
 
   // An issue is filed if this session filed it, or the server meta says so.
   // metaFiledIssues.last: filed before issues were tracked one by one.
@@ -1034,7 +1045,7 @@ export default function ProposalInline({
                   {(!state || state === 'error') && (
                     <>
                       <p style={{ ...styles.statusText, color: 'var(--text-muted)', margin: '0 0 8px 0' }}>
-                        {ISSUE_PUBLIC_NOTICE}
+                        {issuePublicNotice(user)}
                       </p>
                       <button onClick={() => handleCreateIssue(idx)} style={styles.button}>
                         {styles.roomy ? 'Create GitHub Issue' : 'Create issue'}
@@ -1055,6 +1066,11 @@ export default function ProposalInline({
                           rel="noopener noreferrer"
                           style={{ color: 'var(--success)', textDecoration: 'underline' }}
                         >#{result.issue_number}</a></>
+                      )}
+                      {result?.followed && (
+                        <span style={{ display: 'block', color: 'var(--text-muted)' }}>
+                          Where it stands: <Link to="/requests" style={{ color: 'var(--accent)' }}>What you asked for</Link>
+                        </span>
                       )}
                     </StatusTag>
                   )}

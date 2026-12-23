@@ -434,7 +434,7 @@ def provider_of(user):
     return (supported.get(default_model_for(user)) or {}).get("provider")
 
 
-def _wait_until_gone(copy, seconds=OLD_COPY_WAIT_SECONDS):
+def wait_until_gone(copy, seconds=OLD_COPY_WAIT_SECONDS):
     end = time.monotonic() + seconds
     while copy.ended_at is None and time.monotonic() < end:
         time.sleep(0.5)
@@ -477,7 +477,7 @@ def make_copy(user, row, version_id, seed):
     try:
         old = copy_of(user.id)
         while old is not None:
-            if not erase(old) or not _wait_until_gone(old):
+            if not erase(old) or not wait_until_gone(old):
                 raise Refused("Your earlier copy is still being erased. Try "
                               "again in a minute.", 503, "erasing")
             old = copy_of(user.id)
