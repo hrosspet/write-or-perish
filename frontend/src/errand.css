@@ -109,8 +109,9 @@
 .errand-hers { margin-top: 1.3rem; }
 .errand-hers span { color: var(--text-primary); }
 .errand-hers .errand-link { margin-left: 0.8rem; }
-.errand-send { display: flex; gap: 1.6rem; align-items: center; margin-top: 1.6rem; }
-.errand-page .errand-send p { font-size: 0.92rem; line-height: 1.55; }
+/* With large text the words go under the button. */
+.errand-send { display: flex; flex-wrap: wrap; gap: 0.9rem 1.6rem; align-items: center; margin-top: 1.6rem; }
+.errand-page .errand-send p { flex: 1 1 15em; font-size: 0.92rem; line-height: 1.55; }
 
 /* Loore's questions. */
 .errand-question { margin-top: 1.8rem; max-width: 34em; }
@@ -202,7 +203,7 @@
   text-align: left;
 }
 .errand-button:hover:not(:disabled) { background: var(--accent-subtle); color: var(--accent-hover); border-color: var(--accent-hover); }
-.errand-button-send { background: var(--accent); color: var(--bg-deep); }
+.errand-button-send { flex: none; background: var(--accent); color: var(--bg-deep); }
 .errand-button-send:hover:not(:disabled) { background: var(--accent-hover); color: var(--bg-deep); }
 :is(.errand-button, .errand-link):disabled { opacity: 0.5; cursor: default; }
 .errand-link,
@@ -250,10 +251,12 @@ a.errand-link:is(:link, :visited) {
 .errand-page p.errand-fine,
 .errand-under p.errand-fine { color: var(--text-secondary); }
 
-@media (max-width: 820px) {
+/* 820px, and wider where the person has set larger text. */
+@media (max-width: 51.25em) {
   .errand-page { padding: 40px 20px 80px; }
   .errand-desk { display: block; }
   .errand-out { margin-top: 2rem; }
   .errand-sheet { padding: 1.3rem 1.25rem 1.5rem; }
-  .errand-send { flex-direction: column; align-items: flex-start; gap: 0.9rem; }
+  .errand-send { flex-direction: column; align-items: flex-start; }
+  .errand-page .errand-send p { flex: none; }
 }

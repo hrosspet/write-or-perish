@@ -8,14 +8,15 @@ import secrets
 import unicodedata
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from backend.utils.errand_quotes import GIVEN, NOT_THERE, THERE, UNREAD
+from backend.utils.errand_quotes import (
+    CUT, GIVEN, NOT_THERE, THERE, UNREAD)
 
 # What the models may return, cut to what is shown. The prompts ask for
 # less; these only keep a runaway answer small.
 MAX_FINDINGS = 8
 MAX_LEFT_OUT = 6
 MAX_QUESTIONS = 2
-MAX_SENTENCE_CHARS = 600
+MAX_SENTENCE_CHARS = 800        # a quote of two sentences has about 550
 MAX_DRAFT_CHARS = 8000
 MAX_TEXT_CHARS = 2000
 
@@ -246,6 +247,28 @@ def address(value):
     return urlunsplit((parts.scheme.lower(), netloc, *rest))
 
 
+def _quote(value):
+    """A quoted sentence, or two. A longer one ends behind a word and says
+    so: what is left of it is looked up on the page like any other. Never
+    behind a hyphen, with which a PDF may only divide a word. Where no
+    space comes for long (a language without them), behind a mark; one
+    long word is no quote."""
+    text = _text(value, 2 * MAX_SENTENCE_CHARS)
+    if len(text) <= MAX_SENTENCE_CHARS:
+        return text
+    most = MAX_SENTENCE_CHARS - len(CUT)
+    ends = range(most, most // 2, -1)
+    end = next((at for at in ends if text[at].isspace()
+                and not _dash(text[at - 1]) and not _dash(text[at + 1])),
+               None) or next((at for at in ends if not (
+                   text[at - 1].isalnum() or _dash(text[at - 1]))), 0)
+    return text[:end].rstrip() + CUT if end else ""
+
+
+def _dash(char):
+    return unicodedata.category(char) == "Pd" or char == "\u2212"
+
+
 def read_result(answer):
     """The result as data, or None when *answer* holds none. It is paid
     for: a field that has another form than it should is left out, and the
@@ -260,7 +283,7 @@ def read_result(answer):
         findings.append({
             "claim": _text(item.get("claim")), "url": address(item.get("url")),
             "title": _text(item.get("title"), 300),
-            "sentence": _text(item.get("sentence"), MAX_SENTENCE_CHARS)})
+            "sentence": _quote(item.get("sentence"))})
     return {"answer": _text(data["answer"]), "sure": _text(data.get("sure")),
             "findings": findings[:MAX_FINDINGS],
             "details": _text(data.get("details"), MAX_DRAFT_CHARS),
