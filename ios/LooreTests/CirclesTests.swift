@@ -312,7 +312,7 @@ final class CirclesWordingTests: XCTestCase {
                        "@anna shared this with you. Only you and @anna can read it, and nobody but @anna can make it public. Loore reads only this thread.")
         XCTAssertEqual(CirclesWording.threadOnlyLabel, "Loore reads only this thread")
         XCTAssertEqual(CirclesWording.threadOnlyNote,
-                       "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore also reads the profile and the other entries of the person who asks. An answer is always Only me until that person shares it.")
+                       "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore can also read the profile and the other entries of the person who asks. An answer is always Only me until that person shares it.")
     }
 
     /// A thread Loore opened for two people: the web's sentences, word for word.

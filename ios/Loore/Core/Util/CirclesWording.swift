@@ -178,7 +178,7 @@ enum CirclesWording {
     // MARK: "Loore reads only this thread"
 
     static let threadOnlyLabel = "Loore reads only this thread"
-    static let threadOnlyNote = "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore also reads the profile and the other entries of the person who asks. An answer is always Only me until that person shares it."
+    static let threadOnlyNote = "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore can also read the profile and the other entries of the person who asks. An answer is always Only me until that person shares it."
 
     // MARK: The add dialog
 
