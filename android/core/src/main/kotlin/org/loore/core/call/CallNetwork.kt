@@ -1,0 +1,332 @@
+package org.loore.core.call
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.loore.core.json.LooreJson
+import org.loore.core.json.bool
+import org.loore.core.json.double
+import org.loore.core.json.int
+import org.loore.core.json.obj
+import org.loore.core.json.string
+
+/**
+ * Why a request has no good answer: the server's status and words, or no
+ * status when nothing came back.
+ */
+data class CallFailure(val status: Int?, val body: JsonObject = JsonObject(emptyMap())) {
+    val entryId: Int? get() = body.int("entry_id")
+
+    /** The server's own words, when it sent a sentence. */
+    val text: String?
+        get() {
+            if (status == 401) return SIGNED_OUT_TEXT
+            return body.string("error")?.takeIf { ' ' in it } ?: body.string("message")
+        }
+
+    /**
+     * Whether trying again may help: no answer, a busy server, a server error.
+     * A refusal that names the entry has kept what was said, and stays.
+     */
+    val mayPass: Boolean
+        get() = status == null || (entryId == null && (status == 408 || status == 429 || status >= 500))
+
+    /**
+     * Not now and not later in this call: spending, AI usage, a waiting
+     * approval. Too many at once (429) passes, and so does a recording without
+     * words (422).
+     */
+    val ends: Boolean get() = status != null && status < 500 && status !in listOf(408, 422, 429)
+
+    companion object {
+        const val SIGNED_OUT_TEXT = "You are signed out. Sign in again to call Loore."
+    }
+}
+
+sealed interface CallAnswer {
+    data class Ok(val body: JsonObject) : CallAnswer
+    data class Failed(val failure: CallFailure) : CallAnswer
+}
+
+/** The recording of an entry. */
+data class CallUpload(
+    val callId: String,
+    val entryId: Int,
+    val file: ByteArray,
+    /** Its words are wanted. */
+    val transcribe: Boolean = false,
+    /** And an answer to them. */
+    val reply: Boolean = true,
+    val silent: Boolean = false,
+)
+
+/** A reply's stream: [cancel] ends it, and nothing comes any more. */
+fun interface CallStream {
+    fun cancel()
+}
+
+sealed interface CallStreamNews {
+    data object Open : CallStreamNews
+    data class Event(val type: String, val data: String) : CallStreamNews
+
+    /** It broke; `refused`: the server answered, but not with a stream. */
+    data class Closed(val refused: Boolean) : CallStreamNews
+}
+
+/**
+ * The connection to the transcription service. It opens at once; [onClose]
+ * comes when it cannot, or when it breaks, not after [close].
+ */
+interface CallSocket {
+    val isOpen: Boolean
+    var onMessage: ((String) -> Unit)?
+    var onClose: (() -> Unit)?
+    fun send(message: String)
+    fun close()
+}
+
+/**
+ * What a call needs of the network: Loore's server and the transcription.
+ * Every answer comes on the call's thread, and later than the question.
+ */
+interface CallNetwork {
+    fun post(path: String, body: JsonObject, timeoutMs: Long, done: (CallAnswer) -> Unit)
+
+    /** The app closes: sent now, and waited for as long as it may. */
+    fun postLast(path: String, body: JsonObject)
+    fun upload(upload: CallUpload, done: (CallAnswer) -> Unit)
+    fun follow(replyId: Int, news: (CallStreamNews) -> Unit): CallStream
+    fun socket(url: String, secret: String): CallSocket
+}
+
+object CallPath {
+    /** The two that ask for a key to the transcription service. */
+    const val START = "/api/call/start"
+    const val SECRET = "/api/call/secret"
+    const val TURN = "/api/call/turn"
+    const val STOP = "/api/call/stop"
+    const val END = "/api/call/end"
+    fun reply(id: Int) = "/api/call/reply/$id"
+    fun audio(entryId: Int) = "/api/call/entry/$entryId/audio"
+}
+
+/** A short-lived key to the transcription service, made by Loore's server. */
+data class CallSecret(val value: String, val url: String) {
+    companion object {
+        fun of(json: JsonObject?): CallSecret? {
+            return CallSecret(json?.string("value") ?: return null, json.string("url") ?: return null)
+        }
+    }
+}
+
+/** The end of a call as the server is told (the web's `endBody`). */
+data class CallEnd(
+    val callId: String,
+    val key: String,
+    val text: String?,
+    val parentId: Int?,
+    val seconds: Double,
+    /** Its words follow with the recording. */
+    val recording: Boolean,
+) {
+    val body: JsonObject
+        get() = buildJsonObject {
+            put("call_id", callId)
+            put("key", key)
+            if (!text.isNullOrEmpty()) put("text", text)
+            if (parentId != null) put("parent_id", parentId)
+            if (seconds > 0) put("seconds", seconds)
+            if (recording) put("recording", true)
+        }
+}
+
+/** What came of a turn. */
+data class CallTurnAnswer(
+    val refused: Boolean = false,
+    val entryId: Int? = null,
+    val replyId: Int? = null,
+    /** The entry's words, when they came from its recording. */
+    val text: String? = null,
+    val message: String? = null,
+    val ends: Boolean = false,
+) {
+    companion object {
+        fun refusal(failure: CallFailure) =
+            CallTurnAnswer(refused = true, entryId = failure.entryId, message = failure.text, ends = failure.ends)
+    }
+}
+
+/** What a live call asks of Loore's server: the web's `call/server.js`. */
+class CallServer(private val network: CallNetwork, private val time: CallTime) {
+    fun freshSecret(callId: String, done: (CallSecret?) -> Unit) {
+        network.post(CallPath.SECRET, buildJsonObject { put("call_id", callId) }, 60_000) { answer ->
+            val body = (answer as? CallAnswer.Ok)?.body
+            done(CallSecret.of(body?.obj("transcription") ?: body))
+        }
+    }
+
+    /**
+     * Sends one turn until the server has taken or refused it; the same key
+     * every time, so a repeated one makes nothing twice.
+     *
+     * [onTrouble]: a try has failed, another follows. [isTaken]: whether its
+     * words were given to the call's end instead. [isLast]: whether the call is
+     * over: no later turn brings its words, so it is tried until the server answers.
+     */
+    fun sendTurn(
+        turn: JsonObject,
+        onTrouble: () -> Unit,
+        isTaken: () -> Boolean,
+        isLast: () -> Boolean,
+        done: (CallTurnAnswer) -> Unit,
+    ) {
+        fun attempt(i: Int, before: Int) {
+            network.post(CallPath.TURN, turn, 20_000) { answer ->
+                if (answer is CallAnswer.Ok) {
+                    done(CallTurnAnswer(entryId = answer.body.int("entry_id"), replyId = answer.body.int("reply_id")))
+                    return@post
+                }
+                val failure = (answer as CallAnswer.Failed).failure
+                val errors = before + if (failure.status == null) 0 else 1
+                if (!failure.mayPass || (errors >= SERVER_ERRORS && !isLast())) {
+                    return@post done(CallTurnAnswer.refusal(failure))
+                }
+                if (isTaken()) return@post done(CallTurnAnswer(refused = true))
+                onTrouble()
+                time.after(TURN_RETRY_MS[minOf(i, TURN_RETRY_MS.size - 1)]) {
+                    if (isTaken()) done(CallTurnAnswer(refused = true)) else attempt(i + 1, errors)
+                }
+            }
+        }
+        attempt(0, 0)
+    }
+
+    fun stopReply(replyId: Int, heard: Int) {
+        val body = buildJsonObject {
+            put("reply_id", replyId)
+            put("heard", heard)
+        }
+        network.post(CallPath.STOP, body, 60_000) { answer ->
+            // Tried once more: it stops a model that costs money.
+            if (answer is CallAnswer.Failed && answer.failure.mayPass) {
+                time.after(1000.0) { network.post(CallPath.STOP, body, 60_000) {} }
+            }
+        }
+    }
+
+    fun endCall(end: CallEnd, done: (CallAnswer) -> Unit) = network.post(CallPath.END, end.body, 15_000, done)
+
+    fun endCallNow(end: CallEnd) = network.postLast(CallPath.END, end.body)
+
+    /** Follows a reply as it is written and spoken, until it is over. */
+    fun followReply(replyId: Int, onEvent: (CallEvent) -> Unit) = CallReplyFollower(replyId, network, time, onEvent)
+
+    private companion object {
+        // INTRODUCED HEURISTIC (the web's): the waits between tries of a turn.
+        // Without an answer at all it is tried until the call ends; a server that
+        // answers with an error is asked this many times.
+        val TURN_RETRY_MS = doubleArrayOf(400.0, 1000.0, 2000.0, 4000.0, 8000.0)
+        const val SERVER_ERRORS = 4
+    }
+}
+
+/**
+ * The web's `followReply`. A stream that broke is opened again, and the server
+ * then tells everything from the start; what is known already changes nothing.
+ */
+class CallReplyFollower(
+    private val replyId: Int,
+    private val network: CallNetwork,
+    private val time: CallTime,
+    private val onEvent: (CallEvent) -> Unit,
+) {
+    private var stream: CallStream? = null
+    private var isOver = false
+    private var last = time.now
+    private var newsAt = time.now
+    private var isClosed = false
+    private var refused = 0
+    private var wasRefused = false
+    private val told = HashSet<String>()
+    private var opened = 0
+    private val timer = time.every(500.0) { look() }
+
+    init {
+        open()
+    }
+
+    fun stop() {
+        isOver = true
+        timer.cancel()
+        stream?.cancel()
+        stream = null
+    }
+
+    private fun open() {
+        stream?.cancel()
+        last = time.now
+        isClosed = false
+        opened += 1
+        val number = opened
+        stream = network.follow(replyId) { news -> if (!isOver && number == opened) take(news) }
+    }
+
+    private fun take(news: CallStreamNews) {
+        when (news) {
+            CallStreamNews.Open -> {
+                last = time.now
+                refused = 0
+            }
+            is CallStreamNews.Closed -> {
+                isClosed = true
+                wasRefused = news.refused
+            }
+            is CallStreamNews.Event -> {
+                val event = event(news.type, news.data, replyId) ?: return
+                last = time.now
+                if (told.add(news.data)) newsAt = time.now
+                if (news.type in listOf("listening", "done", "failed")) stop()
+                onEvent(event)
+            }
+        }
+    }
+
+    private fun look() {
+        if (isOver) return
+        val quiet = time.now - last
+        if (time.now - newsAt > NO_REPLY_MS || refused >= REFUSED_STREAMS) {
+            stop()
+            onEvent(CallEvent.Failed(replyId, null))
+        } else if (quiet > if (isClosed) 1000.0 else QUIET_STREAM_MS) {
+            if (isClosed && wasRefused) refused += 1
+            open()
+        }
+    }
+
+    companion object {
+        // INTRODUCED HEURISTICS (the web's): a stream that says nothing for this
+        // long is opened again; a reply that brings nothing new for this long won't
+        // come, or won't go on. A stream the server refuses is tried this often,
+        // once a second (a deploy takes some seconds).
+        const val QUIET_STREAM_MS = 45_000.0
+        const val NO_REPLY_MS = 150_000.0
+        const val REFUSED_STREAMS = 20
+
+        fun event(type: String, data: String, replyId: Int): CallEvent? {
+            val json = runCatching { LooreJson.parseObject(data) }.getOrNull() ?: JsonObject(emptyMap())
+            val text = json.string("text")
+            return when (type) {
+                "text" -> CallEvent.Text(replyId, text ?: "")
+                "part" -> {
+                    val index = json.int("index") ?: return null
+                    val url = json.string("url") ?: return null
+                    CallEvent.Part(replyId, index, url, json.double("seconds"), text ?: "")
+                }
+                "listening" -> CallEvent.Listening(replyId)
+                "done" -> CallEvent.Done(replyId, text, json.bool("speech") ?: true)
+                "failed" -> CallEvent.Failed(replyId, json.string("error"))
+                else -> null
+            }
+        }
+    }
+}
