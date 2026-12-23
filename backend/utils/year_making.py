@@ -54,8 +54,6 @@ WINDOW_TOKENS = 50_000
 # All that one making reads. Above it the longest imported texts are left
 # out, and the page says so.
 MAX_TOKENS = 1_500_000
-# One entry's share of a request; the rest of it is not read.
-MAX_ENTRY_TOKENS = 20_000
 # Requests to the small model at the same time.
 SMALL_AT_ONCE = 3
 MAX_WISHES_PER_WINDOW = 12
@@ -66,7 +64,6 @@ MAX_WANTED, MAX_UNNOTICED = 7, 3
 MIN_RETURNS = 3
 
 BECAME = ("happened", "changed", "let_go", "open")
-CUT = "\n[the rest of this entry is not shown]"
 
 
 class YearFailed(Exception):
@@ -168,7 +165,10 @@ class Making:
         """The account, in the session of the thread that asks."""
         from backend.extensions import db
         from backend.models import User
-        return db.session.get(User, self.user_id)
+        user = db.session.get(User, self.user_id)
+        if user is None:
+            raise YearFailed("stopped")
+        return user
 
     def now(self, entries):
         """*entries* as they are at this moment
@@ -247,14 +247,9 @@ class Making:
 
 def within_limits(entries):
     """(entries, whether something was left out): no single text over
-    MAX_ENTRY_TOKENS, and all of them within MAX_TOKENS, the longest
-    imported ones given up first."""
-    cut = False
-    for e in entries:
-        if e.tokens > MAX_ENTRY_TOKENS:
-            keep = int(len(e.text) * MAX_ENTRY_TOKENS / e.tokens)
-            e.text, e.tokens, cut = (
-                e.text[:keep].rstrip() + CUT, MAX_ENTRY_TOKENS, True)
+    MAX_ENTRY_TOKENS (cut by ``collect``), and all of them within
+    MAX_TOKENS, the longest imported ones given up first."""
+    cut = any(e.text.endswith(ye.CUT) for e in entries)
     over = sum(e.tokens for e in entries) - MAX_TOKENS
     if over <= 0:
         return entries, cut
@@ -422,6 +417,18 @@ def _said(value):
     return text[:600].replace("\u2014", ",") or None
 
 
+def _name(value, times):
+    """What the person calls the thing that came back: words that stand in
+    one of the quotes *times* (a leading article aside), else None."""
+    name = _said(value)
+    bare = re.sub(r"^(the|a|an|my)\s+", "", name or "", flags=re.I)
+    if not bare or len(bare) > 80 or not any(re.search(
+            rf"(?<!\w){re.escape(bare)}(?!\w)", q["words"], re.I)
+            for q in times if q):
+        return None
+    return name
+
+
 def draft_from(answer, entries):
     """The passages and the question of a writer's *answer* whose quotes
     all stand in *entries*. A wish keeps its place without what was said
@@ -460,11 +467,11 @@ def draft_from(answer, entries):
     raw = answer.get("returning")
     if isinstance(raw, dict):
         times = [quote_of(q, by_number) for q in _list(raw.get("times"))[:4]]
-        name = _said(raw.get("name"))
+        name = _name(raw.get("name"), times)
         months = {by_number[q["number"]].when.month for q in times if q}
         if name and all(times) and len(months) >= MIN_RETURNS:
             passages.append({
-                "id": "r1", "part": "returning", "name": name[:80],
+                "id": "r1", "part": "returning", "name": name,
                 "lead": None, "said": _said(raw.get("said")),
                 "shown": sorted(times, key=lambda q: q["number"])})
     question, raw = None, answer.get("question")
@@ -520,10 +527,14 @@ def draft_for_reader(draft, entries):
 
 
 def after_second_reader(draft, verdict, entries):
-    """*draft* with what the second reader took out taken out. A day it
-    says nothing about, or does not clearly keep, goes. A sentence it
-    changed can only get shorter or stay (it is told to cut, not to
-    write): one longer than before keeps its first form out."""
+    """*draft* with what the second reader took out taken out. It is the
+    one who checks that a passage says only what stands in its own quotes,
+    so what it does not answer for does not stay: a day it says nothing
+    about, or does not clearly keep, goes; a wish it says nothing about
+    keeps the person's sentence alone; "what kept coming back" goes. A
+    sentence it changed can only get shorter (it is told to cut, not to
+    write); of a longer one the first form would hold what it objected to,
+    so none stays."""
     judged = {v.get("id"): v for v in _list(verdict.get("unnoticed"))
               if isinstance(v, dict)}
     texts = {v.get("id"): v for v in _list(verdict.get("texts"))
@@ -536,12 +547,11 @@ def after_second_reader(draft, verdict, entries):
                     and v.get("true") is not False
                     and v.get("matters") is not False):
                 continue
-        new = texts.get(p["id"])
-        if new is not None:
-            p["said"] = _shorter(p["said"], new.get("said"))
-            if p["part"] == "wanted" and new.get("became") in BECAME:
-                p["became"] = new["became"]
-        if p["part"] == "unnoticed" and not p["said"]:
+        new = texts.get(p["id"]) or {}
+        p["said"] = _shorter(p["said"], new.get("said"))
+        if p["part"] == "wanted" and new.get("became") in BECAME:
+            p["became"] = new["became"]
+        if p["part"] != "wanted" and not p["said"]:
             continue
         if p["part"] == "wanted" and not p["said"]:
             p["became"], p["shown"] = None, []
@@ -566,7 +576,7 @@ def _shorter(before, after):
     after = _said(after)
     if after is None or before is None:
         return None
-    return after if len(after) <= len(before) * CORRECTION_MARGIN else before
+    return after if len(after) <= len(before) * CORRECTION_MARGIN else None
 
 
 # ── The person's corrections go on ──────────────────────────────────────

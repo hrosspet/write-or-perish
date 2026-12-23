@@ -48,6 +48,13 @@ def _run(row):
     row_id, user_id, year = row.id, row.user_id, row.year
 
     def may_go_on():
+        """Before every request. A year deleted while it is made, or one
+        marked stopped, sends nothing more; so does an account whose
+        content is being deleted, that is gone, or that turned AI off."""
+        state = db.session.query(YearReview.state).filter_by(
+            id=row_id).scalar()
+        if state != "running":
+            raise ym.YearFailed("stopped")
         user = db.session.get(User, user_id, populate_existing=True)
         code = "stopped" if user is None else _refusal(user)
         if code is None and making is not None and ym.provider_of(
@@ -59,7 +66,8 @@ def _run(row):
             raise ym.YearFailed(code)
 
     def on_step(step):
-        YearReview.query.filter_by(id=row_id).update({"step": step})
+        YearReview.query.filter_by(id=row_id, state="running").update(
+            {"step": step})
         db.session.commit()
 
     making = None
@@ -75,15 +83,11 @@ def _run(row):
     data = ym.write_year(
         making, entries, earlier=earlier,
         whole_now=lambda passages: yp.whole_now(making.user(), passages))
-    row = db.session.get(YearReview, row_id, populate_existing=True)
-    user = db.session.get(User, user_id, populate_existing=True)
-    if row is None or user is None or row.state != "running":
-        return "gone"
-    row.model_id = making.chat
-    if x_api_account(user_id) or any(
-            e.provenance in X_API_PROVENANCES for e in entries):
-        row.unlicensed_input = X_API_INPUT
-    yp.finish(row, user, data, read_at)
+    may_go_on()
+    from_x = x_api_account(user_id) or any(
+        e.provenance in X_API_PROVENANCES for e in entries)
+    yp.finish(row_id, making.user(), data, read_at, model_id=making.chat,
+              unlicensed_input=X_API_INPUT if from_x else None)
     return "done"
 
 

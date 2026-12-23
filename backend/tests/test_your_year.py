@@ -56,11 +56,22 @@ def draft(**changes):
         **changes}
 
 
+SAID = {"w1": "No key yet.", "w2": "In December you bought a part.",
+        "n1": "On 10 October it ran before you came.",
+        "r1": "It has the wrong part."}
+
+
+def texts(question=(5,), **changes):
+    said = {**SAID, **changes}
+    return [{"id": k, "said": v} for k, v in said.items()] + [
+        {"id": "q1", "said": "What shall the café be?",
+         "rests_on": list(question)}]
+
+
 def verdict(**changes):
     return {"unnoticed": [{"id": "n1", "already_said": None, "true": True,
                            "matters": True, "keep": True, "why": "yes"}],
-            "texts": [{"id": "q1", "said": "What shall the café be?",
-                       "rests_on": [5]}], **changes}
+            "texts": texts(), **changes}
 
 
 @pytest.fixture
@@ -127,16 +138,15 @@ class Script:
 def make(app, user, year=2026):
     """One making through the task, as the start button queues it."""
     from backend.tasks import year as task
-    row = YearReview(user_id=user.id, year=year, state="waiting")
+    row = YearReview(user_id=user.id, year=year, state="running")
     _db.session.add(row)
     _db.session.commit()
-    row.state = "running"
-    _db.session.commit()
+    row_id = row.id
     try:
         task._run(row)
     except ym.YearFailed as e:
-        task._stop(row.id, e.code)
-    return _db.session.get(YearReview, row.id, populate_existing=True)
+        task._stop(row_id, e.code)
+    return _db.session.get(YearReview, row_id, populate_existing=True)
 
 
 def made(app, user, monkeypatch, first=None, second=None):
@@ -214,6 +224,44 @@ def test_a_find_stays_only_when_the_second_reader_keeps_it(
     row = made(app, ines, monkeypatch, second=verdict(unnoticed=judged))
     assert "unnoticed" not in [
         p["part"] for p in yp.shown(ines, row)["passages"]]
+
+
+def test_what_the_second_reader_does_not_answer_for_does_not_stay(
+        app, ines, monkeypatch):
+    """It checks that a passage says only what stands in its quotes."""
+    row = made(app, ines, monkeypatch, second=verdict(texts=[]))
+    page = yp.shown(ines, row)
+    assert parts(page) == [("wanted", "w1"), ("wanted", "w2")]
+    for wish in page["passages"]:
+        assert wish["lead"]["words"]
+        assert (wish["said"], wish["became"], wish["shown"]) == (
+            None, None, [])
+    assert page["question"] == "What do you want in 2027?"
+    assert not page["something_gone"]
+
+
+@pytest.mark.parametrize("name, stays", [
+    ("The kitchen radio", True), ("kitchen radio", True),
+    ("The broken kitchen radio", False), ("Thomas", False), ("", False)])
+def test_what_came_back_is_called_as_the_person_calls_it(
+        app, ines, monkeypatch, name, stays):
+    named = draft()
+    named["returning"]["name"] = name
+    page = yp.shown(ines, made(app, ines, monkeypatch, named))
+    assert ("returning" in [p["part"] for p in page["passages"]]) == stays
+
+
+def test_an_entry_that_grew_is_cut_as_in_the_first_reading(
+        app, ines, monkeypatch):
+    monkeypatch.setattr(ye, "MAX_ENTRY_TOKENS", 200)
+    entries = ye.collect(ines, 2026)
+    node_with(DAY).set_content(DAY + " word" * 2000)
+    _db.session.commit()
+    now = ye.as_they_are_now(ines, entries)
+    grown = next(e for e in now if DAY in e.text)
+    assert grown.tokens <= 215 and grown.text.endswith(ye.CUT)
+    assert {e.tokens for e in ye.collect(ines, 2026) if DAY in e.text} == {
+        grown.tokens}
 
 
 def test_two_mentions_are_no_return(app, ines, monkeypatch):
@@ -432,9 +480,8 @@ def test_a_stored_question_without_its_entries_is_not_shown(
 
 def test_the_second_reader_adds_what_the_question_rests_on(
         app, ines, monkeypatch):
-    row = made(app, ines, monkeypatch, second=verdict(texts=[
-        {"id": "q1", "said": "What shall the café be?",
-         "rests_on": [1, 5]}]))
+    row = made(app, ines, monkeypatch, second=verdict(
+        texts=texts(question=(1, 5))))
     close(WISH, "none")
     assert yp.shown(ines, row)["question"] == "What do you want in 2027?"
 
@@ -474,29 +521,71 @@ def test_a_wish_stays_when_only_what_showed_it_is_gone(
         None, None, [])
 
 
+def purge(words):
+    node = node_with(words)
+    node.deleted_at = datetime(2026, 11, 1)
+    node.content = None
+    _db.session.commit()
+
+
+def fresh(row):
+    return _db.session.get(YearReview, row.id, populate_existing=True)
+
+
 def test_quotes_of_a_purged_entry_leave_the_stored_year(
         app, ines, monkeypatch):
     row = made(app, ines, monkeypatch)
-    node = node_with(DAY)
-    node.deleted_at = datetime(2026, 11, 1)
+    node_with(DAY).deleted_at = datetime(2026, 11, 1)
     _db.session.commit()
-    yp.forget_deleted({ines.id})
+    assert yp.forget_deleted() == (0, 0)
     assert DAY in row.get_content()      # still in its days of grace
-    node.content = None
+    node_with(DAY).content = None
     _db.session.commit()
-    yp.forget_deleted({ines.id})
-    row = _db.session.get(YearReview, row.id, populate_existing=True)
+    assert yp.forget_deleted() == (1, 0)
+    row = fresh(row)
     assert DAY not in row.get_content()
     assert "it ran before you came" not in row.get_content()
     assert yp.content_of(row)["question"] is None
     assert WISH in row.get_content()
+    # Done: the next day opens no year.
+    monkeypatch.setattr(yp, "content_of", None)
+    assert yp.forget_deleted() == (0, 0)
 
 
-def test_the_daily_cleanup_forgets_the_owners_quotes(monkeypatch):
-    import inspect
+def test_a_day_that_failed_is_made_up_for_and_holds_up_nobody(
+        app, ines, monkeypatch):
+    """The work is found in what is stored: a year that could not be
+    opened today is done tomorrow, and the others today."""
+    first = made(app, ines, monkeypatch)
+    second = made(app, ines, monkeypatch)
+    purge(DAY)
+    whole = yp.content_of
+
+    def broken(row):
+        if row.id == first.id:
+            raise ValueError("cannot be opened")
+        return whole(row)
+    monkeypatch.setattr(yp, "content_of", broken)
+    assert yp.forget_deleted() == (1, 1)
+    assert DAY in fresh(first).get_content()
+    assert DAY not in fresh(second).get_content()
+    monkeypatch.setattr(yp, "content_of", whole)
+    assert yp.forget_deleted() == (1, 0)
+    assert DAY not in fresh(first).get_content()
+
+
+def test_the_daily_cleanup_takes_them_out(app, ines, monkeypatch):
+    """Through the cleanup's own run: it purges the deleted entry, then
+    takes its quotes out."""
     from backend.tasks import node_cleanup
-    source = inspect.getsource(node_cleanup)
-    assert "forget_deleted(owners)" in source
+    row = made(app, ines, monkeypatch)
+    node_with(DAY).deleted_at = datetime(2026, 1, 2)
+    _db.session.commit()
+    monkeypatch.setattr(node_cleanup, "_sweep_orphaned_audio",
+                        lambda now: {"folders": 0, "files": 0,
+                                     "failed": 0, "crashed": False})
+    assert node_cleanup.finalize_deleted_nodes()["purged"] == 1
+    assert DAY not in fresh(row).get_content()
 
 
 # ── Corrections ─────────────────────────────────────────────────────────
@@ -559,6 +648,61 @@ def test_ai_turned_off_while_it_runs_stops_it(app, ines, monkeypatch):
     row = make(app, ines)
     assert (row.state, row.error) == ("failed", "ai_off")
     assert len(model.requests) == 1
+
+
+def other_provider(ines, _row):
+    ines.preferred_model = "gpt-6-sol"
+
+
+def ai_off(ines, _row):
+    ines.default_ai_usage = "none"
+
+
+def year_deleted(_ines, row):
+    _db.session.delete(row)
+
+
+def marked_stopped(_ines, row):
+    row.state = "failed"
+
+
+def content_deletion(ines, _row):
+    from backend.utils import hidden_rows
+    hidden_rows.account_on_hold = lambda user_id: True
+
+
+def account_gone(_ines, _row):
+    from backend.utils import hidden_rows   # noqa: F401
+    Node.query.delete()
+    YearReview.query.delete()
+    User.query.filter_by(username="ines").delete()
+
+
+@pytest.mark.parametrize("when", ["writing", "checking"])
+@pytest.mark.parametrize("change", [
+    year_deleted, marked_stopped, ai_off, other_provider, content_deletion,
+    account_gone])
+def test_a_run_whose_ground_is_gone_sends_and_saves_nothing_more(
+        app, ines, monkeypatch, change, when):
+    """Finding 2 of the second round: looked at before every request, and
+    once more before saving."""
+    from backend.utils import hidden_rows
+    monkeypatch.setattr(hidden_rows, "account_on_hold",
+                        hidden_rows.account_on_hold)
+
+    def during(answer):
+        def play(_text):
+            change(ines, YearReview.query.one())
+            _db.session.commit()
+            return answer
+        return play
+    first = during(draft()) if when == "writing" else draft()
+    second = during(verdict()) if when == "checking" else verdict()
+    model = Script(monkeypatch, first, second)
+    row = make(app, ines)
+    assert len(model.requests) == (1 if when == "writing" else 2)
+    assert row is None or (row.state == "failed" and row.content is None)
+    assert YearReview.query.filter_by(state="done").count() == 0
 
 
 # ── Routes, Home, the session ───────────────────────────────────────────

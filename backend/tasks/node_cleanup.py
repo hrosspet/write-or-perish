@@ -240,7 +240,6 @@ def finalize_deleted_nodes(now=None):
     errors = 0
     audio_files = 0
     audio_errors = 0
-    owners = set()
     for node_id in candidate_ids:
         try:
             # Locked until this node's commit or rollback: a restore
@@ -254,7 +253,6 @@ def finalize_deleted_nodes(now=None):
                 # Gone, or restored, since the ids were read.
                 db.session.rollback()
                 continue
-            owner_id = node.user_id
             child_count = Node.query.filter_by(parent_id=node.id).count()
             if child_count == 0:
                 audio = _full_purge(node)
@@ -270,7 +268,6 @@ def finalize_deleted_nodes(now=None):
                 db.session.rollback()  # releases the row lock
                 continue
             db.session.commit()
-            owners.add(owner_id)
             audio_files += audio.files
             audio_errors += 1 if audio.failed else 0
         except Exception:
@@ -281,14 +278,19 @@ def finalize_deleted_nodes(now=None):
             errors += 1
             continue
 
-    # Their quotes in the owners' years (YEAR_V1) go with them.
+    # The quotes of entries whose text is gone go from the stored years
+    # (YEAR_V1): of every such entry, not only today's.
     try:
         from backend.utils.year_page import forget_deleted
-        forget_deleted(owners)
+        years_changed, years_failed = forget_deleted()
     except Exception:
         db.session.rollback()
         logger.exception("cleanup_deleted_nodes: quotes in years failed")
-        errors += 1
+        years_changed, years_failed = 0, 1
+    if years_changed or years_failed:
+        logger.info("cleanup_deleted_nodes: years without the quotes of "
+                    "deleted entries: %d, failed: %d", years_changed,
+                    years_failed)
 
     # Deleted artifacts (#603) go for good after the same grace
     # period, with the sessions' pins to their versions.

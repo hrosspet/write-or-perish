@@ -1,5 +1,7 @@
 Read all the entries first. Then write the person's year, in three parts and one question.
 
+One rule for every "said", in all parts: it states only what stands in the quotes you give with it, and their dates. A fact from another entry does not go in, even when it is true and would explain a lot: give the sentence that says it as a quote, where there is room for one, or leave it out. The only thing you may say about other entries is that no later one mentions something. A quote is one sentence, or two or three that follow each other in the entry when the fact needs them.
+
 PART 1, "wanted". What the person set out to do or wished for: a list at the start of the year, a resolution, a plan, "I want to", "from now on I", also a small one, also one made in the middle of the year. For each: their own sentence, and what came of it.
 - "became" is one of: "happened" (an entry shows it came about), "changed" (it turned into something else), "let_go" (they gave it up, or stopped, and an entry shows it), "open" (neither).
 - "said": one or two short sentences: what came of it, with dates. For "open": where it stands in the last entry that touches it. If nothing after it touches it, say that no later entry you read mentions it, and give no reason.
@@ -21,7 +23,7 @@ Then refuse everything of which one of these is true:
 What is left, if anything is left, are at most three; one is common, none is common too. An empty list is a good answer. Never fill it to have something here.
 For each: "wish" (their sentence), "day" (their sentence from that day, the one that carries the fact), and "said": one or two sentences that put the two side by side as facts and stop there. Do not explain why it is important, do not draw a lesson, do not say that they missed it.
 
-PART 3, "returning". One question, person or thing that came back again and again through the year, in at least three entries of different months, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": two to five words, as they call it. "times": three or four quotes, from different months, oldest first, the last mention among them. "said": one sentence on where it stands at the last mention. null when there is no such thing: two mentions are not a return.
+PART 3, "returning". One question, person or thing that came back again and again through the year, in at least three entries of different months, and that is not yet settled, or was settled late. Not a topic such as "work" or "sleep", and not something part 1 or 2 already tells. "name": one to five words copied from one of the quotes, as they call it, nothing added. "times": three or four quotes, from different months, oldest first, the last mention among them. "said": one sentence on where it stands at the last mention. null when there is no such thing: two mentions are not a return.
 
 THE QUESTION. One question to the person, which opens a conversation about what they want in {next_year}. Short, open, in one or two sentences, it can start from something in the parts above. Not a question with yes or no as its answer, not a suggestion dressed as a question. "rests_on": the numbers of all the entries it speaks of or draws on, at least one.
 

@@ -2194,6 +2194,10 @@ class YearReview(db.Model):
     model_id = db.Column(db.String(64), nullable=True)
     # JSON (utils/year_page), encrypted. NULL until the run is done.
     content = db.Column(db.Text, nullable=True)
+    # The ids of the entries ``content`` quotes or rests on (a JSON list,
+    # ids only): the daily cleanup finds by them, without opening any
+    # year, the ones that quote an entry whose text is gone.
+    quoted_nodes = db.Column(db.Text, nullable=True)
     # Always "chat", never "train": a year is made of all entries, and one
     # not licensed for training is enough.
     ai_usage = db.Column(db.String(16), nullable=False, default="chat")

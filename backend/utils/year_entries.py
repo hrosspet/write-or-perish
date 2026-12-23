@@ -45,6 +45,10 @@ THIS_YEAR_FROM_MONTH = 12
 MIN_QUOTE_CHARS = 8
 MAX_QUOTE_CHARS = 600
 
+# One entry's share of a request; the rest of it is not read.
+MAX_ENTRY_TOKENS = 20_000
+CUT = "\n[the rest of this entry is not shown]"
+
 QUOTED = "[quoted]"
 _MARKERS = re.compile(
     r"\{(?:quote|quote_ext):\d+\}|\{(?:user_[a-z_]+|ca_tweets|news_items)"
@@ -248,9 +252,19 @@ def _text_of(row):
     return text if text.replace(QUOTED, "").strip() else ""
 
 
+def _measured(text):
+    """(text, tokens) of an entry as a request carries it: cut at
+    MAX_ENTRY_TOKENS."""
+    from backend.utils.tokens import approximate_token_count
+    tokens = approximate_token_count(text)
+    if tokens > MAX_ENTRY_TOKENS:
+        text = text[:int(len(text) * MAX_ENTRY_TOKENS / tokens)].rstrip()
+        text, tokens = text + CUT, MAX_ENTRY_TOKENS
+    return text, tokens + 15
+
+
 def collect(user, year):
     """The entries, oldest first, numbered from 1. Decrypts them."""
-    from backend.utils.tokens import approximate_token_count
     zone = zone_of(user)
     out = []
     ids = [row.id for row in own_entries(user, year).with_entities(
@@ -264,20 +278,20 @@ def collect(user, year):
             text = _text_of(row) if row is not None else ""
             if not text:
                 continue
+            text, tokens = _measured(text)
             out.append(Entry(
                 number=len(out) + 1, node_id=row.id,
                 when=local(row.created_at, zone), text=text,
                 origin=row.origin, provenance=row.provenance,
-                stored=row.content,
-                tokens=approximate_token_count(text) + 15))
+                stored=row.content, tokens=tokens))
     return out
 
 
 def as_they_are_now(user, entries):
     """*entries* without those that may no longer be read, and with the
     text as it stands now where it was edited since: asked right before
-    every request that carries them."""
-    from backend.utils.tokens import approximate_token_count
+    every request that carries them. An entry that grew is cut as in the
+    first reading."""
     rows, prefetch = _rows_now(may_be_read(user),
                                [e.node_id for e in entries])
     changed = [e for e in entries if e.node_id in rows
@@ -286,10 +300,9 @@ def as_they_are_now(user, entries):
     now = {}
     for e in changed:
         row = rows[e.node_id]
-        text = _text_of(row)
+        text, tokens = _measured(_text_of(row))
         now[e.node_id] = replace(
-            e, text=text, stored=row.content,
-            tokens=approximate_token_count(text) + 15)
+            e, text=text, stored=row.content, tokens=tokens)
     return [e for e in (now.get(e.node_id, e) for e in entries
                         if e.node_id in rows) if e.text]
 

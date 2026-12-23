@@ -10,7 +10,7 @@ words no longer stand word for word takes its quote away and everything
 that was said about it; the page then says that a passage is gone, and
 why. The stored text is not changed by this: an entry opened to AI again
 brings its passage back. When a deleted entry's text is wiped for good,
-its quotes go from the stored text too (``forget_deleted``).
+its quotes go from the stored text too (``forget_deleted``, every day).
 
 A year and its session are never above AI usage Chat, whatever the entries
 are set to: a year is made of all of them, so one that is not licensed for
@@ -133,6 +133,14 @@ def content_of(row):
 
 def _store(row, data):
     row.set_content(json.dumps(data, ensure_ascii=False))
+    row.quoted_nodes = json.dumps(sorted(_rests_on(data)))
+
+
+def _rests_on(data):
+    """The ids of all entries a stored year quotes or rests on."""
+    ids = {q["node"] for p in data["passages"] for q in (
+        [p["lead"]] if p.get("lead") else []) + p["shown"]}
+    return ids | set((data.get("question") or {}).get("rests_on") or [])
 
 
 # ── What may be shown now ───────────────────────────────────────────────
@@ -172,10 +180,7 @@ class _Entries:
 
 
 def _entries_of(user, data):
-    ids = {q["node"] for p in data["passages"] for q in (
-        [p["lead"]] if p.get("lead") else []) + p["shown"]}
-    ids |= set((data.get("question") or {}).get("rests_on") or [])
-    return _Entries(user, ids)
+    return _Entries(user, _rests_on(data))
 
 
 def _shown_passage(p, entries):
@@ -272,12 +277,17 @@ def correct(user, row_id, passage_id, own=..., out=...):
 
 # ── Saving a run ────────────────────────────────────────────────────────
 
-def finish(row, user, data, read_at):
+def finish(row_id, user, data, read_at, **columns):
     """Save what a run made, with the corrections made meanwhile to the
-    version before it (the person's edit wins)."""
+    version before it (the person's edit wins). A run whose row was
+    deleted or stopped meanwhile saves nothing."""
     from backend.utils import year_making as ym
     from backend.utils.hidden_rows import corpus_changed
     from backend.utils.privacy import account_allows_ai
+    row = YearReview.query.filter_by(id=row_id).populate_existing(
+        ).with_for_update().first()
+    if row is None or row.state != "running":
+        raise ym.YearFailed("stopped")
     if corpus_changed(user.id, read_at):
         raise ym.YearFailed("changed")
     if not account_allows_ai(user):
@@ -290,46 +300,73 @@ def finish(row, user, data, read_at):
              if not (p.get("own") or p.get("out"))],
             ym.corrected(content_of(before)["passages"]))
     _store(row, data)
+    for name, value in columns.items():
+        setattr(row, name, value)
     row.state, row.step, row.error = "done", None, None
     row.finished_at = datetime.utcnow()
     db.session.commit()
 
 
-def forget_deleted(user_ids):
+# ── Entries whose text is gone for good ─────────────────────────────────
+
+def _text_there(ids):
+    """Those of *ids* whose entry still has its text (also while deleted,
+    in the days of grace)."""
+    out, ids = set(), sorted(ids)
+    for i in range(0, len(ids), 500):
+        out |= {n for (n,) in Node.query.filter(
+            Node.id.in_(ids[i:i + 500]), Node.content.isnot(None)
+        ).with_entities(Node.id)}
+    return out
+
+
+def forget_deleted():
     """Take the quotes of entries whose text is gone for good out of the
-    stored years of *user_ids*, with what was said about them. The cleanup
-    of deleted entries calls it for the owners it wiped or purged entries
-    of (tasks/node_cleanup); nobody else's year is opened."""
-    for row in YearReview.query.filter(
-            YearReview.user_id.in_(list(user_ids)),
-            YearReview.state == "done").with_for_update().all() \
-            if user_ids else []:
-        data = content_of(row)
-        ids = {q["node"] for p in data["passages"] for q in (
-            [p["lead"]] if p.get("lead") else []) + p["shown"]}
-        ids |= set((data.get("question") or {}).get("rests_on") or [])
-        there = {i for (i,) in Node.query.filter(
-            Node.id.in_(sorted(ids)), Node.content.isnot(None)
-        ).with_entities(Node.id)} if ids else set()
-        if ids <= there:
-            continue
-        kept = []
-        for p in data["passages"]:
-            lead = p["lead"] if p.get("lead") \
-                and p["lead"]["node"] in there else None
-            if (lead or not p.get("lead")) and all(
-                    q["node"] in there for q in p["shown"]):
-                kept.append(p)
-            elif p.get("own") or (p["part"] == "wanted" and lead):
-                kept.append({**p, "lead": lead, "shown": [], "said": None,
-                             "became": None, "name": None,
-                             "forgotten": True})
-        data["passages"] = kept
-        if not set((data.get("question") or {}).get(
-                "rests_on") or []) <= there:
-            data["question"] = None
-        _store(row, data)
-    db.session.commit()
+    stored years, with what was said about them. Runs every day (tasks/
+    node_cleanup) and finds its work in what is stored, so a day it failed
+    is made up for on the next. Only a year that needs it is opened. Each
+    has its own commit; one that fails is logged by its id and does not
+    hold up the others. Returns (changed, failed)."""
+    from backend.utils.error_privacy import describe_exception
+    changed = failed = 0
+    rows = db.session.query(YearReview.id, YearReview.quoted_nodes).filter(
+        YearReview.content.isnot(None)).order_by(YearReview.id).all()
+    for row_id, quoted in rows:
+        try:
+            ids = set(json.loads(quoted)) if quoted else None
+            if ids is not None and ids <= _text_there(ids):
+                continue
+            row = YearReview.query.filter_by(id=row_id).populate_existing(
+                ).with_for_update().first()
+            if row is not None:
+                _forget_in(row)
+                changed += 1
+            db.session.commit()
+        except Exception as e:  # noqa: BLE001 - the next row, the next day
+            db.session.rollback()
+            failed += 1
+            logger.error("Year %s: quotes of deleted entries not taken "
+                         "out: %s", row_id, describe_exception(e))
+    return changed, failed
+
+
+def _forget_in(row):
+    data = content_of(row)
+    there = _text_there(_rests_on(data))
+    kept = []
+    for p in data["passages"]:
+        lead = p["lead"] if p.get("lead") \
+            and p["lead"]["node"] in there else None
+        if (lead or not p.get("lead")) and all(
+                q["node"] in there for q in p["shown"]):
+            kept.append(p)
+        elif p.get("own") or (p["part"] == "wanted" and lead):
+            kept.append({**p, "lead": lead, "shown": [], "said": None,
+                         "became": None, "name": None, "forgotten": True})
+    data["passages"] = kept
+    if not set((data.get("question") or {}).get("rests_on") or []) <= there:
+        data["question"] = None
+    _store(row, data)
 
 
 # ── The session that goes on from the year ──────────────────────────────
