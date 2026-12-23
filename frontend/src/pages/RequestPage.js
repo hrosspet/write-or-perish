@@ -61,7 +61,8 @@ function Starts({ version, seed, setSeed, size, outside, noOwn }) {
           <div className="asked-start-more">
             <p>{(key === 'own' && noOwn) || text}</p>
             {key === 'own' && !noOwn && <p>{protection(outside)}</p>}
-            {key === version.suggested_seed && version.suggested_why && (
+            {key === version.suggested_seed && version.suggested_why
+              && !(key === 'own' && noOwn === OWN_NOT_YET) && (
               <p>Suits this one: {version.suggested_why}</p>
             )}
             {key === 'own' && seed === 'own' && (

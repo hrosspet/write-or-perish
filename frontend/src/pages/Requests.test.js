@@ -145,11 +145,12 @@ describe('one request', () => {
 
   test('own entries are not offered while the server keeps them out, with the reason', async () => {
     served.copy = copies(null, { own_entries: false });
-    served.request = { ...REQUEST, versions: [{ ...VERSION, suggested_seed: 'own' }] };
+    served.request = { ...REQUEST, versions: [{ ...VERSION, suggested_seed: 'own', suggested_why: 'it is your own list.' }] };
     open('/requests/3');
     expect(await screen.findByLabelText(/Your own entries/)).toBeDisabled();
     expect(screen.getByText(/somebody who didn't build it has to test that/)).toBeInTheDocument();
     expect(screen.queryByText(/passed a second check, but/)).toBeNull();
+    expect(screen.queryByText(/Suits this one/)).toBeNull();
     expect(screen.getByLabelText(/A sample person/)).toBeChecked();
     expect(ownSize).not.toHaveBeenCalled();
   });
