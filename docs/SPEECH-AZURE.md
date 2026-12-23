@@ -1,0 +1,110 @@
+# Speech by Azure (A.238)
+
+A fourth speech engine, Microsoft's Azure Speech, chosen by one setting for a whole server. Off by default: at the merge nothing changes for anybody. How production changes from one engine to another and back: [RUNBOOKS.md, "Speech engine"](RUNBOOKS.md#speech-engine-switching-to-the-realtime-api-848). Why it exists: OpenAI switches off the model that reads aloud today on 2027-01-06, and these voices are made only to read a text, not to answer it.
+
+**The engine has never spoken with the real service.** It was written after Microsoft's documentation (read 2026-12-23) and after 15 requests of a listening test on 2026-12-14, and tested against a small server on the same machine that behaves as those say. What nobody has tried yet is listed under "Before it is switched on".
+
+**Not to be switched on for people before they are told.** With this engine every text that is read aloud goes to a company that receives nothing today. The privacy page names who processes what and says that speech is OpenAI's; the both-providers question and Background tasks (web, iPhone, Android) say it too.
+
+## What a person notices
+
+Another voice. Everything that speaks changes together: replies in Voice, reading aloud (entries, profile, saved references), and the short announcement and refusal clips; the live call too, through the same interface. Audio made before stays and plays. When speech fails, it fails as with the other engines: the text is there, the usual message says that the sound is not. No other engine takes over.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TTS_ENGINE` | `speech` | `azure` switches it on, for the web server and the workers |
+| `AZURE_SPEECH_KEY` | none | Required then. A key of a Speech resource of the paid tier (S0): only its sound may be used commercially |
+| `AZURE_SPEECH_REGION` | `germanywestcentral` | The region of that resource. The texts go there; the key works nowhere else |
+| `TTS_AZURE_VOICE` | `en-US-AvaMultilingualNeural` | One voice for all languages. Her male counterpart is `en-US-AndrewMultilingualNeural` |
+| `TTS_AZURE_VOICES` | none | Another voice for single languages: `cs=cs-CZ-VlastaNeural, sk=sk-SK-ViktoriaNeural` |
+| `TTS_AZURE_USD_PER_1M_CHARS` | 0 | A price of one's own; 0 takes the published one (`AZURE_SPEECH_PRICING`) |
+
+A name that is no voice, a voice that can't say the language it is set for, a region that is no name, a missing key or one with a space or a line break in it, or a negative price stops the app at boot (`validate_tts_settings`). The "HD" voices (a colon in the name) are refused: another price, another kind of model.
+
+## Language and voice
+
+The multilingual voice garbled the beginning of a short Czech text when it had to find the language itself. So it is told, with `<lang xml:lang="cs-CZ">`. `backend/utils/text_language.py` finds the language on Loore's server; no request is made for it. The first of these that shows a language counts:
+
+1. the part itself (a Czech reply with an English chapter is read as both);
+2. the whole reply, or what is written of it so far;
+3. the parts before it in the same job;
+4. up to three entries before the reply in its thread, the nearest first (a reply that is only "Ano."). Not a session's instructions, not a deleted entry, not one whose AI usage is None. They are read for their language only and never sent;
+5. none: the voice finds it itself, as in the listening test.
+
+**One reply, one voice.** The multilingual voices say 91 locales, so by default the voice never changes. With `TTS_AZURE_VOICES`, the reply's language chooses the voice once; a part gets another voice only when the chosen one can't say its language.
+
+**How well the language is found** (2026-12-23, 70,395 paragraphs of macOS's own translated texts in 41 languages and variants; formal texts, not diary entries):
+
+| Length of the text | Right | No answer | Wrong |
+|---|---|---|---|
+| 21 to 50 characters | 46.4 % | 53.4 % | 0.26 % |
+| 50 to 100 | 90.3 % | 9.4 % | 0.34 % |
+| 100 to 200 | 97.4 % | 2.5 % | 0.12 % |
+| over 200 | 99.6 % | 0.4 % | 0.02 % |
+
+"No answer" goes on to the next step above. Known gaps: Danish and Norwegian are often left without an answer; Afrikaans is taken for Dutch; Welsh, Irish, Basque and other languages without a word list get none.
+
+## The name
+
+"Loore" is said differently by each voice. It is sent as the word "lore" would be written: "Lore" in English and by default, "Lór" in Czech and Slovak, "Lohr" in German, "ロア" in Japanese (`say_name`). **Nobody has heard these yet.**
+
+SSML has two notations for the same thing, not used here:
+
+- `<phoneme alphabet="ipa" ph="lɔɹ">Loore</phoneme>` for the English voice, `ph="loːr"` for the Czech and the Slovak. These sounds are in Microsoft's tables for en-US, cs-CZ and sk-SK. But a sound the voice's table doesn't have ends the whole request with HTTP 400, and it is documented nowhere whether the voice's table or the `<lang>` element's counts. Japanese takes no IPA.
+- `<sub alias="Lore">Loore</sub>` does what the respelling does, and its marks are billed.
+
+## How a part is made
+
+`backend/utils/azure_speech.py` (`Speaker`), used by `AzureSpeechEngine` in `backend/tasks/tts.py`; shared with ElevenLabs: `plain_text`, the finish, the MP3 writer, the bounds, and in `tts.py` the base class `_StreamedSpeechEngine`.
+
+1. **The text made plain** (`plain_text`): Markdown's marks go, headings and list items end in a pause.
+2. **SSML** (`ssml`). The person's text is only ever text: `&`, `<` and `>` are escaped; characters XML can't hold, control characters and halves of characters are left out. The tests send tags, the end of the body, entities, comments and control characters, and read the result with an XML parser.
+3. **The request**, streamed, 24 kHz raw sound (`raw-24khz-16bit-mono-pcm`), over one connection for a job. It carries the text, its language and the voice: no name, no id, no address of a person.
+4. **Checks without a cost:** silence, a length far from what the text needs (0.4 to 3 times, plus 10 s; counted by script), a hole of 4 s or more.
+5. **The finish:** loudness, peaks, quiet before and after, the same kind of MP3 as the other engines.
+6. **Errors:**
+
+| Answer | What happens |
+|---|---|
+| 429, 503 | Waits 0.5, 1, 2, 4, 8 s, then fails after one more try |
+| 408, other 5xx, no connection, a broken or slow answer, a failed check | Asked for once more, then fails |
+| 400, 401, 403, 404, 415 | Fails at once |
+
+The log and the error carry the status, lengths and the request's id, never the text, the key or the answer's words. A live call uses `open()` (a request without a text, which opens the connection) and `stop`.
+
+**Ten minutes.** Azure ends the sound of a request after ten minutes and doesn't say so. Loore's parts (up to 4,096 characters) take up to six minutes in an alphabet, but about 16 in Chinese. A part expected to take more than 400 s is sent in pieces that end at a sentence; sound of ten minutes is refused.
+
+## A decision made while a text is being read
+
+Right before every request, also before one that is sent again after a wait: the entry or the account set to AI usage None, a deletion, and the account's spending limit. Any of them ends the reading as one refused at its start. Parts already made stay.
+
+New with this branch, for ElevenLabs as well: the spending limit. Until now it counted when a job started. With OpenAI's two engines it still does.
+
+## Costs
+
+15 dollars for a million characters (Microsoft's price list, 2026-12-23), about 0.014 dollars for a minute of English; the model used until now costs about 0.015. Microsoft counts every sign inside `<voice>`, the marks there included, and a Chinese character twice, also in Japanese and Korean. Every request answered with 200 has its row in `api_cost_log` (`model_id` `azure-neural`), a thrown-away one with `request_ref` `speech:rejected`. The admin's spending shows Azure as a provider of its own (`azure_usd`).
+
+## What Microsoft keeps
+
+By its page of 2026-12-16 neither text nor sound of this interface is stored or logged ([data, privacy and security for text to speech](https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/speech-service/text-to-speech/data-privacy-security)), and the data is processed in the resource's region. So there is nothing to delete after a job. Not settled by the pages: a plain sentence that the texts aren't used for training, and how long technical records without text are kept.
+
+## What was measured (2026-12-14, the listening test, not this engine)
+
+Ava, MP3, no `<lang>`, from a laptop: first sound after 0.55 to 0.86 s; a whole part of 190 to 903 characters at 100 to 170 characters a second; 0.057 s of sound for a character in English, 0.074 in Czech.
+
+## Before it is switched on
+
+1. Run the first real requests: five short texts and one long one, 3,000 characters at most. Listen to the files.
+2. Hear above all: the beginning of the Czech and the Slovak text; the name in all five; the pauses after headings; the numbers.
+3. Look whether the raw sound comes as fast as the MP3 did; whether the connection opened ahead is used for the first part; which header carries the request's id (`_request_id` guesses two names); how the service answers a wrong request.
+4. Then one long entry, one Voice conversation and one saved reference on staging.
+
+Not tried in any way: Andrew; the voices of one language with this engine; the expected length for Chinese, Japanese, Korean, Arabic and the Indian scripts (taken from other voices); two workers at the same time.
+
+## Left out
+
+- Playing a part before it is complete.
+- A voice of the person's choice; an engine per account.
+- Speed, mood and pauses by SSML.
