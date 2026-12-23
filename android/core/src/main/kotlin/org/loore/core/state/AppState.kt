@@ -1,6 +1,7 @@
 package org.loore.core.state
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -578,18 +579,22 @@ class AppState(
     /**
      * Whether a sign-out the person asks for would delete recorded audio of
      * this account that has not reached Loore (#763; any account's when the
-     * user could not be loaded, as on the iPhone).
+     * user could not be loaded, as on the iPhone). A running recording's last
+     * piece has not (#768).
      */
-    val signOutDeletesUnsentAudio: Boolean get() = recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
+    val signOutDeletesUnsentAudio: Boolean
+        get() = recordingRunning() || recordingHooks?.holdsUnsentAudio(_user.value?.id) == true
 
     /**
      * The question a sign-out button asks first (#763, the iPhone's
      * `requestSignOut`): null when nothing unsent is on this phone; the
-     * every-account words when the user could not be loaded; else [words].
+     * every-account words when the user could not be loaded; Logout's words
+     * for a running recording (#768); else [words].
      */
     fun signOutQuestion(words: SignOutQuestion = SignOutQuestion.SIGN_OUT): SignOutQuestion? = when {
         !signOutDeletesUnsentAudio -> null
         _user.value == null -> SignOutQuestion.EVERY_ACCOUNT
+        words == SignOutQuestion.LOG_OUT && recordingRunning() -> SignOutQuestion.WHILE_RECORDING
         else -> words
     }
 
@@ -597,13 +602,19 @@ class AppState(
      * The person's own sign-out (Logout, a gate's Sign out): `GET
      * /auth/logout`, then everything local goes, with this account's recorded
      * audio that has not reached the server; any account's when the user
-     * could not be loaded. Every button asks first ([signOutQuestion]).
+     * could not be loaded. Every button asks first ([signOutQuestion]). A
+     * running recording's last piece goes first, while the session works
+     * (#768). In the app's scope: leaving the screen that asked while that
+     * piece is on its way does not stop the sign-out.
      */
     suspend fun signOut() {
-        recordingHooks?.signedOutByPerson(_user.value?.id)
-        auth.signOut()
-        clearPlatformSession()
-        resetSessionState()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            leaveRecording()
+            recordingHooks?.signedOutByPerson(_user.value?.id)
+            auth.signOut()
+            clearPlatformSession()
+            resetSessionState()
+        }.join()
     }
 
     /**
@@ -828,6 +839,16 @@ class AppState(
 
     /** A recording in progress (the app's audio); nothing closes while one runs. */
     var recordingInProgress: () -> Boolean = { false }
+
+    /**
+     * A Voice recording or a dictation is running, paused included (the app's
+     * audio): what was said since its last cut piece (up to 15 s) is on no
+     * disk and no server yet (#768).
+     */
+    var recordingRunning: () -> Boolean = { false }
+
+    /** Stops a running recording and sends its last pieces, for a few seconds at most (#768). */
+    var leaveRecording: suspend () -> Unit = {}
 
     /**
      * The account's content was hidden or came back ("Delete all my content",

@@ -44,6 +44,15 @@ data class SignOutQuestion(
             cancel = "Stay logged in",
         )
 
+        /** The More screen's Logout while a recording runs (#768): [AppState.signOut] stops it and sends its last piece first. */
+        val WHILE_RECORDING = SignOutQuestion(
+            title = "Log out of Loore?",
+            message = "You are recording. Logging out stops the recording. What you have said is sent to Loore first, " +
+                "and you find it there when you log in again. Any part that can't be sent now is deleted from this phone.",
+            confirm = "Stop and log out",
+            cancel = "Stay logged in",
+        )
+
         /** Logout's plain question, when nothing unsent is on this phone. */
         val PLAIN_LOG_OUT = SignOutQuestion(title = "Log out of Loore?", message = null, confirm = "Logout", cancel = "Cancel")
     }

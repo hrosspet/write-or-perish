@@ -70,6 +70,26 @@ class SignOutQuestionTest : StubbedAppTest() {
         assertEquals(SignOutQuestion.EVERY_ACCOUNT, app.signOutQuestion())
     }
 
+    /** #768: a running recording's last piece is on no disk yet; Logout asks, and sends it before the queue goes. */
+    @Test
+    fun aRunningRecordingAsksAndIsSentBeforeTheSignOut() = test {
+        val order = mutableListOf<String>()
+        var running = true
+        app.recordingHooks = object : RecordingHooks by hooks {
+            override fun signedOutByPerson(account: Int?) { order += "deleted" }
+        }
+        app.recordingRunning = { running }
+        app.leaveRecording = { order += "left"; running = false }
+        assertTrue(app.signOutDeletesUnsentAudio)
+        assertEquals(SignOutQuestion.WHILE_RECORDING, app.signOutQuestion(SignOutQuestion.LOG_OUT))
+        assertEquals("a gate's Sign out keeps its words", SignOutQuestion.SIGN_OUT, app.signOutQuestion())
+
+        app.signOut()
+
+        assertEquals(listOf("left", "deleted"), order)
+        assertEquals(Phase.SignedOut, app.phase.value)
+    }
+
     @Test
     fun aSignOutThePersonDidNotAskForKeepsTheAudio() = test {
         app.recordingHooks = hooks

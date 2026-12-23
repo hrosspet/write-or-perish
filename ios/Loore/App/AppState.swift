@@ -742,6 +742,8 @@ final class AppState {
     /// button asks first, `requestSignOut`).
     func signOut() async {
         let account = user?.id
+        // A running recording's last piece goes while the session works (#768).
+        await audio.leaveRecordingBeforeSignOut()
         // The share sheet's token ends first, while the session still works.
         await shareSignIn.end(api: api)
         await auth.signOut()
@@ -776,7 +778,16 @@ final class AppState {
 
     /// Whether Logout would delete recorded audio of this account that has not
     /// reached Loore (#763; any account's when the user could not be loaded).
-    var signOutDeletesUnsentAudio: Bool { audio.uploader.holdsUnsentAudio(account: user?.id) }
+    /// A running recording's last piece has not (#768).
+    var signOutDeletesUnsentAudio: Bool {
+        audio.isRecording || audio.uploader.holdsUnsentAudio(account: user?.id)
+    }
+
+    /// What the More screen's Logout asks; nil: its plain question.
+    var logoutQuestion: SignOutQuestion? {
+        if audio.isRecording { return .whileRecording }
+        return signOutDeletesUnsentAudio ? .logOut : nil
+    }
 
     /// A sign-out button (#763): signs out at once, or, when this phone holds
     /// audio of the account that has not reached Loore, sets `question` so

@@ -1820,7 +1820,10 @@ final class VoiceTurnController {
     }
 
     /// Leaving the Voice screen (the web's unmount cleanup).
-    func tearDown() {
+    /// - Returns: the left recording's task, when one was left (a Logout waits
+    ///   for it, #768).
+    @discardableResult
+    func tearDown() -> Task<RecordingLeft, Never>? {
         timing.endTurn()
         // Left mid-recording (#753): the recorder queues the unfinished
         // segment with the others, so the recovery banner has everything said,
@@ -1836,9 +1839,10 @@ final class VoiceTurnController {
         // for a continued session waiting for its claim, which sends nothing
         // (#388); `sessionId` may still name the last turn's session, and a
         // new session created meanwhile is discarded by the start flow.
+        var left: Task<RecordingLeft, Never>?
         if state == .recording || state == .starting {
-            recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
-                           discard: { [backend] sid in await backend.discard(sessionId: sid) })
+            left = recorder.leave(release: { [backend] sid in await backend.release(sessionId: sid) },
+                                  discard: { [backend] sid in await backend.discard(sessionId: sid) })
         }
         resetTurn(keepQueue: false)
         state = .idle
@@ -1854,6 +1858,7 @@ final class VoiceTurnController {
         audio.deactivate()
         audio.voiceConversationEnded()
         audio.refreshNowPlaying()
+        return left
     }
 
     private func resetTurn(keepQueue: Bool) {

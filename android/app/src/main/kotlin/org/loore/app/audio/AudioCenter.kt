@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -264,6 +265,25 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
 
     fun setVoiceScreenVisible(visible: Boolean) {
         _voiceScreenVisible.value = visible
+    }
+
+    /** A Voice recording or a dictation is running, paused included (#768). */
+    val isRecording: Boolean
+        get() = controller?.state == VoiceTurnController.State.RECORDING ||
+            activeDictation?.state == DictationController.State.RECORDING
+
+    /**
+     * The person logs out while a recording runs (#768): it stops as when its
+     * screen goes away (#753), and its last piece goes to the server while the
+     * sign-in still works. What is not there after [SIGN_OUT_WAIT_MS] is
+     * deleted with the queue, as the question said.
+     */
+    suspend fun leaveRecordingBeforeSignOut() {
+        val left = listOfNotNull(
+            controller?.takeIf { it.state == VoiceTurnController.State.RECORDING }?.tearDown(),
+            activeDictation?.leave(),
+        )
+        withTimeoutOrNull(SIGN_OUT_WAIT_MS) { left.awaitAll() }
     }
 
     /** Sign-out: the conversation and a dictation end, the queue closes, the service stops. */
@@ -723,6 +743,13 @@ class AudioCenter(context: Context, private val container: AppContainer) : Voice
     }
 
     companion object {
+        /**
+         * INTRODUCED HEURISTIC (#768, as on the iPhone): how long a Logout waits
+         * for a running recording's last pieces. A 15 s piece is about 120 KB;
+         * the app shows nothing while it waits, so it is short.
+         */
+        private const val SIGN_OUT_WAIT_MS = 5_000L
+
         const val THINKING_CUE_KEY = ThinkingCueLevel.PREFS_KEY
 
         /** Most time a lock-screen Record waits for the session and the microphone (the iPhone's heuristic). */

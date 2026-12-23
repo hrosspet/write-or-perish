@@ -463,8 +463,9 @@ final class DictationController {
         }
     }
 
-    /// Sign-out (`AudioCenter.signedOut`): everything stops at once, and the
-    /// segment not yet cut is dropped. Stored chunks stay on the server.
+    /// Everything stops at once, and the segment not yet cut is dropped. Stored
+    /// chunks stay on the server. (A sign-out leaves a running recording,
+    /// `leave()`, and cancels only what is not recording.)
     func cancel() {
         generation += 1
         recorder?.cancel()

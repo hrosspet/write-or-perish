@@ -431,6 +431,53 @@ final class DictationLeaveTests: XCTestCase {
         XCTAssertFalse(calls.contains { $0.hasSuffix("/release") || $0.hasSuffix("/discard") })
     }
 
+    // #768: Logout while a recording runs asks first, and what was said since
+    // the last cut piece reaches the server before the sign-in ends.
+    func testLogoutWhileRecordingAsksAndSendsTheLastPieceFirst() async throws {
+        app.audio.uploader = uploader
+        XCTAssertNil(app.logoutQuestion)
+        let (dictation, _) = start()
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+        XCTAssertTrue(app.signOutDeletesUnsentAudio)
+        XCTAssertEqual(app.logoutQuestion, .whileRecording)
+
+        await app.signOut()
+
+        XCTAssertEqual(app.phase, .signedOut)
+        XCTAssertEqual(stored.map(\.index), [0])
+        XCTAssertTrue(calls.contains("POST /api/drafts/streaming/d1/release"), "offered at the next sign-in")
+    }
+
+    // Offline: Logout does not wait for longer than it says, and nothing of the
+    // recording stays on the phone (the question named it).
+    func testLogoutWhileRecordingWithoutAConnectionDeletesWhatIsLeft() async throws {
+        app.audio.uploader = uploader
+        app.audio.signOutWait = 0.3
+        gate.open = false
+        let (dictation, _) = start()
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+
+        await app.signOut()
+
+        XCTAssertEqual(app.phase, .signedOut)
+        XCTAssertTrue(stored.isEmpty)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(uploader.holdsUnsentAudio(account: nil))
+    }
+
+    // A sign-out the person did not ask for (a 401) keeps the last piece of a
+    // running dictation for the next sign-in, as Voice's.
+    func testASignOutByTheServerKeepsARunningDictationsLastPiece() async throws {
+        app.audio.uploader = uploader
+        let (dictation, _) = start()
+        await wait("2.5 s recorded") { dictation.elapsed >= 2.5 }
+
+        await app.signOutLocally()
+
+        await wait("the last piece queued") { uploader.holdsUnsentAudio(account: nil) }
+        XCTAssertTrue(stored.isEmpty, "held until the account signs in again")
+    }
+
     func testLeavingAnIdleFormDoesNothing() {
         let dictation = DictationController(app: app, uploader: uploader)
         XCTAssertNil(dictation.leave())
