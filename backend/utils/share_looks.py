@@ -52,9 +52,11 @@ LOOK_TOKENS = 400_000
 LOOK_TIMEOUT = timedelta(minutes=20)
 QUEUED_TIMEOUT = timedelta(hours=2)
 # The caps of utils/share_finding are the size of the answer. A model that
-# thinks first spends from the same cap, so it gets room for that.
+# thinks first spends from the same cap, so it gets room for that. The
+# small one reads at its normal effort too: at the lowest it missed an
+# entry that held half of a text (docs/SHARE-SUGGESTIONS.md).
 THINKING_ROOM = 16_000
-SMALL_THINKING_ROOM = 4_000
+SMALL_THINKING_ROOM = 10_000
 # Earlier suggestions that stand in a request, the newest of those put away
 # and of the others. What was put away is compared with all of them.
 MAX_BEFORE = 40
@@ -370,8 +372,6 @@ class Calls:
         self.model = own_model(user)
         self.small = small_model(self.model)
         self.keys = get_api_keys_for_usage(current_app.config, "chat")
-        self.effort = (current_app.config["SUPPORTED_MODELS"][self.small]
-                       .get("lowest_effort"))
         self._lock, self._costs = threading.Lock(), []
         self._stopped = threading.Event()
         # Held while the database is used: the threads take one connection
@@ -409,8 +409,6 @@ class Calls:
                    "user_id": self.user_id,
                    "max_tokens": max_tokens + (
                        SMALL_THINKING_ROOM if small else THINKING_ROOM)}
-        if small and self.effort:
-            options["effort"] = self.effort
         with self.app.app_context():
             try:
                 resp = _call_model(model_id, messages, self.keys, **options)

@@ -312,6 +312,19 @@ def test_no_key_of_their_provider_no_look(app, ines, model, queued):
     assert run(ines).state == "failed" and model.calls == []
 
 
+def test_the_small_model_reads_at_its_normal_effort(app, ines, model):
+    """At the lowest effort the real one missed the entry that held half
+    of a text four times of four, at its normal effort never in six; what
+    it does not name, nobody reads again."""
+    entry(ines)
+    assert run(ines).found == 1
+    read = model.calls[0]
+    assert read["name"] == "share_things"
+    assert read.get("effort") is None
+    # Thinking is spent from the same cap as the answer.
+    assert read["max_tokens"] >= finding.READ_TOKENS + 10_000
+
+
 # ── Asked again before every request ────────────────────────────────────
 
 @pytest.mark.parametrize("change", [
