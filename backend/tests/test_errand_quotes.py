@@ -424,7 +424,7 @@ def test_a_long_page_of_law_is_read():
 
 def test_every_prompt_is_filled():
     values = dict(today="Monday", offer="I could.", asked="", searches=12,
-                  pages=20, minutes=25, why="", note="N", result="R")
+                  pages=20, minutes=25, why="", note="N", result="R", pdf="")
     for name in ("offer", "note", "go", "write", "meaning"):
         text = et.prompt(name, **values)
         assert "##!" not in text and "{today}" not in text

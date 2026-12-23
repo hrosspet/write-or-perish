@@ -9,6 +9,7 @@ import pytest
 from backend.tests.fake_web_provider import FakeProvider
 from backend.tests.test_sign_in_links import (  # noqa: F401
     real_app, _db, User)
+from backend.utils import errand_pdf
 from backend.utils import web_requests as wr
 
 LAW = "https://law.example/31a"
@@ -68,7 +69,8 @@ def test_the_whole_anthropic_request_is_the_prompt_the_note_and_the_tools(
             {"type": "web_search_20250305", "name": "web_search",
              "max_uses": 12},
             {"type": "web_fetch_20250910", "name": "web_fetch",
-             "max_uses": 20, "max_content_tokens": 20000}]}
+             "max_uses": 20, "max_content_tokens": 20000},
+            errand_pdf.TOOL]}
 
 
 def test_the_whole_openai_request_adds_only_the_keyed_hash(app, play):

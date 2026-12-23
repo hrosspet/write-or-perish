@@ -20,13 +20,19 @@ every OpenAI request carries (utils/safety_identifier).
 
 The conversation is a list of turns, the same for both providers:
 ``{"by": "us", "text": ...}`` and ``{"by": "model", "blocks": [...]}`` with
-the provider's own blocks as they came."""
+the provider's own blocks as they came; and, for Anthropic, ``{"by": "us",
+"results": [{"id": ..., "text": ...}]}`` after a request that ended with
+calls for Loore to answer (``read_pdf``, utils/errand_pdf). OpenAI's request
+has no such tool: a call would end it, and what it had read by then can't be
+sent along to a second one."""
 import json
 import logging
 import time
 from dataclasses import dataclass, field
 
 from flask import current_app
+
+from backend.utils import errand_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +67,7 @@ class Answer:
     """What one request gave.
 
     ended: "done"; "paused" (the provider wants to be asked to go on);
+    "called" (``calls`` have to be answered before it goes on);
     "cut" (at the output limit); "refused"; and for a stream that did not
     reach its end "broken" (it may be sent again), "stopped", "late" or
     "limit" (*on_step* said that this step is one too many), with what came
@@ -91,6 +98,8 @@ class Answer:
         default_factory=lambda: {"search": 0, "page": 0})
     # For the caller: its steps as the page shows them.
     trail: list = field(default_factory=list)
+    # The PDFs Loore has to read for it: [{"id", "url", "part"}].
+    calls: list = field(default_factory=list)
 
 
 def can_search(model_id):
@@ -223,7 +232,14 @@ def anthropic_request(model, system, turns, max_tokens, searches, pages,
                       page_tokens, no_tools=False):
     messages = []
     for turn in turns:
-        if turn["by"] == "us":
+        if turn.get("results"):
+            # Nothing else may stand beside them: a search that was asked
+            # for in the same breath runs only then.
+            messages.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": result["id"],
+                 "content": [{"type": "text", "text": result["text"]}]}
+                for result in turn["results"]]})
+        elif turn["by"] == "us":
             messages.append({"role": "user", "content": [
                 {"type": "text", "text": turn["text"]}]})
         else:
@@ -243,7 +259,8 @@ def anthropic_request(model, system, turns, max_tokens, searches, pages,
             {"type": ANTHROPIC_SEARCH, "name": "web_search",
              "max_uses": searches},
             {"type": ANTHROPIC_FETCH, "name": "web_fetch", "max_uses": pages,
-             "max_content_tokens": page_tokens}],
+             "max_content_tokens": page_tokens},
+            errand_pdf.TOOL],
     }
     if no_tools:
         # The tools stay named: the conversation holds their results.
@@ -281,7 +298,7 @@ def _anthropic(kwargs, api_key, watch, so_far):
             so_far.blocks.append(block)
             if block["type"] == "text":
                 line = _last_line(block.get("text")) or line
-            elif block["type"] == "server_tool_use":
+            elif block["type"] in ("server_tool_use", "tool_use"):
                 watch.step(_anthropic_step(block, line))
                 line = ""
             else:
@@ -301,8 +318,10 @@ def _anthropic(kwargs, api_key, watch, so_far):
     billed = getattr(used, "web_search_requests", None)
     if billed is not None:
         so_far.searches = billed
+    so_far.calls = [_call(b) for b in so_far.blocks if b["type"] == "tool_use"]
     so_far.ended = {
         "pause_turn": "paused", "refusal": "refused", "max_tokens": "cut",
+        "tool_use": "called",
         "model_context_window_exceeded": "cut"}.get(message.stop_reason,
                                                     "done")
     return so_far
@@ -310,9 +329,16 @@ def _anthropic(kwargs, api_key, watch, so_far):
 
 def _anthropic_step(block, line):
     given = block.get("input") or {}
-    if block.get("name") == "web_fetch":
+    if block.get("name") in ("web_fetch", errand_pdf.TOOL["name"]):
         return Step("page", line, url=str(given.get("url") or ""))
     return Step("search", line, words=str(given.get("query") or ""))
+
+
+def _call(block):
+    given = block.get("input") or {}
+    part = given.get("part")
+    return {"id": block["id"], "url": str(given.get("url") or "").strip(),
+            "part": part if isinstance(part, int) and part > 0 else 1}
 
 
 def _count_result(block, answer):
@@ -349,13 +375,14 @@ def _text_after_tools(blocks):
                    if b.get("type") == "text").strip()
 
 
-def without_loose_end(blocks):
+def without_loose_end(blocks, answered=()):
     """*blocks* so that something else can follow them: a tool call whose
     result never came is left out, and so is thinking at the very end. Both
-    are refused when a new message comes after them."""
-    done = {b.get("tool_use_id") for b in blocks}
-    kept = [b for b in blocks if b.get("type") != "server_tool_use"
-            or b.get("id") in done]
+    are refused when a new message comes after them. *answered*: the calls
+    whose results stand in that message."""
+    done = {b.get("tool_use_id") for b in blocks} | set(answered)
+    kept = [b for b in blocks if b.get("id") in done
+            or b.get("type") not in ("server_tool_use", "tool_use")]
     while kept and kept[-1].get("type") in ("thinking", "redacted_thinking"):
         kept.pop()
     return kept
@@ -551,6 +578,12 @@ def dearest(model_id, sent, calls):
         "cache_write_subset_tokens": new, "output_tokens": _max_tokens(
             current_app.config["SUPPORTED_MODELS"][model_id])},
         calls)["cost_microdollars"]
+
+
+def new_tokens_cost(model_id, tokens):
+    """What it costs to read *tokens* more for the first time."""
+    cfg = current_app.config["SUPPORTED_MODELS"][model_id]
+    return tokens * cfg["input_price_per_mtok"] * 1.25
 
 
 def unpaid(exc):

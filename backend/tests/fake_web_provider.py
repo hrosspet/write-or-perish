@@ -10,7 +10,8 @@ A play is a list of steps, the same for both providers:
 "pause" ends an Anthropic answer that wants to be asked to go on, "break"
 closes the connection in the middle, "cut" and "refuse" end at the output
 limit and with a refusal, ("fail", code) with an error of OpenAI's; without
-one of them the answer ends as usual.
+one of them the answer ends as usual. ("pdf", url, part) calls Loore's own
+tool, and the answer ends with it; a "loose" search beside it hasn't run.
 
 ``FakeProvider(plays).start()`` gives a server; every request's path,
 headers and body are in ``requests``. ``plays``: a list used up in order, or
@@ -190,6 +191,14 @@ def _anthropic(play, body):
         elif kind == "loose":
             # A page asked for whose text never came.
             yield from call("web_fetch", {"url": step[1]})
+        elif kind == "pdf":
+            given = json.dumps({"url": step[1], **(
+                {"part": step[2]} if len(step) > 2 else {})})
+            yield from block(
+                {"type": "tool_use", "id": f"toolu_{index}",
+                 "name": "read_pdf", "input": {}},
+                [{"type": "input_json_delta", "partial_json": given}])
+            stop = "tool_use"
         else:
             stop = {"pause": "pause_turn", "cut": "max_tokens",
                     "refuse": "refusal"}[kind]

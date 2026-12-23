@@ -17,6 +17,7 @@ from backend.extensions import db
 from backend.models import Errand, User
 from backend.utils import errand_private, errand_quotes, errands, run_locks
 from backend.utils import errand_text as et
+from backend.utils import errand_pdf
 from backend.utils import web_requests as wr
 from backend.utils.privacy import AI_ALLOWED
 
@@ -61,6 +62,9 @@ WHY = {
 }
 
 
+# In the prompt of the models that have the tool (utils/errand_pdf).
+PDF_LINE = (" A PDF you open with read_pdf: it gives you the text, a long one "
+            "in parts.")
 # How the one who goes says that it stops by itself (errand_go.txt). Then a
 # page too many before it is no reason to give the person.
 ENOUGH = "I have what I need"
@@ -299,9 +303,10 @@ def _work(errand):
     searches, pages = _allowed(errand.model_id)
     work = {"system": et.prompt(
         "go", today=et.today(), searches=searches, pages=pages,
-        minutes=round(_config("ERRAND_MAX_MINUTES"))),
+        minutes=round(_config("ERRAND_MAX_MINUTES")),
+        pdf=PDF_LINE if _provider(errand.model_id) == "anthropic" else ""),
         "turns": [{"by": "us", "text": errand.read("note")["sent"]}],
-        "sources": {}, "why": "", "trail": [], "size": 0,
+        "sources": {}, "why": "", "trail": [], "size": 0, "reads": 0,
         # The minutes count from here, not from a wait for a free place.
         "began": time.time()}
     _save(errand.id, work=Errand.seal(work))
@@ -446,17 +451,23 @@ def _search(errand_id):
         return _writing(errand_id, work, "broken" if given_up else "minutes")
     answer = _request(errand_id, work, work["turns"], work["system"],
                       minutes=left)
-    blocks = (answer.blocks if answer.ended == "paused"
+    blocks = (answer.blocks if answer.ended in ("paused", "called")
               else wr.without_loose_end(answer.blocks))
     if answer.ended == "broken" and not any(
             "_tool_result" in b.get("type", "") for b in blocks):
         return      # Nothing was found yet: the same request once more.
     _kept(work, answer, blocks)
+    if answer.ended == "called":
+        # Read here, before a limit is looked at: a call without its answer
+        # can't stay in the conversation.
+        work["turns"].append({"by": "us", "results": _pdfs(
+            errand_id, work, answer.calls)})
+        work["reads"] += 1
     result = et.read_result(answer.text) if answer.ended == "done" else None
     if result is not None:
         return _keep_result(errand_id, result, "")
     why = _limit(errand_id, work, answer)
-    if answer.ended in ("broken", "paused") and why is None:
+    if answer.ended in ("broken", "paused", "called") and why is None:
         if answer.ended == "broken":
             work["turns"].append({"by": "us", "text": "Go on from here."})
         return _save(errand_id, work=Errand.seal(work), tries=0)
@@ -464,6 +475,23 @@ def _search(errand_id):
         # Something else follows now, not the rest of this turn.
         work["turns"][-1]["blocks"] = wr.without_loose_end(answer.blocks)
     _writing(errand_id, work, why)
+
+
+def _pdfs(errand_id, work, calls):
+    """The answers to the model's calls of ``read_pdf``."""
+    errand = errands._query(errand_id).one()
+    model_id, spent = errand.model_id, errand.cost_microdollars
+    db.session.rollback()       # no transaction stays open meanwhile
+    room = _config("ERRAND_MAX_USD") * 1_000_000 - spent
+    results = []
+    for call in calls:
+        _may_go_on(errand_id)
+        db.session.rollback()
+        results.append({"id": call["id"], "text": errand_pdf.answer(
+            call, work, _config("ERRAND_PAGE_TOKENS"), may_open_scanned=(
+                wr.new_tokens_cost(model_id, errand_pdf.SCANNED_TOKENS)
+                < room))})
+    return results
 
 
 def _limit(errand_id, work, answer):
@@ -475,7 +503,7 @@ def _limit(errand_id, work, answer):
         return "searches"
     if answer.ended == "late":
         return "minutes"
-    if answer.ended not in ("broken", "paused"):
+    if answer.ended not in ("broken", "paused", "called"):
         return None
     errand = errands._query(errand_id).populate_existing().one()
     most = _config("ERRAND_MAX_USD") * 1_000_000
@@ -488,7 +516,9 @@ def _limit(errand_id, work, answer):
         min(A_ROUND, max(0, sum(allowed) - sum(used))), False)
     if errand.cost_microdollars + further["cost_microdollars"] > most:
         return "too_dear"
-    if errand.requests >= _config("ERRAND_MAX_REQUESTS"):
+    # A request that only had PDFs read is none of these: the number of
+    # pages holds them.
+    if errand.requests - work["reads"] >= _config("ERRAND_MAX_REQUESTS"):
         return "requests"
     return None
 
@@ -496,7 +526,13 @@ def _limit(errand_id, work, answer):
 def _writing(errand_id, work, why):
     """The search is over; what was found is written up next."""
     work["why"] = WHY.get(why, "")
-    if len(work["turns"]) > 1 and work["turns"][-1]["by"] == "us":
+    last = work["turns"][-1]
+    if "results" in last:
+        # A search it asked for beside a PDF hasn't run and won't.
+        before = work["turns"][-2]
+        before["blocks"] = wr.without_loose_end(
+            before["blocks"], [r["id"] for r in last["results"]])
+    elif len(work["turns"]) > 1 and last["by"] == "us":
         work["turns"].pop()     # "Go on from here."
     _save(errand_id, work=Errand.seal(work), step="writing_up", tries=0)
 

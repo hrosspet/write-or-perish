@@ -117,42 +117,67 @@ def _get(url, checked, deadline):
                          user_agent=USER_AGENT)
 
 
-def page_text(url, get=None, check=None):
-    """The whole text of the page at *url* as ``bare`` compares it, or None
-    when it couldn't be read whole. *get* and *check*: the tests' own."""
+def _loaded(url, get, check, then):
+    """*then* (body, content type, encoding) of the page at *url*, loaded
+    whole; None when it wasn't. *get* and *check*: the tests' own."""
     deadline = time.monotonic() + PAGE_SECONDS
     get = get or _get
     check = check or (lambda u: nt.check_url(u, deadline=deadline))
+    with nt._Watchdog(deadline):
+        for _hop in range(MAX_REDIRECTS + 1):
+            resp = get(url, check(url), deadline)
+            try:
+                if resp.status_code in nt.REDIRECT_CODES:
+                    url = urljoin(url, resp.headers.get("Location") or "")
+                    continue
+                if resp.status_code != 200:
+                    return None
+                kind = resp.headers.get("Content-Type") or ""
+                short = kind.split(";")[0].strip().lower()
+                most = MAX_PDF_BYTES if short in PDF else MAX_BYTES
+                chunks, size = [], 0
+                for chunk in resp.iter_content(chunk_size=65536):
+                    nt._time_left(deadline)
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size > most:
+                        return None     # cut: nothing may be said
+                encoding = (getattr(resp, "encoding", None)
+                            if "charset" in kind.lower() else None)
+            finally:
+                nt.close_response(resp)
+            return then(b"".join(chunks), short, encoding)
+    return None
+
+
+def page_text(url, get=None, check=None):
+    """The whole text of the page at *url* as ``bare`` compares it, or None
+    when it couldn't be read whole."""
     try:
-        with nt._Watchdog(deadline):
-            for _hop in range(MAX_REDIRECTS + 1):
-                resp = get(url, check(url), deadline)
-                try:
-                    if resp.status_code in nt.REDIRECT_CODES:
-                        url = urljoin(url, resp.headers.get("Location") or "")
-                        continue
-                    if resp.status_code != 200:
-                        return None
-                    kind = resp.headers.get("Content-Type") or ""
-                    short = kind.split(";")[0].strip().lower()
-                    most = MAX_PDF_BYTES if short in PDF else MAX_BYTES
-                    chunks, size = [], 0
-                    for chunk in resp.iter_content(chunk_size=65536):
-                        nt._time_left(deadline)
-                        chunks.append(chunk)
-                        size += len(chunk)
-                        if size > most:
-                            return None     # cut: nothing may be said
-                    encoding = (getattr(resp, "encoding", None)
-                                if "charset" in kind.lower() else None)
-                finally:
-                    nt.close_response(resp)
-                text = bare(_body_text(b"".join(chunks), short, encoding))
-                return text if len(text) >= MIN_CHARS else None
+        text = _loaded(url, get, check, lambda *page: bare(_body_text(*page)))
+        return text if text and len(text) >= MIN_CHARS else None
     except Exception as e:  # noqa: BLE001 - a page that can't be read
         logger.info("errand: a quoted page couldn't be read (%s)",
                     type(e).__name__)
     return None
+
+
+def pdf_text(url, get=None, check=None):
+    """(the text of the PDF at *url*, ""), or (None, why not): "scanned"
+    (pictures of pages), "no_pdf", or "unread"."""
+    from backend.utils.pdf_import import MSG_SCANNED, PdfImportError
+
+    def text(body, content_type, _encoding):
+        if content_type not in PDF and body[:5] != b"%PDF-":
+            return None, "no_pdf"
+        return _body_text(body, PDF[0], None), ""
+    try:
+        return _loaded(url, get, check, text) or (None, "unread")
+    except PdfImportError as e:
+        return None, "scanned" if str(e) == MSG_SCANNED else "unread"
+    except Exception as e:  # noqa: BLE001 - a page that can't be read
+        logger.info("errand: a PDF couldn't be read (%s)", type(e).__name__)
+    return None, "unread"
 
 
 _SAME = str.maketrans({
