@@ -28,6 +28,10 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
+
+// HEURISTIC (A.241): "Discard draft" asks first for a text longer than this.
+export const ASK_BEFORE_DISCARD_CHARS = 200;
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -66,6 +70,7 @@ const NodeForm = forwardRef(
     const [uploadProgress, setUploadProgress] = useState(0);
     const [isUploading, setIsUploading] = useState(false);
     const [hasDraft, setHasDraft] = useState(false);
+    const [confirmDiscard, setConfirmDiscard] = useState(false);
     // When editing an entry that has generated TTS, ask whether to keep or
     // regenerate the now-stale audio before saving (#66).
     const [showTtsDialog, setShowTtsDialog] = useState(false);
@@ -1264,29 +1269,47 @@ const NodeForm = forwardRef(
         {!isOnline && <div style={{ color: "var(--text-muted)", fontFamily: "var(--sans)", fontSize: "0.85rem", opacity: 0.8 }}>You're offline</div>}
         {error && <div style={{ color: "var(--accent)", fontFamily: "var(--sans)", fontSize: "0.9rem" }}>{error}</div>}
 
-        {/* Auto-save status indicator */}
-        {content.trim() && (
-          <div style={{
-            marginTop: '4px',
-            fontSize: '0.85em',
-            fontFamily: 'var(--sans)',
-            fontWeight: 300,
-            color: 'var(--text-muted)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px'
-          }}>
-            {isDraftSaving ? (
-              <>
-                <span style={{ color: 'var(--accent)' }}>Saving...</span>
-              </>
+        {/* Auto-save status, and "Discard draft" (A.241). The line keeps its
+            height while empty, so neither its text nor the button moves
+            anything when it appears: a press aimed at Record must not land
+            on Discard. */}
+        <div style={{
+          marginTop: '4px',
+          minHeight: '24px',
+          fontSize: '0.85em',
+          fontFamily: 'var(--sans)',
+          fontWeight: 300,
+          color: 'var(--text-muted)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+        }}>
+          <span>
+            {!content.trim() ? null : isDraftSaving ? (
+              <span style={{ color: 'var(--accent)' }}>Saving...</span>
             ) : lastSaved ? (
-              <>
-                <span style={{ color: 'var(--text-muted)' }}>Draft saved {formatTimeAgo(lastSaved)}</span>
-              </>
+              <span>Draft saved {formatTimeAgo(lastSaved)}</span>
             ) : null}
-          </div>
-        )}
+          </span>
+          {hasDraft && !hideSubmit && (
+            <button
+              type="button"
+              onClick={() => (content.trim().length > ASK_BEFORE_DISCARD_CHARS
+                ? setConfirmDiscard(true) : handleDiscardDraft())}
+              disabled={loading}
+              style={{
+                background: 'none', border: 'none', padding: '0 2px',
+                minHeight: '24px', cursor: 'pointer',
+                fontFamily: 'var(--sans)', fontSize: 'inherit', fontWeight: 300,
+                color: 'var(--text-muted)', textDecoration: 'underline',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Discard draft
+            </button>
+          )}
+        </div>
 
         {/* Display uploaded file info */}
         {uploadedFile && (
@@ -1348,16 +1371,6 @@ const NodeForm = forwardRef(
                 ? "Sending..."
                 : "Send"}
             </button>
-            {hasDraft && (
-              <button
-                type="button"
-                onClick={handleDiscardDraft}
-                disabled={loading}
-                style={{ padding: '8px 16px', cursor: 'pointer' }}
-              >
-                Discard draft
-              </button>
-            )}
             {!editMode && (
               <>
                 <StreamingMicButton
@@ -1446,6 +1459,15 @@ const NodeForm = forwardRef(
           </div>
         )}
       </form>
+      <DeleteConfirmDialog
+        open={confirmDiscard}
+        mode="draft"
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          handleDiscardDraft();
+        }}
+      />
       <RegenerateTtsDialog
         open={showTtsDialog}
         onClose={() => setShowTtsDialog(false)}
