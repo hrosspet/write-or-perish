@@ -184,7 +184,7 @@
 
 /* A sentence as a picture. */
 .year-after { margin-top: 6rem; padding-top: 2.4rem; border-top: 1px solid var(--border); }
-.year-picture { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 2.4rem; margin-top: 1.4rem; }
+.year-picture { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 2.4rem; margin-top: 1.4rem; }
 .year-picture canvas { width: 100%; height: auto; display: block; border: 1px solid var(--border); }
 .year-choice { list-style: none; margin: 0 0 1.2rem; }
 .year-choice li + li { border-top: 1px solid var(--border); }
@@ -200,8 +200,7 @@
   line-height: 1.4;
   color: var(--text-secondary);
 }
-.year-choice button:hover,
-.year-choice button[aria-pressed="true"] { color: var(--accent); }
+.year-choice button:hover { color: var(--accent); }
 
 .year-page details { margin-top: 1rem; }
 .year-page summary { cursor: pointer; font-size: 0.92rem; color: var(--text-muted); }
@@ -222,7 +221,7 @@
   .year-side + .year-side { border-left: 0; border-top: 1px solid var(--accent); padding: 1.4rem 0 0; }
   .year-question { margin-top: 5rem; }
   .year-picture { grid-template-columns: minmax(0, 1fr); }
-  .year-picture canvas { max-width: 260px; }
+  .year-picture canvas { max-width: 300px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .year-steps li[aria-current="step"]::after { animation: none; }

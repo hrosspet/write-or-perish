@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import YearPage, { dayOf } from './YearPage';
 import YearLine from '../components/YearLine';
-import { linesOf } from '../components/YearPicture';
+import YearPicture, { linesOf } from '../components/YearPicture';
 import api from '../api';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import { ToastProvider } from '../contexts/ToastContext';
@@ -186,4 +186,17 @@ test('a sentence is set in lines that fit', () => {
   expect(linesOf('one two three four', 9, measure)).toEqual(['one two', 'three', 'four']);
   expect(linesOf('one\ntwo', 9, measure)).toEqual(['one', 'two']);
   expect(dayOf('2026-10-10')).toBe('10 October');
+});
+
+test('a sentence is chosen, changed, and another one chosen', () => {
+  render(<ThemeProvider><YearPicture year={2026} sentences={['It was already running.', 'Two of us.']} /></ThemeProvider>);
+  expect(screen.queryByText('Save the picture')).toBeNull();
+  fireEvent.click(screen.getByText('It was already running.'));
+  expect(screen.getByLabelText('Your sentence')).toHaveValue('It was already running.');
+  expect(screen.getByRole('img')).toHaveAccessibleName('Picture: It was already running. 2026');
+  fireEvent.change(screen.getByLabelText('Your sentence'), { target: { value: ' ' } });
+  expect(screen.getByText('Save the picture')).toBeDisabled();
+  fireEvent.click(screen.getByText('Choose another sentence'));
+  expect(screen.getByText('Two of us.')).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });

@@ -64,7 +64,7 @@ function draw(canvas, text, year, colours) {
     const top = (HEIGHT - lines.length * size * LINE) / 2;
     lines.forEach((line, i) => ctx.fillText(line, MARGIN, top + size + i * size * LINE));
   }
-  ctx.font = '300 40px "Cormorant Garamond", Georgia, serif';
+  ctx.font = '300 56px "Cormorant Garamond", Georgia, serif';
   ctx.fillStyle = colours.year;
   ctx.fillText(String(year), MARGIN, HEIGHT - MARGIN);
 }
@@ -82,6 +82,8 @@ function canShareFiles() {
 export default function YearPicture({ year, sentences }) {
   const { theme } = useTheme();
   const canvasRef = useRef(null);
+  const fieldRef = useRef(null);
+  const [choosing, setChoosing] = useState(true);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState("");
   const [shares] = useState(canShareFiles);
@@ -99,7 +101,17 @@ export default function YearPicture({ year, sentences }) {
       document.fonts.load('300 40px "Cormorant Garamond"').then(paint, () => {});
     }
     return () => { current = false; };
-  }, [text, year, theme]);
+  }, [text, year, theme, choosing]);
+
+  const choose = (sentence) => {
+    setText(sentence.slice(0, MAX_SENTENCE));
+    setProblem("");
+    setChoosing(false);
+  };
+
+  useEffect(() => {
+    if (!choosing && fieldRef.current) fieldRef.current.focus({ preventScroll: true });
+  }, [choosing]);
 
   const file = useCallback(() => new Promise((resolve, reject) => {
     canvasRef.current.toBlob((blob) => (blob
@@ -139,35 +151,40 @@ export default function YearPicture({ year, sentences }) {
         Choose one of your sentences, or write your own. The picture is made in this browser and
         holds the sentence and the year, nothing else. Nobody gets it unless you send it.
       </p>
-      <div className="year-picture">
-        <div>
+      {choosing ? (
+        <>
           <ul className="year-choice">
             {sentences.map((s) => (
-              <li key={s}>
-                <button type="button" aria-pressed={text === s} onClick={() => setText(s.slice(0, MAX_SENTENCE))}>
-                  {s}
-                </button>
-              </li>
+              <li key={s}><button type="button" onClick={() => choose(s)}>{s}</button></li>
             ))}
           </ul>
-          <label htmlFor="year-sentence">Your sentence</label>
-          <textarea id="year-sentence" value={text} maxLength={MAX_SENTENCE}
-                    onChange={(e) => setText(e.target.value)} />
-          <div className="year-buttons">
-            <button type="button" className="year-button" disabled={!text.trim()} onClick={save}>
-              Save the picture
-            </button>
-            {shares && (
-              <button type="button" className="year-button year-button-quiet" disabled={!text.trim()} onClick={share}>
-                Share it
+          <button type="button" className="year-link" onClick={() => choose("")}>Write your own</button>
+        </>
+      ) : (
+        <div className="year-picture">
+          <canvas ref={canvasRef} width={WIDTH} height={HEIGHT} role="img"
+                  aria-label={text.trim() ? `Picture: ${text.trim()} ${year}` : `Picture: ${year}`} />
+          <div>
+            <label htmlFor="year-sentence">Your sentence</label>
+            <textarea id="year-sentence" ref={fieldRef} value={text} maxLength={MAX_SENTENCE}
+                      onChange={(e) => setText(e.target.value)} />
+            <div className="year-buttons">
+              <button type="button" className="year-button" disabled={!text.trim()} onClick={save}>
+                Save the picture
               </button>
-            )}
+              {shares && (
+                <button type="button" className="year-button year-button-quiet" disabled={!text.trim()} onClick={share}>
+                  Share it
+                </button>
+              )}
+              <button type="button" className="year-link" onClick={() => setChoosing(true)}>
+                Choose another sentence
+              </button>
+            </div>
+            {problem && <p role="alert">{problem}</p>}
           </div>
-          {problem && <p role="alert">{problem}</p>}
         </div>
-        <canvas ref={canvasRef} width={WIDTH} height={HEIGHT} role="img"
-                aria-label={text.trim() ? `Picture: ${text.trim()} ${year}` : `Picture: ${year}`} />
-      </div>
+      )}
     </>
   );
 }

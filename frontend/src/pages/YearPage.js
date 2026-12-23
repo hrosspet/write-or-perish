@@ -145,6 +145,7 @@ function Passage({ passage, onChange }) {
             ))}
           </div>
         )}
+        {passage.own && <span className="year-when">In your words</span>}
         <p className="year-said year-own">{passage.own || passage.said}</p>
         {answer}
       </article>
@@ -257,7 +258,7 @@ function Question({ review, canVoice, aiOff }) {
         <>
           <p className="year-lead">
             {goOn ? (
-              <>You have begun a session about this. What you saved from it is in your{' '}
+              <>You have begun a session about this. What you save from it is in your{' '}
                 <Link to="/artifacts/intentions">Intentions</Link>.</>
             ) : (
               'Your answer opens a session. If you like, Loore saves what you want into your Intentions, in your words.'
