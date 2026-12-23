@@ -196,7 +196,8 @@ fun CallScreen(state: CallScreenState, wave: CallWave?, question: String, action
         val height = if (hasUnsaved) 0.dp else if (isLow) 124.dp else ECG_BOX.height
         CallFrame(
             isOnItsSide, height, isEven = !hasUnsaved,
-            modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = if (isOnItsSide) 0.dp else BACK_ROW, bottom = 8.dp),
+            modifier = Modifier.fillMaxSize()
+                .padding(start = 24.dp, end = 24.dp, top = if (isOnItsSide) 0.dp else BACK_ROW, bottom = if (isOnItsSide) 8.dp else 20.dp),
             above = {
                 val said = state.picture
                 val showsEnd = state.isLive && !said?.words.isNullOrEmpty()
