@@ -555,6 +555,7 @@ export default function ProfilePage() {
         versionContent={versionContent}
         previousVersionContent={previousVersionContent}
         onRevert={handleRevert}
+        documentName="profile"
       />
       <RegenerateTtsDialog
         open={showTtsDialog}

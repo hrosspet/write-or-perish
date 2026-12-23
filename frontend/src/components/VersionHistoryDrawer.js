@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { formatDate as formatDateShared } from '../utils/date';
 import { computeLineDiff, refineWordDiffs, collapseUnchanged } from '../utils/diff';
 import DiffRows from './DiffRows';
+import RevertDialog from './RevertDialog';
 
 /**
  * VersionHistoryDrawer — Slides in from the right.
@@ -17,7 +18,9 @@ import DiffRows from './DiffRows';
  *     previous version is available the preview defaults to a line DIFF
  *     against it (versions are long and changes incremental; a full-text
  *     comparison by eye was hopeless), with a Diff/Full toggle,
- *   onRevert (optional — called with version id)
+ *   onRevert (optional — called with version id, after the person said yes
+ *     in RevertDialog),
+ *   documentName (what the versions are of, for that question)
  */
 export default function VersionHistoryDrawer({
   isOpen,
@@ -29,8 +32,10 @@ export default function VersionHistoryDrawer({
   versionContent,
   previousVersionContent,
   onRevert,
+  documentName = 'text',
 }) {
   const [viewMode, setViewMode] = useState('diff');
+  const [askRevert, setAskRevert] = useState(false);
 
   // Diff is possible only when both sides are loaded strings. The oldest
   // version has no previous → full text only.
@@ -67,13 +72,16 @@ export default function VersionHistoryDrawer({
     return collapseUnchanged(diffOps, 2);
   }, [diffOps, viewMode]);
 
-  // Close on Escape
+  // Another version, or a closed history: the question is over.
+  useEffect(() => { setAskRevert(false); }, [isOpen, selectedVersionId]);
+
+  // Close on Escape. While the question is open, Escape answers it only.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || askRevert) return;
     const handleKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, askRevert, onClose]);
 
   // Synthetic "v0 = file default" entries arrive with null created_at, so
   // fall back to a clear label rather than rendering the epoch (#128).
@@ -247,7 +255,7 @@ export default function VersionHistoryDrawer({
                   )}
                   {onRevert && versions.findIndex(v => v.id === selectedVersionId) > 0 && (
                     <button
-                      onClick={() => onRevert(selectedVersionId)}
+                      onClick={() => setAskRevert(true)}
                       style={{
                         marginLeft: 'auto',
                         padding: '3px 10px',
@@ -290,6 +298,16 @@ export default function VersionHistoryDrawer({
           )}
         </div>
       </div>
+
+      <RevertDialog
+        open={isOpen && askRevert}
+        documentName={documentName}
+        onClose={() => setAskRevert(false)}
+        onConfirm={() => {
+          setAskRevert(false);
+          onRevert(selectedVersionId);
+        }}
+      />
     </>
   );
 }
