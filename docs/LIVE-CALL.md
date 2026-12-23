@@ -91,6 +91,17 @@ What is left is an account whose page reports too little: accounts are approved 
 
 What the person sees: the Voice page, with the sound itself where its pulse and its bars are drawn. One line as wide as the page's other parts (440 px at most), theirs in the accent colour, Loore's in the text colour, flat in silence. It is written at a dot on its right end and moves to the left, where it fades. The dot has the colour of whose turn it is, breathes while Loore thinks, and is hollow when it is nobody's (muted, reconnecting, no microphone). When the call begins, the drawn pulse moves out to the left and the line follows it (`frontend/src/call/CallLine.js`). Above the line the words, as they are understood (about six lines, the newest), or the sentence Loore is saying, always whole, as is an answer whose voice is missing. They have their room from the start and grow upwards in it, so the line and the buttons stay where they are, also when the call begins; only a text longer than that room makes the page longer. Below it the state in a word, never only by colour ("Listening", "Thinking", "Speaking", "Muted", "Reconnecting", "No microphone"), and the round buttons "Mute" and "End" with their names under them. On a phone on its side the words stand to the left of the line. Afterwards the thread opens. Reduced motion: the line stands still and gets thicker with the voice. The screen stays awake where the browser allows it.
 
+## iPhone
+
+`Loore/Audio/Call/` and `Loore/Features/Call/` in `ios/`. Entry: "Start a call" on the Voice screen, for accounts with `live_call`.
+
+- The rules (`CallEngine`, `CallWords`, `CallVoice`, `CallWave`) are ported line by line from `engine.js`, `words.js`, `voice.js` and `wave.js`: same names, same numbers. `frontend/src/call/conformance/*.json`, recorded by the web's own tests, is replayed by `CallConformanceTests`: a change to the web's rules that isn't ported fails the app's tests, and a port that drifts fails the web's.
+- `CallSession`, `CallTranscriber`, `CallServer`, `CallRecordings` around them use one injected clock and callbacks (no `async`), so `CallSimulationTests` runs whole calls, with the network breaking, a phone call taking the microphone, and the screen going away mid-call, in simulated time.
+- Sound: `AVAudioSession` mode `voiceChat` (the system's echo cancellation, noise suppression and gain control) only while a call is on; ordinary recordings keep mode `default`, unchanged. `CallMixer` (Loore's voice) knows to the sample what was heard, through a new route or an interruption. A headset that connects takes over; one that goes away hands over to the earpiece, never the loudspeaker, so nothing private is ever said aloud by surprise. A menu ("Speaker", "Phone", the headset's name) changes this mid-call.
+- A phone call or another app taking the microphone pauses the call; it goes on by itself where iOS allows it, else the call screen and the lock screen show "Continue".
+- Locked phone: the call goes on (`UIBackgroundModes: audio`), its Live Activity shows the state and "Mute"/"End" (iOS 18).
+- `ios/README.md` has the debug launch arguments for running a whole call without a microphone, a loudspeaker or the network.
+
 ## Not in the first version
 
-Phone apps; a call with a locked phone; changing lists or settings during a call; choosing the voice.
+Phone apps other than iPhone (Android, next); choosing the voice; changing lists or settings during a call; CallKit (Loore would show up as a phone app); muting from AirPods' stem.

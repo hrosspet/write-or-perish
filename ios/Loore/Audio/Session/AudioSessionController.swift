@@ -18,7 +18,7 @@ import os
 /// - Deactivated with `.notifyOthersOnDeactivation` when audio ends.
 @MainActor
 final class AudioSessionController {
-    enum Mode: Equatable { case inactive, recording, playback }
+    enum Mode: Equatable { case inactive, recording, playback, call }
 
     enum Event {
         case interruptionBegan
@@ -43,6 +43,11 @@ final class AudioSessionController {
     /// the earpiece when no headset is connected.
     static let recording = Configuration(category: .playAndRecord, mode: .default,
                                          options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
+
+    /// A live call: voice processing (echo cancellation, noise suppression,
+    /// gain control) needs mode `.voiceChat`; only a headset's own microphone
+    /// (HFP), not A2DP, carries a duplex voice call.
+    static let call = Configuration(category: .playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
 
     private(set) var mode: Mode = .inactive
     var onEvent: ((Event) -> Void)?
@@ -108,6 +113,78 @@ final class AudioSessionController {
                 self?.onEvent?(.mediaServicesReset)
             }
         })
+    }
+
+    // MARK: A live call
+
+    /// `true`: the sound goes to a headset, so putting it on the loudspeaker is
+    /// the person's own choice (`chooseCallPlace`).
+    private(set) var callPlaceChosen = false
+
+    func activateForCall() throws {
+        recordingLog.begin("call")
+        do {
+            try session.setCategory(Self.call.category, mode: Self.call.mode, options: Self.call.options)
+            try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+            try session.setActive(true)
+        } catch {
+            recordingLog.end("call activation failed: \(Self.describe(error))")
+            throw error
+        }
+        mode = .call
+        callPlaceChosen = false
+        if CallPlace.current(AudioRoute(session.currentRoute)).kind != .headset {
+            try? session.overrideOutputAudioPort(.speaker)
+        }
+        recordingLog.note("call session: \(AudioRoute(session.currentRoute).summary)")
+    }
+
+    /// Re-activates after an interruption, on the place that was chosen (or
+    /// found) before it.
+    func reactivateForCall() throws {
+        try session.setActive(true)
+        if callPlaceChosen { applyCallPlace(CallPlace.current(AudioRoute(session.currentRoute))) }
+    }
+
+    /// The person chose where the sound goes: the loudspeaker, the phone at the
+    /// ear, or a headset.
+    func chooseCallPlace(_ place: CallPlace) {
+        callPlaceChosen = true
+        applyCallPlace(place)
+    }
+
+    private func applyCallPlace(_ place: CallPlace) {
+        switch place.kind {
+        case .speaker:
+            try? session.setPreferredInput(nil)
+            try? session.overrideOutputAudioPort(.speaker)
+        case .phone:
+            try? session.setPreferredInput(nil)
+            try? session.overrideOutputAudioPort(.none)
+        case .headset:
+            try? session.overrideOutputAudioPort(.none)
+            if let uid = place.uid, let input = session.availableInputs?.first(where: { $0.uid == uid }) {
+                try? session.setPreferredInput(input)
+            }
+        }
+    }
+
+    func currentCallPlace() -> CallPlace { CallPlace.current(AudioRoute(session.currentRoute)) }
+
+    func callPlaces() -> [CallPlace] {
+        CallPlace.all(AudioRoute(session.currentRoute),
+                      available: (session.availableInputs ?? []).map(AudioRoute.Port.init))
+    }
+
+    func deactivateCall() {
+        guard mode == .call else { return }
+        try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
+        try? session.setPreferredInput(nil)
+        try? session.overrideOutputAudioPort(.none)
+        recordingLog.end("call ended")
+        do { try session.setActive(false, options: .notifyOthersOnDeactivation) } catch { log.info("deactivate call: busy") }
+        mode = .inactive
+        callPlaceChosen = false
     }
 
     /// At the record tap (foreground).

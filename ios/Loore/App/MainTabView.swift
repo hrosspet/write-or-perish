@@ -92,6 +92,8 @@ struct RouteDestination: View {
             AccountView(anchor: anchor)
         case .voice(let parentId, let resumeLLMId, let glean):
             VoiceView(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean)
+        case .call(let nodeId):
+            CallView(nodeId: nodeId)
         case .thread(let id, let awaitLLM):
             // A new page per node: a route replaced by another node's (a failed reply,
             // a delete) would otherwise keep the old page and its model. Keyed by the

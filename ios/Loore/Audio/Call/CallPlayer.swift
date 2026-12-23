@@ -19,7 +19,7 @@ final class CallPlayer: CallVoicePlaying {
     static let tries = 3 // when the server says no
     static let lookEvery = 40.0
 
-    let mixer = CallMixer()
+    let mixer: CallMixer
     var onSounding: ((Int) -> Void)?
     var onHeard: ((Int, Int) -> Void)?
 
@@ -44,8 +44,9 @@ final class CallPlayer: CallVoicePlaying {
     private var reply: Reply?
     private var looking: CallTimer?
 
-    init(time: CallTime, load: @escaping Load) {
+    init(time: CallTime, mixer: CallMixer = CallMixer(), load: @escaping Load) {
         self.time = time
+        self.mixer = mixer
         self.load = load
     }
 

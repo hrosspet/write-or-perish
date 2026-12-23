@@ -187,6 +187,7 @@ struct VoiceView: View {
             .accessibilityIdentifier("voice.record")
             approvalLine
             gleanButton
+            startCallLink
         } else if voice.isPaused && !voice.isStopping {
             VoiceRoundButton(action: { voice.resumeRecording() }) {
                 Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(LooreColor.accent)
@@ -308,6 +309,22 @@ struct VoiceView: View {
             .accessibilityLabel(line)
             .accessibilityHint("Opens the changes to approve or reject")
             .accessibilityIdentifier("voice.approvals.line")
+        }
+    }
+
+    /// Quiet and underlined (`docs/LIVE-CALL.md`): only where the account may
+    /// call, and only where a call could start now.
+    @ViewBuilder private var startCallLink: some View {
+        if app.capabilities.liveCall, online, !voice.isGleaning, !voice.approvalWaiting, aiBlock == nil {
+            Button("Start a call") {
+                app.open(.call(nodeId: voice.threadParentId ?? routeThreadId))
+            }
+            .font(LooreFont.sans(14.4, .light))
+            .foregroundStyle(LooreColor.textSecondary)
+            .underline()
+            .frame(minHeight: 44)
+            .padding(.top, 10)
+            .accessibilityIdentifier("voice.startCall")
         }
     }
 
@@ -723,7 +740,7 @@ struct VoiceRouteParameters {
     }
 }
 
-private struct RecoveryButtonStyle: ButtonStyle {
+struct RecoveryButtonStyle: ButtonStyle {
     var accent: Bool
 
     func makeBody(configuration: Configuration) -> some View {

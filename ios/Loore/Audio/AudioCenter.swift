@@ -20,6 +20,16 @@ final class AudioCenter {
         didSet { lockState.onChange = { [weak self] in self?.refreshNowPlaying() } }
     }
     @ObservationIgnored let liveActivity = VoiceLiveActivity()
+    @ObservationIgnored private(set) lazy var call: CallController = {
+        #if DEBUG
+        let debugFolder = app?.launch.debugCallSoundFolder.map { URL(fileURLWithPath: $0) }
+        #else
+        let debugFolder: URL? = nil
+        #endif
+        let controller = CallController(audio: session, api: { [weak self] in self!.app!.api }, debugFolder: debugFolder)
+        controller.app = app
+        return controller
+    }()
     /// A refused Voice turn's sentence (#651): its clip, else the device's speech.
     @ObservationIgnored let refusalVoice = RefusalVoice()
     @ObservationIgnored private let refusalClips = ClipSpeaker()
@@ -119,6 +129,8 @@ final class AudioCenter {
         PrivateFiles.sweepTemporary()
         // …and on the lock screen: a conversation does not survive a relaunch.
         liveActivity.endLeftovers()
+        call.app = app
+        call.endLeftoverActivity()
         player.cookiesProvider = { [weak app] in app?.api.backendCookies() ?? [] }
         player.urlResolver = { [weak app] raw in
             if raw.hasPrefix("http://") || raw.hasPrefix("https://") || raw.hasPrefix("file://") { return URL(string: raw) }
@@ -140,6 +152,8 @@ final class AudioCenter {
         // (its controller gone) holds nothing.
         if dictations.values.contains(where: {
             [.recording, .finalizing].contains($0.ref?.state ?? .idle) }) { return true }
+        // A call is on: the screen stays put, so its last words go out (#438).
+        if [.starting, .live, .ending].contains(call.phase) { return true }
         return uploadsInProgress > 0
     }
 
@@ -341,6 +355,7 @@ final class AudioCenter {
     func signedOut(unsentAudio: UnsentAudio) {
         voiceController?.tearDown()
         voiceController = nil
+        call.signedOut()
         voiceApprovals = nil
         queuedAnnouncementValue = nil
         activeDictation?.cancel()
@@ -385,6 +400,15 @@ final class AudioCenter {
     // MARK: Session events
 
     private func handleSessionEvent(_ event: AudioSessionController.Event) {
+        if session.mode == .call {
+            switch event {
+            case .interruptionBegan: call.systemInterruptionBegan()
+            case .interruptionEnded(let shouldResume): call.systemInterruptionEnded(shouldResume: shouldResume)
+            case .routeChanged: call.routeChanged()
+            case .mediaServicesReset: call.systemInterruptionBegan()
+            }
+            return
+        }
         let voiceActive = voiceController?.isActive == true
         switch event {
         case .interruptionBegan:
