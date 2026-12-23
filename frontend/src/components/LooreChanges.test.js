@@ -12,7 +12,7 @@ import { MemoryRouter } from 'react-router-dom';
 import LooreChanges, { withoutMarks } from './LooreChanges';
 
 const added = {
-  version_id: 77, number: 0, kind: 'intentions', title: 'Intentions', only_you: true,
+  version_id: 77, number: 0, kind: 'intentions', title: 'Intentions', private: true,
   type: 'added', state: 'stands', old_lines: [],
   lines: ['  - **2026-12-28**: Ola asked for the van again'],
 };
@@ -37,7 +37,7 @@ test('the marks of a list, a box and bold are left out of the shown line', () =>
 test('the line, where it stands, and who can read it', async () => {
   await show(added);
   expect(mockGet).toHaveBeenCalledWith('/loore-changes/5');
-  expect(label()).toBe('Added to Intentions, which only you can read');
+  expect(label()).toBe('Added to Intentions, which no other user can read');
   expect(screen.getByRole('link', { name: 'Intentions' })).toHaveAttribute('href', '/artifacts/intentions');
   expect(screen.getByText('2026-12-28: Ola asked for the van again')).toBeInTheDocument();
 });
@@ -73,7 +73,7 @@ test('change: the words alone are edited, the list mark stays', async () => {
   expect(mockPost).toHaveBeenCalledWith('/loore-changes/5/77/0', {
     action: 'change', text: '  - Somebody asked for the van',
   });
-  expect(label()).toBe('Changed by you in Intentions, which only you can read');
+  expect(label()).toBe('Changed by you in Intentions, which no other user can read');
   expect(screen.getByText('Somebody asked for the van')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();
 });
@@ -109,6 +109,23 @@ test('of several the first, and how many more', async () => {
   expect(screen.queryByRole('button', { name: /more/ })).toBeNull();
 });
 
+test('what still stands comes first, a page that has changed since once', async () => {
+  const gone = (number, extra) => ({ ...added, number, state: 'gone', ...extra });
+  await show(gone(0), gone(1), { ...added, number: 2 }, gone(0, { version_id: 78, kind: 'memory', title: 'Memory' }));
+  expect(label()).toBe('Added to Intentions, which no other user can read');
+  await press('2 more');
+  expect(screen.getAllByTestId('loore-change').map((el) => el.textContent).slice(1)).toEqual([
+    'Loore changed Intentions here. It has changed again since.',
+    'Loore changed Memory here. It has changed again since.',
+  ]);
+});
+
+test('a new page is shown by its first line, not by its name', async () => {
+  await show({ ...added, title: 'Carlisle', lines: ['## The drives', '- To Larkhall and back', '- To Hamilton'] });
+  fireEvent.click(screen.getByRole('button', { name: 'To Larkhall and back' }));
+  expect(screen.getByText('The drives')).toBeInTheDocument();
+});
+
 test('a longer change is closed and opens to all of it', async () => {
   await show({ ...added, lines: ['- one', '- two', '', '- three'] });
   expect(screen.queryByText('two')).toBeNull();
@@ -124,7 +141,7 @@ test('words added to a line: the new words; open, the old line and the new one',
     ...added, type: 'replaced', title: 'Memory', kind: 'memory',
     old_lines: ['- Drinks tea'], lines: ['- Drinks tea without sugar'],
   });
-  expect(label()).toBe('Changed in Memory, which only you can read');
+  expect(label()).toBe('Changed in Memory, which no other user can read');
   expect(screen.getByRole('button', { name: 'Put the old words back' })).toBeInTheDocument();
   const line = screen.getByRole('button', { name: '… without sugar' });
   await act(async () => { fireEvent.click(line); });
@@ -133,7 +150,7 @@ test('words added to a line: the new words; open, the old line and the new one',
 });
 
 test('a line Loore removed can be put back', async () => {
-  await show({ ...added, type: 'removed', only_you: false, lines: [], old_lines: ['- Likes rain'] });
+  await show({ ...added, type: 'removed', private: false, lines: [], old_lines: ['- Likes rain'] });
   expect(label()).toBe('Removed from Intentions');
   expect(screen.getByText('Likes rain')).toHaveStyle('text-decoration: line-through');
   expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();

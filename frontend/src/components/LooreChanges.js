@@ -46,13 +46,17 @@ const changedPart = (oldLine, newLine) => {
   return start && start < newLine.length ? `… ${newLine.slice(start).trim()}` : newLine;
 };
 
+// The first line that is not a heading: a new page, or a new part of one,
+// begins with its name.
+const firstSaid = (lines) => withoutMarks(lines.find((l) => !/^\s*#/.test(l)) || lines[0]);
+
 function shortText(change) {
   const { type, lines, old_lines: old } = change;
-  if (type === 'removed') return withoutMarks(old[0]);
+  if (type === 'removed') return firstSaid(old);
   if (change.state !== 'changed' && type === 'replaced' && old.length === 1 && lines.length === 1) {
     return changedPart(withoutMarks(old[0]), withoutMarks(lines[0]));
   }
-  return withoutMarks(lines[0]);
+  return firstSaid(lines);
 }
 
 const VERB = { added: 'Added to', replaced: 'Changed in', removed: 'Removed from' };
@@ -187,7 +191,7 @@ function Change({ change, onAct }) {
     </button>
   );
   const { state, type } = change;
-  const onlyYou = change.only_you ? ', which only you can read' : '';
+  const readers = change.private ? ', which no other user can read' : '';
   const isOpen = state === 'stands' || (state === 'changed' && change.lines.length > 0);
 
   let said;
@@ -198,9 +202,9 @@ function Change({ change, onAct }) {
       ? <>Taken out of <PageName change={change} />.</>
       : <>Put back in <PageName change={change} />.</>;
   } else if (state === 'changed') {
-    said = <>Changed by you in <PageName change={change} />{onlyYou}</>;
+    said = <>Changed by you in <PageName change={change} />{readers}</>;
   } else {
-    said = <>{VERB[type]} <PageName change={change} />{onlyYou}</>;
+    said = <>{VERB[type]} <PageName change={change} />{readers}</>;
   }
   return (
     <div data-testid="loore-change" style={{ marginBottom: '6px' }}>
@@ -236,6 +240,16 @@ function Change({ change, onAct }) {
   );
 }
 
+// As the changes first stand here: what can still be taken out comes first,
+// and a page that has changed since is named once.
+const inOrder = (changes) => {
+  const standing = changes.filter((c) => c.state !== 'gone');
+  const gone = changes.filter((c, i) => c.state === 'gone'
+    && changes.findIndex((o) => o.state === 'gone' && o.kind === c.kind) === i);
+  return [...standing, ...gone];
+};
+const isSame = (a, b) => a.version_id === b.version_id && a.number === b.number;
+
 /**
  * What Loore changed by itself in a reply, under the reply that announces it
  * (A.242, LOORE_CHANGES_V1; backend/utils/loore_changes): the changed line
@@ -248,6 +262,9 @@ export default function LooreChanges({ nodeId, style }) {
   const [all, setAll] = useState(false);
   const [near, setNear] = useState(typeof IntersectionObserver === 'undefined');
   const boxRef = useRef(null);
+  // After an action every change keeps its place, whatever became of it.
+  const update = (now) => setChanges((shown) => shown
+    .map((c) => now.find((n) => isSame(n, c))).filter(Boolean));
 
   useEffect(() => {
     if (near) return undefined;
@@ -262,7 +279,7 @@ export default function LooreChanges({ nodeId, style }) {
     if (!near) return undefined;
     let cancelled = false;
     api.get(`/loore-changes/${nodeId}`)
-      .then((res) => { if (!cancelled) setChanges(res.data.changes || []); })
+      .then((res) => { if (!cancelled) setChanges(inOrder(res.data.changes || [])); })
       // "Actions taken" on the reply's page still has them.
       .catch(() => { if (!cancelled) setChanges([]); });
     return () => { cancelled = true; };
@@ -274,12 +291,12 @@ export default function LooreChanges({ nodeId, style }) {
       const res = await api.post(
         `/loore-changes/${nodeId}/${change.version_id}/${change.number}`,
         { action, ...(text !== undefined && { text }) });
-      setChanges(res.data.changes);
+      update(res.data.changes);
       window.dispatchEvent(new CustomEvent('loore_artifacts_changed'));
       return null;
     } catch (err) {
       const data = err.response?.data;
-      if (data?.changes) setChanges(data.changes);
+      if (data?.changes) update(data.changes);
       return data?.error || FAILED;
     }
   };

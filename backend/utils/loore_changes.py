@@ -80,17 +80,40 @@ def _said(lines):
     return [line for line in lines if line.strip()]
 
 
+def _headings_only(lines):
+    said = _said(lines)
+    return bool(said) and all(line.startswith("#") for line in said)
+
+
 def changes_between(old_text, new_text):
     """The runs of lines that differ from *old_text* to *new_text*, in
     order: {"type": "added" | "replaced" | "removed", "old", "new": the
     lines, blank ones included, "at": (first, end) of the new lines}. A
-    run of blank lines alone is none."""
+    run of blank lines alone is none. A new page is one change, without
+    its title; a new heading is one change with the lines under it."""
     old, new = _lines(old_text), _lines(new_text)
-    runs = []
+    if not _said(old) and _said(new):
+        first = next(k for k, line in enumerate(new) if line.strip())
+        if new[first].startswith("# ") and _said(new[first + 1:]):
+            first = next(k for k in range(first + 1, len(new))
+                         if new[k].strip())
+        end = max(k for k, line in enumerate(new) if line.strip()) + 1
+        return [{"type": "added", "old": [], "new": new[first:end],
+                 "at": (first, end)}]
+    spans = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
             a=old, b=new).get_opcodes():
         if tag == "equal":
             continue
+        if spans:
+            a1, a2, b1, b2 = spans[-1]
+            if (not _said(old[a1:a2]) and _headings_only(new[b1:b2])
+                    and not _said(new[b2:j1])):
+                spans[-1] = (a1, i2, b1, j2)
+                continue
+        spans.append((i1, i2, j1, j2))
+    runs = []
+    for i1, i2, j1, j2 in spans:
         before, after = old[i1:i2], new[j1:j2]
         if not _said(before) and not _said(after):
             continue
@@ -229,7 +252,7 @@ def changes_of(node, user_id):
             item = {
                 "version_id": version.id, "number": number,
                 "kind": version.kind, "title": latest.title,
-                "only_you": latest.privacy_level == "private",
+                "private": latest.privacy_level == "private",
                 "type": change["type"],
                 "old_lines": _said(change["old"]),
                 "lines": _said(change["new"]),

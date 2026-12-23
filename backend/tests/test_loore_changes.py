@@ -133,6 +133,27 @@ def test_kinds_of_change_and_blank_lines():
     assert [r["type"] for r in changes_between("", "a\nb")] == ["added"]
 
 
+def test_a_new_page_is_one_change_without_its_title():
+    [change] = changes_between("", "# Memory\n\n- one\n\n## More\n- two\n")
+    assert change["new"] == ["- one", "", "## More", "- two"]
+    assert _place_in(change, "# Memory\n\n- one\n\n## More\n- two\n",
+                     "# Memory\n\n- one\n\n## More\n- two\n") == (2, 6)
+    [change] = changes_between("", "# Memory")
+    assert change["new"] == ["# Memory"]
+    [change] = changes_between("", "## Plan\n- one")
+    assert change["new"] == ["## Plan", "- one"]
+
+
+def test_a_new_heading_goes_with_the_lines_under_it():
+    old = "# Notes\n\n- one\n"
+    new = "# Notes\n\n- one\n\n## Trips\n\n- two\n"
+    [change] = changes_between(old, new)
+    assert change["type"] == "added"
+    assert [x for x in change["new"] if x] == ["## Trips", "- two"]
+    first, end = _place_in(change, new, new)
+    assert new.split("\n")[first:end] == change["new"]
+
+
 @pytest.mark.parametrize("now, place", [
     (WRITTEN, (3, 4)),
     ("- a new first line\n" + WRITTEN, (4, 5)),
@@ -174,7 +195,7 @@ def test_the_thread_names_the_replies_and_the_change_comes_on_its_own(
     assert change["lines"] == [LINE] and change["old_lines"] == []
     assert (change["type"], change["state"]) == ("added", "stands")
     assert (change["kind"], change["title"]) == ("intentions", "Intentions")
-    assert change["only_you"] is True
+    assert change["private"] is True
 
 
 def test_only_the_replys_owner(app, ines, reply):

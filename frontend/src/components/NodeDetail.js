@@ -1365,7 +1365,14 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // their pages (LOORE_CHANGES_V1; no list while it is off): the change
   // stands under the reply's card.
   const changedPages = (n) => (node.loore_changes?.includes(n.id) ? (
-    <LooreChanges nodeId={n.id} style={{ margin: '4px 30px 14px 1.8rem' }} />
+    // As wide as the card's own text (Bubble).
+    <LooreChanges
+      nodeId={n.id}
+      style={{
+        margin: '4px 0 14px 1.8rem', boxSizing: 'border-box',
+        width: 'calc(min(1000px, 100% - 30px) - 3.6rem)',
+      }}
+    />
   ) : null);
   // The reply this page showed while it was written: the list came before
   // it was finished, its record with the finished text.
