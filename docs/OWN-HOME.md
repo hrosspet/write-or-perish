@@ -131,6 +131,8 @@ All of them can be changed without touching anything else.
 - Very heavy styles can make the page itself jerky. The frame runs in a process of its own in Chrome, and Loore was held up for less than half a second in the worst case tried.
 - Name lookups were checked in Chrome only. In WebKit the listener shows that nothing arrives, but its lookups can't be seen without rights on the whole computer.
 - Firefox was not tried.
+- So far one page was written by a real request (Claude Opus 5.5, an invented person's wish: 3,144 tokens in, 3,525 out, 29 seconds). It had everything asked for, ran at the first try, and its note named only what was missing. The other test pages were written by models playing the part with the same prompt. How often a page doesn't run at the first try, and how other models do, isn't known.
+- The real page looked louder than Loore: a filled button, two small headings in capital letters. The prompt could say more about Loore's look.
 - What was set on a page not kept yet is lost with "Change something", and what was set on an earlier page is lost with "Use this page".
 - After a reload of Voice, "What's on your mind?" stands above the thread that opens with the person's own question.
 
