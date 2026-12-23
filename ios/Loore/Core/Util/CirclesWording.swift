@@ -70,19 +70,38 @@ enum CirclesWording {
         return ([audience.author] + audience.readers).filter { !$0.isEmpty && $0 != me }
     }
 
+    static let readsOnlyThread = "Loore reads only this thread."
+
     /// The banner over a shared entry, for a reader.
     static func sharedBannerText(_ audience: NodeAudience) -> String {
+        if audience.byLoore { return threadOfTwoText(audience) }
         let author = at(audience.author)
         let others = max(audience.readers.count - 1, 0)
         let whom = others == 0 ? "you" : "you and \(countWord(others)) other \(others == 1 ? "person" : "people")"
         let only = others == 0 ? "Only you and \(author) can read it" : "Only they can read it"
         return "\(author) shared this with \(whom). \(only), and nobody but \(author) can make it public."
+            + (audience.readsOnlyThread ? " \(readsOnlyThread)" : "")
+    }
+
+    /// The banner over a thread Loore opened for the reader and one other
+    /// person. `other` is nil once that account is deleted. After one of them
+    /// left, the other reads it alone, and this line is all that says so.
+    static func threadOfTwoText(_ audience: NodeAudience) -> String {
+        let other = at(audience.other ?? "")
+        let alone = audience.readers.count < 2
+        return "Loore opened this thread for \(other.isEmpty ? "two people" : "you and \(other)"). "
+            + (alone ? "Only you read it now." : "Only you two can read it.")
+            + " \(readsOnlyThread)"
     }
 
     /// The lines of the readers list under the circles icon: the author first
-    /// ("…, the author"), the other readers, the viewer as "You".
+    /// ("…, the author"), the other readers, the viewer as "You". A thread
+    /// Loore opened for two belongs to neither of them: no author.
     static func readerLines(_ audience: NodeAudience, me: String?) -> [String] {
-        var lines = [audience.author == me ? "You, the author" : "\(at(audience.author)), the author"]
+        var lines: [String] = []
+        if !audience.byLoore {
+            lines.append(audience.author == me ? "You, the author" : "\(at(audience.author)), the author")
+        }
         lines += audience.readers.filter { $0 != me }.map(at)
         if let me, audience.readers.contains(me) { lines.append("You") }
         return lines
@@ -156,6 +175,11 @@ enum CirclesWording {
     static let sharePathLabel = "Share also the discussion leading up to this node?"
     static let sharePathNote = "Everything from the start of this thread down to this entry is then shared with the same people, including the thread's prompt and the AI replies on the way. People's AI replies use the prompt with their own artifacts, never yours. Without it, only this entry is shared."
 
+    // MARK: "Loore reads only this thread"
+
+    static let threadOnlyLabel = "Loore reads only this thread"
+    static let threadOnlyNote = "Whoever asks Loore here gets an answer written from this thread alone. Without it, Loore also reads the profile and the other entries of the person who asks. An answer is always Only me until that person shares it."
+
     // MARK: The add dialog
 
     static let addMemberAlsoEarlier = "Also show earlier entries"
@@ -207,7 +231,7 @@ enum CirclesWording {
 
     /// The line under a shared entry: its date, and who replied last.
     static func entryMeta(_ entry: SharedWithMe.Entry, now: Date = Date(), timeZone: TimeZone = .current) -> String {
-        let when = sharedDate(entry.createdAt, now: now, timeZone: timeZone)
+        let when = (entry.byLoore ? "Opened by Loore, " : "") + sharedDate(entry.createdAt, now: now, timeZone: timeZone)
         guard let by = entry.lastReplyBy, !by.isEmpty else { return when }
         return "\(when). \(entry.lastReplyByMe ? "You" : at(by)) replied."
     }
@@ -227,6 +251,21 @@ enum CirclesWording {
         guard others > 0 else { return first }
         let entries = others == 1 ? "entry" : "entries"
         return "\(first) You also stop reading \(countWord(others)) other \(entries) \(who) shared with you the same way as this one."
+    }
+
+    /// The same from the preview's answer. A thread Loore opened for two: the
+    /// other one gets no note, and with the last reader what Loore wrote goes.
+    static func leaveThreadBody(_ plan: CircleLeavePlan) -> String {
+        guard plan.byLoore else { return leaveThreadBody(author: plan.author, closes: plan.closes) }
+        let first = "You will no longer read this thread or write in it."
+        if plan.last { return "\(first) Nobody else reads it, so what Loore wrote in it is deleted." }
+        let named = at(plan.other ?? "")
+        return "\(first) \(named.isEmpty ? "The other person" : named) gets no note, and sees that only they read it now."
+    }
+
+    static func leaveThreadNote(_ plan: CircleLeavePlan) -> String {
+        plan.byLoore ? "Your replies stay, with your name. If one should not stay, delete it before you leave."
+            : leaveNote(author: plan.author)
     }
 
     /// The small print of both leave dialogs.

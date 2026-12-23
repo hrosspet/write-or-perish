@@ -212,22 +212,25 @@ struct SharedWithYouView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 0) {
                 AdaptiveStack(spacing: 12, alignment: .firstTextBaseline) {
-                    Text(CirclesWording.at(person.username))
+                    Text(person.heading)
                         .font(LooreFont.sans(15, .regular))
                         .foregroundStyle(LooreColor.accent)
+                        .frame(minHeight: 44)
                         .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
-                    Button {
-                        hiding = person.username
-                    } label: {
-                        Text("Stop showing \(CirclesWording.possessive(person.username)) entries")
-                            .font(LooreFont.sans(13, .light))
-                            .foregroundStyle(LooreColor.textSecondary)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                    if person.canStopShowing {
+                        Button {
+                            hiding = person.username
+                        } label: {
+                            Text("Stop showing \(CirclesWording.possessive(person.username)) entries")
+                                .font(LooreFont.sans(13, .light))
+                                .foregroundStyle(LooreColor.textSecondary)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("shared.hide.\(person.username)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("shared.hide.\(person.username)")
                 }
                 HairlineDivider()
             }

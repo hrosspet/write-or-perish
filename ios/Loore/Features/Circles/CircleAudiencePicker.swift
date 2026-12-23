@@ -36,6 +36,9 @@ final class CircleAudienceState {
     var sharePath = false
     /// The path above the entry is shared now (edit).
     private(set) var pathWasShared = false
+    /// "Loore reads only this thread": the tick now, and as it was saved (edit).
+    var readsOnlyThread = false
+    private(set) var savedReadsOnlyThread = false
     /// The entry being edited: a circle it is already shared with keeps the
     /// time of that share, so a person added since with "Only new entries"
     /// does not read it and is not named. nil for a new entry.
@@ -69,13 +72,15 @@ final class CircleAudienceState {
     }
 
     var key: String { Self.key(circleIds: circleIds, names: names) }
-    var changed: Bool { savedKey != key }
+    var changed: Bool { savedKey != key || savedReadsOnlyThread != readsOnlyThread }
     var nothingChosen: Bool { circleIds.isEmpty && committed.isEmpty }
 
     /// The JSON fields that go with `privacy_level: "circles"`. `share_path`
     /// goes with them as true when the toggle is on, as false only when the
     /// path was shared and the toggle was turned off (that takes the path
     /// back to only the author), and not at all otherwise.
+    /// `circle_reads_only_thread` goes with them while the tick is on or was
+    /// saved on.
     var fields: [String: JSONValue] {
         var fields: [String: JSONValue] = ["circle_ids": .array(circleIds.map(JSONValue.int)),
                                            "circle_usernames": .array(names.map(JSONValue.string))]
@@ -90,6 +95,9 @@ final class CircleAudienceState {
             } else if pathWasShared {
                 fields["share_path"] = .bool(false)
             }
+        }
+        if readsOnlyThread || savedReadsOnlyThread {
+            fields["circle_reads_only_thread"] = .bool(readsOnlyThread)
         }
         return fields
     }
@@ -141,8 +149,10 @@ final class CircleAudienceState {
     }
 
     /// The entry's saved audience (edit).
-    func seed(circleIds: [Int], usernames: [String]) {
+    func seed(circleIds: [Int], usernames: [String], readsOnlyThread: Bool = false) {
         self.circleIds = circleIds
+        self.readsOnlyThread = readsOnlyThread
+        savedReadsOnlyThread = readsOnlyThread
         startedNames = usernames
         namesText = usernames.map { "@\($0)" }.joined(separator: ", ")
         committed = names
@@ -339,34 +349,11 @@ struct CircleAudiencePicker: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("circles.sentence")
             if state.offersSharePath {
-                VStack(alignment: .leading, spacing: 4) {
-                    Button {
-                        state.sharePath.toggle()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: state.sharePath ? "checkmark.square" : "square")
-                                .font(.system(size: 20, weight: .light))
-                                .foregroundStyle(state.sharePath ? LooreColor.accent : LooreColor.textSecondary)
-                                .accessibilityHidden(true)
-                            Text(CirclesWording.sharePathLabel)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .font(LooreFont.sans(14, .light))
-                        .foregroundStyle(LooreColor.textPrimary)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(disabled)
-                    .accessibilityAddTraits(.isToggle)
-                    .accessibilityValue(state.sharePath ? "On" : "Off")
-                    .accessibilityIdentifier("circles.sharePath")
-                    Text(CirclesWording.sharePathNote)
-                        .font(LooreFont.sans(12.8, .light))
-                        .foregroundStyle(LooreColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                tick($state.sharePath, label: CirclesWording.sharePathLabel, note: CirclesWording.sharePathNote,
+                     identifier: "circles.sharePath")
             }
+            tick($state.readsOnlyThread, label: CirclesWording.threadOnlyLabel, note: CirclesWording.threadOnlyNote,
+                 identifier: "circles.threadOnly")
             if state.showsRecordingNote {
                 Text(CirclesWording.recordingNote)
                     .font(LooreFont.sans(12.8, .light))
@@ -394,6 +381,37 @@ struct CircleAudiencePicker: View {
                         }
                     }
             }
+        }
+    }
+
+    /// A box to tick, with what it means under it.
+    private func tick(_ isOn: Binding<Bool>, label: String, note: String, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                isOn.wrappedValue.toggle()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: isOn.wrappedValue ? "checkmark.square" : "square")
+                        .font(.system(size: 20, weight: .light))
+                        .foregroundStyle(isOn.wrappedValue ? LooreColor.accent : LooreColor.textSecondary)
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .multilineTextAlignment(.leading)
+                }
+                .font(LooreFont.sans(14, .light))
+                .foregroundStyle(LooreColor.textPrimary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
+            .accessibilityIdentifier(identifier)
+            Text(note)
+                .font(LooreFont.sans(12.8, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

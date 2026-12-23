@@ -94,6 +94,14 @@ test('the tick is off, says what it does, and is sent when set', async () => {
   });
 });
 
+// The tick is the thread's: it asks nothing about the replies.
+test('setting it on an entry with replies does not ask about them', async () => {
+  const ref = renderEdit({ hasChildren: true });
+  fireEvent.click(await tick());
+  expect(await save(ref)).toMatchObject({ circle_reads_only_thread: true });
+  expect(screen.queryByText('Apply to replies too?')).toBeNull();
+});
+
 test('the saved tick is shown, and taking it away is sent', async () => {
   answer.audience.reads_only_thread = true;
   const ref = renderEdit();
