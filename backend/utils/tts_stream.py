@@ -42,18 +42,30 @@ class NodeDeleted(Exception):
     Expected (the user deleted it), so it is logged as a warning."""
 
 
+class SpeechNoLongerAllowed(Exception):
+    """AI usage was set to None while the reply was spoken: no further
+    part is sent."""
+
+
 class OpenAITTSAudio:
     """The real audio side: the speech engine TTS_ENGINE names
     (tasks/tts.open_speech_engine, #848) to MP3, pydub for durations and
     the joined file. ``synthesize`` also records what the part cost, as
     it is made (#526): the engine does, for every reading it paid for.
-    Swapped for a fake in tests."""
+    Swapped for a fake in tests.
+
+    ``before_request`` is for an engine that looks again right before it
+    sends a text once more (tasks/tts.ElevenLabsSpeechEngine)."""
+
+    before_request = None
 
     def __init__(self, api_key, user_id=None):
         from backend.tasks.tts import open_speech_engine
         self._engine = open_speech_engine(api_key, user_id)
 
     def synthesize(self, text, path, section_end, mark=None):
+        if hasattr(self._engine, "before_request"):
+            self._engine.before_request = self.before_request
         return self._engine.synthesize(text, path, section_end=section_end,
                                        mark=mark)
 
@@ -300,6 +312,9 @@ class VoiceTTSStream:
                 if isinstance(e, NodeDeleted):
                     logger.warning("Voice TTS stopped for node %s: deleted "
                                    "mid-generation", speech.node_id)
+                elif isinstance(e, SpeechNoLongerAllowed):
+                    logger.info("Voice TTS stopped for node %s: AI usage "
+                                "set to none", speech.node_id)
                 else:
                     logger.exception("Voice TTS failed for node %s",
                                      speech.node_id)
@@ -310,6 +325,23 @@ class VoiceTTSStream:
                         self._nodes.remove(speech)
                 self._mark_failed(speech.node_id)
 
+    def _check_may_speak(self, node_id):
+        """Before every part: what is decided while the reply is being
+        spoken (the node deleted, AI usage set to None) counts from the
+        next part on."""
+        from backend.models import User
+        from backend.utils.privacy import speech_allowed
+        node = db.session.get(Node, node_id)
+        if node is None or node.deleted_at is not None:
+            raise NodeDeleted()
+        if not speech_allowed(node, db.session.get(User, self._user_id)):
+            raise SpeechNoLongerAllowed()
+
+    def _look_again(self, node_id):
+        """The same right before a request of an engine that asks."""
+        db.session.commit()     # the rows are read again
+        self._check_may_speak(node_id)
+
     def _speak(self, speech, index, chunk):
         from backend.tasks.tts import tts_chunk_digest
         # #371: the first chunk of each node is timed (the first node's is
@@ -319,9 +351,7 @@ class VoiceTTSStream:
             voice_timing.mark(speech.node_id, "chunk_cut",
                               **(speech.first_cut_stats or {}))
             mark = functools.partial(voice_timing.mark, speech.node_id)
-        node = db.session.get(Node, speech.node_id)
-        if node is None or node.deleted_at is not None:
-            raise NodeDeleted()
+        self._check_may_speak(speech.node_id)
         row = TTSChunk(node_id=speech.node_id, chunk_index=index,
                        section_index=chunk.section_index,
                        section_title=(chunk.section_title or None)
@@ -338,6 +368,8 @@ class VoiceTTSStream:
         target_dir = self._audio_root / speech.dir_rel
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / f"tts_chunk_{index}.mp3"
+        self._audio.before_request = functools.partial(
+            self._look_again, speech.node_id)
         # The chunk is billed as it is made, whatever then happens to the
         # node or the turn (deleted, failed, a crashed worker): the
         # engine commits each cost row before it returns, so nothing

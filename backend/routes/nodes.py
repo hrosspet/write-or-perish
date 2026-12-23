@@ -44,7 +44,7 @@ from backend.utils.share_guidance import (
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, render_external_guidance,
 )
-from backend.utils.api_keys import get_openai_chat_key
+from backend.utils.api_keys import get_openai_chat_key, get_speech_key
 from backend.utils.spend import require_spend_headroom
 from backend.utils.webm_utils import get_webm_duration
 from backend.utils.encryption import encrypt_file, decrypt_file_to_temp
@@ -2594,8 +2594,8 @@ def generate_tts(node_id):
         return jsonify({"error": speech_refused_message(
             node, current_user)}), 403
 
-    # Check if OpenAI API key is configured
-    api_key = get_openai_chat_key(current_app.config)
+    # Check that the speech engine's API key is configured
+    api_key = get_speech_key(current_app.config)
     if not api_key:
         return jsonify({"error": "TTS not configured (missing API key)"}), 500
 

@@ -941,7 +941,7 @@ def test_reference_tts_routes_queue_report_and_clear(app, client, monkeypatch):
     from backend.celery_app import celery as celery_app
     monkeypatch.setattr(tts_mod.generate_tts_audio_for_item, "delay",
                         lambda *a, **kw: (calls.append((a, kw)) or MagicMock(id="task-1")))
-    monkeypatch.setattr(ext_mod, "get_openai_chat_key", lambda cfg: "k")
+    monkeypatch.setattr(ext_mod, "get_speech_key", lambda cfg: "k")
     res = client.post(f"/api/external/items/{item_id}/tts")
     assert res.status_code == 202, res.get_json()
     assert calls and calls[0][0][0] == item_id and calls[0][1]["requesting_user_id"] == uid

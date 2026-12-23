@@ -64,6 +64,10 @@ TASK_QUEUES = {
     "backend.tasks.tts.generate_tts_audio_for_profile": _I,
     "backend.tasks.tts.generate_tts_audio_for_item": _I,
 
+    # What a speech job could not delete from ElevenLabs' history (A.237):
+    # a few short requests, again later while they fail.
+    "backend.tasks.speech_history.delete_speech_history": _B,
+
     # Per-user spend cap, checked after each logged call: one short query,
     # and a late check lets spending run past the cap.
     "backend.tasks.spend_monitor.enforce_user_cap": _I,

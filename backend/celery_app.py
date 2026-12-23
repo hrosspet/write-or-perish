@@ -330,6 +330,7 @@ celery_signals.worker_process_init.connect(
 from backend.tasks import transcription  # noqa: F401
 from backend.tasks import llm_completion  # noqa: F401
 from backend.tasks import tts  # noqa: F401
+from backend.tasks import speech_history  # noqa: F401
 from backend.tasks import exports  # noqa: F401
 from backend.tasks import streaming_transcription  # noqa: F401
 from backend.tasks import voice_todo_merge  # noqa: F401

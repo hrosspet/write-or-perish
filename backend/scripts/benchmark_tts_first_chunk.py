@@ -14,7 +14,7 @@ container, or the server).
 
 Usage:
     python backend/scripts/benchmark_tts_first_chunk.py
-        [--engine speech|realtime] [--runs N] [--first-chunk]
+        [--engine speech|realtime|elevenlabs] [--runs N] [--first-chunk]
 
     --engine       measure this engine instead of the configured one
     --runs N       runs per text (default 2)
@@ -31,7 +31,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from backend.app import create_app  # noqa: E402
-from backend.utils.api_keys import get_openai_chat_key  # noqa: E402
+from backend.utils.api_keys import get_speech_key  # noqa: E402
 
 
 # Sample text ~4000 chars (representative of a real chunk)
@@ -122,9 +122,9 @@ def benchmark(engine_name=None, runs=2, first_chunk=False):
         app.config["TTS_ENGINE"] = engine_name
 
     with app.app_context():
-        api_key = get_openai_chat_key(app.config)
+        api_key = get_speech_key(app.config)
         if not api_key:
-            print("ERROR: No OpenAI API key configured")
+            print("ERROR: No API key configured for this engine")
             sys.exit(1)
 
         from backend.tasks.tts import open_speech_engine
@@ -185,7 +185,8 @@ def benchmark(engine_name=None, runs=2, first_chunk=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--engine", choices=("speech", "realtime"))
+    parser.add_argument("--engine",
+                        choices=("speech", "realtime", "elevenlabs"))
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--first-chunk", action="store_true")
     args = parser.parse_args()

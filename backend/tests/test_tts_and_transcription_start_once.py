@@ -107,7 +107,7 @@ def test_two_node_speech_requests_at_once_queue_one_task(
         if state["n"] == 1:
             state["second"] = _call(app, data.alice, "POST", url)
         return "sk-test"
-    monkeypatch.setattr(nodes_mod, "get_openai_chat_key", key)
+    monkeypatch.setattr(nodes_mod, "get_speech_key", key)
     data.alice.voice_mode_enabled = True
     _db.session.commit()
 

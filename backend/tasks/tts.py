@@ -27,7 +27,7 @@ from backend.celery_app import celery, flask_app
 from backend.models import Node, UserProfile, ExternalItem, TTSChunk, APICostLog
 from backend.extensions import db
 from backend.utils.audio_processing import section_aware_chunk_text
-from backend.utils.api_keys import get_openai_chat_key
+from backend.utils.api_keys import get_speech_key
 from backend.utils.encryption import decrypt_file, encrypt_file
 from backend.utils.cost import calculate_audio_cost_microdollars
 from backend.utils.spoken_links import speak_links
@@ -132,8 +132,8 @@ def _node_spoken_text(content, tool_calls_meta=None):
 CHAPTER_END_SILENCE_MS = 900
 
 # The Speech API engine's model and voice (TTS_ENGINE "speech", the
-# default until production is switched; #848). The realtime engine's are
-# settings: TTS_REALTIME_MODEL, TTS_REALTIME_VOICE.
+# default until production is switched; #848). The other engines' are
+# settings: TTS_REALTIME_MODEL and _VOICE, TTS_ELEVENLABS_MODEL and _VOICE.
 TTS_MODEL = "gpt-4o-mini-tts"
 TTS_VOICE = "alloy"
 
@@ -342,9 +342,13 @@ def log_tts_cost(user_id, seconds, request_type="tts"):
 def speech_settings(config=None):
     """(engine, model, voice) of the speech made now (TTS_ENGINE, #848)."""
     config = current_app.config if config is None else config
-    if (config.get("TTS_ENGINE") or "speech") == "realtime":
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine == "realtime":
         return ("realtime", config.get("TTS_REALTIME_MODEL"),
                 config.get("TTS_REALTIME_VOICE"))
+    if engine == "elevenlabs":
+        return ("elevenlabs", config.get("TTS_ELEVENLABS_MODEL"),
+                config.get("TTS_ELEVENLABS_VOICE"))
     return "speech", TTS_MODEL, TTS_VOICE
 
 
@@ -374,11 +378,12 @@ def tts_chunk_digest(text, section_end):
     return hmac.new(secret, msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-# ── The two speech engines (#848) ──────────────────────────────────────
+# ── The speech engines (#848, A.237) ───────────────────────────────────
 # Each makes one part's MP3 at a time and records what it cost: the
 # Speech API's by the minute of audio (log_tts_cost), the realtime
-# engine's from the tokens each reading reported, every reading counted,
-# also the ones made again after a check. Callers open one engine per
+# engine's from the tokens each reading reported, ElevenLabs' by the
+# characters sent; every reading counted, also the ones made again after
+# a check. Callers open one engine per
 # job (open_speech_engine), call synthesize() for each part and close()
 # at the end.
 
@@ -565,11 +570,132 @@ class RealtimeSpeechEngine:
         self.speaker.close()
 
 
+class ElevenLabsSpeechEngine:
+    """Speech by ElevenLabs (TTS_ELEVENLABS_MODEL, TTS_ELEVENLABS_VOICE,
+    A.237): one HTTPS connection per job, each part received as raw sound,
+    checked and finished (utils/elevenlabs_speech.Speaker) and written as
+    the same MP3 the Speech API sends. A part that fails raises
+    TTSCallFailed, as with the other engines.
+
+    The key is the setting's own (ELEVENLABS_API_KEY). Every request that
+    was answered with sound is recorded as paid, by its characters; one
+    that was thrown away or given up carries request_ref
+    "speech:rejected". With no *cost_user_id* the costs are only kept in
+    ``costs`` (the benchmark script)."""
+
+    name = "elevenlabs"
+
+    def __init__(self, cost_user_id=None, request_type="tts", config=None,
+                 **speaker_options):
+        from backend.utils.elevenlabs_speech import Speaker, Timeouts
+        config = current_app.config if config is None else config
+        self.model = config.get("TTS_ELEVENLABS_MODEL")
+        self.voice = config.get("TTS_ELEVENLABS_VOICE")
+        self._user_id = cost_user_id
+        self._request_type = request_type
+        self._forget = bool(config.get("TTS_ELEVENLABS_DELETE_HISTORY", True))
+        self.costs = []
+        self.speaker = Speaker(
+            config.get("ELEVENLABS_API_KEY"), self.model, self.voice,
+            keep_nothing=bool(config.get("TTS_ELEVENLABS_NO_LOGGING", True)),
+            attempts=TTS_SLOW_RETRIES + 1,
+            timeouts=Timeouts(idle=TTS_SLOW_CHECK_SECS,
+                              slow_check=TTS_SLOW_CHECK_SECS,
+                              slow_min_realtime=TTS_SLOW_MIN_REALTIME,
+                              cutoff=TTS_CUTOFF_SECS),
+            on_request=self._record,
+            on_item=self._note_item if self._forget else None,
+            **speaker_options)
+
+    def synthesize(self, text, path, section_end=False, mark=None):
+        from backend.utils.elevenlabs_speech import (
+            SAMPLE_RATE, ElevenLabsSpeechFailed, Mp3Writer)
+        writer = Mp3Writer(path)
+        try:
+            reading = self.speaker.speak(spoken_text(text), mark=mark)
+        except ElevenLabsSpeechFailed as e:
+            writer.abort()
+            raise TTSCallFailed(str(e)) from e
+        except BaseException:
+            writer.abort()
+            raise
+        segment = AudioSegment(data=reading.pcm, sample_width=2,
+                               frame_rate=SAMPLE_RATE, channels=1)
+        if section_end:
+            segment = segment + AudioSegment.silent(
+                duration=CHAPTER_END_SILENCE_MS, frame_rate=SAMPLE_RATE)
+        writer.write(segment.raw_data)
+        logger.info("ElevenLabs speech %s: %s chars, %.1f s of audio, first "
+                    "audio %.2f s, whole %.2f s", reading.request_id,
+                    len(text), reading.seconds, reading.first_audio_s or 0.0,
+                    reading.total_s or 0.0)
+        return segment
+
+    @staticmethod
+    def _note_item(item):
+        from backend.tasks.speech_history import note_item
+        note_item(item)
+
+    def _record(self, reading, accepted):
+        from backend.utils.cost import (
+            calculate_elevenlabs_speech_cost_microdollars)
+        cost = calculate_elevenlabs_speech_cost_microdollars(
+            self.model, reading.chars, reading.credits)
+        self.costs.append(("reading", cost, accepted, False))
+        if self._user_id is None:
+            return
+        db.session.add(APICostLog(
+            user_id=self._user_id, model_id=self.model,
+            request_type=self._request_type,
+            request_ref=None if accepted else "speech:rejected",
+            audio_duration_seconds=reading.seconds, cost_microdollars=cost))
+        db.session.commit()
+
+    @property
+    def stop(self):
+        """A live call: asked while a part is received; True gives it
+        up."""
+        return self.speaker.stop
+
+    @stop.setter
+    def stop(self, stopped):
+        self.speaker.stop = stopped
+
+    @property
+    def before_request(self):
+        """Called right before every request, also before one that is sent
+        again after a wait or a broken answer; raises when the text may
+        not be sent any more."""
+        return self.speaker.before_request
+
+    @before_request.setter
+    def before_request(self, check):
+        self.speaker.before_request = check
+
+    def open(self):
+        """Connect ahead (a live call)."""
+        self.speaker.open()
+
+    def close(self):
+        from backend.tasks.speech_history import forget_now_or_later
+        try:
+            if self._forget:
+                forget_now_or_later(self.speaker.forget)
+        finally:
+            self.speaker.close()
+
+
 def open_speech_engine(api_key, cost_user_id=None, request_type="tts",
                        config=None):
-    """The engine TTS_ENGINE names, for one job. Close it at the end."""
+    """The engine TTS_ENGINE names, for one job. Close it at the end.
+    *api_key*: OpenAI's, for its two engines; ElevenLabs' comes from its
+    own setting."""
     config = current_app.config if config is None else config
-    if (config.get("TTS_ENGINE") or "speech") == "realtime":
+    engine = config.get("TTS_ENGINE") or "speech"
+    if engine == "elevenlabs":
+        return ElevenLabsSpeechEngine(cost_user_id, request_type,
+                                      config=config)
+    if engine == "realtime":
         return RealtimeSpeechEngine(api_key, cost_user_id, request_type,
                                     config=config)
     return SpeechAPIEngine(api_key, cost_user_id, request_type)
@@ -737,6 +863,28 @@ def _speech_allowed_now(entity, requesting_user_id):
     return speech_allowed(entity, requester)
 
 
+class SpeechNoLongerAllowed(Exception):
+    """While a text was being read aloud, its owner deleted it or set
+    AI usage to None: no further part is sent."""
+
+
+def _check_still_allowed(entity, requesting_user_id):
+    """Before every request of a job: a long text takes minutes, and what
+    its owner decided meanwhile counts from the next part on. Reads the
+    rows again (the caller has just committed). Raises
+    SpeechNoLongerAllowed; a row that is gone counts as not allowed."""
+    from sqlalchemy.orm.exc import ObjectDeletedError
+    try:
+        allowed = (
+            getattr(entity, "deleted_at", None) is None
+            and not _hidden_for_deletion(entity.__tablename__, entity.id)
+            and _speech_allowed_now(entity, requesting_user_id))
+    except ObjectDeletedError:
+        allowed = False
+    if not allowed:
+        raise SpeechNoLongerAllowed()
+
+
 def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
                     chunk_fk_attr, label, audio_storage_root,
                     requesting_user_id):
@@ -817,6 +965,10 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             logger.info(f"TTS generation successful for {label} {entity_id}")
             return {'status': 'completed', 'tts_url': url}
 
+        except SpeechNoLongerAllowed:
+            _end_refused(entity_cls, entity_id, f"{label} {entity_id}")
+            return {'status': 'refused'}
+
         except Exception as e:
             logger.error(
                 f"TTS generation error for {label} {entity_id}: {e}",
@@ -824,6 +976,18 @@ def _run_entity_tts(task, entity_cls, entity_id, text_of, subdir,
             entity.tts_task_status = 'failed'
             db.session.commit()
             raise
+
+
+def _end_refused(entity_cls, entity_id, entity_label):
+    """A job stopped by _check_still_allowed ends as one refused at its
+    start. The row may be gone."""
+    logger.info("%s: deleted or AI usage set to none while it was read "
+                "aloud; stopped", entity_label)
+    db.session.rollback()
+    entity = db.session.get(entity_cls, entity_id)
+    if entity is not None:
+        entity.tts_task_status = 'failed'
+        db.session.commit()
 
 
 def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
@@ -854,12 +1018,13 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     """
     AUDIO_ROOT = Path(audio_storage_root)
 
-    # Get OpenAI API key
-    api_key = get_openai_chat_key(flask_app.config)
+    # The key of the engine TTS_ENGINE names
+    api_key = get_speech_key(flask_app.config)
     if not api_key:
         raise ValueError(
-            "OpenAI API key not configured "
-            "(set OPENAI_API_KEY_CHAT or OPENAI_API_KEY)"
+            "The speech engine's API key is not configured "
+            "(OPENAI_API_KEY_CHAT or OPENAI_API_KEY; with "
+            "TTS_ENGINE=elevenlabs, ELEVENLABS_API_KEY)"
         )
 
     task.update_state(
@@ -919,6 +1084,12 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
     # what each cost as it is made (#526).
     engine = (None if single and keep else
               open_speech_engine(api_key, cost_user_id, cost_type))
+
+    def look_again():
+        db.session.commit()     # the rows are read again
+        _check_still_allowed(entity, requesting_user_id)
+    if hasattr(engine, "before_request"):
+        engine.before_request = look_again
     try:
         if single and keep:
             logger.info(f"TTS audio for {entity_label} was already made")
@@ -932,6 +1103,7 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
             entity.tts_task_progress = 40
             db.session.commit()
 
+            _check_still_allowed(entity, requesting_user_id)
             segment = engine.synthesize(chunks[0], final_path)
             chunk_duration = len(segment) / 1000.0
             encrypt_file(str(final_path))
@@ -975,6 +1147,7 @@ def _generate_tts_chunks(task, entity, text, target_dir, audio_storage_root,
 
                 path = part_path(i)
 
+                _check_still_allowed(entity, requesting_user_id)
                 segment = engine.synthesize(
                     chunk, path, section_end=i in section_end_indices)
                 chunk_duration = len(segment) / 1000.0
@@ -1122,6 +1295,10 @@ def generate_tts_audio(self, node_id: int, audio_storage_root: str,
                 'status': 'completed',
                 'tts_url': url
             }
+
+        except SpeechNoLongerAllowed:
+            _end_refused(Node, node_id, f"node {node_id}")
+            return {'node_id': node_id, 'status': 'refused'}
 
         except Exception as e:
             logger.error(
