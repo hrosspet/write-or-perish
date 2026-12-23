@@ -410,13 +410,15 @@ def audience_for_viewer(node, viewer_id):
         # "Loore reads only this thread": shown to everybody in it.
         "reads_only_thread": reads_only_thread(entry),
     }
-    from backend.utils.thread_of_two import is_opening, others_of
+    from backend.utils.thread_of_two import is_opening, others_of, tells
     if is_opening(entry):
         # Nobody's entry: Loore opened the thread for the viewer and
-        # ``other`` (None once that account is deleted).
+        # ``other`` (None once that account is deleted). ``tells``: Home
+        # has a line for the viewer when the other writes.
         other = others_of([entry.id], viewer_id).get(entry.id)
         data.update(author=None, by_loore=True,
-                    other=other.username if other else None)
+                    other=other.username if other else None,
+                    tells=tells(entry.id, viewer_id))
     if is_author and entry.id == node.id:
         data["circle_ids"] = [cid for (cid,) in db.session.query(
             NodeCircle.circle_id).filter_by(node_id=entry.id)

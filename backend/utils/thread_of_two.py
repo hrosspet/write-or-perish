@@ -19,10 +19,15 @@ is (utils/circles, utils/privacy), with these differences:
   the rest of its data. It holds what Loore wrote about that person, and
   their name. The other person's own replies stay theirs.
 
+Home tells each of the two, in one line, when the other has written there
+(``line_on_home``), until they open the thread; for an ordinary shared entry
+nobody is told of replies.
+
 The table ThreadOfTwo names the two for as long as the entry exists; the
 readers' rows alone would forget a person who left before deleting their
 account.
 """
+import json
 import logging
 from datetime import datetime
 
@@ -105,6 +110,94 @@ def closed_by_deletion(node_ids):
         User, db.or_(User.id == ThreadOfTwo.first_user_id,
                      User.id == ThreadOfTwo.second_user_id)).filter(
         ThreadOfTwo.node_id.in_(node_ids), User.deleted_at.isnot(None))}
+
+
+# ── The line on Home ────────────────────────────────────────────────────
+
+def _reads_as(entry_id, user_id):
+    """The reader's row of *user_id* in the thread of two *entry_id*, or
+    None: not one of the two, left, or no thread of two."""
+    if user_id not in both_ids(entry_id):
+        return None
+    return NodeReader.query.filter_by(
+        node_id=entry_id, user_id=user_id).first()
+
+
+def _written_by_the_other(entry_ids, user_id):
+    """[(id, entry id, whose)] of what the other person has in these
+    threads now, newest first: their entries, and answers of Loore's they
+    shared."""
+    from backend.utils.circles import CIRCLES
+    owner = db.func.coalesce(Node.human_owner_id, Node.user_id)
+    return db.session.query(Node.id, Node.audience_root_id, owner).filter(
+        Node.audience_root_id.in_(entry_ids), Node.id.notin_(entry_ids),
+        Node.privacy_level == CIRCLES, Node.deleted_at.is_(None),
+        owner != user_id).order_by(Node.id.desc()).all()
+
+
+def _seen(row):
+    return set(json.loads(row.seen_ids or "[]"))
+
+
+def line_on_home(user_id):
+    """What Home says to *user_id* about their threads of two: the newest
+    entry of another person they have not had on the screen, as
+    {"entry_id", "node_id", "username"}, or None. One line, however many
+    entries and threads there are; no count. Nothing for a thread whose
+    line they turned off, that is closed to them, or with a person they
+    hid."""
+    from backend.utils.circles import muted_ids
+    from backend.utils.privacy import can_user_access_node
+    rows = {r.node_id: r for r in NodeReader.query.join(
+        ThreadOfTwo, ThreadOfTwo.node_id == NodeReader.node_id).filter(
+        NodeReader.user_id == user_id) if not r.no_line}
+    if not rows:
+        return None
+    seen = {nid: _seen(r) for nid, r in rows.items()}
+    hidden = muted_ids(user_id)
+    for node_id, entry_id, writer_id in _written_by_the_other(
+            list(rows), user_id):
+        if node_id in seen[entry_id] or writer_id in hidden:
+            continue
+        writer = db.session.get(User, writer_id)
+        if writer is not None and can_user_access_node(
+                db.session.get(Node, node_id), user_id):
+            return {"entry_id": entry_id, "node_id": node_id,
+                    "username": writer.username}
+    return None
+
+
+def mark_opened(node, user_id):
+    """*user_id* has a page of the thread *node* is in on the screen: what
+    the other wrote there until now is no news on Home any more. Commits
+    when something changed; a no-op for every other node."""
+    if node.audience_root_id is None:
+        return
+    row = _reads_as(node.audience_root_id, user_id)
+    if row is None:
+        return
+    there = {i for i, _, _ in _written_by_the_other(
+        [row.node_id], user_id)}
+    if there - _seen(row):
+        row.seen_ids = json.dumps(sorted(there | _seen(row)))
+        db.session.commit()
+
+
+def tells(entry_id, user_id):
+    """Whether Home tells *user_id* when the other writes there; None for
+    who is not a reader of a thread of two."""
+    row = _reads_as(entry_id, user_id)
+    return None if row is None else not row.no_line
+
+
+def set_tells(entry_id, user_id, on):
+    """The switch in the thread's banner. False when it isn't theirs to
+    set. The caller commits."""
+    row = _reads_as(entry_id, user_id)
+    if row is None:
+        return False
+    row.no_line = not on
+    return True
 
 
 def _open_between(a_id, b_id):

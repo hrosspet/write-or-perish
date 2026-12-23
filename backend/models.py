@@ -1614,6 +1614,12 @@ class NodeReader(db.Model):
                         nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
+    # Only in a thread of two (utils/thread_of_two): the other person's
+    # entries this one has had on the screen (ids, a JSON list), and True
+    # when Home shows this one no line about new ones. Neither is ever
+    # shown to the other person.
+    seen_ids = db.Column(db.Text, nullable=True)
+    no_line = db.Column(db.Boolean, nullable=True)
     __table_args__ = (
         db.UniqueConstraint("node_id", "user_id",
                             name="uq_node_reader_node_user"),
