@@ -28,11 +28,28 @@ The medians: 2.8 s to the first part, of it the model 1.4 s to its first words, 
 
 In a real room (23 December, a MacBook's own loudspeaker and microphone, Chrome): Loore's voice did not come back through the microphone at the volumes 8, 19, 35 and 50 of 100, neither as words nor as a sound that made it quieter. A call needs no headphones there. Not measured yet: speaking over Loore through the air, a quiet voice, a voice from across the room, phones, and other browsers. A voice on television is taken for the person's.
 
+### What the microphone takes for a voice
+
+Three rules on the same sounds, 23 December 2026: two recordings of a desk where somebody worked (173 s, sounds nobody spoke), and ten short words said by twelve synthetic voices ("Shh." left out: 8 of the 12 have no sound in it that any of the rules knows).
+
+| | the same strict rule for all | the same lenient rule for all | sent leniently, held strictly (built) |
+|---|---|---|---|
+| short words not found, Loore silent / speaking (of 108) | 9 / 9 | 2 / 2 | 1 / 0 |
+| of these "Stop." (of 12) | 3 / 3 | 1 / 1 | 1 / 0 |
+| three whispers, seconds not sent (of 11.6) | 5.4 | 0.8 | 0 |
+| a very deep voice, seconds not sent (of 5.8) | 1.5 | 0 | 0 |
+| sounds of the desk sent, Loore silent / speaking | 4 / 2 | 11 / 9 | 6 / 9 |
+| of these that made Loore quieter | 2 | 9 | 2 |
+| words the transcription had made of them, Loore silent | "It's" | "It's", "Yes, I see" | "It's" |
+| the same, Loore speaking | none | "Okay" (goes on) | "Okay" (goes on) |
+
+The words are those the transcription wrote on the day of the recording, when every one of these sounds was sent. A word that is made of a knock while Loore is silent becomes an entry, and Loore answers it. It would still have happened once in these 173 s; "Mute" is there for work at the desk.
+
 ## The rules of the conversation
 
 1. **A pause is a question, not the end.** At a pause of 0.6 s, or 0.35 s when the words so far end a sentence, Loore sends what was said and starts a reply. As long as its voice has not begun, the person can go on: the reply is dropped, the new words join the same entry, and the whole is sent again at the next pause. So a person has about 3 s to think without being cut off, and nobody waits longer for it.
-2. **The model decides whether they are finished.** If the words sound unfinished, it answers only `[listening]`. Nothing is said, the entry stays open. After 8 s of silence the entry is sent once more with the note that they have been silent, and then it answers.
-3. **Speaking over Loore works.** The moment the person makes a sound while Loore speaks, Loore gets quieter. After 0.7 s of voice without a break it waits where it is, because words come only 0.9 to 1.4 s after a voice begins. Then what was said decides: a word stops it, and so does 1.6 s of voice without one. "Mhm", "yeah", "right", "ok" on their own do not, nor does a cough: Loore is loud again, or goes on from the last pause between two words. Waiting or stopping by voice alone works only after Loore has spoken for 2 s in the call without the microphone reacting to it, and no longer after three times when it was no speech.
+2. **The model decides whether they are finished.** If the words sound unfinished, it answers only `[listening]`. Nothing is said, the entry stays open. After 8 s of silence the entry is sent once more with the note that they have been silent, and then it answers. The page says "Thinking" only when the turn is over: when the model has begun to answer, when a closed sentence was followed by 1 s of silence, or after the 8 s. Until then it says "Listening", also while a reply is made in the background, and the person's next sound brings "Listening" back at once.
+3. **Speaking over Loore works.** The moment the person makes a sound with a tone while Loore speaks, Loore gets quieter. After 0.7 s of voice without a break it waits where it is, because words come only 0.9 to 1.4 s after a voice begins. Then what was said decides, and only a word ends the answer. "Mhm", "yeah", "that's right", "ok" on their own do not, nor does a cough or music (3 s without a word): Loore is loud again, or goes on from the last pause between two words. A sound that may be a word but is not surely a voice (a very short "Stop.", a whisper, but also a key or a knock) makes Loore neither quieter nor wait; it is written down, and a word in it stops Loore like any other. An "okay" that the transcription makes of a knock lets it go on. Waiting works only after Loore has spoken for 2 s in the call without the microphone reacting to it, and no longer after three times when it was no speech. "Yes" is an answer when at most 1.5 s were left of what Loore was saying, however long it waited since; earlier it only shows that the person listens.
 4. **Loore knows what was heard.** An interrupted reply is kept whole in the thread; the model is shown where the person began to speak and that they did not hear the rest.
 5. **Three dropped replies in one entry at most.** After that a pause of 2.5 s is needed. Dropped replies cost the person money.
 6. **Silence is fine.** Loore never asks "are you still there". After 3 minutes without a word the call ends by itself, quietly, and says so on the page.
@@ -86,7 +103,10 @@ What is left is an account whose page reports too little: accounts are approved 
 `/call` and `/call?node=<id>`. Entry: a quiet "Start a call" on the Voice page.
 
 - `frontend/src/call/engine.js`: the rules above as a pure state machine: events in (sound, silence, words, reply parts, played), commands out (send turn, drop, duck, stop, play). No browser objects, so every rule has a test.
-- `frontend/src/call/microphone.js` with a worklet in `public/`: echo cancellation, noise suppression and gain control on; voice activity from the energy against the room's own level (`voice.js`); a voice also needs a tone (5 of the last 12 frames of 20 ms repeat themselves at the pitch of a voice), so keys, knocks and steps are none, and a whisper is one after about a second while Loore is silent; 24 kHz mono 16-bit; sound is sent from 0.4 s before the voice began (a voice is known a while after it began, a whisper more than a second) until 0.5 s after it.
+- `frontend/src/call/microphone.js` with a worklet in `public/`: echo cancellation, noise suppression and gain control on; 24 kHz mono 16-bit. `voice.js` finds the voice from the energy against the room's own level, and from its tone: whether a frame of 20 ms repeats itself at the pitch of a voice (45 to 400 Hz).
+  - *While Loore is silent* a voice has a tone in 3 of the last 12 frames, not more than 15 dB below the loudest of them, because what rings after a knock fades and the tone of a voice is its loudest part. Without a tone it is one when 42 of the last 60 frames are loud: a whisper, but also fast typing close to the microphone.
+  - *Over Loore's voice* any 3 tones and any whisper are sent, because a word that is missed there can't stop it. Only 5 clear tones of 12 are surely a voice and make Loore quieter, or wait.
+  - Sound is sent from 0.4 s before the first sound of a voice until 0.5 s after its last one. A voice is known a while after it began, a whisper almost a second; so the last 4.4 s are kept, and a whisper's first words are sent too.
 - `frontend/src/call/transcriber.js`: WebSocket to OpenAI with the short-lived secret, protocols `realtime` and `openai-insecure-api-key.<secret>`, `?intent=transcription`; commits at a pause of 0.3 s; words by `item_id`; when the person goes on in the same entry, up to 4 s of the sound before the pause are sent again with the new sound as one item, whose text replaces both, so that a breath doesn't cut a sentence in two (the seconds sent again are counted; in the simulated calls it doubled the sound sent and brought sentences in pieces from 36 % down to 6 %); reconnects with a fresh secret.
 - `frontend/src/call/player.js`: plays the parts without a gap, volume down within 50 ms, waits and goes on, knows how many characters were heard.
 - `frontend/src/hooks/useCall.js`, `frontend/src/pages/CallPage.js`.
