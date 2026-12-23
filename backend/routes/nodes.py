@@ -1725,6 +1725,13 @@ def get_node(node_id):
     pending = pending_for_user(current_user.id, [n.id for n in render_set])
     if pending:
         node_data["pending_approvals"] = pending
+    # The viewer's replies here that changed an artifact: the page asks for
+    # the changed lines when one comes into view (LOORE_CHANGES_V1). From
+    # the names in the records; nothing is decrypted.
+    from backend.utils.loore_changes import nodes_with_changes
+    changed = nodes_with_changes(render_set, current_user.id)
+    if changed:
+        node_data["loore_changes"] = changed
     # A long entry is saved as a chain of parts, and its reply goes under
     # the last one: on an earlier part, the owner's page looks there for
     # a reply. The subtree is prefetched above, so this costs no query.

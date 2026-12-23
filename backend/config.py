@@ -736,6 +736,14 @@ class Config:
     SHARE_V1 = os.environ.get(
         "SHARE_V1", "true").lower() in ("1", "true", "yes")
 
+    # --- What Loore changed, under the reply that announces it (A.242,
+    # docs/PLAIN-SESSION.md) ---
+    # Default off. Off: a thread's page shows the changes in "Actions
+    # taken" only, and /api/loore-changes answers 404. On: the changed
+    # line stands under the reply, with "Take it out" and "Change".
+    LOORE_CHANGES_V1 = os.environ.get(
+        "LOORE_CHANGES_V1", "false").lower() in ("1", "true", "yes")
+
     # --- First letters (experiment, docs/experiments/FIRST-LETTERS.md) ---
     # Dark, default off. Off: every /api/invitation, /api/cohort and
     # /api/admin/cohorts route answers 404 and no rule of the experiment

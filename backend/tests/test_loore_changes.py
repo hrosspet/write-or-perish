@@ -1,0 +1,345 @@
+"""What Loore changed by itself, line by line, under the reply that
+announces it (A.242, LOORE_CHANGES_V1): the lines as they stand in the page
+now, and what the person does with one of them.
+
+The routes run on a small test app; the later turn that is told of it runs
+the real task body through test_artifact_write_replay's thread.
+"""
+import json
+from datetime import datetime
+
+import pytest
+from flask import Flask, g
+
+from backend.tests.test_retrieval_loop import (  # noqa: F401 (fixture)
+    app as task_app, _resp, _ScriptedProvider,
+)
+from backend.tests.test_artifact_write_replay import (
+    TWO_DOGS, V2_ANSWER, _thread, _turn,
+)
+from backend.extensions import db as _db
+from backend.models import Node, User, UserArtifact
+from backend.utils import loore_changes
+from backend.utils.loore_changes import _place_in, changes_between
+
+PAGE = "# Endorsed\n\n- Saying no more often\n\n# Noticed\n- Cooks for all"
+LINE = "  - 2026-12-28: Ola asked for the van again"
+WRITTEN = PAGE.replace("often\n", "often\n" + LINE + "\n")
+
+
+@pytest.fixture
+def app():
+    from flask_login import LoginManager
+    from backend.routes.loore_changes import loore_changes_bp
+    from backend.routes.nodes import nodes_bp
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI="sqlite:///:memory:", SECRET_KEY="test",
+        TESTING=True, LOORE_CHANGES_V1=True, DEFAULT_LLM_MODEL="gpt-5",
+        SUPPORTED_MODELS={"gpt-5": {"provider": "openai",
+                                    "api_model": "gpt-5"}})
+    _db.init_app(app)
+    LoginManager(app).user_loader(lambda i: _db.session.get(User, int(i)))
+    app.register_blueprint(loore_changes_bp, url_prefix="/api/loore-changes")
+    app.register_blueprint(nodes_bp, url_prefix="/api/nodes")
+    with app.app_context():
+        _db.create_all()
+        yield app
+        _db.session.remove()
+        _db.drop_all()
+
+
+def _client(app, user):
+    g.pop("_login_user", None)
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"], sess["_fresh"] = str(user.id), True
+    return client
+
+
+def _version(user, text, kind="intentions", by="gpt-5", **fields):
+    row = UserArtifact(user_id=user.id, kind=kind, title=kind.title(),
+                       generated_by=by, **fields)
+    row.set_content(text)
+    _db.session.add(row)
+    _db.session.flush()
+    return row
+
+
+def _write(version, previous, **fields):
+    return {"name": "update_artifact", "status": "success",
+            "kind": version.kind, "artifact_id": version.id,
+            "previous_artifact_id": previous.id if previous else None,
+            "created": previous is None, **fields}
+
+
+def _reply(ines, *writes, parent=None):
+    bot = User.query.filter_by(username="gpt-5").first()
+    reply = Node(user_id=bot.id, human_owner_id=ines.id, node_type="llm",
+                 llm_model="gpt-5", llm_task_status="completed",
+                 parent_id=parent.id if parent else None,
+                 privacy_level="private", ai_usage="chat")
+    reply.set_content("Adding a line to your intentions.")
+    reply.tool_calls_meta = json.dumps(list(writes))
+    _db.session.add(reply)
+    _db.session.commit()
+    return reply
+
+
+@pytest.fixture
+def ines(app):
+    ines = User(username="ines", default_ai_usage="chat")
+    _db.session.add_all([ines, User(username="gpt-5",
+                                    twitter_id="llm-gpt-5")])
+    _db.session.flush()
+    return ines
+
+
+@pytest.fixture
+def reply(ines):
+    v1 = _version(ines, PAGE, by="user")
+    return _reply(ines, _write(_version(ines, WRITTEN), v1))
+
+
+def _changes(app, user, reply):
+    res = _client(app, user).get(f"/api/loore-changes/{reply.id}")
+    assert res.status_code == 200, res.get_json()
+    return res.get_json()["changes"]
+
+
+def _act(app, user, reply, change, action, **body):
+    return _client(app, user).post(
+        f"/api/loore-changes/{reply.id}/{change['version_id']}"
+        f"/{change['number']}", json={"action": action, **body})
+
+
+def _page(user, kind="intentions"):
+    _db.session.expire_all()
+    return UserArtifact.latest_for(user.id, kind)
+
+
+# ── The runs of changed lines ────────────────────────────────────────────
+
+def test_a_new_line_is_one_change():
+    [change] = changes_between(PAGE, WRITTEN)
+    assert (change["type"], change["old"], change["new"]) == (
+        "added", [], [LINE])
+
+
+def test_kinds_of_change_and_blank_lines():
+    runs = changes_between("a\nb\nc\nd\ne", "a\nB\nc\ne\n\nf")
+    assert [r["type"] for r in runs] == ["replaced", "removed", "added"]
+    assert changes_between("a\nb", "a\n\nb") == []
+    assert [r["type"] for r in changes_between("", "a\nb")] == ["added"]
+
+
+@pytest.mark.parametrize("now, place", [
+    (WRITTEN, (3, 4)),
+    ("- a new first line\n" + WRITTEN, (4, 5)),
+    (WRITTEN + "\n- and a last one", (3, 4)),
+    (PAGE, None),
+    (WRITTEN.replace("the van", "the car"), None),
+    (LINE + "\n" + PAGE, (0, 1)),                 # moved: still there, once
+    (LINE + "\n" + PAGE + "\n" + LINE, None),      # moved and twice
+])
+def test_where_a_line_stands_now(now, place):
+    [change] = changes_between(PAGE, WRITTEN)
+    assert _place_in(change, WRITTEN, now) == place
+
+
+# ── The routes ───────────────────────────────────────────────────────────
+
+def test_off_there_is_nothing(app, ines, reply):
+    app.config["LOORE_CHANGES_V1"] = False
+    c = _client(app, ines)
+    assert c.get(f"/api/loore-changes/{reply.id}").status_code == 404
+    assert c.post(f"/api/loore-changes/{reply.id}/1/0",
+                  json={"action": "take_out"}).status_code == 404
+    assert "loore_changes" not in c.get(f"/api/nodes/{reply.id}").get_json()
+
+
+def test_the_thread_names_the_replies_and_the_change_comes_on_its_own(
+        app, ines, reply):
+    entry = Node(user_id=ines.id, human_owner_id=ines.id, node_type="user",
+                 parent_id=reply.id, privacy_level="private",
+                 ai_usage="chat")
+    entry.set_content("Thanks.")
+    _db.session.add(entry)
+    _db.session.commit()
+    data = _client(app, ines).get(f"/api/nodes/{entry.id}").get_json()
+    assert data["loore_changes"] == [reply.id]
+    assert "the van" not in json.dumps(data)
+
+    [change] = _changes(app, ines, reply)
+    assert change["lines"] == [LINE] and change["old_lines"] == []
+    assert (change["type"], change["state"]) == ("added", "stands")
+    assert (change["kind"], change["title"]) == ("intentions", "Intentions")
+    assert change["only_you"] is True
+
+
+def test_only_the_replys_owner(app, ines, reply):
+    reply.privacy_level = "public"
+    other = User(username="otto", default_ai_usage="chat", is_admin=True)
+    _db.session.add(other)
+    _db.session.commit()
+    c = _client(app, other)
+    assert "loore_changes" not in c.get(f"/api/nodes/{reply.id}").get_json()
+    assert c.get(f"/api/loore-changes/{reply.id}").status_code == 404
+    [change] = _changes(app, ines, reply)
+    assert _act(app, other, reply, change, "take_out").status_code == 404
+    assert _page(ines).get_content() == WRITTEN
+
+
+def test_take_it_out_leaves_everything_else_and_can_be_undone(
+        app, ines, reply):
+    later = WRITTEN.replace("- Cooks for all", "- Cooks for all\n- Swims")
+    _version(ines, later, by="user")
+    _db.session.commit()
+    [change] = _changes(app, ines, reply)
+    res = _act(app, ines, reply, change, "take_out")
+    assert res.status_code == 200, res.get_json()
+    page = _page(ines)
+    assert page.get_content() == PAGE + "\n- Swims"
+    assert (page.generated_by, page.ai_usage) == ("user", "chat")
+    [now] = res.get_json()["changes"]
+    assert (now["state"], now["can_undo"]) == ("taken_out", True)
+
+    # Pressed twice (another tab): nothing happens the second time.
+    assert _act(app, ines, reply, change, "take_out").status_code == 409
+    assert _page(ines).id == page.id
+
+    [back] = _act(app, ines, reply, change, "undo").get_json()["changes"]
+    assert back["state"] == "stands"
+    assert _page(ines).get_content() == later
+
+
+def test_the_persons_own_edit_of_the_line_wins(app, ines, reply):
+    [change] = _changes(app, ines, reply)
+    mine = WRITTEN.replace("the van again", "the van, and I said no")
+    _version(ines, mine, by="user")
+    _db.session.commit()
+    res = _act(app, ines, reply, change, "take_out")
+    assert res.status_code == 409
+    assert res.get_json()["code"] == "content_changed"
+    assert [c["state"] for c in res.get_json()["changes"]] == ["gone"]
+    assert _page(ines).get_content() == mine
+
+
+def test_change_puts_the_persons_words_in_place(app, ines, reply):
+    [change] = _changes(app, ines, reply)
+    assert _act(app, ines, reply, change, "change",
+                text="  ").status_code == 400
+    words = "  - 2026-12-28: somebody asked for the van"
+    [now] = _act(app, ines, reply, change, "change",
+                 text=words).get_json()["changes"]
+    assert (now["state"], now["lines"], now["can_undo"]) == (
+        "changed", [words], True)
+    assert _page(ines).get_content() == WRITTEN.replace(LINE, words)
+    # After a tick in place there is something newer than what Undo knows.
+    page = _page(ines)
+    page.updated_at = datetime.utcnow()
+    _db.session.commit()
+    assert _changes(app, ines, reply)[0]["can_undo"] is False
+    assert _act(app, ines, reply, change, "undo").status_code == 409
+
+
+def test_replaced_and_removed_lines_come_back(app, ines):
+    v1 = _version(ines, "- tea\n- no sugar\n- likes rain", kind="memory",
+                  by="user")
+    v2 = _version(ines, "- green tea\n- no sugar", kind="memory")
+    reply = _reply(ines, _write(v2, v1))
+    replaced, removed = _changes(app, ines, reply)
+    assert (replaced["type"], replaced["old_lines"]) == (
+        "replaced", ["- tea"])
+    assert (removed["type"], removed["old_lines"]) == (
+        "removed", ["- likes rain"])
+    _act(app, ines, reply, removed, "take_out")
+    assert _page(ines, "memory").get_content() == \
+        "- green tea\n- no sugar\n- likes rain"
+    _act(app, ines, reply, replaced, "take_out")
+    assert _page(ines, "memory").get_content() == v1.get_content()
+    states = [(c["state"], c.get("can_undo"))
+              for c in _changes(app, ines, reply)]
+    assert states == [("taken_out", True), ("taken_out", False)]
+
+
+def test_a_new_page_and_several_writes_of_one_reply(app, ines):
+    m1 = _version(ines, "- keeps bees", kind="memory")
+    s1 = _version(ines, "left off at the van", kind="scratchpad")
+    m2 = _version(ines, "- keeps bees\n- two hives", kind="memory")
+    reply = _reply(ines, _write(s1, None), _write(m1, None), _write(m2, m1))
+    memory, notes = _changes(app, ines, reply)
+    # One change per page, and the model's own notes after it.
+    assert (memory["kind"], memory["lines"]) == (
+        "memory", ["- keeps bees", "- two hives"])
+    assert notes["kind"] == "scratchpad"
+    _act(app, ines, reply, memory, "take_out")
+    assert _page(ines, "memory").get_content() == ""
+
+
+def test_what_is_not_shown(app, ines):
+    v1 = _version(ines, "- a", kind="memory", by="user")
+    v2 = _version(ines, "- a\n- b", kind="memory")
+    digest = _version(ines, "topics", kind="external_digest")
+    gone = _version(ines, "x", kind="trips", deleted_at=datetime.utcnow())
+    reply = _reply(
+        ines, _write(v2, v1, approval="approved"), _write(digest, None),
+        _write(gone, None),
+        {"name": "update_artifact", "status": "error", "error": "no"})
+    assert _changes(app, ines, reply) == []
+    reply.llm_task_status = "processing"
+    _db.session.commit()
+    assert _client(app, ines).get(
+        f"/api/loore-changes/{reply.id}").status_code == 404
+
+
+def test_a_reply_without_that_change(app, ines, reply):
+    [change] = _changes(app, ines, reply)
+    for wrong in ({"number": 7}, {"version_id": 999}):
+        assert _act(app, ines, reply, {**change, **wrong},
+                    "take_out").status_code == 404
+    assert _act(app, ines, reply, change, "burn").status_code == 400
+
+
+# ── Later turns are told ─────────────────────────────────────────────────
+
+def _answers():
+    return [block["content"] for m in _ScriptedProvider.calls[0]["raw"]
+            for block in m["content"] if block.get("type") == "tool_result"]
+
+
+def test_the_next_turn_is_told_and_then_reads_the_same_bytes(task_app):  # noqa: F811
+    alice, system = _thread()
+    interim, final = _turn(alice, system, "I got a second dog.", TWO_DOGS)
+    assert interim.llm_task_status == "completed"
+    task_app.config["LOORE_CHANGES_V1"] = True
+    try:
+        [change] = loore_changes.changes_of(interim, alice.id)
+        assert (change["type"], change["lines"]) == (
+            "replaced", ["- has two dogs"])
+        loore_changes.act(interim, alice, change["version_id"],
+                          change["number"], "take_out")
+        _db.session.commit()
+    finally:
+        task_app.config.pop("LOORE_CHANGES_V1")
+    _, second = _turn(alice, final, "Thanks.", [_resp("Sure.")])
+    [answer] = _answers()
+    assert answer.startswith(V2_ANSWER)
+    assert ("The user then took these lines out:\n- has two dogs\n"
+            "Leave it as the user wants it") in answer
+    _turn(alice, second, "And now?", [_resp("Fine.")])
+    assert _answers() == [answer]
+
+
+def test_a_version_kept_away_from_ai_is_not_quoted(task_app):  # noqa: F811
+    alice, system = _thread()
+    interim, final = _turn(alice, system, "I got a second dog.", TWO_DOGS)
+    [change] = loore_changes.changes_of(interim, alice.id)
+    loore_changes.act(interim, alice, change["version_id"],
+                      change["number"], "take_out")
+    UserArtifact.get_live(change["version_id"]).ai_usage = "none"
+    _db.session.commit()
+    _turn(alice, final, "Thanks.", [_resp("Sure.")])
+    [answer] = _answers()
+    assert "The user then changed this page themselves." in answer
+    assert "two dogs" not in answer
