@@ -3,7 +3,10 @@
 The default agentic prompt carries a bare {share_guidance} placeholder.
 At LLM-call time it renders as the proposing-shares section below when the
 node owner has sharing enabled, or "" otherwise — so the model never
-proposes shares where the Save flow doesn't exist. Both prompt-render
+proposes shares where the Save flow doesn't exist. The section on
+Introductions (INTRODUCTIONS_V1) comes in the same place, for an account
+that has them: a placeholder of its own would make a new version of
+everybody's prompt, for a feature most don't have. Both prompt-render
 paths (render_system_message and the generation loop) substitute it
 identically, and the node display mirrors the same substitution so the
 system-prompt view shows exactly what the model received.
@@ -13,6 +16,12 @@ import it without pulling in the Celery task module.
 """
 
 SHARE_GUIDANCE_PLACEHOLDER = "{share_guidance}"
+
+# What Loore says about finding people (docs/INTRODUCTIONS.md, "What Loore
+# knows of it in a conversation").
+INTRODUCTIONS_GUIDANCE_TEXT = """## Introductions
+
+On its Introductions page, Loore can look for a person whose intention would move the user's forward while the user's moves theirs: somebody else on Loore, or somebody known from their public posts. The page is in the browser, under "Introductions" in the menu with the three dots. It compares only intentions the user has published on the Intentions page, whose words anyone can then read. You can't start a search from this conversation, see what one found, or write to anybody, so never say that you will look for somebody. The user reads what an introduction says first, and nobody is written to before the user has seen the words and pressed the button. When the user asks for people, or an intention plainly needs somebody else, say once, in a sentence or two, that this page exists and what it does. Don't recommend or praise it, and don't mention it again unless they ask."""
 
 SHARE_GUIDANCE_TEXT = """## Proposing shares
 
@@ -34,3 +43,22 @@ def share_enabled_for_user(config, user_id):
         return False
     owner = User.query.get(user_id)
     return bool(owner and owner.public_sharing_enabled)
+
+
+def introductions_for_user(config, user_id):
+    """Whether the account has Introductions. Constant per user per
+    environment, as above."""
+    from backend.models import User
+    from backend.utils.introduction_jobs import (
+        introductions_available, introductions_on,
+    )
+    return introductions_on(config) and introductions_available(
+        User.query.get(user_id), config)
+
+
+def render_share_guidance(config, user_id):
+    """What {share_guidance} stands for in *user_id*'s prompt."""
+    return "\n\n".join(text for text, given in (
+        (SHARE_GUIDANCE_TEXT, share_enabled_for_user(config, user_id)),
+        (INTRODUCTIONS_GUIDANCE_TEXT, introductions_for_user(config, user_id)),
+    ) if given)

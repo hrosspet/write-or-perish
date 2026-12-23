@@ -1066,7 +1066,9 @@ def test_share_guidance_display_mirrors_llm_substitution(app):
     # the owner has sharing enabled, "" otherwise — never the bare marker.
     from backend.models import UserPrompt
     from backend.routes.nodes import _context_artifact_fields
-    from backend.utils.share_guidance import SHARE_GUIDANCE_TEXT
+    from backend.utils.share_guidance import (
+        INTRODUCTIONS_GUIDANCE_TEXT, SHARE_GUIDANCE_TEXT,
+    )
     with app.app_context():
         user = User.query.first()
         prompt = UserPrompt(
@@ -1091,6 +1093,14 @@ def test_share_guidance_display_mirrors_llm_substitution(app):
         user.public_sharing_enabled = True
         fields = _context_artifact_fields(node, user.id)
         assert fields["share_guidance"]["content"] == SHARE_GUIDANCE_TEXT
+
+        # An account that has Introductions reads what Loore knows of it.
+        app.config.update(INTRODUCTIONS_V1=True,
+                          INTRODUCTIONS_USER_IDS={user.id})
+        fields = _context_artifact_fields(node, user.id)
+        assert fields["share_guidance"]["content"] == (
+            SHARE_GUIDANCE_TEXT + "\n\n" + INTRODUCTIONS_GUIDANCE_TEXT)
+        app.config["INTRODUCTIONS_V1"] = False
 
         # Killswitch off → same as user-disabled
         app.config["SHARE_V1"] = False

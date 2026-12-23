@@ -164,6 +164,10 @@ While it is off:
 - What the person published stays on their public page.
 
 A change while something runs counts at once. Before every single request the job reads the account again: with AI usage None, the switch off, or a model of another provider, the job ends, no further request is sent and nothing is stored. The settings page ends it as well. The same is asked once more under a lock on the account when a result is stored. Another model of the same provider ends nothing. A first message being drafted ends with AI usage None and with another provider, not with the switch. A person who stops taking part while somebody else's search runs is left out when its result is stored.
+## What Loore knows of it in a conversation
+
+An account that has Introductions has one paragraph about them in Loore's prompt (`INTRODUCTIONS_GUIDANCE_TEXT` in `utils/share_guidance.py`, in the place of `{share_guidance}`; nobody else's prompt changes). It says what the page does, where it is, that Loore can't start a search from the conversation or see what one found, and that nobody is written to before the user has seen the words and pressed the button. Loore names the page once, when somebody asks for people or when an intention plainly needs somebody else, and doesn't recommend it.
+
 ## The pool of public people
 
 - One row per person (`PublicPerson`): handle, name, 4 to 20 facts, each with the post it rests on. No profile, no judgement of character.

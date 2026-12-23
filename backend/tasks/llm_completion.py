@@ -139,7 +139,8 @@ USER_INTENTIONS_PLACEHOLDER = "{user_intentions}"
 # must stay byte-identical for the prompt cache; the gate is constant per
 # user per environment, so each render is stable).
 from backend.utils.share_guidance import (  # noqa: E402
-    SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
+    SHARE_GUIDANCE_PLACEHOLDER, introductions_for_user,
+    render_share_guidance, share_enabled_for_user,
 )
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, REFERENCES_DIGEST_KIND,
@@ -208,7 +209,9 @@ def _render_variant(user_id):
     is off, when `e` reads 0 whatever the switch says: the artifacts index
     lists the Saved References Digest by the switch alone
     (_digest_open_to_ai). Absent while the killswitch is on, so those
-    keys stay as they were."""
+    keys stay as they were.
+    The `i` part marks an account that has Introductions. Absent for
+    everyone else."""
     from backend.utils.artifact_deletion import deletion_stamp
     from backend.utils.privacy import x_api_account
     deleted = deletion_stamp(user_id)
@@ -219,7 +222,9 @@ def _render_variant(user_id):
             f"e{int(_external_references_for_user(user_id))}"
             + (f"d{deleted}" if deleted else "")
             + ("x" if x_api_account(user_id) else "")
-            + ("k" if not archive and _digest_open_to_ai(user_id) else ""))
+            + ("k" if not archive and _digest_open_to_ai(user_id) else "")
+            + ("i" if introductions_for_user(flask_app.config, user_id)
+               else ""))
 
 
 def _system_render_variant(system_node, user_id, tools=None):
@@ -4407,7 +4412,7 @@ def _guidance_values(user_id):
     them from here, so the two stay byte-identical (#187 cache prefix)."""
     return {
         SHARE_GUIDANCE_PLACEHOLDER: lambda _found: (
-            SHARE_GUIDANCE_TEXT if _share_enabled_for_user(user_id) else ""),
+            render_share_guidance(flask_app.config, user_id)),
         EXTERNAL_GUIDANCE_PLACEHOLDER: lambda _found: (
             _external_guidance_for_user(user_id)),
     }

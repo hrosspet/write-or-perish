@@ -39,7 +39,7 @@ from backend.utils.quotes import (
     find_ext_quote_ids, get_ext_quote_data,
 )
 from backend.utils.share_guidance import (
-    SHARE_GUIDANCE_PLACEHOLDER, SHARE_GUIDANCE_TEXT, share_enabled_for_user,
+    SHARE_GUIDANCE_PLACEHOLDER, render_share_guidance,
 )
 from backend.utils.external_guidance import (
     EXTERNAL_GUIDANCE_PLACEHOLDER, render_external_guidance,
@@ -449,11 +449,11 @@ def _context_artifact_fields(n, viewer_id):
         if SHARE_GUIDANCE_PLACEHOLDER in content:
             # Mirror the LLM-path substitution so the system-prompt view
             # shows what the model actually received: the proposing-shares
-            # guidance for owners with sharing enabled, "" otherwise.
-            enabled = share_enabled_for_user(
-                current_app.config, n.human_owner_id or n.user_id)
+            # guidance for owners with sharing enabled, the paragraph on
+            # Introductions for those who have them, "" otherwise.
             artifacts["share_guidance"] = {
-                "content": SHARE_GUIDANCE_TEXT if enabled else "",
+                "content": render_share_guidance(
+                    current_app.config, n.human_owner_id or n.user_id),
             }
         if EXTERNAL_GUIDANCE_PLACEHOLDER in content:
             # Same mirror for the archive-search guidance (#208/#329):
