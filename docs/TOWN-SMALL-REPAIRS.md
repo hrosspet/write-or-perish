@@ -9,10 +9,13 @@
 | "Discard draft" moves no button and asks first | `components/NodeForm.js`: on the "Draft saved" line | `Features/Write/NodeFormView.swift`: the trash button, last in the row | `feature/write/NodeForm.kt`: now a trash button, last in the row |
 
 **The prompt's claims** rest on: artifact, todo and profile routes answer
-their owner only; Loore's replies are private when made; publishing a share
-makes a separate public node holding the share's text. When something else
-starts showing one of these to another person (publishing an intention, a
-share for chosen people), the paragraph has to change with it.
+their owner only; Loore's replies are private when made; a reply under a
+public entry takes its level (another person's: locked public); publishing
+a share makes a separate public node holding the share's text. When
+something else starts showing one of these to another person (publishing an
+intention, a share for chosen people), the paragraph has to change with it.
+It points to no place for an entry's level: without craft mode no screen
+shows it.
 
 **HEURISTIC:** "Discard draft" asks first for a text of more than 200
 characters (`ASK_BEFORE_DISCARD_CHARS` in `NodeForm.js` and in Android's
