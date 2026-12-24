@@ -1993,3 +1993,40 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
 - Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandNoteTests` (words taken back, saves and
   sends whose answer was lost, changed, sent or deleted in another place, two tabs), `ErrandUITests` (README, "UI
   tests").
+
+## Voice begins in the thread it was opened from (2026-12-24)
+
+"Voice Mode" on a reply in the Log, a turn in Voice, back to the Log, "Voice Mode" again (on the same reply or in
+another thread): the recording went under the last turn of the first conversation. `NavigationStack` keeps the page of a
+route that is replaced at the same place by an equal or another one, and the page had read its thread once. Back to the
+first of two Voice pages went on in the second one's conversation.
+
+- `AppRoute.voice` has a number, `opening`, which `Router` gives (`numbered`), another one each time: a new page per
+  opening, and two pages with the same thread are two.
+- The conversation knows its page (`VoiceTurnController.page`). `VoiceView.ours`: only that page shows the
+  conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
+  at its own entry, after the page's usual checks (`beginAnew`).
+- What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
+- Voice opens where it was pressed. The one exception (`AppState.returnToRecording`): while a recording runs or is
+  paused, Voice from anywhere leads to that recording's page, over its own thread; no reply is asked for the other
+  entry. When the page is in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again
+  with its number. That page says why it came up, beside Text Mode (`VoiceView.returnLine`: running, or paused), where
+  it neither covers nor moves Resume.
+- What is being sent, a reply awaited, read aloud or paused hold nothing. The server puts the recording and its reply
+  into their own thread.
+- What was finished with Stop goes on being sent whichever way Voice is left, also while the next recording runs
+  (`VoiceTurnController.send`: a task of its own per recording, with its thread, model and entry; `VoiceRecorder.stop`
+  leaves the recorder free). Leaving Voice or a new conversation ends the turn only. A failure is said without a sound,
+  and the recording is offered as unfinished. Out of the app iOS gives it about 30 seconds (`BackgroundTime`); it goes
+  on when the app is opened again. A sign-out ends it.
+- For the server a recording without a new piece for 45 s was left behind: it gives its draft to the form of that
+  place and lists it as unfinished, and a form that takes it has it closed, so the piece still on its way is refused.
+  Everything that takes or offers an open recording asks `VoiceRecorder.hasInHand` first (recorded, paused, left with
+  its last piece on the way, or being sent, in Voice and in dictation): `DraftAutosaver.load` (every form: reply,
+  Write, Text Mode, edit) and `VoiceView.checkInterrupted`.
+- Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
+- `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
+  `VoiceView` also follows the router (`isUp`).
+- Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
+  tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
+  `scripts/voice_server.py`. Not tried on a phone.

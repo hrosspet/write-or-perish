@@ -23,7 +23,10 @@ enum AppRoute: Hashable, Sendable {
     case home
     /// `glean`: opened from the Glean card (`?glean=1`, #435), or continuing a
     /// thread started there: the thread offers the Glean button.
-    case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false)
+    /// `opening`: given by the router, another one for each Voice page it opens. A
+    /// stack keeps the page of a route that stands there again, and the page kept its
+    /// old conversation: "Voice Mode" in one thread went on in another.
+    case voice(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0)
     /// `glean`: opened from the Glean card (`/textmode?glean=1`): the new
     /// thread is marked as a Glean thread.
     case textMode(glean: Bool = false)
@@ -168,6 +171,12 @@ enum AppRoute: Hashable, Sendable {
         }
     }
 
+    /// The number of a Voice page (`opening`), nil for any other route.
+    var voiceOpening: Int? {
+        if case .voice(_, _, _, let opening) = self { return opening }
+        return nil
+    }
+
     /// The tab a route belongs to when opened from outside a stack.
     /// `nil` = keep the current tab (threads and errands are pushed where they were opened).
     var preferredTab: AppTab? {
@@ -198,7 +207,7 @@ enum AppRoute: Hashable, Sendable {
     /// as on the web. Pushed onto Reflect's own stack it landed on that tab's older
     /// screens, and Back led into them.
     var carriesItsThreadToReflect: Bool {
-        if case .voice(let parentId, let resumeLLMId, _) = self { return parentId != nil || resumeLLMId != nil }
+        if case .voice(let parentId, let resumeLLMId, _, _) = self { return parentId != nil || resumeLLMId != nil }
         return false
     }
 

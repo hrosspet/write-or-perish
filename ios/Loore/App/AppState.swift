@@ -654,7 +654,23 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
+    }
+
+    /// Voice opens where the person pressed. The one exception: while a recording runs or is
+    /// paused, Voice from anywhere leads to that recording's page, over its own thread, and
+    /// the page says so. False when there is no such recording.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.recordingRuns, let page = audio.voice.page else { return false }
+        if router.path(for: router.selectedTab).last?.voiceOpening != page {
+            audio.voice.ledBack = true
+            router.showVoice(page)
+            if let line = VoiceView.returnLine(audio.voice) {
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        }
+        return true
     }
 
     /// `/@username/slug` (web `PermalinkRoute`): a signed-in member gets the thread

@@ -997,6 +997,8 @@ final class ThreadModel {
 
     func startVoice() {
         guard let app, !voiceLoading else { return }
+        // Before the request, which would have a reply written for this entry.
+        if app.returnToRecording() { return }
         voiceLoading = true
         pageError = nil
         Task {
