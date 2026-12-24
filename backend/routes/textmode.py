@@ -3,6 +3,7 @@ from flask_login import login_required, current_user
 from backend.utils.error_privacy import describe_exception
 from backend.models import Node
 from backend.extensions import db
+from backend.utils import send_once
 from backend.utils.serialization import serialize_node_status
 from backend.utils.timefmt import iso_utc
 from backend.utils.cohort import by_loore_fields
@@ -68,13 +69,27 @@ def _serialize_message(node, viewer_id):
 VALID_PRIVACY_LEVELS = {"private", "anonymous", "public"}
 
 
+def _saved_before(entry, data, **ids):
+    """The answer for a message that an earlier request of the same press
+    of Send saved as *entry* (utils/send_once): the ids that request
+    answered, and its reply, made now if it ended before that."""
+    from backend.utils.node_split import split_chain_tip
+    tip = split_chain_tip(entry)
+    response = {**ids, "user_node_id": entry.id, "tip_id": tip.id}
+    if data.get("auto_generate", True):
+        response.update(
+            send_once.reply_to_saved_entry(tip, data.get("model")))
+    return jsonify(response), 202
+
+
 @textmode_bp.route("/start", methods=["POST"])
 @body_limit(LONG_TEXT_MAX_BODY_BYTES)
 @login_required
 def start_conversation():
     """
     Start a new conversation.
-    Body: { content: string, model?: string, ai_usage?: string, privacy_level?: string }
+    Body: { content: string, model?: string, ai_usage?: string, privacy_level?: string,
+            send_key?: string }
 
     Content above the per-node cap is saved as a chain of parts under the
     system node. `user_node_id` is the first part and `tip_id` the last,
@@ -98,6 +113,11 @@ def start_conversation():
 
     if not content or not content.strip():
         return jsonify({"error": "Content is required"}), 400
+
+    # Send pressed again after a lost answer: the thread is there already.
+    send_key, saved = send_once.begin(data, agentic=True)
+    if saved is not None:
+        return _saved_before(saved, data, conversation_id=saved.parent_id)
 
     if privacy_level not in VALID_PRIVACY_LEVELS:
         return jsonify({"error": f"Invalid privacy_level: {privacy_level}"}), 400
@@ -167,6 +187,7 @@ def start_conversation():
         privacy_level=privacy_level,
         ai_usage=ai_usage,
         token_count=approximate_token_count(segments[0]),
+        send_key=send_key,
     )
     user_node.set_content(segments[0])
     if privacy_level == "public":
@@ -483,7 +504,8 @@ def continue_from_node(node_id):
     added. The text counterpart of POST /voice/from-node.
 
     Body: { content: string, model?: string, auto_generate?: bool,
-            ai_usage?: string, privacy_level?: string }.
+            ai_usage?: string, privacy_level?: string,
+            send_key?: string (docs/SEND-ONCE.md) }.
     Privacy is the one the reply form sent, whatever the node's level
     is now (Peter, 2026-11-24: "The privacy form is clear and it should
     be adhered to"): a form that still shows Private after the node was
@@ -511,14 +533,20 @@ def continue_from_node(node_id):
     node = Node.query.get_or_404(node_id)
     if node.human_owner_id != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
+    data = request.get_json() or {}
+    # Send pressed again after a lost answer: the message is there already.
+    send_key, saved = send_once.begin(data, place=node_id, agentic=True)
+    if saved is not None:
+        return _saved_before(
+            saved, data,
+            prompt_node_id=send_once.agentic_root_id(saved, node_id))
     # Nothing is written under a deleted node (410), as in POST /nodes/;
     # the row is locked against a delete that is under way.
     from backend.utils.node_deletion import assert_parent_alive
-    err = assert_parent_alive(node.id)
+    err = assert_parent_alive(node_id)
     if err is not None:
         return err
 
-    data = request.get_json() or {}
     content = data.get("content")
     if not content or not content.strip():
         return jsonify({"error": "Content is required"}), 400
@@ -603,6 +631,7 @@ def continue_from_node(node_id):
         privacy_level=privacy_level,
         ai_usage=ai_usage,
         token_count=approximate_token_count(content),
+        send_key=send_key,
     )
     user_node.set_content(content)
     db.session.add(user_node)

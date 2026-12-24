@@ -11,7 +11,9 @@ import api from '../api';
  * @param {string} options.baseContent - Editing: the entry's text the form was
  *   opened on, sent with each autosave (#799). The server marks a draft whose
  *   base is no longer the entry's text as older than the entry.
- * @returns {Object} - { draft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
+ * @returns {Object} - { draft, noDraft, saveDraft, deleteDraft, lastSaved, isSaving, loadError }
+ *   noDraft: the server answered that the place has none; false while its
+ *   answer is on the way and when the draft could not be read.
  */
 export function useDraft(options = {}) {
   const {
@@ -27,6 +29,7 @@ export function useDraft(options = {}) {
   const [isSaving, setIsSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [noDraft, setNoDraft] = useState(false);
 
   // Track pending content to save
   const pendingContentRef = useRef(null);
@@ -68,6 +71,7 @@ export function useDraft(options = {}) {
         if (err.response?.status === 404) {
           // No draft exists - this is fine
           setDraft(null);
+          setNoDraft(true);
         } else {
           console.error('Error loading draft:', err);
           setLoadError(err.response?.data?.error || 'Failed to load draft');
@@ -230,6 +234,7 @@ export function useDraft(options = {}) {
 
   return {
     draft,
+    noDraft,
     isLoaded,
     saveDraft,
     saveDraftNow,

@@ -34,7 +34,7 @@ export default function WritePage() {
   // decisions (`agentic`, `auto_generate`) instead of the bare node it
   // used to become.
   const handleSubmit = async ({
-    content, privacy_level, ai_usage, streaming_session_id,
+    content, privacy_level, ai_usage, streaming_session_id, send_key,
   }) => {
     // Auto-generate requires AI-allowed ai_usage. Craft-mode users who
     // switch ai_usage to 'none' (or anything outside AI_ALLOWED) get a
@@ -48,9 +48,9 @@ export default function WritePage() {
       );
       const res = streaming_session_id
         ? await api.post(`/drafts/streaming/${streaming_session_id}/save-as-node`, {
-          content, privacy_level, ai_usage,
+          content, privacy_level, ai_usage, send_key,
         })
-        : await api.post('/nodes/', { content, privacy_level, ai_usage });
+        : await api.post('/nodes/', { content, privacy_level, ai_usage, send_key });
       return { id: res.data.id };
     }
     // Respect the user's auto-generate preference from the very first
@@ -69,13 +69,14 @@ export default function WritePage() {
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
         {
           content, privacy_level, ai_usage, agentic: true,
-          auto_generate: autoGenerate, ...entry,
+          auto_generate: autoGenerate, ...entry, send_key,
         },
       );
       return res.data;
     }
     const res = await api.post('/textmode/start', {
       content, privacy_level, ai_usage, auto_generate: autoGenerate, ...entry,
+      send_key,
     });
     return res.data;
   };

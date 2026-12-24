@@ -28,6 +28,8 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
+import askOnce from "../utils/askOnce";
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -194,6 +196,7 @@ const NodeForm = forwardRef(
     // Draft auto-save hook
     const {
       draft,
+      noDraft,
       isLoaded: isDraftLoaded,
       saveDraft,
       saveDraftNow,
@@ -207,6 +210,24 @@ const NodeForm = forwardRef(
       // a draft written on an older version is offered, not loaded (#799).
       baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
     });
+
+    // This form's own key (utils/sendKey): the one it pressed Send with, or
+    // the place's when the form takes the draft as its text (takeKey). Until
+    // the entry is saved or the text discarded.
+    const sendKeyRef = useRef(null);
+    const [keyAtOpening] = useState(() => (editMode ? null : placeKey(parentId)));
+    const takeKey = useCallback(() => {
+      sendKeyRef.current = sendKeyRef.current || keyAtOpening;
+    }, [keyAtOpening]);
+    const forgetKey = useCallback(() => {
+      sendKeyRef.current = null;
+      if (!editMode) forgetSendKey(parentId);
+    }, [editMode, parentId]);
+    // Opened where no draft is: a key left there belongs to a text that is
+    // gone. Not when Send was pressed before that answer came.
+    useEffect(() => {
+      if (noDraft && !sendKeyRef.current) forgetKey();
+    }, [noDraft, forgetKey]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -321,6 +342,7 @@ const NodeForm = forwardRef(
           return;
         }
         // Auto-populate the form with draft content
+        takeKey();
         setContent(draft.content);
         setHasDraft(true);
         // Typed on the entry's text while such an edit was offered, which
@@ -366,6 +388,7 @@ const NodeForm = forwardRef(
         setStreamingSessionId(null);
       };
 
+      takeKey();
       const triggerRecovery = async () => {
         try {
           try {
@@ -444,21 +467,23 @@ const NodeForm = forwardRef(
         const res = await api.get(`/drafts/?${params.toString()}`);
         if (res.data && res.data.content && !res.data.session_id) {
           if (!contentRef.current.trim()) {
+            takeKey();
             setContent(res.data.content);
             setHasDraft(true);
           }
         }
       } catch (_) { /* no typed draft */ }
-    }, [draft, editMode, nodeId, parentId]);
+    }, [draft, editMode, nodeId, parentId, takeKey]);
 
     // Handle discard draft
     const handleDiscardDraft = useCallback(() => {
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
+      forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-    }, [deleteDraft, initialContent, olderDraft]);
+    }, [deleteDraft, initialContent, olderDraft, forgetKey]);
 
     // "Discard" on the older edit: only its row goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {
@@ -474,12 +499,14 @@ const NodeForm = forwardRef(
     // The page can stay on screen until the entry's node loads
     // (NodeDetailWrapper, useNodePrefetch), and the sent text must not be
     // sendable twice. An edit keeps its text.
-    const succeed = useCallback((data) => {
+    const succeed = useCallback((data, sendKey) => {
       if (!editMode) {
         setContent("");
         setUploadedFile(null);
       }
-      onSuccess(data);
+      // The key of the press, where the page asks for the reply (askOnce).
+      if (sendKey) onSuccess(data, sendKey);
+      else onSuccess(data);
     }, [editMode, onSuccess]);
     // For the transcription effect below, which must not re-run when only
     // the caller's `onSuccess` changes: a page that re-renders while the
@@ -629,6 +656,9 @@ const NodeForm = forwardRef(
       setNewerVersion(false);
       try {
         let response;
+        // The same key again after a lost answer (utils/sendKey).
+        if (!editMode) sendKeyRef.current = sendKeyFor(parentId, sendKeyRef.current);
+        const sendKey = editMode ? undefined : sendKeyRef.current;
 
         // Custom submit (e.g. /textmode/start). Skips /nodes/ POST entirely
         // and still handles draft cleanup + onSuccess for the caller. A
@@ -644,7 +674,9 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             streaming_session_id: streamingSessionId || undefined,
+            send_key: sendKey,
           });
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -682,7 +714,9 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             auto_generate: autoGenerateOn,
+            send_key: sendKey,
           });
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           // Spend cap: backend kept the system + user nodes but skipped the
@@ -732,7 +766,10 @@ const NodeForm = forwardRef(
             ...(topLevelWithAi && useAgenticPrompt && { agentic: true }),
             ...(topLevelWithAi && autoGenerateOn && allowAgenticPrompt
               && { auto_generate: true }),
+            send_key: sendKey,
+            parent_id: parentId,
           });
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -751,7 +788,7 @@ const NodeForm = forwardRef(
           succeed({
             ...response.data,
             ...(response.data.llm_node_id && { awaitLlm: response.data.llm_node_id }),
-          });
+          }, sendKey);
           setLoading(false);
           return;
         }
@@ -841,10 +878,12 @@ const NodeForm = forwardRef(
             if (replyOptions.auto_generate) formData.append('auto_generate', 'true');
             // A thread started from the Glean card (#435).
             if (replyOptions.entry) formData.append('entry', replyOptions.entry);
+            formData.append('send_key', sendKey);
 
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
+            forgetKey();
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
@@ -859,8 +898,10 @@ const NodeForm = forwardRef(
             content,
             parent_id: parentId,
             privacy_level: privacyLevel,
-            ai_usage: aiUsage
+            ai_usage: aiUsage,
+            send_key: sendKey,
           });
+          forgetKey();
         }
         // Delete draft after successful save. An edit deletes only the
         // rows this form showed (its own, the older edit on offer): another
@@ -889,10 +930,11 @@ const NodeForm = forwardRef(
           try {
             // A long entry is saved as a chain of parts: the reply goes
             // under the last one (tip_id), so it reads the whole entry.
-            const llmRes = await api.post(
-              `/nodes/${response.data.tip_id || response.data.id}/llm`,
+            const tipId = response.data.tip_id || response.data.id;
+            const llmRes = await askOnce(sendKey, tipId, () => api.post(
+              `/nodes/${tipId}/llm`,
               { source_mode: 'textmode', auto_generate: true },
-            );
+            ));
             succeed({
               ...response.data,
               id: llmRes.data.node_id,
@@ -910,7 +952,7 @@ const NodeForm = forwardRef(
           }
         }
 
-        succeed(response.data);
+        succeed(response.data, sendKey);
         setLoading(false);
       } catch (err) {
         console.error("Error in NodeForm:", err);
@@ -938,6 +980,7 @@ const NodeForm = forwardRef(
           // toast says what happened to this press.
           addToast(spendCapToastMessage('upload'), 8000);
         } else {
+          if (isRecordingClosed(err)) setStreamingSessionId(null);
           setError(err.response?.data?.error || err.message || "Error submitting form.");
         }
         setLoading(false);
@@ -1004,6 +1047,8 @@ const NodeForm = forwardRef(
             if (newContent.trim()) {
               saveDraft(newContent);
               setHasDraft(true);
+            } else {
+              forgetKey();  // emptied: what comes next is new
             }
             // Discard uploaded file if user types
             if (!editMode && uploadedFile) {

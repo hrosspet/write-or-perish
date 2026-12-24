@@ -1250,6 +1250,12 @@ class Node(db.Model):
     # entry, for anything written in Loore, and for items imported
     # before this column existed. Says nothing about the content.
     split_item = db.Column(db.String(32), nullable=True, index=True)
+    # Which press of Send made this entry (utils/send_once, docs/SEND-ONCE.md):
+    # a SHA-256 of the form's random key, the text and its settings, so that
+    # Send pressed again after a lost answer finds the entry instead of
+    # making a second one (#1008). The key itself is not stored. NULL for
+    # every entry that no form with a key sent.
+    send_key = db.Column(db.String(64), nullable=True)
     # On a model-written node: "x_api" when the call that wrote it carried
     # posts Loore fetched through the X API (or text a model wrote from
     # them), so the text may repeat them (#689). The node is Chat at most,
@@ -1267,6 +1273,11 @@ class Node(db.Model):
             "human_owner_id", "source_key",
             name="uq_node_human_owner_source_key",
         ),
+        # One entry per press of Send (send_key above). Only the rows that
+        # have a key are in it.
+        db.Index("uq_node_human_owner_send_key", "human_owner_id",
+                 "send_key", unique=True,
+                 postgresql_where=db.text("send_key IS NOT NULL")),
         # The public listings (Commons feed, sitemap, a person's public
         # page) read the public nodes, newest first, and keep the tops of
         # threads (utils/public_threads). Public nodes are a small part

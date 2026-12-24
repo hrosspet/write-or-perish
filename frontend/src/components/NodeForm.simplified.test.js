@@ -60,7 +60,9 @@ async function sendEntry(simplified) {
   };
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A thought.' } });
   await act(async () => { await ref.current.submit(); });
-  const calls = mockPost.mock.calls.map(([url, body]) => [url, body]);
+  // The random key of each Send (#1008) is another one every time.
+  const calls = mockPost.mock.calls.map(
+    ([url, { send_key: _key, ...body }]) => [url, body]);
   mockPost.mockClear();
   cleanup();
   return { calls, controls };

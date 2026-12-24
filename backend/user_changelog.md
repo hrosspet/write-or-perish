@@ -27,6 +27,11 @@ Authoring rules:
   get their section in the commit that turns them ON, not at merge.
 -->
 
+<!-- id: send-once -->
+## 2026-12-24 — Send is safe to press again
+
+If the connection drops while you send an entry on the web, press Send again: the entry is saved once, with one reply.
+
 <!-- id: beta-opens -->
 ## 2026-12-22 — Loore enters its Beta
 
