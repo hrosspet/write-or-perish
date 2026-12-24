@@ -369,6 +369,52 @@ final class SendOnceTests: StubbedAppTestCase {
         }
     }
 
+    /// Text mode left and opened again while Send is under way: the new form has the draft's text and
+    /// keeps it when the answer comes and the draft goes. Send there gets the entry that is there.
+    func testTextModeOpenedAgainWhileItsTextIsBeingSentHasTheKey() async {
+        await openedAgainWhileBeingSent(textMode())
+    }
+
+    /// The same for a thread's page, left and opened again while its reply is being sent.
+    func testAThreadOpenedAgainWhileItsReplyIsBeingSentHasTheKey() async {
+        await openedAgainWhileBeingSent(reply)
+    }
+
+    /// `answeredFirst`: the answer comes before the draft has reached the new form.
+    private func openedAgainWhileBeingSent(_ config: NodeFormConfig) async {
+        for answeredFirst in [false, true] {
+            server.clear()
+            server.treatNext { var answer = $0; answer.chunkDelay = 0.4; return answer }
+            let first = form(config)
+            write("Yes.", in: first)
+            let sending = Task { await first.submit() }
+            for _ in 0..<100 where server.sends.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+            server.draft = "Yes."
+            if answeredFirst {
+                var late = StubResponse.json(200, #"{"id":3,"content":"Yes.","updated_at":"2026-12-24T06:00:00Z"}"#)
+                late.chunkDelay = 1.2
+                server.draftAnswer = late
+            }
+            let second = form(config)
+            let opening = Task { await second.start() }
+            if !answeredFirst { await opening.value }
+            await sending.value
+            for _ in 0..<100 where !server.keys().isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertEqual(server.keys(), [], "the first form is done")
+            XCTAssertEqual(second.content, answeredFirst ? "" : "Yes.")
+            await opening.value
+            server.draftAnswer = nil
+            XCTAssertEqual(second.content, "Yes.")
+
+            await second.submit()
+            XCTAssertEqual(server.saved, 1, "answered first \(answeredFirst)")
+            XCTAssertEqual(Set(server.sentKeys).count, 1)
+            write("Yes.", in: second)
+            await second.submit()
+            XCTAssertEqual(server.saved, 2, "the same words written again are a new entry")
+        }
+    }
+
     func testAServerStillSavingSaysSoAndTheKeyStays() async {
         let words = "This entry is still being saved. Press Send again in a moment."
         server.treatNext(lost)

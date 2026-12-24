@@ -5,9 +5,10 @@ import Foundation
 /// The form still holds the text; Send pressed again has the same key, and the server answers
 /// with the entry that is there.
 ///
-/// The key is made at the first press of Send. The form keeps it, and the phone keeps a copy
-/// per place, as for drafts (one for new entries, one per entry replied to), because the draft
-/// comes back too when the app was ended and is opened again. The copy goes with the draft: it
+/// The key is made at the first press of Send. The form keeps it (one that opens with the draft
+/// takes the draft's key), and the phone keeps a copy per place, as for drafts (one for new
+/// entries, one per entry replied to), because the draft comes back too when the app was ended
+/// and is opened again. The copy goes with the draft: it
 /// is forgotten once the entry is saved, when the person empties the box or discards the draft,
 /// and when a form opens and the server has no draft. What they write then is new, also with
 /// the same words.
@@ -20,6 +21,11 @@ enum SendKeys {
         let key = own ?? copy ?? UUID().uuidString.lowercased()
         if key != copy { defaults.set(key, forKey: name) }
         return key
+    }
+
+    /// The phone's copy, if there is one.
+    static func copy(parentId: Int?, defaults: UserDefaults) -> String? {
+        defaults.string(forKey: name(parentId))
     }
 
     /// Forgets the phone's copy.

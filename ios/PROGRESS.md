@@ -1966,7 +1966,8 @@ The hash of the About and legal pages is kept: `/vision#find-your-people` opens 
 
 `docs/SEND-ONCE.md` says what a client sends and gets. In the iPhone app:
 
-- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`), and
+- `SendKeys` makes the key at the first press of Send. The form keeps it (`NodeFormModel.ownSendKey`; a form that opens
+  with the draft takes the draft's key, because another form may be sending both at that moment), and
   `UserDefaults` has a copy per place (`loore_send_key:new`, `loore_send_key:<parent id>`), so it is there again when the
   app was ended and the draft comes back.
 - It goes along with every request of the form that makes an entry: Write New Entry, Text mode, a reply, a reply under a

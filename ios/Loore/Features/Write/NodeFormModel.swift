@@ -280,6 +280,8 @@ final class NodeFormModel {
     func start() async {
         guard !started else { return }
         started = true
+        // Before the draft is asked for: an answer that comes meanwhile takes both away (below).
+        let keyBefore = SendKeys.copy(parentId: config.parentId, defaults: defaults)
         async let draftLoad: Void = drafts.load()
         if let edit = config.edit {
             await readCurrentEntry(edit)
@@ -322,6 +324,11 @@ final class NodeFormModel {
             } else {
                 content = draft.content
                 hasDraft = true
+                // The draft comes with its key. Another form may be sending the two right now (Text mode
+                // left and opened again): its answer takes the phone's copy away, and this text stays.
+                if !config.isEdit, ownSendKey == nil {
+                    ownSendKey = SendKeys.copy(parentId: config.parentId, defaults: defaults) ?? keyBefore
+                }
                 // Typed after an older edit was offered, which is still kept.
                 if config.isEdit, let older = draft.olderDraft, older.content != draft.content {
                     olderDraft = older
@@ -764,8 +771,9 @@ final class NodeFormModel {
     /// 409 of `save-as-node`: the recording is no longer open and the press saved nothing (#1008).
     static let recordingClosedCode = "recording_closed"
 
-    /// This form's key since its first press. Another form at the same place (Write New Entry beside
-    /// Text mode, a reply open in two tabs) that is sent or discarded takes only the phone's copy away.
+    /// This form's key since its first press, or since the draft became its text. Another form at the
+    /// same place (Write New Entry beside Text mode, a reply open in two tabs) that is sent or
+    /// discarded takes only the phone's copy away.
     @ObservationIgnored private var ownSendKey: String?
 
     /// Goes along with every new entry, the same one until an answer says that the entry is saved: a
