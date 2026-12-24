@@ -1,0 +1,330 @@
+"""Send pressed again while the first request still runs, on PostgreSQL
+(see test_send_once.py for the rule).
+
+Runs only against a throwaway Postgres database named by
+LOORE_TEST_POSTGRES_URL (it creates and drops every table in it); skipped
+otherwise, like test_payments_postgres.py. The first request is stopped at
+a named step; the second one arrives meanwhile.
+"""
+import os
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from io import BytesIO
+from unittest.mock import MagicMock
+
+import pytest
+
+PG_URL = os.environ.get("LOORE_TEST_POSTGRES_URL")
+pytestmark = pytest.mark.skipif(
+    not PG_URL, reason="needs LOORE_TEST_POSTGRES_URL (a throwaway database)")
+
+os.environ.setdefault("SECRET_KEY", "test-secret")
+os.environ.setdefault("ENCRYPTION_DISABLED", "true")
+os.environ.setdefault("AUDIO_STORAGE_PATH",
+                      tempfile.mkdtemp(prefix="wop-send-once-pg-"))
+sys.modules.setdefault("ffmpeg", MagicMock())
+
+from flask import Flask  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.exc import IntegrityError  # noqa: E402
+
+from backend.extensions import db as _db  # noqa: E402
+from backend.models import (  # noqa: E402
+    Draft, Node, NodeTranscriptChunk, User,
+)
+from backend.tests.module_stubs import stub_module  # noqa: E402
+
+KEY = "4f1c2a90-press-one"
+TEXT = "The train stood in the snow for an hour."
+PRESSES = 6
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    from flask_login import LoginManager
+    llm, transcription = MagicMock(), MagicMock()
+    llm.generate_llm_response.delay.return_value = MagicMock(id="llm-task")
+    transcription.transcribe_audio.delay.return_value = MagicMock(id="tr")
+    stub_module(monkeypatch, "backend.tasks.llm_completion", llm)
+    stub_module(monkeypatch, "backend.tasks.transcription", transcription)
+
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI=PG_URL, SECRET_KEY="test-secret",
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_size": PRESSES + 4},
+        TESTING=True, DEFAULT_LLM_MODEL="gpt-5", SUPPORTED_MODELS={
+            "gpt-5": {"provider": "openai", "api_model": "gpt-5"}})
+    _db.init_app(app)
+    login_manager = LoginManager(app)
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        return _db.session.get(User, int(user_id))
+
+    import backend.routes.drafts as drafts
+    import backend.routes.nodes as nodes
+    from backend.routes.textmode import textmode_bp
+    app.register_blueprint(nodes.nodes_bp, url_prefix="/api/nodes")
+    app.register_blueprint(drafts.drafts_bp, url_prefix="/api/drafts")
+    app.register_blueprint(textmode_bp, url_prefix="/api/textmode")
+    monkeypatch.setattr(nodes, "get_openai_chat_key", lambda cfg: "key")
+    monkeypatch.setattr(nodes, "AUDIO_STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(drafts, "AUDIO_STORAGE_ROOT", tmp_path)
+    app.nodes, app.drafts = nodes, drafts
+    app.replies = llm.generate_llm_response.delay
+    app.transcriptions = transcription.transcribe_audio.delay
+    with app.app_context():
+        _db.drop_all()
+        _db.create_all()
+        user = User(username="ines", approved=True, plan="alpha")
+        # Its row is made with the first reply otherwise, and two at once
+        # would be about that and not about the key.
+        _db.session.add_all([user, User(twitter_id="llm-gpt-5",
+                                        username="gpt-5")])
+        _db.session.commit()
+        app.user_id = user.id
+    yield app
+    with app.app_context():
+        _db.session.remove()
+        _db.drop_all()
+        _db.engine.dispose()
+
+
+def _request(app, url, **kwargs):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"] = str(app.user_id)
+        sess["_fresh"] = True
+    return client.post(url, **kwargs)
+
+
+def _body(**extra):
+    return {"json": {"content": TEXT, "privacy_level": "private",
+                     "ai_usage": "chat", "send_key": KEY, **extra}}
+
+
+def _typed(app):
+    return "/api/nodes/", lambda: _body()
+
+
+def _start(app):
+    return "/api/textmode/start", lambda: _body()
+
+
+def _parent(app):
+    with app.app_context():
+        node = Node(user_id=app.user_id, human_owner_id=app.user_id,
+                    node_type="user", ai_usage="chat")
+        node.set_content("above")
+        _db.session.add(node)
+        _db.session.commit()
+        return node.id
+
+
+def _reply(app):
+    parent = _parent(app)
+    return "/api/nodes/", lambda: _body(parent_id=parent)
+
+
+def _from_node(app):
+    return f"/api/textmode/from-node/{_parent(app)}", lambda: _body()
+
+
+def _recording(app):
+    session = str(uuid.uuid4())
+    with app.app_context():
+        draft = Draft(user_id=app.user_id, session_id=session,
+                      streaming_status="completed", privacy_level="private",
+                      ai_usage="chat")
+        draft.set_content(TEXT)
+        _db.session.add_all([draft, NodeTranscriptChunk(
+            session_id=session, chunk_index=0, status="completed")])
+        _db.session.commit()
+    return (f"/api/drafts/streaming/{session}/save-as-node",
+            lambda: _body(agentic=True, auto_generate=True))
+
+
+def _file(app):
+    return "/api/nodes/", lambda: {
+        "data": {"audio_file": (BytesIO(b"a voice"), "walk.m4a"),
+                 "ai_usage": "chat", "privacy_level": "private",
+                 "send_key": KEY},
+        "content_type": "multipart/form-data"}
+
+
+# route: entries of one press, replies queued, transcriptions queued
+ROUTES = {_typed: (1, 0, 0), _reply: (2, 0, 0), _start: (3, 1, 0),
+          _from_node: (4, 1, 0), _recording: (3, 1, 0), _file: (1, 0, 1)}
+
+
+class _Stop:
+    """Holds the first call of a function until told to go on."""
+
+    def __init__(self, monkeypatch, owner, name):
+        self.reached, self.go = threading.Event(), threading.Event()
+        real = getattr(owner, name)
+        first = []
+
+        def held(*args, **kwargs):
+            if not first:
+                first.append(1)
+                self.reached.set()
+                assert self.go.wait(20)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(owner, name, held)
+
+
+def _in_thread(app, url, kwargs, answers):
+    def run():
+        started = time.monotonic()
+        answer = _request(app, url, **kwargs)
+        answers.append((answer.status_code, answer.get_json(),
+                        time.monotonic() - started))
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread
+
+
+def _waiting_in_the_database(app):
+    with app.app_context():
+        return _db.session.execute(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = "
+            "current_database() AND wait_event_type = 'Lock'")).scalar()
+
+
+def _same(one, two):
+    shared = set(one) & set(two)
+    assert {k: one[k] for k in shared} == {k: two[k] for k in shared}
+
+
+@pytest.mark.parametrize("how", ROUTES, ids=lambda f: f.__name__[1:])
+def test_presses_at_the_same_moment_make_one_entry(app, how):
+    entries, replies, transcriptions = ROUTES[how]
+    url, body = how(app)
+    answers = []
+    threads = [_in_thread(app, url, body(), answers) for _ in range(PRESSES)]
+    for thread in threads:
+        thread.join()
+    assert {code for code, _, _ in answers} <= {201, 202}, answers
+    for _, answer, _ in answers:
+        _same(answer, answers[0][1])
+    with app.app_context():
+        assert Node.query.count() == entries
+    assert app.replies.call_count == replies
+    assert app.transcriptions.call_count == transcriptions
+
+
+@pytest.mark.parametrize("how", ROUTES, ids=lambda f: f.__name__[1:])
+def test_the_second_waits_for_a_first_that_is_saving(app, monkeypatch, how):
+    """Stopped before anything is committed."""
+    url, body = how(app)
+    stop = _Stop(monkeypatch, Node, "set_content")
+    answers = []
+    first = _in_thread(app, url, body(), answers)
+    assert stop.reached.wait(10)
+    second = _in_thread(app, url, body(), answers)
+    time.sleep(0.5)
+    assert answers == []
+    assert _waiting_in_the_database(app) == 0
+    stop.go.set()
+    first.join()
+    second.join()
+    _same(answers[0][1], answers[1][1])
+    with app.app_context():
+        assert Node.query.count() == ROUTES[how][0]
+
+
+@pytest.mark.parametrize("how", ROUTES, ids=lambda f: f.__name__[1:])
+def test_a_first_that_takes_long_is_not_waited_for(app, monkeypatch, how):
+    from backend.utils import send_once
+    url, body = how(app)
+    stop = _Stop(monkeypatch, Node, "set_content")
+    answers = []
+    first = _in_thread(app, url, body(), answers)
+    assert stop.reached.wait(10)
+
+    started = time.monotonic()
+    second = _request(app, url, **body())
+    took = time.monotonic() - started
+
+    assert second.status_code == 503
+    assert second.get_json()["code"] == "still_saving"
+    assert send_once.WAIT_SECONDS <= took < send_once.WAIT_SECONDS + 1.5
+    stop.go.set()
+    first.join()
+    third = _request(app, url, **body())
+    _same(third.get_json(), answers[0][1])
+    with app.app_context():
+        assert Node.query.count() == ROUTES[how][0]
+
+
+@pytest.mark.parametrize("step", ["sound", "reply"])
+def test_a_recording_between_its_steps(app, monkeypatch, step):
+    """The entry is committed, its sound or its reply is being done."""
+    import backend.utils.llm_nodes as llm_nodes
+    url, body = _recording(app)
+    stop = (_Stop(monkeypatch, app.drafts, "move_session_audio_to_node")
+            if step == "sound"
+            else _Stop(monkeypatch, llm_nodes, "create_llm_placeholder"))
+    answers = []
+    first = _in_thread(app, url, body(), answers)
+    assert stop.reached.wait(10)
+    second = _in_thread(app, url, body(), answers)
+    time.sleep(0.4)
+    assert answers == []
+    stop.go.set()
+    first.join()
+    second.join()
+    assert [code for code, _, _ in answers] == [201, 201]
+    _same(answers[0][1], answers[1][1])
+    assert answers[0][1]["llm_node_id"]
+    assert app.replies.call_count == 1
+    with app.app_context():
+        assert Node.query.count() == 3 and Draft.query.count() == 0
+
+
+def test_a_file_that_is_being_stored(app, monkeypatch):
+    url, body = _file(app)
+    stop = _Stop(monkeypatch, app.nodes, "_save_audio_file")
+    answers = []
+    first = _in_thread(app, url, body(), answers)
+    assert stop.reached.wait(10)
+    second = _in_thread(app, url, body(), answers)
+    time.sleep(0.4)
+    assert answers == []
+    stop.go.set()
+    first.join()
+    second.join()
+    _same(answers[0][1], answers[1][1])
+    assert app.transcriptions.call_count == 1
+
+
+def test_another_key_and_no_key_wait_for_nothing(app, monkeypatch):
+    url, body = _typed(app)
+    stop = _Stop(monkeypatch, Node, "set_content")
+    first = _in_thread(app, url, body(), [])
+    assert stop.reached.wait(10)
+    for key in ("another", None):
+        started = time.monotonic()
+        answer = _request(app, url, **_body(send_key=key))
+        assert answer.status_code == 201
+        assert time.monotonic() - started < 1
+    stop.go.set()
+    first.join()
+
+
+def test_the_database_keeps_one_entry_per_key_and_person(app):
+    with app.app_context():
+        for owner, key in ((app.user_id, "a" * 64), (app.user_id, None),
+                           (app.user_id, None), (app.user_id + 1, "a" * 64)):
+            _db.session.add(Node(user_id=owner, human_owner_id=owner,
+                                 node_type="user", send_key=key))
+            _db.session.commit()
+        _db.session.add(Node(user_id=app.user_id, human_owner_id=app.user_id,
+                             node_type="user", send_key="a" * 64))
+        with pytest.raises(IntegrityError):
+            _db.session.commit()
+        _db.session.rollback()

@@ -1689,6 +1689,22 @@ def _same_id(raw, stored):
     return same(raw, stored)
 
 
+def _sent_before(user, refl, method, path, req):
+    """Send pressed again after a lost answer (utils/send_once): the
+    entry is in the thread already and counted, so the answer the first
+    press would have got is open, also when that entry was the last one
+    or its recording is gone. Only for the very same text and settings."""
+    m = _DRAFT_SESSION.match(path)
+    if method != "POST" or not (
+            path == "/api/nodes" or (m and m.group(2) == "save-as-node")):
+        return False
+    from backend.utils.send_once import saved_before
+    body = _body(req)
+    entry = saved_before(user.id, body, place=body.get("parent_id"),
+                         agentic=bool(m) and body.get("agentic"))
+    return entry is not None and in_thread(refl, entry.id)
+
+
 def _classify(user, method, path, req):
     """("open", None); ("write", None): a new write of the person's in
     the thread, open while the limit is not reached; ("init", None): a
@@ -1705,6 +1721,8 @@ def _classify(user, method, path, req):
     refl = first_reflection(user)
     if refl is None:
         return "closed", None
+    if _sent_before(user, refl, method, path, req):
+        return "open", None
 
     def inside(node_id):
         return in_thread(refl, node_id)

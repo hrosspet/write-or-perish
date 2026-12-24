@@ -1336,6 +1336,7 @@ def _tombstone(ids, now):
         Node.tool_calls_meta: None,
         Node.public_slug: None,
         Node.source_key: None,
+        Node.send_key: None,
         Node.audio_original_url: None,
         Node.audio_tts_url: None,
         Node.audio_duration_sec: None,

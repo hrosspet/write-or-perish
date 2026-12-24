@@ -285,6 +285,46 @@ def test_a_write_after_the_limit_answers_with_its_reason(real_app):
     assert CohortInvitation.query.first().reflection_limit_at is not None
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_send_pressed_again_after_a_lost_answer(real_app, recorded):
+    """#1008: the person's last turn was saved and its answer got lost.
+    The second press gets it, not the dialog; the recording's session is
+    gone by then. Another text, or an entry outside the thread, does not."""
+    from backend.utils.send_once import digest_of
+    mara, root, opening = _held()
+    real_app.config["FIRST_REFLECTION_TURNS"] = 1
+    body = {"parent_id": opening.id, "content": "a turn", "send_key": "k",
+            "privacy_level": "private", "ai_usage": "chat"}
+    parent = opening.id
+    for key in (digest_of(body, place=opening.id), None):
+        write = Node(user_id=mara.id, human_owner_id=mara.id,
+                     parent_id=parent, node_type="user", send_key=key,
+                     privacy_level="private", ai_usage="chat")
+        write.set_content("a turn")
+        _db.session.add(write)
+        _db.session.commit()
+        parent = write.id
+    path = ("/api/drafts/streaming/gone/save-as-node" if recorded
+            else "/api/nodes/")
+    assert _gate(real_app, mara, "POST", path, json=body) is None
+    for change in ({"content": "another"}, {"send_key": "l"},
+                   {"send_key": None}, {"parent_id": root.id},
+                   {"ai_usage": "train"}):
+        assert _gate(real_app, mara, "POST", path, json={**body, **change})[
+            "error"] == "free_period_not_started", change
+    # A key opens no other route, and no entry of another thread.
+    assert _gate(real_app, mara, "POST", "/api/textmode/start",
+                 json=body) is not None
+    outside = Node(user_id=mara.id, human_owner_id=mara.id,
+                   node_type="user", privacy_level="private",
+                   send_key=digest_of({**body, "send_key": "m"},
+                                      place=opening.id))
+    _db.session.add(outside)
+    _db.session.commit()
+    assert _gate(real_app, mara, "POST", path,
+                 json={**body, "send_key": "m"}) is not None
+
+
 def test_started_or_with_payments_off_nothing_is_held(real_app):
     from backend.utils import free_period
     mara, _root, _opening = _held()
