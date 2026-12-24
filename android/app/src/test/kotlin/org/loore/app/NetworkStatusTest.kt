@@ -46,7 +46,7 @@ class NetworkStatusTest {
         assertFalse(online.value)
         callback().onAvailable(wifi)
         assertTrue(online.value)
-        // From Wi-Fi to mobile data: the new default arrives, the old one is not "lost".
+        // From Wi-Fi to mobile data when the new default arrives without the old one being lost first.
         callback().onAvailable(mobile)
         assertTrue(online.value)
         callback().onLost(mobile)

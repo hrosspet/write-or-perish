@@ -28,7 +28,7 @@ class NetworkStatus(context: Context, private val online: MutableStateFlow<Boole
             online.value = true
         }
 
-        /** Only when no default network is left: a change from Wi-Fi to mobile data is an [onAvailable]. */
+        /** No default network is left. From Wi-Fi to mobile data this can come a moment before the new network's [onAvailable]. */
         override fun onLost(network: Network) {
             online.value = false
         }
