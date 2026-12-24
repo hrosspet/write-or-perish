@@ -118,6 +118,8 @@ data class NodeFormResult(
     val llmErrorCode: String? = null,
     /** The saved entry's privacy: a public or circles entry gets no automatic reply from the host. */
     val privacy: PrivacyLevel? = null,
+    /** The press's key, for a host that asks for the reply itself (`AskOnce`). */
+    val sendKey: String? = null,
 )
 
 /**
@@ -727,8 +729,9 @@ class NodeFormModel(
     private fun sendKey(): String = SendKeys.of(config.parentId, ownSendKey, prefs).also { ownSendKey = it }
 
     /**
-     * This form's key: since its first press, or since it took the draft as its text. Another form at the same place (Write New Entry beside Text mode, a
-     * reply open in two tabs) that is sent or discarded takes only the phone's copy away.
+     * This form's key: since its first press, or since it took the draft as its text. Another form at the same place
+     * (Write New Entry beside Text mode, a reply open in two tabs) that is sent or discarded takes only the phone's
+     * copy away.
      */
     private var ownSendKey: String? = null
 
@@ -793,13 +796,14 @@ class NodeFormModel(
         val sid = s.streamingSessionId
         if (sid != null && !config.isEdit) {
             val topLevelWithAI = config.parentId == null && s.aiUsage != AIUsage.OFF && !accountAIOff
+            val key = sendKey()
             val body = buildJsonObject {
                 put("content", s.content)
                 put("privacy_level", privacyLevel.raw)
                 put("ai_usage", s.aiUsage.raw)
                 if (topLevelWithAI && s.useAgenticPrompt) put("agentic", true)
                 if (topLevelWithAI && autoGenerateOn && config.allowAgenticPrompt) put("auto_generate", true)
-                put("send_key", sendKey())
+                put("send_key", key)
                 // Read together with the key only; the entry goes where the recording was made.
                 config.parentId?.let { put("parent_id", it) }
             }
@@ -818,7 +822,7 @@ class NodeFormModel(
                 id = answer.id, awaitLLM = answer.llmNodeId, userNodeId = answer.userNodeId,
                 llmNodeId = answer.llmNodeId, tipId = answer.tipId, spendCapped = answer.spendCapped,
                 llmError = answer.llmError, llmErrorCode = answer.llmErrorCode,
-                privacy = answer.privacyLevel ?: privacyLevel,
+                privacy = answer.privacyLevel ?: privacyLevel, sendKey = key,
             )
         }
 
@@ -842,12 +846,13 @@ class NodeFormModel(
             )
         }
 
+        val key = sendKey()
         val body = buildJsonObject {
             put("content", s.content)
             put("privacy_level", privacyLevel.raw)
             put("ai_usage", s.aiUsage.raw)
             config.parentId?.let { put("parent_id", it) }
-            put("send_key", sendKey())
+            put("send_key", key)
         }
         val created = api.post(ApiPath.NODES, body, NodeCreateResponse::from)
         clearAfterSend()
@@ -861,21 +866,21 @@ class NodeFormModel(
             s.aiUsage != AIUsage.OFF && !accountAIOff && !s.useAgenticPrompt
         ) {
             try {
-                val reply = api.post(
-                    ApiPath.nodeLLM(created.tipId ?: created.id),
-                    buildJsonObject {
+                val tip = created.tipId ?: created.id
+                val replyId = app.askOnce.ask(key, tip) {
+                    val request = buildJsonObject {
                         put("source_mode", "textmode")
                         put("auto_generate", true)
-                    },
-                    LLMRequestResponse::from,
-                )
-                return NodeFormResult(id = reply.nodeId, awaitLLM = reply.nodeId, tipId = created.tipId, privacy = entryPrivacy)
+                    }
+                    api.post(ApiPath.nodeLLM(tip), request, LLMRequestResponse::from).nodeId
+                }
+                return NodeFormResult(id = replyId, awaitLLM = replyId, tipId = created.tipId, privacy = entryPrivacy)
             } catch (e: ApiError) {
                 // No subscription (#438): the banner says it, with no toast beside it.
                 if (e !is ApiError.SubscriptionRequired) LLMRequestError.toastMessage(e)?.let { app.toasts.show(it, 8.0) }
             }
         }
-        return NodeFormResult(id = created.id, tipId = created.tipId, privacy = entryPrivacy)
+        return NodeFormResult(id = created.id, tipId = created.tipId, privacy = entryPrivacy, sendKey = key)
     }
 
     /** A successful send deletes the place's drafts, an older edit on offer included (#761). */

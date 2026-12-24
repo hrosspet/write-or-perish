@@ -16,8 +16,9 @@ before one of them.
 
 ## What a client sends and gets
 
-The web does this, and the Android app (`SendKeys.kt`, `NodeFormModel.kt`; tests:
-`SendOnceTest`). The iPhone app does it in a branch of its own.
+The web does this, and the Android app (`SendKeys.kt`, `NodeFormModel.kt`,
+`AskOnce.kt`; tests: `SendOnceTest`). The iPhone app does it in a branch of its
+own.
 
 **Send**, with every new entry from a form: `send_key`, a random text of at
 most 64 characters. It goes into the JSON body, or as a field of the multipart

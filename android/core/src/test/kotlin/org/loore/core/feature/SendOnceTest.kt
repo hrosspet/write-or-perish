@@ -1,6 +1,8 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -18,10 +20,12 @@ import org.loore.core.Seen
 import org.loore.core.StubbedAppTest
 import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
+import org.loore.core.nav.AppRoute
 import org.loore.core.state.PrefKey
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Send pressed again after a lost answer saves the entry once (#1008,
@@ -53,6 +57,9 @@ class SendOnceTest : StubbedAppTest() {
     /** Instead of the usual 404 for the entry a reply is under. */
     @Volatile private var parentAnswer: (() -> MockResponse)? = null
 
+    /** Instead of the usual answer to `POST /api/nodes/<id>/llm`. */
+    @Volatile private var replyAnswer: (() -> MockResponse)? = null
+
     /** Instead of the usual answer to `DELETE /api/drafts/`. */
     @Volatile private var deleteAnswer: (() -> MockResponse)? = null
     private val opened = mutableListOf<NodeFormResult>()
@@ -73,7 +80,7 @@ class SendOnceTest : StubbedAppTest() {
                 val treat = if (next.isEmpty()) { answer: MockResponse -> answer } else next.removeAt(0)
                 treat(saveOnce(r))
             }
-            r.path.endsWith("/llm") -> json(202, """{"node_id":99,"status":"pending"}""")
+            r.path.endsWith("/llm") -> replyAnswer?.invoke() ?: json(202, """{"node_id":99,"status":"pending"}""")
             r.method == "GET" && r.path == "/api/drafts/" -> draftAnswer?.invoke()
                 ?: draft?.let { json(200, """{"id":3,"content":"$it","updated_at":"2026-12-24T06:00:00Z"}""") } ?: json(404, """{"error":"No draft"}""")
             r.method == "GET" && r.path == "/api/nodes/7" -> parentAnswer?.invoke() ?: json(404, "{}")
@@ -373,6 +380,117 @@ class SendOnceTest : StubbedAppTest() {
             again.change()
             again.submit()
             assertEquals(2, saved.size)
+        }
+    }
+
+    // The reply the app asks for itself: Write New Entry without Agentic Reply, and the inline reply of a thread page.
+
+    /** Forms whose page has gone on: the entry's thread is opening. */
+    private val wentOn = AtomicInteger()
+
+    private fun formThatAsks(config: NodeFormConfig): NodeFormModel = form(config).also { model ->
+        // Each time the thread page is opened it has a model of its own.
+        val page = config.parentId?.let { id ->
+            ThreadModel(id, null, app, NodePrefetch(scope, fetch = { ThreadModel.fetch(app.api, it) }), scope)
+        }
+        model.onSuccess = { result ->
+            scope.launch {
+                if (page == null) {
+                    app.open(AppRoute.Thread(result.id!!, result.awaitLLM))
+                } else {
+                    page.load()
+                    page.inlineReplySent(result)
+                }
+                wentOn.incrementAndGet()
+            }
+        }
+    }
+
+    /** Send pressed in one form, and a second one opened with the draft before the entry's answer is there. */
+    private suspend fun openedAgainDuringAPress(config: NodeFormConfig): Pair<Job, NodeFormModel> {
+        saved.clear()
+        wentOn.set(0)
+        app.router.popToRoot()
+        val answer = CountDownLatch(1)
+        next += { held ->
+            answer.await(10, TimeUnit.SECONDS)
+            held
+        }
+        val left = formThatAsks(config).also { it.write("Yes.") }
+        val sending = scope.launch { left.submit() }
+        assertTrue(eventually { saved.size == 1 })
+        draft = "Yes."
+        val again = formThatAsks(config)
+        again.start()
+        assertEquals("Yes.", again.content)
+        answer.countDown()
+        return sending to again
+    }
+
+    private fun serveForAReplyAskedFor() {
+        prefs.setBool(PrefKey.AGENTIC_REPLY, false)
+        prefs.setBool(PrefKey.AUTO_GENERATE, true)
+        serve()
+        parentAnswer = {
+            json(200, """{"id":7,"content":"entry","node_type":"user","user":{"id":5,"username":"seowriter"},"privacy_level":"private",
+                "ai_usage":"chat","child_count":0,"children":[],"ancestors":[]}""")
+        }
+    }
+
+    /** Two forms with the entry of one press: the second asks while the first one's request is under way, or later. */
+    @Test
+    fun twoFormsWithTheSameEntryAskForItsReplyOnce() = test {
+        serveForAReplyAskedFor()
+        for (config in listOf(writeNewEntry, reply)) {
+            for (underWay in listOf(false, true)) {
+                val case = "${config.parentId}, under way $underWay"
+                val asked = calls.count { it.endsWith("/llm") }
+                val answer = CountDownLatch(if (underWay) 1 else 0)
+                replyAnswer = {
+                    answer.await(10, TimeUnit.SECONDS)
+                    json(202, """{"node_id":99,"status":"pending"}""")
+                }
+                val (sending, again) = openedAgainDuringAPress(config)
+                assertTrue(case, eventually { calls.count { it.endsWith("/llm") } == asked + 1 })
+                if (!underWay) assertTrue(case, eventually { wentOn.get() == 1 })
+                val second = scope.launch { again.submit() }
+                if (underWay) delay(300)
+                answer.countDown()
+                sending.join()
+                second.join()
+                assertTrue(case, eventually { wentOn.get() == 2 })
+                assertEquals("$case: one entry", 1, saved.size)
+                assertEquals("$case: one reply asked for", asked + 1, calls.count { it.endsWith("/llm") })
+                // Both wait for that reply.
+                val thread = AppRoute.Thread(if (config.parentId == null) 99 else 30, 99)
+                assertTrue(case, eventually { app.router.path(app.router.selectedTab.value).lastOrNull() == thread })
+                assertTrue(case, app.router.path(app.router.selectedTab.value).all { it == thread })
+            }
+        }
+    }
+
+    /** A request that failed is made again, and a changed text, which has the same key, is an entry with its own reply. */
+    @Test
+    fun aReplyNotStartedOrToAnotherEntryIsAskedFor() = test {
+        serveForAReplyAskedFor()
+        for (config in listOf(writeNewEntry, reply)) {
+            for (changed in listOf(false, true)) {
+                val case = "${config.parentId}, changed $changed"
+                val before = calls.size
+                val answers = CopyOnWriteArrayList(listOf(if (changed) 202 else 500, 202))
+                replyAnswer = { json(answers.removeAt(0), """{"node_id":99,"status":"pending"}""") }
+                val (sending, again) = openedAgainDuringAPress(config)
+                sending.join()
+                assertTrue(case, eventually { wentOn.get() == 1 })
+                if (changed) again.write("Yes, twice.")
+                again.submit()
+                assertTrue(case, eventually { wentOn.get() == 2 })
+                val second = if (changed) 31 else 30
+                assertEquals(
+                    case, listOf("POST /api/nodes/30/llm", "POST /api/nodes/$second/llm"),
+                    calls.drop(before).filter { it.endsWith("/llm") },
+                )
+            }
         }
     }
 

@@ -1946,6 +1946,11 @@ change.
   Write New Entry closed) and opened again during the press saved the entry
   twice: the answer took the draft and the key away, and the new form kept the
   text.
+- Two forms can get the same entry this way. Where the app asks for the
+  automatic reply itself (Write New Entry with Auto-generate on and Agentic
+  Reply off, and a thread page's inline reply), both asked, and two replies
+  were requested. `AskOnce` (core) asks once per press: the second form waits
+  for the first one's reply. A request that failed can be made again.
 - What is left: the app ended after the server deleted the draft and before
   the key was forgotten, and the draft can't be read at the next opening
   either. Then the same words and settings at that place open the earlier
