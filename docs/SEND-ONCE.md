@@ -31,15 +31,16 @@ form with an uploaded file.
 | `PUT /api/nodes/<id>` | No key. Send the same body again. |
 
 **Keep the key** from the first press of Send until an answer says that the
-entry is saved (2xx), or until the person discards the draft. Every error
+entry is saved (2xx), or until the person empties the box or discards the
+draft: what they write then is new, also with the same words. Every error
 keeps it, also a lost connection and a timeout. Keep one key per place (one for
 new entries, one per entry replied to), stored wherever the form's draft is
 stored, so that it is there again whenever the draft is.
 
 **Don't compare anything.** The server recognises the same press by the key
-together with the place, the text, the privacy, the AI usage, `agentic` and
-`entry`. If any of them changed, the change is saved as an entry of its own.
-Send the text and the settings as the form shows them, in the same form each
+together with the place, the text (for an uploaded file its bytes, not its
+name), the privacy, the AI usage, `agentic` and `entry`. If any of them
+changed, the change is saved as an entry of its own. Send the text and the settings as the form shows them, in the same form each
 time (a missing field is not the same as an empty one). The model and
 Auto-generate aren't part of it.
 

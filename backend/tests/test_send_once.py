@@ -637,6 +637,21 @@ def test_ended_after_the_key_moved_and_before_the_new_entry(
     assert (kept.deleted_at is None) == (case == "recorded again")
 
 
+def test_another_file_with_the_same_name_and_size(app, ines, post, tasks):
+    def upload(sound, name="Recording.wav"):
+        return post("/api/nodes/", content_type="multipart/form-data", data={
+            "audio_file": (BytesIO(sound), name), "ai_usage": "chat",
+            "privacy_level": "private", "send_key": KEY})
+    one, other = b"a" * 1000, b"b" * 1000
+    first, second = _saved_id(upload(one)), _saved_id(upload(other))
+    assert first != second
+    assert tasks.transcriptions.call_count == 2
+    assert _saved_id(upload(one)) == first
+    stored = [pathlib.Path(call.args[1]).read_bytes()
+              for call in tasks.transcriptions.call_args_list]
+    assert stored == [one, other]
+
+
 def test_no_reply_is_made_up_for_an_entry_set_to_none_meanwhile(
         app, ines, post, tasks, monkeypatch):
     import backend.utils.llm_nodes as llm_nodes

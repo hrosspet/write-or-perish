@@ -147,6 +147,29 @@ test('a draft discarded after a lost answer takes its key along', async () => {
   expect(sent[1].body.send_key).not.toBe(sent[0].body.send_key);
 });
 
+test('the box emptied by hand after a lost answer: the same words are a new entry', async () => {
+  answers = [lost, arrives];
+  const form = open();
+  form.write('Yes.');
+  await form.send();
+  form.write('');
+  form.write('Yes.');
+  await form.send();
+  expect(sent[1].body.content).toBe('Yes.');
+  expect(sent[1].body.send_key).not.toBe(sent[0].body.send_key);
+});
+
+test('text changed and changed back keeps the key', async () => {
+  answers = [lost, arrives];
+  const form = open();
+  form.write('Yes.');
+  await form.send();
+  form.write('Y');
+  form.write('Yes.');
+  await form.send();
+  expect(sent[1].body.send_key).toBe(sent[0].body.send_key);
+});
+
 describe('a recorded entry', () => {
   test('is asked for again by its recording, key and place', async () => {
     answers = [lost, arrives];

@@ -1020,7 +1020,7 @@ const NodeForm = forwardRef(
             if (newContent.trim()) {
               saveDraft(newContent);
               setHasDraft(true);
-            }
+            } else if (!editMode) forgetSendKey(parentId);  // emptied: what comes next is new
             // Discard uploaded file if user types
             if (!editMode && uploadedFile) {
               setUploadedFile(null);

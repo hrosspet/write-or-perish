@@ -12,6 +12,7 @@ from backend.utils.profile_versions import not_set_internal
 from backend.utils.slugs import permalink_for
 from backend.utils.cohort import by_loore_fields
 from datetime import datetime
+import hashlib
 import os
 import re
 # Additional imports for Voice‑Mode functionality
@@ -148,11 +149,14 @@ def _flag(values, key):
     return v is True or str(v).strip().lower() in ("1", "true", "yes")
 
 
-def _file_size(file_storage):
-    """The size of an uploaded file, in bytes."""
-    size = file_storage.stream.seek(0, os.SEEK_END)
+def _file_digest(file_storage):
+    """The SHA-256 of an uploaded file's bytes."""
+    digest = hashlib.sha256()
     file_storage.stream.seek(0)
-    return size
+    for part in iter(lambda: file_storage.stream.read(1024 * 1024), b""):
+        digest.update(part)
+    file_storage.stream.seek(0)
+    return digest.hexdigest()
 
 
 def _upload_reply_options(values, parent_id, ai_usage, privacy_level=None):
@@ -619,8 +623,8 @@ def create_node():
         send_key, saved = send_once.begin(
             request.form, place=request.form.get("parent_id"),
             agentic=_flag(request.form, "agentic"),
-            content=["file", sent.filename, _file_size(sent)]
-            if sent is not None else None)
+            content=["file", _file_digest(sent)]
+            if sent is not None and request.form.get("send_key") else None)
         if saved is not None:
             return _upload_saved_before(saved, sent, send_key)
 
