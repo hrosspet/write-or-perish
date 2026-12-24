@@ -73,7 +73,7 @@ object PrefillText {
      * `PreparedAccountNotice`, the iPhone's `PrefillText.preparedNotice`).
      */
     private const val PREPARED_START = "Loore started your account from your public tweets"
-    private const val PREPARED_REST = "so that you begin with your own words. Only you can read them. If you do " +
+    private const val PREPARED_REST = "so that you begin with your own words. No other user can read them. If you do " +
         "not want them, \"Delete all my content\" on the Account page removes them."
     const val PREPARED_LINK = "Account"
     const val PREPARED_DISMISS = "Got it"
@@ -87,7 +87,7 @@ object PrefillText {
     }
 
     private const val START = "Loore can start from them. Your tweets come into your account as private " +
-        "entries that only you can read"
+        "entries that no other user can read"
     private const val ASK = "Should Loore fill your account with them?"
 
     /** The body for what a Yes brings in (web `prefillQuestionBody`). */

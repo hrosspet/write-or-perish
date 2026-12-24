@@ -30,10 +30,10 @@ import { FirstReflectionEnded } from '../FirstReflectionClosed';
 export const CHOICE_TEXT = {
   question: 'Loore has a question prepared for you.',
   noQuestion: 'Loore has a question for you to start with.',
-  onlyYou: 'Only you can read this conversation.',
-  reflectionBegun: 'Your private reflection. Only you can read it.',
+  onlyYou: 'No other user can read this conversation.',
+  reflectionBegun: 'Your private reflection. No other user can read it.',
   readReflection: 'Read your reflection',
-  readOnly: 'Your private reflection, open for reading. Only you can read it.',
+  readOnly: 'Your private reflection, open for reading. No other user can read it.',
 };
 
 const termsLineStyle = {

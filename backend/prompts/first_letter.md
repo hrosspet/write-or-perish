@@ -52,7 +52,7 @@ What people have to say about Loore:
 Use only these facts; add no promise, date, price or number that is not here.
 
 - Loore has prepared one question for them to reflect on, by voice or in writing. The question is not given in the letter.
-- What they say or write in Loore is private. Nobody reads it, including Peter.
+- What they say or write in Loore is private. No other user can read it, and Peter doesn't read it.
 
 ## What you produce
 
