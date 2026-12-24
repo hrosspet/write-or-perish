@@ -195,6 +195,7 @@ const NodeForm = forwardRef(
     // Draft auto-save hook
     const {
       draft,
+      noDraft,
       isLoaded: isDraftLoaded,
       saveDraft,
       saveDraftNow,
@@ -208,6 +209,19 @@ const NodeForm = forwardRef(
       // a draft written on an older version is offered, not loaded (#799).
       baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
     });
+
+    // The key this form pressed Send with, until its entry is saved or its
+    // text discarded (utils/sendKey).
+    const sendKeyRef = useRef(null);
+    const forgetKey = useCallback(() => {
+      sendKeyRef.current = null;
+      if (!editMode) forgetSendKey(parentId);
+    }, [editMode, parentId]);
+    // Opened where no draft is: a key left there belongs to a text that is
+    // gone. Not when Send was pressed before that answer came.
+    useEffect(() => {
+      if (noDraft && !sendKeyRef.current) forgetKey();
+    }, [noDraft, forgetKey]);
 
     // Audio file upload state
     const [uploadedFile, setUploadedFile] = useState(null);
@@ -457,10 +471,10 @@ const NodeForm = forwardRef(
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
-      if (!editMode) forgetSendKey(parentId);
+      forgetKey();
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-    }, [deleteDraft, initialContent, olderDraft, editMode, parentId]);
+    }, [deleteDraft, initialContent, olderDraft, forgetKey]);
 
     // "Discard" on the older edit: only its row goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {
@@ -632,7 +646,8 @@ const NodeForm = forwardRef(
       try {
         let response;
         // The same key again after a lost answer (utils/sendKey).
-        const sendKey = editMode ? undefined : sendKeyFor(parentId);
+        if (!editMode) sendKeyRef.current = sendKeyFor(parentId, sendKeyRef.current);
+        const sendKey = editMode ? undefined : sendKeyRef.current;
 
         // Custom submit (e.g. /textmode/start). Skips /nodes/ POST entirely
         // and still handles draft cleanup + onSuccess for the caller. A
@@ -650,7 +665,7 @@ const NodeForm = forwardRef(
             streaming_session_id: streamingSessionId || undefined,
             send_key: sendKey,
           });
-          forgetSendKey(parentId);
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -690,7 +705,7 @@ const NodeForm = forwardRef(
             auto_generate: autoGenerateOn,
             send_key: sendKey,
           });
-          forgetSendKey(parentId);
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           // Spend cap: backend kept the system + user nodes but skipped the
@@ -743,7 +758,7 @@ const NodeForm = forwardRef(
             send_key: sendKey,
             parent_id: parentId,
           });
-          forgetSendKey(parentId);
+          forgetKey();
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -857,7 +872,7 @@ const NodeForm = forwardRef(
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
-            forgetSendKey(parentId);
+            forgetKey();
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
@@ -875,7 +890,7 @@ const NodeForm = forwardRef(
             ai_usage: aiUsage,
             send_key: sendKey,
           });
-          forgetSendKey(parentId);
+          forgetKey();
         }
         // Delete draft after successful save. An edit deletes only the
         // rows this form showed (its own, the older edit on offer): another
@@ -1020,7 +1035,9 @@ const NodeForm = forwardRef(
             if (newContent.trim()) {
               saveDraft(newContent);
               setHasDraft(true);
-            } else if (!editMode) forgetSendKey(parentId);  // emptied: what comes next is new
+            } else {
+              forgetKey();  // emptied: what comes next is new
+            }
             // Discard uploaded file if user types
             if (!editMode && uploadedFile) {
               setUploadedFile(null);

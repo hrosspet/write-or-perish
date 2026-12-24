@@ -32,6 +32,7 @@ import React, { createRef } from 'react';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import NodeForm from './NodeForm';
+import { forgetSendKey } from '../utils/sendKey';
 
 // What axios rejects with when the connection drops: no response.
 const lost = () => Promise.reject(new Error('Network Error'));
@@ -168,6 +169,111 @@ test('text changed and changed back keeps the key', async () => {
   form.write('Yes.');
   await form.send();
   expect(sent[1].body.send_key).toBe(sent[0].body.send_key);
+});
+
+describe('the form opened again after a lost answer', () => {
+  const draftIs = (answer) => mockApi.get.mockImplementation((url) => (
+    url.startsWith('/drafts/') ? answer() : refused(404, {})));
+  const thereIs = (content) => () => Promise.resolve({
+    data: { id: 3, content, updated_at: '2026-12-24T06:00:00' } });
+  const none = () => refused(404, { error: 'No draft found' });
+  const openLoaded = async (props) => {
+    let form;
+    await act(async () => { form = open(props); });
+    return form;
+  };
+  // What a reload leaves: the browser's storage, nothing of the page.
+  const reload = () => {
+    cleanup();
+    const left = Object.entries({ ...localStorage });
+    [null, 7].forEach(forgetSendKey);
+    left.forEach(([name, value]) => localStorage.setItem(name, value));
+  };
+  const closed = { 'the page reloaded': reload, 'the form closed': cleanup };
+  const keys = () => sent.map((s) => s.body.send_key);
+
+  describe.each(Object.keys(closed))('%s', (how) => {
+    test.each([[null], [7]])('without a draft the same words are a new entry (under %s)', async (parentId) => {
+      answers = [lost, arrives];
+      const first = await openLoaded({ parentId });
+      first.write('Good morning.');
+      await first.send();
+      closed[how]();
+      const second = await openLoaded({ parentId });
+      expect(localStorage.length).toBe(0);
+      second.write('Good morning.');
+      await second.send();
+      expect(sent[1].body.content).toBe(sent[0].body.content);
+      expect(keys()[1]).not.toBe(keys()[0]);
+    });
+
+    test('with the draft there it is the same press', async () => {
+      answers = [lost, arrives];
+      const first = await openLoaded();
+      first.write('Good morning.');
+      await first.send();
+      closed[how]();
+      draftIs(thereIs('Good morning.'));
+      const second = await openLoaded();
+      expect(screen.getByRole('textbox')).toHaveValue('Good morning.');
+      await second.send();
+      expect(sent[1]).toEqual(sent[0]);
+    });
+
+    test.each([
+      ['no connection', lost],
+      ['a server error', () => refused(502, {})],
+    ])('a draft that can\'t be read keeps the key: %s', async (_name, answer) => {
+      answers = [lost, arrives];
+      const first = await openLoaded();
+      first.write('Good morning.');
+      await first.send();
+      closed[how]();
+      draftIs(answer);
+      const second = await openLoaded();
+      second.write('Good morning.');
+      await second.send();
+      expect(keys()[1]).toBe(keys()[0]);
+    });
+  });
+
+  test('Send pressed before the answer about the draft: its key stays', async () => {
+    answers = [lost, arrives];
+    let say;
+    draftIs(() => new Promise((_resolve, reject) => {
+      say = () => reject({ response: { status: 404, data: {} } });
+    }));
+    const form = await openLoaded();
+    form.write('Good morning.');
+    await form.send();
+    await act(async () => { say(); });
+    expect(localStorage.length).toBe(1);
+    await form.send();
+    expect(keys()[1]).toBe(keys()[0]);
+  });
+
+  test.each(['opens and finds no draft', 'saves the same entry'])(
+    'another form at the place %s: the first one keeps its key', async (what) => {
+      answers = [lost, arrives];
+      const first = createRef();
+      const other = createRef();
+      const forms = (both) => (
+        <MemoryRouter>
+          <NodeForm ref={first} parentId={null} allowAgenticPrompt onSuccess={jest.fn()} />
+          {both && <NodeForm ref={other} parentId={null} allowAgenticPrompt onSuccess={jest.fn()} />}
+        </MemoryRouter>
+      );
+      let view;
+      await act(async () => { view = render(forms(false)); });
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Good morning.' } });
+      await act(async () => { await first.current.submit(); });
+      if (what === 'saves the same entry') draftIs(thereIs('Good morning.'));
+      await act(async () => { view.rerender(forms(true)); });
+      if (what === 'saves the same entry') await act(async () => { await other.current.submit(); });
+      await act(async () => { await first.current.submit(); });
+      expect(new Set(keys()).size).toBe(1);
+      expect(sent).toHaveLength(what === 'saves the same entry' ? 3 : 2);
+    });
 });
 
 describe('a recorded entry', () => {

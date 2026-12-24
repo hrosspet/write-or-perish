@@ -10,14 +10,16 @@
 //
 // Kept in localStorage, so a reload that brings the draft back finds it;
 // and in this page, so that a Send from another tab at the same place does
-// not take it away.
+// not take it away. A form that pressed Send holds on to its key itself
+// (`own`): another form at the place can forget the place's.
 import makeKey from './randomKey';
 
 const kept = new Map();
 const nameOf = (parentId) => `loore_send_key:${parentId || 'new'}`;
 
-export function sendKeyFor(parentId) {
+export function sendKeyFor(parentId, own = null) {
   const name = nameOf(parentId);
+  if (own) kept.set(name, own);
   if (!kept.has(name)) {
     let key = null;
     try { key = localStorage.getItem(name); } catch (_) { /* no storage */ }
@@ -27,8 +29,9 @@ export function sendKeyFor(parentId) {
   return kept.get(name);
 }
 
-// The entry is saved, or its text was discarded: the next one gets a new
-// key, also when its text is the same.
+// The entry is saved, its text was discarded, or a form opened and the
+// place has no draft: the next one gets a new key, also when its text is
+// the same.
 export function forgetSendKey(parentId) {
   const name = nameOf(parentId);
   kept.delete(name);
