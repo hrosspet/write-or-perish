@@ -237,8 +237,7 @@ final class VoicePageTests: StubbedAppTestCase {
         await wait("Voice at 99") { voice.threadParentId == 99 }
         spoke(answeredBy: 105)
         app.router.pop()
-        await pause(0.8)
-        XCTAssertFalse(app.audio.voiceScreenVisible)
+        await wait("the Voice page is gone") { !app.audio.voiceScreenVisible }
         app.router.pop()
         await wait("Voice at 12 again") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
         XCTAssertTrue(app.audio.voiceScreenVisible)
@@ -256,7 +255,7 @@ final class VoicePageTests: StubbedAppTestCase {
         app.open(.voice(parentId: nil, resumeLLMId: nil))
         await pause(1.2)
         XCTAssertNil(voice.threadParentId)
-        XCTAssertTrue(app.audio.voiceScreenVisible)
+        await wait("the Voice page is up") { app.audio.voiceScreenVisible }
         app.router.pop()
         await wait("Voice at 12 again") { voice.threadParentId == 12 && voice.state == .awaitingAudio }
         XCTAssertTrue(app.audio.voiceScreenVisible)
@@ -268,7 +267,7 @@ final class VoicePageTests: StubbedAppTestCase {
         await firstConversation()
         app.router.selectedTab = .reflect
         await pause(0.8)
-        XCTAssertTrue(app.audio.voiceScreenVisible)
+        await wait("the Voice page is up") { app.audio.voiceScreenVisible }
         let parent = await record()
         XCTAssertEqual(parent, 40)
     }
@@ -281,7 +280,7 @@ final class VoicePageTests: StubbedAppTestCase {
         await pause(0.8)
         app.router.pop()
         await pause(0.8)
-        XCTAssertTrue(app.audio.voiceScreenVisible)
+        await wait("the Voice page is up") { app.audio.voiceScreenVisible }
         let parent = await record()
         XCTAssertEqual(parent, 40)
     }
@@ -328,12 +327,12 @@ final class VoicePageTests: StubbedAppTestCase {
 
         // From a page over it too.
         app.router.push(.thread(id: 99, awaitLLM: nil))
-        await pause(0.8)
-        XCTAssertNil(line, "it goes when the page is left")
+        // SwiftUI says that a page is gone after its transition: 0.5 to 0.65 s on a busy M1 Max, more on GitHub.
+        await wait("the sentence goes when the page is left") { line == nil }
         app.open(.voice(parentId: nil, resumeLLMId: nil))
         await pause(0.8)
         XCTAssertEqual(app.router.path(for: .reflect), stack)
-        XCTAssertTrue(app.audio.voiceScreenVisible)
+        await wait("the Voice page is up") { app.audio.voiceScreenVisible }
         XCTAssertNotNil(line)
     }
 
