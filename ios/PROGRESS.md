@@ -1982,4 +1982,7 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
   stack's guess of the page's height was several times too large, and at the entry's end the page jumped back to its
   beginning. Ordinary long entries had this too. The rows above and the rows below are lazy only when there are more
   than 30 of them (heuristic). Test: `ErrandUITests/testReadingToTheEnd`.
+- Lists: the marker's column is as wide as the list's widest marker (`MarkdownSpacing.markerColumn(_:depth:style:traits:)`).
+  It was 18 points at every text size: a number that reached past it (any number at the largest sizes) left the rest of
+  the text run undrawn. Test: `SelectableTextTests/testEveryNumberedItemIsThereAtEveryTextSize`.
 - Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandUITests` (README, "UI tests").
