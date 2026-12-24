@@ -164,7 +164,7 @@ Each flow lists: what the iPhone app does, the Swift files, the routes (methods 
 - One `OkHttpClient`: an in-memory `CookieJar` filled from `SessionStore` at launch; no `Cache` (nothing on disk); `followRedirects(false)` plus an interceptor that follows a redirect only for `/api/` paths; an interceptor that adds `Accept`, `X-Timezone` (`ZoneId.systemDefault().id`), `X-Loore-Client: android` and `User-Agent: Loore-Android/<version> (Android <release>)` (§5).
 - Per-call timeouts as on the iPhone (60 s; polls 10 s; chunk uploads 120 s; audio files 300 s; import analyze 300 s, confirm 90 s; export 120 s).
 - Build query strings with `HttpUrl.addQueryParameter`, which sends `+` as `%2B`.
-- Same `ApiError` mapping and global events. Offline when the default network has no internet capability (`ConnectivityManager.NetworkCallback`); `UnknownHostException`, `ConnectException`, `SocketTimeoutException` and `NoRouteToHostException` count as offline errors.
+- Same `ApiError` mapping and global events. Offline while the system has no default network for the app (`NetworkStatus`: `registerDefaultNetworkCallback`, the starting value read once). A network the system has not validated, also one with a sign-in page, counts as online: the system repeats a failed check only after up to ten minutes, and Record and Send are off while offline. `UnknownHostException`, `ConnectException`, `SocketTimeoutException`, `NoRouteToHostException` and a connection closed before the answer's end count as offline errors. An answer's body is read through `Call.answer`, so a connection lost in the middle of it is an `ApiError` too (#1004).
 - `Poller` wakes on `ProcessLifecycleOwner` `ON_START`.
 
 ### 3.4 Sign-in by email link

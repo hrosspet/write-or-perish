@@ -1,10 +1,8 @@
 package org.loore.core.voice
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -22,7 +20,7 @@ import org.loore.core.net.ApiPath
 import org.loore.core.net.ApiRequest
 import org.loore.core.net.SseClient
 import org.loore.core.net.SseMessage
-import org.loore.core.net.await
+import org.loore.core.net.answer
 import java.io.IOException
 
 /**
@@ -178,9 +176,8 @@ class LiveVoiceBackend(
             val client = api()
             val request = ApiRequest("GET", refusal.clipPath, accept = "audio/mpeg")
             try {
-                client.clientFor(request).newCall(client.buildRequest(request)).await().use { response ->
-                    if (response.code != 200) return@use null
-                    withContext(Dispatchers.IO) { response.body.bytes() }.takeIf { it.isNotEmpty() }
+                client.clientFor(request).newCall(client.buildRequest(request)).answer { response ->
+                    if (response.code == 200) response.body.bytes().takeIf { it.isNotEmpty() } else null
                 }
             } catch (e: IOException) {
                 null
@@ -197,9 +194,8 @@ class LiveVoiceBackend(
             val client = api()
             val request = ApiRequest("GET", ApiPath.FREE_PERIOD_QUESTION_AUDIO, accept = "audio/mpeg")
             try {
-                client.clientFor(request).newCall(client.buildRequest(request)).await().use { response ->
-                    if (response.code != 200) return@use null
-                    withContext(Dispatchers.IO) { response.body.bytes() }.takeIf { it.isNotEmpty() }
+                client.clientFor(request).newCall(client.buildRequest(request)).answer { response ->
+                    if (response.code == 200) response.body.bytes().takeIf { it.isNotEmpty() } else null
                 }
             } catch (e: IOException) {
                 null

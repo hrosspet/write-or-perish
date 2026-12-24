@@ -320,7 +320,8 @@ private fun FormActions(
                 model.sendLabel,
                 model::launchSubmit,
                 kind = ButtonKind.FILLED,
-                enabled = model.canSubmit && s.ready,
+                // `online` is part of `canSubmit`, but only a value read here redraws the row (an edit has no microphone that reads it).
+                enabled = online && model.canSubmit && s.ready,
                 modifier = Modifier.testTag("nodeForm.send.$tag"),
             )
             if (s.hasDraft) {
