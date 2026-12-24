@@ -20,6 +20,7 @@ import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.PrefKey
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,6 +50,9 @@ class SendOnceTest : StubbedAppTest() {
     /** Instead of the usual answer to `GET /api/drafts/`. */
     @Volatile private var draftAnswer: (() -> MockResponse)? = null
 
+    /** Instead of the usual 404 for the entry a reply is under. */
+    @Volatile private var parentAnswer: (() -> MockResponse)? = null
+
     /** Instead of the usual answer to `DELETE /api/drafts/`. */
     @Volatile private var deleteAnswer: (() -> MockResponse)? = null
     private val opened = mutableListOf<NodeFormResult>()
@@ -72,6 +76,7 @@ class SendOnceTest : StubbedAppTest() {
             r.path.endsWith("/llm") -> json(202, """{"node_id":99,"status":"pending"}""")
             r.method == "GET" && r.path == "/api/drafts/" -> draftAnswer?.invoke()
                 ?: draft?.let { json(200, """{"id":3,"content":"$it","updated_at":"2026-12-24T06:00:00Z"}""") } ?: json(404, """{"error":"No draft"}""")
+            r.method == "GET" && r.path == "/api/nodes/7" -> parentAnswer?.invoke() ?: json(404, "{}")
             r.method == "DELETE" -> {
                 heldAtDelete += storedKeys()
                 deleteAnswer?.invoke() ?: json(200, "{}").also { draft = null }
@@ -300,6 +305,74 @@ class SendOnceTest : StubbedAppTest() {
                 other.submit()
                 assertEquals(2, saved.size)
             }
+        }
+    }
+
+    /**
+     * Send on a slow connection, the page left (or the sheet closed) and opened again while the first press is still
+     * under way: the new form shows the draft, then the first answer deletes the draft and the phone's key. The text
+     * in the new form is the saved entry's, so Send there gets that entry. The answer can also come while the reply's
+     * form still reads the entry it is under.
+     */
+    @Test
+    fun aFormOpenedDuringAPressTakesTheKeyWithTheDraft() = test {
+        serve()
+        for ((config, answerFirst) in listOf(writeNewEntry to false, reply to false, reply to true)) {
+            listOf(saved, sends).forEach { it.clear() }
+            opened.clear()
+            val answer = CountDownLatch(1)
+            val parent = CountDownLatch(if (answerFirst) 1 else 0)
+            next += { held ->
+                answer.await(10, TimeUnit.SECONDS)
+                held
+            }
+            parentAnswer = {
+                parent.await(10, TimeUnit.SECONDS)
+                json(404, "{}")
+            }
+            val left = form(config).also { it.write("Yes.") }
+            val sending = scope.launch { left.submit() }
+            assertTrue(eventually { saved.size == 1 })
+            draft = "Yes."
+
+            val again = form(config)
+            val starting = scope.launch { again.start() }
+            if (answerFirst) assertTrue(eventually { again.drafts.draft != null }) else starting.join()
+            answer.countDown()
+            sending.join()
+            assertEquals("the first press ends as always", listOf(30), opened.map { it.id })
+            assertNull("its draft is gone", draft)
+            assertEquals("and the phone's key", emptyList<Any>(), storedKeys())
+            parent.countDown()
+            starting.join()
+
+            assertEquals("Yes.", again.content)
+            again.submit()
+            assertEquals("${config.parentId}, answer first $answerFirst", 1, saved.size)
+            assertEquals(listOf(30, 30), opened.map { it.id })
+            // Emptied by hand, the next text is new here too.
+            val third = form(config)
+            third.write("Yes.")
+            third.submit()
+            assertEquals(2, saved.size)
+        }
+        parentAnswer = null
+    }
+
+    /** Changed in the form opened again, the text is an entry of its own; an emptied box forgets the taken key. */
+    @Test
+    fun aKeyTakenWithTheDraftIsForgottenLikeAnyOther() = test {
+        serve()
+        for (change in listOf<NodeFormModel.() -> Unit>({ write("Yes, twice.") }, { write(""); write("Yes.") }, { discardDraft(); write("Yes.") })) {
+            saved.clear()
+            next += lost
+            form(writeNewEntry).also { it.write("Yes.") }.submit()
+            draft = "Yes."
+            val again = form(writeNewEntry)
+            again.start()
+            again.change()
+            again.submit()
+            assertEquals(2, saved.size)
         }
     }
 

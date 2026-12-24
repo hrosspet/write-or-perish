@@ -322,6 +322,9 @@ class NodeFormModel(
     suspend fun start() {
         if (started) return
         started = true
+        // Read before the draft: an earlier press still under way (its page left, its sheet closed) can take the
+        // draft and the key away while this form loads.
+        val copyOfKey = if (config.isEdit) null else SendKeys.copy(config.parentId, prefs)
         coroutineScope {
             val draftLoad = async { drafts.load() }
             config.edit?.let { readCurrentEntry(it) }
@@ -366,6 +369,8 @@ class NodeFormModel(
                 }
             } else {
                 _state.update { it.copy(content = draft.content, hasDraft = true) }
+                // The text and its key belong together (#1008).
+                if (ownSendKey == null) ownSendKey = copyOfKey
                 // Typed after an older edit was offered, which is still kept (#766).
                 val older = draft.olderDraft
                 if (config.isEdit && older != null && older.content != draft.content) {
@@ -722,7 +727,7 @@ class NodeFormModel(
     private fun sendKey(): String = SendKeys.of(config.parentId, ownSendKey, prefs).also { ownSendKey = it }
 
     /**
-     * This form's key since its first press. Another form at the same place (Write New Entry beside Text mode, a
+     * This form's key: since its first press, or since it took the draft as its text. Another form at the same place (Write New Entry beside Text mode, a
      * reply open in two tabs) that is sent or discarded takes only the phone's copy away.
      */
     private var ownSendKey: String? = null

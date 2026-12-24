@@ -19,14 +19,19 @@ import java.util.UUID
  */
 object SendKeys {
     /**
+     * The phone's copy, for a form that opens with the place's draft: the text and the key belong together, also when
+     * an answer to an earlier press takes both away afterwards.
+     */
+    fun copy(parentId: Int?, prefs: DevicePrefs): String? = prefs.string(name(parentId))
+
+    /**
      * The key for a press of Send under [parentId] (null: a new entry): the form's own, else the phone's copy,
      * else a new one. The phone has it before the entry leaves.
      */
     fun of(parentId: Int?, own: String?, prefs: DevicePrefs): String {
-        val name = name(parentId)
-        val copy = prefs.string(name)
+        val copy = copy(parentId, prefs)
         val key = own ?: copy ?: UUID.randomUUID().toString()
-        if (key != copy) prefs.setString(name, key)
+        if (key != copy) prefs.setString(name(parentId), key)
         return key
     }
 

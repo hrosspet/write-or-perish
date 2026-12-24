@@ -1941,6 +1941,11 @@ change.
 - Another form at the same place (Write New Entry beside Text mode, a reply
   open in two tabs) that is sent or discarded takes only the phone's copy
   away: a text still waiting for its second press keeps its key.
+- A form that opens with the server's draft takes the phone's key with it (not
+  an edit). Without that, Send on a slow connection, the thread page left (or
+  Write New Entry closed) and opened again during the press saved the entry
+  twice: the answer took the draft and the key away, and the new form kept the
+  text.
 - What is left: the app ended after the server deleted the draft and before
   the key was forgotten, and the draft can't be read at the next opening
   either. Then the same words and settings at that place open the earlier
