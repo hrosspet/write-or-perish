@@ -79,7 +79,7 @@ function LeftOut({ items }) {
     <aside className="errand-out" aria-labelledby="errand-out">
       <h2 id="errand-out">What Loore left out</h2>
       <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>
-      <p>Only you see this list. If the errand should know something from it, write it into the note.</p>
+      <p>No other user sees this list. If the errand should know something from it, write it into the note.</p>
     </aside>
   );
 }

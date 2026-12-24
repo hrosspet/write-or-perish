@@ -8,7 +8,7 @@ An errand is one piece of work Loore does for a person that belongs to one of th
 
 1. **The offer.** Under a reply stands one sentence, "I could find out ...", with "Write the note" and "Not now". At most one in a session, and only when something the person wants is waiting for something that public pages can answer (`prompts/errand_offer.txt`). They can also ask in their own words. In Voice a spoken yes writes the note; it never sends it.
 2. **The questions,** none, one or two. An empty answer is allowed.
-3. **The note,** on its own page `/errands/<id>`. The sheet holds the whole text that goes out; it is changed freely and saved by itself. Beside it: what Loore left out, for the person's eyes only. Below it: what stays theirs (a line they can strike), "Send it", and one sentence that says where the text goes.
+3. **The note,** on its own page `/errands/<id>`. The sheet holds the whole text that goes out; it is changed freely and saved by itself. Beside it: what Loore left out, which no other user sees. Below it: what stays theirs (a line they can strike), "Send it", and one sentence that says where the text goes.
 4. **On its way.** The page says in plain words what is being looked for, with every search and every page, and has "Stop". Several searches and pages opened at once stand under the one sentence said before them. Nothing calls the person back: no push, no email, no number of open errands.
 5. **Back.** It is back when Loore's own words on it are there too, not before. One line under "While you were away", without a word of what it was about; it disappears once the result has been looked at. In the session stand two entries of Loore's: what came back (the answer; how sure it is; details, if the note asked for steps or a comparison; what it rests on, each claim with its page, the sentence in it and whether Loore found it there; what wasn't found; a draft), and below it what this means for the person. **The answer is never shown without these words:** on the web they stand directly under it, in the session and on the errand's page, and the long parts of the result are folded below them. If they can't come (AI switched off meanwhile, the month's usage reached, an error), one sentence stands in their place: "Loore hasn't compared this with your entries."
 6. **The judgement.** Under both entries and on the errand's page: "That's what I needed", or "Send it again with what is missing" (their own town, a sentence from a paper they have): it goes into a new note, read before it is sent like the first.
@@ -75,7 +75,7 @@ On the page "On its way", "Stop" stands directly under the first sentence, above
 
 | Person | |
 |---|---|
-| Errands off for them | no offer, every route 404, an old offer is plain text |
+| Errands off for them | no offer, every route 404. An old offer is plain text: the server leaves its entry out of the reply's record, so no app has buttons for it. What came back stays readable in the session, and the notice "Your errand is back" still leads there; the one of an errand that ended without a result has no link, its page isn't there |
 | AI usage None on the account or the entry | no offer; a note that exists is refused with the reason |
 | No access (lapsed, waiting list) | the same, with the reason |
 | No chosen model | the session's model, else their default, like a reply |

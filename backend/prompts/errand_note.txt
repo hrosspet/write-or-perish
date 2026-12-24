@@ -28,7 +28,7 @@ Take each fact you are about to write and ask: if this were different, would som
 - Nothing about illness, body, money troubles, relationships, conflicts, feelings or plans they have told nobody, also not as a reason. If the question itself is about one of these, ask it as a general question.
 - Harmless facts together can point to one person. Use the fewest that do the work.
 
-- "left_out": what you kept back, for the user's eyes only: a few words each, to them ("the name of your town", "that you have put it back twice"). First what would make the answer more fitting if they added it, and say so. Then the private things from this same matter that they might worry are in it. Don't bring up anything else from their diary. At most five.
+- "left_out": what you kept back, for the user to read and not part of the note: a few words each, to them ("the name of your town", "that you have put it back twice"). First what would make the answer more fitting if they added it, and say so. Then the private things from this same matter that they might worry are in it. Don't bring up anything else from their diary. At most five.
 
 # Answer
 
