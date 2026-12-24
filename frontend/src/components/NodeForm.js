@@ -28,7 +28,8 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
-import { forgetSendKey, isRecordingClosed, sendKeyFor } from "../utils/sendKey";
+import { forgetSendKey, isRecordingClosed, placeKey, sendKeyFor } from "../utils/sendKey";
+import askOnce from "../utils/askOnce";
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -210,9 +211,14 @@ const NodeForm = forwardRef(
       baseContent: editMode && typeof initialContent === "string" ? initialContent : null,
     });
 
-    // The key this form pressed Send with, until its entry is saved or its
-    // text discarded (utils/sendKey).
+    // This form's own key (utils/sendKey): the one it pressed Send with, or
+    // the place's when the form takes the draft as its text (takeKey). Until
+    // the entry is saved or the text discarded.
     const sendKeyRef = useRef(null);
+    const [keyAtOpening] = useState(() => (editMode ? null : placeKey(parentId)));
+    const takeKey = useCallback(() => {
+      sendKeyRef.current = sendKeyRef.current || keyAtOpening;
+    }, [keyAtOpening]);
     const forgetKey = useCallback(() => {
       sendKeyRef.current = null;
       if (!editMode) forgetSendKey(parentId);
@@ -336,6 +342,7 @@ const NodeForm = forwardRef(
           return;
         }
         // Auto-populate the form with draft content
+        takeKey();
         setContent(draft.content);
         setHasDraft(true);
         // Typed on the entry's text while such an edit was offered, which
@@ -381,6 +388,7 @@ const NodeForm = forwardRef(
         setStreamingSessionId(null);
       };
 
+      takeKey();
       const triggerRecovery = async () => {
         try {
           try {
@@ -459,12 +467,13 @@ const NodeForm = forwardRef(
         const res = await api.get(`/drafts/?${params.toString()}`);
         if (res.data && res.data.content && !res.data.session_id) {
           if (!contentRef.current.trim()) {
+            takeKey();
             setContent(res.data.content);
             setHasDraft(true);
           }
         }
       } catch (_) { /* no typed draft */ }
-    }, [draft, editMode, nodeId, parentId]);
+    }, [draft, editMode, nodeId, parentId, takeKey]);
 
     // Handle discard draft
     const handleDiscardDraft = useCallback(() => {
@@ -490,12 +499,14 @@ const NodeForm = forwardRef(
     // The page can stay on screen until the entry's node loads
     // (NodeDetailWrapper, useNodePrefetch), and the sent text must not be
     // sendable twice. An edit keeps its text.
-    const succeed = useCallback((data) => {
+    const succeed = useCallback((data, sendKey) => {
       if (!editMode) {
         setContent("");
         setUploadedFile(null);
       }
-      onSuccess(data);
+      // The key of the press, where the page asks for the reply (askOnce).
+      if (sendKey) onSuccess(data, sendKey);
+      else onSuccess(data);
     }, [editMode, onSuccess]);
     // For the transcription effect below, which must not re-run when only
     // the caller's `onSuccess` changes: a page that re-renders while the
@@ -777,7 +788,7 @@ const NodeForm = forwardRef(
           succeed({
             ...response.data,
             ...(response.data.llm_node_id && { awaitLlm: response.data.llm_node_id }),
-          });
+          }, sendKey);
           setLoading(false);
           return;
         }
@@ -919,10 +930,11 @@ const NodeForm = forwardRef(
           try {
             // A long entry is saved as a chain of parts: the reply goes
             // under the last one (tip_id), so it reads the whole entry.
-            const llmRes = await api.post(
-              `/nodes/${response.data.tip_id || response.data.id}/llm`,
+            const tipId = response.data.tip_id || response.data.id;
+            const llmRes = await askOnce(sendKey, tipId, () => api.post(
+              `/nodes/${tipId}/llm`,
               { source_mode: 'textmode', auto_generate: true },
-            );
+            ));
             succeed({
               ...response.data,
               id: llmRes.data.node_id,
@@ -940,7 +952,7 @@ const NodeForm = forwardRef(
           }
         }
 
-        succeed(response.data);
+        succeed(response.data, sendKey);
         setLoading(false);
       } catch (err) {
         console.error("Error in NodeForm:", err);
