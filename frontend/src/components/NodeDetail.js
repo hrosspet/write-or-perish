@@ -1138,18 +1138,21 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // server-side, so there is no /nodes/<id>/llm follow-up here.
   // The form's AI usage goes along (a recording carries it on its draft):
   // it defaults to the thread's, not the read reply's 'chat' (#362).
-  const submitReadReplyMessage = async ({ content, privacy_level, ai_usage, streaming_session_id }) => {
+  const submitReadReplyMessage = async ({
+    content, privacy_level, ai_usage, streaming_session_id, send_key,
+  }) => {
     if (streaming_session_id) {
       // The form's settings as they are now; with AI usage None the
       // recording is a plain note, as a typed one is below.
       const res = await api.post(
         `/drafts/streaming/${streaming_session_id}/save-as-node`,
-        ai_usage === 'none' || accountOff
-          ? { content, privacy_level, ai_usage }
-          : {
-            content, privacy_level, ai_usage, agentic: true,
-            auto_generate: autoGenerateActive, ...(chatModel && { model: chatModel }),
-          },
+        {
+          content, privacy_level, ai_usage, send_key, parent_id: parseInt(id, 10),
+          ...(ai_usage !== 'none' && !accountOff && {
+            agentic: true, auto_generate: autoGenerateActive,
+            ...(chatModel && { model: chatModel }),
+          }),
+        },
       );
       return res.data;
     }
@@ -1158,13 +1161,13 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
       // (Text mode requires 'chat' or 'train'). With the account at None
       // the note keeps the thread's setting, for when it allows AI again.
       const res = await api.post('/nodes/', {
-        content, parent_id: parseInt(id, 10), privacy_level, ai_usage,
+        content, parent_id: parseInt(id, 10), privacy_level, ai_usage, send_key,
       });
       return res.data;
     }
     const res = await api.post(`/textmode/from-node/${id}`, {
       content, privacy_level, ai_usage, ...(chatModel && { model: chatModel }),
-      auto_generate: autoGenerateActive,
+      auto_generate: autoGenerateActive, send_key,
     });
     return res.data;
   };

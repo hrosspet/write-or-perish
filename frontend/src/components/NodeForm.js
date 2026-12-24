@@ -28,6 +28,7 @@ import useSubmitShortcut from "../hooks/useSubmitShortcut";
 import { NEWER_ENTRY_EDIT_MESSAGE, isContentChanged } from "../utils/markdown";
 import { NewerVersionNotice, OlderDraftBox } from "./NewerVersionNotice";
 import { accountAiOff } from "../utils/aiUsage";
+import { forgetSendKey, isRecordingClosed, sendKeyFor } from "../utils/sendKey";
 
 // The privacy levels a new entry may start from: what both /nodes/ and
 // /textmode/start take (Circles is not offered; /textmode/start refuses
@@ -456,9 +457,10 @@ const NodeForm = forwardRef(
       // Only the text typed here; an older edit on offer stays (#766).
       deleteDraft(olderDraft ? { keepingId: olderDraft.id } : undefined);
       setHasDraft(false);
+      if (!editMode) forgetSendKey(parentId);
       // Reset content to initial value (empty for new nodes, original content for edit mode)
       setContent(initialContent || "");
-    }, [deleteDraft, initialContent, olderDraft]);
+    }, [deleteDraft, initialContent, olderDraft, editMode, parentId]);
 
     // "Discard" on the older edit: only its row goes; the form's text stays.
     const handleDiscardOlderDraft = useCallback(() => {
@@ -629,6 +631,8 @@ const NodeForm = forwardRef(
       setNewerVersion(false);
       try {
         let response;
+        // The same key again after a lost answer (utils/sendKey).
+        const sendKey = editMode ? undefined : sendKeyFor(parentId);
 
         // Custom submit (e.g. /textmode/start). Skips /nodes/ POST entirely
         // and still handles draft cleanup + onSuccess for the caller. A
@@ -644,7 +648,9 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             streaming_session_id: streamingSessionId || undefined,
+            send_key: sendKey,
           });
+          forgetSendKey(parentId);
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -682,7 +688,9 @@ const NodeForm = forwardRef(
             privacy_level: privacyLevel,
             ai_usage: aiUsage,
             auto_generate: autoGenerateOn,
+            send_key: sendKey,
           });
+          forgetSendKey(parentId);
           deleteDraft();
           setHasDraft(false);
           // Spend cap: backend kept the system + user nodes but skipped the
@@ -732,7 +740,10 @@ const NodeForm = forwardRef(
             ...(topLevelWithAi && useAgenticPrompt && { agentic: true }),
             ...(topLevelWithAi && autoGenerateOn && allowAgenticPrompt
               && { auto_generate: true }),
+            send_key: sendKey,
+            parent_id: parentId,
           });
+          forgetSendKey(parentId);
           deleteDraft();
           setHasDraft(false);
           setStreamingSessionId(null);
@@ -841,10 +852,12 @@ const NodeForm = forwardRef(
             if (replyOptions.auto_generate) formData.append('auto_generate', 'true');
             // A thread started from the Glean card (#435).
             if (replyOptions.entry) formData.append('entry', replyOptions.entry);
+            formData.append('send_key', sendKey);
 
             response = await api.post("/nodes/", formData, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
+            forgetSendKey(parentId);
 
             // Set the node ID to trigger polling via useEffect
             const nodeId = response.data.id;
@@ -859,8 +872,10 @@ const NodeForm = forwardRef(
             content,
             parent_id: parentId,
             privacy_level: privacyLevel,
-            ai_usage: aiUsage
+            ai_usage: aiUsage,
+            send_key: sendKey,
           });
+          forgetSendKey(parentId);
         }
         // Delete draft after successful save. An edit deletes only the
         // rows this form showed (its own, the older edit on offer): another
@@ -938,6 +953,7 @@ const NodeForm = forwardRef(
           // toast says what happened to this press.
           addToast(spendCapToastMessage('upload'), 8000);
         } else {
+          if (isRecordingClosed(err)) setStreamingSessionId(null);
           setError(err.response?.data?.error || err.message || "Error submitting form.");
         }
         setLoading(false);

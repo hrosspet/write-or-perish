@@ -1,0 +1,42 @@
+// The key a form sends with a new entry (#1008, docs/SEND-ONCE.md). On a
+// weak connection the entry can be saved while its answer is lost; the
+// person presses Send again, and by the key the server finds the entry it
+// saved instead of saving a second one.
+//
+// One key per place: under the entry `parentId`, or a new top-level entry.
+// It is made at the first press and kept until an answer says the entry is
+// saved. An error keeps it. Nothing here compares the text or the settings:
+// the server does, and saves a changed one as an entry of its own.
+//
+// Kept in localStorage, so a reload that brings the draft back finds it;
+// and in this page, so that a Send from another tab at the same place does
+// not take it away.
+import makeKey from './randomKey';
+
+const kept = new Map();
+const nameOf = (parentId) => `loore_send_key:${parentId || 'new'}`;
+
+export function sendKeyFor(parentId) {
+  const name = nameOf(parentId);
+  if (!kept.has(name)) {
+    let key = null;
+    try { key = localStorage.getItem(name); } catch (_) { /* no storage */ }
+    kept.set(name, key || makeKey());
+  }
+  try { localStorage.setItem(name, kept.get(name)); } catch (_) { /* this page only */ }
+  return kept.get(name);
+}
+
+// The entry is saved, or its text was discarded: the next one gets a new
+// key, also when its text is the same.
+export function forgetSendKey(parentId) {
+  const name = nameOf(parentId);
+  kept.delete(name);
+  try { localStorage.removeItem(name); } catch (_) { /* no storage */ }
+}
+
+// The recording this text came from is no longer open for saving (it is
+// part of an entry already): the form lets go of it, and its next Send
+// saves the text as typed.
+export const isRecordingClosed = (err) =>
+  err?.response?.data?.code === 'recording_closed';
