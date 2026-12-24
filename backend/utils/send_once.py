@@ -116,13 +116,21 @@ def begin(data, **press):
 
 def _take_key_away(digest):
     """Whether an entry of the account's had the key; it has none now."""
-    had = Node.query.filter_by(
-        human_owner_id=current_user.id, send_key=digest).update(
-        {Node.send_key: None, Node.updated_at: Node.updated_at},
-        synchronize_session=False)
-    if had:
-        db.session.commit()
-    return had > 0
+    entry = Node.query.filter_by(
+        human_owner_id=current_user.id, send_key=digest)
+    if entry.with_entities(Node.id).first() is None:
+        return False
+    # key_share: a reply being written under that entry doesn't count as a
+    # change of it.
+    if entry.with_entities(Node.id).with_for_update(
+            skip_locked=True, key_share=True).first() is None:
+        # Another request is changing that entry: the next press meets it
+        # changed.
+        _abort_still_saving()
+    entry.update({Node.send_key: None, Node.updated_at: Node.updated_at},
+                 synchronize_session=False)
+    db.session.commit()
+    return True
 
 
 def _digest(user_id, data, place=None, agentic=False, content=None,
@@ -200,6 +208,8 @@ def hold(digest):
 
 
 def _abort_still_saving():
+    """503, with the key given back. Nothing is uncommitted here."""
+    db.session.rollback()
     abort(make_response(jsonify(
         {"error": STILL_SAVING_ERROR, "code": STILL_SAVING}), 503))
 

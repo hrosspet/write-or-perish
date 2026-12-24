@@ -348,6 +348,66 @@ def test_the_key_moves_in_a_step_of_its_own(app, monkeypatch, case):
     assert answers[0][1]["id"] != old
 
 
+def _saved(app):
+    """What is stored: entries with their keys, recordings still open."""
+    with app.app_context():
+        return (_db.session.query(Node.id, Node.send_key, Node.parent_id)
+                .order_by(Node.id).all(), Draft.query.count())
+
+
+@pytest.mark.parametrize("case", ["deleted", "recorded again"])
+def test_an_answer_at_once_while_the_first_entry_is_being_changed(app, case):
+    """Nothing is saved then, and the next press saves."""
+    old, url, body = _again(app, case)
+    before = _saved(app)
+    answers = []
+    with app.app_context():
+        other = _db.engine.connect()
+    try:
+        other.execute(text("UPDATE node SET updated_at = updated_at "
+                           "WHERE id = :id"), {"id": old})
+        press = _in_thread(app, url, body(), answers)
+        press.join(5)
+        in_time = list(answers)
+        kept = other.execute(text(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND "
+            "database = (SELECT oid FROM pg_database "
+            "WHERE datname = current_database())")).scalar()
+    finally:
+        other.rollback()
+        other.close()
+        press.join()
+    assert in_time, "no answer yet"
+    status, answer, seconds = in_time[0]
+    assert (status, answer["code"]) == (503, "still_saving")
+    assert seconds < 1
+    assert kept == 0
+    assert _saved(app) == before
+
+    again = _request(app, url, **body())
+    assert again.status_code == 201
+    assert again.get_json()["id"] != old
+    with app.app_context():
+        assert _db.session.get(Node, old).send_key is None
+    assert _request(app, url, **body()).get_json()["id"] \
+        == again.get_json()["id"]
+
+
+def test_a_reply_being_written_under_the_first_entry_changes_nothing(app):
+    old, url, body = _again(app, "recorded again")
+    with app.app_context():
+        reply = Node(user_id=app.user_id, human_owner_id=app.user_id,
+                     node_type="user", parent_id=old)
+        reply.set_content("below")
+        _db.session.add(reply)
+        _db.session.flush()
+        answers = []
+        _in_thread(app, url, body(), answers).join()
+        _db.session.commit()
+    assert answers[0][0] == 201
+    assert answers[0][1]["id"] != old
+
+
 @pytest.mark.parametrize("case", ["deleted", "recorded again"])
 def test_the_press_was_saved_while_the_key_moved(app, monkeypatch, case):
     """Between the two steps another request of the same press comes first:
