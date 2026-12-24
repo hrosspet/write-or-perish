@@ -35,3 +35,29 @@ enum SendKeys {
 
     static func name(_ parentId: Int?) -> String { "loore_send_key:" + (parentId.map(String.init) ?? "new") }
 }
+
+/// The automatic reply to a new entry, where the app itself asks for it once the entry is saved:
+/// once for each press of Send (web `utils/askOnce.js`). Two forms can get the entry of the same
+/// press (the page left and opened again while Send is under way, Send again), and the second one
+/// gets the first one's request. The key alone doesn't say it: a changed text has the same key and
+/// is an entry of its own. A request that failed, or that didn't come to be, can be made again.
+@MainActor
+enum ReplyOnce {
+    private static var asked: [String: Task<Int?, Error>] = [:]
+
+    static func ask(_ sendKey: String?, under entry: Int,
+                    _ ask: @escaping @MainActor () async throws -> Int?) async throws -> Int? {
+        guard let sendKey else { return try await ask() }
+        let press = "\(sendKey) \(entry)"
+        let request = asked[press] ?? Task { try await ask() }
+        asked[press] = request
+        do {
+            let reply = try await request.value
+            if reply == nil { asked[press] = nil }
+            return reply
+        } catch {
+            asked[press] = nil
+            throw error
+        }
+    }
+}

@@ -81,6 +81,8 @@ struct NodeFormResult {
     /// The saved entry's privacy (the answer's, else what was sent): a public or
     /// circles entry gets no automatic reply from the host.
     var privacy: PrivacyLevel?
+    /// The press this entry was saved by, where the host asks for the automatic reply (`ReplyOnce`).
+    var sendKey: String?
 }
 
 /// An audio file picked for upload (craft mode).
@@ -846,10 +848,11 @@ final class NodeFormModel {
         // A recorded transcript: the streaming draft becomes the node.
         if let sid = streamingSessionId {
             let topLevelWithAI = config.parentId == nil && aiOn
+            let key = sendKey()
             // The settings the form shows now, which can differ from the ones the recording started with.
             var body: [String: JSONValue] = [
                 "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-                "ai_usage": .string(aiUsage.rawString), "send_key": .string(sendKey()),
+                "ai_usage": .string(aiUsage.rawString), "send_key": .string(key),
             ]
             // Read together with the key only; the entry goes where the recording was made.
             if let parentId = config.parentId { body["parent_id"] = .int(parentId) }
@@ -870,7 +873,7 @@ final class NodeFormModel {
             }
             return NodeFormResult(id: answer.id, awaitLLM: answer.llmNodeId, userNodeId: answer.userNodeId,
                                   llmNodeId: answer.llmNodeId, tipId: answer.tipId, spendCapped: answer.spendCapped,
-                                  llmError: answer.llmError, llmErrorCode: answer.llmErrorCode)
+                                  llmError: answer.llmError, llmErrorCode: answer.llmErrorCode, sendKey: key)
         }
 
         if let edit = config.edit {
@@ -897,9 +900,10 @@ final class NodeFormModel {
             return nil
         }
 
+        let key = sendKey()
         var body: [String: JSONValue] = [
             "content": .string(content), "privacy_level": .string(privacyLevel.rawString),
-            "ai_usage": .string(aiUsage.rawString), "send_key": .string(sendKey()),
+            "ai_usage": .string(aiUsage.rawString), "send_key": .string(key),
         ]
         body["parent_id"] = .optional(config.parentId)
         let created: NodeCreateResponse = try await api.post(APIPath.nodes, json: .object(body))
@@ -916,10 +920,14 @@ final class NodeFormModel {
         if autoGenerateOn && !entryPrivacy.isSharedWithOthers && config.allowAgenticPrompt && config.parentId == nil
             && aiOn && !useAgenticPrompt {
             do {
-                let reply: LLMRequestResponse = try await api.post(
-                    APIPath.nodeLLM(created.tipId ?? created.id),
-                    json: .object(["source_mode": .string("textmode"), "auto_generate": .bool(true)]))
-                return NodeFormResult(id: reply.nodeId, awaitLLM: reply.nodeId, tipId: created.tipId, privacy: entryPrivacy)
+                let entry = created.tipId ?? created.id
+                let reply = try await ReplyOnce.ask(key, under: entry) {
+                    let answer: LLMRequestResponse = try await api.post(
+                        APIPath.nodeLLM(entry),
+                        json: .object(["source_mode": .string("textmode"), "auto_generate": .bool(true)]))
+                    return answer.nodeId
+                }
+                return NodeFormResult(id: reply, awaitLLM: reply, tipId: created.tipId, privacy: entryPrivacy)
             } catch {
                 switch error as? APIError {
                 case .subscriptionRequired?:
@@ -931,7 +939,7 @@ final class NodeFormModel {
                 }
             }
         }
-        return NodeFormResult(id: created.id, tipId: created.tipId, privacy: entryPrivacy)
+        return NodeFormResult(id: created.id, tipId: created.tipId, privacy: entryPrivacy, sendKey: key)
     }
 
     /// A successful send deletes the place's drafts, an older edit on offer

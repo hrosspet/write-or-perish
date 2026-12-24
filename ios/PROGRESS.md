@@ -1976,6 +1976,8 @@ The hash of the About and legal pages is kept: `/vision#find-your-people` opens 
 - Forgotten when the entry is saved (after its draft is deleted, not before), when the box is emptied or the draft
   discarded, and when a form opens and the server says that there is no draft (`DraftAutosaver.hasNone`: only a 404).
   An uploaded file's key goes as soon as the server has the file.
+- Where the app itself asks for the automatic reply after the save (Write New Entry with Agentic Reply off, a reply in a
+  thread), it asks once for each press (`ReplyOnce`): two forms can get the entry of the same press.
 - 409 `recording_closed`: the form lets go of the recording, so the next Send saves the text as a typed entry. 503
   `still_saving`: the server's words, and the key stays.
 - Voice sends no key: a turn's recording is sent by another way (`VoiceTurnController`).

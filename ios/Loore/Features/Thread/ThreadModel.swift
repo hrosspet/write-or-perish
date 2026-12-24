@@ -708,8 +708,11 @@ final class ThreadModel {
     func inlineReplySent(_ result: NodeFormResult, autoGenerate: Binding<Bool>) async {
         guard app != nil, let newId = result.tipId ?? result.id else { return }
         do {
-            if let llmId = try await tryAutoGenerate(for: newId, chainAIUsages: chainAIUsages, autoGenerate: autoGenerate,
-                                                     entryPrivacy: result.privacy) {
+            let llmId = try await ReplyOnce.ask(result.sendKey, under: newId) {
+                try await self.tryAutoGenerate(for: newId, chainAIUsages: self.chainAIUsages, autoGenerate: autoGenerate,
+                                               entryPrivacy: result.privacy)
+            }
+            if let llmId {
                 openThread(newId, awaitLLM: llmId)
             } else {
                 openThread(newId, awaitLLM: nil)

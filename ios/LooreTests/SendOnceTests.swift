@@ -16,6 +16,7 @@ final class SendOnceTests: StubbedAppTestCase {
         private var _next: [(StubResponse) -> StubResponse] = []
         private var _draft: String?
         private var _draftAnswer: StubResponse?
+        private var _refusesReplies = false
         private var _deleteAnswer: ((Server) -> StubResponse)?
         let keys: () -> [String]
 
@@ -33,6 +34,8 @@ final class SendOnceTests: StubbedAppTestCase {
         var draft: String? { get { safely { _draft } } set { safely { _draft = newValue } } }
         /// Instead of the usual answer to `GET /api/drafts/`.
         var draftAnswer: StubResponse? { get { safely { _draftAnswer } } set { safely { _draftAnswer = newValue } } }
+        /// The automatic reply can't be asked for.
+        var refusesReplies: Bool { get { safely { _refusesReplies } } set { safely { _refusesReplies = newValue } } }
         /// Instead of the usual answer to `DELETE /api/drafts/`.
         func answerDelete(_ how: ((Server) -> StubResponse)?) { safely { _deleteAnswer = how } }
         func clear() { safely { _saved = []; _sends = []; _keysAtDelete = []; _next = []; _draft = nil } }
@@ -49,7 +52,12 @@ final class SendOnceTests: StubbedAppTestCase {
                     let answer = save(send)
                     return _next.isEmpty ? answer : _next.removeFirst()(answer)
                 }
-                if path.hasSuffix("/llm") { return .json(202, #"{"node_id":99,"status":"pending"}"#) }
+                if path.hasSuffix("/llm") {
+                    return _refusesReplies ? .json(500, "{}") : .json(202, #"{"node_id":99,"status":"pending"}"#)
+                }
+                if method == "GET", path == "/api/nodes/7" {
+                    return .json(200, #"{"id":7,"content":"entry","node_type":"user","privacy_level":"private","ai_usage":"chat","child_count":0,"children":[],"ancestors":[]}"#)
+                }
                 if path.hasSuffix("/transcription-status") { return .json(200, #"{"status":"failed","error":"No speech."}"#) }
                 if method == "GET", path == "/api/drafts/" {
                     if let _draftAnswer { return _draftAnswer }
@@ -413,6 +421,77 @@ final class SendOnceTests: StubbedAppTestCase {
             await second.submit()
             XCTAssertEqual(server.saved, 2, "the same words written again are a new entry")
         }
+    }
+
+    /// Where the app asks for the reply itself after the save, two forms with the entry of the same
+    /// press ask for one: the second pressed after the first one's answer, or before it.
+    func testWriteNewEntrysReplyIsAskedForOnceByTwoForms() async {
+        defaults.set(false, forKey: DefaultsKey.agenticReply)
+        defaults.set(true, forKey: DefaultsKey.autoGenerate)
+        for early in [false, true] {
+            await twoForms(writeNewEntry, early: early)
+            XCTAssertEqual(server.saved, 1, "early \(early)")
+            XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"], "early \(early)")
+            XCTAssertEqual(opened.map(\.awaitLLM), [99, 99], "both go to the reply")
+        }
+    }
+
+    func testAThreadsReplyIsAskedForOnceByTwoForms() async throws {
+        for early in [false, true] {
+            await twoForms(reply, early: early)
+            XCTAssertEqual(server.saved, 1)
+            XCTAssertEqual(opened.map(\.id), [30, 30])
+            let pages = [try await threadPage(), try await threadPage()]
+            for (page, result) in zip(pages, opened) { await page.inlineReplySent(result, autoGenerate: .constant(true)) }
+            XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"], "early \(early)")
+        }
+        // Auto-generate off at the first, on at the second: that one still gets its reply.
+        await twoForms(reply, early: false)
+        let page = try await threadPage()
+        await page.inlineReplySent(opened[0], autoGenerate: .constant(false))
+        XCTAssertEqual(replies(), [])
+        await page.inlineReplySent(opened[1], autoGenerate: .constant(true))
+        XCTAssertEqual(replies(), ["POST /api/nodes/30/llm"])
+    }
+
+    /// A reply that couldn't be asked for can be asked for again.
+    func testAReplyThatFailedIsAskedForAgain() async throws {
+        await twoForms(reply, early: false)
+        let page = try await threadPage()
+        server.refusesReplies = true
+        await page.inlineReplySent(opened[0], autoGenerate: .constant(true))
+        server.refusesReplies = false
+        await page.inlineReplySent(opened[1], autoGenerate: .constant(true))
+        XCTAssertEqual(replies().count, 2)
+    }
+
+    private func replies() -> [String] { calls.filter { $0.hasSuffix("/llm") } }
+
+    /// The page of entry 7, read from the server.
+    private func threadPage() async throws -> ThreadModel {
+        let page = ThreadModel(nodeId: 7, awaitLLM: nil, app: app)
+        await page.load()
+        XCTAssertNotNil(page.node)
+        return page
+    }
+
+    /// "Yes." sent in a form, the page left and opened again while that is under way, Send again.
+    private func twoForms(_ config: NodeFormConfig, early: Bool) async {
+        StubURLProtocol.install { [server = server!] in server.answer($0) } // and forgets the requests so far
+        server.clear()
+        opened = []
+        let first = form(config)
+        await first.start()
+        server.treatNext { var answer = $0; answer.chunkDelay = 0.4; return answer }
+        write("Yes.", in: first)
+        let sending = Task { await first.submit() }
+        for _ in 0..<100 where server.sends.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+        server.draft = "Yes."
+        let second = form(config)
+        await second.start()
+        if !early { await sending.value }
+        await second.submit()
+        await sending.value
     }
 
     func testAServerStillSavingSaysSoAndTheKeyStays() async {
