@@ -583,6 +583,11 @@ final class NodeFormModelTests: StubbedAppTestCase {
         model.answerDiscard()
         XCTAssertNil(model.dialog)
         XCTAssertEqual(model.content, "- [x] milk")
+        // Deleted before this test goes on, and not while the next one runs.
+        let deleted = await eventually {
+            self.deleteQueries() == ["node_id=9&draft_id=4"] && model.drafts.savedId == nil
+        }
+        XCTAssertTrue(deleted, "\(deleteQueries())")
 
         model.content = String(repeating: "x", count: NodeFormModel.askBeforeDiscardChars)
         model.discardPressed()
