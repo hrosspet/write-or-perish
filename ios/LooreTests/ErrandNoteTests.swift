@@ -9,6 +9,10 @@ import UIKit
 @MainActor
 final class ErrandNoteTests: StubbedAppTestCase {
     private static let note = "What is the person liable for who signs for the hall?\n\nThe hall is lent by the town."
+    /// Unicode 16; the server's Python has Unicode 15.
+    private static let newEmoji = "\u{1FAE9}"
+    /// `errand_text.seen_text` leaves signs out of these that `ErrandText.seen` keeps.
+    private static let signed = [note + "\nBy Friday\u{203C}\u{FE0F}", note + "\nI am tired of it " + newEmoji]
     private var server = ErrandNoteTests.note
     private var state = "note"
     private var sent = ""
@@ -21,7 +25,10 @@ final class ErrandNoteTests: StubbedAppTestCase {
     private var slow: TimeInterval = 0
 
     private func seen(_ text: String) -> String {
-        text.components(separatedBy: "\n")
+        // The server takes the sign that makes a picture of "‼" away, and an emoji it doesn't know yet.
+        text.replacingOccurrences(of: "\u{203C}\u{FE0F}", with: "\u{203C}", options: .literal)
+            .replacingOccurrences(of: Self.newEmoji, with: "", options: .literal)
+            .components(separatedBy: "\n")
             .map { $0.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression) }
             .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -298,6 +305,89 @@ final class ErrandNoteTests: StubbedAppTestCase {
         XCTAssertNil(it.press.problem)
         XCTAssertNil(it.behind)
         XCTAssertEqual(sent, Self.note + " In Germany.")
+    }
+
+    /// The server leaves out a sign that this phone keeps: the line went out all the same.
+    func testSentBeforeItWasSavedWithASignTheServerLeavesOut() async {
+        for text in Self.signed {
+            (server, state, sent) = (Self.note, "note", "")
+            let it = page(save: 60)
+            await it.load()
+            it.change(text)
+            await it.send()
+            XCTAssertEqual(it.errand?.state, .away)
+            XCTAssertNotEqual(sent, text)
+            XCTAssertNil(it.behind)
+            it.leave()
+        }
+    }
+
+    func testTheSameWhenTheAnswerToSendItWasLost() async {
+        for text in Self.signed {
+            (server, state, sent, answerLost) = (Self.note, "note", "", true)
+            let it = page(save: 60)
+            await it.load()
+            it.change(text)
+            await it.send()
+            XCTAssertEqual(it.errand?.state, .away)
+            XCTAssertNil(it.behind)
+            it.leave()
+        }
+    }
+
+    /// What was written after that press, and nothing else, stands beside the note.
+    func testOnlyTheLaterWordsAreNamedBesideASignTheServerLeavesOut() async {
+        let it = page(save: 60)
+        await it.load()
+        it.change(Self.signed[0])
+        lastContact = true
+        await it.send()
+        it.change(Self.signed[0] + "\nIt has one door.")
+        offline = false
+        await it.load()
+        XCTAssertEqual(it.errand?.state, .away)
+        XCTAssertEqual(it.behind?.sentence, "The note had already gone out. What you wrote after that isn't in it.")
+        XCTAssertEqual(it.behind?.words, "It has one door.")
+    }
+
+    /// The same with a save: nothing was changed in another place.
+    func testASaveWhoseAnswerWasLostWithASignTheServerLeavesOut() async {
+        for text in Self.signed {
+            (server, state, sent, answerLost) = (Self.note, "note", "", true)
+            let it = page()
+            await it.load()
+            it.change(text)
+            await says(ErrandModel.unsaved, it)
+            answerLost = false
+            await it.load()
+            XCTAssertNil(it.behind)
+            XCTAssertEqual(it.text, text, "the sheet stays as it is")
+            XCTAssertEqual(it.savedLine, ErrandModel.saved)
+            it.leave()
+        }
+    }
+
+    /// A sign alone that was added in another place counts as a change there.
+    func testASignAddedInAnotherPlaceIsNotWrittenOver() async {
+        let it = page()
+        await it.load()
+        offline = true
+        it.change(Self.note + " Mine.")
+        await says(ErrandModel.unsaved, it)
+        server = Self.note + " \u{1F642}"
+        offline = false
+        await it.load()
+        XCTAssertEqual(it.text, Self.note + " \u{1F642}")
+        XCTAssertEqual(it.behind?.sentence, "The note was changed in another place. What you wrote here isn't in it.")
+
+        // The same errand open in another tab: its sheet takes the sign too.
+        let below = page()
+        await below.load()
+        server = Self.note + " \u{1F642}\u{1F642}"
+        let above = page()
+        await above.load()
+        await below.load()
+        XCTAssertEqual(below.text, Self.note + " \u{1F642}\u{1F642}")
     }
 
     func testSentFromAnotherDeviceWhileWordsWereNotSaved() async {

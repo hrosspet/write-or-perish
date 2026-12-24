@@ -233,7 +233,8 @@ enum ErrandText {
     /// lines, nothing around the whole, and nothing that can't be seen. Two texts that are
     /// the same here are the same there. Where the server's rule is finer (the joiners in
     /// some scripts, the sign that makes a picture of a letter) they stay in: such a text
-    /// may count as another one, never the other way round.
+    /// may count as another one, never the other way round (`withoutSigns`, where a sentence
+    /// depends on it).
     static func seen(_ text: String) -> String {
         var lines = [String.UnicodeScalarView()]
         var before: Unicode.Scalar?
@@ -260,6 +261,15 @@ enum ErrandText {
             return String(line)
         }
         return clean.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The letters, digits and punctuation of a text: what the server keeps of it whatever its
+    /// rule for signs, and its Unicode tables, are.
+    static func withoutSigns(_ text: String) -> String {
+        let signs: Set<Unicode.GeneralCategory> = [.otherSymbol, .modifierSymbol, .format, .unassigned]
+        return seen(String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            !$0.properties.isDefaultIgnorableCodePoint && !signs.contains($0.properties.generalCategory)
+        })))
     }
 
     /// The lines of `text` that `there` doesn't have; all of it where it only lacks some.

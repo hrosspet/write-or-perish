@@ -10,14 +10,16 @@ import UIKit
 @Observable
 final class ErrandDesk {
     /// A text the server has, or may have: as it was typed here, and as the server
-    /// keeps it (`ErrandText.seen`).
+    /// keeps it (`ErrandText.seen`, until the server told it: `kept`).
     struct Version: Equatable {
         let typed: String
         let kept: String
+        let told: Bool
 
         init(_ typed: String, kept: String? = nil) {
             self.typed = typed
             self.kept = ErrandText.seen(kept ?? typed)
+            told = kept != nil
         }
 
         func holds(_ text: String) -> Bool { text == typed || ErrandText.seen(text) == kept }
@@ -32,6 +34,18 @@ final class ErrandDesk {
         var isSaved: Bool {
             let seen = ErrandText.seen(text)
             return known.allSatisfy { $0.kept == seen || $0.typed == text }
+        }
+
+        /// The server's text `there`, with the text that was typed here for it, if there is one.
+        /// The server leaves out some signs that `seen` keeps, so they don't count in a text
+        /// whose answer is missing.
+        static func version(_ there: String, among known: [Version]) -> (Version, typedHere: Bool) {
+            let kept = ErrandText.seen(there)
+            let mine = known.first { $0.kept == kept } ?? known.last {
+                !$0.told && there.unicodeScalars.count < $0.typed.unicodeScalars.count
+                    && ErrandText.withoutSigns($0.typed) == ErrandText.withoutSigns(there)
+            }
+            return (Version(mine?.typed ?? there, kept: there), mine != nil)
         }
     }
 
@@ -216,7 +230,7 @@ final class ErrandModel {
             known = left.known
             text = left.text
         } else {
-            known = [.init(text)]
+            known = [.init(text, kept: text)]
         }
     }
 
@@ -243,8 +257,9 @@ final class ErrandModel {
         default:
             timer?.cancel()
             timer = nil
-            if let words = unsavedWords, !ErrandDesk.Version(fresh.sent).holds(words.text) {
-                leaveBehind(words, ErrandText.alreadyOut, besides: fresh.sent)
+            if let words = unsavedWords {
+                let (out, _) = ErrandDesk.Note.version(fresh.sent, among: words.known)
+                if !out.holds(words.text) { leaveBehind(words, ErrandText.alreadyOut, besides: out.typed) }
             }
             known = []
             desk.forget(id)
@@ -255,10 +270,10 @@ final class ErrandModel {
     /// on. Over another one (changed in another place meanwhile) they don't: nobody knows
     /// which is the later, so that text stands on the sheet and the words beside it.
     private func takeNote(_ servers: String, pressed: Bool) {
-        let server = ErrandDesk.Version(servers)
-        let mine = known.first { $0.kept == server.kept }
-        if let words = unsavedWords, !server.holds(words.text) {
-            if pressed || words.known.contains(where: { $0.kept == server.kept }) {
+        let words = unsavedWords
+        let (server, typedHere) = ErrandDesk.Note.version(servers, among: words?.known ?? known)
+        if let words, !server.holds(words.text) {
+            if pressed || typedHere {
                 text = words.text
                 savedLine = Self.unsaved
                 saveSoon(0)
@@ -267,14 +282,14 @@ final class ErrandModel {
                 text = servers
                 savedLine = ""
             }
-        } else if known.isEmpty || !(mine ?? server).holds(text) {
+        } else if known.isEmpty || !server.holds(text) {
             text = servers
         } else if savedLine == Self.unsaved {
             // Its answer was lost, the save wasn't. The sheet stays as it is: setting its
             // text would move the cursor.
             savedLine = Self.saved
         }
-        known = [mine ?? server]
+        known = [server]
         keep()
     }
 
@@ -374,6 +389,7 @@ final class ErrandModel {
             let fresh: Errand = try await api.post(APIPath.errand(id, "send"),
                                                    json: .object(["text": .string(onTheSheet)]))
             if let left = behind, ErrandText.newLines(in: left.words, notIn: onTheSheet).isEmpty { behind = nil }
+            known = [.init(onTheSheet)] // this went out, whatever the server left out of it
             leaving = true
             if !reduceMotion { try? await Task.sleep(nanoseconds: UInt64(times.leave * 1_000_000_000)) }
             changed(fresh)
