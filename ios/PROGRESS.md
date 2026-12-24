@@ -1961,3 +1961,23 @@ gets the address (`Router.openInBrowser`), not a page inside the app, and the ch
 before the Terms too (`AppRoute.outsideURL`). The Terms screen's links already went to Safari through the system.
 The hash of the About and legal pages is kept: `/vision#find-your-people` opens the page at that part. Tests:
 `AppRouteTests`.
+
+## A thread's rows stand in a plain stack (2026-12-24)
+
+- The app hung with VoiceOver on: a thread whose reply is still being written, another thread opened over it, the reply
+  arrives, Back. Seen on an iPhone SE's screen (simulator), at an entry of 4 lines and not at a shorter one. A UI test
+  that reads the screen brings it about too; without either the same walk is fine, at 1 to 14 lines. SwiftUI laid the
+  thread's `LazyVStack` out without end. It takes the reply's row and the reply form under the entry: with either one
+  left out it did not hang, nor did a small list with nothing of the app's in it. The part that does it was not found.
+- So `ThreadView` has a plain `VStack` (`ThreadRows`). The entries above and the replies below are lazy among themselves
+  when there are more than 30. Then the page scrolls to the open entry three times, 60 ms apart, without motion:
+  one moving scroll ended hundreds of points beside it. The three numbers are heuristics.
+- The lazy stack's guess of the page's height is gone with it: at the end of a long entry the page jumped back to the
+  entry's beginning.
+- In a plain stack the reply form with a long draft stopped a line or two below the caret in 6 of 25 openings: the text
+  view's own guess of its height was too low when it scrolled to the caret. `NodeFormBody.showCaretAgain` lays the text
+  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form.
+- Known and left: a thread that was covered can still say "[LLM response generation pending...]" after Back although the
+  reply is there, until it is opened anew (`onAppear` comes as the page is covered, not every time on Back).
+- Tests: `ThreadHangTests` (reads the screen as a UI test does; hangs without the change on an iPhone SE),
+  `ThreadOpensTests`, `ComposerLayoutTests/testAThreadsReplyForm`.
