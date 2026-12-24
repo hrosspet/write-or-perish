@@ -1975,8 +1975,13 @@ first of two Voice pages went on in the second one's conversation.
   conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
   at its own entry, after the page's usual checks (`beginAnew`).
 - What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
-- A running recording stays with its thread. "Voice Mode" (or Home's Voice) elsewhere brings back the recording's own
-  page, over its own thread, with a sentence (`AppState.returnToRecording`); no reply is asked for the other entry.
+- A recording stays with its thread (`AppState.returnToVoice`). While it runs, is paused or is being sent, Voice from
+  anywhere brings back the recording's own page, over its own thread; no reply is asked for the other entry. While the
+  reply is awaited or read aloud, Voice on Home does; "Voice Mode" in a thread begins in that thread. When the page is
+  in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again with its number.
+- Why this page came up stands beside Text Mode (`VoiceView.returnLine`: running, or paused), so that it neither covers
+  nor moves Resume; no sentence once the recording is being sent.
+- Back from the Voice page, or Home tapped on it, still ends a recording and keeps it (#753).
 - `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
   `VoiceView` also follows the router (`isUp`).
 - Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a

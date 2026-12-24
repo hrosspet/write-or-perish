@@ -41,12 +41,32 @@ final class Router {
 
     /// How many Voice pages were opened. Never set back: a number stands for one page.
     @ObservationIgnored private var voiceOpenings = 0
+    /// Their routes, to open a page again whose recording still runs (`showVoice`).
+    @ObservationIgnored private var voicePages: [Int: AppRoute] = [:]
 
     /// `route`, a Voice page with a number of its own.
     private func numbered(_ route: AppRoute) -> AppRoute {
         guard case .voice(let parentId, let resumeLLMId, let glean, _) = route else { return route }
         voiceOpenings += 1
-        return .voice(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean, opening: voiceOpenings)
+        let page = AppRoute.voice(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean, opening: voiceOpenings)
+        voicePages[voiceOpenings] = page
+        return page
+    }
+
+    /// Shows the Voice page with this number: closes what stands over it, or, when it is in
+    /// no stack any more (Home was tapped with a thread over it), opens it again over the
+    /// thread it began in.
+    func showVoice(_ opening: Int) {
+        let path = paths[.reflect] ?? []
+        if let place = path.lastIndex(where: { $0.voiceOpening == opening }) {
+            paths[.reflect] = Array(path[...place])
+        } else if let page = voicePages[opening], case .voice(let parentId, let resumeLLMId, _, _) = page {
+            let thread = (parentId ?? resumeLLMId).map { [AppRoute.thread(id: $0, awaitLLM: nil)] } ?? []
+            paths[.reflect] = thread + [page]
+        } else {
+            return
+        }
+        selectedTab = .reflect
     }
 
     func path(for tab: AppTab) -> [AppRoute] {
@@ -129,6 +149,7 @@ final class Router {
     func reset() {
         selectedTab = .reflect
         paths = [:]
+        voicePages = [:]
         presentedWeb = nil
         workspace = .profile
         records = .log

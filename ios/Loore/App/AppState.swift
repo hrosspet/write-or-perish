@@ -652,23 +652,30 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
-        if case .voice = route, returnToRecording() { return }
+        // "Voice Mode" names a thread; Voice on Home, or its Glean, doesn't.
+        if case .voice = route, returnToVoice(chosen: route.carriesItsThreadToReflect) { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
     }
 
-    static let recordingGoesOn = "Your recording is still running. It goes to the conversation you began it in."
+    /// The Voice page that came up in place of the one the person asked for: it says why
+    /// (`VoiceView.returnLine`), until its recording ends or the page is left.
+    var voiceReturnedTo: Int?
 
-    /// A running recording stays with the conversation it was begun in, so Voice opened
-    /// from anywhere else leads back to its page, over its own thread, and says so. False
-    /// when nothing is being recorded.
-    func returnToRecording() -> Bool {
-        guard audio.hasVoiceController, audio.voice.phase == .recording, let page = audio.voice.page else { return false }
-        let path = router.path(for: .reflect)
-        guard let place = path.lastIndex(where: { $0.voiceOpening == page }) else { return false }
-        if router.selectedTab != .reflect || place < path.count - 1 {
-            router.selectedTab = .reflect
-            router.setPath(Array(path[...place]), for: .reflect)
-            toasts.show(Self.recordingGoesOn, duration: 8)
+    /// A recording stays with the conversation it was begun in, however the person walks
+    /// through the app: until the server has its words, Voice opened from anywhere leads
+    /// back to its page, over its own thread. While the reply is awaited or read aloud,
+    /// only Voice on Home does; "Voice Mode" in a thread (`chosen`) begins in that thread.
+    /// False when there is nothing to come back to.
+    func returnToVoice(chosen: Bool) -> Bool {
+        guard audio.hasVoiceController else { return false }
+        let voice = audio.voice
+        guard voice.holdsRecording || (voice.isActive && !chosen), let page = voice.page else { return false }
+        if router.path(for: router.selectedTab).last?.voiceOpening != page {
+            voiceReturnedTo = page
+            router.showVoice(page)
+            if let line = VoiceView.returnLine(voice) {
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
         }
         return true
     }

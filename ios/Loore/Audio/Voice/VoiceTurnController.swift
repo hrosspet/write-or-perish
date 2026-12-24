@@ -205,6 +205,8 @@ final class VoiceTurnController {
 
     var isStopping: Bool { state == .stopping }
     var isActive: Bool { state != .idle && state != .done }
+    /// From Record until the server has the words: running, paused, or being sent.
+    var holdsRecording: Bool { phase == .recording || state == .transcribing }
 
     // MARK: Configuration
 
@@ -336,6 +338,12 @@ final class VoiceTurnController {
     /// The Voice page this conversation was begun on (`AppRoute.voiceOpening`), nil where
     /// none was: only that page shows it and records into it (`VoiceView.ours`).
     private(set) var page: Int?
+
+    /// A recording that no page began (Record on a lock-screen card that should have gone)
+    /// is shown by the next page that comes up.
+    func adopt(page: Int) {
+        if self.page == nil { self.page = page }
+    }
 
     /// The Voice screen opened with `?parent=` (or `?resume=`), before the server has said
     /// whether Voice may run there: the next recording replies there.

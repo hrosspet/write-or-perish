@@ -37,6 +37,10 @@ struct VoiceView: View {
     @State private var availabilityChecked = false
     /// Counts the times this page began anew: its checks run again.
     @State private var renewed = 0
+    @State private var cameUp = false
+    /// Opened again for a conversation that goes on (`AppState.returnToVoice`): it is shown
+    /// at once, and the route, which began it, is not applied again.
+    @State private var reopened = false
 
     init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0) {
         self.parentId = parentId
@@ -81,6 +85,10 @@ struct VoiceView: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.top, 12)
                             .padding(.trailing, 20)
+                        returnNote
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 12)
+                            .padding(.horizontal, 20)
                     }
                     // Centred when it fits; taller content (a long proposal card under
                     // the reply) scrolls instead of being cut to the screen's height.
@@ -93,9 +101,13 @@ struct VoiceView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             if !typeSize.isAccessibilitySize {
-                textModeButton
-                    .padding(.top, 12)
-                    .padding(.trailing, 20)
+                HStack(alignment: .top, spacing: 16) {
+                    returnNote
+                    Spacer(minLength: 0)
+                    textModeButton
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
             }
         }
         .loorePageBackground(glow: true)
@@ -115,6 +127,11 @@ struct VoiceView: View {
         .onAppear(perform: appear)
         // Back from the pages over this one: SwiftUI doesn't always call `onAppear` then.
         .onChange(of: isUp) { _, up in if up, !ours || !app.audio.voiceScreenVisible { appear() } }
+        // The page over this one is gone, and with it the recording that ran there.
+        .onChange(of: isUp && !ours && voice.phase != .recording) { _, free in if free { appear() } }
+        .onChange(of: voice.phase) { _, phase in
+            if phase != .recording, app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
+        }
         .onDisappear(perform: disappear)
         .task(id: renewed) {
             await checkAvailability()
@@ -125,12 +142,12 @@ struct VoiceView: View {
     // MARK: Phases
 
     @ViewBuilder private var content: some View {
-        if !recoveryChecked || !availabilityChecked {
+        if !ours {
+            Color.clear.frame(height: 1) // about to begin anew: never another page's conversation
+        } else if !reopened, !recoveryChecked || !availabilityChecked {
             Color.clear.frame(height: 1)
         } else if let draft = interrupted, voice.phase != .recording {
             recoveryBanner(draft)
-        } else if !ours && voice.phase != .recording {
-            Color.clear.frame(height: 1) // about to begin anew
         } else {
             switch voice.phase {
             case .ready:
@@ -486,6 +503,26 @@ struct VoiceView: View {
         .accessibilityHint("Continue in Text Mode")
     }
 
+    /// Why this page came up and not the one the person asked for: beside Text Mode, where
+    /// it neither covers nor moves the page's buttons.
+    @ViewBuilder private var returnNote: some View {
+        if app.voiceReturnedTo == opening, let line = Self.returnLine(voice) {
+            Text(line)
+                .font(LooreFont.sans(13.6, .light))
+                .foregroundStyle(LooreColor.textSecondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("voice.returned")
+        }
+    }
+
+    /// Nothing once the recording is being sent: the page shows that itself.
+    static func returnLine(_ voice: VoiceTurnController) -> String? {
+        guard voice.phase == .recording, !voice.isStopping else { return nil }
+        return voice.isPaused ? "Your recording is paused. It belongs to the conversation you began it in."
+            : "Your recording is still running. It goes to the conversation you began it in."
+    }
+
     // MARK: Actions
 
     /// "Start a new thread" where the thread is too long for another reply (#648):
@@ -502,8 +539,17 @@ struct VoiceView: View {
     private func appear() {
         // SwiftUI also calls it for a page that others stand on.
         guard isUp else { return }
+        let another = app.audio.voiceScreenVisible // the page that is just going, with its recording
         app.audio.voiceScreenVisible = true
-        if !ours { beginAnew() }
+        if !ours {
+            // A recording whose page went without being left: that one, not a new one.
+            if !another, app.returnToVoice(chosen: true) { return }
+            beginAnew()
+        } else if !cameUp {
+            reopened = true
+            route.leaveOut()
+        }
+        cameUp = true
         // Before the first check the route waits: a blocked thread's reply is not resumed.
         if availabilityChecked && aiBlock == nil { applyRoute() }
         // Back from the thread screen or another tab: the dialog the conversation
@@ -518,7 +564,7 @@ struct VoiceView: View {
     /// and this page begins at its own entry (as a page of the web does each time it comes
     /// up) once the server has said whether Voice may run there. A recording is never cut off.
     private func beginAnew() {
-        guard voice.phase != .recording else { return }
+        guard voice.phase != .recording else { return voice.adopt(page: opening) }
         voice.startNewConversation(parentId: nil, page: opening)
         voice.setThreadParent(routeThreadId)
         route = VoiceRouteParameters(parentId: parentId, resumeLLMId: resumeLLMId, glean: glean)
@@ -601,6 +647,7 @@ struct VoiceView: View {
         if app.router.path(for: app.router.selectedTab).last?.voiceOpening == nil {
             app.audio.voiceScreenVisible = false
         }
+        if app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
         // Popped (not a tab switch): end this page's conversation, like the web's unmount;
         // one that belongs to no page ends with the last of them.
         let open = app.router.paths.values.joined().compactMap(\.voiceOpening)
@@ -745,6 +792,9 @@ struct VoiceRouteParameters {
         self.resumeLLMId = resumeLLMId
         self.glean = glean
     }
+
+    /// The page shows a conversation that this route began before.
+    mutating func leaveOut() { applied = true }
 
     /// A new Voice screen is a new conversation, as a new page is on the web: the
     /// controller outlives screens, so a finished or still-playing turn is set

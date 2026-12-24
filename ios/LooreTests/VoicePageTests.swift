@@ -240,6 +240,8 @@ final class VoicePageTests: StubbedAppTestCase {
 
     // MARK: A recording that runs
 
+    private var line: String? { app.voiceReturnedTo == voice.page ? VoiceView.returnLine(voice) : nil }
+
     /// "Voice Mode" in another thread while a recording runs: back to the recording's own page,
     /// over its own thread, with a sentence that says so. No reply is asked for the other entry.
     func testARunningRecordingShowsItsOwnPageAndThread() async throws {
@@ -249,9 +251,9 @@ final class VoicePageTests: StubbedAppTestCase {
         let parent = await record()
         XCTAssertEqual(parent, 40)
         XCTAssertEqual(voice.state, .recording)
+        XCTAssertNil(line)
         let stack = app.router.path(for: .reflect)
         await show(99, in: .log)
-        try picture("recording-log")
 
         let thread = ThreadModel(nodeId: 99, awaitLLM: nil, app: app)
         thread.startVoice()
@@ -263,18 +265,158 @@ final class VoicePageTests: StubbedAppTestCase {
         XCTAssertEqual(stack.first, .thread(id: 12, awaitLLM: nil), "Back leads to its thread")
         XCTAssertEqual(voice.textModeNodeId, 40, "and so does Text Mode")
         XCTAssertEqual(voice.state, .recording)
-        XCTAssertEqual(app.toasts.toasts.map(\.message),
-                       ["Your recording is still running. It goes to the conversation you began it in."])
+        XCTAssertEqual(line, "Your recording is still running. It goes to the conversation you began it in.")
         XCTAssertEqual(calls.filter { $0 == "POST /api/drafts/streaming/init" }.count, 1)
         try picture("recording-returned")
 
         // From a page over it too.
         app.router.push(.thread(id: 99, awaitLLM: nil))
         await pause(0.8)
+        XCTAssertNil(line, "it goes when the page is left")
         app.open(.voice(parentId: nil, resumeLLMId: nil))
         await pause(0.8)
         XCTAssertEqual(app.router.path(for: .reflect), stack)
         XCTAssertTrue(app.audio.voiceScreenVisible)
+        XCTAssertNotNil(line)
+    }
+
+    /// Record, "Text Mode", a tap on Home: the page is in no stack any more, the recording
+    /// runs on (review of #1002). Voice on Home opens its page again.
+    func testVoiceOnHomeOpensThePageOfARecordingThatRunsOn() async throws {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        let parent = await record()
+        XCTAssertEqual(parent, 12)
+        let page = voice.page
+        app.router.push(.thread(id: 12, awaitLLM: nil))
+        await pause(1.2)
+        app.router.popToRoot(.reflect)
+        await pause(1.2)
+        XCTAssertEqual(voice.state, .recording, "never ended by the way somebody walks through the app")
+        try picture("recording-home")
+
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await pause(1.5)
+        XCTAssertEqual(app.router.path(for: .reflect).count, 2)
+        XCTAssertEqual(app.router.path(for: .reflect).first, .thread(id: 12, awaitLLM: nil))
+        XCTAssertEqual(app.router.path(for: .reflect).last?.voiceOpening, page)
+        XCTAssertEqual(voice.page, page)
+        XCTAssertEqual(voice.state, .recording)
+        XCTAssertNotNil(line)
+        try picture("recording-reopened")
+
+        // Being sent: still its page, and no sentence.
+        voice.stop()
+        XCTAssertNil(line)
+        app.router.push(.thread(id: 12, awaitLLM: nil))
+        app.router.popToRoot(.reflect)
+        XCTAssertTrue(voice.holdsRecording)
+        XCTAssertTrue(app.returnToVoice(chosen: true))
+        XCTAssertEqual(app.router.path(for: .reflect).last?.voiceOpening, page)
+        XCTAssertNil(line)
+    }
+
+    /// The wait for the reply, on a page in no stack: Voice on Home comes back to it, and it
+    /// is neither set aside nor begun a second time. "Voice Mode" in a thread begins there.
+    func testWhileTheReplyIsAwaitedOnlyVoiceOnHomeComesBack() async throws {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        spoke(answeredBy: 12)
+        voice.resumeReply(nodeId: 50, parentId: 12)
+        XCTAssertEqual(voice.state, .awaitingAudio)
+        let page = voice.page
+        app.router.push(.thread(id: 12, awaitLLM: nil))
+        await pause(1)
+        app.router.popToRoot(.reflect)
+        await pause(1)
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await pause(1.5)
+        XCTAssertEqual(voice.page, page)
+        XCTAssertEqual(voice.state, .awaitingAudio)
+        XCTAssertEqual(voice.textModeNodeId, 50, "the reply that was awaited, not the route's")
+        try picture("waiting-reopened")
+
+        await show(99, in: .log)
+        await voiceMode(on: 99)
+        await wait("Voice at 99") { voice.threadParentId == 99 && voice.page != page }
+
+        // Over: Voice on Home begins anew.
+        voice.cancelProcessing()
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await wait("a new conversation") { voice.threadParentId == nil }
+    }
+
+    /// Paused by the person, by a call, and after Stop.
+    func testTheSentenceFollowsTheRecording() async throws {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        _ = await record()
+        await pause(1)
+        let paused = "Your recording is paused. It belongs to the conversation you began it in."
+        voice.pauseRecording()
+        await show(99, in: .log)
+        XCTAssertTrue(app.returnToVoice(chosen: true))
+        await pause(1)
+        XCTAssertEqual(line, paused)
+        try picture("recording-paused")
+        voice.resumeRecording()
+        XCTAssertEqual(line, "Your recording is still running. It goes to the conversation you began it in.")
+        voice.systemInterruptionBegan()
+        XCTAssertEqual(line, paused)
+        await pause(0.5)
+        try picture("recording-interrupted")
+        voice.resumeRecording()
+        await pause(1)
+        voice.stop()
+        XCTAssertNil(line)
+        await wait("the end of it") { voice.phase != .recording }
+        XCTAssertNil(app.voiceReturnedTo, "not for the next recording either")
+    }
+
+    /// A recording on the second of two Voice pages, a thread over it, and from Back's menu
+    /// straight to the first page: the recording's page comes back.
+    func testTheFirstOfTwoVoicePagesGivesWayToARunningRecording() async throws {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        app.router.push(.thread(id: 99, awaitLLM: nil))
+        await pause(0.8)
+        await voiceMode(on: 99)
+        let parent = await record()
+        XCTAssertEqual(parent, 99)
+        let page = voice.page
+        app.router.push(.thread(id: 99, awaitLLM: nil))
+        await pause(1)
+        app.router.setPath(Array(app.router.path(for: .reflect).prefix(2)), for: .reflect)
+        await wait("the recording's page") { app.router.path(for: .reflect).last?.voiceOpening == page }
+        XCTAssertEqual(app.router.path(for: .reflect).first, .thread(id: 99, awaitLLM: nil))
+        await pause(1)
+        XCTAssertEqual(voice.state, .recording)
+        XCTAssertNotNil(line)
+    }
+
+    /// Back from the Voice page itself ends its recording, which is kept and offered as
+    /// unfinished (#753); the Voice page below begins anew and is not left empty.
+    func testBackFromARecordingPageToAnother() async {
+        await show(12, in: .reflect)
+        await voiceMode(on: 12)
+        let first = voice.page
+        app.router.push(.thread(id: 99, awaitLLM: nil))
+        await pause(0.8)
+        await voiceMode(on: 99)
+        _ = await record()
+        app.router.setPath(Array(app.router.path(for: .reflect).prefix(2)), for: .reflect)
+        await wait("the first page's own conversation") { voice.page == first && voice.threadParentId == 12 }
+        XCTAssertNotEqual(voice.phase, .recording)
+    }
+
+    /// Record from a lock-screen card after the last Voice page was left.
+    func testARecordingWithoutAPageIsShownByTheNext() async {
+        voice.start()
+        await wait("recording") { voice.state == .recording }
+        XCTAssertNil(voice.page)
+        app.open(.voice(parentId: nil, resumeLLMId: nil))
+        await wait("its page") { voice.page != nil && voice.page == app.router.path(for: .reflect).last?.voiceOpening }
+        XCTAssertEqual(voice.state, .recording)
     }
 
     // MARK: The number of a page
