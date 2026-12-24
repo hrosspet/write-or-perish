@@ -617,29 +617,7 @@ def create_node():
         # ------------------------------------------------------------------
         # Voice‑Mode upload path
         # ------------------------------------------------------------------
-        # Send pressed again after a lost answer (utils/send_once): the
-        # entry is there already.
-        sent = request.files.get("audio_file")
-        send_key, saved = send_once.begin(
-            request.form, place=request.form.get("parent_id"),
-            agentic=_flag(request.form, "agentic"),
-            content=["file", _file_digest(sent)]
-            if sent is not None and request.form.get("send_key") else None)
-        if saved is not None:
-            return _upload_saved_before(saved, sent, send_key)
-
-        # A capped user cannot start an upload (#341); the text path
-        # below stays open. The frontend checks before the file picker
-        # opens, but its flag can be stale within a session.
-        from backend.utils.spend import spend_cap_response, user_is_capped
-        if user_is_capped(current_user):
-            return spend_cap_response(current_user)
-        # Payments on (#438): no transcription without the paid set.
-        from backend.utils.subscriptions import refuse_billed_call
-        refused = refuse_billed_call(current_user, "transcribe")
-        if refused is not None:
-            return refused
-
+        # The file is checked first, at every press of Send.
         if "audio_file" not in request.files:
             return jsonify({"error": "Field 'audio_file' is required"}), 400
 
@@ -654,6 +632,30 @@ def create_node():
         content_length = request.content_length or 0
         if content_length > MAX_AUDIO_BYTES:
             return jsonify({"error": "File too large"}), 413
+
+        # Send pressed again after a lost answer (utils/send_once): the
+        # entry is there already.
+        send_key, saved = send_once.begin(
+            request.form, place=request.form.get("parent_id"),
+            agentic=_flag(request.form, "agentic"),
+            content=["file", file.filename.rsplit(".", 1)[1].lower(),
+                     _file_digest(file)]
+            if request.form.get("send_key") else None)
+        if saved is not None:
+            return _upload_saved_before(saved, file, send_key)
+
+        # A capped user cannot start an upload (#341); the text path
+        # below stays open. The frontend checks before the file picker
+        # opens, but its flag can be stale within a session.
+        from backend.utils.spend import spend_cap_response, user_is_capped
+        if user_is_capped(current_user):
+            return spend_cap_response(current_user)
+        # Payments on (#438): no transcription without the paid set.
+        from backend.utils.subscriptions import refuse_billed_call
+        refused = refuse_billed_call(current_user, "transcribe")
+        if refused is not None:
+            return refused
+
         # Other uploads of the account still wait for their transcript
         # (utils/recording_limits).
         from backend.utils.recording_limits import too_many_uploads_response

@@ -38,10 +38,11 @@ new entries, one per entry replied to), stored wherever the form's draft is
 stored, so that it is there again whenever the draft is.
 
 **Don't compare anything.** The server recognises the same press by the key
-together with the place, the text (for an uploaded file its bytes, not its
-name), the privacy, the AI usage, `agentic` and `entry`. If any of them
-changed, the change is saved as an entry of its own. Send the text and the settings as the form shows them, in the same form each
-time (a missing field is not the same as an empty one). The model and
+together with the place, the text (for an uploaded file its bytes and its
+extension, not its name), the privacy, the AI usage, `agentic` and `entry`. If
+any of them changed, the change is saved as an entry of its own. Send the text
+and the settings as the form shows them, in the same form each time (a missing
+field is not the same as an empty one). The model and
 Auto-generate aren't part of it.
 
 **Get:**

@@ -652,6 +652,36 @@ def test_another_file_with_the_same_name_and_size(app, ines, post, tasks):
     assert stored == [one, other]
 
 
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_kind_of_file_is_checked_at_every_press(
+        app, ines, post, tasks, monkeypatch, stored):
+    """Also when the first press saved the entry and not yet the file."""
+    def upload(name, key=KEY):
+        return post("/api/nodes/", content_type="multipart/form-data", data={
+            "audio_file": (BytesIO(b"a voice"), name), "ai_usage": "chat",
+            "privacy_level": "private", "send_key": key})
+
+    def files():
+        return sorted(p for p in app.audio_root.rglob("*") if p.is_file())
+    if not stored:
+        _breaks_once(monkeypatch, app.nodes, "_save_audio_file")
+    assert upload("walk.m4a").status_code == (201 if stored else 500)
+    _db.session.rollback()
+    entry, before = Node.query.one(), files()
+
+    first = upload("walk.txt", key="another-press")
+    second = upload("walk.txt")
+    assert first.status_code == second.status_code == 415
+    assert second.get_json() == first.get_json()
+    assert Node.query.count() == 1
+    assert files() == before
+    assert (entry.audio_original_url is not None) == stored
+
+    assert _saved_id(upload("renamed.m4a")) == entry.id
+    assert entry.audio_original_url.endswith(".m4a")
+    assert _saved_id(upload("walk.mp3")) != entry.id
+
+
 def test_no_reply_is_made_up_for_an_entry_set_to_none_meanwhile(
         app, ines, post, tasks, monkeypatch):
     import backend.utils.llm_nodes as llm_nodes
