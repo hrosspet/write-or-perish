@@ -682,6 +682,24 @@ def test_a_changed_text_of_a_saved_recording(app, ines, post):
     assert Node.query.get(first["id"]).get_content() == TEXT
 
 
+@pytest.mark.parametrize("first", [_save_recording, _start])
+def test_the_same_words_said_again_are_an_entry_with_their_own_sound(
+        app, ines, post, first):
+    """The answer was lost, the page was loaded again and the person said
+    it once more: another recording, never put over the first one."""
+    one = _saved_id(first(app, ines)(post))
+    again = _save_recording(app, ines)
+    answer = again(post)
+    assert answer.status_code == 201
+    two = answer.get_json()["id"]
+    assert two != one
+    chunk = NodeTranscriptChunk.query.filter_by(session_id=again.session)
+    assert chunk.one().node_id == two
+    # The key is the second one's now.
+    assert _saved_id(again(post)) == two
+    assert Node.query.get(one).send_key is None
+
+
 # ── Save on the edit form ────────────────────────────────────────────────
 
 class TestSaveAnEditAgain:

@@ -117,11 +117,17 @@ def _saved_entry(digest):
     entry = Node.query.filter_by(
         human_owner_id=current_user.id, send_key=digest).first()
     if entry is not None and entry.deleted_at is not None:
-        Node.query.filter_by(id=entry.id).update(
-            {Node.send_key: None, Node.updated_at: Node.updated_at},
-            synchronize_session=False)
+        give_up_key(entry)
         return None
     return entry
+
+
+def give_up_key(entry):
+    """*entry* is not the answer after all: the caller makes a new one with
+    the key, in this transaction."""
+    Node.query.filter_by(id=entry.id).update(
+        {Node.send_key: None, Node.updated_at: Node.updated_at},
+        synchronize_session=False)
 
 
 def saved_before(user_id, data, place=None, agentic=False):

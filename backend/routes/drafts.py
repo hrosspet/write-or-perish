@@ -1858,6 +1858,19 @@ def _recording_closed_response(session_id):
         "code": RECORDING_CLOSED}), 409
 
 
+def _is_another_recording(session_id, entry):
+    """Whether this recording is still open while *entry*, saved with the
+    same key and the same words, was typed or holds another recording: the
+    person said it again after a lost answer. That is an entry of its own;
+    an entry holds the sound of one recording."""
+    if not Draft.query.filter_by(
+            session_id=session_id, user_id=current_user.id).count():
+        return False
+    return not entry.streaming_transcription or NodeTranscriptChunk.query \
+        .filter(NodeTranscriptChunk.node_id == entry.id,
+                NodeTranscriptChunk.session_id != session_id).count() > 0
+
+
 def _finish_session_entry(session_id, node, data, send_key, root_id,
                           model_id=None):
     """After save-as-node (below) has committed the entry *node*: its
@@ -1952,6 +1965,9 @@ def save_streaming_as_node(session_id):
     # and the session may be gone.
     send_key, saved = send_once.begin(
         data, place=data.get("parent_id"), agentic=data.get("agentic"))
+    if saved is not None and _is_another_recording(session_id, saved):
+        send_once.give_up_key(saved)
+        saved = None
     if saved is not None:
         return _finish_session_entry(
             session_id, saved, data, send_key,
