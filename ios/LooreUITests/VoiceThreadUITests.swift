@@ -15,15 +15,15 @@ final class VoiceThreadUITests: XCTestCase {
     // MARK: What a person does
 
     /// "Voice Mode" on entry 12, and a recording.
-    private func recordAt12(hold: Int = 0) throws {
+    private func recordAt12(piece: Int = 0) throws {
         guard let audio = env["LOORE_AUDIO_FILE"], env["LOORE_BACKEND_URL"] != nil else {
             throw XCTSkip("needs scripts/voice_server.py")
         }
-        _ = try played(["hold": hold, "words": 8])
+        try played(["piece": piece, "words": 8, "refuse": 0, "anew": 1])
         app = XCUIApplication()
-        app.launchArguments += ["-LooreEnvironment", "local", "-LooreSessionCookie", "x", "-LooreSkipUpdates", "YES",
-                                "-LooreTheme", "dark", "-loore.debug.localBackendURL", env["LOORE_BACKEND_URL"]!,
-                                "-loore_thinking_cue", "off", "-LooreDebugAudioFile", audio, "-LooreRoute", "/node/12"]
+        app.launchArguments = ["-LooreEnvironment", "local", "-LooreSessionCookie", "x", "-LooreSkipUpdates", "YES",
+                               "-LooreTheme", "dark", "-loore.debug.localBackendURL", env["LOORE_BACKEND_URL"]!,
+                               "-loore_thinking_cue", "off", "-LooreDebugAudioFile", audio, "-LooreRoute", "/node/12"]
         app.launch()
         press("Voice Mode", within: 25)
         press("voice.record")
@@ -62,7 +62,7 @@ final class VoiceThreadUITests: XCTestCase {
 
     /// What the server was told, and its waits set.
     @discardableResult
-    private func played(_ waits: [String: Int] = [:]) throws -> (voiceMode: [Int], parents: [Int?], sent: [Bool]) {
+    private func played(_ waits: [String: Int] = [:]) throws -> (voiceMode: [Int], parents: [Int?], sent: [Int]) {
         var request = URLRequest(url: try XCTUnwrap(URL(string: env["LOORE_BACKEND_URL"]! + "/played")))
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject: waits)
@@ -73,7 +73,7 @@ final class VoiceThreadUITests: XCTestCase {
         let all = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let recordings = try XCTUnwrap(all["recordings"] as? [[String: Any]])
         return (try XCTUnwrap(all["voice_mode"] as? [Int]), recordings.map { $0["parent"] as? Int },
-                recordings.map { $0["sent"] is Double })
+                recordings.map { ($0["sent"] as? [Double])?.count ?? 0 })
     }
 
     // MARK: Where it opens
@@ -92,17 +92,113 @@ final class VoiceThreadUITests: XCTestCase {
         try recordsWhereItWasPressed("after-stop")
     }
 
-    /// The same while the recording is still leaving the phone: the page says what it waits for.
+    /// The same while the recording is still leaving the phone. A short recording is made and
+    /// sent there before the first one has left: each lands in its own thread, once.
     func testVoiceModeElsewhereWhileTheRecordingIsSent() throws {
-        try recordAt12(hold: 12)
+        try recordAt12(piece: 25)
         openAnotherThread()
         press("voice.stop")
         app.tabBars.buttons["Log"].tap()
         press("Voice Mode")
-        see("voice.sending", within: 5)
-        picture("sending")
-        see("voice.record", within: 30)
-        try recordsWhereItWasPressed("after-sending")
+        see("voice.record", within: 8)
+        XCTAssertFalse(element("voice.recovery.continue").exists, "it isn't unfinished")
+        XCTAssertEqual(try played(["piece": 0]).sent, [0])
+        press("voice.record")
+        see("voice.stop")
+        sleep(3)
+        picture("recording-while-the-first-is-sent")
+        press("voice.stop")
+        see("voice.thinking")
+        try sent([0, 1], within: 10)
+        see("voice.continue", within: 30)
+        try sent([1, 1], within: 40)
+        XCTAssertTrue(element("voice.continue").exists, "the first one's reply doesn't come up here")
+        let told = try played()
+        XCTAssertEqual(told.parents, [12, try XCTUnwrap(told.voiceMode.last)])
+    }
+
+    /// Waits until the server was told to make entries of the recordings so many times.
+    private func sent(_ times: [Int], within time: Int, line: UInt = #line) throws {
+        for _ in 0..<time where try played().sent != times { sleep(1) }
+        XCTAssertEqual(try played().sent, times, line: line)
+    }
+
+    // MARK: Out of the app right after Stop
+
+    /// Stop, a tap on Home, and out of the app while the recording is still leaving the phone.
+    private func leaveTheAppAfterStop(piece: Int) throws {
+        try recordAt12(piece: piece)
+        press("voice.stop")
+        app.tabBars.buttons["Home"].tap()
+        see("home.voice")
+        XCUIDevice.shared.press(.home)
+        XCTAssertEqual(try played().sent, [0])
+    }
+
+    func testItIsSentWithTheAppInTheBackground() throws {
+        try leaveTheAppAfterStop(piece: 12)
+        try sent([1], within: 20)
+        XCTAssertNotEqual(app.state, .runningForeground)
+        XCTAssertEqual(try played().parents, [12])
+    }
+
+    /// Longer than iOS lets the app run: it goes on when the app is opened again.
+    func testItGoesOnWhenTheAppIsOpenedAgain() throws {
+        try leaveTheAppAfterStop(piece: 60)
+        sleep(45)
+        XCTAssertEqual(try played(["piece": 0]).sent, [0])
+        app.activate()
+        try sent([1], within: 90)
+        sleep(5)
+        XCTAssertEqual(try played().sent, [1], "once")
+        press("home.voice")
+        see("voice.record")
+        XCTAssertFalse(element("voice.recovery.continue").exists)
+    }
+
+    /// iOS ended the app meanwhile: the recording is offered as unfinished, and is then sent once.
+    func testItIsOfferedAfterTheAppWasEnded() throws {
+        try leaveTheAppAfterStop(piece: 30)
+        app.terminate()
+        try played(["piece": 0])
+        app.launchArguments = app.launchArguments.dropLast(2)  // no route: Home
+        app.launch()
+        see("home.voice", within: 25)
+        sleep(4)
+        XCTAssertEqual(try played().sent, [0])
+        press("home.voice")
+        see("voice.recovery.continue")
+        picture("offered-as-unfinished")
+        press("voice.recovery.continue")
+        see("voice.stop")
+        sleep(2)
+        press("voice.stop")
+        try sent([1], within: 15)
+        XCTAssertEqual(try played().parents, [12])
+    }
+
+    /// The server refuses it: said where the person is, and offered at the next Voice.
+    func testARefusedRecordingIsOfferedAtTheNextVoice() throws {
+        try recordAt12(piece: 8)
+        try played(["refuse": 1])
+        press("voice.stop")
+        app.tabBars.buttons["Home"].tap()
+        press("home.voice")
+        see("voice.record")
+        XCTAssertFalse(element("voice.recovery.continue").exists)
+        press("voice.record")
+        see("voice.stop")
+        see("toast", within: 30)
+        XCTAssertTrue(element("toast").label.hasPrefix("Your recording could not be sent."))
+        picture("refused-while-recording")
+        XCTAssertTrue(element("voice.stop").exists, "the recording that runs is not disturbed")
+        try played(["refuse": 0, "piece": 0])
+        press("voice.stop")
+        try sent([0, 1], within: 10)
+        app.tabBars.buttons["Home"].tap()
+        press("home.voice")
+        see("voice.recovery.continue")
+        XCTAssertEqual(try played().parents, [12, nil])
     }
 
     private func recordsWhereItWasPressed(_ name: String) throws {
@@ -115,8 +211,8 @@ final class VoiceThreadUITests: XCTestCase {
         let told = try played()
         let pressed = try XCTUnwrap(told.voiceMode.last)
         XCTAssertNotEqual(pressed, 12)
-        XCTAssertEqual(Array(told.parents.suffix(2)), [12, pressed])
-        XCTAssertEqual(Array(told.sent.suffix(2)), [true, false], "the first went into its own thread")
+        XCTAssertEqual(told.parents, [12, pressed])
+        XCTAssertEqual(told.sent, [1, 0], "the first went into its own thread")
     }
 
     /// The reply paused half-way, Text Mode, Home, Voice on Home: a new conversation.
@@ -136,7 +232,7 @@ final class VoiceThreadUITests: XCTestCase {
         see("voice.stop")
         XCTAssertFalse(app.staticTexts["voice.returned"].exists)
         sleep(1)
-        XCTAssertEqual(Array(try played().parents.suffix(2)), [12, nil])
+        XCTAssertEqual(try played().parents, [12, nil])
     }
 
     /// Record, Text Mode, Home: the recording runs on without a page. Voice on Home leads to
@@ -157,7 +253,8 @@ final class VoiceThreadUITests: XCTestCase {
         see("voice.stop")
         XCTAssertFalse(app.staticTexts["voice.returned"].exists, "nobody was led back to this one")
         sleep(1)
-        let parents = Array(try played().parents.suffix(2))
+        let parents = try played().parents
+        XCTAssertEqual(parents.count, 2)
         XCTAssertEqual(parents.first, 12)
         XCTAssertGreaterThan(try XCTUnwrap(parents.last ?? nil), 500, "under the reply just heard")
     }

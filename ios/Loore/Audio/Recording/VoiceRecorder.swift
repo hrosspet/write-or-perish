@@ -110,7 +110,8 @@ final class VoiceRecorder: VoiceRecording {
         heldFirstIndex = firstChunkIndex
         indexShift = 0
         uploader.onFatal = { [weak self] sid, message in
-            guard let self, sid == self.sessionId else { return }
+            // After Stop, `stop()` answers with it.
+            guard let self, sid == self.sessionId, self.isRecording else { return }
             self.onFatal?(message)
         }
         uploader.onLimit = { [weak self] sid, message in
@@ -181,6 +182,10 @@ final class VoiceRecorder: VoiceRecording {
 
     private func drainInbox() {
         guard let sessionId, !holdingChunks else { return }
+        drain(inbox, sessionId: sessionId, indexShift: indexShift)
+    }
+
+    private func drain(_ inbox: ChunkInbox, sessionId: String, indexShift: Int) {
         for var chunk in inbox.popAll() {
             chunk.index += indexShift
             recordingLog.note("chunk \(chunk.index): \(String(format: "%.1f", chunk.duration)) s, \(chunk.data.count / 1024) KB")
@@ -215,12 +220,14 @@ final class VoiceRecorder: VoiceRecording {
         source?.pause()
     }
 
+    /// Another recording may begin on this recorder while this one is still being sent.
     func stop() async -> ChunkUploader.Outcome {
         gate.set(open: false)
         source?.stop()
         source = nil
+        let inbox = inbox, sessionId = sessionId, indexShift = indexShift, token = ownerToken, held = holdingChunks
         if let writer { await writer.finish() }
-        if holdingChunks {
+        if held {
             // Stopped before the claim answered (the turn does not allow it):
             // nothing was sent, nothing is finalized (#388).
             cancel()
@@ -228,12 +235,13 @@ final class VoiceRecorder: VoiceRecording {
                                          fatalMessage: VoiceTurnController.claimFailedMessage,
                                          prior: heldFirstIndex)
         }
-        drainInbox()
         guard let sessionId else {
             return ChunkUploader.Outcome(produced: 0, stored: 0, failed: [], fatalMessage: nil)
         }
+        drain(inbox, sessionId: sessionId, indexShift: indexShift)
         let outcome = await uploader.settle(sessionId: sessionId)
         recordingLog.note("recorder stop: \(outcome.produced) chunks produced, \(outcome.stored) stored, failed \(outcome.failed)")
+        guard ownerToken == token else { return outcome }
         writer = nil
         currentWriterUnsafe = nil
         releaseOwnership()

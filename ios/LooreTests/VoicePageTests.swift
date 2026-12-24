@@ -15,8 +15,12 @@ final class VoicePageTests: StubbedAppTestCase {
     private var voice: VoiceTurnController { app.audio.voice }
     /// Threads whose AI usage is None.
     private var closed: Set<Int> = []
-    /// The server answers Stop's request after this many seconds.
-    private var sending: TimeInterval = 0
+    /// Seconds a piece of each recording takes to the server: the first one's, the second's…
+    private var slow: [TimeInterval] = []
+    /// Recordings the server refuses at Stop.
+    private var refused: Set<String> = []
+    /// The pieces that arrived, by recording.
+    private var arrived: [String: Int] = [:]
     private var transport: ((URLRequest, URL) async throws -> (Data, HTTPURLResponse))?
 
     override func setUp() async throws {
@@ -42,19 +46,28 @@ final class VoicePageTests: StubbedAppTestCase {
                 return .json(200, closed.contains(parent) ? #"{"allowed":false,"code":"ai_usage_none","scope":"thread"}"#
                              : #"{"allowed":true}"#)
             case "/api/drafts/interrupted": return .json(200, "[]")
-            case "/api/drafts/streaming/init": return .json(200, #"{"session_id":"s1","draft_id":5}"#)
-            case "/api/drafts/streaming/s1/finalize":
-                var answer = StubResponse.json(202, #"{"message":"ok","draft_id":5}"#)
-                answer.chunkDelay = sending
-                return answer
-            case "/api/drafts/streaming/s1/status": return .json(200, #"{"streaming_status":"finalizing","content":""}"#)
-            default: return .json(503, #"{"error":"not now"}"#)
+            case "/api/drafts/streaming/init":
+                return .json(200, #"{"session_id":"s\#(calls.filter { $0.hasSuffix("/init") }.count)","draft_id":5}"#)
+            default:
+                let session = path.split(separator: "/").dropLast().last.map(String.init) ?? ""
+                if path.hasSuffix("/finalize") {
+                    return refused.contains(session) ? .json(503, #"{"error":"not now"}"#)
+                        : .json(202, #"{"message":"ok","draft_id":5}"#)
+                }
+                if path.hasPrefix("/api/drafts/streaming/"), path.hasSuffix("/status") {
+                    return .json(200, #"{"streaming_status":"finalizing","content":""}"#)
+                }
+                return .json(503, #"{"error":"not now"}"#)
             }
         }
         // The recorder's pieces have a connection of their own.
         transport = ChunkUploader.shared.transport
-        ChunkUploader.shared.transport = { request, _ in
-            (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        ChunkUploader.shared.transport = { [unowned self] request, _ in
+            let session = request.url!.pathComponents.dropLast().last ?? ""
+            let number = Int(session.dropFirst()) ?? 1
+            if number <= slow.count { try await Task.sleep(nanoseconds: UInt64(slow[number - 1] * 1_000_000_000)) }
+            arrived[session, default: 0] += 1
+            return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -325,32 +338,118 @@ final class VoicePageTests: StubbedAppTestCase {
         XCTAssertFalse(app.returnToRecording())
     }
 
-    /// Stop, and at once "Voice Mode" in another thread, on a slow connection: the recording is
-    /// sent into its own thread, and the page pressed begins in its own.
-    func testARecordingBeingSentHoldsNothing() async throws {
-        sending = 3
+    // MARK: A recording finished with Stop
+
+    /// The recordings the server was told to turn into an entry, in that order.
+    private var sent: [String] {
+        calls.filter { $0.hasSuffix("/finalize") }.map { String($0.split(separator: "/")[4]) }
+    }
+    private func told(_ session: String, _ key: String) -> Int? {
+        body(of: "POST /api/drafts/streaming/\(session)/finalize")?[key] as? Int
+    }
+
+    /// A recording at 12 whose pieces are slow, the Log, and Stop there.
+    private func stopSlowly(_ seconds: TimeInterval = 4) async {
+        slow = [seconds]
         await show(12, in: .reflect)
         await voiceMode(on: 12)
         let parent = await record()
         XCTAssertEqual(parent, 12)
-        let first = voice.page
         await pause(1)
         app.router.selectedTab = .log
         await pause(0.8)
         voice.stop()
+        XCTAssertTrue(voice.isSending("s1"))
+    }
+
+    /// Stop, and at once "Voice Mode" in another thread, on a slow connection: the page pressed
+    /// begins at once, and the recording goes on into its own thread.
+    func testARecordingBeingSentHoldsNothing() async throws {
+        await stopSlowly()
         await show(99, in: .log)
         XCTAssertEqual(voice.state, .stopping)
         await voiceMode(on: 99)
+        await wait("Voice at 99") { voice.threadParentId == 99 && voice.state == .awaitingAudio }
         XCTAssertEqual(app.router.path(for: .reflect).first, .thread(id: 99, awaitLLM: nil))
-        XCTAssertEqual(voice.page, first, "until it is sent")
-        try picture("sending")
-        await wait("Voice at 99") { voice.page != first && voice.threadParentId == 99 }
-        XCTAssertEqual(calls.filter { $0 == "POST /api/drafts/streaming/s1/finalize" }.count, 1)
-        XCTAssertEqual(body(of: "POST /api/drafts/streaming/s1/finalize")?["parent_id"] as? Int, 12)
-        await wait("its own reply") { voice.state == .awaitingAudio && voice.textModeNodeId == 99 }
+        XCTAssertEqual(sent, [])
+        await wait("the first is sent") { sent == ["s1"] }
+        XCTAssertEqual(told("s1", "parent_id"), 12)
+        XCTAssertEqual(voice.state, .awaitingAudio)
+        XCTAssertEqual(voice.textModeNodeId, 99)
         let next = await record()
         XCTAssertEqual(next, 99)
         XCTAssertNil(line, "nobody was led back to this one")
+    }
+
+    /// A second recording made and sent while the first is still on its way.
+    func testTwoRecordingsOnTheirWayAtOnce() async throws {
+        await stopSlowly(6)
+        await show(99, in: .log)
+        await voiceMode(on: 99)
+        await wait("Voice at 99") { voice.threadParentId == 99 }
+        let parent = await record()
+        XCTAssertEqual(parent, 99)
+        await pause(1.5)
+        voice.stop()
+        await wait("the second is sent") { sent == ["s2"] }
+        XCTAssertTrue(voice.isSending("s1"))
+        await wait("the first too") { sent == ["s2", "s1"] }
+        XCTAssertEqual(told("s1", "parent_id"), 12)
+        XCTAssertEqual(told("s2", "parent_id"), 99)
+        for session in ["s1", "s2"] {
+            XCTAssertEqual(told(session, "total_chunks"), arrived[session], "every piece of \(session)")
+        }
+        XCTAssertEqual(voice.threadParentId, 99)
+    }
+
+    /// The first one's pieces arrive while the second is being recorded.
+    func testASendingThatEndsLeavesTheNextRecordingAlone() async throws {
+        refused = ["s1"]
+        await stopSlowly()
+        await show(99, in: .log)
+        await voiceMode(on: 99)
+        _ = await record()
+        XCTAssertTrue(voice.isSending("s1"))
+        await wait("refused") { !voice.isSending("s1") }
+        await pause(0.3)
+        XCTAssertEqual(app.toasts.toasts.map(\.message).filter { $0.hasPrefix("Your recording could not be sent.") }.count, 1)
+        try picture("refused-while-recording")
+        XCTAssertEqual(voice.state, .recording)
+        let before = voice.elapsed
+        await pause(1)
+        XCTAssertGreaterThan(voice.elapsed, before + 0.5, "it goes on recording")
+        voice.stop()
+        await wait("the second is sent") { sent.last == "s2" }
+        XCTAssertEqual(told("s2", "total_chunks"), arrived["s2"])
+    }
+
+    /// Back, a tap on Home, another tab (third look at #1002).
+    func testARecordingIsSentWhicheverWayVoiceIsLeft() async throws {
+        let ways: [(String, (Router) -> Void)] = [
+            ("Back", { $0.pop() }), ("Home", { $0.popToRoot(.reflect) }), ("another tab", { $0.selectedTab = .log }),
+        ]
+        for (number, way) in ways.enumerated() {
+            slow = Array(repeating: 2, count: number + 1)
+            await show(12, in: .reflect)
+            await voiceMode(on: 12)
+            _ = await record()
+            await pause(1)
+            voice.stop()
+            await pause(0.3)
+            way.1(app.router)
+            await wait(way.0) { sent.count == number + 1 }
+            XCTAssertEqual(told("s\(number + 1)", "parent_id"), 12)
+        }
+        XCTAssertEqual(sent, ["s1", "s2", "s3"], "each once")
+        XCTAssertEqual(app.toasts.toasts.count, 0)
+    }
+
+    func testASignOutEndsTheSending() async throws {
+        await stopSlowly(2)
+        app.audio.signedOut(unsentAudio: .delete(account: nil))
+        await pause(3)
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(app.toasts.toasts.count, 0)
     }
 
     /// Turned into text, or the reply awaited: Voice on Home and "Voice Mode" elsewhere begin

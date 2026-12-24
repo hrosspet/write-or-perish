@@ -1981,9 +1981,13 @@ first of two Voice pages went on in the second one's conversation.
   with its number. That page says why it came up, beside Text Mode (`VoiceView.returnLine`: running, or paused), where
   it neither covers nor moves Resume.
 - What is being sent, a reply awaited, read aloud or paused hold nothing. The server puts the recording and its reply
-  into their own thread. A page pressed while the recording is still leaving the phone (`isStopping`) says so and
-  begins right after it: `startNewConversation` would cut the sending off.
-- Back from the Voice page, or Home tapped on it, still ends a recording and keeps it (#753).
+  into their own thread.
+- What was finished with Stop goes on being sent whichever way Voice is left, also while the next recording runs
+  (`VoiceTurnController.send`: a task of its own per recording, with its thread, model and entry; `VoiceRecorder.stop`
+  leaves the recorder free). Leaving Voice or a new conversation ends the turn only. A failure is said without a sound,
+  and the recording is offered as unfinished; while it is on its way it isn't (`isSending`). Out of the app iOS gives
+  it about 30 seconds (`BackgroundTime`); it goes on when the app is opened again. A sign-out ends it.
+- Back from the Voice page, or Home tapped on it, still ends a recording that runs and keeps it (#753).
 - `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
   `VoiceView` also follows the router (`isUp`).
 - Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
