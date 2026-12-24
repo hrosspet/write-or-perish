@@ -104,6 +104,8 @@ data class NodeFormResult(
     val editedNode: NodeDetail? = null,
     val descendantsUpdated: Int = 0,
     val keptFromTrain: Int = 0,
+    /** The server's sentence about why. */
+    val keptFromTrainMessage: String? = null,
     val spendCapped: Boolean = false,
     val spendCapLiftsWithPayment: Boolean = false,
     /** The day the cap resets, from the answer. */
@@ -795,7 +797,8 @@ class NodeFormModel(
             clearAfterSend()
             return NodeFormResult(
                 id = answer.node.id, editedNode = answer.node, descendantsUpdated = answer.descendantsUpdated,
-                keptFromTrain = answer.keptFromTrain, privacy = answer.node.privacyLevel,
+                keptFromTrain = answer.keptFromTrain, keptFromTrainMessage = answer.keptFromTrainMessage,
+                privacy = answer.node.privacyLevel,
             )
         }
 

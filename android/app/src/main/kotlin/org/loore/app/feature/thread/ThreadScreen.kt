@@ -59,6 +59,9 @@ import org.loore.app.designsystem.LooreButton
 import org.loore.app.designsystem.LooreDialog
 import org.loore.app.designsystem.LooreRadius
 import org.loore.app.designsystem.LooreType
+import org.loore.app.feature.errand.ErrandAgreed
+import org.loore.app.feature.errand.ErrandOffer
+import org.loore.app.feature.errand.ErrandUnderResult
 import org.loore.app.feature.log.BubbleAction
 import org.loore.app.feature.log.BubbleCard
 import org.loore.app.feature.log.BubbleData
@@ -70,6 +73,7 @@ import org.loore.app.feature.write.NodeFormSheet
 import org.loore.app.markdown.MarkdownStyle
 import org.loore.app.markdown.QuotedContent
 import org.loore.app.state.SessionModels
+import org.loore.core.feature.Errands
 import org.loore.core.feature.NodeFormConfig
 import org.loore.core.feature.NodeTarget
 import org.loore.core.feature.ThreadModel
@@ -346,6 +350,12 @@ private fun FocalSection(
                         prompt.todoVersion?.let { Text("· TODO v$it", style = meta, color = c.textMuted.copy(alpha = 0.7f)) }
                     }
                 }
+                // An offer of an errand (A.240) stands under the reply, not in its text. Of what an errand
+                // brought back the answer stands here; Loore's words on it and the rest follow below it.
+                val offered = model.isLLMNode && !model.isLLMPending && Errands.offer(node.toolCallsMeta, node.content) != null
+                val errandResult = if (model.isOwner) Errands.ofResult(node.toolCallsMeta) else null
+                val errandParts = if (errandResult != null) Errands.resultParts(node.toolCallsMeta, node.content) else null
+                val replyText = if (offered) Errands.splitOffer(node.content).rest else errandParts?.lead ?: node.content
                 // The owner's checklists tick in place (#795).
                 val toggle: ((String, Boolean) -> Unit)? = if (model.isOwner) { label, checked -> model.toggleCheckbox(label, checked) } else null
                 // Reference cards in the text: their owner's actions, in this reply.
@@ -364,7 +374,7 @@ private fun FocalSection(
                         PendingReply(model, state)
                     } else if (model.showProposal) {
                         // The reply's own words around its proposal card (`splitProposalText`).
-                        val (before, after) = org.loore.core.feature.ProposalParser.splitProposalText(node.content, shareOnly = !model.isLLMNode)
+                        val (before, after) = org.loore.core.feature.ProposalParser.splitProposalText(replyText, shareOnly = !model.isLLMNode)
                         if (before.isNotEmpty()) {
                             QuotedContent(content = before, style = MarkdownStyle.focal, onLink = onLink,
                                 shareGuidance = prompt.shareGuidance, externalGuidance = prompt.externalContentGuidance, quotes = state.quotes)
@@ -376,7 +386,7 @@ private fun FocalSection(
                         }
                     } else {
                         QuotedContent(
-                            content = node.content,
+                            content = replyText,
                             style = MarkdownStyle.focal,
                             onLink = onLink,
                             shareGuidance = prompt.shareGuidance,
@@ -386,6 +396,9 @@ private fun FocalSection(
                         )
                     }
                 }
+                if (offered) ErrandOffer(node.id, node.content, node.toolCallsMeta, app, models)
+                if (model.isOwner && !model.isLLMPending) ErrandAgreed(node.toolCallsMeta, app)
+                if (errandResult != null) ErrandUnderResult(errandResult, errandParts?.sections ?: emptyList(), app, onLink)
             }
             if (model.isOwner && !model.isLLMPending) {
                 Box(Modifier.padding(top = 18.dp)) {

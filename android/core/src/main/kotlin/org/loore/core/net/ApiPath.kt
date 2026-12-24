@@ -65,6 +65,13 @@ object ApiPath {
     fun pollSend(id: Int) = "/api/updates/polls/$id/send"
     fun pollDecline(id: Int) = "/api/updates/polls/$id/decline"
 
+    // Errands (A.240): every one answers 404 while they are off for the account
+    const val ERRANDS = "/api/errands"
+    const val ERRANDS_ASIDE = "/api/errands/aside"
+    fun errand(id: Int) = "/api/errands/$id"
+    /** retry, answers, send, stop, again, fine. */
+    fun errand(id: Int, action: String) = "/api/errands/$id/$action"
+
     // Tool approvals and Voice clips
     const val TOOL_APPROVALS = "/api/tool-approvals"
     fun toolApprovalApprove(id: Int) = "/api/tool-approvals/$id/approve"

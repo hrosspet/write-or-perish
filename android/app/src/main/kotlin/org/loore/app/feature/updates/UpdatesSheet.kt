@@ -149,7 +149,7 @@ private fun UpdatesButton(title: String, accent: Boolean = false, enabled: Boole
 }
 
 @Composable
-private fun NotificationItem(n: UpdateNotification, model: UpdatesModel, onLook: (String) -> Unit) {
+internal fun NotificationItem(n: UpdateNotification, model: UpdatesModel, onLook: (String) -> Unit) {
     val c = Loore.colors
     val eyebrow = UpdatesModel.eyebrows[n.type]
     ItemContainer {
@@ -161,8 +161,13 @@ private fun NotificationItem(n: UpdateNotification, model: UpdatesModel, onLook:
         }
         ItemButtons {
             UpdatesButton("Later") { model.markNotification(n, "skip") }
-            n.link?.takeIf { it.isNotEmpty() }?.let { link -> UpdatesButton("Take a look") { onLook(link) } }
-            UpdatesButton("Got it", accent = true) { model.markNotification(n, "read") }
+            val lookFirst = UpdatesModel.looksFirst(n)
+            val look = @Composable {
+                n.link?.takeIf { it.isNotEmpty() }?.let { link -> UpdatesButton("Take a look", accent = lookFirst) { onLook(link) } }
+            }
+            if (!lookFirst) look()
+            UpdatesButton("Got it", accent = !lookFirst) { model.markNotification(n, "read") }
+            if (lookFirst) look()
         }
     }
 }

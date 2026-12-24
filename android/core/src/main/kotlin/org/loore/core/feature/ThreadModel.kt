@@ -1101,7 +1101,7 @@ class ThreadModel(
             val n = result.descendantsUpdated
             app.toasts.show("Applied to $n repl${if (n == 1) "y" else "ies"} too")
         }
-        keptFromTrainRepliesNote(result.keptFromTrain)?.let { app.toasts.show(it) }
+        keptFromTrainRepliesNote(result.keptFromTrain, result.keptFromTrainMessage)?.let { app.toasts.show(it) }
         if (!wasFocal) {
             reload()
             return
@@ -1253,8 +1253,12 @@ class ThreadModel(
         fun isShared(privacy: PrivacyLevel): Boolean = privacy.isSharedWithOthers
 
         /** The toast after "apply to my replies" left replies off Train (web `keptFromTrainRepliesNote`, #689). */
-        fun keptFromTrainRepliesNote(count: Int): String? =
-            if (count <= 0) null else "$count ${if (count == 1) "reply stays" else "replies stay"} at Chat. $TRAIN_REFUSED_MESSAGE"
+        fun keptFromTrainRepliesNote(count: Int, reason: String? = null): String? {
+            if (count <= 0) return null
+            // The server says which rule it was (an errand's result, A.240).
+            val why = reason?.ifEmpty { null } ?: TRAIN_REFUSED_MESSAGE
+            return "$count ${if (count == 1) "reply stays" else "replies stay"} at Chat. $why"
+        }
 
         /** The server's words when it refuses Train (backend `TRAIN_REFUSED_MESSAGE`). */
         const val TRAIN_REFUSED_MESSAGE = "Posts fetched from X can't be used for training, under X's rules for developers."

@@ -95,7 +95,7 @@ data class VoiceScreenState(
     val atEnd: Boolean = false,
 )
 
-/** The reply's proposal card under the player (the thread page's card, which the app passes in). */
+/** What stands under the player for the reply, which the app passes in: the thread page's proposal card, an errand's offer. */
 typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCallsMeta: List<ToolCallMeta>?) -> Unit
 
 /**
@@ -108,10 +108,15 @@ typealias VoiceProposalSlot = @Composable (content: String, nodeId: Int, toolCal
  *
  * [inputLevel]: the microphone's level (0…1) for the bars while recording.
  * [proposal]: the reply's proposal card, shown when the reply has proposal
- * sections.
+ * sections. [errand]: the offer of an errand in it, shown under the card.
  */
 @Composable
-fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreen(
+    model: VoiceScreenModel,
+    inputLevel: StateFlow<Float>,
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+    errand: VoiceProposalSlot = { _, _, _ -> },
+) {
     val turn by model.voice.snapshot.collectAsState()
     val screen by model.screen.collectAsState()
     val online by model.online.collectAsState()
@@ -142,7 +147,7 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
         chapterStarts = player.chapters.map { model.player.math.chapterStart(it) },
         atEnd = model.player.atEnd,
     )
-    VoiceScreenContent(state, model, level, proposal)
+    VoiceScreenContent(state, model, level, proposal, errand)
 
     // Changes waiting for approval (2026-11-12): the thread screen's dialog,
     // without "Later" and not dismissed by a tap outside, since no new turn
@@ -154,7 +159,13 @@ fun VoiceScreen(model: VoiceScreenModel, inputLevel: StateFlow<Float>, proposal:
 
 /** The screen's drawing for [state]; presses go to [model] and its player. */
 @Composable
-fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot = { _, _, _ -> }) {
+fun VoiceScreenContent(
+    state: VoiceScreenState,
+    model: VoiceScreenModel,
+    level: Float,
+    proposal: VoiceProposalSlot = { _, _, _ -> },
+    errand: VoiceProposalSlot = { _, _, _ -> },
+) {
     val c = Loore.colors
     val large = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgDeep).testTag("voice.screen")) {
@@ -175,7 +186,7 @@ fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: 
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                PhaseContent(state, model, level, proposal)
+                PhaseContent(state, model, level, proposal, errand)
             }
         }
         if (!large) {
@@ -185,7 +196,13 @@ fun VoiceScreenContent(state: VoiceScreenState, model: VoiceScreenModel, level: 
 }
 
 @Composable
-private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreenModel, level: Float, proposal: VoiceProposalSlot) {
+private fun ColumnScope.PhaseContent(
+    state: VoiceScreenState,
+    model: VoiceScreenModel,
+    level: Float,
+    proposal: VoiceProposalSlot,
+    errand: VoiceProposalSlot,
+) {
     val draft = state.screen.interrupted
     val phase = state.turn.phase
     when {
@@ -197,7 +214,7 @@ private fun ColumnScope.PhaseContent(state: VoiceScreenState, model: VoiceScreen
         }
         phase == Phase.RECORDING -> RecordingPhase(state, model, level)
         phase == Phase.PROCESSING -> ProcessingPhase(model)
-        else -> PlaybackPhase(state, model, proposal)
+        else -> PlaybackPhase(state, model, proposal, errand)
     }
 }
 
@@ -312,7 +329,7 @@ private fun ProcessingPhase(model: VoiceScreenModel) {
 }
 
 @Composable
-private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot) {
+private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, proposal: VoiceProposalSlot, errand: VoiceProposalSlot) {
     val c = Loore.colors
     val turn = state.turn
     val playing = state.player.playing
@@ -324,6 +341,9 @@ private fun PlaybackPhase(state: VoiceScreenState, model: VoiceScreenModel, prop
     val nodeId = turn.lastReplyNodeId
     if (content != null && nodeId != null && ProposalParser.hasProposalSections(content)) {
         Box(Modifier.widthIn(max = 620.dp).fillMaxWidth()) { proposal(content, nodeId, turn.toolCallsMeta) }
+    }
+    if (content != null && nodeId != null) {
+        Box(Modifier.widthIn(max = 620.dp).fillMaxWidth()) { errand(content, nodeId, turn.toolCallsMeta) }
     }
     Spacer(Modifier.height(32.dp))
     OfflineNotice(state.online)

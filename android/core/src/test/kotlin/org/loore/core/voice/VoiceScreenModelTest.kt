@@ -209,6 +209,40 @@ class VoiceScreenModelTest : StubbedAppTest() {
     }
 
     /**
+     * A page over Voice (an errand's note, A.240) makes the screen again on the way back: a reply that
+     * is awaited is still awaited, and the link's reply is not begun again. The threads the recordings
+     * go into are in the app's `VoiceScreenTest`.
+     */
+    @Test
+    fun aScreenMadeAgainForItsPageGoesOn() = test {
+        voiceBackend.llmStatuses[300] = listOf(
+            LLMStatus.from(LooreJson.parseObject("""{"node_id":300,"status":"processing","tts_streaming":true,"tts_task_status":"processing","warnings":[]}""")),
+        )
+        app.router.setPath(AppTab.REFLECT, listOf(AppRoute.Voice(9, 300)))
+        val page = VoicePage()
+        fun screen(page: VoicePage) = VoiceScreenModel(
+            app, voice, VoiceApprovals(backend.client, voice, scope), checks, player, host, prefetch, scope, 9, 300, page = page,
+        )
+        val first = screen(page)
+        first.appear()
+        first.load()
+        assertEquals(VoiceTurnController.State.AWAITING_AUDIO, voice.state)
+        assertTrue(page.goesOn)
+        val conversation = voice.conversation
+        first.disappear()
+        val second = screen(page)
+        second.appear()
+        second.load()
+        assertEquals(conversation, voice.conversation)
+        assertEquals(VoiceTurnController.State.AWAITING_AUDIO, voice.state)
+        // Another page with the same link begins its own.
+        screen(VoicePage()).load()
+        assertEquals(conversation + 1, voice.conversation)
+        assertFalse(page.goesOn)
+        assertFalse(page.isItsOwn)
+    }
+
+    /**
      * The owner's report (2026-12-15): Text Mode right after a reply was heard
      * opened a fresh Text mode. A reply spoken while it is written (#367) has
      * no finished text yet; its own page shows it as it is written.

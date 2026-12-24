@@ -55,9 +55,10 @@ enum class RootScreen {
     ACCOUNT_NOT_ACTIVE, WAITLIST,
 }
 
-/** A page that shows saved content it loaded (a thread, a saved reference): closed after the content is deleted or restored. */
+/** A page that shows saved content it loaded (a thread, an errand, a saved reference): closed after the content is deleted or restored. */
 fun showsSavedContent(route: org.loore.core.nav.AppRoute): Boolean =
-    route is org.loore.core.nav.AppRoute.Thread || route is org.loore.core.nav.AppRoute.Reference
+    route is org.loore.core.nav.AppRoute.Thread || route is org.loore.core.nav.AppRoute.Errand ||
+        route is org.loore.core.nav.AppRoute.Reference
 
 object Gates {
     /**
