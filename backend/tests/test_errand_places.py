@@ -281,6 +281,54 @@ def test_nobody_else_and_nobody_while_it_is_off(
     assert row(errand) is not None
 
 
+@pytest.mark.parametrize("off", ["for them", "for all"])
+def test_what_is_left_while_it_is_off(
+        app, ines, offer, back, client, monkeypatch, off):  # noqa: F811
+    from backend.models import UserNotification
+    from backend.routes.terms import CURRENT_TERMS_VERSION
+    errand, first = back[:2]
+    ines.accepted_terms_version = CURRENT_TERMS_VERSION
+    yes = entry(ines, "I'm writing the note.", offer, "claude-opus-5.6",
+                tool_calls_meta=json.dumps([
+                    {"name": "apply_errand", "status": "success",
+                     "errand_id": errand.id}]))
+    # Beside the notice of the one that is back: one without a result.
+    _db.session.add(UserNotification(
+        user_id=ines.id, type="errand", link=f"/errands/{errand.id}",
+        title="Your errand ended without a result"))
+    _db.session.commit()
+
+    def names(node):
+        got = client.get(f"/api/nodes/{node.id}").json
+        return got["content"], [
+            {k: m[k] for k in ("name", "errand_id") if k in m}
+            for m in got.get("tool_calls_meta") or []]
+
+    def links():
+        return {n["link"] for n in client.get(
+            "/api/updates").json["notifications"]}
+    said = [{"name": "apply_errand", "errand_id": errand.id}]
+    came = [{"name": "_errand", "errand_id": errand.id}]
+    assert names(offer)[1][0]["name"] == "propose_errand"
+    assert names(yes)[1] == said and names(first)[1] == came
+    assert links() == {f"/node/{first.id}", f"/errands/{errand.id}"}
+    stored = offer.tool_calls_meta
+    monkeypatch.setitem(app.config, *(
+        ("ERRANDS_V1", False) if off == "for all"
+        else ("ERRANDS_FOR_ALL", False)))
+    # The offer is plain text, for every app; nothing leads to a page that
+    # isn't there; what came back is read in the session.
+    assert names(offer) == (REPLY, [])
+    assert names(yes)[1] == [{"name": "apply_errand"}]
+    assert names(first)[1] == came and names(first)[0]
+    assert links() == {f"/node/{first.id}", None}
+    # On again, everything is as it was.
+    assert offer.tool_calls_meta == stored
+    monkeypatch.setitem(app.config, "ERRANDS_V1", True)
+    monkeypatch.setitem(app.config, "ERRANDS_FOR_ALL", True)
+    assert names(offer)[1][0]["name"] == "propose_errand"
+
+
 def test_a_refusal_is_said_in_words(ines, offer, client):  # noqa: F811
     ines.default_ai_usage = "none"
     _db.session.commit()

@@ -60,6 +60,7 @@ test('the note: its intention, the sheet, what stays, what was left out, where i
   expect(screen.getByLabelText('The note')).toHaveValue(NOTE);
   expect(screen.getByText('Whether you sign.')).toBeInTheDocument();
   expect(screen.getByText('the name of the town')).toBeInTheDocument();
+  expect(screen.getByText(/^No other user sees this list\./)).toBeInTheDocument();
   expect(screen.getByText(/is all that goes out\. It goes to Anthropic, the provider of your model, which searches the web/))
     .toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
@@ -114,6 +115,8 @@ test('what stays yours can be struck and put back', async () => {
 
 test('questions first, and an empty answer is allowed', async () => {
   await open({ ...base, state: 'questions', text: '', questions: [{ q: 'Would you sign yourself?' }] });
+  // The field stops where the server refuses.
+  expect(screen.getByLabelText('Would you sign yourself?')).toHaveAttribute('maxlength', '1000');
   fireEvent.change(screen.getByLabelText('Would you sign yourself?'), { target: { value: 'Myself' } });
   api.post.mockResolvedValue({ data: { ...base, state: 'writing' } });
   fireEvent.click(button('Write the note'));

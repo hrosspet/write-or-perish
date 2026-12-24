@@ -78,7 +78,8 @@ def tool_calls_meta_for(node, viewer_id):
     else, admins included, gets each entry's SHARED_TOOL_FIELDS only.
     Nobody gets the app marker (utils/client_platform). An entry's
     saved-share state goes to its owner only (share_owner_id): anyone
-    else gets the record as if no share had been saved."""
+    else gets the record as if no share had been saved. While errands are
+    off for the owner, an offer of one is left out (errands.shown_record)."""
     from backend.utils.client_platform import without_client_marker
     from backend.utils.tool_record import shown_exactly
     if not node.tool_calls_meta_stored:
@@ -104,7 +105,8 @@ def tool_calls_meta_for(node, viewer_id):
     if not share_owner:
         meta = _without_saved_share_state(node, meta)
     if owner:
-        return meta
+        from backend.utils.errands import shown_record
+        return shown_record(meta, viewer_id)
     return [{k: m[k] for k in SHARED_TOOL_FIELDS if k in m}
             for m in meta if isinstance(m, dict)]
 

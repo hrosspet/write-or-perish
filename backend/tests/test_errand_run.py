@@ -122,14 +122,23 @@ def test_loore_asks_once_and_then_writes(ines, offer, workers, play):  # noqa
     errand = errands.write(ines, offer)
     workers.run()
     assert row(errand).state == "questions"
-    errands.answer(ines, row(errand), ["No, only us"])
+    # Nothing is cut without a word.
+    for answers, whose in ((["x" * 1001], "Your answer is"),
+                           (["No", "x" * 1001], "One of your answers is")):
+        with pytest.raises(errands.Refused) as refused:
+            errands.answer(ines, row(errand), answers)
+        assert refused.value.message == (
+            whose + " too long: it can have 1,000 characters.")
+    assert row(errand).state == "questions" and not workers.queue
+    errands.answer(ines, row(errand), ["  " + "No, only us".ljust(1000, ".")])
     workers.run()
     errand = row(errand)
     # A second round of questions is not shown: it is asked for the note.
     assert errand.state == "note" and len(fake.requests) == 3
     assert "No, only us" in text_of(fake.requests[1])
     assert errands.view(errand)["questions"] == [
-        {"q": "Is there a club behind it?", "a": "No, only us"}]
+        {"q": "Is there a club behind it?",
+         "a": "No, only us".ljust(1000, ".")}]
 
 
 @pytest.mark.parametrize("plays, code", [
