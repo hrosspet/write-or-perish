@@ -27,6 +27,9 @@ struct NodeFormConfig {
     var hidePowerFeatures = false
     var hideAudioUpload = false
     var compact = false
+    /// The caret is shown again once the text is laid out (`NodeFormBody.showCaretAgain`);
+    /// not in the reply form of a long thread, whose page is as it was (`ThreadRows`).
+    var showsCaretAgain = true
     var placeholder: String?
     /// The Write New Entry modal: Agentic Reply and Auto-generate toggles.
     var allowAgenticPrompt = false
