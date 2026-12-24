@@ -11,7 +11,7 @@ import SplitContentDialog, { NODE_CHAR_CAP } from "./SplitContentDialog";
 import PublicReplyDialog, { PUBLIC_REPLY_ACK_KEY } from "./PublicReplyDialog";
 import { CircleReplyDialog } from "./CircleDialogs";
 import {
-  NO_READERS_MESSAGE, READERS_CHANGED_MESSAGE, replyAckKey,
+  NO_READERS_MESSAGE, READERS_CHANGED_MESSAGE, answeredByLoore, replyAckKey,
   replyAudienceNames, sameNames, shareButtonLabel, splitNames,
 } from "../utils/circles";
 import QuotesNotPublicDialog from "./QuotesNotPublicDialog";
@@ -698,7 +698,8 @@ const NodeForm = forwardRef(
     // The second step for entries created on a path that carries no
     // audience (a recording, an upload, a Text-mode start): until this
     // lands the entry is "circles" with nobody chosen, which only its
-    // author reads. A failure leaves it that way and says so.
+    // author reads. A refusal leaves it that way and says so; without
+    // Loore's own answer the entry may be shared, and the form says that.
     const shareCreated = async (createdId) => {
       if (!sharesEntry || !createdId) return;
       try {
@@ -716,9 +717,14 @@ const NodeForm = forwardRef(
           });
           return;
         }
+        if (!answeredByLoore(err)) {
+          addToast('The entry is saved. Loore got no answer about sharing '
+            + 'it. Open the entry to see who can read it.', 12000);
+          return;
+        }
         addToast(
           'The entry is saved and no other user can read it. Sharing it did '
-          + `not work: ${err.response?.data?.error || err.message}`, 12000);
+          + `not work: ${err.response.data.error || err.message}`, 12000);
       }
     };
 

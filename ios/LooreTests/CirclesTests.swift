@@ -1104,6 +1104,41 @@ final class CirclesFormTests: StubbedAppTestCase {
         }
     }
 
+    /// The second step (`shareCreated`): only a refusal by Loore itself says that no
+    /// other user can read the entry. Otherwise it may be shared, and the form says so.
+    func testASharingWithoutLooresOwnAnswerIsNotCalledRefused() async {
+        let unknown = "The entry is saved. Loore got no answer about sharing it. Open the entry to see who can read it."
+        let cases: [(StubResponse, String)] = [
+            (.json(400, #"{"error":"Nobody is in this circle."}"#),
+             "The entry is saved and no other user can read it. Sharing it did not work: Nobody is in this circle."),
+            (.json(500, #"{"error":"DB error sharing the entry"}"#),
+             "The entry is saved and no other user can read it. Sharing it did not work: DB error sharing the entry"),
+            (.html(502, "<html>Bad Gateway</html>"), unknown),
+            (.html(504, "<html>Gateway Time-out</html>"), unknown),
+            (.json(503, #"{"error":"Service unavailable"}"#), unknown),
+            (.html(200, "<html>A page of the network</html>"), unknown),
+            (StubResponse(failWith: URLError(.networkConnectionLost)), unknown),
+        ]
+        for (answer, said) in cases {
+            StubURLProtocol.install { [self] request in
+                switch (request.httpMethod ?? "", path(request)) {
+                case ("POST", "/api/circles/audience-preview"): return .json(200, #"{"readers":["ben"]}"#)
+                case ("POST", "/api/nodes/"): return .json(201, #"{"id":42,"privacy_level":"circles"}"#)
+                case ("PUT", "/api/nodes/42/audience"): return answer
+                default: return .json(200, "{}")
+                }
+            }
+            let (model, result) = form(NodeFormConfig(parentId: nil))
+            model.content = "to ben"
+            model.privacy = .circles
+            model.audience.namesChanged("ben ")
+            await waitForSentence(model)
+            await model.submit()
+            XCTAssertEqual(result()?.id, 42, "the entry is saved")
+            XCTAssertEqual(app.toasts.toasts.last?.message, said)
+        }
+    }
+
     func testAnAIReplySaysWhatItWasWrittenWithOnceOthersAreToReadIt() async {
         let statement = "Loore wrote this with your profile and one of your private entries in view."
         StubURLProtocol.install { [self] request in

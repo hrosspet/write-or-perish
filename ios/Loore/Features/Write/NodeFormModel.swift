@@ -531,8 +531,9 @@ final class NodeFormModel {
 
     /// The second step for entries created on a path that carries no audience
     /// (a recording, an upload, a Text-mode start): until this lands the entry
-    /// is "circles" with nobody chosen, which only its author reads. A failure
-    /// leaves it that way and says so.
+    /// is "circles" with nobody chosen, which only its author reads. A refusal
+    /// leaves it that way and says so; without Loore's own answer the entry may
+    /// be shared, and the form says that.
     private func shareCreated(_ createdId: Int?) async {
         guard sharesEntry, let createdId else { return }
         // The entry only: an AI reply made along with it stays the
@@ -541,6 +542,10 @@ final class NodeFormModel {
         do {
             _ = try await app.api.put(APIPath.nodeAudience(createdId), json: .object(body), as: NodeAudienceSetAnswer.self)
         } catch {
+            guard (error as? APIError)?.answeredByLoore == true else {
+                app.toasts.show("The entry is saved. Loore got no answer about sharing it. Open the entry to see who can read it.", duration: 12)
+                return
+            }
             let why = (error as? APIError)?.userMessage(fallback: "") ?? error.localizedDescription
             app.toasts.show("The entry is saved and no other user can read it. Sharing it did not work: \(why)", duration: 12)
         }

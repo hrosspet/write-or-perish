@@ -32,6 +32,15 @@ export function joinPlain(items) {
   return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
 }
 
+// Whether a request that failed was answered by Loore itself, which always
+// answers in JSON. Without an answer, or with one from a proxy in front of
+// it (502, 503, 504, a page instead of JSON), nobody knows whether the
+// request was carried out.
+export function answeredByLoore(err) {
+  const { status, data } = err?.response || {};
+  return !!data && typeof data === 'object' && ![502, 503, 504].includes(status);
+}
+
 // What an AI reply in a shared thread reads of its requester's own data
 // (audience.ai_reads, from the server) when a prompt someone else wrote
 // asks for it, as a sentence; '' when it reads none. The reply is the
