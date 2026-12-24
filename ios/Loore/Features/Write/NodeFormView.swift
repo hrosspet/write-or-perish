@@ -361,6 +361,7 @@ private struct NodeFormBody: View {
     /// openings with a long draft). So once the focus and the box have settled the text is
     /// laid out in full and the caret shown again. Heuristic: after 0.3 s.
     private func showCaretAgain() {
+        guard config.showsCaretAgain else { return }
         caretLook?.cancel()
         caretLook = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)

@@ -1969,14 +1969,19 @@ The hash of the About and legal pages is kept: `/vision#find-your-people` opens 
   that reads the screen brings it about too; without either the same walk is fine, at 1 to 14 lines. SwiftUI laid the
   thread's `LazyVStack` out without end. It takes the reply's row and the reply form under the entry: with either one
   left out it did not hang, nor did a small list with nothing of the app's in it. The part that does it was not found.
-- So `ThreadView` has a plain `VStack` (`ThreadRows`). The entries above and the replies below are lazy among themselves
-  when there are more than 30. Then the page scrolls to the open entry three times, 60 ms apart, without motion:
-  one moving scroll ended hundreds of points beside it. The three numbers are heuristics.
-- The lazy stack's guess of the page's height is gone with it: at the end of a long entry the page jumped back to the
-  entry's beginning.
+- So the page of a thread with up to 30 entries above is a plain `VStack` (`ThreadRows`). The replies below are a
+  `LazyVStack` of their own, however few: with two or more side by side drawn at once, a letter typed in the reply form
+  took 47 to 280 ms on the SE with some texts, and 4 to 11 ms this way (review of #1012).
+- The lazy stack's guess of the page's height above the open entry is gone with it: at the end of a long entry the page
+  jumped back to the entry's beginning.
+- A thread with more than 30 entries above is laid out as before, one lazy stack, and scrolls as before: the entries
+  above in a lazy stack of their own moved the page by 140 to 410 points on the first scroll up. So the hang and the
+  jump are still possible there. How many were above when the page was opened decides (`ThreadModel.isLong`), for as long
+  as it is open. The number is a heuristic.
 - In a plain stack the reply form with a long draft stopped a line or two below the caret in 6 of 25 openings: the text
   view's own guess of its height was too low when it scrolled to the caret. `NodeFormBody.showCaretAgain` lays the text
-  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form.
+  out in full 0.3 s (heuristic) after the focus and shows the caret again; then 0 of 25. This is in every writing form
+  but the reply form of a thread with more than 30 above.
 - Known and left: a thread that was covered can still say "[LLM response generation pending...]" after Back although the
   reply is there, until it is opened anew (`onAppear` comes as the page is covered, not every time on Back).
 - Tests: `ThreadHangTests` (reads the screen as a UI test does; hangs without the change on an iPhone SE),

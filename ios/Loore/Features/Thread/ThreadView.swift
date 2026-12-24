@@ -44,7 +44,7 @@ struct ThreadView: View {
     }
 }
 
-/// The rows of a thread stand in a plain stack, not in one lazy stack as until 2026-12-24.
+/// The page of a thread is a plain stack, not one lazy stack as until 2026-12-24:
 ///
 /// - The app hung: a reply that had come while its thread lay under another page was drawn on
 ///   Back, and with VoiceOver on, or while a UI test read the screen, SwiftUI laid the lazy
@@ -52,26 +52,32 @@ struct ThreadView: View {
 ///   which part of the page does it was not found (`ThreadHangTests`).
 /// - A lazy stack guesses the height of the rows it has not drawn from those it has. At the
 ///   end of a long entry the page jumped back to the entry's beginning (`ThreadOpensTests`).
+///
+/// The replies below are a lazy stack of their own: with two or more side by side drawn at
+/// once, some texts made SwiftUI lay the whole page out again at every letter typed in the
+/// reply form (iPhone SE, 47 to 280 ms a letter).
+///
+/// With many entries above, the page is the one lazy stack it was. All of them drawn at once
+/// take too long, and a lazy stack of their own moved the page when it corrected its guess.
+/// So the hang is still possible there.
 enum ThreadRows {
     /// Heuristic: with 30 rows drawn at once the page's first drawing took 0.36 s in the
     /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
-    static let mostDrawnAtOnce = 30
+    static let mostAbove = 30
 
-    /// How often the page scrolls to the open entry as it opens. Many rows above it stand in
-    /// a lazy stack of their own, whose height is guessed, and one moving scroll ended
-    /// hundreds of points beside the entry. So the page goes there at once, and again as the
-    /// rows it met are drawn. Heuristic: three times, 60 ms apart.
-    static func scrolls(above: Int) -> Int { above > mostDrawnAtOnce ? 3 : 1 }
-    static let betweenScrolls: UInt64 = 60_000_000
-
-    /// The entries above, or the replies below, the open entry.
+    /// The page, as it was when the thread was opened (`ThreadModel.isLong`).
     @ViewBuilder
-    static func rows<Rows: View>(_ count: Int, @ViewBuilder rows: () -> Rows) -> some View {
-        if count > mostDrawnAtOnce {
+    static func page<Rows: View>(long: Bool, @ViewBuilder _ rows: () -> Rows) -> some View {
+        if long {
             LazyVStack(alignment: .leading, spacing: 0) { rows() }
         } else {
             VStack(alignment: .leading, spacing: 0) { rows() }
         }
+    }
+
+    @ViewBuilder
+    static func below<Rows: View>(long: Bool, @ViewBuilder _ rows: () -> Rows) -> some View {
+        if long { rows() } else { LazyVStack(alignment: .leading, spacing: 0) { rows() } }
     }
 }
 
@@ -98,20 +104,17 @@ private struct ThreadContent: View {
         } else if let error = model.pageError {
             ScrollView { ErrorLine(text: error).padding(.horizontal, LooreSpacing.gutter) }
         } else if let node = model.node {
-            let children = ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    ThreadRows.page(long: model.isLong) {
                         header(node)
-                        ThreadRows.rows(node.ancestors.count) {
-                            ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
-                                BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
-                                           userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
-                                           deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
-                                    openNode(ancestor.id)
-                                }
-                                .padding(.vertical, 8)
+                        ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
+                            BubbleView(data: bubbleData(ancestor, at: index), actions: actions(model.target(ancestor),
+                                       userId: ancestor.userId, parentUserId: ancestor.parentUserId, nodeType: ancestor.nodeType,
+                                       deleted: ancestor.deleted, isSystemPrompt: ancestor.systemPrompt.isSystemPrompt)) {
+                                openNode(ancestor.id)
                             }
+                            .padding(.vertical, 8)
                         }
                         HairlineDivider().padding(.top, node.ancestors.isEmpty ? 0 : 2)
                             .id("focal")
@@ -120,8 +123,8 @@ private struct ThreadContent: View {
                             .padding(.top, 8)
                         focalSection(node)
                         HairlineDivider().padding(.vertical, 8)
-                        ThreadRows.rows(children.count) {
-                            ForEach(children) { row in
+                        ThreadRows.below(long: model.isLong) {
+                            ForEach(ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)) { row in
                                 ChildRowView(row: row) { child in
                                     AnyView(BubbleView(data: bubbleData(child, parentPrivacy: row.parentPrivacy),
                                                        actions: actions(model.target(child), userId: child.userId,
@@ -148,15 +151,7 @@ private struct ThreadContent: View {
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }
                     scrolledToFocal = true
                     try? await Task.sleep(nanoseconds: 600_000_000)
-                    let scrolls = ThreadRows.scrolls(above: node.ancestors.count)
-                    guard scrolls > 1 else {
-                        withAnimation(reduceMotion ? nil : LooreMotion.quick) { proxy.scrollTo("focal", anchor: .top) }
-                        return
-                    }
-                    for _ in 0..<scrolls {
-                        proxy.scrollTo("focal", anchor: .top)
-                        try? await Task.sleep(nanoseconds: ThreadRows.betweenScrolls)
-                    }
+                    withAnimation(reduceMotion ? nil : LooreMotion.quick) { proxy.scrollTo("focal", anchor: .top) }
                 }
             }
             .modifier(ThreadSheets(model: model, autoGenerate: $autoGenerate))
@@ -366,6 +361,7 @@ private struct ThreadContent: View {
                                     placeholder: model.isReadReply ? "Ask about these picks, or say what you make of them…"
                                         : "Type what's on your mind…")
         config.parentOwned = model.isOwner
+        config.showsCaretAgain = !model.isLong
         if model.isReadReply {
             config.submitOverride = { [model, autoGenerate] submission in
                 try await model.submitReadReply(submission, autoGenerate: autoGenerate)

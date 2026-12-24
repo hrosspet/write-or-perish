@@ -4,7 +4,8 @@ import XCTest
 @testable import Loore
 
 /// Where a thread opens when the open entry is long, and that it stays in place while one
-/// reads to its end (`ThreadRows`). The app's real tabs and thread page.
+/// reads to its end (`ThreadRows`), with up to 30 entries above. The app's real tabs and
+/// thread page.
 @MainActor
 final class ThreadOpensTests: StubbedAppTestCase {
     private var window: UIWindow?
@@ -72,7 +73,7 @@ final class ThreadOpensTests: StubbedAppTestCase {
         open(above: 4)
         let place = try XCTUnwrap(top)
         close()
-        for count in [31, 60, 100] {
+        for count in [10, 20, ThreadRows.mostAbove] {
             open(above: count)
             XCTAssertEqual(try XCTUnwrap(top), place, accuracy: 30, "with \(count) above")
             close()
@@ -80,7 +81,7 @@ final class ThreadOpensTests: StubbedAppTestCase {
     }
 
     func testReadingToTheEndOfALongEntryDoesNotLeadBack() throws {
-        open(above: 31)
+        open(above: ThreadRows.mostAbove)
         let page = try XCTUnwrap(page)
         for _ in 0..<40 {
             let end = page.contentSize.height - page.bounds.height + page.adjustedContentInset.bottom
@@ -93,21 +94,37 @@ final class ThreadOpensTests: StubbedAppTestCase {
         XCTFail("the end was not reached")
     }
 
-    /// No guess of rows that are not drawn yet: what a lazy stack does, and what the hang of
-    /// `ThreadHangTests` came with.
-    func testThePageKnowsItsHeightWhenItOpens() throws {
-        open(above: ThreadRows.mostDrawnAtOnce)
-        let page = try XCTUnwrap(page)
-        let height = page.contentSize.height
+    /// The open entry's place on the page is known, not guessed from the rows above that are
+    /// drawn: what a lazy stack does, and what the hang of `ThreadHangTests` came with.
+    func testThePageKnowsWhereItsEntryStandsWhenItOpens() throws {
+        open(above: ThreadRows.mostAbove)
+        let page = try XCTUnwrap(page), height = page.contentSize.height
+        let place = try XCTUnwrap(top) + page.contentOffset.y
         for part in [0, 0.5, 1] {
             page.setContentOffset(CGPoint(x: 0, y: (height - page.bounds.height) * part), animated: false)
             spin(0.5)
-            XCTAssertEqual(page.contentSize.height, height, accuracy: 1, "at \(part) of the page")
+            if let top { XCTAssertEqual(top + page.contentOffset.y, place, accuracy: 1, "at \(part) of the page") }
         }
     }
 
-    func testWhichThreadsScrollMoreThanOnce() {
-        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce), 1)
-        XCTAssertEqual(ThreadRows.scrolls(above: ThreadRows.mostDrawnAtOnce + 1), 3)
+    /// With more above, the page is laid out as before; how it was opened decides, for as long
+    /// as it is open.
+    func testMoreEntriesAboveKeepTheLazyPage() async {
+        for (first, later, long) in [(ThreadRows.mostAbove, ThreadRows.mostAbove + 1, false),
+                                     (ThreadRows.mostAbove + 1, ThreadRows.mostAbove, true)] {
+            var above = first
+            StubURLProtocol.install { [unowned self] _ in
+                var it = entry(41, "Short.")
+                it["ancestors"] = (0..<above).map { self.entry(100 + $0, "Entry \($0).") }
+                return StubResponse(status: 200, chunks: [try! JSONSerialization.data(withJSONObject: it)])
+            }
+            let model = ThreadModel(nodeId: 41, awaitLLM: nil, app: app)
+            await model.load()
+            XCTAssertEqual(model.isLong, long)
+            above = later
+            await model.load()
+            XCTAssertEqual(model.node?.ancestors.count, later)
+            XCTAssertEqual(model.isLong, long, "\(first), then \(later)")
+        }
     }
 }
