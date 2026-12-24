@@ -1876,6 +1876,98 @@ change.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
 
+## A weak or lost connection (2026-12-24, #1000, #1004)
+
+- **A connection that breaks in the middle of an answer no longer ends the
+  app.** `ApiClient` turned an `IOException` into an `ApiError` only until the
+  headers were in; the body was read outside the `try`, no `catch (e:
+  ApiError)` stopped the exception, and the app closed. `Call.answer` now
+  sends the call and reads its body, and every reader goes through it:
+  `execute`, `download` (the file and a refusal's words), the chunk upload
+  (still an `IOException`, which the uploader answers with another try) and
+  Voice's two sound files. The event stream (`SseClient`) already did. There
+  is no handler for all exceptions: the error reaches the place where the
+  person pressed something.
+- A connection closed before the answer's end counts as "offline" in the
+  messages, as on the iPhone (`NSURLErrorNetworkConnectionLost`).
+- Cancelling in the middle of a body ends the request at once with a
+  cancellation. It used to wait for the rest of the body, up to a minute on a
+  silent connection, so the time limits of Voice's sound files did not hold.
+- **The app knows when it is offline.** Nothing set `AppState.online`, so
+  "You're offline" never showed and Record, Continue, Glean and Send stayed
+  on. `NetworkStatus` follows the system's default network from
+  `AppContainer.start`.
+- **Decided: a network without validation counts as online** (a sign-in page,
+  a network that blocks Google's check, a router without a line). Android
+  repeats a failed check after 1 s, 2 s, 4 s … up to ten minutes, and a found
+  sign-in page only every ten minutes, so "validated" would keep Record and
+  Send off for minutes after Loore can be reached, and for ever where only
+  the check is blocked. The iPhone's `NWPathMonitor` does not ask for it
+  either. What this costs: behind a sign-in page the app does not say
+  "You're offline"; the request fails with its message.
+- Send of an edit follows the connection too (without a microphone in the row
+  nothing redrew it, so it stayed off after the connection came back).
+- As on the iPhone: Voice opened without a connection does not look again for
+  an unfinished recording when the connection is back (the next visit does),
+  and the start screen "Couldn't reach Loore" waits for "Try again".
+- Tests: `LostConnectionTest`, `NetworkStatusTest`, `DictationButtonTest`.
+- On the emulator, against a played server (nothing paid), airplane mode
+  switched by `adb`: the start without a connection; Voice between two turns,
+  while recording, at Stop and beside a reply; Record in the notification;
+  Text mode; a dictation. Then a server that closes the connection in the
+  middle of an answer: opening the Log ended the app as it was before this
+  change, and says "Error loading log." with it. Then a network the system
+  marked as having a sign-in page while the server could be reached: Record
+  stays on and records.
+
+## Send pressed again after a lost answer (2026-12-24, #1008, `docs/SEND-ONCE.md`)
+
+- On a weak connection an entry can be saved while its answer is lost. Send
+  pressed again now gets the entry that is there, with its thread and its one
+  reply; before, it was saved a second time. (A recorded entry was not: its
+  second press said "Streaming session not found", at every press.)
+- `SendKeys` (core) makes a random key at the first press. The form keeps it;
+  the phone's preferences keep a copy per place, as for drafts, because the
+  draft comes back too when the app was ended. `NodeFormModel` sends it with
+  every new entry: Write New Entry, Text mode (also from Glean), a reply, and
+  a recorded entry of each (`save-as-node`, for a recorded reply with
+  `parent_id`). It is forgotten when the entry is saved, when the box is
+  emptied by hand and when the draft is discarded.
+- After a saved entry the draft is deleted first and the key forgotten after
+  it. An app that is ended before the server has deleted the draft finds both
+  again. Ended after that, it finds no draft, and a form that opens where the
+  server has none (404) forgets the key, so the same words written later are a
+  new entry. A draft that could not be read keeps the key.
+- Another form at the same place (Write New Entry beside Text mode, a reply
+  open in two tabs) that is sent or discarded takes only the phone's copy
+  away: a text still waiting for its second press keeps its key.
+- A form that opens with the server's draft takes the phone's key with it (not
+  an edit). Without that, Send on a slow connection, the thread page left (or
+  Write New Entry closed) and opened again during the press saved the entry
+  twice: the answer took the draft and the key away, and the new form kept the
+  text.
+- Two forms can get the same entry this way. Where the app asks for the
+  automatic reply itself (Write New Entry with Auto-generate on and Agentic
+  Reply off, and a thread page's inline reply), both asked, and two replies
+  were requested. `AskOnce` (core) asks once per press: the second form waits
+  for the first one's reply. A request that failed can be made again.
+- What is left: the app ended after the server deleted the draft and before
+  the key was forgotten, and the draft can't be read at the next opening
+  either. Then the same words and settings at that place open the earlier
+  entry.
+- 503 `still_saving` shows the server's words and keeps text and key. 409
+  `recording_closed` shows its words and lets go of the recording; the next
+  Send saves the text as a typed entry.
+- As on the web, the key is not bound to an account: the server looks keys up
+  among the account's own entries only.
+- No key: an edit (the same body again), and Voice's turns.
+- A recorded entry's draft goes with the entry on the server: an app ended
+  after the lost answer opens with an empty form, and the entry is in the Log.
+- Tests: `SendOnceTest`, with a server that saves an entry and cuts its answer.
+  On the emulator the same against this branch's server, for each form, with
+  the app ended and opened again (Text mode) and the screen turned (a reply)
+  between the two presses.
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
