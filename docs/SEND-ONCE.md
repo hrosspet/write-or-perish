@@ -7,7 +7,12 @@ generated or counted a second time.
 
 Code: `backend/utils/send_once.py`, `frontend/src/utils/sendKey.js`,
 `Node.send_key`. Tests: `test_send_once.py`, `test_send_once_postgres.py`
-(needs a throwaway PostgreSQL), `NodeForm.sendOnce.test.js`.
+(needs a throwaway PostgreSQL), `test_free_period_gate.py`,
+`NodeForm.sendOnce.test.js`.
+
+Whether a request is the same press as an entry is decided in one place,
+`send_once.same_press`. The routes ask it, and so must any check that runs
+before one of them.
 
 ## What a client sends and gets
 
@@ -22,7 +27,7 @@ form with an uploaded file.
 | `POST /api/nodes/` (a text, or a file up to 10 MB) | |
 | `POST /api/textmode/start` | |
 | `POST /api/textmode/from-node/<id>` | |
-| `POST /api/drafts/streaming/<session>/save-as-node` | `parent_id` when the recording was made under an entry. The server reads it only together with the key; the entry still goes where the recording was made. |
+| `POST /api/drafts/streaming/<session>/save-as-node` | `parent_id` when the recording was made under an entry. The server reads it only together with the key; the entry still goes where the recording was made. Send `content` too; without it the recording's own text counts. |
 | `PUT /api/nodes/<id>` | No key. Send the same body again. |
 
 **Keep the key** from the first press of Send until an answer says that the
