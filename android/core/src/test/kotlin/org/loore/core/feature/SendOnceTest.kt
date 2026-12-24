@@ -1,5 +1,7 @@
 package org.loore.core.feature
 
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,6 +20,7 @@ import org.loore.core.model.AIUsage
 import org.loore.core.model.PrivacyLevel
 import org.loore.core.state.PrefKey
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 /**
  * Send pressed again after a lost answer saves the entry once (#1008,
@@ -42,6 +45,12 @@ class SendOnceTest : StubbedAppTest() {
 
     /** The place's draft, as `GET /api/drafts/` gives it. */
     @Volatile private var draft: String? = null
+
+    /** Instead of the usual answer to `GET /api/drafts/`. */
+    @Volatile private var draftAnswer: (() -> MockResponse)? = null
+
+    /** Instead of the usual answer to `DELETE /api/drafts/`. */
+    @Volatile private var deleteAnswer: (() -> MockResponse)? = null
     private val opened = mutableListOf<NodeFormResult>()
 
     /** The answer's headers promise more than the connection brings before it closes. */
@@ -61,12 +70,11 @@ class SendOnceTest : StubbedAppTest() {
                 treat(saveOnce(r))
             }
             r.path.endsWith("/llm") -> json(202, """{"node_id":99,"status":"pending"}""")
-            r.method == "GET" && r.path == "/api/drafts/" ->
-                draft?.let { json(200, """{"id":3,"content":"$it","updated_at":"2026-12-24T06:00:00Z"}""") } ?: json(404, """{"error":"No draft"}""")
+            r.method == "GET" && r.path == "/api/drafts/" -> draftAnswer?.invoke()
+                ?: draft?.let { json(200, """{"id":3,"content":"$it","updated_at":"2026-12-24T06:00:00Z"}""") } ?: json(404, """{"error":"No draft"}""")
             r.method == "DELETE" -> {
-                draft = null
                 heldAtDelete += storedKeys()
-                json(200, "{}")
+                deleteAnswer?.invoke() ?: json(200, "{}").also { draft = null }
             }
             else -> json(404, "{}")
         }
@@ -191,6 +199,107 @@ class SendOnceTest : StubbedAppTest() {
             again.submit()
             assertEquals("${config.parentId}", 1, saved.size)
             assertEquals(keys()[0], keys()[1])
+        }
+    }
+
+    /**
+     * The app is ended after a saved entry, while its draft is being deleted. If the draft is still there, it comes
+     * back with its key. If it is gone, the key is forgotten when the form opens: the same words are a new entry.
+     */
+    @Test
+    fun anAppEndedWhileTheDraftIsDeletedLeavesNoKeyWithoutIt() = test {
+        serve()
+        for (config in listOf(TextMode.config(craftMode = false, glean = false, app), reply)) {
+            for (deleted in listOf(false, true)) {
+                listOf(saved, heldAtDelete).forEach { it.clear() }
+                draft = "Good morning."
+                deleteAnswer = {
+                    if (deleted) draft = null
+                    json(200, "{}").setHeadersDelay(5, TimeUnit.SECONDS)
+                }
+                val ended = form(config).also { it.write("Good morning.") }
+                val sending = scope.launch { ended.submit() }
+                assertTrue(eventually { heldAtDelete.isNotEmpty() })
+                sending.cancelAndJoin()
+                ended.drafts.close()
+                deleteAnswer = null
+                assertEquals("the key is still on the phone", 1, storedKeys().size)
+
+                val again = form(config)
+                again.start()
+                assertEquals(if (deleted) "" else "Good morning.", again.content)
+                assertEquals("the key goes with the draft", if (deleted) 0 else 1, storedKeys().size)
+                again.write("Good morning.")
+                again.submit()
+                assertNull(again.error)
+                assertEquals("${config.parentId}, deleted $deleted", if (deleted) 2 else 1, saved.size)
+            }
+        }
+    }
+
+    /** Only the server's "no draft" counts: a draft that could not be read may be there. */
+    @Test
+    fun aDraftThatCannotBeReadKeepsTheKey() = test {
+        serve()
+        for (unread in listOf({ json(502, "{}") }, { lost(json(200, "{}")) })) {
+            saved.clear()
+            next += lost
+            form(writeNewEntry).also { it.write("Yes.") }.submit()
+            draftAnswer = unread
+            val again = form(writeNewEntry)
+            again.start()
+            again.write("Yes.")
+            again.submit()
+            assertEquals(1, saved.size)
+        }
+    }
+
+    /** On a slow connection Send can be pressed before the server has said that there is no draft. */
+    @Test
+    fun aKeyMadeBeforeTheServerSaysThereIsNoDraftStays() = test {
+        serve()
+        next += lost
+        draftAnswer = { json(404, "{}").setHeadersDelay(500, TimeUnit.MILLISECONDS) }
+        val model = form(writeNewEntry)
+        val starting = scope.launch { model.start() }
+        model.write("Yes.")
+        model.submit()
+        assertNotNull(model.error)
+        starting.join()
+        assertEquals("the phone has it too", listOf(keys()[0]), storedKeys())
+        model.submit()
+        assertEquals(1, saved.size)
+    }
+
+    /**
+     * Text mode keeps its text and error while Write New Entry is opened with the same draft and sent, or the draft
+     * discarded there. Back in Text mode, Send still gets the entry that is there. The same for a reply open in two tabs.
+     */
+    @Test
+    fun aSecondFormAtTheSamePlaceLeavesTheFirstItsKey() = test {
+        serve()
+        for ((first, second) in listOf(TextMode.config(craftMode = false, glean = false, app) to writeNewEntry, reply to reply)) {
+            for (discarded in listOf(false, true)) {
+                listOf(saved, sends, heldAtSend).forEach { it.clear() }
+                next += lost
+                val waiting = form(first).also { it.write("Yes.") }
+                waiting.submit()
+                draft = "Yes."
+                val other = form(second)
+                other.start()
+                if (discarded) other.discardDraft() else other.submit()
+                assertTrue(eventually { draft == null })
+                assertEquals("the phone's copy is gone", emptyList<Any>(), storedKeys())
+
+                waiting.submit()
+                assertEquals("${first.parentId}, discarded $discarded", 1, saved.size)
+                assertEquals(1, keys().toSet().size)
+                assertTrue("on the phone at each press", heldAtSend.all { it == listOf(keys()[0]) })
+                // What is written next in either is new.
+                other.write("Yes.")
+                other.submit()
+                assertEquals(2, saved.size)
+            }
         }
     }
 

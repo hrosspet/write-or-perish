@@ -349,6 +349,9 @@ class NodeFormModel(
             }
             draftLoad.await()
         }
+        // The key of a text that is no longer there (the app was ended while a saved entry's draft was being
+        // deleted) must not meet the same words written anew. After a press in this form the key is its own.
+        if (drafts.hasNone && ownSendKey == null) forgetSendKey()
         val draft = drafts.draft
         if (draft != null && draft.content.isNotEmpty()) {
             if (config.isEdit && draft.olderThanEntry) {
@@ -716,11 +719,19 @@ class NodeFormModel(
      * a lost answer gets the entry that is there (#1008, `docs/SEND-ONCE.md`). The server compares the text and
      * the settings, the form nothing.
      */
-    private fun sendKey(): String = SendKeys.of(config.parentId, prefs)
+    private fun sendKey(): String = SendKeys.of(config.parentId, ownSendKey, prefs).also { ownSendKey = it }
+
+    /**
+     * This form's key since its first press. Another form at the same place (Write New Entry beside Text mode, a
+     * reply open in two tabs) that is sent or discarded takes only the phone's copy away.
+     */
+    private var ownSendKey: String? = null
 
     /** The entry is saved, the box was emptied or the draft discarded: what is written next is new. An edit has no key. */
     private fun forgetSendKey() {
-        if (!config.isEdit) SendKeys.forget(config.parentId, prefs)
+        if (config.isEdit) return
+        ownSendKey = null
+        SendKeys.forget(config.parentId, prefs)
     }
 
     private suspend fun send(regenerateTts: Boolean?, applyToReplies: Boolean?): NodeFormResult {
@@ -869,7 +880,8 @@ class NodeFormModel(
             drafts.deleteShown(olderDraft?.id)
         } else {
             drafts.delete()
-            // After the draft: if the app is ended in between, the draft comes back together with its key.
+            // After the draft, never before it: ended in between, the app finds the draft with its key, or none and
+            // then forgets the key ([start]).
             forgetSendKey()
         }
         _state.update { it.copy(hasDraft = false, olderDraft = null) }

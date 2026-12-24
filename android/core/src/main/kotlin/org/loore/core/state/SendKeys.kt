@@ -9,20 +9,28 @@ import java.util.UUID
  * pressed again has the same key, and the server answers with the entry that
  * is there.
  *
- * One key per place, as for drafts: one for new entries, one per entry
- * replied to. It is made at the first press of Send and kept on the phone,
- * because the draft comes back too when the app was ended and is opened
- * again. It is forgotten once the entry is saved, and when the person empties
- * the box or discards the draft: what they write then is new, also with the
- * same words.
+ * The key is made at the first press of Send. The form keeps it, and the
+ * phone keeps a copy per place, as for drafts (one for new entries, one per
+ * entry replied to), because the draft comes back too when the app was ended
+ * and is opened again. The copy goes with the draft: it is forgotten once the
+ * entry is saved, when the person empties the box or discards the draft, and
+ * when a form opens and the server has no draft. What they write then is new,
+ * also with the same words.
  */
 object SendKeys {
-    /** The key of the entry being written under [parentId] (null: a new entry), made now if there is none. */
-    fun of(parentId: Int?, prefs: DevicePrefs): String {
+    /**
+     * The key for a press of Send under [parentId] (null: a new entry): the form's own, else the phone's copy,
+     * else a new one. The phone has it before the entry leaves.
+     */
+    fun of(parentId: Int?, own: String?, prefs: DevicePrefs): String {
         val name = name(parentId)
-        return prefs.string(name) ?: UUID.randomUUID().toString().also { prefs.setString(name, it) }
+        val copy = prefs.string(name)
+        val key = own ?: copy ?: UUID.randomUUID().toString()
+        if (key != copy) prefs.setString(name, key)
+        return key
     }
 
+    /** Forgets the phone's copy. */
     fun forget(parentId: Int?, prefs: DevicePrefs) {
         // Asked at each change that leaves the box empty: nothing is written when there is no key.
         val name = name(parentId)

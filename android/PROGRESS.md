@@ -1926,15 +1926,25 @@ change.
   pressed again now gets the entry that is there, with its thread and its one
   reply; before, it was saved a second time. (A recorded entry was not: its
   second press said "Streaming session not found", at every press.)
-- `SendKeys` (core) makes a random key at the first press, one per place as
-  for drafts, and keeps it in the phone's preferences, because the draft comes
-  back too when the app was ended. `NodeFormModel` sends it with every new
-  entry: Write New Entry, Text mode (also from Glean), a reply, and a recorded
-  entry of each (`save-as-node`, for a recorded reply with `parent_id`). It is
-  forgotten when the entry is saved, when the box is emptied by hand and when
-  the draft is discarded.
+- `SendKeys` (core) makes a random key at the first press. The form keeps it;
+  the phone's preferences keep a copy per place, as for drafts, because the
+  draft comes back too when the app was ended. `NodeFormModel` sends it with
+  every new entry: Write New Entry, Text mode (also from Glean), a reply, and
+  a recorded entry of each (`save-as-node`, for a recorded reply with
+  `parent_id`). It is forgotten when the entry is saved, when the box is
+  emptied by hand and when the draft is discarded.
 - After a saved entry the draft is deleted first and the key forgotten after
-  it: an app that is ended in between finds both again.
+  it. An app that is ended before the server has deleted the draft finds both
+  again. Ended after that, it finds no draft, and a form that opens where the
+  server has none (404) forgets the key, so the same words written later are a
+  new entry. A draft that could not be read keeps the key.
+- Another form at the same place (Write New Entry beside Text mode, a reply
+  open in two tabs) that is sent or discarded takes only the phone's copy
+  away: a text still waiting for its second press keeps its key.
+- What is left: the app ended after the server deleted the draft and before
+  the key was forgotten, and the draft can't be read at the next opening
+  either. Then the same words and settings at that place open the earlier
+  entry.
 - 503 `still_saving` shows the server's words and keeps text and key. 409
   `recording_closed` shows its words and lets go of the recording; the next
   Send saves the text as a typed entry.
