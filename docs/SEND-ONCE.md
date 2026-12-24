@@ -38,13 +38,21 @@ keeps it, also a lost connection and a timeout. Keep one key per place (one for
 new entries, one per entry replied to), stored wherever the form's draft is
 stored, so that it is there again whenever the draft is.
 
+**Forget a key that has no draft.** When a form opens and the server answers
+that there is no draft for its place (404), it forgets the place's key: the text
+it belonged to is gone, and what is written now is new. Not when the draft can't
+be read (no connection, a server error), and not when the person pressed Send in
+this form before that answer came. A form that pressed Send holds on to its own
+key while it is open: another form at the same place can forget the place's key,
+and not that one.
+
 **Don't compare anything.** The server recognises the same press by the key
 together with the place, the text (for an uploaded file its bytes and its
 extension, not its name), the privacy, the AI usage, `agentic` and `entry`. If
 any of them changed, the change is saved as an entry of its own. Send the text
 and the settings as the form shows them, in the same form each time (a missing
-field is not the same as an empty one). The model and
-Auto-generate aren't part of it.
+field is not the same as an empty one). The model and Auto-generate aren't part
+of it.
 
 **Get:**
 
@@ -81,6 +89,10 @@ A request without a key is handled as before.
 
 ## Not covered
 
+- The entry is saved and the deletion of its draft doesn't get through: the
+  draft comes back later without its key and can be sent a second time.
+- An uploaded file chosen again after the form was closed: a file has no draft,
+  so its key is forgotten and it is a new entry.
 - An uploaded file above 10 MB (`/nodes/upload/...`): a lost answer to
   `finalize` still leads to a second upload.
 - The same draft sent from two devices, or from a browser that keeps no

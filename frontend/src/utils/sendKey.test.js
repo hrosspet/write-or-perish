@@ -42,6 +42,14 @@ test('a Send that arrived in another tab leaves this one its key', () => {
   expect(here.sendKeyFor(null)).toBe(key);
 });
 
+test('a form that has a key of its own gets that one, and a reload finds it', () => {
+  const { sendKeyFor, forgetSendKey } = page();
+  const own = sendKeyFor(null);
+  forgetSendKey(null);
+  expect(sendKeyFor(null, own)).toBe(own);
+  expect(page().sendKeyFor(null)).toBe(own);
+});
+
 test('without storage the key lasts as long as the page', () => {
   const broken = ['getItem', 'setItem', 'removeItem'].map((name) => jest
     .spyOn(Storage.prototype, name).mockImplementation(() => { throw new Error('blocked'); }));
