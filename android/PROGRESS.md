@@ -1876,6 +1876,43 @@ change.
 - Tests: `AppRouteTest`, `ChangelogLinksTest` (the sheet in the app, the sheet
   over the Terms, the Terms screen).
 
+## Errands (2026-12-23)
+
+The web's errands (A.240; `docs/ERRANDS.md`, "Android"): the offer under a
+reply and in Voice, the errand's page `/errands/<id>` in all its states, Loore's
+words directly under the answer in the session, the judgement, the line on
+Home. `core/.../model/Errand.kt`, `feature/Errands.kt`, `feature/ErrandModel.kt`;
+`app/.../feature/errand/`. The server is as the web has it.
+
+- `ErrandModel` is kept for the session under the errand's id, so a note that
+  couldn't be saved stays on its sheet through a tab switch, a rotation and a
+  lost connection. It is not kept when Android ends the app.
+- `ErrandOffers` holds what was pressed under a reply until the server's own
+  record of that reply is read again.
+- A field is described to TalkBack by its question only while it is empty: a
+  description is read in place of the text, and nobody could hear the note
+  before sending it.
+- The models run on `Dispatchers.Main.immediate`: what is launched begins
+  within the launch. A job that clears the variable it is about to be kept in
+  leaves itself there; a change was then never saved after the phone was
+  turned without a connection. `ErrandModel.saveAfter` keeps the job first,
+  and `ErrandsTest` runs the models on a dispatcher that behaves the same.
+- **Fixed on the way:** the Voice screen began its conversation again
+  whenever it was made anew (another tab, a page over it): a resumed reply
+  played from its beginning, and a conversation of several turns was lost. The
+  route's `parent` / `resume` / `glean` are now applied once for as long as the
+  page is on the stack (`SessionModels.voiceRoute`).
+- Tests: `ErrandsTest`, `ErrandScreensTest`, one in `VoiceScreenTest`,
+  `VoiceScreenModelTest` and `KeptStateTest`.
+- On the emulator, against a server with played providers (nothing was
+  paid): one errand from the offer to the judgement and a second one that is
+  stopped and deleted; every state in dark and light, on a small phone, with
+  the largest text and on a wide screen; the note changed without a
+  connection, also with the phone turned meanwhile; the offer in Voice; the
+  whole thing switched off. TalkBack and a real keyboard were not tried.
+- Seen on the way and left: nothing in the app sets `AppState.online`, so
+  "You're offline" never shows anywhere (also on `main`).
+
 ## Differences from the iPhone app
 
 | Area | iPhone | Android | Why |
