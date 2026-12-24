@@ -134,6 +134,20 @@ test('on its way it says what it looks for, and can be stopped', async () => {
   expect(screen.getByText('Looking for what the lender of a hall may ask')).toBeInTheDocument();
 });
 
+test('"Stop" stands above the trail, which grows below it', async () => {
+  await open(away);
+  const stop = button('Stop');
+  expect(screen.getByText(/It takes some minutes/).nextElementSibling).toContainElement(stop);
+  const trail = screen.getByText('Looking for what the lender of a hall may ask').closest('ol');
+  expect(stop.compareDocumentPosition(trail)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+test.each(['checking', 'meaning'])('nothing left to stop (%s): no button, and its room stays', async (step) => {
+  await open({ ...away, step });
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  expect(screen.getByText('Stop')).toBeDisabled();
+});
+
 test('what has to be said beside the answer stands directly under it', async () => {
   const remarks = [
     'The time for this errand is used up. Loore stopped searching there; this is what it had by then.',

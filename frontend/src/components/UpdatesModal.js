@@ -196,6 +196,25 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
       navigate(notification.link);
     }
   };
+  // The notice of an errand's end only says that something is waiting
+  // behind the link: there looking is the main button, in its last place.
+  const lookFirst = notification.type === "errand" && !!notification.link;
+  const look = notification.link && (
+    <button
+      style={lookFirst ? accentButtonStyle : ghostButtonStyle}
+      onClick={takeALook}
+    >
+      Take a look
+    </button>
+  );
+  const gotIt = (
+    <button
+      style={lookFirst ? ghostButtonStyle : accentButtonStyle}
+      onClick={() => mark("read")}
+    >
+      Got it
+    </button>
+  );
   return (
     <div style={itemStyle}>
       {eyebrow && <div style={dateStyle}>{eyebrow}</div>}
@@ -216,14 +235,7 @@ function NotificationItem({ notification, onDone, onCloseModal }) {
         <button style={ghostButtonStyle} onClick={() => mark("skip")}>
           Later
         </button>
-        {notification.link && (
-          <button style={ghostButtonStyle} onClick={takeALook}>
-            Take a look
-          </button>
-        )}
-        <button style={accentButtonStyle} onClick={() => mark("read")}>
-          Got it
-        </button>
+        {lookFirst ? <>{gotIt}{look}</> : <>{look}{gotIt}</>}
       </div>
     </div>
   );

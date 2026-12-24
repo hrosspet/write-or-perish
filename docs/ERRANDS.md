@@ -56,6 +56,10 @@ Two things in `GET /api/errands/<id>` are ready sentences or names, shown as pla
 - `result.remarks`: a list of sentences, mostly empty, that stand directly under the answer and above Loore's own words, each as a paragraph of its own, in this order: the search was ended early (and why), the answer was read only once (and why), quoted sentences weren't found on their pages. The session's entry has the same ones in the same place.
 - `trail[].host`: the page's host, and for a part of a long PDF the part behind it ("law.example, part 1 of 3").
 
+In the window "While you were away" the notice of an errand's end (type `errand`) has the same three buttons as every notice, but "Take a look" is the coloured one, in the last place, and "Got it" is plain. Every other notice keeps "Got it" as its main button.
+
+On the page "On its way", "Stop" stands directly under the first sentence, above the trail, so that it doesn't move while the trail grows. In the last two steps (`checking`, `meaning`) there is nothing left to stop: the button is gone and its room stays empty.
+
 ## iPhone
 
 Everything above can be done in the app, with the web's words, states and order (`ios/Loore/Features/Errands/`, `Core/Models/Errands.swift`). What a phone needed beyond that:
