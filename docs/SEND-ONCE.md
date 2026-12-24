@@ -36,7 +36,10 @@ entry is saved (2xx), or until the person empties the box or discards the
 draft: what they write then is new, also with the same words. Every error
 keeps it, also a lost connection and a timeout. Keep one key per place (one for
 new entries, one per entry replied to), stored wherever the form's draft is
-stored, so that it is there again whenever the draft is.
+stored, so that it is there again whenever the draft is. The Android app
+forgets the key of a saved entry only after the request that deletes its draft:
+ended while that request is under way, it would otherwise find the draft without
+its key.
 
 **Forget a key that has no draft.** When a form opens and the server answers
 that there is no draft for its place (404), it forgets the place's key: the text
