@@ -1,0 +1,79 @@
+# Send once (#1008, A.244)
+
+On a weak connection an entry can be saved while its answer is lost. The form
+still holds the text, and the person presses Send again. The second press gets
+the entry that is there, with its thread and its reply; nothing is saved,
+generated or counted a second time.
+
+Code: `backend/utils/send_once.py`, `frontend/src/utils/sendKey.js`,
+`Node.send_key`. Tests: `test_send_once.py`, `test_send_once_postgres.py`
+(needs a throwaway PostgreSQL), `NodeForm.sendOnce.test.js`.
+
+## What a client sends and gets
+
+The web does this. The iPhone and Android app do it in branches of their own.
+
+**Send**, with every new entry from a form: `send_key`, a random text of at
+most 64 characters. It goes into the JSON body, or as a field of the multipart
+form with an uploaded file.
+
+| Request | Also needed |
+|---|---|
+| `POST /api/nodes/` (a text, or a file up to 10 MB) | |
+| `POST /api/textmode/start` | |
+| `POST /api/textmode/from-node/<id>` | |
+| `POST /api/drafts/streaming/<session>/save-as-node` | `parent_id` when the recording was made under an entry. The server reads it only together with the key; the entry still goes where the recording was made. |
+| `PUT /api/nodes/<id>` | No key. Send the same body again. |
+
+**Keep the key** from the first press of Send until an answer says that the
+entry is saved (2xx), or until the person discards the draft. Every error
+keeps it, also a lost connection and a timeout. Keep one key per place (one for
+new entries, one per entry replied to), stored wherever the form's draft is
+stored, so that it is there again whenever the draft is.
+
+**Don't compare anything.** The server recognises the same press by the key
+together with the place, the text, the privacy, the AI usage, `agentic` and
+`entry`. If any of them changed, the change is saved as an entry of its own.
+Send the text and the settings as the form shows them, in the same form each
+time (a missing field is not the same as an empty one). The model and
+Auto-generate aren't part of it.
+
+**Get:**
+
+| Answer | What it means | What the form does |
+|---|---|---|
+| 2xx | The entry is saved, now or by an earlier press. Same fields as always; the settings are the entry's present ones. | Goes on as after a first answer; forgets the key. |
+| 503 `still_saving` | The first request is still running. The server waited up to 3 seconds for it. | Shows `error`. Keeps the text and the key. |
+| 409 `recording_closed` (save-as-node) | The recording is no longer open and this press saved nothing: the text or a setting was changed after the first press, or the entry was deleted. | Shows `error` and lets go of the recording. The next Send goes as typed text. |
+| any other error | As without a key. | As today. |
+
+A request without a key is handled as before.
+
+## Decisions
+
+- **The entry was deleted meanwhile:** the text is saved as a new entry.
+- **Its privacy, AI usage or text was changed meanwhile:** the answer is that
+  entry as it is now. Nothing is set back, and a reply that is still missing
+  follows the present settings.
+- **Its reply was deleted:** no new one is written.
+- **A key of another route:** the same entry, if place, text, settings and
+  `agentic` are the same. This is how a recording comes back as typed text
+  after a reload.
+- **The same words recorded again** after a lost answer: an entry of its own,
+  with its own sound.
+- **A key of another account** finds nothing; keys are looked up among the
+  account's own entries. A key alone finds nothing either: the whole text is
+  part of what is compared, and only a digest is stored.
+- **Keys have no end date.** A draft that was left behind can be sent days later.
+- **Before a free period starts**, the first reflection's limit does not refuse
+  a repeated press whose entry is already in it.
+- **Editing:** when the stored text already is the text being saved, Save goes
+  on. If the request would let more people or AI read an entry whose text
+  changed since the form was opened, it is refused as before.
+
+## Not covered
+
+- An uploaded file above 10 MB (`/nodes/upload/...`): a lost answer to
+  `finalize` still leads to a second upload.
+- The same draft sent from two devices, or from a browser that keeps no
+  storage and was reloaded: they have no key in common.
