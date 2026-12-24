@@ -8,7 +8,7 @@ generated or counted a second time.
 Code: `backend/utils/send_once.py`, `frontend/src/utils/sendKey.js`,
 `Node.send_key`. Tests: `test_send_once.py`, `test_send_once_postgres.py`
 (needs a throwaway PostgreSQL), `test_free_period_gate.py`,
-`NodeForm.sendOnce.test.js`.
+`NodeForm.sendOnce.test.js`, `sendOnce.reopened.test.js`.
 
 Whether a request is the same press as an entry is decided in one place,
 `send_once.same_press`. The routes ask it, and so must any check that runs
@@ -47,6 +47,17 @@ be read (no connection, a server error), and not when the person pressed Send in
 this form before that answer came. A form that pressed Send holds on to its own
 key while it is open: another form at the same place can forget the place's key,
 and not that one.
+
+**A draft comes with its key.** A form that takes the server's draft as its text
+also takes the place's key as its own. It reads the key before it asks for the
+draft; an edit has none. The case: Send on a slow connection, the form closed
+and opened again while that press is still under way. The answer then deletes the
+draft and the place's key, while the new form shows the text; Send there is the
+same press. Text that is changed, emptied or discarded is a new entry as always.
+
+**Ask for the reply once.** Where the client itself asks for the automatic reply
+after the entry is saved (`POST /api/nodes/<id>/llm`), it does so once for each
+press: two forms can get the same entry this way, and each would ask.
 
 **Don't compare anything.** The server recognises the same press by the key
 together with the place, the text (for an uploaded file its bytes and its

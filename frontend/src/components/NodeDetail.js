@@ -21,6 +21,7 @@ import {
   NEWER_ENTRY_MESSAGE, insertEdit, tickEdit, useChecklistEdits,
 } from "../utils/markdown";
 import { llmRequestErrorToast } from "../utils/llmRequestError";
+import askOnce from "../utils/askOnce";
 import {
   accountAiOff, contextAllowsAi, isAiUsageRefusedError, keptFromTrainRepliesNote,
 } from "../utils/aiUsage";
@@ -1099,7 +1100,7 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
   // `data` is the newly-created child node from the backend. A long entry
   // is saved as a chain of parts, `tip_id` the last: the reply is asked
   // under it, so it reads the whole entry, and the page opens there.
-  const handleInlineSuccess = async (data) => {
+  const handleInlineSuccess = async (data, sendKey) => {
     const newNodeId = data?.tip_id || data?.id;
     if (!newNodeId) return;
     // An answer to an uninvited person's first question is their first
@@ -1108,8 +1109,8 @@ function NodeDetail({ nodeId: id, openNode, moving }) {
     setError("");
     try {
       const chain = [node, ...(node.ancestors || [])];
-      const llmNodeId = await tryAutoGenerateFor(
-        newNodeId, chain, data?.privacy_level);
+      const llmNodeId = await askOnce(sendKey, newNodeId, () => tryAutoGenerateFor(
+        newNodeId, chain, data?.privacy_level));
       if (llmNodeId) {
         // Through the NEW USER node so it gets its own URL/history step
         // (a back press then walks the actual entries); ?awaitLlm takes
