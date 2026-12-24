@@ -663,7 +663,7 @@ class AccountModel(private val app: AppState) {
         /** What each answer does and what stays (web `tweetSeedHelp`, A.202). */
         fun tweetSeedHelp(user: CurrentUser): String {
             val text = "With Yes, Loore fills your account with your public tweets as @${tweetSeedHandle(user)} " +
-                "from the Community Archive, as private entries that only you can read, and " +
+                "from the Community Archive, as private entries that no other user can read, and " +
                 "drafts your profile from them. With No, it brings in no more of them and leaves the ones it " +
                 "brought in out whenever it reads through your writing. What it already " +
                 "made stays: those tweets, which you can delete, and your profile and " +

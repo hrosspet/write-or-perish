@@ -142,27 +142,27 @@ class OnboardingTest : StubbedAppTest() {
         assertEquals("Not now", PrefillText.NOT_NOW)
         assertEquals("You can change your answer later on your Account page.", PrefillText.LATER)
         assertEquals(
-            "Loore can start from them. Your tweets come into your account as private entries that only " +
-                "you can read, together with a profile and a list of intentions Loore has drafted from them. " +
+            "Loore can start from them. Your tweets come into your account as private entries that no " +
+                "other user can read, together with a profile and a list of intentions Loore has drafted from them. " +
                 "Should Loore fill your account with them?",
             PrefillText.body(org.loore.core.model.PrefillOffer("ask", "bundle", profile = true, intentions = true)),
         )
         assertEquals(
-            "Loore can start from them. Your tweets come into your account as private entries that only " +
-                "you can read, together with a profile Loore has drafted from them. Should Loore fill your " +
+            "Loore can start from them. Your tweets come into your account as private entries that no " +
+                "other user can read, together with a profile Loore has drafted from them. Should Loore fill your " +
                 "account with them?",
             PrefillText.body(org.loore.core.model.PrefillOffer("ask", "bundle", profile = true)),
         )
         assertEquals(
-            "Loore can start from them. Your tweets come into your account as private entries that only " +
-                "you can read, and Loore drafts your profile from them. Should Loore fill your account with " +
+            "Loore can start from them. Your tweets come into your account as private entries that no " +
+                "other user can read, and Loore drafts your profile from them. Should Loore fill your account with " +
                 "them?",
             PrefillText.body(org.loore.core.model.PrefillOffer("ask", "tweets")),
         )
         // The tweets alone into an account with a profile (Peter, 2026-12-15), as the server says it.
         assertEquals(
-            "Loore can start from them. Your tweets come into your account as private entries that only " +
-                "you can read. Loore takes them into account when it next updates your profile. Should " +
+            "Loore can start from them. Your tweets come into your account as private entries that no " +
+                "other user can read. Loore takes them into account when it next updates your profile. Should " +
                 "Loore fill your account with them?",
             PrefillText.body(
                 org.loore.core.model.PrefillOffer.from(
@@ -349,7 +349,7 @@ class OnboardingTest : StubbedAppTest() {
     /** Peter, 2026-12-15: the prepared account's sentence is the web's (`PreparedAccountNotice.test.js`). */
     @Test
     fun thePreparedNoticeIsTheWebsText() {
-        val rest = "so that you begin with your own words. Only you can read them. If you do not want them, " +
+        val rest = "so that you begin with your own words. No other user can read them. If you do not want them, " +
             "\"Delete all my content\" on the Account page removes them."
         assertEquals(
             "Loore started your account from your public tweets and drafted a profile and a list of intentions " +
