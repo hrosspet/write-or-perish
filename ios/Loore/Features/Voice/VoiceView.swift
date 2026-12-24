@@ -37,10 +37,6 @@ struct VoiceView: View {
     @State private var availabilityChecked = false
     /// Counts the times this page began anew: its checks run again.
     @State private var renewed = 0
-    @State private var cameUp = false
-    /// Opened again for a conversation that goes on (`AppState.returnToVoice`): it is shown
-    /// at once, and the route, which began it, is not applied again.
-    @State private var reopened = false
 
     init(parentId: Int?, resumeLLMId: Int?, glean: Bool = false, opening: Int = 0) {
         self.parentId = parentId
@@ -129,9 +125,6 @@ struct VoiceView: View {
         .onChange(of: isUp) { _, up in if up, !ours || !app.audio.voiceScreenVisible { appear() } }
         // The page over this one is gone, and with it the recording that ran there.
         .onChange(of: isUp && !ours && voice.phase != .recording) { _, free in if free { appear() } }
-        .onChange(of: voice.phase) { _, phase in
-            if phase != .recording, app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
-        }
         .onDisappear(perform: disappear)
         .task(id: renewed) {
             await checkAvailability()
@@ -143,8 +136,9 @@ struct VoiceView: View {
 
     @ViewBuilder private var content: some View {
         if !ours {
-            Color.clear.frame(height: 1) // about to begin anew: never another page's conversation
-        } else if !reopened, !recoveryChecked || !availabilityChecked {
+            // About to begin anew: never another page's conversation.
+            if voice.isStopping { sendingOther } else { Color.clear.frame(height: 1) }
+        } else if voice.phase == .ready, !recoveryChecked || !availabilityChecked {
             Color.clear.frame(height: 1)
         } else if let draft = interrupted, voice.phase != .recording {
             recoveryBanner(draft)
@@ -167,6 +161,21 @@ struct VoiceView: View {
             return question.text
         }
         return "What's on your mind?"
+    }
+
+    /// The last page's recording was stopped a moment ago and is still leaving the phone: this
+    /// page begins right after it. On a slow connection that takes a while, so it says so.
+    private var sendingOther: some View {
+        VStack(spacing: 24) {
+            ProgressView().tint(LooreColor.accent)
+            Text("Your recording is being sent. It goes to the conversation you began it in.")
+                .font(LooreFont.sans(14.4, .light))
+                .foregroundStyle(LooreColor.textMuted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(5)
+                .frame(maxWidth: 320)
+                .accessibilityIdentifier("voice.sending")
+        }
     }
 
     private var recordingPhase: some View {
@@ -486,7 +495,7 @@ struct VoiceView: View {
     /// being written or heard, the last reply, the thread), else a fresh Text mode.
     private var textModeButton: some View {
         Button {
-            if let id = voice.textModeNodeId {
+            if let id = ours ? voice.textModeNodeId : routeThreadId {
                 NodePrefetch.shared.openThread(id, app: app)  // opens once the node is in
             } else {
                 app.open(.textMode())
@@ -518,13 +527,10 @@ struct VoiceView: View {
         }
     }
 
-    private var returnSentence: String? {
-        app.voiceReturnedTo == opening ? Self.returnLine(voice) : nil
-    }
+    private var returnSentence: String? { ours ? Self.returnLine(voice) : nil }
 
-    /// Nothing once the recording is being sent: the page shows that itself.
     static func returnLine(_ voice: VoiceTurnController) -> String? {
-        guard voice.phase == .recording, !voice.isStopping else { return nil }
+        guard voice.ledBack else { return nil }
         return voice.isPaused ? "Your recording is paused. It belongs to the conversation you began it in."
             : "Your recording is still running. It goes to the conversation you began it in."
     }
@@ -549,15 +555,12 @@ struct VoiceView: View {
         app.audio.voiceScreenVisible = true
         if !ours {
             // A recording whose page went without being left: that one, not a new one.
-            if !another, app.returnToVoice(chosen: true) { return }
+            if !another, app.returnToRecording() { return }
             beginAnew()
-        } else if !cameUp {
-            reopened = true
-            route.leaveOut()
         }
-        cameUp = true
         // Before the first check the route waits: a blocked thread's reply is not resumed.
-        if availabilityChecked && aiBlock == nil { applyRoute() }
+        // A page opened again for its recording has nothing left to apply.
+        if voice.recordingRuns || (availabilityChecked && aiBlock == nil) { applyRoute() }
         // Back from the thread screen or another tab: the dialog the conversation
         // wanted opens now, and a change still waiting brings it back.
         openDueApprovalDialog()
@@ -654,11 +657,12 @@ struct VoiceView: View {
             app.audio.voiceScreenVisible = false
         }
         // SwiftUI can say so late, when the page is already up again.
-        if !isUp, app.voiceReturnedTo == opening { app.voiceReturnedTo = nil }
+        if ours, !isUp { voice.ledBack = false }
         // Popped (not a tab switch): end this page's conversation, like the web's unmount;
-        // one that belongs to no page ends with the last of them.
+        // one that belongs to no page ends with the last of them. While its recording is
+        // still being sent, another Voice page that is open waits for it (`sendingOther`).
         let open = app.router.paths.values.joined().compactMap(\.voiceOpening)
-        if open.isEmpty || (ours && !open.contains(opening)) { voice.tearDown() }
+        if open.isEmpty || (ours && !open.contains(opening) && !voice.isStopping) { voice.tearDown() }
     }
 
     private func startRecording() {
@@ -799,9 +803,6 @@ struct VoiceRouteParameters {
         self.resumeLLMId = resumeLLMId
         self.glean = glean
     }
-
-    /// The page shows a conversation that this route began before.
-    mutating func leaveOut() { applied = true }
 
     /// A new Voice screen is a new conversation, as a new page is on the web: the
     /// controller outlives screens, so a finished or still-playing turn is set

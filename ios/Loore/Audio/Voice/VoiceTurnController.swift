@@ -37,7 +37,10 @@ final class VoiceTurnController {
     private(set) var state: State = .idle {
         // The approval dialog waits for the reply's audio to end (or for any
         // turn in progress to settle) before it opens by itself.
-        didSet { if state != oldValue { openApprovalDialogIfDue() } }
+        didSet {
+            if !recordingRuns { ledBack = false }
+            if state != oldValue { openApprovalDialogIfDue() }
+        }
     }
     private(set) var isPaused = false
     private(set) var isInterrupted = false
@@ -205,8 +208,11 @@ final class VoiceTurnController {
 
     var isStopping: Bool { state == .stopping }
     var isActive: Bool { state != .idle && state != .done }
-    /// From Record until the server has the words: running, paused, or being sent.
-    var holdsRecording: Bool { phase == .recording || state == .transcribing }
+    /// From Record to Stop, also while paused.
+    var recordingRuns: Bool { state == .starting || state == .recording }
+    /// The person asked for Voice somewhere else and was led back to this recording
+    /// (`AppState.returnToRecording`): its page says why, until it ends or the page is left.
+    var ledBack = false
 
     // MARK: Configuration
 

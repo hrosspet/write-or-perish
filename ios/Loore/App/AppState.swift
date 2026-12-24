@@ -652,28 +652,19 @@ final class AppState {
             openPermalink(username: permalink.username, slug: permalink.slug, path: path)
             return
         }
-        // "Voice Mode" names a thread; Voice on Home, or its Glean, doesn't.
-        if case .voice = route, returnToVoice(chosen: route.carriesItsThreadToReflect) { return }
+        if case .voice = route, returnToRecording() { return }
         router.open(route, environment: environment, commonsAvailable: capabilities.showsCommons)
     }
 
-    /// The Voice page that came up in place of the one the person asked for: it says why
-    /// (`VoiceView.returnLine`), until its recording ends or the page is left.
-    var voiceReturnedTo: Int?
-
-    /// A recording stays with the conversation it was begun in, however the person walks
-    /// through the app: until the server has its words, Voice opened from anywhere leads
-    /// back to its page, over its own thread. While the reply is awaited or read aloud,
-    /// only Voice on Home does; "Voice Mode" in a thread (`chosen`) begins in that thread.
-    /// False when there is nothing to come back to.
-    func returnToVoice(chosen: Bool) -> Bool {
-        guard audio.hasVoiceController else { return false }
-        let voice = audio.voice
-        guard voice.holdsRecording || (voice.isActive && !chosen), let page = voice.page else { return false }
+    /// Voice opens where the person pressed. The one exception: while a recording runs or is
+    /// paused, Voice from anywhere leads to that recording's page, over its own thread, and
+    /// the page says so. False when there is no such recording.
+    func returnToRecording() -> Bool {
+        guard audio.hasVoiceController, audio.voice.recordingRuns, let page = audio.voice.page else { return false }
         if router.path(for: router.selectedTab).last?.voiceOpening != page {
-            voiceReturnedTo = page
+            audio.voice.ledBack = true
             router.showVoice(page)
-            if let line = VoiceView.returnLine(voice) {
+            if let line = VoiceView.returnLine(audio.voice) {
                 UIAccessibility.post(notification: .announcement, argument: line)
             }
         }

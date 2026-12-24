@@ -1975,14 +1975,17 @@ first of two Voice pages went on in the second one's conversation.
   conversation and records into it. A page that comes up and finds another's conversation, or none, begins anew
   at its own entry, after the page's usual checks (`beginAnew`).
 - What stays: another tab and back, or Text Mode and back, goes on with the conversation, under its last turn.
-- A recording stays with its thread (`AppState.returnToVoice`). While it runs, is paused or is being sent, Voice from
-  anywhere brings back the recording's own page, over its own thread; no reply is asked for the other entry. While the
-  reply is awaited or read aloud, Voice on Home does; "Voice Mode" in a thread begins in that thread. When the page is
-  in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again with its number.
-- Why this page came up stands beside Text Mode (`VoiceView.returnLine`: running, or paused), so that it neither covers
-  nor moves Resume; no sentence once the recording is being sent.
+- Voice opens where it was pressed. The one exception (`AppState.returnToRecording`): while a recording runs or is
+  paused, Voice from anywhere leads to that recording's page, over its own thread; no reply is asked for the other
+  entry. When the page is in no stack any more ("Text Mode", then a tap on Home), `Router.showVoice` opens it again
+  with its number. That page says why it came up, beside Text Mode (`VoiceView.returnLine`: running, or paused), where
+  it neither covers nor moves Resume.
+- What is being sent, a reply awaited, read aloud or paused hold nothing. The server puts the recording and its reply
+  into their own thread. A page pressed while the recording is still leaving the phone (`isStopping`) says so and
+  begins right after it: `startNewConversation` would cut the sending off.
 - Back from the Voice page, or Home tapped on it, still ends a recording and keeps it (#753).
 - `onAppear` is not dependable for a page with others on it (called when a page is pushed over it, and not on Back):
   `VoiceView` also follows the router (`isUp`).
 - Tests: `VoicePageTests` (the app's real tabs, router, Voice page, conversation and recorder, a played server and a
-  tone file as the microphone; the entry each recording is sent under). Not tried on a phone.
+  tone file as the microphone; the entry each recording is sent under). `VoiceThreadUITests` walks it with taps against
+  `scripts/voice_server.py`. Not tried on a phone.
