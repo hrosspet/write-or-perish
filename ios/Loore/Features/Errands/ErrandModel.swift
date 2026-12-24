@@ -9,14 +9,38 @@ import UIKit
 @MainActor
 @Observable
 final class ErrandDesk {
-    struct Note: Equatable {
-        /// The text the person began to change, and what they made of it.
-        var base: String
-        var text: String
+    /// A text the server has, or may have: as it was typed here, and as the server
+    /// keeps it (`ErrandText.seen`).
+    struct Version: Equatable {
+        let typed: String
+        let kept: String
+
+        init(_ typed: String, kept: String? = nil) {
+            self.typed = typed
+            self.kept = ErrandText.seen(kept ?? typed)
+        }
+
+        func holds(_ text: String) -> Bool { text == typed || ErrandText.seen(text) == kept }
     }
 
+    /// The words on a sheet, and what the server may have in their place: one text, or
+    /// more while the answer to a save is missing.
+    struct Note: Equatable {
+        var known: [Version]
+        var text: String
+
+        var isSaved: Bool {
+            let seen = ErrandText.seen(text)
+            return known.allSatisfy { $0.kept == seen || $0.typed == text }
+        }
+    }
+
+    /// Only notes that are not saved.
     @ObservationIgnored var notes: [Int: Note] = [:]
     @ObservationIgnored var answers: [Int: [String]] = [:]
+    /// The page of an errand that was up last: only that one saves its note and keeps
+    /// words here (the same errand can be open in two tabs).
+    @ObservationIgnored fileprivate var page: [Int: UUID] = [:]
     private(set) var deleted: Set<Int> = []
 
     func forget(_ id: Int) {
@@ -32,6 +56,7 @@ final class ErrandDesk {
     func reset() {
         notes = [:]
         answers = [:]
+        page = [:]
         deleted = []
     }
 }
@@ -62,6 +87,15 @@ final class ErrandPress {
     }
 }
 
+private extension APIError {
+    /// No connection was made: the request can't have arrived.
+    var neverSent: Bool {
+        guard case .transport(let code, _) = self else { return false }
+        return [NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost].contains(code)
+    }
+}
+
 /// One errand's page (web `ErrandPage`): Loore's questions, the note, the way and how
 /// it ended. Only `send()` lets anything out, and it sends what stands on the sheet at
 /// that moment, whether or not it was saved before.
@@ -84,6 +118,15 @@ final class ErrandModel {
     private(set) var struck = ""
     /// The sheet leaves the desk: it was sent.
     private(set) var leaving = false
+    /// Words that stood on the sheet and are not in the errand, and the sentence that
+    /// says so. They stay on the page, to be read and copied, until it is left.
+    private(set) var behind: Behind?
+
+    struct Behind: Equatable {
+        var sentence: String
+        var words: String
+    }
+
     var answers: [String] = [] { didSet { keepAnswers() } }
 
     static let unsaved = "Your changes are not saved yet."
@@ -101,8 +144,9 @@ final class ErrandModel {
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let desk: ErrandDesk
     @ObservationIgnored private let times: Times
-    /// The text the server has.
-    @ObservationIgnored private var base = ""
+    /// What the server has, as far as this page knows. Empty before the note was read.
+    @ObservationIgnored private var known: [ErrandDesk.Version] = []
+    @ObservationIgnored private let page = UUID()
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var inFlight: Task<Void, Never>?
     @ObservationIgnored private var sending = false
@@ -122,15 +166,22 @@ final class ErrandModel {
     // MARK: Reading it
 
     func load() async {
+        await load(pressed: false)
+    }
+
+    private func load(pressed: Bool) async {
         let asked = turn
+        comeUp()
         do {
             let fresh: Errand = try await api.get(APIPath.errand(id), poll: true)
             guard asked == turn else { return }
             lookedAt = Date()
             loadProblem = nil
-            take(fresh)
+            take(fresh, pressed: pressed)
         } catch let error as APIError where error.isNotFound {
-            if asked == turn { gone = true }
+            guard asked == turn else { return }
+            if let words = unsavedWords { leaveBehind(words, ErrandText.nowhere) }
+            gone = true
         } catch {
             // The next look, or the person's press, tells more.
             if errand == nil, (error as? APIError)?.isCancelled != true { loadProblem = ErrandText.noAnswer }
@@ -141,7 +192,7 @@ final class ErrandModel {
 
     /// Reads it when the page comes up (or the app comes back), unless that was just done.
     func look() async {
-        if Date().timeIntervalSince(lookedAt) > 1 { await load() }
+        if desk.page[id] != page || Date().timeIntervalSince(lookedAt) > 1 { await load() }
     }
 
     /// `look()`, and again and again while Loore is at it. The page runs this as long as
@@ -155,20 +206,35 @@ final class ErrandModel {
         }
     }
 
-    private func take(_ fresh: Errand) {
-        let before = errand?.state
+    /// This page is the one that is up. Where another page of the same errand was up
+    /// since, what that one left counts, not what stands here from before.
+    private func comeUp() {
+        guard desk.page[id] != page else { return }
+        desk.page[id] = page
+        guard !known.isEmpty else { return } // just opened: `take` looks into the desk
+        if let left = desk.notes[id] {
+            known = left.known
+            text = left.text
+        } else {
+            known = [.init(text)]
+        }
+    }
+
+    /// The words that stand here and are not saved: those on the sheet, or, where the page
+    /// was just opened, those kept in the desk.
+    private var unsavedWords: ErrandDesk.Note? {
+        let here = known.isEmpty ? desk.notes[id] : .init(known: known, text: text)
+        return here?.isSaved == false ? here : nil
+    }
+
+    /// Reads what the server says. `pressed`: after a press here, which is the last thing
+    /// the person did.
+    private func take(_ fresh: Errand, pressed: Bool = false) {
         errand = fresh
         switch fresh.state {
         case .note:
-            guard before != .note || text == base else { return } // the person is writing
-            let kept = desk.notes[id]
-            base = fresh.text
-            text = fresh.text
-            if let kept, kept.base == fresh.text, kept.text != fresh.text {
-                text = kept.text
-                savedLine = Self.unsaved
-                saveSoon(0)
-            }
+            // A save under way: its answer tells more than this one, asked beside it.
+            if inFlight == nil || known.isEmpty { takeNote(fresh.text, pressed: pressed) }
         case .questions:
             if answers.count != fresh.questions.count {
                 let kept = desk.answers[id] ?? []
@@ -177,8 +243,50 @@ final class ErrandModel {
         default:
             timer?.cancel()
             timer = nil
+            if let words = unsavedWords, !ErrandDesk.Version(fresh.sent).holds(words.text) {
+                leaveBehind(words, ErrandText.alreadyOut, besides: fresh.sent)
+            }
+            known = []
             desk.forget(id)
         }
+    }
+
+    /// What the person did last wins: unsaved words stand over the text they were written
+    /// on. Over another one (changed in another place meanwhile) they don't: nobody knows
+    /// which is the later, so that text stands on the sheet and the words beside it.
+    private func takeNote(_ servers: String, pressed: Bool) {
+        let server = ErrandDesk.Version(servers)
+        let mine = known.first { $0.kept == server.kept }
+        if let words = unsavedWords, !server.holds(words.text) {
+            if pressed || words.known.contains(where: { $0.kept == server.kept }) {
+                text = words.text
+                savedLine = Self.unsaved
+                saveSoon(0)
+            } else {
+                leaveBehind(words, ErrandText.changedElsewhere, besides: servers)
+                text = servers
+                savedLine = ""
+            }
+        } else if known.isEmpty || !(mine ?? server).holds(text) {
+            text = servers
+        } else if savedLine == Self.unsaved {
+            // Its answer was lost, the save wasn't. The sheet stays as it is: setting its
+            // text would move the cursor.
+            savedLine = Self.saved
+        }
+        known = [mine ?? server]
+        keep()
+    }
+
+    private func leaveBehind(_ words: ErrandDesk.Note, _ sentence: String, besides there: String = "") {
+        behind = Behind(sentence: sentence, words: ErrandText.words(of: words.text, notIn: there))
+    }
+
+    /// The desk has the sheet's words exactly as long as they are not saved.
+    private func keep() {
+        guard desk.page[id] == page, !known.isEmpty else { return }
+        let here = ErrandDesk.Note(known: known, text: text)
+        desk.notes[id] = here.isSaved ? nil : here
     }
 
     // MARK: Presses
@@ -203,8 +311,8 @@ final class ErrandModel {
     private func lookAgain() async {
         let before = errand?.state
         let said = press.problem
-        await load()
-        if errand?.state != before, said == ErrandText.noAnswer { press.problem = nil }
+        await load(pressed: true)
+        if errand?.state != before, said == ErrandText.noAnswer || behind != nil { press.problem = nil }
     }
 
     func answerQuestions() async {
@@ -259,10 +367,13 @@ final class ErrandModel {
         timer?.cancel()
         timer = nil
         let onTheSheet = stood ?? text
+        text = onTheSheet
+        mayHaveArrived(onTheSheet)
         sending = true
         let worked = await press.run {
             let fresh: Errand = try await api.post(APIPath.errand(id, "send"),
                                                    json: .object(["text": .string(onTheSheet)]))
+            if let left = behind, ErrandText.newLines(in: left.words, notIn: onTheSheet).isEmpty { behind = nil }
             leaving = true
             if !reduceMotion { try? await Task.sleep(nanoseconds: UInt64(times.leave * 1_000_000_000)) }
             changed(fresh)
@@ -271,7 +382,7 @@ final class ErrandModel {
         sending = false
         guard !worked else { return }
         await lookAgain()
-        if text != base { saveSoon(0) }
+        if errand?.state == .note, unsavedWords != nil { saveSoon(0) }
     }
 
     /// The person changed the sheet. It saves itself.
@@ -281,7 +392,7 @@ final class ErrandModel {
         text = value
         savedLine = ""
         press.problem = nil
-        if text != base { desk.notes[id] = .init(base: base, text: text) }
+        keep()
         saveSoon(times.save)
     }
 
@@ -300,7 +411,11 @@ final class ErrandModel {
     /// Saves what stands on the sheet, one request after the other.
     func save() async {
         while let running = inFlight { await running.value }
-        guard errand?.state == .note, text != base, !sending, !deleted else { return }
+        guard errand?.state == .note, !sending, !deleted, desk.page[id] == page else { return }
+        guard unsavedWords != nil else {
+            savedLine = Self.saved // changed and changed back
+            return
+        }
         let request = Task {
             await self.put(self.text)
             self.inFlight = nil
@@ -309,7 +424,20 @@ final class ErrandModel {
         await request.value
     }
 
+    /// Until the answer to a request with `value` is there, the server may have it or not.
+    private func mayHaveArrived(_ value: String) {
+        if !known.contains(where: { $0.typed == value }) { known.append(.init(value)) }
+        keep()
+    }
+
+    private func didNotArrive(_ value: String, _ before: [ErrandDesk.Version]) {
+        known.removeAll { $0.typed == value && !before.contains($0) }
+        keep()
+    }
+
     private func put(_ value: String) async {
+        let before = known
+        mayHaveArrived(value)
         do {
             let fresh: Errand = try await api.put(APIPath.errand(id), json: .object(["text": .string(value)]))
             // An answer that comes after "Send it" is an old one.
@@ -317,22 +445,24 @@ final class ErrandModel {
             turn += 1
             now.text = fresh.text
             errand = now
-            base = value
-            if text == value {
-                savedLine = Self.saved
-                desk.notes[id] = nil
-            } else {
-                desk.notes[id] = .init(base: base, text: text)
-            }
+            known = [.init(value, kept: fresh.text)]
+            keep()
+            if unsavedWords == nil { savedLine = Self.saved }
         } catch {
             guard errand?.state == .note, !sending else { return }
             savedLine = Self.unsaved
-            guard let error = error as? APIError, let status = error.status, status < 500 else {
+            let error = error as? APIError
+            if error?.neverSent == true { didNotArrive(value, before) }
+            guard let error, let status = error.status, status < 500 else {
                 saveSoon(times.saveAgain)
                 return
             }
             // The server refused it: it says why, or shows what became of the note.
-            if error.isNotFound || error.code == "not_now" { await load() } else {
+            didNotArrive(value, before)
+            if error.isNotFound || error.code == "not_now" {
+                await load()
+                if errand?.state == .note, !gone { saveSoon(times.saveAgain) } // no answer to that either
+            } else {
                 press.problem = ErrandText.problem(error)
             }
         }
@@ -358,7 +488,8 @@ final class ErrandModel {
 
     /// The page goes, or the app does: what was typed in the last second is saved.
     func leave() {
-        guard errand?.state == .note, text != base, !sending, !deleted else { return }
+        // Also while a save runs whose text was changed back since: its answer decides.
+        guard errand?.state == .note, unsavedWords != nil || inFlight != nil, !sending, !deleted else { return }
         timer?.cancel()
         timer = nil
         let application = UIApplication.shared

@@ -39,7 +39,7 @@ struct ErrandView: View {
     }
 }
 
-private struct ErrandPage: View {
+struct ErrandPage: View {
     let model: ErrandModel
     @Environment(AppState.self) private var app
     @State private var asksDelete = false
@@ -47,6 +47,7 @@ private struct ErrandPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if let behind = model.behind { ErrandWordsBehind(behind: behind).padding(.bottom, 28) }
                 if model.gone {
                     ErrandTitle("This errand is not there")
                     ErrandLead("It was deleted, or the entry it belonged to was.")
@@ -135,9 +136,10 @@ private struct ErrandPage: View {
     // MARK: The session
 
     /// To the entry an errand's session link leads to: back to it when the errand was
-    /// opened from there (or from the voice session it belongs to), else its page.
+    /// opened from there, else its page. While nothing came back, the voice session the
+    /// errand belongs to counts as that entry; what came back can only be read in the thread.
     private func openSession(_ errand: Errand) {
-        if Self.cameFrom(app.router.previousRoute, session: errand.sessionId) {
+        if Self.cameFrom(app.router.previousRoute, session: errand.sessionId, voice: errand.resultNodeId == nil) {
             app.router.pop()
         } else {
             NodePrefetch.shared.openThread(errand.sessionId, app: app)
@@ -147,7 +149,7 @@ private struct ErrandPage: View {
     /// The errand is no more: its page goes too.
     private func leave(_ errand: Errand) {
         guard app.router.path(for: app.router.selectedTab).last == .errand(id: errand.id) else { return }
-        if Self.cameFrom(app.router.previousRoute, session: errand.nodeId) {
+        if Self.cameFrom(app.router.previousRoute, session: errand.nodeId, voice: true) {
             app.router.pop()
         } else {
             let node = errand.nodeId
@@ -157,10 +159,10 @@ private struct ErrandPage: View {
         }
     }
 
-    static func cameFrom(_ route: AppRoute?, session: Int) -> Bool {
+    static func cameFrom(_ route: AppRoute?, session: Int, voice: Bool) -> Bool {
         switch route {
         case .thread(let id, _)?: return id == session
-        case .voice?: return true
+        case .voice?: return voice
         default: return false
         }
     }
@@ -231,6 +233,33 @@ private struct ErrandBody: View {
             .foregroundStyle(color)
             .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Words that stood on the sheet and didn't go out, or could not be kept there, until the
+/// page is left.
+private struct ErrandWordsBehind: View {
+    let behind: ErrandModel.Behind
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ErrandBody(behind.sentence, color: LooreColor.textPrimary)
+                .accessibilityIdentifier("errand.behind")
+            Text(behind.words)
+                .font(LooreFont.serif(17.9, .regular, relativeTo: .body))
+                .foregroundStyle(LooreColor.textSecondary)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("errand.behindWords")
+            CopyButton(title: "Copy", text: behind.words, identifier: "errand.copyBehind")
+        }
+        .padding(.leading, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(LooreColor.border).frame(width: 2).accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -320,7 +349,7 @@ private struct ErrandQuestions: View {
     /// At most as long as the server keeps it, so that nothing is cut unseen.
     private func answer(_ index: Int) -> Binding<String> {
         Binding(get: { model.answers.indices.contains(index) ? model.answers[index] : "" },
-                set: { if model.answers.indices.contains(index) { model.answers[index] = String($0.prefix(1000)) } })
+                set: { if model.answers.indices.contains(index) { model.answers[index] = ErrandText.answer($0) } })
     }
 }
 
@@ -404,7 +433,7 @@ private struct ErrandNote: View {
                     if index > 0 { HairlineDivider() }
                     ErrandBody(item, size: 15.2).padding(.vertical, 8)
                 }
-                ErrandBody("Only you see this list. If the errand should know something from it, write it into the note.",
+                ErrandBody("No other user sees this list. If the errand should know something from it, write it into the note.",
                            size: 14.1, color: LooreColor.textMuted)
                     .padding(.top, 10)
             }

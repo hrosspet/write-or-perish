@@ -210,24 +210,33 @@ struct ErrandMeaning<Content: View>: View {
 /// The letter or message it brought, for wherever it is to be sent from.
 struct CopyDraftButton: View {
     let draft: String
+
+    var body: some View {
+        if !draft.isEmpty { CopyButton(title: "Copy the draft", text: draft, identifier: "errand.copyDraft") }
+    }
+}
+
+/// Copies `text` and says so.
+struct CopyButton: View {
+    let title: String
+    let text: String
+    let identifier: String
     @State private var copied = false
 
     var body: some View {
-        if !draft.isEmpty {
-            HStack(spacing: 11) {
-                Button("Copy the draft") {
-                    UIPasteboard.general.string = draft
-                    copied = true
-                    UIAccessibility.post(notification: .announcement, argument: "Copied.")
-                }
-                .buttonStyle(ErrandLinkStyle())
-                .accessibilityIdentifier("errand.copyDraft")
-                if copied {
-                    Text("Copied.")
-                        .font(LooreFont.sans(14.1, .light))
-                        .foregroundStyle(LooreColor.textMuted)
-                        .accessibilityIdentifier("errand.copied")
-                }
+        HStack(spacing: 11) {
+            Button(title) {
+                UIPasteboard.general.string = text
+                copied = true
+                UIAccessibility.post(notification: .announcement, argument: "Copied.")
+            }
+            .buttonStyle(ErrandLinkStyle())
+            .accessibilityIdentifier(identifier)
+            if copied {
+                Text("Copied.")
+                    .font(LooreFont.sans(14.1, .light))
+                    .foregroundStyle(LooreColor.textMuted)
+                    .accessibilityIdentifier("errand.copied")
             }
         }
     }

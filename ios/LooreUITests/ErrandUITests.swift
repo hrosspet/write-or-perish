@@ -304,6 +304,34 @@ final class ErrandUITests: XCTestCase {
         }
     }
 
+    /// "Read all of it in your session", there and back, five times. `LOORE_ERRAND_ROUTE` is
+    /// an errand that is back, or the reply that offered it.
+    func testReadAllInTheSession() throws {
+        let route = try XCTUnwrap(setting("LOORE_ERRAND_ROUTE"))
+        try launch(route)
+        if route.hasPrefix("/node") { press("errand.open") }
+        for round in 1...5 {
+            press("errand.session")
+            XCTAssertTrue(element("errand.meaning").waitForExistence(timeout: 20), "round \(round)")
+            sleep(1)
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(element("errand.session").waitForExistence(timeout: 10), "round \(round)")
+        }
+    }
+
+    /// From the offering reply: the note sent, back, and "Read all of it in your session".
+    func testFromSendToTheSession() throws {
+        try launch(try XCTUnwrap(setting("LOORE_ERRAND_OFFER")))
+        press("errand.open")
+        press("errand.send")
+        page("It is back", timeout: 150)
+        if setting("LOORE_SCROLL") != nil { pictures("hang") }
+        press("errand.session")
+        XCTAssertTrue(element("errand.meaning").waitForExistence(timeout: 20))
+        sleep(1)
+        XCTAssertTrue(element("errand.meaning").exists)
+    }
+
     // MARK: Other ways
 
     func testNotNow() throws {

@@ -1969,8 +1969,9 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
 - `Core/Models/Errands.swift`: the errand as the server tells it, and the words that depend on it (`ErrandText`, a port
   of `frontend/src/utils/errands.js`: the offer's line, the parts of what came back, the trail, how it ended).
 - `Features/Errands/ErrandModel.swift`: `ErrandModel` (one errand's page: reading, saving, sending), `ErrandDesk` (in
-  `AppState`: words that could not be saved yet, errands deleted here; emptied at sign-out), `ErrandPress` (a press and
-  its answer). `ErrandView.swift`: the page. `SheetText.swift`: the note's text view. `ErrandParts.swift`: the offer,
+  `AppState`: words that could not be saved yet with the texts the server may have, errands deleted here, which page of
+  an errand is up; emptied at sign-out), `ErrandPress` (a press and its answer). Words left out of the errand:
+  `ErrandModel.behind`, `ErrandWordsBehind`. `ErrandView.swift`: the page. `SheetText.swift`: the note's text view. `ErrandParts.swift`: the offer,
   what stands under the answer, the judgement.
 - Elsewhere: `AppRoute.errand(id:)`; `ThreadView`'s focal card (the offer under a reply; under what came back Loore's
   words, then the rest); `VoiceView` (`VoiceErrandSlot`); cards leave out the heading over an offer; "what an errand
@@ -1981,10 +1982,14 @@ The whole errand in the app; what it is and what a phone needed beyond the web: 
 - A thread whose open entry is long (over 3,000 characters, or what an errand brought back) is no longer one lazy stack
   (`ThreadStack`, `ThreadRows` in `ThreadView.swift`): the lazy stack's guess of the page's height was several times too
   large, and at the entry's end the page jumped back to its beginning. Ordinary long entries had this too. The rows above
-  and below such an entry are lazy only when there are more than 30 of them. Shorter threads are as before, because in a
-  plain stack the reply form now and then stops short of the caret (issue 948). Both numbers are heuristics.
-  Test: `ErrandUITests/testReadingToTheEnd`.
+  and below such an entry are lazy only when there are more than 30 of them; then the page scrolls to the open entry
+  three times, 60 ms apart, without motion, because one moving scroll ended hundreds of points beside it. A reply still
+  being written counts as long. A thread open at a shorter entry is as before, because in a plain stack the reply form
+  now and then stops short of the caret (issue 948); under a long entry it still does. All four numbers are heuristics.
+  Tests: `ThreadOpensTests`, `ErrandUITests/testReadingToTheEnd`.
 - Lists: the marker's column is as wide as the list's widest marker (`MarkdownSpacing.markerColumn(_:depth:style:traits:)`).
   It was 18 points at every text size: a number that reached past it (any number at the largest sizes) left the rest of
   the text run undrawn. Test: `SelectableTextTests/testEveryNumberedItemIsThereAtEveryTextSize`.
-- Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandUITests` (README, "UI tests").
+- Tests: `ErrandTests` (words, order, states, saving, sending, 404), `ErrandNoteTests` (words taken back, saves and
+  sends whose answer was lost, changed, sent or deleted in another place, two tabs), `ErrandUITests` (README, "UI
+  tests").

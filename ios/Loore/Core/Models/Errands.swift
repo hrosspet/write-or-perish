@@ -226,6 +226,68 @@ enum ErrandText {
         JSRegex.replaceFirst(text, #"^### (Errand\s+|(?=What came back\n))"#, "", options: [.anchorsMatchLines])
     }
 
+    // MARK: The note
+
+    /// A note as the server keeps it and sends it (`errand_text.seen_text`): every kind
+    /// of line end a line break, every kind of space a plain one, no spaces at the ends of
+    /// lines, nothing around the whole, and nothing that can't be seen. Two texts that are
+    /// the same here are the same there. Where the server's rule is finer (the joiners in
+    /// some scripts, the sign that makes a picture of a letter) they stay in: such a text
+    /// may count as another one, never the other way round.
+    static func seen(_ text: String) -> String {
+        var lines = [String.UnicodeScalarView()]
+        var before: Unicode.Scalar?
+        for char in text.unicodeScalars {
+            defer { before = char }
+            switch char.value {
+            case 0x0A where before == "\r": break
+            case 0x0A...0x0D, 0x85, 0x2028, 0x2029: lines.append(.init())
+            case 0x09, 0x20...0x7E, 0x200C, 0x200D, 0xFE0F: lines[lines.count - 1].append(char)
+            case 0x2800: lines[lines.count - 1].append(" ")
+            default:
+                let kind = char.properties
+                if kind.generalCategory == .spaceSeparator {
+                    lines[lines.count - 1].append(" ")
+                } else if kind.generalCategory != .control, kind.generalCategory != .format,
+                          !kind.isDefaultIgnorableCodePoint {
+                    lines[lines.count - 1].append(char)
+                }
+            }
+        }
+        let clean = lines.map { line -> String in
+            var line = line
+            while let last = line.last, last == " " || last == "\t" { line.removeLast() }
+            return String(line)
+        }
+        return clean.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The lines of `text` that `there` doesn't have; all of it where it only lacks some.
+    static func words(of text: String, notIn there: String) -> String {
+        let new = newLines(in: text, notIn: there)
+        return new.isEmpty ? text : new.joined(separator: "\n")
+    }
+
+    static func newLines(in text: String, notIn there: String) -> [String] {
+        let has = Set(seen(there).components(separatedBy: "\n"))
+        return seen(text).components(separatedBy: "\n").filter { !$0.isEmpty && !has.contains($0) }
+    }
+
+    /// Words on the sheet that didn't go out, and why.
+    static let alreadyOut = "The note had already gone out. What you wrote after that isn't in it."
+    static let changedElsewhere = "The note was changed in another place. What you wrote here isn't in it."
+    static let nowhere = "What you wrote last was not saved."
+
+    /// As much of `text` as the server takes for an answer to a question of Loore's: it
+    /// counts code points, and refuses a longer one.
+    static func answer(_ text: String) -> String {
+        var count = 0
+        return String(text.prefix { char in
+            count += char.unicodeScalars.count
+            return count <= 1000
+        })
+    }
+
     // MARK: The page
 
     /// The sentence that says where the text goes.

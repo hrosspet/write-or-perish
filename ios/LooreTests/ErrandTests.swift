@@ -276,6 +276,16 @@ final class ErrandTests: StubbedAppTestCase {
         XCTAssertFalse(ThreadRows.lazy(contentLength: 10, errandResult: true))
     }
 
+    /// "Read all of it in your session" from an errand opened in Voice leads to the thread:
+    /// the Voice screen can't show what came back.
+    func testBackToTheSessionOnlyWhereItIsUnderThePage() {
+        XCTAssertTrue(ErrandPage.cameFrom(.thread(id: 7, awaitLLM: nil), session: 7, voice: false))
+        XCTAssertFalse(ErrandPage.cameFrom(.thread(id: 8, awaitLLM: nil), session: 7, voice: true))
+        XCTAssertTrue(ErrandPage.cameFrom(.voice(parentId: 7, resumeLLMId: nil), session: 7, voice: true))
+        XCTAssertFalse(ErrandPage.cameFrom(.voice(parentId: 7, resumeLLMId: nil), session: 7, voice: false))
+        XCTAssertFalse(ErrandPage.cameFrom(nil, session: 7, voice: true))
+    }
+
     func testLookingIsTheMainButtonOfItsNoticeOnly() throws {
         func notice(_ type: String, _ link: String) throws -> UpdateNotification {
             try JSONDecoder().decode(UpdateNotification.self, from: Data(

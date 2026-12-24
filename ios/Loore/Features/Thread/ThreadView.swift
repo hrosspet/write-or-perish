@@ -61,7 +61,8 @@ struct ThreadView: View {
 /// text view's own guess of its height, issue 948).
 ///
 /// Decided once, when the thread is in: a change while the page is open would make the
-/// reply form anew, with a recording in it.
+/// reply form anew, with a recording in it. So a reply still being written stands in a
+/// plain stack from the start: nobody knows yet how long it gets.
 struct ThreadStack<Rows: View>: View {
     @State private var lazy: Bool
     private let rows: (_ lazy: Bool) -> Rows
@@ -88,10 +89,20 @@ enum ThreadRows {
     /// simulator (lazy: 0.21 s), with 60 it took 0.9 s.
     static let mostDrawnAtOnce = 30
 
-    /// What an errand brought back counts as long: its parts open.
-    static func lazy(contentLength: Int, errandResult: Bool) -> Bool {
-        !errandResult && contentLength <= longEntry
+    /// What an errand brought back counts as long (its parts open), and so does a reply
+    /// that is still being written.
+    static func lazy(contentLength: Int, errandResult: Bool, beingWritten: Bool = false) -> Bool {
+        !errandResult && !beingWritten && contentLength <= longEntry
     }
+
+    /// How often the page scrolls to the open entry as it opens. Many rows above it stand in
+    /// a lazy stack of their own, whose height is guessed too, and one moving scroll ended
+    /// hundreds of points beside the entry. So the page goes there at once, and again as the
+    /// rows it met are drawn. Heuristic: three times, 60 ms apart.
+    static func scrolls(above: Int, lazy: Bool) -> Int {
+        !lazy && above > mostDrawnAtOnce ? 3 : 1
+    }
+    static let betweenScrolls: UInt64 = 60_000_000
 
     /// The entries above, or the replies below, the open entry.
     @ViewBuilder
@@ -132,8 +143,7 @@ private struct ThreadContent: View {
             let children = ChildRow.flatten(node.children, parentPrivacy: node.privacyLevel)
             ScrollViewReader { proxy in
                 ScrollView {
-                    ThreadStack(lazy: ThreadRows.lazy(contentLength: node.content.jsLength,
-                                                      errandResult: model.errandOfResult != nil)) { lazy in
+                    ThreadStack(lazy: lazy(node)) { lazy in
                         header(node)
                         ThreadRows.rows(node.ancestors.count, inLazyStack: lazy) {
                             ForEach(Array(node.ancestors.enumerated()), id: \.element.id) { index, ancestor in
@@ -179,8 +189,16 @@ private struct ThreadContent: View {
                     // Once per focal node, after the first layout (web: scrollIntoView, block start).
                     guard !scrolledToFocal, !node.ancestors.isEmpty else { return }
                     scrolledToFocal = true
+                    let scrolls = ThreadRows.scrolls(above: node.ancestors.count, lazy: lazy(node))
                     try? await Task.sleep(nanoseconds: 600_000_000)
-                    withAnimation(reduceMotion ? nil : LooreMotion.quick) { proxy.scrollTo("focal", anchor: .top) }
+                    guard scrolls > 1 else {
+                        withAnimation(reduceMotion ? nil : LooreMotion.quick) { proxy.scrollTo("focal", anchor: .top) }
+                        return
+                    }
+                    for _ in 0..<scrolls {
+                        proxy.scrollTo("focal", anchor: .top)
+                        try? await Task.sleep(nanoseconds: ThreadRows.betweenScrolls)
+                    }
                 }
             }
             .modifier(ThreadSheets(model: model, autoGenerate: $autoGenerate))
@@ -191,6 +209,12 @@ private struct ThreadContent: View {
                 if model.gleanSources.count > 1 && model.isOwner { app.refreshGleanWaiting() }
             }
         }
+    }
+
+    /// Asked when the thread is in (`ThreadStack` keeps the first answer).
+    private func lazy(_ node: NodeDetail) -> Bool {
+        ThreadRows.lazy(contentLength: node.content.jsLength, errandResult: model.errandOfResult != nil,
+                        beingWritten: model.isLLMPending)
     }
 
     private func bubbleData(_ ancestor: AncestorNode, at index: Int) -> BubbleData {
