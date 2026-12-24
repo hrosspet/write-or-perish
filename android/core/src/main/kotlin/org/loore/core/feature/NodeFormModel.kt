@@ -149,6 +149,7 @@ class NodeFormModel(
         data object Scope : Dialog
         data object Split : Dialog
         data object PublicReply : Dialog
+        data object Discard : Dialog
         data class QuotesRefused(val refusal: QuotesNotPublic) : Dialog
     }
 
@@ -538,6 +539,20 @@ class NodeFormModel(
             drafts.save(new)
             _state.update { it.copy(hasDraft = true) }
         }
+    }
+
+    /** "Discard draft": asks first for a text longer than [ASK_BEFORE_DISCARD_CHARS]. */
+    fun discardPressed() {
+        if (JsText.trim(_state.value.content).length > ASK_BEFORE_DISCARD_CHARS) {
+            _state.update { it.copy(dialog = Dialog.Discard) }
+        } else {
+            discardDraft()
+        }
+    }
+
+    fun answerDiscard() {
+        cancelDialog()
+        discardDraft()
     }
 
     fun discardDraft() {
@@ -949,6 +964,9 @@ class NodeFormModel(
     }
 
     companion object {
+        /** HEURISTIC (A.241): the web's `ASK_BEFORE_DISCARD_CHARS`. */
+        const val ASK_BEFORE_DISCARD_CHARS = 200
+
         /**
          * The privacy levels every route a new top-level entry may go to takes:
          * `/api/textmode/start` takes private, anonymous and public, `POST /api/nodes/`

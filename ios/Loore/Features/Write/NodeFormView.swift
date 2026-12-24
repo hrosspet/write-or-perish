@@ -175,6 +175,9 @@ private struct NodeFormBody: View {
             case .split?:
                 SplitContentDialog(charCount: model.pendingPaste?.jsLength ?? model.content.jsLength,
                                    onConfirm: model.confirmSplit, onCancel: model.cancelSplit)
+            case .discard?:
+                DeleteConfirmDialog(mode: .draft, onConfirm: { _ in model.answerDiscard() },
+                                    onCancel: model.cancelDialog)
             case .quotesNotPublic(let refusal)?:
                 QuotesNotPublicDialog(refusal: refusal, onOpen: model.openQuoted, onClose: model.cancelDialog)
             case nil:
@@ -390,13 +393,6 @@ struct NodeFormActionRow: View {
             .disabled(model.loading || !model.isOnline || model.isRecording)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityIdentifier("nodeForm.send.\(idSuffix)")
-            if model.hasDraft {
-                Button { model.discardDraft() } label: { ButtonIcon(systemName: "trash") }
-                    .buttonStyle(.looreIcon)
-                    .disabled(model.loading)
-                    .accessibilityLabel("Discard draft")
-                    .accessibilityIdentifier("nodeForm.discardDraft")
-            }
             if !model.config.isEdit {
                 DictationButton(model: model, slot: slot)
                 if !model.config.hideAudioUpload {
@@ -409,6 +405,15 @@ struct NodeFormActionRow: View {
                     .accessibilityHint(model.audioDisabledReason ?? "")
                     .accessibilityIdentifier("nodeForm.upload")
                 }
+            }
+            // Last in the row, so that its appearing moves no other button:
+            // a press aimed at Record must not land on it (A.241).
+            if model.hasDraft {
+                Button { model.discardPressed() } label: { ButtonIcon(systemName: "trash") }
+                    .buttonStyle(.looreIcon)
+                    .disabled(model.loading)
+                    .accessibilityLabel("Discard draft")
+                    .accessibilityIdentifier("nodeForm.discardDraft")
             }
         }
     }
