@@ -186,16 +186,23 @@ object Errands {
     const val ALREADY_OUT = "The note had already gone out. What you wrote after that isn't in it."
 
     /**
-     * The same words, whatever the spaces: the server leaves out spaces at the ends of lines and what can't be seen
-     * (`utils/errand_text.py` `seen_text`), so what went out may differ from the sheet without a word less.
+     * The same words, whatever the spaces: the server leaves out spaces at the ends of lines, what can't be seen and
+     * what it doesn't know (`utils/errand_text.py` `seen_text`), so what went out may differ from the sheet without a
+     * word less. Everything written in two units (`SURROGATE`) is left out of the comparison: emoji, of which the
+     * server may not know the newest, and the invisible letters in the flags of Scotland, England and Wales.
      */
     fun sameWords(a: String, b: String): Boolean = seen(a) == seen(b)
 
     private fun seen(text: String) = text.filterNot {
-        it.isWhitespace() || it in '\uFE00'..'\uFE0F' || it.category in UNSEEN
+        it.isWhitespace() || it in IGNORABLE || it.category in UNSEEN
     }
 
-    private val UNSEEN = setOf(CharCategory.CONTROL, CharCategory.FORMAT, CharCategory.UNASSIGNED, CharCategory.SPACE_SEPARATOR)
+    private val UNSEEN =
+        setOf(CharCategory.CONTROL, CharCategory.FORMAT, CharCategory.UNASSIGNED, CharCategory.SPACE_SEPARATOR, CharCategory.SURROGATE)
+
+    /** Of the server's list (`_IGNORABLE`, `_BLANK`) what those categories don't have: fillers, variation selectors, the empty Braille sign. */
+    private const val IGNORABLE = "\u034F\u115F\u1160\u17B4\u17B5\u180B\u180C\u180D\u180F\u2800\u3164\uFFA0" +
+        "\uFE00\uFE01\uFE02\uFE03\uFE04\uFE05\uFE06\uFE07\uFE08\uFE09\uFE0A\uFE0B\uFE0C\uFE0D\uFE0E\uFE0F"
 
     /** What a press that did not work says (web `errandProblem`): the server's sentence, when it gave one. */
     fun problem(error: Throwable): String = when (error) {

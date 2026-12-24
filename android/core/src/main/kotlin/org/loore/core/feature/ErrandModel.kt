@@ -144,7 +144,8 @@ class ErrandModel(
     }
 
     suspend fun load() {
-        saving.withLock { } // a save under way comes first
+        // A save under way comes first; once the note is out, the trail doesn't wait for one that hangs.
+        if (_state.value.errand?.state == ErrandState.NOTE) saving.withLock { }
         val asked = epoch
         try {
             val errand = app.api.get(ApiPath.errand(id), poll = true, read = Errand::from)
@@ -310,6 +311,7 @@ class ErrandModel(
             val sent = app.api.post(ApiPath.errand(id, "send"), body("text" to JsonPrimitive(text)), Errand::from)
             _state.update { it.copy(leaving = true) }
             delay(leaveMs)
+            written = false // the whole sheet went out, whatever the server took out of it
             show(sent)
         }
     }

@@ -37,6 +37,10 @@ import kotlin.coroutines.CoroutineContext
 private const val LINE = "I could find out what you would be liable for."
 private const val REPLY = "You put it back again.\n\n### Errand\n$LINE"
 private const val NOTE = "What is the person liable for who signs for the hall?"
+
+/** The flag of Scotland (a black flag and invisible letters) and an emoji of 2024: the server takes out the letters, and the emoji if it doesn't know it. */
+private const val SCOTLAND = "\uD83C\uDFF4\uDB40\uDC67\uDB40\uDC62\uDB40\uDC73\uDB40\uDC63\uDB40\uDC74\uDB40\uDC7F"
+private const val NEWER = "\uD83E\uDEE9"
 private const val MOVED = """{"error":"This errand has moved on meanwhile.","code":"not_now"}"""
 
 private fun meta(json: String): List<ToolCallMeta> = listOf(ToolCallMeta.from(LooreJson.parseObject(json)))
@@ -172,6 +176,16 @@ class ErrandTextTest {
         assertEquals("That did not work. Try again.", Errands.problem(ApiError.Server(500, null)))
     }
 
+    /** What the server takes out of a note is no word that is missing from it. */
+    @Test
+    fun theSameWordsWhateverTheServerTakesOut() {
+        for (sheet in listOf("From Leith $SCOTLAND", "From Leith $NEWER", "From\u200B Leith \n", "From \u3164Leith\uFE0F", "From\u00A0Leith\u2800")) {
+            assertTrue(sheet, Errands.sameWords(sheet, "From Leith"))
+        }
+        assertFalse(Errands.sameWords("From Leith, by train", "From Leith"))
+        assertFalse(Errands.sameWords("Čaj", "Caj"))
+    }
+
     @Test
     fun itsPlacesInTheRestOfTheApp() {
         val route = AppRoute.parse("/errands/7", AppEnvironment.PRODUCTION)
@@ -253,7 +267,8 @@ class ErrandModelTest : StubbedAppTest() {
         @Volatile var late: (Seen) -> Long = { 0 }
         @Volatile var lost: (Seen) -> Boolean = { false }
 
-        fun cleaned(text: String) = text.lines().joinToString("\n") { it.trimEnd() }.trim()
+        fun cleaned(text: String) =
+            text.replace(NEWER, "").replace(Regex("[\\x{E0000}-\\x{E0FFF}]"), "").lines().joinToString("\n") { it.trimEnd() }.trim()
 
         fun answer(r: Seen): MockResponse {
             val put = r.json?.string("text")
@@ -505,6 +520,37 @@ class ErrandModelTest : StubbedAppTest() {
         // It stays while the page asks on.
         delay(100)
         assertEquals(alreadyOut, model.state.value.problem)
+    }
+
+    /** A note with signs that the server takes out, sent before the last change was saved: all its words went out, and nothing else is said. */
+    @Test
+    fun aSignTheServerTakesOutIsNoWordLeftBehind() = test {
+        for (lost in listOf(false, true)) {
+            val server = Server()
+            val model = served(server, saveMs = 60_000)
+            server.lost = { lost && it.method == "POST" }
+            model.change("From Leith $SCOTLAND and tired $NEWER")
+            model.send()
+            assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY && !model.state.value.busy })
+            assertEquals("From Leith \uD83C\uDFF4 and tired", server.sent)
+            assertNull(model.state.value.problem)
+            model.left()
+        }
+    }
+
+    /** An older save hangs while the note goes out: the page on its way asks on. */
+    @Test
+    fun aSaveThatHangsDoesNotStopTheTrail() = test {
+        val server = Server()
+        val model = served(server, saveMs = 0)
+        server.late = { if (it.method == "PUT") 5_000 else 0 }
+        model.change("One")
+        assertTrue(eventually { "PUT /api/errands/7" in calls })
+        model.send()
+        assertTrue(eventually { model.state.value.errand?.state == ErrandState.AWAY })
+        val asked = calls.count { it == "GET /api/errands/7" }
+        assertTrue(eventually { calls.count { it == "GET /api/errands/7" } >= asked + 3 })
+        assertNull(model.state.value.problem)
     }
 
     @Test
