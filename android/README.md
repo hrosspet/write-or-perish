@@ -335,6 +335,11 @@ the emulator"). The list for the first device run (the iPhone's list in
 - Account: Disconnect X, then Connect X, twice in one run (X asks for the
   login each time and the connect finishes); References' X bookmarks connect
   twice in one run, once cancelled half-way.
+- Airplane mode in Voice, in Text mode and during a dictation: "You're
+  offline" within a second or two, Record and Send off (a recording goes on),
+  everything on again with the connection. The same between Wi-Fi and mobile
+  data (no "You're offline" in between), and on a Wi-Fi with a sign-in page
+  (Record stays on; the press fails with a message until you signed in).
 - Sign out with a recording kept on the phone (airplane mode at Stop): every
   sign-out button asks first; "Stay signed in" keeps it and it uploads when
   the phone is back online.

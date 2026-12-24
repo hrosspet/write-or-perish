@@ -139,7 +139,7 @@ class AppState(
         }
     }
 
-    /** Whether the phone has a network; the app updates it from the system's network callback. */
+    /** Whether the phone has a network; the app keeps it from the system's network callback (`NetworkStatus`). */
     val online = MutableStateFlow(true)
 
     private val _phase = MutableStateFlow<Phase>(Phase.Launching)
