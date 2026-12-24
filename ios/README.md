@@ -545,6 +545,10 @@ xcrun devicectl device copy from --device <device id> \
       form (scroll up by hand with the keyboard open: the thread stays where you left it), in Edit Text with the caret
       near the top of a long entry and in Text mode; drag the text down into the keyboard: it closes. Repeat at a large
       text size, in landscape, and with a dictation running (it goes on when the keyboard is closed).
+- [ ] **Send on a weak connection (#1008).** Settings → Developer → Network Link Conditioner → "Very Bad Network" (or
+      where the phone hardly has a signal): Log → "+", write, Send. When the form says that it did not work, press Send
+      again: the thread opens, and the Log has the entry once, with one reply. The same with Text mode, a reply and a
+      dictated entry.
 - [ ] Emoji in entries, replies and the Updates sheet render.
 - [ ] VoiceOver: walk Home, Voice, a thread (open a Log card, reply, kebab), Log,
       Profile; every button says what it does.
